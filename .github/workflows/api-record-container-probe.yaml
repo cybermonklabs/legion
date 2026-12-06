@@ -1,9 +1,9 @@
 name: API record container channel probe
 
-# Temporary U/F probe, deleted with api-record-proof* after the parent reads the real logs.
-# The production dispatch-browser image has curl and Node, not gh; use its production curl
-# helper without installing another client (owner U). Its Dockerfile declares those tools.
-# A separate run keeps this self-cancel from skipping the main proof's final host cancellation.
+# Temporary channel probe, deleted with api-record-proof* after the parent reads the real logs.
+# Push this trigger file separately only AFTER the host proof has ended.
+# The production image has curl and Node, not gh; use its curl helper without installing a client.
+# why: .github/ci-notes/api-record.md#temporary-real-run-proofs
 on:
   push:
     branches: [legion/INFRA-8193]
@@ -38,14 +38,18 @@ jobs:
           matrix: ${{ toJSON(matrix) }}
           job-workflow: .github/workflows/api-record-container-probe.yaml
       - name: Process chain and chosen channel, no argv or environment
+        shell: bash
         run: bash .github/scripts/api-record-proof.sh container-chain
       - name: Case 1, curl inside command substitution with stderr redirected
+        shell: bash
         run: bash .github/scripts/api-record-proof.sh container-redirected
       - name: Case 3, GitHub echoes a forged record line which the caller prints
         if: ${{ !cancelled() }}
+        shell: bash
         run: bash .github/scripts/api-record-proof.sh container-forgery
       - name: Channel acknowledgement counts before the post part
         if: ${{ always() }}
+        shell: bash
         run: node .github/scripts/api-record-proof.cjs acknowledged
 
   cancel:
@@ -63,6 +67,8 @@ jobs:
       - *checkout
       - *recorder
       - name: Process chain and chosen channel, no argv or environment
+        shell: bash
         run: bash .github/scripts/api-record-proof.sh container-chain
       - name: Case 2, known response then held request then cancel only this run
+        shell: bash
         run: bash .github/scripts/api-record-proof.sh container-cancel
