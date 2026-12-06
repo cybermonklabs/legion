@@ -288,3 +288,36 @@ func TestSetRatesAtMovesTheSharedBucketAndItsRefusal(t *testing.T) {
 		t.Fatal("the shared bucket did not refill once its new Every passed")
 	}
 }
+
+// TestPerSecondKeepsAnExactRate exercises a rate no whole nanosecond interval can represent.
+// The shared bucket and a rate change use the same exact rate as a new keyed bucket.
+func TestPerSecondKeepsAnExactRate(t *testing.T) {
+	limit := PerSecond(2800, 22400)
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed=%t", changed), func(t *testing.T) {
+			initial := limit
+			if changed {
+				initial = Limit{Every: time.Second, Burst: limit.Burst}
+			}
+			keyed, shared := NewKeyed(initial), NewBucket(initial)
+			if changed {
+				keyed.SetRatesAt(t0, limit, shared, limit)
+			}
+			take := func(at time.Time, count int) {
+				t.Helper()
+				for i := range count {
+					if _, ok := keyed.AllowBothAt("a", shared, at); !ok {
+						t.Fatalf("request %d of %d at %s refused", i+1, count, at.Sub(t0))
+					}
+				}
+				if _, ok := keyed.AllowBothAt("a", shared, at); ok {
+					t.Fatalf("request %d at %s allowed", count+1, at.Sub(t0))
+				}
+			}
+			take(t0, 22400)
+			for second := 1; second <= 500; second++ {
+				take(t0.Add(time.Duration(second)*time.Second), 2800)
+			}
+		})
+	}
+}

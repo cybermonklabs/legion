@@ -109,17 +109,14 @@ var (
 // sending many requests asks the broker about its token a few times a minute rather than once a
 // request.
 //
-// Five seconds is sized against the broker's budget. The broker spends one source-address bucket
-// for its whole account-authenticated class before it verifies anything — a burst of 200 and 50 a
-// second per broker process (internal/cipher/api/limits.go, DefaultAccountLimit) — and that one
-// bucket is shared with the approval relays a person's click produces, so introspection has to
-// stay well under it or a flood of checks would refuse a person their own approval. With
-// single-flight in front, and while the cache keeps each answer, one Dispatch pod's sustained
-// introspection rate is its distinct live tokens divided by this window: under 128 live tokens
-// that is under 26 a second, half the bucket's refill and a fifth of its burst, leaving the relays
-// theirs. Verifier.known says when the cache keeps no answer. The address bucket
-// (DefaultAddressLimit) does not hold that rate down: a live token's introspection gives back the
-// request it took (Verifier.known).
+// Five seconds limits repeated broker reads for a live token. The broker spends its independent
+// introspection bucket before verifying the caller: 2,800 requests a second, burst 22,400, per
+// source address and process (internal/cipher/api/limits.go, DefaultIntrospectionLimit).
+// Approval relays and sign-in traffic spend a separate bucket, so an introspection flood
+// cannot drain theirs. With single-flight, the sustained introspection rate is the number
+// of distinct live tokens divided by this window. Verifier.known says when the cache keeps
+// no answer. The address bucket (DefaultAddressLimit) does not bound that rate: a live
+// token's introspection gives back the request it took (Verifier.known).
 //
 // Shortening it costs broker requests in that proportion; lengthening it leaves a revoked token
 // accepted for longer, which is the other half of the trade and why the window is seconds.
@@ -144,8 +141,8 @@ const AffirmativeCacheSize = 4096
 // Taking the request before the call is the rule INFRA-228 wrote down
 // (docs/solutions/best-practices/a-route-that-verifies-before-it-limits-lets-a-stranger-spend-your-upstream-INFRA-228.md):
 // a check that costs an upstream call is work an unauthenticated caller can make you do, so the
-// bucket is spent before the call and not inside the handler after it. The budget being guarded
-// is the broker's account-class bucket, which a person's approval relay shares.
+// bucket is spent before the call and not inside the handler after it. It guards the broker's
+// introspection budget, which is separate from the approval and sign-in bucket.
 //
 // The residual that best practice records stands here too: the bucket is per process, so a fleet
 // of N pods allows N times this, and a flood spread over many addresses still reaches the broker.

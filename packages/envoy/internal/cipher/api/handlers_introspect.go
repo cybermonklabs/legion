@@ -40,10 +40,10 @@ type introspectionResponse = oauthwire.Introspection
 // reached no verdict on that token. Dispatch answers each of these 503s as BROKER_UNAVAILABLE, and
 // the Envoy listener answers it with a 503.
 //
-// It spends no bucket of its own: authenticate has already spent its source address's bucket
-// (DefaultAccountLimit), the one every accountAuth route shares, before the caller's token was
-// verified, so a listed caller is held to one limit across the class rather than to a second one
-// here. The listed caller its own token named is not logged: reading a token back acts on
+// authenticate spends the source address's DefaultIntrospectionLimit bucket once before
+// verifying the caller's token. The handler spends nothing more, and an introspection flood
+// spends none of the account bucket that protects approval and sign-in traffic.
+// The listed caller its own token named is not logged: reading a token back acts on
 // nobody's behalf.
 func (s *server) introspect(w http.ResponseWriter, r *http.Request, _ string) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxOAuthFormBytes)

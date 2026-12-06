@@ -979,7 +979,7 @@ func TestAPersonScopedTokenNamesNoProject(t *testing.T) {
 }
 
 // TestOneTokenCostsOneIntrospectionInsideTheCachesLife: the cache is what keeps this check off
-// the broker's account-class bucket, so many requests bearing one live token cost one
+// the broker's introspection bucket, so many requests bearing one live token cost one
 // introspection, and the answer is dropped at the token's own expiry rather than held for the
 // whole window.
 func TestOneTokenCostsOneIntrospectionInsideTheCachesLife(t *testing.T) {

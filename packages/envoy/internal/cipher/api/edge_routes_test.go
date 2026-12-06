@@ -422,9 +422,10 @@ func TestTheEdgeRefusesADepsItCannotServe(t *testing.T) {
 }
 
 // TestEveryEdgeRouteTakesNoCredential: the edge's server holds none of the buckets a route that
-// takes a credential spends (its accountLimiter, rereadLimiter and rereadOverall are nil:
-// RegisterEdge), which is safe only while every row it mounts takes none. Each row of edgeRoutes is
-// a row of the broker's route table, and each is public: authNone, with no power to hold.
+// takes a credential spends (its accountLimiter, introspectionLimiter, rereadLimiter and
+// rereadOverall are nil: RegisterEdge), which is safe only while every row it mounts takes none.
+// Each row of edgeRoutes is a row of the broker's route table, and each is public: authNone,
+// with no power to hold.
 //
 // The named revert: add "POST /v1/enrollments", a launcher's route, to edgeRoutes, and this fails
 // naming it.

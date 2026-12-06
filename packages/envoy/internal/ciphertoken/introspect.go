@@ -241,7 +241,7 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 		return Introspection{}, fmt.Errorf("%w: read the broker's answer: %w", ErrBrokerUnreachable, err)
 	}
 	if response.StatusCode != http.StatusOK {
-		// A 429 is the broker's own account-class bucket, a 401 or 403 Dispatch's own account
+		// A 429 is the broker's introspection bucket, a 401 or 403 Dispatch's own account
 		// token, a 5xx the broker failing: none of them says anything about the token presented,
 		// so none of them refuses it. The broker answers 503 ISSUER_UNAVAILABLE, asking for a wait,
 		// when it could not check Dispatch's own account token because the key set of that

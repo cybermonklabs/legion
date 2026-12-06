@@ -132,11 +132,13 @@ type Deps struct {
 	RereadRate *RereadRate
 	// TokenLimit bounds POST /v1/oauth/token per source address; nil means DefaultTokenLimit.
 	TokenLimit *ratelimit.Limit
-	// AccountLimit bounds every route accountAuth authenticates per source address, in one bucket
-	// the whole class shares and spent before the caller's token is verified, and with it the
-	// approval page's routes and the sign-in's (authenticate, signInStatus); nil means
-	// DefaultAccountLimit.
+	// AccountLimit bounds non-introspection account routes, the service, operator and
+	// edge-listener classes, and the approval and sign-in routes per source address.
+	// It is spent before verification or page reads. Nil means DefaultAccountLimit.
 	AccountLimit *ratelimit.Limit
+	// IntrospectionLimit bounds routes declaring readsTokensBack per source address.
+	// It is spent once before caller verification. Nil means DefaultIntrospectionLimit.
+	IntrospectionLimit *ratelimit.Limit
 	// TrustedProxyHeader names a request header (e.g. "X-Forwarded-For") the rate limiters'
 	// per-address buckets trust for the real client address; empty means keying on r.RemoteAddr,
 	// correct only when the broker is reached directly rather than through a reverse proxy or load
@@ -235,11 +237,12 @@ type server struct {
 	// a change of the replica count moves the rates this route really runs at.
 	rereadLimiter *ratelimit.Keyed
 	rereadOverall *ratelimit.Bucket
-	// tokenLimiter is TokenLimit applied per source address (address), over its route's own
-	// bucket, and accountLimiter AccountLimit, over the bucket every accountAuth route and every
-	// route of the approval page share.
+	// tokenLimiter is TokenLimit applied per source address (address).
+	// accountLimiter is the bucket approval traffic and non-introspection bearer traffic share.
 	tokenLimiter   *ratelimit.Keyed
 	accountLimiter *ratelimit.Keyed
+	// introspectionLimiter is independent of accountLimiter, keyed on the same address rule.
+	introspectionLimiter *ratelimit.Keyed
 	// holdFloors is this process's floor of each NATS writer hold record (recordFloors), kept
 	// for as long as the routes Register mounted serve. holdRowFloor is its floor of the hold row
 	// (NATSHold.RowFloor, which the auth service's hold view shares): the highest verified row
@@ -331,20 +334,25 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if deps.AccountLimit != nil {
 		account = *deps.AccountLimit
 	}
+	introspection := DefaultIntrospectionLimit
+	if deps.IntrospectionLimit != nil {
+		introspection = *deps.IntrospectionLimit
+	}
 	address := func(r *http.Request) string { return clientAddress(r, deps.TrustedProxyHeader) }
 	s := &server{
-		deps:            deps,
-		launcherLimiter: newLauncherLimiter(limits, address),
-		rereadLimiter:   rereadLimiter,
-		rereadOverall:   rereadBucket,
-		tokenLimiter:    ratelimit.NewKeyed(token),
-		accountLimiter:  ratelimit.NewKeyed(account),
-		holdFloors:      newRecordFloors(),
-		holdRowFloor:    deps.NATSHold.RowFloor,
-		address:         address,
-		repositoryCalls: newCallsInFlight(maxRepositoryCallsInFlight),
-		ownOnlyLogged:   ratelimit.NewKeyed(ratelimit.Limit{Every: ownOnlyLogEvery, Burst: 1}),
-		clock:           deps.timers(),
+		deps:                 deps,
+		launcherLimiter:      newLauncherLimiter(limits, address),
+		rereadLimiter:        rereadLimiter,
+		rereadOverall:        rereadBucket,
+		tokenLimiter:         ratelimit.NewKeyed(token),
+		accountLimiter:       ratelimit.NewKeyed(account),
+		introspectionLimiter: ratelimit.NewKeyed(introspection),
+		holdFloors:           newRecordFloors(),
+		holdRowFloor:         deps.NATSHold.RowFloor,
+		address:              address,
+		repositoryCalls:      newCallsInFlight(maxRepositoryCallsInFlight),
+		ownOnlyLogged:        ratelimit.NewKeyed(ratelimit.Limit{Every: ownOnlyLogEvery, Burst: 1}),
+		clock:                deps.timers(),
 	}
 	if s.holdRowFloor == nil {
 		s.holdRowFloor = &signedrecord.Floor{}
@@ -422,9 +430,10 @@ const (
 // writer hold's routes. A route a ServiceAccount token authenticates — one a
 // listed caller's token does (accountAuth), one a service's own login token does (serviceAuth)
 // and one an edge listener's token does (edgeListenerAuth) — first spends its source address's
-// bucket (DefaultAccountLimit), a refusal being 429 RATE_LIMITED with Retry-After, so a flood of
-// forged tokens past that bucket costs no verification and no fetch of the issuer's keys; a
-// listed caller must then hold the power its row declares, a service's token must name an
+// bucket. A route declaring readsTokensBack spends DefaultIntrospectionLimit, and the other
+// classes spend DefaultAccountLimit. Refusals remain 429 RATE_LIMITED with Retry-After.
+// Forged tokens past the bucket cost no verification and no fetch of the issuer's keys.
+// A listed caller must then hold the power its row declares, a service's token must name an
 // account BROKER_SERVICE_LOGINS lists and BROKER_POD_OPERATORS does not map (serviceCaller), and
 // an edge listener's must name an account an edge-listener entry of BROKER_NATS_SERVICES names
 // (edgeListenerCaller). The NATS writer hold's routes (operatorAuth) spend that bucket before the
@@ -438,7 +447,7 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 	case authNone:
 		return caller{}, true
 	case authAccount:
-		if s.refuseAccountAddress(w, r) {
+		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
 		who, ok := s.accountCaller(w, r)
@@ -456,17 +465,17 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 		}
 		return who, true
 	case authService:
-		if s.refuseAccountAddress(w, r) {
+		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
 		return s.serviceCaller(w, r)
 	case authOperator:
-		if s.refuseAccountAddress(w, r) {
+		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
 		return s.operatorCaller(w, r)
 	case authEdgeListener:
-		if s.refuseAccountAddress(w, r) {
+		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
 		return s.edgeListenerCaller(w, r)
@@ -1247,8 +1256,8 @@ type signInStatusResponse struct {
 // signInStatus answers the broker's sign-in status to any caller. It is read from Postgres on
 // every call rather than from this process's memory, so every replica and every restart answers
 // the same thing. It spends its source address's bucket first, the one the approval page's
-// routes and the routes a ServiceAccount token authenticates share (accountAddressAllows,
-// DefaultAccountLimit), so no caller drives this read unmetered; the route takes no credential,
+// routes and the non-introspection bearer routes share (accountAddressAllows,
+// DefaultAccountLimit), so no caller drives this read unmetered. The route takes no credential,
 // so nothing else bounds it. Being JSON and public, it refuses in JSON, but names the address
 // rather than the ServiceAccount token refuseAccountAddress names: this caller sent none.
 func (s *server) signInStatus(w http.ResponseWriter, r *http.Request) {

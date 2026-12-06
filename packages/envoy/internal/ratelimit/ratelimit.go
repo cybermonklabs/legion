@@ -13,9 +13,29 @@ import (
 )
 
 // Limit is a token bucket: Burst requests at once, refilled at one every Every.
+// PerSecond constructs rates whose refill interval is not a whole number of nanoseconds.
 type Limit struct {
 	Every time.Duration
 	Burst int
+	// perSecond preserves PerSecond's exact rate. Every remains its rounded-down interval
+	// for callers that report a refusal's wait.
+	perSecond int
+}
+
+// PerSecond allows requests refills per second and burst requests at once.
+// A nonpositive rate is unlimited, as an Every of zero is.
+func PerSecond(requests, burst int) Limit {
+	if requests <= 0 {
+		return Limit{Burst: burst}
+	}
+	return Limit{Every: time.Second / time.Duration(requests), Burst: burst, perSecond: requests}
+}
+
+func (l Limit) rate() float64 {
+	if l.perSecond > 0 {
+		return float64(l.perSecond)
+	}
+	return every(l.Every)
 }
 
 // RetryAfterSeconds is the Retry-After a refusal names for wait: its whole seconds, rounded up,
@@ -126,6 +146,9 @@ func (k *Keyed) WaitAt(key string, now time.Time) time.Duration {
 	if tokens >= 1 {
 		return 0
 	}
+	if k.limit.perSecond > 0 {
+		return time.Duration((1 - tokens) / float64(k.limit.perSecond) * float64(time.Second))
+	}
 	return time.Duration((1 - tokens) * float64(k.limit.Every))
 }
 
@@ -162,12 +185,12 @@ func (k *Keyed) SetRatesAt(now time.Time, address Limit, shared *Bucket, sharedL
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.limit = address
-	rate := every(address.Every)
+	rate := address.rate()
 	for _, bucket := range k.buckets {
 		bucket.setRateAt(now, rate)
 	}
 	shared.limit = sharedLimit
-	shared.bucket.setRateAt(now, every(sharedLimit.Every))
+	shared.bucket.setRateAt(now, sharedLimit.rate())
 }
 
 // bucket is key's bucket, made full when key has none. The caller holds k.mu.
@@ -233,7 +256,7 @@ type tokenBucket struct {
 
 // newTokenBucket is one bucket of limit, full.
 func newTokenBucket(limit Limit) *tokenBucket {
-	return &tokenBucket{rate: every(limit.Every), burst: limit.Burst, tokens: float64(limit.Burst)}
+	return &tokenBucket{rate: limit.rate(), burst: limit.Burst, tokens: float64(limit.Burst)}
 }
 
 // tokensAt is the requests b holds at now: what it held at last, refilled for the time since and

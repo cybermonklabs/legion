@@ -75,34 +75,23 @@ var DefaultLauncherLimits = LauncherLimits{
 // refused before the provider does any work.
 var DefaultTokenLimit = ratelimit.Limit{Every: 500 * time.Millisecond, Burst: 60}
 
-// DefaultAccountLimit bounds, per source address, every route a caller's ServiceAccount token
-// authenticates, the approval page's own routes and the public GET /signin/status, in one bucket
-// they all share: the twelve Dispatch's server relays a person's pages and decisions through,
-// POST /v1/oauth/revoke and the two decide routes among them, POST /v1/oauth/introspect, the
-// page's routes a sign-in authenticates, which spend it in authenticate's authSignIn case, and
-// GET /signin/status, which spends it in its own handler. It is a burst of 200 and fifty a second,
-// per process, so a fleet of N broker pods allows N times it. Each request spends it before the
-// caller's token is verified, as a token login spends its address's bucket, since a token signed
-// under a key the broker does not hold makes the verifier fetch the issuer's keys again, and the
-// issuer and audience a forged token has to name are configuration, not secrets. So a flood from
-// one address makes the broker verify, and fetch the issuer's keys for, 200 tokens at once and
-// fifty a second after that, rather than one for every request it can send; the rest are refused
-// 429 with Retry-After, before any work. Each of the three classes answers that refusal in its
-// own shape: RATE_LIMITED JSON naming the ServiceAccount token for a caller that sent one
-// (refuseAccountAddress), the page's own HTML naming the address for a browser
-// (approval.Page.WriteRateLimited), and RATE_LIMITED JSON naming the address on GET
-// /signin/status, which takes no credential at all.
+// DefaultAccountLimit bounds non-introspection account routes, the service, operator and
+// edge-listener classes, the approval page's routes and public GET /signin/status.
+// They share one bucket per source address and process: burst 200, refilled at fifty a second.
+// The spend precedes token verification or a page's first read, so refused requests cause
+// neither verification nor issuer-key fetches.
 //
-// A listed caller spends it once a request whatever the route; introspection spends nothing more
-// inside its handler. Most of what the class carries is introspection — a resource server asks
-// about one token per request it serves, with its own short cache in front, and fifty a second is
-// well past what one such server asks and far below what would keep the broker's storage busy —
-// while Dispatch's relaying runs at the pace of the people reading its pages, a few requests for
-// each page or decision, a few a second on top at most. A caller behind an address others share
-// is held to that address's bucket: BROKER_TRUSTED_PROXY_HEADER keys it on the caller's own
-// address behind a proxy, and without it every caller the proxy forwards shares one bucket, which
-// a flood through the same proxy drains for Dispatch too.
+// Each caller retains its refusal shape: RATE_LIMITED JSON for bearer traffic, the page's
+// own HTML for browser traffic, and RATE_LIMITED JSON naming the address on /signin/status.
+// The trusted proxy header selects the source address for this bucket and introspection's.
 var DefaultAccountLimit = ratelimit.Limit{Every: 20 * time.Millisecond, Burst: 200}
+
+// DefaultIntrospectionLimit bounds routes declaring readsTokensBack, independently of
+// DefaultAccountLimit: 2,800 requests a second, burst 22,400, per source address and process.
+// A request spends once before caller verification, even with a forged token.
+// The burst is eight seconds of refill. The rate covers twice the projected per-process
+// demand when 21,700 live tokens are checked once every eight seconds across two processes.
+var DefaultIntrospectionLimit = ratelimit.PerSecond(2800, 22400)
 
 // DefaultRereadBurst is the depth of every per-address bucket on POST
 // /v1/secrets/{name}/reread: a person's write burst passes; a flood cannot make the broker
@@ -518,26 +507,25 @@ func (s *server) tokenAllows(r *http.Request) bool {
 	return s.tokenLimiter.AllowAt(s.address(r), time.Now())
 }
 
-// accountAddressAllows spends one request of r's source address's bucket, the one the routes a
-// ServiceAccount token authenticates, the approval page's routes and GET /signin/status all
-// share (DefaultAccountLimit), reporting whether it had one. The spend is here and the refusal
-// is each caller's own, so the three classes answer one bucket's refusal in three shapes.
+// accountAddressAllows spends one request of the source address's DefaultAccountLimit bucket.
+// Browser routes and public sign-in status use it and write their own refusal shapes.
 func (s *server) accountAddressAllows(r *http.Request) bool {
 	return s.accountLimiter.AllowAt(s.address(r), time.Now())
 }
 
-// refuseAccountAddress writes 429 RATE_LIMITED and reports true when r's source address has no
-// request left in the bucket (DefaultAccountLimit): authenticate's first step for the
-// accountAuth class and the service class, spent before the caller's token is verified. Its words
-// name the ServiceAccount token those callers really send. The approval page's routes and GET
-// /signin/status spend the same bucket and answer their own refusals, since no browser and no
-// caller of a public route sent a token to be told about (approval.Page.WriteRateLimited,
-// signInStatus).
-func (s *server) refuseAccountAddress(w http.ResponseWriter, r *http.Request) bool {
-	if s.accountAddressAllows(r) {
+// refuseAccountAddress spends the pre-verification bucket selected by the route's declared
+// power. Token-reading routes share introspection's bucket, not the approval bucket.
+// All bearer classes retain the same JSON refusal. Browser routes use accountAddressAllows
+// and write their own HTML refusal, while public sign-in status writes address-only JSON.
+func (s *server) refuseAccountAddress(w http.ResponseWriter, r *http.Request, needs power) bool {
+	limiter := s.accountLimiter
+	if needs == readsTokensBack {
+		limiter = s.introspectionLimiter
+	}
+	if limiter.AllowAt(s.address(r), time.Now()) {
 		return false
 	}
-	refuseWithRetryAfter(w, s.accountLimiter.Every(), "too many requests with a ServiceAccount token; try again later")
+	refuseWithRetryAfter(w, limiter.Every(), "too many requests with a ServiceAccount token; try again later")
 	return true
 }
 

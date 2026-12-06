@@ -63,8 +63,9 @@ const (
 	// no power reaches nothing (may refuses it), and TestEveryAccountRouteDeclaresItsPower fails
 	// on one.
 	noPower power = 0
-	// readsTokensBack is reading one of the broker's own access tokens back (RFC 7662): whether
-	// it is live and what it carries. A resource server needs this and nothing else.
+	// readsTokensBack is reading the broker's own access tokens back (RFC 7662).
+	// Routes declaring it spend DefaultIntrospectionLimit before caller verification.
+	// A resource server needs this and nothing else.
 	readsTokensBack power = 1 << iota
 	// relaysDecisions is reading what a person has to decide and relaying the decisions
 	// themselves — approvals, denials, dismissals of an expired request and both revocations by
@@ -288,7 +289,7 @@ func edgeListenerAuth(h func(*server, http.ResponseWriter, *http.Request, EdgeLi
 // given the session the request's __Host-broker-session cookie names, or the zero session when it
 // names none that is live, since what that means is the route's to answer: the page starts a
 // sign-in, a decision answers a page linking the record it names. Every route of the class spends
-// its source address's bucket first, the one the account class spends (authenticate), so no
+// its source address's DefaultAccountLimit bucket first (authenticate), so no
 // caller drives a record read, a token request to the sign-in provider or a session write
 // unmetered. Mounted only when the broker builds its approval page, which every broker does but
 // one with BROKER_SIGNIN=off.
@@ -308,7 +309,7 @@ func signInAuth(h func(*approval.Page, http.ResponseWriter, *http.Request, appro
 // session that person's agents run, so it cannot single out one operator. A token whose check
 // reached no verdict because its issuer's key set could not be read is no refusal: 503
 // issuer_unavailable with Retry-After (operatorCaller). Every route of the
-// class spends its source address's bucket first, the one the account class spends
+// class spends its source address's DefaultAccountLimit bucket first
 // (authenticate), so a flood of forged tokens costs no verification. The handler is given the
 // operator's account, which every row it writes names as its writer.
 //
@@ -387,7 +388,8 @@ func routes() []apiRoute {
 		{http.MethodPost, "/v1/oauth/token", bounded(wire.OAuthDeadline, public((*server).oauthToken))},
 		// Read one of the broker's access tokens back (RFC 7662): whether it is live and, when it
 		// is, the session, the person and the projects it carries, and the key it is bound to.
-		// Mounted only when the broker runs its OAuth provider.
+		// Mounted only when the broker runs its OAuth provider. Its declared readsTokensBack
+		// power selects the separate introspection bucket, once per request before verification.
 		{http.MethodPost, "/v1/oauth/introspect", accountAuth(readsTokensBack, (*server).introspect)},
 		// End one of the broker's own access tokens (RFC 7009), an exchanged pod's or workflow
 		// run's included, which nothing else can end before its own expiry: the form names the
