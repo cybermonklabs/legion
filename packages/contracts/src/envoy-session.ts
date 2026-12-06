@@ -4,13 +4,17 @@
 // last registration, and the daemon that times the copies of a notice that listener could not
 // forward.
 //
-// The numbers are one arrangement, not six independent settings: three refresh intervals plus one
-// whole listener call (`THIRD_REFRESH_DONE_MS`, below, computed from them) must fall strictly
+// The refresh numbers are one arrangement, not independent settings: three refresh intervals plus
+// one whole listener call (`THIRD_REFRESH_DONE_MS`, below, computed from them) must fall strictly
 // short of SESSION_LIVE_WINDOW_MS, which `src/envoy-session.test.ts` holds. A session that stops
 // reading live unless it is refreshed is refreshed at under a third of its live window, so two
 // whole refreshes may fail and the third still saves it; and that third refresh must COMPLETE, not
 // merely be posted, before the window closes. At equality it has not yet paid for its round trip,
 // and `setInterval` only ever fires late, so equality really buys one failed refresh, not two.
+//
+// SESSION_GONE_HORIZON_MS is outside that arrangement: no refresh number is derived from it, and
+// ENVOY_SESSION_GONE_HORIZON overrides it. It is the listener's default gone horizon, which
+// Dispatch also reads as its write-receipt deadline when its boot names no horizon.
 //
 // The file also holds the words that open the listener's answer to a request its message bus did
 // not answer, which the listener writes and envoy-client reads.
