@@ -27,9 +27,9 @@ import (
 // registry nor its known-session store holds the session: the registry read's 404
 // (resolveDeliveryTarget) and the send's own 404 are that fact, so a person sees one outcome for
 // it. A session either store holds is the listener's to queue, and it answers the send stopped
-// (deliveryOutcome). A send to a stopped Legion agent's session that the Legion agent registry
-// named, and that the listener refused or only stored, is judged by the listener's own answer for
-// the route (sendOutcome.refused), as it would be with no registry.
+// (deliveryOutcome). A send to a stopped Legion agent's session whose read said a Legion daemon
+// takes a send to it, and that the listener refused or only stored, is judged by the listener's
+// own answer for the route (sendOutcome.refused), "no live session" for that session.
 //
 // queueForUnknownSession builds the subject from the attempt's session (attemptSessionID), and
 // for a record the registry calls gone that is the id the listener answered rather than the one

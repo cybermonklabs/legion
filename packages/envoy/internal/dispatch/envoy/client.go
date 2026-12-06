@@ -83,13 +83,46 @@ var ErrNotFound = errors.New("envoy listener: session not found")
 var ErrNoRoleHolder = errors.New("envoy listener: no live session holds the role")
 
 // roleRefusalError preserves the listener's reason and classifies the refusal for errors.Is.
+// answering is the role lookup's own word on a refusal that names no live holder
+// (listenerwire.RoleRefusal.Answering, read by RoleAnswers), false on every other refusal.
 type roleRefusalError struct {
-	kind   error
-	reason string
+	kind      error
+	reason    string
+	answering bool
 }
 
 func (e roleRefusalError) Error() string        { return e.reason }
 func (e roleRefusalError) Is(target error) bool { return target == e.kind }
+
+// RoleAnswers reports whether err is Role's ErrNoRoleHolder whose refusal said that the role
+// token's project last stated its Legion daemon answers for its stopped agents
+// (listenerwire.RoleRefusal.Answering): a publish for the role is then handed to that daemon or
+// kept for the role's first holder (PublishToRole) rather than refused. It is false for every
+// other error, and for the refusal of a listener that hands nothing off - an edge listener, one
+// that predates the field - which leaves the field out.
+func RoleAnswers(err error) bool {
+	var refusal roleRefusalError
+	return errors.As(err, &refusal) && refusal.kind == ErrNoRoleHolder && refusal.answering
+}
+
+// lookupNotFoundError is a registry lookup's 404 (readSessionInfo): ErrNotFound under errors.Is
+// and in its words, carrying the refusal's handoff (listenerwire.NoLiveSessionRefusal.Handoff,
+// read by HandsOff).
+type lookupNotFoundError struct{ handoff bool }
+
+func (lookupNotFoundError) Error() string { return ErrNotFound.Error() }
+
+func (lookupNotFoundError) Is(target error) bool { return target == ErrNotFound }
+
+// HandsOff reports whether err is SessionIncludingStopped's ErrNotFound whose refusal said that a
+// send to the session would now be handed to its Legion daemon rather than refused
+// (listenerwire.NoLiveSessionRefusal.Handoff). It is false for every other error, a 400 or a 413
+// and a 404 whose body does not decode among them, and for the refusal of a listener that hands
+// nothing off - an edge listener, one that predates the field - which leaves the field out.
+func HandsOff(err error) bool {
+	var notFound lookupNotFoundError
+	return errors.As(err, &notFound) && notFound.handoff
+}
 
 // ErrRoleNotKept reports the listener's 404 to a send marked with a role (SendInput.Role) that
 // kept nothing (listenerwire.CodeRoleNotKept): the role's claim no longer named the send's target,
@@ -797,7 +830,8 @@ func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []str
 // than state, and a holder that is only unresponsive still holds the role: the caller delivers to
 // it and the message waits for it. Only a holder the listener has no live claim for at all is the
 // 404 whose reason is one of the listener's no-holder reasons, which matches ErrNoRoleHolder so a
-// caller can tell it from a read that failed.
+// caller can tell it from a read that failed, and carries the refusal's answering, which
+// RoleAnswers reads.
 //
 // The listener answers an unresponsive holder either way, and both are resolved here. A 200
 // naming it holder_state unresponsive is read as it stands. The 404 the lookup route writes for
@@ -850,7 +884,8 @@ func (c *Client) Role(ctx context.Context, role string) (Session, error) {
 // Everything else is the listener's own refusal: a role no session claims, a holder the registry
 // calls gone, and a holder whose record could not be read at all. A holder whose record has gone
 // between the two reads is the same answer, so a role is never resolved to a session the
-// listener no longer holds.
+// listener no longer holds. A refusal for a no-holder reason carries its answering
+// (listenerwire.RoleRefusal.Answering), which says whether the role token's project answers.
 func (c *Client) lapsedRoleHolder(ctx context.Context, response *http.Response) (Session, error) {
 	var refusal listenerwire.RoleRefusal
 	if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
@@ -867,7 +902,7 @@ func (c *Client) lapsedRoleHolder(ctx context.Context, response *http.Response) 
 	}
 	err := listenerRefusal(response, refusal.Error)
 	if roleholder.IsNoHolderReason(string(refusal.Reason)) && !errors.Is(err, ErrUnavailable) {
-		return Session{}, roleRefusalError{kind: ErrNoRoleHolder, reason: err.Error()}
+		return Session{}, roleRefusalError{kind: ErrNoRoleHolder, reason: err.Error(), answering: refusal.Answering}
 	}
 	return Session{}, err
 }
@@ -942,8 +977,9 @@ func (c *Client) Session(ctx context.Context, sessionID string) (Session, error)
 // never answer it, so an issue claim's holder liveness (issue_claim.go), the route roster and
 // role resolution (lapsedRoleHolder) never read a stopped session as one that holds anything. A
 // session the listener holds neither an entry nor a record of is still ErrNotFound, which is
-// what "no live session <id>" is recorded for. Every other answer, and every failure, is exactly
-// Session's.
+// what "no live session <id>" is recorded for, unless the listener's refusal says a send to it
+// would now be handed to its Legion daemon (HandsOff). Every other answer, and every failure, is
+// exactly Session's.
 func (c *Client) SessionIncludingStopped(ctx context.Context, sessionID string) (Session, error) {
 	return c.readSession(ctx, sessionID, includeUnresponsiveAndStopped)
 }
@@ -962,7 +998,10 @@ func (c *Client) readSession(ctx context.Context, sessionID, include string) (Se
 	return sessionOf(info, sessionID), nil
 }
 
-// readSessionInfo reads one GET /v1/registry/<session_id> under the caller's include selector.
+// readSessionInfo reads one GET /v1/registry/<session_id> under the caller's include selector. Its
+// 404 is ErrNotFound carrying the refusal's handoff (listenerwire.NoLiveSessionRefusal.Handoff,
+// HandsOff), false where the body does not decode; a 400 and a 413, an id no record can be kept
+// under, are ErrNotFound alone.
 func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string) (listenerwire.SessionInfo, error) {
 	route := "/v1/registry/" + url.PathEscape(sessionID)
 	response, err := c.get(ctx, route, include)
@@ -972,7 +1011,13 @@ func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string)
 	defer response.Body.Close()
 	switch response.StatusCode {
 	case http.StatusOK:
-	case http.StatusNotFound, http.StatusBadRequest, http.StatusRequestEntityTooLarge:
+	case http.StatusNotFound:
+		var refusal listenerwire.NoLiveSessionRefusal
+		if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
+			return listenerwire.SessionInfo{}, lookupNotFoundError{}
+		}
+		return listenerwire.SessionInfo{}, lookupNotFoundError{handoff: refusal.Handoff}
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 		return listenerwire.SessionInfo{}, ErrNotFound
 	default:
 		return listenerwire.SessionInfo{}, unavailableGetStatus(response, route)
@@ -1157,17 +1202,25 @@ type RolePublishInput struct {
 }
 
 // RolePublishResult is what the listener did with a role publish it took. Kept false is its 200:
-// a live holder of the role took the message, and EnvelopeID names the envelope forwarded to it.
-// Kept true is its 202: no live session holds the role, and the listener keeps the message on the
-// role's kept lane for the next session that holds the role live, until KeptUntil (milliseconds
-// since the epoch, zero when the listener named no end); EnvelopeID names the kept copy, which for
-// a repeat of an idempotency key whose copy is still kept is that earlier copy. The result carries
-// no duplicate verdict: the route answers one for a repeat, and EnvelopeID names the copy the
-// listener holds either way, since this client reads the key-taken answer (post).
+// the message reached a session, and EnvelopeID names the envelope forwarded to it, or the
+// hand-off's. Session is the session that 200 names: the role's live holder that took the message
+// (listenerwire.PublishResponse.Holder), or, with HandedOff set, the role's stopped Legion agent
+// whose daemon the listener handed the message to while no live session held the role
+// (listenerwire.PublishResponse.Recipient). An answer that names neither, as an older listener's
+// may, leaves Session empty. Kept true is its 202: no live session holds the role, and the
+// listener keeps the message on the role's kept lane for the next session that holds the role
+// live, until KeptUntil (milliseconds since the epoch, zero when the listener named no end);
+// EnvelopeID names the kept copy, which for a repeat of an idempotency key whose copy is still
+// kept is that earlier copy, and Session is empty, whatever holder the answer names: that holder
+// is not live, and the copy goes to whichever session holds the role live next. The result
+// carries no duplicate verdict: the route answers one for a repeat, and EnvelopeID names the copy
+// the listener holds either way, since this client reads the key-taken answer (post).
 type RolePublishResult struct {
 	EnvelopeID string
 	Kept       bool
 	KeptUntil  int64
+	Session    string
+	HandedOff  bool
 }
 
 // PublishToRole publishes a Dispatch frame on a role's topic (contracts.RoleTopicPrefix + role)
@@ -1175,12 +1228,14 @@ type RolePublishResult struct {
 // message for the role's next holder when no live session holds the role (keep true, the route's
 // own default written out), and naming the post the publish delivers
 // (listenerwire.PublishRequest.DispatchPost). The route answers a role publish one of three ways
-// (roleSend): 200, a live holder took it; 202, it was kept (RolePublishResult.Kept); 404, nothing
-// was kept, which is an error carrying the listener's own text that matches ErrNoRoleHolder. Every
-// other answer and every failure is Send's: a refusal the listener named is its reason alone; a
-// listener outage (listenerwire.Outage: a 408, a 429, each 5xx but 500) and a transport failure
-// are ErrUnavailable and ErrUnreachable; and a publish written whose answer missed the client's
-// window is ErrReceiptTimeout, since the listener keeps or forwards the message before it answers.
+// (roleSend): 200, a live holder took it or the role's Legion daemon was handed it for the role's
+// stopped agent (RolePublishResult.Session, HandedOff); 202, it was kept (RolePublishResult.Kept);
+// 404, nothing was kept, which is an error carrying the listener's own text that matches
+// ErrNoRoleHolder. Every other answer and every failure is Send's: a refusal the listener named is
+// its reason alone; a listener outage (listenerwire.Outage: a 408, a 429, each 5xx but 500) and a
+// transport failure are ErrUnavailable and ErrUnreachable; and a publish written whose answer
+// missed the client's window is ErrReceiptTimeout, since the listener keeps or forwards the
+// message before it answers.
 //
 // The publish names no session, and the listener keeps such a publish only for the post it names,
 // whose copy's end it tells Dispatch (internal/dispatch/outbox settles the attempt it carried); it
@@ -1227,11 +1282,16 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
 		return RolePublishResult{}, fmt.Errorf("%w: decode POST %s response: %v", ErrUnavailable, publishRoute, err)
 	}
-	return RolePublishResult{
-		EnvelopeID: answer.EventID,
-		Kept:       response.StatusCode == http.StatusAccepted,
-		KeptUntil:  answer.KeptUntil,
-	}, nil
+	result := RolePublishResult{EnvelopeID: answer.EventID, KeptUntil: answer.KeptUntil}
+	switch {
+	case response.StatusCode == http.StatusAccepted:
+		result.Kept = true
+	case answer.Recipient != "":
+		result.Session, result.HandedOff = answer.Recipient, true
+	default:
+		result.Session = answer.Holder
+	}
+	return result, nil
 }
 
 // post makes one POST of body, encoded as JSON, to route: the one shape both delivery routes take

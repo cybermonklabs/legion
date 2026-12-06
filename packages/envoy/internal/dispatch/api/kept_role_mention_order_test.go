@@ -26,7 +26,7 @@ import (
 // the same event owing another role's topic, which holds nothing: the next try publishes.
 func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *testing.T) {
 	t.Parallel()
-	roleTopic := contracts.RoleTopicPrefix + unregisteredRole
+	roleTopic := contracts.RoleTopicPrefix + unstartedRole
 	for _, row := range []struct {
 		name  string
 		owed  string
@@ -50,7 +50,7 @@ func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *
 			sender.mu.Unlock()
 			served.mentions = sender
 
-			roleTarget := "role:" + unregisteredRole
+			roleTarget := "role:" + unstartedRole
 			issue := createInteractionIssue(t, handler, "TEST", "A kept mention behind an earlier event", "before")
 			earlier := commentEventID(t, database, decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key,
 				map[string]any{"body": "the earlier event"})).ID)
