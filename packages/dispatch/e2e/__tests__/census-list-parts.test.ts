@@ -252,6 +252,54 @@ for (const [name, delegated] of [
     rowLimit("short")
   );
 
+// The negative control (a) of INFRA-8200's `c-census` is "IssueBoard.tsx defines its own status
+// mark". A column head drawn as a pill of the board's own, with no raw tone and no StatusPill,
+// beside the board's rail that takes the status mark, is that fault: the census names it in
+// IssueBoard.tsx. The same board drawing its column head with StatusPill passes.
+for (const [name, own] of [
+  ["a board whose column head draws StatusPill beside its rail passes", false],
+  [
+    "a board whose column head draws a status pill of its own beside a rail that takes the status mark fails",
+    true,
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      const board = "features/project/IssueBoard.tsx";
+      const rail = "features/project/CollapsedColumn.tsx";
+      built.table.inventory = [
+        { file: board, parts: ["status"] },
+        { file: rail, parts: ["status"] },
+      ];
+      const others = viewOf(built.table, "board").expected.filter((part) => part !== "status");
+      built.files[rail] =
+        `${imports(built.table, rail, ["status"])}export const CollapsedColumn = () => null;\n`;
+      const head = own
+        ? '<span className="inline-flex items-center gap-1.5 rounded-full bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-900">{statusLabel(column.status)}</span>'
+        : "<StatusPill>{statusLabel(column.status)}</StatusPill>";
+      built.files[board] =
+        `${imports(built.table, board, others)}` +
+        'import { CollapsedColumn } from "./CollapsedColumn";\n' +
+        'import { statusLabel } from "./board-model";\n' +
+        (own ? "" : 'import { StatusPill } from "../../components/list/status";\n') +
+        `export const ColumnHead = ({ column }) => <header>${head}<CollapsedColumn/></header>;\n`;
+      const result = await census(treeOf(built));
+      if (own) {
+        expect(result.code, result.output).toBe(1);
+        expect(
+          result.hits.filter((hit) => hit.startsWith(`hit ${board}`) && hit.includes("status")),
+          result.output
+        ).not.toEqual([]);
+      } else {
+        expect(result.hits).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      }
+    },
+    rowLimit("short")
+  );
+
 const cases: {
   name: string;
   file?: string;
