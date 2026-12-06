@@ -137,7 +137,7 @@ func normalizedLogin(login string) string {
 // A missing account link is a settled refusal, not a failed read that a later pass can answer.
 func approvalRefusal(m conflictMerge, approval Approval) string {
 	short := m.Commit[:min(7, len(m.Commit))]
-	if m.Unlinked {
+	if m.Author == "" || m.Committer == "" {
 		return fmt.Sprintf("merge %s resolved a conflict, and GitHub links its author or committer to no account", short)
 	}
 	if reviewer := normalizedLogin(approval.Reviewer); reviewer == normalizedLogin(m.Author) || reviewer == normalizedLogin(m.Committer) {

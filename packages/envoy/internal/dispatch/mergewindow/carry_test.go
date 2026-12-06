@@ -42,6 +42,13 @@ func TestApprovalCarry(t *testing.T) {
 	approve := func(reviewer, commit string) mergewindow.Approval {
 		return mergewindow.Approval{Reviewer: reviewer, Commit: commit}
 	}
+	// The refusal a row's verdict says: an approval before a merge that resolved a conflict does
+	// not carry across it, and the verdict names that merge and why no approval reads it.
+	refusals := map[string]string{
+		"a merge of the base that resolved a conflict does not carry the approval":              "merge " + resolved[:7] + " resolved a conflict and has no independent approval",
+		"an approval before the merge by its author does not carry and names the merge":         "approved at " + same[:7] + " by alice, who made merge " + resolved[:7] + ", which resolved a conflict",
+		"an approval before a merge with an unlinked author does not carry and names the merge": "merge " + resolved[:7] + " resolved a conflict, and GitHub links its author or committer to no account",
+	}
 	for n, row := range []struct {
 		name, head, author, committer string
 		approvals                     []mergewindow.Approval
@@ -49,7 +56,9 @@ func TestApprovalCarry(t *testing.T) {
 	}{
 		{"a clean merge of the base carries the approval", clean, "maker", "committer", []mergewindow.Approval{approve("alice", apart)}, apart, ""},
 		{"a clean base-first merge of the base carries the approval", cleanBaseFirst, "maker", "committer", []mergewindow.Approval{approve("alice", apart)}, apart, ""},
-		{"a merge of the base that resolved a conflict does not carry the approval", resolved, "maker", "committer", []mergewindow.Approval{approve("alice", same)}, "", ""},
+		{"a merge of the base that resolved a conflict does not carry the approval", resolved, "maker", "committer", []mergewindow.Approval{approve("alice", same)}, "", resolved},
+		{"an approval before the merge by its author does not carry and names the merge", resolved, "alice", "bill", []mergewindow.Approval{approve("alice", same)}, "", resolved},
+		{"an approval before a merge with an unlinked author does not carry and names the merge", resolved, "", "bill", []mergewindow.Approval{approve("bob", same)}, "", resolved},
 		{"an independent approval of the merge makes it ready again", resolved, "maker", "committer", []mergewindow.Approval{approve("alice", same), approve("bob", resolved)}, resolved, ""},
 		{"a merge of the base that adds an edit does not carry the approval", edited, "maker", "committer", []mergewindow.Approval{approve("alice", apart)}, "", ""},
 		{"a head approval by the conflict merge author does not count", resolved, "alice", "bill", []mergewindow.Approval{approve("alice", resolved)}, "", resolved},
@@ -113,6 +122,9 @@ func TestApprovalCarry(t *testing.T) {
 			}
 			if row.refusedMerge != "" && !strings.Contains(posted.Summary, "merge "+row.refusedMerge[:7]) {
 				t.Fatalf("refusal does not name conflict merge %s: %s", row.refusedMerge, posted.Summary)
+			}
+			if words, ok := refusals[row.name]; ok && !strings.Contains(posted.Summary, "; not ready: "+words+")") {
+				t.Fatalf("refusal does not say %q: %s", words, posted.Summary)
 			}
 			for _, a := range s.PullRequests[0].Approvals {
 				if a.Proof != (mergewindow.Readiness{}) {

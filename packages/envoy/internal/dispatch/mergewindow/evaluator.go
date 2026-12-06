@@ -52,8 +52,7 @@ const (
 	// BuildSnapshot, the queue cap and the check run's copy. Raise it on any change to them. A
 	// stamped build is a new identity at each release on its own (Evaluator.Build); an unstamped
 	// one, a test's or a build from a changed checkout, has only this and conflicts.MethodVersion
-	// to tell it apart. It is 5 since Ready requires each required check to pass at the head, one
-	// above the 4 that #7513, which merges first, sets on main.
+	// to tell it apart.
 	verdictRules = 5
 )
 
@@ -467,17 +466,6 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 			}
 		}
 	}
-	if len(pairs) == 0 {
-		// With no worker range to ask, the pass proves from history alone and leaves the memo's
-		// range answers in place.
-		for i := range s.PullRequests {
-			if needsCarry(s.PullRequests[i]) {
-				merges, exact := approvalMerges(s.PullRequests[i], s.BaseSHA, nil)
-				proveApprovals(&s.PullRequests[i], merges, exact, nil, nil)
-			}
-		}
-		return true
-	}
 	memo := e.memo(repo, s.BaseSHA)
 	carried := make(map[conflicts.ForwardMergePair]conflicts.ForwardMergeAnswer, len(pairs))
 	var pending []conflicts.ForwardMergePair
@@ -589,7 +577,9 @@ func proveApprovals(p *PullRequest, merges []string, exact bool, answers map[con
 					proof = unread
 				}
 			case !suffix.ForwardMergeOnly:
-				proof = Readiness{}
+				// The approval does not carry: it is not ready, and keeps any refusal coverage
+				// found, so the verdict names the merge that refusal names.
+				proof = Readiness{Reason: proof.Reason}
 			}
 		}
 		p.Approvals[i].Proof = proof
@@ -699,7 +689,7 @@ func (e *Evaluator) conflictMergeAccounts(ctx context.Context, repo, token strin
 				e.log().Warn("dispatch: merge window: GitHub omitted conflict-merge accounts", "repository", repo, "merge", sha)
 				continue
 			}
-			merge := conflictMerge{Commit: sha, Unlinked: commit.Author == nil || commit.Author.User == nil || commit.Committer == nil || commit.Committer.User == nil}
+			merge := conflictMerge{Commit: sha}
 			if commit.Author != nil && commit.Author.User != nil {
 				merge.Author = commit.Author.User.Login
 			}

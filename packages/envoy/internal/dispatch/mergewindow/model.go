@@ -55,12 +55,11 @@ type Approval struct {
 
 // conflictMerge is a merge the base lacks with at least one parent the base holds, at any position.
 // It has more than two parents, or its clean re-merge conflicts or writes another tree.
-// Commit names the merge. Author and Committer are its linked GitHub logins as GitHub gives them;
-// approvalRefusal compares them through normalizedLogin. Unlinked says either actor has no linked
-// account, which refuses an approval rather than leaving readiness unread.
+// Commit names the merge. Author and Committer are its linked GitHub logins as GitHub gives them,
+// "" where GitHub links that actor to no account, which refuses an approval rather than leaving
+// readiness unread; approvalRefusal compares them through normalizedLogin.
 type conflictMerge struct {
 	Commit, Author, Committer string
-	Unlinked                  bool
 }
 
 // StackPlace is a pull request's GitHub stack and that stack's trunk branch.

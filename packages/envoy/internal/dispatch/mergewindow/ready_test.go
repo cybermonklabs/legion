@@ -30,8 +30,8 @@ func TestReadyPullRequest(t *testing.T) {
 	approved := PullRequest{Number: 7, Head: head, FactsHead: head, BaseRef: "main", ChecksHead: head, PassedChecks: passedBut(""),
 		Approvals: []Approval{{Reviewer: "alice", Commit: head, Proof: Readiness{Ready: true}}}}
 	const merge = "1234567890abcdef"
-	madeBy := func(p *PullRequest, author, committer string, unlinked bool) {
-		reason := approvalRefusal(conflictMerge{Commit: merge, Author: author, Committer: committer, Unlinked: unlinked}, p.Approvals[0])
+	madeBy := func(p *PullRequest, author, committer string) {
+		reason := approvalRefusal(conflictMerge{Commit: merge, Author: author, Committer: committer}, p.Approvals[0])
 		p.Approvals[0].Proof = Readiness{Ready: reason == "", Reason: reason}
 	}
 	rows := []struct {
@@ -75,20 +75,20 @@ func TestReadyPullRequest(t *testing.T) {
 		{"not queued, its queue place unread, not approved", func(p *PullRequest) { p.Approvals = nil; p.Unread = []string{"queue"} }, false, "the queue of #7"},
 		{"queued, draft, its queue place unread", func(p *PullRequest) { p.Queued = true; p.Draft = true; p.Unread = []string{"queue"} }, false, "the queue of #7"},
 		{"queued, queue head differs from head, not approved", func(p *PullRequest) { p.Queued = true; p.Approvals = nil; p.QueueHead = "old" }, false, "the queue of #7"},
-		{"conflict merge author approves", func(p *PullRequest) { madeBy(p, "ALICE", "carol", false) }, false, ""},
+		{"conflict merge author approves", func(p *PullRequest) { madeBy(p, "ALICE", "carol") }, false, ""},
 		{"conflict merge committer app approves", func(p *PullRequest) {
 			p.Approvals[0].Reviewer = "legion-implementer"
-			madeBy(p, "carol", "Legion-Implementer[bot]", false)
+			madeBy(p, "carol", "Legion-Implementer[bot]")
 		}, false, ""},
-		{"conflict merge another account approves", func(p *PullRequest) { madeBy(p, "bob", "carol", false) }, true, ""},
-		{"conflict merge unlinked author", func(p *PullRequest) { madeBy(p, "", "carol", true) }, false, ""},
-		{"conflict merge unlinked committer", func(p *PullRequest) { madeBy(p, "carol", "", true) }, false, ""},
+		{"conflict merge another account approves", func(p *PullRequest) { madeBy(p, "bob", "carol") }, true, ""},
+		{"conflict merge unlinked author", func(p *PullRequest) { madeBy(p, "", "carol") }, false, ""},
+		{"conflict merge unlinked committer", func(p *PullRequest) { madeBy(p, "carol", "") }, false, ""},
 		{"conflict merge another head approval counts", func(p *PullRequest) {
-			madeBy(p, "alice", "carol", false)
+			madeBy(p, "alice", "carol")
 			p.Approvals = append(p.Approvals, Approval{Reviewer: "bob", Commit: head, Proof: Readiness{Ready: true}})
 		}, true, ""},
 		{"conflict merge carried approval counts", func(p *PullRequest) {
-			madeBy(p, "alice", "carol", false)
+			madeBy(p, "alice", "carol")
 			p.Approvals = append(p.Approvals, Approval{Reviewer: "bob", Commit: older, Proof: Readiness{Ready: true}})
 		}, true, ""},
 		{"carried approval listed before a head approval", func(p *PullRequest) {
