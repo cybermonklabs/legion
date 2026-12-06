@@ -160,8 +160,8 @@
 # a ground that holds nothing any more is a ground nobody reads again. An entry naming a file
 # the tree does not hold admits nothing, and is left alone. The sweep walks the tree with
 # workflow_paths.walk, which skips .git, .jj, node_modules, .venv and vendor. This sweep skips
-# two more things itself: .legion (Legion's per-issue run data, which a working tree may still
-# carry) and this check's own two files, whose text names the registry to find it.
+# generated workspace data (.legion and .codegraph) and this check's own two files, whose text
+# names the registry to find it.
 #
 # Files are discovered by walking the tree, not by asking git, so an unsnapshotted change cannot
 # read green locally.
@@ -324,9 +324,9 @@ WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
 # pin's row is read through ci_images.upstream_go, as rule 7 reads it.
 BUN_REPOSITORY = "oven/bun"
 MIRROR = "mirror.gcr.io"
-# The directories workflow_paths.walk skips (.git, .jj, node_modules, .venv, vendor) are every
-# directory this sweep skips but one, and this set holds that one.
-SWEEP_SKIP_DIRS = {".legion"}
+# Generated workspace data is not CI source. In particular, reading a CodeGraph database as
+# source can exhaust the process's memory.
+SWEEP_SKIP_DIRS = {".legion", ".codegraph"}
 SELF = {".github/scripts/check-ci-images.sh", ".github/scripts/check-ci-images.test.sh"}
 ACCEPT = ",".join(
     (
