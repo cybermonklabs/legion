@@ -24,7 +24,8 @@ import (
 //     DISPATCH_TEST_DATABASE_URL's is.
 //   - sessionTitlesScaleNewestEnv is production's newest event id on the day of the run, read
 //     through GET /api/v1/events/log. The floor of events each run loads is the larger of
-//     sessionTitlesScaleMinEvents and 1.25 times it (the historical release's scale contract, R4).
+//     sessionTitlesScaleMinEvents and 1.25 times it (R4 of the scale contract of the release
+//     that carries session_titles).
 //   - sessionTitlesScaleSessionsEnv lists the session counts of the runs, space-separated; one
 //     run for each, the events spread evenly over that many sessions.
 //   - sessionTitlesScaleLoadEnv is the negative control's alone: each run loads this many events

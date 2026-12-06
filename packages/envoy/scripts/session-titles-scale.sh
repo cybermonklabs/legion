@@ -3,8 +3,8 @@
 #
 # Times what the first boot of the release that carries session_titles does before it listens, on a
 # store larger than production's (R4 of that release's scale contract). That release is the one
-# whose last migration is 20261117100016; its four session-title migrations are 20261117100008,
-# 20261117100010, 20261117100015 and 20261117100016. The timed span applies those four with
+# whose last migration is 20261117100016; the four migrations the timed span applies are
+# 20261117100008, 20261117100010, 20261117100015 and 20261117100016. It applies them with
 # store.MigrateThrough at 20261117100016, which runs the same internal runner as the boot's
 # store.Migrate, stopped at that version, then runs store.FillSessionTitles; the span must end
 # within 60 s. Before the span each run applies every shipped migration up to 20261117100016 but
