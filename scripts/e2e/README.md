@@ -333,11 +333,12 @@ Each item below names a script, then what it proves.
 
 - `ci-results-push.sh`
 
-  live push driver for `.github/workflows/ci-results.yaml`: pushes a temporary two-segment probe branch (`probe/ci-results-<UTC stamp>-<random>`) to `cybermonklabs/legion` with `.dispatch/spec/probe-ci-results.yaml` and a scenario patch, watches the run, reads results back from Dispatch under the operator's own session (`bun packages/envoy-client/bin/dispatch.ts results`), checks both the run log and its downloaded archive recursively for any private form of `CI_RESULTS_CONFIG` or tailnet leak, and deletes the temporary branch on exit.
-  Scenarios: `leak-planted` (control, run first), `pass`, `bypass`, `fail-one`, `skip-one`, `delete-one`, `two-legs-b-fails`, `rerun-failed`, `cancel`, `other-commit`, `issue-route` (requires `--probe-issue <KEY>`), `secret-unset`, `debug-rerun`, `model-fail`, `deep-fail`, and `deep-pass`.
-  Requires `--config <file>` outside the checkout holding the nine-member `CI_RESULTS_CONFIG` JSON object checked by `.github/scripts/ci-results-private-forms.sh --check`, the operator's own `gh` login and Dispatch session credential, and optionally `--broker-logs '<command>'`.
-  It pushes temporary branches to GitHub and deletes them on exit;
-  results are recorded under `scripts/e2e/ci-results-push/RESULTS.md`
+  live driver for the CI-results pair, `.github/workflows/ci-results-push.yaml` and main's `.github/workflows/ci-results.yaml`, which its one job calls: each scenario pushes a probe commit of the checkout's `HEAD` to a temporary branch of `cybermonklabs/legion` (`probe/ci-results-<UTC stamp>-<random>`), waits for the push run and for Dispatch's read of it, and prints the read (recorded, or refused with its code and reason), the results at the commit (`bun packages/envoy-client/bin/dispatch.ts results`) and a check of the run's log, log archive and jobs for the name of the secret the old design read and for a tailnet's names.
+  Scenarios: `leak-planted` (the control, run first), `pass`, `fail-one`, `skip-one`, `delete-one`, `cancel`, `branch-workflow`, `caller-two-jobs`, `debug-rerun`, `model-fail`, `deep-fail` and `deep-pass`;
+  the last three need job `formal-models` in main's `ci-results.yaml`.
+  Requires `--project <KEY>`, the Dispatch project whose default repository is `cybermonklabs/legion`, the operator's own `gh` login and Dispatch session, and `git`, `gh`, `jq`, `bun` and `unzip`.
+  It deletes the probe branch, its worktree and its temporary directory on exit;
+  each `row:` line it prints goes into `scripts/e2e/ci-results-push/RESULTS.md`
 
 - `child-adoption.sh`
 
@@ -2416,23 +2417,51 @@ git -C <checkout> worktree remove --force "$TMPDIR/<head tree>"
 ## ci-results-push.sh
 
 ```sh
-scripts/e2e/ci-results-push.sh --config <file> [--probe-issue <KEY>] [--broker-logs '<command>'] <scenario>
+scripts/e2e/ci-results-push.sh --project <KEY> <scenario>
 ```
 
-Drives `.github/workflows/ci-results.yaml` on GitHub Actions by pushing a temporary two-segment probe branch (`probe/ci-results-<UTC stamp>-<random>`) from a clean worktree at `HEAD`, waiting for the push run (`gh run list` then `gh run watch`), reading results back from Dispatch through `bun packages/envoy-client/bin/dispatch.ts`, checking the run's log and unpacked log archive recursively for any private form of `CI_RESULTS_CONFIG`, `.ts.net` name, or `tailscale status` key, and deleting the temporary probe branch on exit.
+Drives the CI-results pair on GitHub Actions: `.github/workflows/ci-results-push.yaml`, the push's caller, whose one job calls main's `.github/workflows/ci-results.yaml`.
+Each scenario makes a detached worktree of the checkout's `HEAD` in a temporary directory, makes the probe commit's `.dispatch/spec` hold the scenario's probe spec files from `scripts/e2e/ci-results-push/` alone, applies the scenario's change, commits there with no local branch and pushes `HEAD` to `probe/ci-results-<UTC stamp>-<random>`.
+So a run's results are the probe's checks, whatever spec files main holds that day.
+It finds the push run of `ci-results-push.yaml` at the commit (`gh run list`, every 5 s for at most 180 s) and watches it (`gh run watch`), then waits for Dispatch's read of that run and attempt (`bun packages/envoy-client/bin/dispatch.ts results --project <KEY> --commit <sha> --reads --json`, every 15 s for at most 600 s):
+Dispatch reads a run on GitHub's `workflow_run` event, and its reconcile pass reads within about 5 minutes a run the event missed.
+For each attempt it prints `run <id> attempt <n> at <sha>: <conclusion>`, the read (`read: recorded, <n> results` or `read: refused, <code>: <reason>`), the results at the commit as a Markdown table (or `no result: Dispatch holds no result at <sha>`), the log check and a `row:` line for `scripts/e2e/ci-results-push/RESULTS.md`.
+Then it prints a `FAIL:` line for each unmet expectation and `scenario <name>: PASS` or `scenario <name>: FAIL`.
+On exit it deletes the probe branch it pushed, the worktree and the temporary directory.
+
+The log check reads each attempt the driver caused: its log (`gh run view --log`), its log archive, unpacked and walked recursively, and its jobs.
+It counts the lines that hold `CI_RESULTS_CONFIG`, the name of the repository secret the old design read, a `.ts.net` name or a key of `tailscale status` (`CurrentTailnet`, `MagicDNSSuffix`), and the steps named for tailscale or a tailnet;
+any hit fails the scenario.
+A log with no line, an archive with no file or a jobs read with no job is `UNKNOWN`.
 
 Required operator inputs:
 
-- `--config <file>` — path outside the checkout holding the nine-member `CI_RESULTS_CONFIG` JSON object validated by `.github/scripts/ci-results-private-forms.sh --check`; the script exits 2 before doing anything if the file is missing, lies inside the checkout, or fails `--check`.
+- `--project <KEY>` — the Dispatch project whose default repository is `cybermonklabs/legion`, which Dispatch records its reads and their results under; the driver names no project of its own and prints the key in no row.
 
-- The operator's own `gh` authentication (push access, Actions log/archive read, rerun, cancel) and Dispatch session credential for `bun packages/envoy-client/bin/dispatch.ts results`.
+- The operator's own `gh` authentication (push, Actions read, rerun, cancel and branch delete) and own Dispatch session, the environment the checkout's `bun packages/envoy-client/bin/dispatch.ts` reads; they are the only credentials.
 
-- `--probe-issue <KEY>` — required only for `issue-route`; must match `<project>-<digits>` for the config's `project`.
+- `git`, `gh`, `jq`, `bun` and `unzip`.
 
-- `--broker-logs '<command>'` — optional shell command printing the broker's log lines of the last hour on stdout; when omitted, each run prints `proxy line: UNKNOWN: the broker's log could not be read (no --broker-logs command was given)`.
+Spec files: go is `probe-ci-results.yaml` (the three go checks of job `go-checks`), models is `probe-models.yaml` (`probe-ci-results-fixture-mutex`, selector `fixture mutex`) and fuzz is `probe-fuzz.yaml` (`probe-ci-results-airlock-go-agrees`, selector `airlock goAgrees`, whose Go comparison fuzzes); the last two name job `formal-models`.
+Each caller variant is an edit of the probe commit's own `ci-results-push.yaml` around its one line `uses: cybermonklabs/legion/.github/workflows/ci-results.yaml@main`, and the driver exits 2 before any edit where the file holds no such line or more than one.
 
-Scenarios: `leak-planted` (control, run first: must hit 3 of 3 planted markers in both the log and its archive), `pass` (also prints `check_run_id claim type: <type>`), `bypass`, `fail-one`, `skip-one`, `delete-one`, `two-legs-b-fails`, `rerun-failed`, `cancel`, `other-commit`, `issue-route`, `secret-unset`, `debug-rerun`, `model-fail`, `deep-fail`, and `deep-pass` (pushes a second commit on the same branch to verify Go fuzz corpus restore).
-Exit status: 0 scenario and log check passed; 1 scenario failed, log check found a leak, or a required observation was `UNKNOWN`; 2 usage error, refused config, invalid flag, or absent `tests/models/manifest.json` for model scenarios.
+| scenario | spec files | change | expects, beyond a recorded read and a clean log check |
+| :--- | :--- | :--- | :--- |
+| `leak-planted` (the control, run first) | go | the caller gets a second job whose step `tailnet (planted)` echoes `CI_RESULTS_CONFIG=planted-<16 random hex>`, `https://example-tailnet.ts.net/` and a `MagicDNSSuffix` line | the read refused `CALLER_SHAPE_REFUSED`, no result, and each planted line in the log and in the archive and the planted step among the jobs' steps |
+| `pass` | go | none | the run succeeds and each go check passes |
+| `fail-one` | go | `fail-one.patch` | `probe-ci-results-kind-string` fails and the other two pass |
+| `skip-one` | go | `skip-one.patch` | no result of `probe-ci-results-kind-string`, and the other two pass |
+| `delete-one` | go | `delete-one.patch` | as `skip-one` |
+| `cancel` | go | none; the driver cancels the run once it is in progress | the run cancelled, a read of any outcome, and no result |
+| `branch-workflow` | go | the caller calls the branch's own `./.github/workflows/ci-results.yaml` | the read refused `CALL_NOT_MAINS`, and no result |
+| `caller-two-jobs` | go | the caller gets a second job | the read refused `CALLER_SHAPE_REFUSED`, and no result |
+| `debug-rerun` | go | none; once attempt 1 is read, `gh run rerun --debug` | each go check passes in attempt 1 and in attempt 2, attempt 1's results stay, and attempt 2's log and archive hold the runner's debug lines and `runner-diagnostic-logs` |
+| `model-fail` | models | two pushes to one branch: none, then the fault of `fixture` that violates `mutex`, whose patch `tests/models/manifest.json` names | run 1 succeeds and the check passes; run 2 fails and the check fails |
+| `deep-fail` | models | the caller passes `depth: deep`, and the same fault | the run fails, the check fails, and the log's copy of the step summary names `fixture` / `mutex` as `FAIL` |
+| `deep-pass` | models and fuzz | the caller passes `depth: deep`; once run 1 is read, an empty second commit | both runs succeed and both checks pass in each, run 1's summary names no failure, and run 2's log restores the fuzz corpus run 1 saved and names its size |
+
+`model-fail`, `deep-fail` and `deep-pass` need job `formal-models` in main's copy of `ci-results.yaml`.
+Exit status: 0 the scenario met every expectation; 1 an expectation failed or a required observation was `UNKNOWN`; 2 usage error or missing prerequisite.
 
 ## child-adoption.sh
 

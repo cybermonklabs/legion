@@ -1,0 +1,22 @@
+---
+type: requirement
+id: probe-ci-results-models-pass
+kind: property
+text:
+  - The fixture lock model never lets both participants hold the lock at the same time.
+---
+type: check
+id: probe-ci-results-fixture-mutex
+serves: probe-ci-results-models-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: fixture mutex
+  job: formal-models
+claim: At most one participant holds the fixture lock at any time.
+procedure_text:
+  - From the repository root, build the models command of the tools module and run it on the fixture model.
+  - Read the verdict of the mutex property.
+failing_example:
+  - Both participants hold the lock because acquisition does not check for a holder.

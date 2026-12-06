@@ -543,7 +543,7 @@
     },
     {
       "script": "ci-results-push.sh",
-      "needs": "the operator's own gh, which pushes, reruns, cancels and deletes probe branches of cybermonklabs/legion and reads their runs and log archives, and the operator's own Dispatch session for the checkout's bun packages/envoy-client/bin/dispatch.ts; a file outside the checkout holding the nine-member CI_RESULTS_CONFIG object (--config), the secret ci-results.yaml reads set on the repository, the secrets broker's result entries and the tailnet grant those runs need, and git, jq, bun, unzip and python3; issue-route also needs a probe issue key (--probe-issue)"
+      "needs": "the operator's own gh, which pushes, reruns, cancels and deletes probe branches of cybermonklabs/legion and reads their runs, log archives and jobs, and the operator's own Dispatch session, which the checkout's bun packages/envoy-client/bin/dispatch.ts reads; --project, the Dispatch project whose default repository is cybermonklabs/legion, with the production Dispatch reading that repository's CI-results runs with its own GitHub App; and git, gh, jq, bun and unzip. model-fail, deep-fail and deep-pass also need the job formal-models in main's copy of ci-results.yaml"
     },
     {
       "script": "share-volumes-kind.sh",

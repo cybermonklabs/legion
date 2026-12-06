@@ -1,0 +1,22 @@
+---
+type: requirement
+id: probe-ci-results-fuzz-pass
+kind: property
+text:
+  - The Go airlock and its model make the same decisions on the comparison cases and on fuzzed requests.
+---
+type: check
+id: probe-ci-results-airlock-go-agrees
+serves: probe-ci-results-fuzz-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock goAgrees
+  job: formal-models
+claim: The Go airlock and its model agree on each comparison case and each fuzzed request.
+procedure_text:
+  - From the repository root, build the models command of the tools module and run it on the airlock model.
+  - Read the verdict of the property that compares the Go implementation with the model.
+failing_example:
+  - The Go implementation accepts a tunnel on a port that the model refuses.
