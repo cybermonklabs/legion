@@ -59,7 +59,8 @@ func SingleConnection(t testing.TB, database *store.Store) *store.Store {
 // configuration (store.Pool.Leases, store.Pool.Listener) are traced too. Only the code under test
 // is given it, so everything tracer sees is that code's. pgx reports one query start per statement
 // sent on its own and one batch start per batch, whatever that batch holds, so a tracer that also
-// implements pgx.BatchTracer counts a read's round trips.
+// implements pgx.BatchTracer sees each batch, and what it counts of one is its own:
+// StatementCounter and StatementRecorder below count each statement of a batch.
 func Traced(t testing.TB, pool *store.Pool, tracer pgx.QueryTracer, params map[string]string) *store.Pool {
 	t.Helper()
 	return reopenedPool(t, pool, func(config *pgxpool.Config) {

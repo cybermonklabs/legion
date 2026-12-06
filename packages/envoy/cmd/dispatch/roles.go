@@ -80,8 +80,7 @@ var jobs = [...]struct {
 	name    string
 	roles   roles.Set
 	callers []string
-	// duties are the database lease and hold names, not pool reservations. A durable intake's
-	// come from the package that holds them (delivery.IntakeDuties, legion.Duties), as its callers do.
+	// duties are the database lease and hold names, not pool reservations.
 	duties []string
 }{
 	jobListenerHub:                    {"listener hub", roles.All, nil, nil},

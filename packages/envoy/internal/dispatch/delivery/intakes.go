@@ -65,7 +65,7 @@ func IntakeLeaseCallers() []string {
 
 // DurableDuties returns the database lease and hold of one durable intake, in that order: the
 // consumer lease a take-over of the durable runs under (consumerLease) and the durable's hold
-// (intakeHoldName). cmd/dispatch's jobs table reads them from here.
+// (intakeHoldName).
 func DurableDuties(durable string) []string {
 	return []string{consumerLease(durable), intakeHoldName(durable)}
 }
