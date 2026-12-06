@@ -39,7 +39,7 @@ const blockRefsReaderHold = 30 * time.Second
 // deadline in the runner shorter than 30 s would end the wait and fail this test through
 // Migrate's error. The test does not hold the reader for the drop's whole 120 s: that nothing ends
 // the wait between 30 s and 120 s is read from the code. The boot's context is the one main
-// (cmd/dispatch/main.go) makes with signal.NotifyContext, which carries no deadline, and main
+// (cmd/dispatch/startup_preflight.go) makes with signal.NotifyContext, which carries no deadline, and main
 // hands it to database.Migrate(ctx) with none added. Migrate and migrate (store.go) add none. The
 // one context.WithTimeout in store.go, closeBounded's, bounds only the
 // close of a connection. pgmigrate's bound only a diagnosis of the holders after a lock timeout
