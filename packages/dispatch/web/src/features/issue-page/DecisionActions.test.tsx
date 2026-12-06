@@ -1145,6 +1145,72 @@ test("unknown outcome: a kept Change stays kept in the tab while its Send reads 
   }
 });
 
+// A kept Change the reader sends again from Pending changes while its line's Send reads the
+// document goes out there, under its own key, and the line's Send then sends nothing once the
+// read answers: the reader's own act on that write stands, and the Change is posted once.
+test("unknown outcome: a kept Change retried from Pending changes while its Send reads the document goes out once", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    // Page 1: the Change goes out, and Dispatch never answers it.
+    const before = signedInClient();
+    before.setQueryData(["decisions", KEY], read);
+    const first = render(changePage(before));
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    try {
+      await sendChange(CHANGE_INPUT.body);
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      key = posted.mock.calls[0]?.[2].key ?? "";
+      kept = keptWriteOf(key);
+    } finally {
+      first.unmount();
+      writesOf(before).clear();
+    }
+
+    // Page 2, after the reload: the kept Change's Send pressed while the spec's text read is held,
+    // then Retry pressed on the Pending changes row of that write.
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(changePage(client));
+    try {
+      const user = userEvent.setup();
+      const note = await screen.findByText(ANSWER_LINES.change_not_confirmed);
+      const line = note.parentElement as HTMLElement;
+      const reread = Promise.withResolvers<ArtifactText>();
+      documentText.mockImplementation(() => reread.promise);
+      const reads = documentText.mock.calls.length;
+      await user.click(within(line).getByRole("button", { name: CONTROL_LABELS.send_change }));
+      await waitFor(() => expect(documentText.mock.calls.length).toBeGreaterThan(reads));
+      const landed = Promise.withResolvers<Comment>();
+      posted.mockImplementation(() => landed.promise);
+      const corner = screen.getByTestId("pending-writes");
+      await user.click(within(corner).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+      expect(posted.mock.calls[1]?.[2].key).toBe(key);
+
+      await act(async () => reread.resolve(artifactTextOf(DOCUMENT_TEXT)));
+      await act(async () => landed.resolve({} as Comment));
+      await waitFor(() => expect(writes.rows().some((row) => row.key === key)).toBe(false));
+      expect(
+        writes.rows(),
+        "the kept Change's Send posted the Change again beside the reader's Retry"
+      ).toEqual([]);
+      expect(
+        posted.mock.calls.map((call) => call[2].key),
+        "a comment went out under a new key beside the reader's Retry"
+      ).toEqual([key, key]);
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+  }
+});
+
 // The form's Send reads the document before its comment goes out, and a kept Change's Send holds
 // while it does, as every Send of the decision holds while any of them is out: the reader cannot
 // post the kept Change beside the form's, and only the form's words go out.

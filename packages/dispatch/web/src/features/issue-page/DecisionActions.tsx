@@ -47,7 +47,7 @@ import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { type KeptSurfaceWrite, useKeyedWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { useNoteOwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
@@ -282,14 +282,18 @@ function DecisionControls({
     },
   });
   const { kept } = send;
+  // The kept Change the store shows at the newest render, which a Send reads once its anchor read
+  // answers (`sendChange`'s `replacing`).
+  const keptRef = useRef(kept);
+  keptRef.current = kept;
   // What a kept Change carried, read back from the request it was kept as; none where that
   // request is not a Change's. Its Send posts the words again under an anchor read anew.
   const keptInput = kept === undefined ? undefined : changeInputOf(kept.body);
   // Whether a Send is reading the text of the document the decision's block stands in, which it
   // does before its comment goes out (`sendChange`).
   const [reading, setReading] = useState(false);
-  // Holds every Send while a Send's read, this surface's press or any kept Change of this
-  // decision is out (`keptPending`).
+  // Holds every Send, and a kept Change's Discard, while a Send's read, this surface's press or
+  // any kept Change of this decision is out (`keptPending`).
   const pending = reading || send.isPending || send.keptPending;
   /**
    * Posts `body` as a Change; `sent` runs once it lands. Which of the quote's places in the
@@ -298,14 +302,23 @@ function DecisionControls({
    * the read failed - the anchor names no place: Dispatch takes it where the quote stands once and
    * refuses it where the quote stands more than once, which the form says with the draft kept.
    * `undefined` for a decision with no words to anchor on (`quote`), which draws no Change.
+   * `replacing` is the kept Change the new one stands for. Once the anchor is read, the new one
+   * goes only while that write is still the kept Change the store shows, and the kept one goes
+   * then, in the same turn as the send and right before it, so the tab holds a record of the
+   * Change all the while the read is out. Where the reader retried or discarded that write from
+   * Pending changes while the read was out, nothing is sent: the reader's own act on it stands.
    */
   const sendChange =
     quote === undefined
       ? undefined
-      : (body: string, sent?: () => void) => {
+      : (body: string, sent?: () => void, replacing?: KeptSurfaceWrite) => {
           setReading(true);
           void readChangeAnchor(queryClient, decision, documentId, quote).then((anchor) => {
             setReading(false);
+            if (replacing !== undefined) {
+              if (keptRef.current?.id !== replacing.id) return;
+              replacing.discard();
+            }
             send.mutate({ anchor, body }, sent === undefined ? undefined : { onSuccess: sent });
           });
         };
@@ -366,7 +379,8 @@ function DecisionControls({
         // One sentence, as every answer of the page is (R22): not sent, with Retry, which sends
         // what never went out; or not confirmed, with Send, a new comment, since the first may
         // have been posted. A line a reader acts on, as the open form is, so its controls take
-        // the tab order while it is drawn.
+        // the tab order while it is drawn. Its Discard holds as its Send does, so a Change whose
+        // replacement is about to go out is never discarded.
         <div
           className="flex min-w-0 flex-wrap items-baseline gap-2"
           role={kept.alert ? "alert" : undefined}
@@ -385,11 +399,12 @@ function DecisionControls({
               className={lineButton}
               disabled={pending}
               onClick={() => {
-                // The new comment stands for the kept one, which goes as it is sent, and is
-                // anchored over the document as it is now, as the form's is; how the send ends
-                // is the form's to say, as its own send's is.
-                kept.discard();
-                sendChange(keptInput.body);
+                // The new comment stands for the kept one, which goes only once the anchor is
+                // read, as the new comment is sent, and only while it is still the kept Change
+                // (`replacing`), so the tab keeps one record of the Change all along; the new
+                // comment is anchored over the document as it is now, as the form's is, and how
+                // the send ends is the form's to say, as its own send's is.
+                sendChange(keptInput.body, undefined, kept);
               }}
               type="button"
               {...pageChrome}
@@ -397,7 +412,13 @@ function DecisionControls({
               {CONTROL_LABELS.send_change}
             </button>
           )}
-          <button className={lineButton} onClick={kept.discard} type="button" {...pageChrome}>
+          <button
+            className={lineButton}
+            disabled={pending}
+            onClick={kept.discard}
+            type="button"
+            {...pageChrome}
+          >
             {DISCARD_LABEL}
           </button>
         </div>

@@ -187,14 +187,20 @@ export interface CardKeepAct {
 
 /** A Change of the decision a reload ended without Dispatch's verdict, which the card takes up
  *  from Pending changes while it is drawn (`KeyedWriteResult.kept`), with the reader's words it
- *  carried (`body`), which its Send posts again as a new comment; `undefined` where its request
- *  holds none. */
+ *  carried (`body`), which its Send posts again as a new comment; it goes only as that comment is
+ *  sent (`CardChangeAct.change`'s `replacing`). `body` is `undefined` where its request holds
+ *  none. */
 export type CardKeptChange = KeptSurfaceWrite & { readonly body: string | undefined };
 
 /** Change, as the caller makes it. */
 export interface CardChangeAct {
-  /** Sends the change `body`. `sent` runs once the write lands. */
-  readonly change: (body: string, sent: () => void) => void;
+  /** Sends the change `body`. `sent` runs once the write lands. `replacing` is the kept Change
+   *  the new one stands for: once the anchor is read, the new one goes only while that write is
+   *  still the kept Change the store shows, and the kept one goes then, in the same turn as the
+   *  send and right before it, so the tab holds a record of the Change all the while. Where the
+   *  reader retried or discarded that write from Pending changes while the read was out, nothing
+   *  is sent. */
+  readonly change: (body: string, sent: () => void, replacing?: KeptSurfaceWrite) => void;
   readonly error: Error | null;
   /** A Change of this decision a reload kept (`CardKeptChange`); none while nothing is kept. */
   readonly kept?: CardKeptChange;
@@ -461,7 +467,6 @@ export function DecisionCard({
           <ul className="space-y-1 text-sm" data-decision-statements="">
             {decision.links.map((link, index) => (
               <StatementLink
-                // biome-ignore lint/suspicious/noArrayIndexKey: one statement can be tied twice
                 key={`${link.block_id}:${index}`}
                 link={link}
                 marks={marks}
@@ -577,7 +582,10 @@ function DecisionActs({
       {/* A Change a reload kept is the decision's, whether or not its form is open. One that
           was not sent offers Retry under its own key, since nothing of it went out; one Dispatch
           has not confirmed may have been posted, so its Send is a new comment, as the form's is,
-          and the form opens to show how that send goes. */}
+          and the form opens to show how that send goes. The kept Change goes only as the new
+          comment is sent, once its anchor is read, and only while it is still the kept Change;
+          its Discard holds as its Send does, so a Change whose replacement is about to go out is
+          never discarded. */}
       {change?.kept === undefined ? null : (
         <div className="flex flex-wrap items-center gap-3">
           {change.kept.refusal instanceof SendInterruptedError ? (
@@ -602,9 +610,8 @@ function DecisionActs({
                   onClick={() => {
                     const kept = change.kept;
                     if (kept?.body === undefined) return;
-                    kept.discard();
                     setChanging(true);
-                    change.change(kept.body, () => setChanging(false));
+                    change.change(kept.body, () => setChanging(false), kept);
                   }}
                   type="button"
                   {...marks?.pageChrome}
@@ -616,6 +623,7 @@ function DecisionActs({
           )}
           <button
             className={tones.secondary}
+            disabled={change.pending}
             onClick={change.kept.discard}
             type="button"
             {...marks?.pageChrome}

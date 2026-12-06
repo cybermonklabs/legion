@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
@@ -38,7 +38,11 @@ import { DECISION_ACT_WORDS } from "./decision-card-words";
  * `undefined` for a decision whose headings are all it holds, which has no words to anchor on. It
  * is made from its request alone, so the store keeps it from the press, and it is the
  * decision's (`change:<decision address>`): a card drawn for the decision after a reload takes
- * up a Change the reload ended without Dispatch's verdict (`CardChangeAct.kept`).
+ * up a Change the reload ended without Dispatch's verdict (`CardChangeAct.kept`). A Send that
+ * stands for that kept Change (`replacing`) sends only while it is still the kept Change once the
+ * send's read is done, and the kept one goes then, right before the new comment goes out, so the
+ * tab holds a record of the Change all the while the read is out; one the reader retried or
+ * discarded from Pending changes meanwhile sends nothing.
  */
 export function useDecisionWrites({
   decision,
@@ -92,19 +96,27 @@ export function useDecisionWrites({
     ...changeWrite(issueKey, documentId, decision.ref),
   });
   // Whether the send is reading the text of the document the decision's block stands in, which it
-  // does before the comment goes out: Send change is off while it does, as it is while the comment
-  // is out.
+  // does before the comment goes out: Send change and a kept Change's Discard are off while it
+  // does, as they are while the comment is out.
   const [reading, setReading] = useState(false);
   const { kept } = send;
+  // The kept Change the store shows at the newest render, which the send reads once its anchor
+  // read answers (`CardChangeAct.change`'s `replacing`).
+  const keptRef = useRef(kept);
+  keptRef.current = kept;
   return {
     change:
       quote === undefined
         ? undefined
         : {
-            change: (body, sent) => {
+            change: (body, sent, replacing) => {
               setReading(true);
               void readChangeAnchor(queryClient, decision, documentId, quote).then((anchor) => {
                 setReading(false);
+                if (replacing !== undefined) {
+                  if (keptRef.current?.id !== replacing.id) return;
+                  replacing.discard();
+                }
                 send.mutate({ anchor, body }, { onSuccess: sent });
               });
             },

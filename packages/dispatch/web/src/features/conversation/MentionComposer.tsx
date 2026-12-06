@@ -1050,7 +1050,6 @@ export function MentionComposer({
     [owner.kind, seedMentions]
   );
   const seededFor = useRef(seedKey);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `seedKey` is the trigger; the draft, the seed and the owner are read as they stand at the change
   useLayoutEffect(() => {
     if (seededFor.current === seedKey) return;
     seededFor.current = seedKey;
@@ -1078,7 +1077,6 @@ export function MentionComposer({
     waitsBesideComment(outgoing.held.refusal)
       ? outgoing.held.id
       : undefined;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the refused save is the trigger; the owner is read as it stands
   useEffect(() => {
     if (changedSave === undefined || owner.kind === "session") return;
     void queryClient.invalidateQueries({ queryKey: commentListKey(owner) });
@@ -1264,7 +1262,6 @@ export function MentionComposer({
   // typed (`keepDraft` in `useKeptDrafts`), so the margin asks for it first: this is what answers.
   // A composer with no name of its own holds no send another surface can send again, so it
   // registers nothing.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the name's hash is its identity; the key array itself is rebuilt by some hosts on every render
   useEffect(() => {
     if (mutationKey === undefined) return;
     return registerComposer({ keepDraft, mutationKey });

@@ -13,8 +13,8 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
-import { answerIssueComments } from "../../__tests__/send-answers";
 import { installResizeObserver } from "../../__tests__/scroll-box";
+import { answerIssueComments } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
   ArtifactText,
@@ -30,6 +30,7 @@ import type {
 import type { StatementWords } from "../decision-card/adapters";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { DecisionCard, DecisionList } from "./DecisionCard";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
@@ -681,6 +682,104 @@ test("a kept Change stays kept in the tab while the card's Send reads the docume
       await act(async () => reread.resolve(answerText()));
       await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
       expect(keptChanges()).toHaveLength(1);
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    documentText.mockRestore();
+  }
+});
+
+// A kept Change the reader discards from Pending changes while the card's Send reads the
+// decision's document again is gone: once the read answers, the card's Send sends nothing and the
+// tab keeps no record of the Change, since the reader's own act on that write stands.
+test("a kept Change discarded from Pending changes while the card's Send reads the document sends nothing", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const answerText = (): ArtifactText => ({
+    markdown: words,
+    markdown_tree: displayTree(words),
+    token: "token",
+    unsettled: false,
+    version: 1,
+  });
+  const documentText = spyOn(api, "getArtifactText").mockImplementation(async () => answerText());
+  const card = item({});
+  // Every record of a Change of this decision the tab keeps, which a reload takes up.
+  const keptChanges = () =>
+    Object.keys(window.sessionStorage)
+      .filter((name) => name.startsWith("dispatch.write:"))
+      .map(
+        (name) => JSON.parse(window.sessionStorage.getItem(name) ?? "{}") as { subject?: string }
+      )
+      .filter((record) => record.subject === `change:${card.decision.ref}`);
+  // The card beside the shell's Pending changes, as the issue page draws them.
+  const drawn = (client: QueryClient) =>
+    renderPlain(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <PendingWritesIndicator />
+          <DecisionCard
+            isClosed={false}
+            issueKey="CORE-1"
+            item={card}
+            onSelect={() => {}}
+            selected={false}
+            statementExcerpt={NO_EXCERPT}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+  try {
+    // Page 1: the card's Change goes out, and Dispatch never answers it.
+    const before = signedInClient();
+    const first = drawn(before);
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    try {
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Change" }));
+      await user.type(screen.getByLabelText("Your change", { exact: false }), "Keep one table.");
+      await user.click(screen.getByRole("button", { name: "Send change" }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      key = posted.mock.calls[0]?.[2].key ?? "";
+      kept = keptWriteOf(key);
+    } finally {
+      first.unmount();
+      writesOf(before).clear();
+    }
+
+    // Page 2, after the reload: the kept Change's Send pressed while the document's text read is
+    // held, then Discard pressed on the Pending changes row of that write.
+    const { client, writes } = reloadWith(key, kept);
+    const second = drawn(client);
+    try {
+      const user = userEvent.setup();
+      const send = await screen.findByRole("button", { name: "Send change" });
+      const reread = Promise.withResolvers<ArtifactText>();
+      documentText.mockImplementation(() => reread.promise);
+      const reads = documentText.mock.calls.length;
+      await user.click(send);
+      await waitFor(() => expect(documentText.mock.calls.length).toBeGreaterThan(reads));
+      // The form the Send opened, written in while the read is out, holds its own Send with it.
+      await user.type(screen.getByLabelText("Your change", { exact: false }), "Keep two tables.");
+      const corner = screen.getByTestId("pending-writes");
+      await user.click(within(corner).getByRole("button", { name: "Discard" }));
+      expect(keptChanges()).toHaveLength(0);
+      const formSend = screen.getByRole("button", { name: "Send change" });
+      expect(formSend).toBeDisabled();
+
+      await act(async () => reread.resolve(answerText()));
+      // The read answered: the form's Send is let go, unless the card's Send posted the Change.
+      await waitFor(() => {
+        if (posted.mock.calls[1] === undefined) expect(formSend).toBeEnabled();
+      });
+      expect(
+        posted.mock.calls[1],
+        "the card's Send posted the Change the reader discarded from Pending changes"
+      ).toBeUndefined();
+      expect(keptChanges()).toHaveLength(0);
+      expect(writes.rows()).toEqual([]);
     } finally {
       second.unmount();
       writes.clear();
