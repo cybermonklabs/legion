@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -135,15 +134,6 @@ func (l *latency) add(r reportLine) {
 		l.statuses = map[int]int{}
 	}
 	l.statuses[r.status]++
-}
-
-// nearestRank is the p-th percentile of sorted by nearest rank.
-func nearestRank(sorted []int, p float64) int {
-	if len(sorted) == 0 {
-		return 0
-	}
-	rank := int(math.Ceil(p / 100 * float64(len(sorted))))
-	return sorted[min(max(rank, 1), len(sorted))-1]
 }
 
 // reportRow is one row of the report.

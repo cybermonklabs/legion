@@ -605,7 +605,7 @@ func (s *seeder) appendAskOpenings(ctx context.Context, tx pgx.Tx, issueKey, wha
 				IssueKey: &issue, Type: "ask.opened", Actor: seedActor,
 				Payload: model.NewAskEventPayload(model.Ask{
 					ID: ask.ID, IssueKey: &issue, Author: seedActor, Question: ask.Question, State: "open",
-				}, model.ReferenceChanges{}),
+				}, model.ReferenceChanges{}, ""),
 			}, appended); err != nil {
 				return fmt.Errorf("append the opening of ask %s: %w", ask.ID, err)
 			}

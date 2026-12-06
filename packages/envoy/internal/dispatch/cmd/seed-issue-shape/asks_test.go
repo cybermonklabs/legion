@@ -329,7 +329,7 @@ func (s *seeder) writeAsks(ctx context.Context, tx pgx.Tx, shape Shape, planned 
 				ask.Urgency, row.anchor, approval, ask.BlockID, ask.BlockArtifactID, ask.EditedAt, ask.AskedOf, ask.AskedOfBy, ask.AskedOfAt)
 			if err := s.broker.QueueAppend(b, model.Event{
 				IssueKey: &issue, Type: "ask.opened", Actor: seedActor,
-				Payload: model.NewAskEventPayload(ask, model.ReferenceChanges{}),
+				Payload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""),
 			}, appended); err != nil {
 				return err
 			}
@@ -394,13 +394,13 @@ func (s *seeder) writeAsks(ctx context.Context, tx pgx.Tx, shape Shape, planned 
 			}
 			change = asks.Answered(answer)
 			ask.State, ask.Answer = asks.StateAnswered, &answer
-			payload = model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{})}
+			payload = model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, "")}
 		} else {
 			resolution := model.AskResolution{Kind: "resolved", Reason: "Resolved by the seed.", Actor: seedActor, At: decided}
 			change = asks.Resolved(resolution)
 			ask.State, ask.Resolution = asks.StateResolved, &resolution
 			eventType = "ask.resolved"
-			payload = model.NewAskEventPayload(ask, model.ReferenceChanges{})
+			payload = model.NewAskEventPayload(ask, model.ReferenceChanges{}, "")
 		}
 		held := &graphstore.Uncaused{}
 		change.Who, change.At, change.Held, change.From = who, decided, held, asks.StateOpen
@@ -500,7 +500,7 @@ func (s *seeder) writeApprovalRequests(ctx context.Context, tx pgx.Tx, written [
 				`[{"label": "Approve", "description": ""}, {"label": "Request changes", "description": ""}]`, string(approval))
 			if err := s.broker.QueueAppend(b, model.Event{
 				ArtifactID: &document.id, Type: "ask.opened", Actor: seedActor,
-				Payload: model.NewAskEventPayload(ask, model.ReferenceChanges{}),
+				Payload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""),
 			}, appended); err != nil {
 				return err
 			}
