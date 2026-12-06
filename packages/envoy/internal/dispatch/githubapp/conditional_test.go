@@ -44,11 +44,11 @@ func newETagGitHub(t *testing.T, options ...Option) (*Client, *etagGitHub) {
 	f := &etagGitHub{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /app/installations/{id}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"id":%s,"permissions":{"contents":"read","metadata":"read"}}`, r.PathValue("id"))
+		_, _ = fmt.Fprintf(w, `{"id":%s,"permissions":{"contents":"read","metadata":"read"}}`, r.PathValue("id"))
 	})
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprintf(w, `{"token":"ghs_etag_%s","expires_at":%q,"permissions":{"contents":"read","metadata":"read"}}`,
+		_, _ = fmt.Fprintf(w, `{"token":"ghs_etag_%s","expires_at":%q,"permissions":{"contents":"read","metadata":"read"}}`,
 			r.PathValue("id"), time.Now().Add(time.Hour).Format(time.RFC3339))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{ref}", func(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +93,7 @@ func (f *etagGitHub) answer(w http.ResponseWriter, r *http.Request, body string)
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	fmt.Fprint(w, body)
+	_, _ = fmt.Fprint(w, body)
 }
 
 // requests is every GET the stand-in answered so far, in order.

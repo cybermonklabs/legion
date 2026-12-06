@@ -237,7 +237,7 @@ func (r *ConditionalReads) held(key string) (keptAnswer, bool) {
 // connection goes back to the pool.
 func (r *ConditionalReads) replay(request *http.Request, notModified *http.Response, held keptAnswer) *http.Response {
 	_, _ = io.Copy(io.Discard, notModified.Body)
-	notModified.Body.Close()
+	_ = notModified.Body.Close()
 	for name, values := range notModified.Header {
 		if name == "Content-Length" || held.uncompressed && (name == "Content-Encoding" || name == "Content-Range") {
 			continue
@@ -286,7 +286,7 @@ func (r *ConditionalReads) keep(key string, response *http.Response) *http.Respo
 		}{io.MultiReader(bytes.NewReader(body), rest), response.Body}
 		return response
 	}
-	response.Body.Close()
+	_ = response.Body.Close()
 	kept := r.store(key, keptAnswer{etag: etag, header: response.Header, body: body, uncompressed: response.Uncompressed})
 	r.note(false)
 	response.Body = io.NopCloser(bytes.NewReader(kept))

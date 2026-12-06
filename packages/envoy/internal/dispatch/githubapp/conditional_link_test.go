@@ -402,11 +402,11 @@ func newLinkGitHub(t *testing.T) (*Client, *linkGitHub) {
 	f := &linkGitHub{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /app/installations/{id}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"id":%s,"permissions":{"contents":"read","metadata":"read"}}`, r.PathValue("id"))
+		_, _ = fmt.Fprintf(w, `{"id":%s,"permissions":{"contents":"read","metadata":"read"}}`, r.PathValue("id"))
 	})
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprintf(w, `{"token":"ghs_link_%s","expires_at":%q,"permissions":{"contents":"read","metadata":"read"}}`,
+		_, _ = fmt.Fprintf(w, `{"token":"ghs_link_%s","expires_at":%q,"permissions":{"contents":"read","metadata":"read"}}`,
 			r.PathValue("id"), time.Now().Add(time.Hour).Format(time.RFC3339))
 	})
 	for _, repository := range []string{"/repos/acme/widgets", "/repositories/42"} {
@@ -559,7 +559,7 @@ func (f *linkGitHub) answer(w http.ResponseWriter, r *http.Request, page, body, 
 	if link != "" {
 		w.Header().Set("Link", link)
 	}
-	fmt.Fprint(w, body)
+	_, _ = fmt.Fprint(w, body)
 }
 
 // take is every page the stand-in answered since the last take, in order.
