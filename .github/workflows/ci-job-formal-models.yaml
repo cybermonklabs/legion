@@ -55,7 +55,6 @@ jobs:
         env:
           MODELS_DEPTH: ${{ inputs.depth }}
           MODEL_IDS: ${{ inputs.models }}
-          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           FUZZ_KEY_PREFIX: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-
         run: |
           args=()
@@ -63,12 +62,7 @@ jobs:
             read -r -a ids <<< "$MODEL_IDS"
             for id in "${ids[@]}"; do args+=("--model=$id"); done
           elif [[ "$MODELS_DEPTH" == ci && "$GITHUB_EVENT_NAME" != workflow_dispatch && "$GITHUB_EVENT_NAME" != schedule ]]; then
-            if [[ -n "$MERGE_GROUP_BASE" ]]; then
-              .github/scripts/fetch-depth-if-shallow.sh --depth=1 --no-tags origin "$MERGE_GROUP_BASE"
-              base=$MERGE_GROUP_BASE
-            else
-              base=$(.github/scripts/edited-migrations-base.sh)
-            fi
+            base=$(.github/scripts/edited-migrations-base.sh)
             args+=(--changed-since "$base")
           fi
           models=$("$RUNNER_TEMP/models" select --depth "$MODELS_DEPTH" "${args[@]}")
@@ -191,7 +185,7 @@ jobs:
         with:
           path: ${{ steps.fuzz-cache.outputs.path }}
           key: ${{ steps.fuzz-restore.outputs.cache-primary-key }}
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload

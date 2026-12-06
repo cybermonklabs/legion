@@ -441,8 +441,12 @@ func TestClusteredNatsHubNetworkPolicyWithoutMonitorsOrTailnet(t *testing.T) {
 }
 
 // Google Managed Prometheus scrapes the exporter of each hub pod: the PodMonitoring selects the
-// hub pods by the chart's selector labels, scrapes the exporter's named port every 30 s and drops
-// each consumer series, which TestTheHubsScrapeKeepsNoConsumerSeriesOnEveryRender applies to what
+// hub pods by the chart's selector labels, scrapes the exporter's named port every 30 s, and its
+// metricRelabeling is exactly three rules, in order: a replace that marks each series of the OSS
+// Verify find-index runner's one consumer, ossv-find-builder, with __tmp_kept_consumer, a drop of
+// each consumer series without that mark, and a labeldrop of the mark and consumer_desc.
+// TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAlone applies them to
+// written series and TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAloneOnEveryRender to what
 // the exporter serves.
 func TestClusteredNatsHubPodMonitoring(t *testing.T) {
 	m := runClusteredHub(t, clusteredArgs())
@@ -456,9 +460,19 @@ func TestClusteredNatsHubPodMonitoring(t *testing.T) {
 			"selector": map[string]any{"matchLabels": hubPodLabels},
 			"endpoints": []any{map[string]any{
 				"port": "prom-metrics", "interval": "30s",
-				"metricRelabeling": []any{map[string]any{
-					"action": "drop", "sourceLabels": []any{"__name__"}, "regex": "nats_consumer_.+",
-				}},
+				"metricRelabeling": []any{
+					map[string]any{
+						"action": "replace", "sourceLabels": []any{"__name__", "consumer_name"},
+						"regex":       "nats_consumer_[^;]+;ossv-find-builder",
+						"targetLabel": "__tmp_kept_consumer", "replacement": "kept",
+					},
+					map[string]any{
+						"action": "drop", "sourceLabels": []any{"__name__", "__tmp_kept_consumer"}, "regex": "nats_consumer_.+;",
+					},
+					map[string]any{
+						"action": "labeldrop", "regex": "__tmp_kept_consumer|consumer_desc",
+					},
+				},
 			}},
 		},
 	}, r.Inputs.Mappable())

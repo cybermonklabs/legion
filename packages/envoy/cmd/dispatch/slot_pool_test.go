@@ -42,49 +42,12 @@ func TestASlotPoolServesItsTakersInTurn(t *testing.T) {
 	testwait.Receive(t, "the taker of one to get its slot once the taker of two gave both back", tookOne)
 }
 
-// A slot held across a pause at t.Parallel comes back only after the serial tests, so the pool
-// refuses at once, by name, a take that would need it, and a pause that would make a queued take
-// need it (processSlots.parallelHoldingItsProcesses): a wait that could never end fails instead of hanging.
-func TestASlotPoolRefusesAWaitOnASlotHeldAcrossAPause(t *testing.T) {
-	t.Parallel()
-	pool := &slotPool{size: 2, free: 2}
-	if err := pool.take(1); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.pause(1); err != nil {
-		t.Fatalf("a pause holding one of two slots with nothing queued: %v", err)
-	}
-	// Run through testwait.Returns, so a take let wait fails this test by name where every shared
-	// wait gives up, instead of hanging it until -timeout.
-	var err error
-	testwait.Returns(t, "a take of both slots while one is held across a pause to answer (want it refused at once; a take let wait never answers)", func() { err = pool.take(2) })
-	if err == nil {
-		t.Error("a take of both slots while one is held across a pause got them, want it refused")
-	}
-	if err := pool.take(1); err != nil {
-		t.Errorf("a take of the slot no paused test holds: %v", err)
-	}
-	pool.resume(1)
-	pool.give(2)
-
-	queued := &slotPool{size: 2, free: 2}
-	if err := queued.take(1); err != nil {
-		t.Fatal(err)
-	}
-	go func() { _ = queued.take(2) }()
-	waitQueued(t, queued, 1)
-	if err := queued.pause(1); err == nil {
-		t.Error("a pause holding a slot a queued take of two needs was let through, want it refused")
-	}
-	queued.give(1)
-}
-
 // A process that a test starts while another of its own runs never waits for a slot
 // (processSlots.take). Each row builds the state in which waiting would hang: two of four slots
-// held across a pause, as the two mention tests hold theirs; one held by the test's own first
-// process; and a take of two queued for the last free slot and one more. A second start that waited
-// would queue behind that take, which waits for a slot only the waiting test could give back. In a
-// test that runs alone, the second start takes the free slot at once. In a parallel test with no
+// held by other running tests for the whole row; one held by the test's own first process; and a
+// take of two queued for the last free slot and one more. A second start that waited would queue
+// behind that take, which waits for a slot only the waiting test could give back. In a test that
+// runs alone, the second start takes the free slot at once. In a parallel test with no
 // reservation, it is refused by name at once. In a parallel test that reserved two, it takes its
 // reserved slot at once. When each row ends and its slots are back, the queued take is served.
 func TestASecondStartNeverWaitsForASlot(t *testing.T) {
@@ -115,9 +78,9 @@ func TestASecondStartNeverWaitsForASlot(t *testing.T) {
 }
 
 // slotsWithATakeOfTwoQueued is a pool of four slots of its own in TestASecondStartNeverWaitsForASlot's
-// state. Two slots are held across a pause, t's first process holds a third (reserving two first
-// when reserve is set), and a take of two is queued. When t ends, its own slots go back through
-// its cleanups, and the queued take must then be served.
+// state. Two slots are held by other running tests, t's first process holds a third (reserving two
+// first when reserve is set), and a take of two is queued. When t ends, its own slots go back
+// through its cleanups, and the queued take must then be served.
 func slotsWithATakeOfTwoQueued(t *testing.T, reserve bool) *processSlots {
 	t.Helper()
 	slots := newProcessSlots(4)
@@ -128,9 +91,6 @@ func slotsWithATakeOfTwoQueued(t *testing.T, reserve bool) *processSlots {
 		testwait.Receive(t, "the queued take of two to get its slots once the test's own were back", queued)
 	})
 	if err := slots.pool.take(2); err != nil {
-		t.Fatal(err)
-	}
-	if err := slots.pool.pause(2); err != nil {
 		t.Fatal(err)
 	}
 	if reserve {

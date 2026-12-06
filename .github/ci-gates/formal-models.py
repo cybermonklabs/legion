@@ -10,8 +10,8 @@ GATE = gate("formal_models", job, runs=formal_model_runs(workflow, legs), exact=
 ], reads=reads(
     ("tests/models/**", at(job, "Validate the model manifest")),
     ("tools/models/**", f"{select} and both depths run the Go command"),
-    (".github/scripts/edited-migrations-base.sh", f"{select} finds the pull request base through it"),
-    (".github/scripts/fetch-depth-if-shallow.sh", f"{select} and the base script fetch the base through it"),
+    (".github/scripts/edited-migrations-base.sh", f"{select} finds the base of a pull request or a merge group through it"),
+    (".github/scripts/fetch-depth-if-shallow.sh", "the base script fetches the base through it"),
     (".github/actions/install-elan/**", at(legs, "./.github/actions/install-elan", workflow)),
     (".github/ci-tools.yaml", "`.github/actions/install-elan/install.sh#ci_tools_fetch` installs the tarball of the elan row, or "
                               "of elan-aarch64 on an arm64 runner"),
