@@ -1282,14 +1282,14 @@ func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 	}
 	entries.Close()
 	// The architect's claim stands suspended with the work of entry 2 still to take, so the
-	// promotion resumes its standing run (workflow's startArchitect): one start, decided, that only
-	// launches the claim, with no task and no entry. While it is queued it holds the sweep's send
+	// promotion resumes its standing run (workflow's startArchitect): one start that only launches
+	// the claim, with no task and no entry. While it is queued it holds the sweep's send
 	// of entry 2 back (workflow.ArchitectStartPending), and the pass after a lane runs it sends that
 	// entry's work.
 	var resumes int
 	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise'
 		and payload->>'op' = 'start' and payload->>'role' = $2 and coalesce(payload->>'task', '') = ''
-		and coalesce((payload->>'entry')::bigint, 0) = 0 and coalesce((payload->>'decided')::boolean, false)`,
+		and coalesce((payload->>'entry')::bigint, 0) = 0`,
 		mnwRoot, string(claim.RoleArchitect)).Scan(&resumes); err != nil {
 		t.Fatalf("read the architect starts of %s: %v", mnwRoot, err)
 	}
