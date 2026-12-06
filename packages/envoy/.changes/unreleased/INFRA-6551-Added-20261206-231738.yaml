@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `spec-check tree` and `spec-check print` refuse a property of the models manifest that no program check runs, with the new rule `unchecked-model-property`. The rule applies to a spec directory in a repository's standard layout, `<root>/.dispatch/spec`: each property that `<root>/tests/models/manifest.json` lists needs a program check whose `models` selector is `<model id> <property>`. A `go` check, a malformed selector or a check that no program runs does not count. The line names the manifest, the line of the manifest that lists the property, and the model and the property. A repository with no manifest gets no such line, and the rule does not apply to a spec directory in another place or to Dispatch's importer. A manifest that cannot be read now gives one `model-manifest` line, not one for each check that looks it up.
+time: 2026-12-06T23:17:38Z
+custom:
+    Issue: INFRA-6551

@@ -7,6 +7,8 @@ import (
 
 // Position is where a node or a problem is: File, the name of the file inside the spec directory,
 // and Line, the 1-based line of the node's document's "---" line, or of the line a problem names.
+// A problem of the models manifest (Options.ModelManifest) names the manifest's path from the spec
+// directory as File.
 type Position struct {
 	File string
 	Line int

@@ -148,6 +148,14 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
      f"{at('envoy-go-build', './.github/actions/spec-check')} judges the action's default path "
      "(`.github/actions/spec-check/action.yml#default: .dispatch/spec`), which `.github/actions/spec-check/check.sh#run()` "
      "resolves against GITHUB_WORKSPACE and the command it runs reads"),
+    # The command reads the models manifest beside the default path too, for each models check
+    # and for the rule that each property it lists needs a check, so a change to the manifest
+    # alone must start the step.
+    ("tests/models/manifest.json",
+     f"{at('envoy-go-build', './.github/actions/spec-check')}: the command it runs over the default path reads "
+     "`packages/envoy/internal/dispatch/specgraph/modelcode.go#ModelManifestPath` from the root of that standard layout "
+     "(`packages/envoy/cmd/spec-check/models.go#modelOptions`) to look up each models selector and to find each "
+     "property the manifest lists that no program check names (unchecked-model-property)"),
     *[(glob, f"{at('envoy-go-build', 'Check that no CI file of this repository compares the spec files')}: "
              "spec-check guard reads every file under it")
       for glob in (".github/workflows/**", ".github/actions/**", ".github/scripts/**", "scripts/**")],

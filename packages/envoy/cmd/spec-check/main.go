@@ -40,8 +40,18 @@
 // line that names --allow-empty. --retired names a file of the ids the approved spec removed, one
 // id a line, "#" lines and blank lines passed over; without it, a line on standard error says that
 // no id was checked against them.
-// tree reads the caller's tests/models/manifest.json for program checks with well-formed models
-// selectors. It refuses the tree if it cannot read the manifest or the manifest lists no match.
+// tree looks up the model and property of each program check's well-formed models selector in the
+// caller's tests/models/manifest.json: <root>'s for a directory of the standard layout,
+// <root>/.dispatch/spec, and else that of the Git work tree that holds the directory. It refuses
+// the tree if it cannot read the manifest or the manifest does not list the model and property.
+// In the standard layout it also reads <root>/tests/models/manifest.json whenever that file
+// exists, with or without such a selector, and refuses the tree for each property it lists that no
+// program check names in its models selector, "spec-check:
+// <root>/tests/models/manifest.json:<line>: -: unchecked-model-property: no program check has the
+// models selector "<model id> <property>"". A manifest that exists and cannot be read refuses the
+// tree with one model-manifest line, however many checks look it up. A directory in any other
+// place reads no manifest unless a program check has a well-formed models selector. print judges
+// the files that it would leave by the same rules.
 //
 // changes prints one line for each statement that only one of the two directories holds, or whose
 // text, parent, relations or checks differ between them, "spec-check: <id>: text, checks", or
@@ -106,7 +116,7 @@
 // file of --dir, such as a directory of that name; when the files that the run would leave would
 // not hold a node as the files held it, or a node of the run as its approved document
 // ("spec-check: print would lose or change node …"); or when the files that the run would leave
-// fail the judgment of tree or name a models selector the caller's manifest does not hold
+// fail the judgment of tree, its rules of the caller's manifest included
 // ("spec-check: print would leave <dir>/<file>:<line>: <node>: <detail>", which for a not-printed
 // node that the run does not name ends with each node of that file to name, by its whole id).
 // It exits 2 too when the approved spec does not hold an id or removed it, and when the system

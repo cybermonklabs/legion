@@ -16,8 +16,8 @@ test:
   job: formal-models
 claim: At most one participant holds the lock at any time.
 procedure_text:
-  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
-  - Pass run, fixture, and --depth ci, then pass --property with the property name from the selector.
+  - From the repository root, use Go to run the models command of the tools module.
+  - Pass run, fixture, and --depth ci to the command, then pass --property with the property name from the selector.
 failing_example:
   - Both participants hold the lock because acquisition does not check for a holder.
 ---
@@ -32,8 +32,8 @@ test:
   job: formal-models
 claim: An execution reaches a state in which both participants have entered the protected section in turn.
 procedure_text:
-  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
-  - Pass run, fixture, and --depth ci, then pass --property with the property name from the selector.
+  - From the repository root, use Go to run the models command of the tools module.
+  - Pass run, fixture, and --depth ci to the command, then pass --property with the property name from the selector.
 failing_example:
   - The first participant can acquire the lock but can never release it.
 ---
@@ -48,8 +48,8 @@ test:
   job: formal-models
 claim: The lock implementation agrees with the model at each step of the replay.
 procedure_text:
-  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
-  - Pass run, fixture, and --depth ci, then pass --property with the property name from the selector.
+  - From the repository root, use Go to run the models command of the tools module.
+  - Pass run, fixture, and --depth ci to the command, then pass --property with the property name from the selector.
 failing_example:
   - The implementation refuses an acquisition that succeeds in the model.
 ---
@@ -71,8 +71,8 @@ test:
   job: formal-models
 claim: A rewrite keeps the query and body and carries the credential only in headers that the kind lists.
 procedure_text:
-  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
-  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+  - From the repository root, use Go to run the models command of the tools module.
+  - Pass run, airlock, and --depth ci to the command, then pass --property with the property name from the selector.
 failing_example:
   - A rewrite inserts the credential in a header that the kind does not list.
 ---
@@ -87,8 +87,8 @@ test:
   job: formal-models
 claim: A rewrite preserves the request except for removing repository selection headers and replacing the values of listed headers.
 procedure_text:
-  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
-  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+  - From the repository root, use Go to run the models command of the tools module.
+  - Pass run, airlock, and --depth ci to the command, then pass --property with the property name from the selector.
 failing_example:
   - A rewrite reverses two retained headers.
 ---
@@ -103,8 +103,8 @@ test:
   job: formal-models
 claim: A rewrite satisfies both allow lists and the applicable host, port, path, and method rules.
 procedure_text:
-  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
-  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+  - From the repository root, use Go to run the models command of the tools module.
+  - Pass run, airlock, and --depth ci to the command, then pass --property with the property name from the selector.
 failing_example:
   - A rewrite proceeds when the request host differs from the tunnel host.
 ---
@@ -119,8 +119,8 @@ test:
   job: formal-models
 claim: Each kind and inline rule in a valid rules file names a host, including the kind that each credential uses.
 procedure_text:
-  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
-  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+  - From the repository root, use Go to run the models command of the tools module.
+  - Pass run, airlock, and --depth ci to the command, then pass --property with the property name from the selector.
 failing_example:
   - Validation accepts an inline rule with no host.
 ---
@@ -135,8 +135,8 @@ test:
   job: formal-models
 claim: The airlock accepts a request only when both the credential binding and its kind allow it.
 procedure_text:
-  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
-  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+  - From the repository root, use Go to run the models command of the tools module.
+  - Pass run, airlock, and --depth ci to the command, then pass --property with the property name from the selector.
 failing_example:
   - The binding grants a path that the kind does not allow, and the request succeeds.
 ---
@@ -151,8 +151,8 @@ test:
   job: formal-models
 claim: The airlock produces a rewritten request exactly when its decision permits the request.
 procedure_text:
-  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
-  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+  - From the repository root, use Go to run the models command of the tools module.
+  - Pass run, airlock, and --depth ci to the command, then pass --property with the property name from the selector.
 failing_example:
   - The rewrite returns a request after the decision refuses it.
 ---
@@ -167,8 +167,8 @@ test:
   job: formal-models
 claim: Each accepted request satisfies the configured constraints and has no incoming header that carries the credential.
 procedure_text:
-  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
-  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+  - From the repository root, use Go to run the models command of the tools module.
+  - Pass run, airlock, and --depth ci to the command, then pass --property with the property name from the selector.
 failing_example:
   - The airlock accepts a request that already carries the credential in an incoming header.
 ---
@@ -183,8 +183,8 @@ test:
   job: formal-models
 claim: A conditional refusal returns a particular success only if the refusal condition is false and the other branch returns that success.
 procedure_text:
-  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
-  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+  - From the repository root, use Go to run the models command of the tools module.
+  - Pass run, airlock, and --depth ci to the command, then pass --property with the property name from the selector.
 failing_example:
   - The conditional returns a success when the refusal condition holds.
 ---
@@ -199,8 +199,8 @@ test:
   job: formal-models
 claim: The header substitution preserves the original header name whether or not it replaces the value.
 procedure_text:
-  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
-  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+  - From the repository root, use Go to run the models command of the tools module.
+  - Pass run, airlock, and --depth ci to the command, then pass --property with the property name from the selector.
 failing_example:
   - The substitution lowercases the name of a header when it inserts the credential.
 ---
@@ -215,8 +215,8 @@ test:
   job: formal-models
 claim: The header substitution preserves the name and value of each header that the kind does not list.
 procedure_text:
-  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
-  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+  - From the repository root, use Go to run the models command of the tools module.
+  - Pass run, airlock, and --depth ci to the command, then pass --property with the property name from the selector.
 failing_example:
   - The substitution changes an unlisted header value.
 ---
@@ -231,8 +231,8 @@ test:
   job: formal-models
 claim: The header filter removes exactly the repository selection headers regardless of letter case.
 procedure_text:
-  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
-  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+  - From the repository root, use Go to run the models command of the tools module.
+  - Pass run, airlock, and --depth ci to the command, then pass --property with the property name from the selector.
 failing_example:
   - The filter keeps a repository selection header written in mixed case.
 ---
@@ -247,7 +247,7 @@ test:
   job: formal-models
 claim: The Go implementation and the model agree on the requests and rules in the comparison tests.
 procedure_text:
-  - From the repository root, use python3 to invoke the models Python script in the models directory under tests.
-  - Pass run, airlock, and --depth ci, then pass --property with the property name from the selector.
+  - From the repository root, use Go to run the models command of the tools module.
+  - Pass run, airlock, and --depth ci to the command, then pass --property with the property name from the selector.
 failing_example:
   - The Go implementation accepts a tunnel on a port that the model refuses.

@@ -29,7 +29,8 @@ func longValue(size int, start, end string) string {
 // value that the kind's line must show, and where that line is: "tree" for a problem of the files,
 // which tree and state print and compare prints for an Effect of LosesNode; "compare" for a problem
 // of Compare; "approved" for a refusal of the approved spec, which compare and state print.
-// "models" is a problem that tree and print check against the caller's manifest.
+// "models" is a problem that tree and print check against the caller's manifest, whose text is
+// manifest ("" for no manifest).
 type longRow struct {
 	name     string
 	kind     string
@@ -39,7 +40,7 @@ type longRow struct {
 	retired  []string
 	shows    []string
 	in       string
-	manifest bool
+	manifest string
 }
 
 // Each line of tree, compare and state that names a value of the input prints a value of 262,144
@@ -49,9 +50,9 @@ type longRow struct {
 // a new kind fails the test until it has a row; a row writes its files and its approved spec, and
 // runs each of the three subcommands over them in a parallel subtest of its own, since each run only
 // reads them; each run requires each of its lines under the bound, and the kind's line where the row
-// says, holding each part of shows. The rows of no-node and of a value that JSON cannot hold name no
-// value of the input: they hold only the bound. Then a valid id longer than the bound: state and
-// print match it whole, and each line shows it cut.
+// says, holding each part of shows. The rows of no-node, of a value that JSON cannot hold and of a
+// manifest that cannot be read name no value of the input: they hold only the bound. Then a valid id
+// longer than the bound: state and print match it whole, and each line shows it cut.
 func TestEachLineCutsALongValueOfTheInput(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -143,9 +144,12 @@ func TestEachLineCutsALongValueOfTheInput(t *testing.T) {
 		{name: "a test with no selector", kind: "no-test: a program check names its runner and its selector", files: files(programCheck(v, "go", "…", "go-checks")), shows: shows},
 		{name: "a selector of no test", kind: ruleFormat(t, "bad-selector: "), files: files(programCheck(v, "go", "no test", "go-checks")), shows: shows},
 		{name: "a model property the manifest does not hold", kind: "no-model-property: models selector %q names no property in %s",
-			files: files(programCheck(v, "models", "fixture "+property, "formal-models")), shows: modelShows, in: "models", manifest: true},
+			files: files(programCheck(v, "models", "fixture "+property, "formal-models")), shows: modelShows, in: "models", manifest: modelManifest("mutex")},
 		{name: "a model whose manifest cannot be read", kind: "model-manifest: cannot look up models selector %q: %s",
 			files: files(programCheck(v, "models", "fixture "+property, "formal-models")), shows: modelShows, in: "models"},
+		{name: "a property of the manifest that no check names", kind: ruleFormat(t, "unchecked-model-property: "),
+			files: files(), shows: []string{"fixture propertyStart", "PropertyEnd"}, in: "models", manifest: modelManifest(property)},
+		{name: "a manifest of properties that cannot be read", kind: ruleFormat(t, "model-manifest: ", "properties"), files: files(), in: "models", manifest: `{"models": [`},
 		{name: "a test with no job", kind: "no-job: a program check names the job that runs its test", files: files(programCheck(v, "go", "github.com/sjawhar/envoy/cmd/listener TestARestartLosesNoMessage", "…")), shows: shows},
 		{name: "a purpose of no word", kind: "bad-component: a component has a name and one sentence of purpose", files: files(component(v, "component", "", "…")), shows: shows},
 		{name: "a parent that is no component", kind: ruleFormat(t, "bad-component: parent "), files: files(component("a-part", "component", "parent: "+v+"\n", "It holds a part.")), shows: shows},
@@ -205,8 +209,8 @@ func TestEachLineCutsALongValueOfTheInput(t *testing.T) {
 			dir := root
 			if row.in == "models" {
 				dir = modelsSpecDir(t, root)
-				if row.manifest {
-					writeModelManifest(t, root, "mutex")
+				if row.manifest != "" {
+					writeManifestText(t, root, row.manifest)
 				}
 			}
 			for name, content := range row.files {

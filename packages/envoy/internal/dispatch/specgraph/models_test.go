@@ -2,7 +2,10 @@ package specgraph
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -103,5 +106,112 @@ func TestValidateDoesNotLookUpModelPropertiesForNonProgramChecks(t *testing.T) {
 	code := &ModelCode{Dir: t.TempDir()}
 	if got := Validate(tree, Options{ModelCode: code}); len(got) != 0 {
 		t.Fatalf("Validate with a model selector on an agent check: %+v; want no lookup problem", got)
+	}
+}
+
+// modelChecks is the tree of testdata/trees/program-check-test-part with checks in the place of
+// its one check: each a copy of it with its own id, procedure and test part.
+func modelChecks(t *testing.T, checks ...Check) Tree {
+	t.Helper()
+	tree := parseDir(t, "testdata/trees/program-check-test-part")
+	base := tree.Checks[0]
+	tree.Checks = nil
+	for _, c := range checks {
+		check := base
+		check.ID, check.Procedure, check.Test = c.ID, c.Procedure, c.Test
+		tree.Checks = append(tree.Checks, check)
+	}
+	return tree
+}
+
+func modelCheck(id string, procedure Procedure, runner, selector string) Check {
+	return Check{ID: id, Procedure: procedure, Test: &Test{Runner: runner, Selector: selector, Job: "formal-models"}}
+}
+
+// Each property of the manifest of a repository's standard layout needs a program check whose
+// models selector names it. testdata/models/repo's manifest lists fixture mutex and lockAgrees and
+// another-model otherProperty: with no program check whose models selector is "fixture
+// lockAgrees", Validate gives one problem, at line 10 of the manifest, which lists lockAgrees, by
+// the manifest's path from the spec directory. A go check, a malformed models selector or a check
+// that no program runs names no property.
+func TestValidateRefusesAManifestPropertyThatNoProgramCheckNames(t *testing.T) {
+	t.Parallel()
+	at := parseDir(t, "testdata/trees/program-check-test-part").Checks[0].Pos
+	mutex := modelCheck("mutex-check", ProcedureProgram, "models", "fixture mutex")
+	other := modelCheck("other-check", ProcedureProgram, "models", "another-model otherProperty")
+	lockAgrees := Problem{Pos: Position{File: "../../tests/models/manifest.json", Line: 10}, Node: "-", Rule: "unchecked-model-property",
+		Detail: fmt.Sprintf(ruleKinds[ruleUncheckedModelProperty], "fixture lockAgrees")}
+	badSelector := func(runner, form string) Problem {
+		return Problem{Pos: at, Node: "lock-check", Rule: "bad-selector", Detail: fmt.Sprintf(ruleKinds[ruleBadSelector], runner, form)}
+	}
+	for _, row := range []struct {
+		name string
+		lock Check
+		want []Problem
+	}{
+		{"a models check names it", modelCheck("lock-check", ProcedureProgram, "models", "fixture lockAgrees"), nil},
+		{"another property is named in its place", modelCheck("lock-check", ProcedureProgram, "models", "fixture mutex"), []Problem{lockAgrees}},
+		{"a go check", modelCheck("lock-check", ProcedureProgram, "go", "fixture lockAgrees"),
+			[]Problem{lockAgrees, badSelector("go", "<import path> <TopLevelTestName>")}},
+		{"a malformed models selector", modelCheck("lock-check", ProcedureProgram, "models", "fixture  lockAgrees"),
+			[]Problem{lockAgrees, badSelector("models", "<model id> <property>")}},
+		{"a check that no program runs", modelCheck("lock-check", ProcedureAgent, "models", "fixture lockAgrees"), []Problem{lockAgrees}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			code := &ModelCode{Dir: "testdata/models/repo"}
+			got := Validate(modelChecks(t, mutex, row.lock, other), Options{ModelCode: code, ModelManifest: code})
+			if !reflect.DeepEqual(got, row.want) {
+				t.Errorf("Validate:\n got %+v\nwant %+v", got, row.want)
+			}
+		})
+	}
+}
+
+// Validate judges no property of a manifest that Options does not give, as Dispatch's importer
+// gives none, and none of a repository with no manifest, which has no models.
+func TestValidateJudgesNoPropertyWithoutAManifest(t *testing.T) {
+	t.Parallel()
+	tree := modelChecks(t, modelCheck("mutex-check", ProcedureProgram, "models", "fixture mutex"))
+	if got := Validate(tree, Options{ModelCode: &ModelCode{Dir: "testdata/models/repo"}}); len(got) != 0 {
+		t.Errorf("Validate with no ModelManifest: %+v; want no problems", got)
+	}
+	none := &ModelCode{Dir: t.TempDir()}
+	if got := Validate(parseDir(t, "testdata/trees/program-check-test-part"), Options{ModelCode: none, ModelManifest: none}); len(got) != 0 {
+		t.Errorf("Validate of a repository with no manifest: %+v; want no problems", got)
+	}
+}
+
+// A manifest that exists and cannot be read is one fault, so one model-manifest problem: at the
+// first models check whose lookup fails, however many checks look it up, or at the manifest when
+// no check does, and no problem of a property it lists.
+func TestValidateGivesOneProblemForAManifestItCannotRead(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, ModelManifestPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"models": [`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name string
+		tree Tree
+		at   Position
+		node string
+	}{
+		{"two checks look it up", modelChecks(t, modelCheck("mutex-check", ProcedureProgram, "models", "fixture mutex"),
+			modelCheck("lock-check", ProcedureProgram, "models", "fixture lockAgrees")), Position{File: "spec.yaml", Line: 7}, "mutex-check"},
+		{"no check looks it up", parseDir(t, "testdata/trees/program-check-test-part"), Position{File: "../../tests/models/manifest.json", Line: 1}, "-"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			code := &ModelCode{Dir: dir}
+			got := Validate(row.tree, Options{ModelCode: code, ModelManifest: code})
+			if len(got) != 1 || got[0].Rule != "model-manifest" || got[0].Pos != row.at || got[0].Node != row.node {
+				t.Errorf("Validate: %+v; want one model-manifest problem of %s at %+v", got, row.node, row.at)
+			}
+		})
 	}
 }

@@ -81,11 +81,18 @@ The command applies the rules in `packages/envoy/internal/dispatch/specgraph`.
   Say such a word in other words, for example "input and output" or "the client and the server".
   `go doc ./internal/dispatch/specgraph Validate` in `packages/envoy` lists each rule.
 
-- **Model selectors.**
+- **Model selectors and the models manifest.**
+  `spec-check tree`, which the action runs, and `spec-check print`, over the files that it would leave, apply these rules.
   For a program check with a well-formed `models` selector, `specgraph` checks that the caller's `tests/models/manifest.json` lists the model and property.
   `no-model-property` means the manifest does not list that model and property.
-  `model-manifest` means the manifest could not be found or read.
-  The command reads no manifest if there is no such selector.
+  `model-manifest` means the manifest could not be found or read, and one line says so, however many checks look it up.
+  The rule `unchecked-model-property` applies to a spec directory in a repository's standard layout, `<root>/.dispatch/spec`, such as the default path, when `<root>/tests/models/manifest.json` exists.
+  There the command reads the manifest whenever it exists, also when no check has a `models` selector, and each property that it lists needs a program check whose `models` selector is `<model id> <property>`.
+  `unchecked-model-property` means no program check names that property: a check of another runner, a malformed selector or a check that no program runs does not count.
+  Its line names the manifest and the line of the manifest that lists the property, `spec-check: <root>/tests/models/manifest.json:<line>: -: unchecked-model-property: no program check has the models selector "<model id> <property>"`.
+  A manifest there that exists and cannot be read refuses the tree with one `model-manifest` line, and never reads as no property to check.
+  A repository with no manifest gets no `unchecked-model-property` line.
+  A spec directory in any other place gets no such line either, and the command reads no manifest for it if no program check has a well-formed `models` selector.
 
 ## What it does not check
 

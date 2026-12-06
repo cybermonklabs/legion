@@ -2,7 +2,9 @@ package specgraph
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"io/fs"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,6 +18,15 @@ type Options struct {
 
 	// ModelCode looks up well-formed models selectors in the caller's manifest. nil skips the lookup.
 	ModelCode CodeTests
+
+	// ModelManifest is the models manifest of the repository whose standard layout holds the tree,
+	// <root>/tests/models/manifest.json beside the spec files in <root>/.dispatch/spec: each
+	// property it lists needs a program check whose models selector names it. A problem of the
+	// manifest names it by its path from the spec directory (../../tests/models/manifest.json).
+	// nil checks no property, as for a tree in another directory or a caller with no manifest,
+	// such as Dispatch's importer. A caller that gives the same ModelCode here and as ModelCode
+	// reads the manifest once.
+	ModelManifest *ModelCode
 }
 
 // Validate finds each fault of the tree that a program can find beyond the schema, sorted by file,
@@ -36,7 +47,12 @@ type Options struct {
 //     sentence), no-test and no-job (a program check whose runner, selector or job holds no letter
 //     or digit), bad-selector (a go selector that picks no one test or a models selector that is
 //     not <model id> <property>), no-model-property (the manifest does not list the model and
-//     property) and model-manifest (the manifest cannot be found or read);
+//     property) and model-manifest (the manifest cannot be found or read, given once, at the first
+//     check whose lookup fails);
+//   - the models manifest of Options.ModelManifest: unchecked-model-property (a property it lists,
+//     at the line that lists it, that no program check names in its models selector) and
+//     model-manifest (the manifest exists and cannot be read, when no check's lookup gave it); a
+//     manifest that does not exist lists no property;
 //   - a component: bad-component (a name or a purpose with no letter or digit, a purpose that is
 //     not one sentence, or a parent that is no component) and bad-interface (a joined node that is
 //     no component);
@@ -50,6 +66,9 @@ type Options struct {
 func Validate(t Tree, o Options) []Problem {
 	v := validator{tree: t, kinds: map[string]string{}, retired: map[string]bool{}, edges: map[string][]edge{},
 		checked: map[string]bool{}, parents: map[string]bool{}, servedBy: map[string]bool{}, modelCode: o.ModelCode}
+	if o.ModelManifest != nil {
+		v.selected = map[modelProperty]bool{}
+	}
 	for _, id := range o.Retired {
 		v.retired[id] = true
 	}
@@ -71,6 +90,7 @@ func Validate(t Tree, o Options) []Problem {
 	for _, c := range t.Checks {
 		v.check(c)
 	}
+	v.modelProperties(o.ModelManifest)
 	for _, c := range t.Components {
 		v.component(c)
 	}
@@ -103,7 +123,8 @@ func Judge(files map[string][]byte, o Options) (Tree, []Problem) {
 // validator is the state of one Validate: the kind and the first position of each id, the
 // relations the loop finder walks, each id that a check serves, that a statement names as its
 // parent and that another statement serves, read once so that a statement's rules read no list of
-// the tree, and the problems found so far.
+// the tree, each model property that a program check's models selector names, and the problems
+// found so far.
 type validator struct {
 	tree      Tree
 	kinds     map[string]string // id -> kindOf its first node
@@ -115,6 +136,17 @@ type validator struct {
 	servedBy  map[string]bool // each id that a statement other than itself serves
 	problems  []Problem
 	modelCode CodeTests
+	// modelFault is set once a models lookup failed and gave its model-manifest problem: the
+	// failure is the manifest's, so the checks after it look up nothing and it is one problem.
+	modelFault bool
+	// selected is each model property that a program check's models selector names; nil when
+	// Options gives no ModelManifest, which reads it.
+	selected map[modelProperty]bool
+}
+
+// modelProperty is a model id and the name of one of its properties.
+type modelProperty struct {
+	model, name string
 }
 
 // relationRule is one relation that a node of one kind sets: its member, and the kinds of node that
@@ -161,6 +193,8 @@ const (
 	ruleBadSelector
 	ruleNoModelProperty
 	ruleModelManifest
+	ruleModelManifestUnread
+	ruleUncheckedModelProperty
 	ruleNoJob
 	ruleBadComponent
 	ruleComponentParent
@@ -171,31 +205,33 @@ const (
 )
 
 var ruleKinds = [numRuleKinds]string{
-	ruleDoubledID:             "doubled-id: also at %s:%d",
-	ruleBadID:                 "bad-id: %q is not an id: words of lower-case ASCII letters and digits joined by single hyphens, with no word that states a position",
-	ruleRetiredID:             "retired-id: the approved spec removed this id",
-	ruleNoText:                "no-text: a statement has a text",
-	ruleNoParent:              "no-parent: the files hold no statement %q",
-	ruleMissingTarget:         "missing-target: %s names %q, which the files do not hold",
-	ruleTargetOfAnotherKind:   "missing-target: %s names %q, which is a %s, not a %s",
-	ruleLeafWithoutCheck:      "leaf-without-check: no statement is under it and no check serves it",
-	ruleSupportedWithoutCheck: "supported-without-check: other statements serve it and no check serves it",
-	ruleLoop:                  "loop: %s",
-	ruleCheckServes:           "check-serves: a check serves exactly one statement of the files",
-	ruleNoClaim:               "no-claim: the check has no claim",
-	ruleNoProcedure:           "no-procedure: the check has no procedure",
-	ruleNoFailingExample:      "no-failing-example: the check has no failing example",
-	ruleBadClaim:              "bad-claim: a claim is one sentence",
-	ruleNoTest:                "no-test: a program check names its runner and its selector",
-	ruleBadSelector:           "bad-selector: a %s selector is %q",
-	ruleNoModelProperty:       "no-model-property: models selector %q names no property in %s",
-	ruleModelManifest:         "model-manifest: cannot look up models selector %q: %s",
-	ruleNoJob:                 "no-job: a program check names the job that runs its test",
-	ruleBadComponent:          "bad-component: a component has a name and one sentence of purpose",
-	ruleComponentParent:       "bad-component: parent %q is no component",
-	ruleBadInterface:          "bad-interface: joins %q, which is no component",
-	ruleBadTerm:               "bad-term: a term has a name and a definition",
-	ruleCodeInText:            "code-in-text: %s names code: %s",
+	ruleDoubledID:              "doubled-id: also at %s:%d",
+	ruleBadID:                  "bad-id: %q is not an id: words of lower-case ASCII letters and digits joined by single hyphens, with no word that states a position",
+	ruleRetiredID:              "retired-id: the approved spec removed this id",
+	ruleNoText:                 "no-text: a statement has a text",
+	ruleNoParent:               "no-parent: the files hold no statement %q",
+	ruleMissingTarget:          "missing-target: %s names %q, which the files do not hold",
+	ruleTargetOfAnotherKind:    "missing-target: %s names %q, which is a %s, not a %s",
+	ruleLeafWithoutCheck:       "leaf-without-check: no statement is under it and no check serves it",
+	ruleSupportedWithoutCheck:  "supported-without-check: other statements serve it and no check serves it",
+	ruleLoop:                   "loop: %s",
+	ruleCheckServes:            "check-serves: a check serves exactly one statement of the files",
+	ruleNoClaim:                "no-claim: the check has no claim",
+	ruleNoProcedure:            "no-procedure: the check has no procedure",
+	ruleNoFailingExample:       "no-failing-example: the check has no failing example",
+	ruleBadClaim:               "bad-claim: a claim is one sentence",
+	ruleNoTest:                 "no-test: a program check names its runner and its selector",
+	ruleBadSelector:            "bad-selector: a %s selector is %q",
+	ruleNoModelProperty:        "no-model-property: models selector %q names no property in %s",
+	ruleModelManifest:          "model-manifest: cannot look up models selector %q: %s",
+	ruleModelManifestUnread:    "model-manifest: cannot read the properties it lists: %s",
+	ruleUncheckedModelProperty: "unchecked-model-property: no program check has the models selector %q",
+	ruleNoJob:                  "no-job: a program check names the job that runs its test",
+	ruleBadComponent:           "bad-component: a component has a name and one sentence of purpose",
+	ruleComponentParent:        "bad-component: parent %q is no component",
+	ruleBadInterface:           "bad-interface: joins %q, which is no component",
+	ruleBadTerm:                "bad-term: a term has a name and a definition",
+	ruleCodeInText:             "code-in-text: %s names code: %s",
 }
 
 func (v *validator) problem(pos Position, node string, kind ruleKind, args ...any) {
@@ -316,16 +352,23 @@ func (v *validator) check(c Check) {
 				v.problem(c.Pos, c.ID, ruleBadSelector, "go", "<import path> <TopLevelTestName>")
 			}
 		case c.Test.Runner == "models":
-			if _, _, err := ParseModelSelector(c.Test.Selector); err != nil {
+			model, property, err := ParseModelSelector(c.Test.Selector)
+			if err != nil {
 				v.problem(c.Pos, c.ID, ruleBadSelector, "models", "<model id> <property>")
-			} else if v.modelCode != nil {
-				n, err := v.modelCode.Find(*c.Test)
-				switch {
-				case err != nil:
-					v.problem(c.Pos, c.ID, ruleModelManifest, Cut(c.Test.Selector), Cut(err.Error()))
-				case n == 0:
-					v.problem(c.Pos, c.ID, ruleNoModelProperty, Cut(c.Test.Selector), ModelManifestPath)
-				}
+				break
+			}
+			if v.selected != nil {
+				v.selected[modelProperty{model, property}] = true
+			}
+			if v.modelCode == nil || v.modelFault {
+				break
+			}
+			switch n, err := v.modelCode.Find(*c.Test); {
+			case err != nil:
+				v.modelFault = true
+				v.problem(c.Pos, c.ID, ruleModelManifest, Cut(c.Test.Selector), Cut(err.Error()))
+			case n == 0:
+				v.problem(c.Pos, c.ID, ruleNoModelProperty, Cut(c.Test.Selector), ModelManifestPath)
 			}
 		}
 		if missing(c.Test.Job) {
@@ -335,6 +378,33 @@ func (v *validator) check(c Check) {
 	v.code(c.Pos, c.ID, "claim", c.Claim)
 	v.codeNames(c.Pos, c.ID, "procedure", procedureCodeNames(c))
 	v.code(c.Pos, c.ID, "failing example", c.FailingExample)
+}
+
+// modelProperties judges each property that the manifest m lists, at the line that lists it:
+// unchecked-model-property where no program check names it in its models selector. A manifest that
+// does not exist lists no property, as a repository with no models. One that cannot be read is
+// one fault, model-manifest, given here only when no check's lookup gave it.
+func (v *validator) modelProperties(m *ModelCode) {
+	if m == nil {
+		return
+	}
+	models, err := m.manifest()
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		if !v.modelFault {
+			v.problem(Position{File: manifestFromSpec, Line: 1}, "", ruleModelManifestUnread, Cut(err.Error()))
+		}
+	default:
+		for _, model := range models {
+			for _, p := range model.Properties {
+				if !v.selected[modelProperty{model.ID, p.Name}] {
+					// Line 1 is the line of a fault of the file that names no line.
+					v.problem(Position{File: manifestFromSpec, Line: max(p.line, 1)}, "", ruleUncheckedModelProperty, Cut(model.ID+" "+p.Name))
+				}
+			}
+		}
+	}
 }
 
 // sentenceSpace is each character that Python's \s matches, the white space at which ste-lint, the

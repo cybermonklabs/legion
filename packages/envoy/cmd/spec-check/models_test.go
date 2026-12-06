@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -127,6 +128,96 @@ func TestTreeUsesTheManifestBesideANestedSpec(t *testing.T) {
 	}
 }
 
+// In a repository's standard layout, tree refuses a property of tests/models/manifest.json that
+// no program check names, with a line that names the manifest, the line that lists the property,
+// and the model and the property, and exits 0 once a check names each property. The same files in
+// a directory of another layout, whose models selectors the manifest of its Git work tree answers,
+// are not held to the manifest's properties.
+func TestTreeRefusesAManifestPropertyThatNoProgramCheckNames(t *testing.T) {
+	t.Parallel()
+	const manifest = "{\n  \"models\": [\n    {\n      \"id\": \"fixture\",\n      \"properties\": [\n" +
+		"        { \"name\": \"mutex\" },\n        { \"name\": \"lockAgrees\" }\n      ]\n    }\n  ]\n}\n"
+	mutexOnly, both := modelChecksSpec(t, false), modelChecksSpec(t, true)
+
+	root := t.TempDir()
+	dir := modelsSpecDir(t, root)
+	writeManifestText(t, root, manifest)
+	// lockAgrees is on line 7 of the manifest.
+	place := "spec-check: " + filepath.Join(root, specgraph.ModelManifestPath) + ":7: "
+	code, stdout, stderr := treeOf(t, dir, mutexOnly)
+	if code != 1 || !slices.ContainsFunc(strings.Split(stderr, "\n"), func(line string) bool {
+		return strings.HasPrefix(line, place) && strings.Contains(line, "unchecked-model-property") && strings.Contains(line, `"fixture lockAgrees"`)
+	}) {
+		t.Errorf("tree with no check of lockAgrees = %d, stdout %q, stderr %q; want 1 and a line starting %q that names unchecked-model-property and fixture lockAgrees",
+			code, stdout, stderr, place)
+	}
+	if code, stdout, stderr := treeOf(t, dir, both); code != 0 || !strings.Contains(stdout, "the tree is valid") {
+		t.Errorf("tree with a check of each property = %d, stdout %q, stderr %q; want 0 and a valid tree", code, stdout, stderr)
+	}
+
+	repo := t.TempDir()
+	gitIn(t, repo, "init", "-q")
+	writeManifestText(t, repo, manifest)
+	other := filepath.Join(repo, "spec")
+	if err := os.Mkdir(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr := treeOf(t, other, mutexOnly); code != 0 || !strings.Contains(stdout, "the tree is valid") {
+		t.Errorf("tree of %s, outside the standard layout = %d, stdout %q, stderr %q; want 0 and a valid tree", other, code, stdout, stderr)
+	}
+}
+
+// In a repository's standard layout, a manifest that exists and is not JSON refuses the tree with
+// one model-manifest line, with no check that looks it up and with two, and never reads as no
+// property to check; a repository with no manifest gets no line.
+func TestTreeRefusesAManifestItCannotReadWithOneLine(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, manifest, spec string
+		code, lines          int
+	}{
+		{"no manifest, and no models check", "", modelsSpecFixture(t), 0, 0},
+		{"a manifest that is not JSON, and no models check", `{"models": [`, modelsSpecFixture(t), 1, 1},
+		{"a manifest that is not JSON, and two models checks", `{"models": [`, modelChecksSpec(t, true), 1, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			dir := modelsSpecDir(t, root)
+			if row.manifest != "" {
+				writeManifestText(t, root, row.manifest)
+			}
+			code, stdout, stderr := treeOf(t, dir, row.spec)
+			if lines := strings.Count(stderr, ": model-manifest: "); code != row.code || lines != row.lines || strings.Contains(stderr, "unchecked-model-property") {
+				t.Errorf("tree = %d with %d model-manifest lines, stdout %q, stderr %q; want %d with %d and no unchecked-model-property",
+					code, lines, stdout, stderr, row.code, row.lines)
+			}
+		})
+	}
+}
+
+// modelChecksSpec is the fixture's statement and its check with the models selector fixture
+// mutex, and, with lock, a second check, a-restart-keeps-the-lock, of fixture lockAgrees.
+func modelChecksSpec(t *testing.T, lock bool) string {
+	t.Helper()
+	docs := splitDocuments(modelsSpecFixture(t))
+	spec := docs[0] + withModelSelector(docs[1], "fixture mutex")
+	if lock {
+		spec += strings.Replace(withModelSelector(docs[1], "fixture lockAgrees"), "id: a-restart-keeps-the-claim", "id: a-restart-keeps-the-lock", 1)
+	}
+	return spec
+}
+
+// treeOf writes content as dir's spec.yaml and runs tree over dir: its exit code, stdout and
+// stderr.
+func treeOf(t *testing.T, dir, content string) (int, string, string) {
+	t.Helper()
+	writeFile(t, filepath.Join(dir, "spec.yaml"), []byte(content))
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"tree", "--dir", dir}, &stdout, &stderr)
+	return code, stdout.String(), stderr.String()
+}
+
 func modelsSpecDir(t *testing.T, root string) string {
 	t.Helper()
 	dir := filepath.Join(root, ".dispatch", "spec")
@@ -138,11 +229,22 @@ func modelsSpecDir(t *testing.T, root string) string {
 
 func writeModelManifest(t *testing.T, root, property string) {
 	t.Helper()
+	writeManifestText(t, root, modelManifest(property))
+}
+
+// modelManifest is the text of a manifest that lists one property of the model fixture.
+func modelManifest(property string) string {
+	return `{"models":[{"id":"fixture","properties":[{"name":"` + property + `"}]}]}`
+}
+
+// writeManifestText writes text as the manifest of the repository at root.
+func writeManifestText(t *testing.T, root, text string) {
+	t.Helper()
 	path := filepath.Join(root, specgraph.ModelManifestPath)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, path, []byte(`{"models":[{"id":"fixture","properties":[{"name":"`+property+`"}]}]}`))
+	writeFile(t, path, []byte(text))
 }
 
 func modelsSpecFixture(t *testing.T) string {
