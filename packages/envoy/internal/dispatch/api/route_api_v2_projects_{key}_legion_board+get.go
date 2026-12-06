@@ -68,8 +68,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"It is null, not zero, when the daemon's newest recorded state gives no count. " +
 			"404 LEGION_NOT_CONFIGURED when the project names no daemon, 400 INVALID_PROJECT for a key that is not a project key, " +
 			"404 PROJECT_NOT_FOUND for a project that does not exist.",
-		Handler:    s.getLegionBoard,
-		Shape:      routeShape{Status: http.StatusOK, Response: legionBoardResponse{}},
+		Handler: s.getLegionBoard,
+		Shape: routeShape{
+			Status: http.StatusOK, Response: legionBoardResponse{},
+			NoETag: "Its computed_at is the clock (getLegionBoard).",
+		},
 		OfINFRA979: true,
 	}
 })
