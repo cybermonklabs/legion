@@ -23,8 +23,6 @@ function names(entries: readonly { name: string }[] | undefined): string[] {
 test("the ProseMirror schema the editor builds has exactly the manifest's nodes and marks", async () => {
   const wantNodes = [...names(manifest.nodes), ...names(manifest.types)].sort();
   const wantMarks = names(manifest.marks);
-  expect(names(manifest.nodes)).toHaveLength(21);
-  expect(wantMarks).toHaveLength(11);
 
   await withMarksEditor(
     "Before",

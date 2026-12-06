@@ -49,7 +49,7 @@ No TypeScript program may open the fork's sources, which do not type-check, and 
 
 ## Editor and parser patches
 
-Seven of the root `package.json`'s `patchedDependencies` change the editor or its markdown parsers; the other three (`nats`, `playwright`, `@assistant-ui/react`) change neither.
+Eight of the root `package.json`'s `patchedDependencies` change the editor or its markdown parsers; the other three (`nats`, `playwright`, `@assistant-ui/react`) change neither.
 Each row of the table below names a patch's key, the hunks it holds, and the test rows that fail without it.
 A row of `tests/heavy-bodies.test.ts` is named for its engine and its shape, `the read-only engine parses <shape> at a cost proportional to its length` and `the default mode parses <shape> at a cost proportional to its length` (`refuses` for the typed fence), so the table names the shapes.
 
@@ -62,14 +62,22 @@ A row of `tests/heavy-bodies.test.ts` is named for its engine and its shape, `th
 | `@milkdown/preset-gfm@7.22.1` | Hunk 1: a cell's alignment written as `data-proof-text-align` and read back from it, with no inline style; hunk 2: `tablePasteRule` counts a pasted table's columns in its widest row (`Math.max`), not its last. | `tests/patched-dependencies.test.ts`: `@milkdown/preset-gfm alignment uses data-proof-text-align without inline style and round-trips through DOMParser` (hunk 1), `@milkdown/preset-gfm tablePasteRule preserves a pasted table whose last row is empty` (hunk 2). |
 | `prosemirror-tables@1.8.5` | `fixTable`: an empty row is filled with cells of the type the row holds (`contentMatch.defaultType`). | `tests/patched-dependencies.test.ts`: `prosemirror-tables fixTables fills an empty table_header_row with table_header nodes in one pass`. |
 | `prosemirror-view@1.42.3` | `handlers.focus`: 1.42.9's 20 ms timer, which leaves alone a selection that moved after the focus. | `tests/progressive-build-host.test.ts`: `a focus of the editable while the build runs` > `keeps a caret move made right after a focus when a batch is due at once`. |
+| `y-prosemirror@1.3.7` | `src/plugins/sync-plugin.js` and its CommonJS build: `elementAttrs` writes a marked `math_inline`'s marks as its element's `__math_marks` for `createTypeFromElementNode`, `equalYTypePNode` and `updateYFragment`, and `createNodeFromYElement` reads them back as the node's marks; `src/lib.js`: `yXmlFragmentToProsemirrorJSON` decodes them the same way. | `tests/math.test.ts`: `surrounding math marks survive parse, rendering, Yjs updates and mark removal`. |
 
 Run a patch's rows without it in a copy of the repository: remove its key from the copy's root `package.json`, run `bun install` there, and run the rows by name (`bun test <file> -t '<row name>'`).
 Without the `prosemirror-tables` patch, run its one row and never `tests/paste-matrix.test.ts`, whose cases of a pasted table with an empty first row then loop forever, synchronously, where no timeout of Bun's can end them.
 
-Every patch changes each build its package publishes: `lib/` and `dev/lib/` for the micromark packages and `mdast-util-from-markdown`, and `dist/index.js` and `dist/index.cjs` for `prosemirror-tables` and `prosemirror-view`; `@milkdown/preset-gfm` publishes one, `lib/index.js`.
+Every patch changes each build its package publishes: `lib/` and `dev/lib/` for the micromark packages and `mdast-util-from-markdown`, `dist/index.js` and `dist/index.cjs` for `prosemirror-tables` and `prosemirror-view`, and `src/` and `dist/y-prosemirror.cjs` for `y-prosemirror`; `@milkdown/preset-gfm` publishes one, `lib/index.js`.
 CI's frozen install (`bun install --frozen-lockfile`) applies every hunk to both builds, and fails if either has drifted from what its hunk expects.
-Bun's test runtime reads one build of each pair, `lib/` and `dist/index.js`, so the rows above hold that one; Vite resolves the `development` export condition, which is `dev/lib/`.
+Bun's test runtime reads one build of each pair, `lib/`, `dist/index.js` and `y-prosemirror`'s `src/`, so the rows above hold that one; Vite resolves the `development` export condition, which is `dev/lib/`, and reads `y-prosemirror`'s `src/` too.
 
 `tests/patched-dependencies.test.ts` holds the patches to the lockfile and to this page: `every patchedDependencies key in root package.json resolves in bun.lock packages` fails for a key whose version `bun.lock` no longer resolves, a patch Bun would apply to nothing, and `every editor and parser patch in root package.json is listed in docs/upstream.md with named test rows` fails for an editor or parser patch the table above leaves out, or a test file it names that does not exist.
 
 `@milkdown/plugin-clipboard` carries no patch: the paste behaviour its patch held is `src/clipboard-paste.ts`, and `tests/clipboard-paste.test.ts`'s first row fails if a patch of that package comes back holding a `legion:` region.
+
+## Inline math collaboration
+
+The root `y-prosemirror@1.3.7` patch stores surrounding marks on `math_inline` elements as `__math_marks`, using the binding's existing mark-attribute encoding.
+Its ESM and CommonJS readers, writers and JSON decoder agree with `pmdoc`'s element encoding.
+Unmarked math writes no extra key, and every other element keeps its earlier encoding.
+Raw formula text remains unmarked; links and other text marks wrap the formula node instead.

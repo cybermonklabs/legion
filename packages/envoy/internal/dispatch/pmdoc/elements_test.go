@@ -352,6 +352,8 @@ func TestEveryNodeOfTheSchemaWeighsWhatItMakes(t *testing.T) {
 		"ordered_list":        {repeated("1.\n1)\n")},
 		"list_item":           {repeated("-\n"), repeated("- a\n"), repeated("- # a\n")},
 		"code_block":          {repeated("```\n```\n"), repeated("```\na\n```\n")},
+		"math_inline":         {repeated("$a$ ")},
+		"math_block":          {repeated("$$\n$$\n\n"), repeated("$$\na\n$$\n\n"), repeated("```math\n```\n\n"), repeated("```math\na\n```\n\n")},
 		"hr":                  {repeated("***\n")},
 		"hardbreak":           {repeated("a  \n"), repeated("a\\\n")},
 		"image":               {repeated("![](u)"), repeated("![a](u)"), repeated("[![](u)](v)")},
@@ -395,11 +397,22 @@ func TestEveryNodeOfTheSchemaWeighsWhatItMakes(t *testing.T) {
 			// holds, and how many of its nodes are of the type spelled.
 			measure := func(units int) (weight, elements, texts, spelled int) {
 				markdown := spelling(units)
-				size := MeasureDocument(markdown)
-				if !size.Counted {
-					t.Fatalf("%s spelling %d: %d units measure %+v, want them counted", typeName, index, units, size)
+				var tree *Node
+				var err error
+				if typeName == "math_inline" || typeName == "math_block" {
+					// Existing math opts in for one read. Do not change the process-wide
+					// staged setting while this parallel test measures the actual budget.
+					budget := NewWriteBudget()
+					tree, err = parseMarkdownReadingMath(markdown, fromStart, true, budget, nil, true, false)
+					weight = budget.elements.made
+				} else {
+					size := MeasureDocument(markdown)
+					if !size.Counted {
+						t.Fatalf("%s spelling %d: %d units measure %+v, want them counted", typeName, index, units, size)
+					}
+					tree, err = Parse(markdown)
+					weight = size.Elements
 				}
-				tree, err := Parse(markdown)
 				if err != nil {
 					t.Fatalf("%s spelling %d: parse %d units: %v", typeName, index, units, err)
 				}
@@ -414,7 +427,7 @@ func TestEveryNodeOfTheSchemaWeighsWhatItMakes(t *testing.T) {
 					}
 					return true
 				})
-				return size.Elements, elements, texts, spelled
+				return weight, elements, texts, spelled
 			}
 			weight, elements, texts, spelled := measure(64)
 			moreWeight, moreElements, moreTexts, moreSpelled := measure(128)

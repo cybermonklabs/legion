@@ -624,3 +624,65 @@ e2e/__tests__/outside-agent-acceptance.test.ts e2e/__tests__/outside-agent-publi
 that each leg prints `UNKNOWN`, never `PASS`, for a row whose target is absent, and that each leg
 holds its rows to their controls (the public leg's P6, P7, P10 and T5 part; the tailnet leg's T2,
 T3, T5, P7, the sweep, the workflow's inputs and the pins) against stand-ins of what it drives.
+
+### Read-only math release
+
+`e2e/math-acceptance.ts` runs the read-only math release's checks (`packages/dispatch/README.md`, "Application shape", says what the release does), with the test settings `e2e/README.md` names for math creation.
+
+In an issue pod, keep a browser download under `$TMPDIR`: `PLAYWRIGHT_BROWSERS_PATH="$TMPDIR/math-playwright" bunx --cwd packages/dispatch playwright install chromium`.
+Set that same `PLAYWRIGHT_BROWSERS_PATH` on each acceptance command below.
+
+Run from the repository root, with `LEGION_TEST_PG_DSN` pointing at the test PostgreSQL server:
+
+Build the unmodified pre-math base separately for the ordinary comparison.
+This archive is only a build input, not another editing workspace:
+
+```bash
+math_base=$(mktemp -d "$TMPDIR/math-base.XXXXXX")
+(set -o pipefail; git archive 73ef500901ef80b19ee88ad03fed922b9a44f586 | tar -x -C "$math_base")
+bun install --cwd "$math_base" --frozen-lockfile --cache-dir "$TMPDIR/bun-math-release-cache"
+GOMAXPROCS=2 go build -C "$math_base/packages/envoy" -p 2 -o "$math_base/dispatch-base" ./cmd/dispatch
+bun run --cwd "$math_base/packages/dispatch" build:contracts
+NODE_OPTIONS=--max-old-space-size=4096 bun run --cwd "$math_base/packages/dispatch" build:web
+```
+
+```bash
+bun run --cwd packages/dispatch build:contracts
+NODE_OPTIONS=--max-old-space-size=4096 bun run --cwd packages/dispatch build:web
+DISPATCH_MATH_BASE_SERVER_BIN="$math_base/dispatch-base" \
+  DISPATCH_MATH_BASE_WEB_DIST="$math_base/packages/dispatch/web/dist" \
+  bun packages/dispatch/e2e/math-acceptance.ts ordinary
+math_web_staged=$(mktemp -d "$TMPDIR/math-web-staged.XXXXXX")
+DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_CREATE_STAGED=1 NODE_OPTIONS=--max-old-space-size=4096 \
+  bun run --cwd packages/dispatch build:web --outDir "$math_web_staged"
+DISPATCH_E2E_SERVER_WEB_DIST="$math_web_staged" bun packages/dispatch/e2e/math-acceptance.ts source
+DISPATCH_E2E_SERVER_WEB_DIST="$math_web_staged" bun packages/dispatch/e2e/math-acceptance.ts staged
+rm -rf -- "$math_base"
+rm -rf -- "$math_web_staged"
+```
+
+The driver creates and drops its own databases, never the database named in the DSN.
+It runs named Playwright files sequentially with `--project=chromium --workers=1`.
+The ordinary check runs the unmodified base's server and dashboard, then this release's.
+Actual `dispatch` comment, ask and message writes retain the original bytes.
+The original document upload's disposition and `/markdown/round-trip` response must match the base byte for byte.
+The check also uploads the accepted canonical spelling, compares the stored text and all four surfaces' drawn paragraphs/code, and proves that neither dashboard fetches KaTeX.
+The source check uses both ordinary and staged dashboards against a staged server, edits existing math, checks a second browser and reads the saved document through `dispatch doc-read`.
+It also erases inline and display source, applies selection formatting, and types new formulas only on the staged dashboard.
+It also moves the caret into a formula with an arrow key from either edge, types a letter, and checks that the saved text keeps the formula.
+It also selects from a formula's left edge to the end of its line with Shift+End, applies bold, and checks that the saved text holds one bold mark around the formula.
+The staged check reads document, version, comment, ask and message formulas on both dashboards, including a formula inside a Dispatch reference link.
+Live turns carry Markdown rather than a stored tree: they draw formulas on the staged dashboard and keep the earlier parse on the ordinary dashboard.
+It opens a no-math page in a fresh context to check lazy loading.
+The source check also edits a linked formula, reopens it in the peer browser, and verifies updated and removed link/strong marks through real CLI saves.
+CLI output and browser request lists are Playwright attachments under the driver's printed `$TMPDIR/math-evidence-*` directory.
+The shared inputs are `packages/envoy/internal/dispatch/pmdoc/testdata/corpus/math-*.md`; `bun run --cwd packages/envoy/internal/dispatch/pmdoc/gen gen` regenerates both the ordinary fixtures and the staged `math-fixtures.json`.
+
+For a manual browser session, start `e2e/harness-up.ts` as `e2e/README.md` ("End-to-end tests") starts it for a session against a stack that is already up, with a database of your own.
+Set `DISPATCH_TEST_CREATE_STAGED=1`; leave `DISPATCH_E2E_SERVER_WEB_DIST` unset for the ordinary dashboard, or set it to the staged dashboard's output path.
+Apply the harness's printed exports in the shell that runs the spec.
+From `packages/dispatch`, run `bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 e2e/math-source.e2e.ts --grep "prose edits keep formula bytes"` to leave a stored math document for inspection.
+For that direct spec command, set `DISPATCH_MATH_PAGE_CREATES=1` only when the dashboard was built with both staged settings; the acceptance driver sets this assertion input itself.
+Open `http://127.0.0.1:<printed port>/auth/_dev/signin?login=alice`, then `/issues/CORE-1/spec` or `/issues/CORE-1/artifact/spec?v=1`.
+Stop the harness with `kill "$math_harness_pid"` and `wait "$math_harness_pid"`, where `math_harness_pid` is the `$!` saved when starting it.
+Drop both owned databases after it stops: `dropdb --maintenance-db="$LEGION_TEST_PG_DSN" "$math_database"` and `dropdb --maintenance-db="$LEGION_TEST_PG_DSN" "${math_database}_broker"`, where `math_database` is the name you chose for this harness.

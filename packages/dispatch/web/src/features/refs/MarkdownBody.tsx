@@ -13,11 +13,10 @@ import { UnfurlRead } from "./Unfurl";
 import { ATTACH_BATCH, type PaintMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
-/** The first textblock's own inline content (marks intact), plus the flattened plain text of
- * every textblock after it, joined with a single space - see `flattenInline`. */
+/** The first textblock keeps its marks. Later blocks keep plain words and math. */
 interface InlineContent {
   head: ProseMirrorNode;
-  extra: string;
+  extra: (string | ProseMirrorNode)[];
 }
 
 /** A textblock's own text, skipping any code span or code block content — used only for the
@@ -25,21 +24,28 @@ interface InlineContent {
  * would otherwise re-expose a code span's `dispatch://` ref as linkifiable bare text once its
  * `code` mark is gone. The first textblock keeps its marks (serialized, not flattened), so its
  * own code spans stay real `<code>` elements and need no such filtering. */
-function plainTextExcludingCode(node: ProseMirrorNode): string {
-  const parts: string[] = [];
+function plainTextExcludingCode(node: ProseMirrorNode): (string | ProseMirrorNode)[] {
+  if (node.type.name === "math_block") return [node];
+  const parts: (string | ProseMirrorNode)[] = [];
+  let text = "";
   node.descendants((child) => {
-    if (child.type.name === "code_block") {
+    if (child.type.name === "code_block") return false;
+    if (child.type.name === "math_inline") {
+      if (text !== "") parts.push(text);
+      text = "";
+      parts.push(child);
       return false;
     }
-    if (child.isText) {
-      const hasCode = child.marks.some((mark) => mark.type.name === "inlineCode");
-      if (!hasCode) {
-        parts.push(child.text ?? "");
-      }
+    if (child.isText && !child.marks.some((mark) => mark.type.name === "inlineCode")) {
+      text += child.text ?? "";
     }
     return true;
   });
-  return parts.join("");
+  if (text !== "") parts.push(text);
+  if (typeof parts[0] === "string") parts[0] = parts[0].trimStart();
+  const last = parts.length - 1;
+  if (typeof parts[last] === "string") parts[last] = (parts[last] as string).trimEnd();
+  return parts.filter((part) => part !== "");
 }
 
 /** A parsed document collapsed onto one line: the first textblock's inline content verbatim
@@ -48,7 +54,7 @@ function plainTextExcludingCode(node: ProseMirrorNode): string {
  * second `<p>` inside a span. `undefined` for a document with no text at all. */
 function flattenInline(root: ProseMirrorNode): InlineContent | undefined {
   let head: ProseMirrorNode | undefined;
-  const extra: string[] = [];
+  const extra: (string | ProseMirrorNode)[] = [];
   root.descendants((node) => {
     if (!node.isTextblock) {
       return true;
@@ -56,23 +62,35 @@ function flattenInline(root: ProseMirrorNode): InlineContent | undefined {
     if (head === undefined) {
       head = node;
     } else {
-      const text = plainTextExcludingCode(node).trim();
-      if (text !== "") {
-        extra.push(text);
-      }
+      const parts = plainTextExcludingCode(node);
+      if (parts.length > 0) extra.push(" ", ...parts);
     }
     return false;
   });
-  return head === undefined ? undefined : { extra: extra.join(" "), head };
+  return head === undefined ? undefined : { extra, head };
 }
 
 const paintInline: PaintMarkdown = (element, parsed, serializer) => {
   const flattened = flattenInline(parsed);
   element.replaceChildren();
   if (flattened !== undefined) {
-    element.appendChild(serializer.serializeFragment(flattened.head.content));
-    if (flattened.extra !== "") {
-      element.appendChild(document.createTextNode(` ${flattened.extra}`));
+    const append = (node: ProseMirrorNode): void => {
+      if (node.type.name === "math_block") {
+        const block = serializer.serializeNode(node);
+        const inline = document.createElement("span");
+        inline.dataset.math = "inline";
+        inline.append(...Array.from(block.childNodes));
+        element.appendChild(inline);
+      } else {
+        element.appendChild(serializer.serializeFragment(node.content));
+      }
+    };
+    append(flattened.head);
+    for (const part of flattened.extra) {
+      if (typeof part === "string") element.appendChild(document.createTextNode(part));
+      else if (part.type.name === "math_inline")
+        element.appendChild(serializer.serializeNode(part));
+      else append(part);
     }
   }
 };

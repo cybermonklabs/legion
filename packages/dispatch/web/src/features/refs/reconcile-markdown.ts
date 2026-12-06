@@ -38,6 +38,13 @@ function outletOf(node: Node, outlets: PaintOutlets | undefined): PaintOutlet | 
   return node instanceof HTMLElement ? outlets?.get(node) : undefined;
 }
 
+/** Formula source is authored; its preview and error are generated and stay opaque. */
+function mathSource(node: Node): string | undefined {
+  return node instanceof HTMLElement && node.hasAttribute("data-math")
+    ? (node.querySelector("[data-math-source]")?.textContent ?? "")
+    : undefined;
+}
+
 /** Assigns equal detached and live subtrees the same ID, without reading HTML back from either.
  * A drawn diagram compares as its source; a portal compares without React's children. */
 function* identify(
@@ -51,7 +58,8 @@ function* identify(
   const source = drawnMermaidSource(node) ?? node;
   const outlet = outletOf(source, outlets);
   let children: number[] | undefined;
-  const ownsChildren = outlet?.opaque === true;
+  const formula = mathSource(source);
+  const ownsChildren = outlet?.opaque === true || formula !== undefined;
   if (!ownsChildren) {
     for (let child = source.firstChild; child !== null; child = child.nextSibling) {
       children ??= [];
@@ -82,6 +90,7 @@ function* identify(
     outlet?.reference?.words,
     outlet?.reference?.address,
     ownsChildren,
+    formula,
     children,
   ]);
   let id = interned.get(key);
@@ -509,7 +518,8 @@ export function* reconcileMarkdown(
     if (
       size > batchLimit &&
       outletOf(node, previous)?.opaque !== true &&
-      drawnMermaidSource(node) === undefined
+      drawnMermaidSource(node) === undefined &&
+      mathSource(node) === undefined
     ) {
       while (node.firstChild !== null) yield* remove(node.firstChild);
       size = 1;
@@ -540,7 +550,8 @@ export function* reconcileMarkdown(
     const diagram = drawnMermaidSource(live);
     const equal = ids.get(live) === ids.get(fresh);
     if (diagram !== undefined && equal && fresh !== openMermaid) return;
-    if (diagram !== undefined) {
+    if (mathSource(live) !== undefined && equal) return;
+    if (diagram !== undefined || mathSource(live) !== undefined) {
       const following = live.nextSibling;
       yield* remove(live);
       yield* attach(parent, fresh, following);

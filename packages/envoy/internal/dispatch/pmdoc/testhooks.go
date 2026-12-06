@@ -14,10 +14,10 @@ import (
 var createStaged atomic.Bool
 
 // CreateStagedForTest makes this process create each element its manifest reads but stages for
-// the next version, until restore is called: refuseUncreatable refuses none. It changes what a
-// write may create and nothing a reader is told (SchemaCreatable, the editor's offer). Dispatch's
-// test setting DISPATCH_TEST_CREATE_STAGED calls it, and only beside DISPATCH_TEST_HOOKS=1, so a
-// test process can write what the next release creates. restore may be called more than once.
+// the next version, until restore is called: refuseUncreatable refuses none. SchemaCreatable
+// advertises what the process can write, so a staged dashboard can be admitted writable.
+// Dispatch's test setting DISPATCH_TEST_CREATE_STAGED calls it only beside
+// DISPATCH_TEST_HOOKS=1. restore may be called more than once.
 func CreateStagedForTest() (restore func()) {
 	previous := createStaged.Swap(true)
 	return func() { createStaged.Store(previous) }

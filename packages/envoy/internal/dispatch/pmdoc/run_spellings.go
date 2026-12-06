@@ -549,7 +549,7 @@ func (r *renderer) readsBackUnder(from int, prefix string, labels, signature []s
 		if readBackObserver != nil {
 			readBackObserver(source, reader)
 		}
-		parsed, diverged, err := parseInlineWithDefinitions(source, labels, reader)
+		parsed, diverged, err := parseInlineWithDefinitions(source, labels, reader, r.math)
 		return err == nil && slices.Equal(inlineSignature(parsed), signature), diverged
 	}
 	reads, diverged := readsBack(inlineMarkdown)

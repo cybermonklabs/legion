@@ -59,6 +59,10 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 // past a bound is no refusal there (nestingRefusal).
 func (reader markdownReader) read(source []byte, unclosedFrontmatter bool, budget *WriteBudget, server int) (ast.Node, *parseCount, parser.Context, error) {
 	pc, count := readContext(unclosedFrontmatter, budget, server, reader.display)
+	if reader.readMath {
+		pc.Set(readMathKey, true)
+	}
+	pc.Set(keepMathCodeKey, reader.keepMathCode)
 	root, err := parseSource(reader.md.Parser(), source, pc)
 	return root, count, pc, err
 }
@@ -346,6 +350,11 @@ func (p fenceClosure) Open(parent ast.Node, reader gmtext.Reader, pc parser.Cont
 	node, state := p.BlockParser.Open(parent, reader, pc)
 	if node != nil {
 		node.SetAttribute(fenceIndentAttr, indent)
+		if readsMath(pc) && pc.Get(keepMathCodeKey) != true {
+			if fence, ok := node.(*ast.FencedCodeBlock); ok && string(fence.Language(reader.Source())) == "math" {
+				node.SetAttribute(mathFenceAttr, true)
+			}
+		}
 	}
 	return node, state
 }

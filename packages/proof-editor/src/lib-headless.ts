@@ -25,6 +25,7 @@ import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
+import { mathCreatable, withoutEmptyInlineMath } from "./math.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
 import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
@@ -143,6 +144,7 @@ export async function createHeadlessProof(
     rawHtml: RawHtml
   ): ((markdown: string) => ProseMirrorNode) => {
     const parseProcessor = applyParseRemarkPlugins(unified().use(remarkParse), {
+      math: mathCreatable(options.blockSchema),
       rawHtml,
       softBreaks,
       typedBlocks: options.readOnly
@@ -185,7 +187,9 @@ export async function createHeadlessProof(
 
   // The list's extensions of the Markdown syntax, in its order, since the writer writes what they
   // read.
-  const serializeProcessor = applySerializerRemarkPlugins(unified())
+  const serializeProcessor = applySerializerRemarkPlugins(unified(), {
+    math: mathCreatable(options.blockSchema),
+  })
     .use(remarkStringify, {
       handlers: {
         proofMark: proofMarkHandler,
@@ -201,7 +205,7 @@ export async function createHeadlessProof(
   ) as unknown as (doc: ProseMirrorNode) => string;
   const serializeMarkdown = (doc: ProseMirrorNode): string => {
     currentDoc = doc;
-    return serializer(doc);
+    return serializer(withoutEmptyInlineMath(doc));
   };
 
   return { schema, parseMarkdown, serializeMarkdown };

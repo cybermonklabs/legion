@@ -1,14 +1,14 @@
 /**
- * Marks live on text alone.
+ * Marks live on text and on the inline math container, never on inline leaves.
  *
  * An inline *leaf* - a node that is inline, holds no content of its own and is not text:
  * `html`, `image`, `hardbreak`, `footnote_reference` - may carry no mark, however many
  * `**`, `*`, `~~` or `[...](...)` wrap it in the markdown. The rule is structural rather than a
  * list of type names, because that is the shape of the two readers this engine must agree with:
- * Go's reader of the same document, which stores every Dispatch document, refuses a mark on any
- * node that is not text (`packages/envoy/internal/dispatch/pmdoc/node.go`), and the editor's own
- * collaborative store (y-prosemirror) drops such a mark on the next round trip. Without this, one
- * document draws one way in the editor and another way in a comment or a past version.
+ * Go's reader of the same document, which stores every Dispatch document, refuses a mark on an
+ * inline leaf (`packages/envoy/internal/dispatch/pmdoc/node.go`), and the editor's collaborative
+ * store drops such a mark on the next round trip. Inline math is a text container, not a leaf;
+ * its surrounding marks are stored by the math_inline-specific y-prosemirror encoding.
  *
  * Every import seam applies it (`src/lib-headless.ts`'s `parseMarkdown`, and `src/lib.ts`'s
  * shared `parserCtx`, `setMarkdown` and `setDocumentJSON`), beside `withBlockIds` rather than
@@ -30,10 +30,9 @@ import { Fragment, type Node as ProseMirrorNode } from "@milkdown/kit/prose/mode
  * allocating nothing - when it carries none, which is almost every document.
  */
 export function withoutLeafMarks(doc: ProseMirrorNode): ProseMirrorNode {
-  // A node that may hold no mark: inline, with no content of its own, and not text.
-  if (doc.isLeaf) {
-    return doc.isInline && !doc.isText && doc.marks.length > 0 ? doc.mark([]) : doc;
-  }
+  const unmarked =
+    doc.isInline && doc.isLeaf && !doc.isText && doc.marks.length > 0 ? doc.mark([]) : doc;
+  if (doc.isLeaf) return unmarked;
   // Children are copied only once a child below has changed: up to that point the walk holds no
   // array at all, and a node whose descendants are all unchanged is returned as it came in.
   let children: ProseMirrorNode[] | null = null;
@@ -50,5 +49,5 @@ export function withoutLeafMarks(doc: ProseMirrorNode): ProseMirrorNode {
     }
     children.push(next);
   }
-  return children === null ? doc : doc.copy(Fragment.fromArray(children));
+  return children === null ? unmarked : unmarked.copy(Fragment.fromArray(children));
 }

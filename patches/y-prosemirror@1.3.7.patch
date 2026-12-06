@@ -1,0 +1,262 @@
+diff --git a/dist/y-prosemirror.cjs b/dist/y-prosemirror.cjs
+index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..f9be8bcc7ad8b60efe539d2d1e8e12d0f1a7aee7 100644
+--- a/dist/y-prosemirror.cjs
++++ b/dist/y-prosemirror.cjs
+@@ -872,7 +872,10 @@ const createNodeFromYElement = (
+           : { type: 'added' };
+       }
+     }
+-    const node = schema.node(el.nodeName, attrs, children);
++    // Only inline math persists surrounding marks on its element, never its raw source.
++    const marks = el.nodeName === 'math_inline' ? attributesToMarks(attrs.__math_marks || {}, schema) : undefined;
++    if (el.nodeName === 'math_inline') delete attrs.__math_marks;
++    const node = schema.node(el.nodeName, attrs, children, marks);
+     meta.mapping.set(el, node);
+     return node
+   } catch (e) {
+@@ -939,6 +942,16 @@ const createTypeFromTextNodes = (nodes, meta) => {
+   return type
+ };
+ 
++/**
++ * Inline math is a text container whose surrounding marks must survive a save.
++ * Other elements keep their existing encoding. No key is written for unmarked math.
++ * @param {PModel.Node} node
++ * @param {BindingMetadata} meta
++ */
++const elementAttrs = (node, meta) => node.type.name === 'math_inline' && node.marks.length > 0
++  ? { ...node.attrs, __math_marks: marksToAttributes(node.marks, meta) }
++  : node.attrs;
++
+ /**
+  * @private
+  * @param {any} node prosemirror node
+@@ -947,8 +960,9 @@ const createTypeFromTextNodes = (nodes, meta) => {
+  */
+ const createTypeFromElementNode = (node, meta) => {
+   const type = new Y__namespace.XmlElement(node.type.name);
+-  for (const key in node.attrs) {
+-    const val = node.attrs[key];
++  const attrs = elementAttrs(node, meta);
++  for (const key in attrs) {
++    const val = attrs[key];
+     if (val !== null && key !== 'ychange') {
+       type.setAttribute(key, val);
+     }
+@@ -1047,16 +1061,16 @@ const equalYTextPText = (ytext, ptexts) => {
+  * @param {Y.XmlElement|Y.XmlText|Y.XmlHook} ytype
+  * @param {any|Array<any>} pnode
+  */
+-const equalYTypePNode = (ytype, pnode) => {
++const equalYTypePNode = (ytype, pnode, meta) => {
+   if (
+     ytype instanceof Y__namespace.XmlElement && !(pnode instanceof Array) &&
+     matchNodeName(ytype, pnode)
+   ) {
+     const normalizedContent = normalizePNodeContent(pnode);
+     return ytype._length === normalizedContent.length &&
+-      equalAttrs(ytype.getAttributes(), pnode.attrs) &&
++      equalAttrs(ytype.getAttributes(), elementAttrs(pnode, meta)) &&
+       ytype.toArray().every((ychild, i) =>
+-        equalYTypePNode(ychild, normalizedContent[i])
++        equalYTypePNode(ychild, normalizedContent[i], meta)
+       )
+   }
+   return ytype instanceof Y__namespace.XmlText && pnode instanceof Array &&
+@@ -1094,7 +1108,7 @@ const computeChildEqualityFactor = (ytype, pnode, meta) => {
+     const leftP = pChildren[left];
+     if (mappedIdentity(meta.mapping.get(leftY), leftP)) {
+       foundMappedChild = true; // definite (good) match!
+-    } else if (!equalYTypePNode(leftY, leftP)) {
++    } else if (!equalYTypePNode(leftY, leftP, meta)) {
+       break
+     }
+   }
+@@ -1103,7 +1117,7 @@ const computeChildEqualityFactor = (ytype, pnode, meta) => {
+     const rightP = pChildren[pChildCnt - right - 1];
+     if (mappedIdentity(meta.mapping.get(rightY), rightP)) {
+       foundMappedChild = true;
+-    } else if (!equalYTypePNode(rightY, rightP)) {
++    } else if (!equalYTypePNode(rightY, rightP, meta)) {
+       break
+     }
+   }
+@@ -1227,10 +1241,12 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+   // update attributes
+   if (yDomFragment instanceof Y__namespace.XmlElement) {
+     const yDomAttrs = yDomFragment.getAttributes();
+-    const pAttrs = pNode.attrs;
++    const pAttrs = elementAttrs(pNode, meta);
+     for (const key in pAttrs) {
+       if (pAttrs[key] !== null) {
+-        if (yDomAttrs[key] !== pAttrs[key] && key !== 'ychange') {
++        if (yDomAttrs[key] !== pAttrs[key] && key !== 'ychange' &&
++          !(key === '__math_marks' && pNode.type.name === 'math_inline' &&
++            yDomAttrs[key] && equalAttrs(yDomAttrs[key], pAttrs[key]))) {
+           yDomFragment.setAttribute(key, pAttrs[key]);
+         }
+       } else {
+@@ -1257,7 +1273,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+     const leftY = yChildren[left];
+     const leftP = pChildren[left];
+     if (!mappedIdentity(meta.mapping.get(leftY), leftP)) {
+-      if (equalYTypePNode(leftY, leftP)) {
++      if (equalYTypePNode(leftY, leftP, meta)) {
+         // update mapping
+         meta.mapping.set(leftY, leftP);
+       } else {
+@@ -1270,7 +1286,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+     const rightY = yChildren[yChildCnt - right - 1];
+     const rightP = pChildren[pChildCnt - right - 1];
+     if (!mappedIdentity(meta.mapping.get(rightY), rightP)) {
+-      if (equalYTypePNode(rightY, rightP)) {
++      if (equalYTypePNode(rightY, rightP, meta)) {
+         // update mapping
+         meta.mapping.set(rightY, rightP);
+       } else {
+@@ -1789,6 +1805,12 @@ function yXmlFragmentToProsemirrorJSON (xmlFragment) {
+       };
+ 
+       const attrs = item.getAttributes();
++      if (item.nodeName === 'math_inline' && attrs.__math_marks) {
++        response.marks = Object.entries(attrs.__math_marks).map(([name, attrs]) => ({
++          type: yattr2markname(name), attrs
++        }));
++        delete attrs.__math_marks;
++      }
+       if (Object.keys(attrs).length) {
+         response.attrs = attrs;
+       }
+diff --git a/src/lib.js b/src/lib.js
+index 3f484971b5daae6d81b17afb01e238b170d0b03b..dd38e2ecc0d6b92045ee51af3dbebb5a2ca01048 100644
+--- a/src/lib.js
++++ b/src/lib.js
+@@ -417,6 +417,12 @@ export function yXmlFragmentToProsemirrorJSON (xmlFragment) {
+       }
+ 
+       const attrs = item.getAttributes()
++      if (item.nodeName === 'math_inline' && attrs.__math_marks) {
++        response.marks = Object.entries(attrs.__math_marks).map(([name, attrs]) => ({
++          type: yattr2markname(name), attrs
++        }))
++        delete attrs.__math_marks
++      }
+       if (Object.keys(attrs).length) {
+         response.attrs = attrs
+       }
+diff --git a/src/plugins/sync-plugin.js b/src/plugins/sync-plugin.js
+index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..461af2c96f95f84c10ca57962198153ba9f9c67c 100644
+--- a/src/plugins/sync-plugin.js
++++ b/src/plugins/sync-plugin.js
+@@ -798,7 +798,10 @@ export const createNodeFromYElement = (
+           : { type: 'added' }
+       }
+     }
+-    const node = schema.node(el.nodeName, attrs, children)
++    // Only inline math persists surrounding marks on its element, never its raw source.
++    const marks = el.nodeName === 'math_inline' ? attributesToMarks(attrs.__math_marks || {}, schema) : undefined
++    if (el.nodeName === 'math_inline') delete attrs.__math_marks
++    const node = schema.node(el.nodeName, attrs, children, marks)
+     meta.mapping.set(el, node)
+     return node
+   } catch (e) {
+@@ -865,6 +868,16 @@ const createTypeFromTextNodes = (nodes, meta) => {
+   return type
+ }
+ 
++/**
++ * Inline math is a text container whose surrounding marks must survive a save.
++ * Other elements keep their existing encoding. No key is written for unmarked math.
++ * @param {PModel.Node} node
++ * @param {BindingMetadata} meta
++ */
++const elementAttrs = (node, meta) => node.type.name === 'math_inline' && node.marks.length > 0
++  ? { ...node.attrs, __math_marks: marksToAttributes(node.marks, meta) }
++  : node.attrs
++
+ /**
+  * @private
+  * @param {any} node prosemirror node
+@@ -873,8 +886,9 @@ const createTypeFromTextNodes = (nodes, meta) => {
+  */
+ const createTypeFromElementNode = (node, meta) => {
+   const type = new Y.XmlElement(node.type.name)
+-  for (const key in node.attrs) {
+-    const val = node.attrs[key]
++  const attrs = elementAttrs(node, meta)
++  for (const key in attrs) {
++    const val = attrs[key]
+     if (val !== null && key !== 'ychange') {
+       type.setAttribute(key, val)
+     }
+@@ -973,16 +987,16 @@ const equalYTextPText = (ytext, ptexts) => {
+  * @param {Y.XmlElement|Y.XmlText|Y.XmlHook} ytype
+  * @param {any|Array<any>} pnode
+  */
+-const equalYTypePNode = (ytype, pnode) => {
++const equalYTypePNode = (ytype, pnode, meta) => {
+   if (
+     ytype instanceof Y.XmlElement && !(pnode instanceof Array) &&
+     matchNodeName(ytype, pnode)
+   ) {
+     const normalizedContent = normalizePNodeContent(pnode)
+     return ytype._length === normalizedContent.length &&
+-      equalAttrs(ytype.getAttributes(), pnode.attrs) &&
++      equalAttrs(ytype.getAttributes(), elementAttrs(pnode, meta)) &&
+       ytype.toArray().every((ychild, i) =>
+-        equalYTypePNode(ychild, normalizedContent[i])
++        equalYTypePNode(ychild, normalizedContent[i], meta)
+       )
+   }
+   return ytype instanceof Y.XmlText && pnode instanceof Array &&
+@@ -1020,7 +1034,7 @@ const computeChildEqualityFactor = (ytype, pnode, meta) => {
+     const leftP = pChildren[left]
+     if (mappedIdentity(meta.mapping.get(leftY), leftP)) {
+       foundMappedChild = true // definite (good) match!
+-    } else if (!equalYTypePNode(leftY, leftP)) {
++    } else if (!equalYTypePNode(leftY, leftP, meta)) {
+       break
+     }
+   }
+@@ -1029,7 +1043,7 @@ const computeChildEqualityFactor = (ytype, pnode, meta) => {
+     const rightP = pChildren[pChildCnt - right - 1]
+     if (mappedIdentity(meta.mapping.get(rightY), rightP)) {
+       foundMappedChild = true
+-    } else if (!equalYTypePNode(rightY, rightP)) {
++    } else if (!equalYTypePNode(rightY, rightP, meta)) {
+       break
+     }
+   }
+@@ -1153,10 +1167,12 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+   // update attributes
+   if (yDomFragment instanceof Y.XmlElement) {
+     const yDomAttrs = yDomFragment.getAttributes()
+-    const pAttrs = pNode.attrs
++    const pAttrs = elementAttrs(pNode, meta)
+     for (const key in pAttrs) {
+       if (pAttrs[key] !== null) {
+-        if (yDomAttrs[key] !== pAttrs[key] && key !== 'ychange') {
++        if (yDomAttrs[key] !== pAttrs[key] && key !== 'ychange' &&
++          !(key === '__math_marks' && pNode.type.name === 'math_inline' &&
++            yDomAttrs[key] && equalAttrs(yDomAttrs[key], pAttrs[key]))) {
+           yDomFragment.setAttribute(key, pAttrs[key])
+         }
+       } else {
+@@ -1183,7 +1199,7 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+     const leftY = yChildren[left]
+     const leftP = pChildren[left]
+     if (!mappedIdentity(meta.mapping.get(leftY), leftP)) {
+-      if (equalYTypePNode(leftY, leftP)) {
++      if (equalYTypePNode(leftY, leftP, meta)) {
+         // update mapping
+         meta.mapping.set(leftY, leftP)
+       } else {
+@@ -1196,7 +1212,7 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+     const rightY = yChildren[yChildCnt - right - 1]
+     const rightP = pChildren[pChildCnt - right - 1]
+     if (!mappedIdentity(meta.mapping.get(rightY), rightP)) {
+-      if (equalYTypePNode(rightY, rightP)) {
++      if (equalYTypePNode(rightY, rightP, meta)) {
+         // update mapping
+         meta.mapping.set(rightY, rightP)
+       } else {

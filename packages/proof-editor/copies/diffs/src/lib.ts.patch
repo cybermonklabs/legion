@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,160 @@
+@@ -21,83 +21,162 @@
   * any app-shell singleton.
   */
  
@@ -176,6 +176,8 @@
 +  setActiveHighlights,
 +} from "./editor-highlights";
 +import { configureListTab, listTabPlugin } from "./list-tab";
++import { mathCreatable, mathInputPlugin, mathSchemas, withoutEmptyInlineMath } from "./math";
++import { mathViewPlugin } from "./math-view";
 +import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 +import type { MermaidDrawer } from "./mermaid-svg";
 +import {
@@ -223,7 +225,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +182,74 @@ export type {
+@@ -105,22 +184,74 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -302,7 +304,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,11 +266,16 @@ export interface CreateProofEditorOptions {
+@@ -137,11 +268,16 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -322,7 +324,7 @@
     *  Reply/Resolve/Unresolve/Accept/Reject/Delete on the mark popover (no
     *  local mutation is applied for these — the host's server is expected to
     *  mutate and the change arrives back through the shared Y.Doc). */
-@@ -157,18 +291,89 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +293,89 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -415,7 +417,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +382,83 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +384,83 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -503,7 +505,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +474,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +476,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -517,7 +519,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +505,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +507,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -534,7 +536,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,40 +519,260 @@ function installCollabCursorsWhenReady(
+@@ -244,40 +521,263 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -770,6 +772,7 @@
 +    // `link` 0 too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go), and
 +    // ProseMirror's own basic schema defines `link` first.
 +    .use(linkSchema)
++    .use(mathInputPlugin(opts.blockSchema))
 +    .use(commonmarkPreset)
 +    // Before gfm's table plugins and Milkdown's clipboard, so its paste handler answers first.
 +    .use(clipboardPastePlugin)
@@ -782,6 +785,7 @@
 +    // text/plain paste makes a visible one (./clipboard-paste.ts).
 +    .use(
 +      milkdownRemarkPlugins({
++        math: mathCreatable(opts.blockSchema),
 +        rawHtml: "refuse",
 +        softBreaks: "inline",
 +        typedBlocks: opts.blockSchema
@@ -794,6 +798,7 @@
 +    // `use` flattens its argument twice, so an array of composed schemas — each of them a pair
 +    // of plugins — is an argument Milkdown accepts but its own signature cannot express.
 +    .use(codeBlockExtPlugins as unknown as MilkdownPlugin[])
++    .use(mathSchemas as unknown as MilkdownPlugin[])
      // Every block carries a stable blockId (see ./editor/schema/block-ids.ts).
 -    .use(opts.blockSchema ? blockSchemaPlugins(opts.blockSchema, opts.renderBlock) : [])
 +    .use(
@@ -808,7 +813,7 @@
      .use(blockIdPlugins)
      .use(history)
      .use(listener)
-@@ -285,16 +780,13 @@ export async function createProofEditor(
+@@ -285,16 +785,13 @@ export async function createProofEditor(
      .use(cursor)
      .use(clipboard)
      // Register proof mark schemas, plus this library's own dispatchAsk mark
@@ -828,7 +833,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,24 +796,37 @@ export async function createProofEditor(
+@@ -304,24 +801,38 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -850,7 +855,8 @@
      .use(findHighlightsPlugin)
      .use(taskCheckboxesPlugin)
 -    .use(mermaidDiagramsPlugin)
-+    .use(mermaidCodeBlockPlugin(opts.drawMermaid))
++    .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.blockSchema))
++    .use(mathViewPlugin)
      .use(markdownLinkClickPlugin)
      // Register unified marks plugin
      .use(marksPlugins)
@@ -872,13 +878,15 @@
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -336,17 +841,26 @@ export async function createProofEditor(
+@@ -336,17 +847,28 @@ export async function createProofEditor(
      .create();
  
    editor.action((ctx) => {
 +    installSelfHealingParser(ctx);
 +    if (opts.blockSchema) installCreationGate(ctx, opts.blockSchema);
      setDefaultMarkdownParser(ctx.get(parserCtx));
++    const serialize = ctx.get(serializerCtx);
++    ctx.set(serializerCtx, (doc) => serialize(withoutEmptyInlineMath(doc)));
    });
  
    const view = editor.ctx.get(editorViewCtx);
@@ -904,7 +912,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,53 +868,99 @@ export async function createProofEditor(
+@@ -354,53 +876,100 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -988,6 +996,7 @@
          editor.ctx.get(schemaCtx),
 -        editor.ctx.get(remarkCtx)().use(remarkSoftBreakAsSpace)
 +        applyParseRemarkPlugins(unified().use(remarkParse), {
++          math: mathCreatable(opts.blockSchema),
 +          rawHtml: "refuse",
 +          softBreaks: "space",
 +          typedBlocks: opts.blockSchema
@@ -1031,7 +1040,7 @@
      },
      markOffsets(): Map<string, number> {
        const offsets = new Map<string, number>();
-@@ -411,34 +971,86 @@ export async function createProofEditor(
+@@ -411,34 +980,86 @@ export async function createProofEditor(
        }
        return offsets;
      },
@@ -1129,7 +1138,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1060,143 @@ export async function createProofEditor(
+@@ -448,16 +1069,143 @@ export async function createProofEditor(
        }
        return null;
      },

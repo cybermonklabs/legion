@@ -90,6 +90,10 @@ func normalizePNodeContent(nodes []*Node) []normalizedChild {
 	out := make([]normalizedChild, 0, len(nodes))
 	for index := 0; index < len(nodes); {
 		node := nodes[index]
+		if emptyMathInline(node) {
+			index++
+			continue
+		}
 		if node.Type != "text" {
 			out = append(out, normalizedChild{element: node})
 			index++
@@ -97,10 +101,23 @@ func normalizePNodeContent(nodes []*Node) []normalizedChild {
 		}
 
 		start := index
-		for index < len(nodes) && nodes[index].Type == "text" {
+		var text []*Node
+		for index < len(nodes) {
+			if emptyMathInline(nodes[index]) {
+				if text == nil {
+					text = slices.Clone(nodes[start:index])
+				}
+			} else if nodes[index].Type != "text" {
+				break
+			} else if text != nil {
+				text = append(text, nodes[index])
+			}
 			index++
 		}
-		out = append(out, normalizedChild{text: nodes[start:index]})
+		if text == nil {
+			text = nodes[start:index]
+		}
+		out = append(out, normalizedChild{text: text})
 	}
 	return out
 }
@@ -258,6 +275,17 @@ var liveNulls = map[string]map[string]any{
 
 func liveAttrs(node *Node) Attrs {
 	var attrs Attrs
+	if node.Type == "math_inline" && len(node.Marks) != 0 {
+		attrs = make(Attrs, len(node.Attrs))
+		for key, value := range node.Attrs {
+			attrs[key] = value
+		}
+		encoded := marksToAttributes(node.Marks)
+		for key, value := range encoded {
+			encoded[key] = map[string]any(value.(crdt.Attributes))
+		}
+		attrs[mathMarksAttr] = map[string]any(encoded)
+	}
 	for name, value := range liveNulls[node.Type] {
 		if node.Attrs[name] != nil {
 			continue
@@ -369,11 +397,24 @@ func equalYChildPChild(ychild any, pchild normalizedChild) bool {
 
 // equalYElementPNode reports whether element already holds what node says, attributes and whole
 // subtree. It is the predicate that decides what every write rewrites, so it runs over every block
-// a write leaves alone: it groups node's children into the runs normalizePNodeContent would make
-// as it walks them, rather than building that slice at each level of the tree, and allocates
-// nothing of its own.
+// a write leaves alone: it groups node's children into runs of adjacent text as it walks them,
+// rather than building normalizePNodeContent's slice at each level of the tree, and allocates
+// nothing of its own. normalizePNodeContent also joins the text on each side of an empty inline
+// formula into one run, and this walk does not: an empty inline formula anywhere below makes the
+// answer false, since the write must remove it, so the walk never has to join runs across one.
 func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
-	if element.NodeName != node.Type || !attrsEqual(treeAttrs(element.NodeName, element.GetAttributeValues()), node.Attrs) {
+	// An erased inline formula must be removed even when the input still holds the same node.
+	if element.NodeName != node.Type || emptyMathInline(node) {
+		return false
+	}
+	attrs := element.GetAttributeValues()
+	if node.Type == "math_inline" {
+		encoded, err := attrsFromY(attrs[mathMarksAttr])
+		if err != nil || !equalYMarks(crdt.Attributes(encoded), node.Marks) {
+			return false
+		}
+	}
+	if !attrsEqual(treeAttrs(element.NodeName, attrs), node.Attrs) {
 		return false
 	}
 	ychildren := element.Children()

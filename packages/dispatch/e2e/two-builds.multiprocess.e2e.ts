@@ -2,11 +2,12 @@
  *  and every route's page is opened from one process with its assets fetched from the other */
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import type { PmdocFixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
@@ -23,6 +24,7 @@ import {
   patchIssue,
   publishAgentStreamFrame,
   putArchitectureSource,
+  quiesceDocuments,
   syncArchitectureSource,
   uploadAgentPicture,
 } from "./api";
@@ -173,6 +175,7 @@ const shown = {
   document: "The handbook explains the rollout.",
   issue: "Roll out two builds",
   issueArtifact: "These notes track the rollout.",
+  mathDocument: "These notes hold a stored formula.",
   spec: "Both builds serve every page.",
 };
 
@@ -214,14 +217,16 @@ interface Seeded {
   readonly document: string;
   readonly issue: string;
   readonly issueArtifact: string;
+  readonly mathDocument: string;
   readonly priority: string;
 }
 
 /** What every route needs to show its own content rather than an empty or missing state: a
  *  project with an architecture source, an issue with a spec, a child, a comment, a message
- *  holding a Mermaid diagram and a document artifact, a project document, a live session with a
- *  broadcast, a replayed conversation and a picture, a priority with a description and an issue
- *  in flight that advances it, and the delivery timeline's runs. */
+ *  holding a Mermaid diagram, a document artifact and a document artifact holding stored math, a
+ *  project document, a live session with a broadcast, a replayed conversation and a picture, a
+ *  priority with a description and an issue in flight that advances it, and the delivery
+ *  timeline's runs. */
 async function seedEveryRoute(): Promise<Seeded> {
   await setLiveSessions([session]);
   await createProject({ key: "CORE", name: "Core" });
@@ -249,6 +254,10 @@ async function seedEveryRoute(): Promise<Seeded> {
   const issueArtifact = await createIssueArtifact(issue.key, {
     content: `# Rollout notes\n\n${shown.issueArtifact}\n`,
     name: "rollout-notes.md",
+  });
+  const mathDocument = await createIssueArtifact(issue.key, {
+    content: `# Math notes\n\n${shown.mathDocument}\n`,
+    name: "math-notes.md",
   });
   const document = await createProjectDocument("CORE", {
     content: `# Handbook\n\n${shown.document}\n`,
@@ -305,12 +314,34 @@ async function seedEveryRoute(): Promise<Seeded> {
   );
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
   await seedDeliveryFixture();
+  // The math document holds what a later writer already stored, not a Markdown write this
+  // release may create: it keeps its own Yjs history and prose, and both services release their
+  // cached rooms before the fixture's update is appended, so either process loads the native
+  // nodes from storage. Only a page whose build draws math opens it (`drawsMath`).
+  const math = (
+    JSON.parse(
+      readFileSync(
+        new URL("../../envoy/internal/dispatch/pmdoc/testdata/math-fixtures.json", import.meta.url),
+        "utf8"
+      )
+    ) as Pick<PmdocFixture, "name" | "yjs_update_v1_b64">[]
+  ).find((fixture) => fixture.name === "math-marks");
+  if (!math) throw new Error("the shared math-marks reader fixture is missing");
+  await quiesceDocuments({ process: "a" });
+  await quiesceDocuments({ process: "b" });
+  await sql(`
+    insert into doc_updates (artifact_id, version, update)
+    select '${mathDocument.artifact.id}'::uuid, coalesce(max(version), 0) + 1,
+           decode('${math.yjs_update_v1_b64}', 'base64')
+    from doc_updates where artifact_id = '${mathDocument.artifact.id}'::uuid
+  `);
   return {
     agentArtifact,
     broadcast: broadcast.id,
     document: document.artifact.slug,
     issue: issue.key,
     issueArtifact: issueArtifact.artifact.slug,
+    mathDocument: mathDocument.artifact.slug,
     priority: priority.id,
   };
 }
@@ -347,9 +378,39 @@ function openDocument(page: Page, text: string): readonly Locator[] {
 /** The timeline fixture's day (`seedDeliveryFixture`). */
 const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
-function visits(seed: Seeded): readonly Visit[] {
+/**
+ * Whether a page of the build `dist` draws stored math: its dist holds the KaTeX chunk
+ * (`math-katex-*.js`, the lazy import of packages/proof-editor/src/math-dom.ts), which only a
+ * build that reads `math_inline` and `math_block` emits. This tree reads math and the previous
+ * release, the B of CI's two-builds step, does not. No stored math node exists while this release
+ * rolls out, since creating one waits for a later block schema (packages/dispatch/README.md,
+ * "Application shape"), so a page of a build without math never meets one in production, and the
+ * walk opens the seeded math document only on a page whose build draws it. For such a build that
+ * visit is the one that loads the KaTeX chunk, which the walk's every-script assertion asks for.
+ */
+function drawsMath(dist: Dist): boolean {
+  return [...dist.files.keys()].some((file) => /^\/assets\/math-katex-[\w-]+\.js$/.test(file));
+}
+
+/** The walk's visits on a page of the build `pageBuild`. */
+function visits(seed: Seeded, pageBuild: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
+  const mathVisits: readonly Visit[] = drawsMath(pageBuild)
+    ? [
+        {
+          loads: ["editor"],
+          route: "/issues/:key/*",
+          // Rendering stored native math must finish before navigation can cancel its lazy
+          // assets.
+          shows: (page) => [
+            ...openDocument(page, shown.mathDocument),
+            documentEditor(page).locator('[data-math-state="ready"]:has(math) .katex-html').last(),
+          ],
+          url: `${issue}/artifacts/${seed.mathDocument}`,
+        },
+      ]
+    : [];
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
@@ -488,6 +549,7 @@ function visits(seed: Seeded): readonly Visit[] {
       shows: (page) => openDocument(page, shown.issueArtifact),
       url: `${issue}/artifacts/${seed.issueArtifact}`,
     },
+    ...mathVisits,
     {
       route: "/issues/:key/*",
       shows: (page) => [page.getByRole("list", { name: "Issue activity" })],
@@ -609,10 +671,11 @@ function isAsset(url: URL): boolean {
   return url.origin === dashboardOrigin && url.pathname.startsWith("/assets/");
 }
 
-/** Every visit of the walk, held to e2e/two-builds-routes.ts: a visit for each route and for each
- *  lazy piece, and the visit that turns the new issue page on last of all. */
-function walkOf(seed: Seeded): readonly Visit[] {
-  const planned = visits(seed);
+/** Every visit of the walk on a page of the build `pageBuild`, held to e2e/two-builds-routes.ts:
+ *  a visit for each route and for each lazy piece, and the visit that turns the new issue page on
+ *  last of all. The stored-math visit is there only where that build draws math (`drawsMath`). */
+function walkOf(seed: Seeded, pageBuild: Dist): readonly Visit[] {
+  const planned = visits(seed, pageBuild);
   expect(
     walkRoutes.filter((route) => !planned.some((visit) => visit.route === route.path)),
     "every route of e2e/two-builds-routes.ts has a visit"
@@ -639,7 +702,7 @@ async function walk(
   pageProcess: DispatchProcess,
   assetProcess: DispatchProcess
 ): Promise<void> {
-  const planned = walkOf(await seedEveryRoute());
+  const planned = walkOf(await seedEveryRoute(), given.dists[pageProcess]);
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
@@ -944,7 +1007,7 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute());
+  const planned = walkOf(await seedEveryRoute(), from.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);

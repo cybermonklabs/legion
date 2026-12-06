@@ -23,6 +23,7 @@ import { type BlockSchema, blockSchemaPlugins, type HostBlockRenderer } from "./
 import { configureDispatchLinks } from "./dispatch-links";
 import { dispatchMarkPlugins } from "./dispatch-marks";
 import { blockIdSchemas } from "./editor/schema/block-ids";
+import { mathSchemas } from "./math";
 
 /** The mark Go puts over the words a search matched in a snippet's tree
  *  (`pmdoc.DisplayHighlightMark`). It is a mark of the display tree alone: no document stores
@@ -87,6 +88,7 @@ export async function createProofSchema(options: ProofSchemaOptions = {}): Promi
     // Frontmatter must be registered after commonmark so `---` parses as YAML.
     ...frontmatterSchema,
     ...codeBlockExtPlugins,
+    ...mathSchemas,
     ...(options.blockSchema ? blockSchemaPlugins(options.blockSchema, options.renderBlock) : []),
     ...blockIdSchemas,
     // Some schema nodes reference proof marks (e.g. code_block allows them).

@@ -7,10 +7,11 @@ import { Transform } from "prosemirror-transform";
 import { initProseMirrorDoc, updateYFragment, yXmlFragmentToProsemirrorJSON } from "y-prosemirror";
 import * as Y from "yjs";
 
-export function createEngine(readOnly: boolean, blockId: BlockIdGenerator) {
+export function createEngine(readOnly: boolean, blockId: BlockIdGenerator, stagedMath = false) {
   const blockSchema = JSON.parse(
     readFileSync(join(import.meta.dir, "..", "schema", "blocks.json"), "utf8")
   );
+  if (stagedMath) blockSchema.version++;
   return createHeadlessProof({ blockSchema, readOnly, blockId });
 }
 

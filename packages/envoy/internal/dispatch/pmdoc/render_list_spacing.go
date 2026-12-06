@@ -246,8 +246,8 @@ func isList(n *Node) bool {
 }
 
 // opensAfterParagraphAlone reports whether block opens on the line after a paragraph without a blank
-// line: a quote, a code block (written fenced), a heading written on one line, a rule, a typed
-// block, a footnote definition, a bullet list, or an ordered list starting at one, whose first
+// line: a quote, a code or math block (written fenced), a heading written on one line, a rule, a
+// typed block, a footnote definition, a bullet list, or an ordered list starting at one, whose first
 // item holds something (an empty item interrupts no paragraph, emptyItemGuard). Two blocks answer
 // to opensAfterBlock instead, since what stands before them decides: a table, and a list, which
 // opens after a container whatever its first item is.
@@ -256,7 +256,7 @@ func opensAfterParagraphAlone(block *Node) bool {
 		return true
 	}
 	switch block.Type {
-	case "blockquote", "code_block", "hr", "footnote_definition":
+	case "blockquote", "code_block", "math_block", "hr", "footnote_definition":
 		return true
 	case "heading":
 		return !holdsHardBreak(block.Children)

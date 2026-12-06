@@ -11,8 +11,8 @@ import { pastePlainText, withHTMLElementGlobal } from "./paste";
  *
  * - An inline *leaf* node - `html`, `image`, `hardbreak`, `footnote_reference` - carries no
  *   mark, whatever emphasis, strong, strikethrough or link is wrapped around it, as Go's schema
- *   holds marks on text alone and this editor's own collaborative store drops them on the way to
- *   a peer. Every text node keeps exactly the marks it always had.
+ *   refuses marks on leaves and this editor's collaborative store drops them on the way to a
+ *   peer. Every text node keeps exactly the marks it always had.
  * - An autolink inside a link label carries its own link alone, and the label's link covers both
  *   ordinary runs: in `[a <https://u.test> b](u)` that label's link covers `a ` and ` b`, and the
  *   autolink's own link covers its text.

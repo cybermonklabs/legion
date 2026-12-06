@@ -34,6 +34,7 @@ type renderer struct {
 	b                bytes.Buffer
 	inlineCodeFence  string
 	inlineCodePadded bool
+	math             bool
 	// labelBrackets is decided when a link opens, over the whole label it opens, and read by every
 	// text node of that label. One node cannot judge it: what pairs with a bracket may sit in a
 	// sibling node of the same link.
@@ -201,7 +202,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 }
 
 func renderBlocks(doc *Node, labels footnoteLabelSet, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+	r := &renderer{footnoteLabels: labels, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, math: createsMath() || holdsMath(doc)}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -383,6 +384,16 @@ func (r *renderer) block(n *Node, prefix string) {
 		r.leave()
 	case "bullet_list", "ordered_list":
 		r.list(n, prefix)
+	case "math_block":
+		// Native display fences stay distinct from legacy code_block(language=math).
+		source := mathSource(n)
+		fence := strings.Repeat("$", max(2, longestRun(source, '$')+1))
+		r.writeSyntax(fence + "\n" + prefix)
+		if source != "" {
+			r.writeText(strings.ReplaceAll(source, "\n", "\n"+prefix))
+			r.writeSyntax("\n" + prefix)
+		}
+		r.writeSyntax(fence)
 	case "code_block":
 		language, _ := n.Attrs["language"].(string)
 		fence := codeBlockFence(n)
@@ -1103,18 +1114,25 @@ func renderedMarks(marks []Mark) ([]Mark, bool) {
 // and a U+FFFD stay two runs.
 func childrenAsWritten(node *Node, lineBreaks bool) ([]*Node, bool) {
 	textblock := lineBreaks && (node.Type == "paragraph" || node.Type == "heading")
-	childLineBreaks := lineBreaks && !textblock && node.Type != "code_block"
+	childLineBreaks := lineBreaks && !textblock && node.Type != "code_block" && node.Type != "math_block" && node.Type != "math_inline"
 	children := node.Children
 	// out is nil while the children written so far are node's own; merged is whether its last
 	// node is a merge of runs this pass made, whose text a later run may extend.
 	var out []*Node
 	merged := false
 	for index, child := range children {
+		if emptyMathInline(child) {
+			if out == nil {
+				out = make([]*Node, index, len(children))
+				copy(out, children[:index])
+			}
+			continue
+		}
 		clean := writtenTree(child, childLineBreaks)
 		var previous *Node
-		if out != nil {
+		if len(out) > 0 {
 			previous = out[len(out)-1]
-		} else if index > 0 {
+		} else if out == nil && index > 0 {
 			previous = children[index-1]
 		}
 		mergeable := previous != nil && previous.Type == "text" && clean.Type == "text" && marksEqual(previous.Marks, clean.Marks)

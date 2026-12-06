@@ -132,6 +132,8 @@ import {
   setActiveHighlights,
 } from "./editor-highlights";
 import { configureListTab, listTabPlugin } from "./list-tab";
+import { mathCreatable, mathInputPlugin, mathSchemas, withoutEmptyInlineMath } from "./math";
+import { mathViewPlugin } from "./math-view";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
 import {
@@ -740,6 +742,7 @@ async function theConstruction(
     // `link` 0 too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go), and
     // ProseMirror's own basic schema defines `link` first.
     .use(linkSchema)
+    .use(mathInputPlugin(opts.blockSchema))
     .use(commonmarkPreset)
     // Before gfm's table plugins and Milkdown's clipboard, so its paste handler answers first.
     .use(clipboardPastePlugin)
@@ -752,6 +755,7 @@ async function theConstruction(
     // text/plain paste makes a visible one (./clipboard-paste.ts).
     .use(
       milkdownRemarkPlugins({
+        math: mathCreatable(opts.blockSchema),
         rawHtml: "refuse",
         softBreaks: "inline",
         typedBlocks: opts.blockSchema
@@ -763,6 +767,7 @@ async function theConstruction(
     // `use` flattens its argument twice, so an array of composed schemas — each of them a pair
     // of plugins — is an argument Milkdown accepts but its own signature cannot express.
     .use(codeBlockExtPlugins as unknown as MilkdownPlugin[])
+    .use(mathSchemas as unknown as MilkdownPlugin[])
     // Every block carries a stable blockId (see ./editor/schema/block-ids.ts).
     .use(
       opts.blockSchema
@@ -808,7 +813,8 @@ async function theConstruction(
   const editor = await builder
     .use(findHighlightsPlugin)
     .use(taskCheckboxesPlugin)
-    .use(mermaidCodeBlockPlugin(opts.drawMermaid))
+    .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.blockSchema))
+    .use(mathViewPlugin)
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin
     .use(marksPlugins)
@@ -844,6 +850,8 @@ async function theConstruction(
     installSelfHealingParser(ctx);
     if (opts.blockSchema) installCreationGate(ctx, opts.blockSchema);
     setDefaultMarkdownParser(ctx.get(parserCtx));
+    const serialize = ctx.get(serializerCtx);
+    ctx.set(serializerCtx, (doc) => serialize(withoutEmptyInlineMath(doc)));
   });
 
   const view = editor.ctx.get(editorViewCtx);
@@ -923,6 +931,7 @@ async function theConstruction(
       const importParser = ParserState.create(
         editor.ctx.get(schemaCtx),
         applyParseRemarkPlugins(unified().use(remarkParse), {
+          math: mathCreatable(opts.blockSchema),
           rawHtml: "refuse",
           softBreaks: "space",
           typedBlocks: opts.blockSchema

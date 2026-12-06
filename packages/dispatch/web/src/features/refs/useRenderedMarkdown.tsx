@@ -1,4 +1,5 @@
 import type { DOMSerializer, ProseMirrorNode } from "@legion/proof-editor/display";
+import { drawMath } from "@legion/proof-editor/math";
 import {
   type ReactNode,
   type RefObject,
@@ -751,13 +752,18 @@ export function useRenderedMarkdown(
             (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
         );
         setAnchors(prepared ?? portalAnchors(element, decorate, references, host));
-        drawing.current = drawMermaidDiagrams(
+        const stopMath = drawMath(element);
+        const stopMermaid = drawMermaidDiagrams(
           element,
           parsed,
           markdown,
           (source) => engine.parse(source, softBreaks, rawHtml),
           openFence
         );
+        drawing.current = () => {
+          stopMath();
+          stopMermaid();
+        };
         notifyRendered();
       };
       const layoutBatch = (): void => {

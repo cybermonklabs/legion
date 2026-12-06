@@ -9,7 +9,9 @@
  *  and its floor. An instrument whose clean reading has never been seen to fail
  *  proves nothing, and these are the failures it is seen to report: each part below fails one of
  *  these rows when it is broken. */
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { expect, type Page, type Route } from "@playwright/test";
@@ -558,13 +560,70 @@ test("every font stack the app sets opens with a pinned face @pr", async ({ page
       "</body></html>"
   );
   for (const sheet of sheets) await page.addStyleTag({ path: `${assets}${sheet}` });
+  // KaTeX ships its own pinned faces with its lazy sheet, unlike the host-font stacks above.
+  // Verify every emitted face against the locked package, then actually decode its font bytes.
+  const require = createRequire(new URL("../../proof-editor/package.json", import.meta.url));
+  const fontDirectory = join(dirname(require.resolve("katex/package.json")), "dist/fonts");
+  const expectedFonts = readdirSync(fontDirectory).filter((name) => name.endsWith(".woff2"));
+  const pinnedFonts = expectedFonts.map((name) => ({
+    name,
+    bytes: readFileSync(join(fontDirectory, name)),
+  }));
+  // All sheets were awaited above; this snapshot enumerates static font declarations, not loading UI.
+  const faces = await page.evaluate(() => {
+    const result: { family: string; weight: string; style: string; src: string }[] = [];
+    const walk = (rules: CSSRuleList): void => {
+      for (const rule of rules) {
+        if (rule instanceof CSSFontFaceRule) {
+          const family = rule.style.getPropertyValue("font-family").replace(/^["']|["']$/g, "");
+          if (family.startsWith("KaTeX_"))
+            result.push({
+              family,
+              weight: rule.style.getPropertyValue("font-weight"),
+              style: rule.style.getPropertyValue("font-style"),
+              src: rule.style.getPropertyValue("src"),
+            });
+        }
+        if ("cssRules" in rule && rule.cssRules instanceof CSSRuleList) walk(rule.cssRules);
+      }
+    };
+    for (const sheet of document.styleSheets) walk(sheet.cssRules);
+    return result;
+  });
+  expect(faces).toHaveLength(expectedFonts.length);
+  const shippedFamilies = new Set<string>();
+  const verifiedFiles: string[] = [];
+  for (const face of faces) {
+    const url = /url\(["']?([^"')]+)/.exec(face.src)?.[1];
+    if (!url) throw new Error(`no font source for ${face.family}: ${face.src}`);
+    const embedded = /^data:[^,]+;base64,(.+)$/.exec(url);
+    const bytes = embedded
+      ? Buffer.from(embedded[1], "base64")
+      : readFileSync(join(assets, basename(url)));
+    const pinned = pinnedFonts.find((font) => bytes.equals(font.bytes))?.name;
+    if (!pinned) throw new Error(`no byte-identical pinned KaTeX font for ${face.family}`);
+    expect(face.family).toBe(pinned.slice(0, pinned.lastIndexOf("-")));
+    expect(
+      await page.evaluate(
+        async ({ base64, family, weight, style }) => {
+          const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+          return (await new FontFace(family, bytes, { weight, style }).load()).status;
+        },
+        { base64: bytes.toString("base64"), ...face }
+      )
+    ).toBe("loaded");
+    verifiedFiles.push(pinned);
+    shippedFamilies.add(face.family);
+  }
+  expect(verifiedFiles.sort()).toEqual(expectedFonts.sort());
+  const pinnedFamilies = [...PINNED_FAMILIES, ...shippedFamilies];
   await page.addStyleTag({ content: PINNED_FACE_SHEET });
   const overridden = OVERRIDDEN_STACKS.map(
     ({ selector, property }) => `${selector} { ${property}: `
   );
   const unexplained = (found: readonly string[]) =>
     found.filter((stack) => !overridden.some((rule) => stack.startsWith(rule)));
-  const found = await page.evaluate(unpinnedStacks, [...PINNED_FAMILIES]);
+  const found = await page.evaluate(unpinnedStacks, pinnedFamilies);
   expect(unexplained(found)).toEqual([]);
   // Each overridden rule named above is still in the sheets: one that left them goes from the list.
   expect(overridden.filter((rule) => !found.some((stack) => stack.startsWith(rule)))).toEqual([]);
@@ -580,7 +639,7 @@ test("every font stack the app sets opens with a pinned face @pr", async ({ page
   await page.addStyleTag({
     content: "@layer extra { .new-stack { font-family: Georgia, serif; } }",
   });
-  expect(unexplained(await page.evaluate(unpinnedStacks, [...PINNED_FAMILIES]))).toEqual([
+  expect(unexplained(await page.evaluate(unpinnedStacks, pinnedFamilies))).toEqual([
     ".new-stack { font-family: Georgia, serif }",
   ]);
 });

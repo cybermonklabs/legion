@@ -27,6 +27,9 @@ type escapeContext struct {
 	scan *forwardScan
 	// footnoteLabels is every footnote label the document defines (footnoteLabelSet).
 	footnoteLabels footnoteLabelSet
+	// math is whether this rendering's read-back reads math: a creatable build,
+	// or an existing document holding native math.
+	math bool
 	// textLineStart is where the character's line of text begins inside this node, or -1 when it
 	// began in an earlier one: the writer's long-standing list, heading, quote and ordered-list
 	// escapes are judged here, in headings, cells and inside marks as well, so that the markdown
@@ -55,6 +58,12 @@ type escapeContext struct {
 	// beforeLabel reports whether a `[` is written right after the text, a link's or a footnote
 	// reference's, which a `!` ending the text would open an image with.
 	beforeLabel bool
+	// beforeFormula reports whether a formula's `$` follows the text with no intervening syntax.
+	// A text dollar there needs a reference: even `\$` keeps the following `$` from opening math.
+	beforeFormula bool
+	// afterFormula reports whether the node before the text is a formula, on a rendering that
+	// reads math: its closing `$`, written right before a digit, would not close it.
+	afterFormula bool
 	// delimiters is which of the text's delimiter characters are escaped beyond the rules, because
 	// the run they are in does not read back with them as written (inlineWithEscapes).
 	delimiters delimiterEscapes
@@ -82,6 +91,8 @@ type escapeContext struct {
 func needsInlineEscape(value string, offset int, char rune, context escapeContext) bool {
 	textLineStart := context.textLineStart
 	switch char {
+	case '$':
+		return context.math
 	case '\\':
 		// Before whitespace written as a reference, a backslash would escape its `&`; before a
 		// line ending it would be a hard break.
@@ -713,14 +724,14 @@ const paragraphEscapedBracket = '\x00'
 func linkLabel(nodes []*Node, index int, link Mark) string {
 	var label strings.Builder
 	for _, node := range nodes[index:] {
-		if node.Type != "text" {
+		if node.Type != "text" && node.Type != "math_inline" {
 			break
 		}
 		marks := visibleMarks(node.Marks)
 		if len(marks) == 0 || marks[0].Type != "link" || !attrsEqual(marks[0].Attrs, link.Attrs) {
 			break
 		}
-		if HasMark(node, "inlineCode") {
+		if node.Type == "math_inline" || HasMark(node, "inlineCode") {
 			continue
 		}
 		scan := newForwardScan(node.Text)
@@ -809,14 +820,21 @@ func orderedListMarkerPunctuation(value string, offset int, lineStart int) bool 
 // carriage return is held out of the fast path with the line feed: a lone one is a line ending to
 // the parser as well, and an alt holding one is left to the reads back rather than reasoned about
 // here (plainAlt).
+//
+// On a math rendering, a bare `$` in the label can pair with a later dollar, including a
+// formula's opener, consuming the image's `](` even when the label reads back alone.
+// Use the fully escaped form for labels holding dollars only when reading math; keep the base
+// spelling otherwise.
 func imageAlt(alt string, context inlineContext) string {
 	if plainAlt(alt) {
 		return alt
 	}
 	written := escapeTablePipes(strings.ReplaceAll(alt, "]", "\\]"), context.tableCell)
-	writtenDepth := altReadsBackFn(written, alt, context)
-	if writtenDepth == 2 {
-		return written
+	writtenDepth := 0
+	if !context.math || !strings.Contains(alt, "$") {
+		if writtenDepth = altReadsBackFn(written, alt, context); writtenDepth == 2 {
+			return written
+		}
 	}
 	var out strings.Builder
 	for index := 0; index < len(alt); index++ {

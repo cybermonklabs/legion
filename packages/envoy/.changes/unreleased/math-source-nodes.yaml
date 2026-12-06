@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  Apply legion-envoy-v35.108.0 before this release, so its sequence migration 20261202010918 is already applied when the census judges the bounded math type migration.
+  Read and edit stored inline and block math nodes at block schema version 15, preserving LaTeX source.
+  Creation remains staged until schema 16; ordinary Markdown keeps the previous grammar and drawing.
+  Existing native math nodes use a lazy KaTeX renderer, and formula errors leave their source visible.
+  Native display fences keep stored math distinct from legacy math-language code blocks.
+  Formula source stays literal through CLI display-math edits and reference decoration; streaming prose retains unchanged previews.
+  Both parsers avoid repeated scans after an unclosed inline-math opener, keeping failed lookahead linear in the source length.
+  Surrounding inline formula marks survive collaborative saves, including link updates and removal.
+  Display fences keep browser indentation and tight-list spacing, and formulas contribute their source to image alternative text.
+  Math typing scans escapes without backtracking; ordinary stored display trees retain their existing version.
+  A binary that reaches an older store before its type migration installs only the native elements that store version reads.
+  Inline formulas charge their live element and raw source text to the write's element budget; ordinary Markdown admission is unchanged.
+  Empty inline formulas are omitted from writes and removed from the editor when the caret leaves; empty display formulas retain tight-list spacing.
+  Selection formatting covers inline formulas, and reference links preserve their rendered formula DOM and MathML.
+  Each edge of an inline formula is one caret stop: arrow keys move into its source and back out beside it, and Backspace or Delete at an end of the source moves out without deleting, so a typed character goes into the source or right beside the formula, never in place of a formula the person did not select.
+  A selection that reaches into an inline formula's source from outside it, by mouse or by Shift with an arrow, Home or End key, holds the whole formula or none of it, so formatting it covers the formula with one mark.
+  A test-only staged server advertises its staged writers so a staged dashboard can create and save formulas through normal document admission.
+  Creating builds preserve image alternative text and literal dollars immediately before formulas without changing ordinary Markdown output.

@@ -113,12 +113,17 @@ func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) 
 
 func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs bool) ([]*Node, error) {
 	var out []*Node
+	droppedMath := false
 	for _, child := range frag.Children() {
 		switch c := child.(type) {
 		case *crdt.YXmlElement:
 			n, err := readElement(c, readText, depth, copyAttrs)
 			if err != nil {
 				return nil, err
+			}
+			if emptyMathInline(n) && active.Load().nodes["math_inline"] {
+				droppedMath = true
+				continue
 			}
 			out = append(out, n)
 		case *crdt.YXmlText:
@@ -130,6 +135,9 @@ func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyA
 		default:
 			return nil, fmt.Errorf("%w: unexpected yjs child %T", ErrSchema, child)
 		}
+	}
+	if droppedMath {
+		out = joinTexts(out)
 	}
 	return out, nil
 }
@@ -144,6 +152,16 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs 
 		if copyAttrs {
 			for name, value := range attrs {
 				attrs[name] = ownedValue(value)
+			}
+		}
+		if n.Type == "math_inline" {
+			encoded, err := attrsFromY(attrs[mathMarksAttr])
+			if err != nil {
+				return nil, fmt.Errorf("%w: inline math marks: %v", ErrSchema, err)
+			}
+			n.Marks, err = readYMarks(encoded, false)
+			if err != nil {
+				return nil, err
 			}
 		}
 		n.Attrs = treeAttrs(e.NodeName, attrs)
@@ -181,7 +199,15 @@ func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Nod
 	if !ok {
 		return nil, fmt.Errorf("%w: unsupported yjs text embed %T", ErrSchema, insert)
 	}
-	n := &Node{Type: "text", Text: s}
+	marks, err := readYMarks(Attrs(attributes), copyAttrs)
+	if err != nil {
+		return nil, err
+	}
+	return &Node{Type: "text", Text: s, Marks: marks}, nil
+}
+
+func readYMarks(attributes Attrs, copyAttrs bool) ([]Mark, error) {
+	var marks []Mark
 	for name, raw := range attributes {
 		if copyAttrs {
 			raw = ownedValue(raw)
@@ -190,10 +216,10 @@ func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Nod
 		if err != nil {
 			return nil, fmt.Errorf("%w: mark %q attributes: %v", ErrSchema, name, err)
 		}
-		n.Marks = append(n.Marks, Mark{Type: yattrToMarkName(name), Attrs: attrs})
+		marks = append(marks, Mark{Type: yattrToMarkName(name), Attrs: attrs})
 	}
-	sortMarks(n.Marks)
-	return n, nil
+	sortMarks(marks)
+	return marks, nil
 }
 
 // readUnsharedText is text's nodes as readLiveText reads them, without ygo's ToDelta: it is
@@ -292,6 +318,9 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 }
 
 func treeAttrs(nodeName string, attrs map[string]any) Attrs {
+	if nodeName == "math_inline" {
+		delete(attrs, mathMarksAttr)
+	}
 	for name, value := range liveNulls[nodeName] {
 		if attrs[name] == value {
 			attrs[name] = nil

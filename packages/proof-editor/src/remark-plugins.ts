@@ -6,9 +6,9 @@
  * display surface and the pmdoc fixture generator read) register `MARKDOWN_REMARK_PLUGINS`
  * whole, so a body reads as one document wherever it is parsed. A step that acts differently in
  * one parse than in another is one plugin of the list that takes its mode as an option
- * (`remarkRawHtmlPolicy`, `remarkSoftBreakPolicy`, `remarkTypedBlocksPolicy`), never a plugin one
- * chain registers and the other leaves out. `tests/parse-order.test.ts` reads the plugins of each
- * built processor and holds each to this list.
+ * (`remarkMath`, `remarkRawHtmlPolicy`, `remarkSoftBreakPolicy`, `remarkTypedBlocksPolicy`),
+ * never a plugin one chain registers and the other leaves out. `tests/parse-order.test.ts` reads
+ * the plugins of each built processor and holds each to this list.
  *
  * Where each plugin stands is load-bearing; the module of each says why:
  * - `remarkKeepAddressesWhole` right after remark-gfm, whose two readers of bare addresses may
@@ -45,6 +45,7 @@ import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from "./dispatch-soft-b
 import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from "./html-blocks.js";
 import type { RawHtml, SoftBreaks } from "./lib-headless.js";
 import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
+import { remarkMath } from "./math.js";
 import { remarkHoistNestedLinks } from "./nested-links.js";
 import { remarkRawHtmlAsText } from "./raw-html.js";
 import { remarkLiveTypedBlocks, remarkReadOnlyDirectives } from "./read-only-directives.js";
@@ -98,8 +99,19 @@ type TypedBlocksPolicy =
 /** Each member of the union `T` without its `getSchema`. */
 type WithoutSchema<T> = T extends unknown ? Omit<T, "getSchema"> : never;
 
+/**
+ * The policy of one write: the option of each syntax extension of the list that takes one.
+ * `math` says whether the dollar grammar reads new math, which it does only where the block
+ * schema lets the editor create it (`mathCreatable` of ./math.ts); the writer writes a stored
+ * formula either way, and where the grammar reads, it escapes a dollar of text, so the text reads
+ * back as text (`remarkMath`).
+ */
+interface WriteRemarkOptions {
+  readonly math: boolean;
+}
+
 /** The policy of one parse: the option of each plugin of the list that takes a mode. */
-interface ParseRemarkOptions {
+interface ParseRemarkOptions extends WriteRemarkOptions {
   readonly rawHtml: RawHtmlPolicy;
   readonly softBreaks: SoftBreakPolicy;
   readonly typedBlocks: TypedBlocksPolicy;
@@ -209,21 +221,34 @@ type RemarkPlugin = Extract<Pluggable, (...parameters: never[]) => unknown>;
 
 /**
  * One plugin of the list. A plugin that takes an option is registered with `option` in every
- * processor, or with what `fromPolicy` reads off a parse's policy; `writesSyntax` marks an
- * extension of the Markdown syntax, which the headless serializer registers too, since it writes
- * the syntax it reads.
+ * processor, or with what `fromPolicy` reads off a parse's policy.
  */
-interface RemarkStep {
+interface ParseStep {
   readonly plugin: RemarkPlugin;
   readonly option?: unknown;
   readonly fromPolicy?: (options: ParseRemarkOptions) => unknown;
-  readonly writesSyntax?: true;
+  readonly writesSyntax?: undefined;
 }
+
+/**
+ * One plugin of the list that extends the Markdown syntax, which the headless serializer
+ * registers too, since it writes the syntax it reads: its `fromPolicy` reads only what a write's
+ * policy holds too.
+ */
+interface SyntaxStep {
+  readonly plugin: RemarkPlugin;
+  readonly option?: unknown;
+  readonly fromPolicy?: (options: WriteRemarkOptions) => unknown;
+  readonly writesSyntax: true;
+}
+
+type RemarkStep = ParseStep | SyntaxStep;
 
 const STEPS: readonly RemarkStep[] = [
   // The yaml front matter, and no other kind.
   { plugin: remarkFrontmatter, option: ["yaml"], writesSyntax: true },
   { plugin: remarkGfm, writesSyntax: true },
+  { plugin: remarkMath, fromPolicy: ({ math }) => ({ enabled: math }), writesSyntax: true },
   { plugin: remarkKeepAddressesWhole },
   { plugin: remarkContainerDirectives, writesSyntax: true },
   { plugin: remarkStrictHtmlFlow },
@@ -240,7 +265,7 @@ const STEPS: readonly RemarkStep[] = [
 /** Every remark plugin of the Markdown parse, in the order each parse registers them. */
 export const MARKDOWN_REMARK_PLUGINS: readonly RemarkPlugin[] = STEPS.map((step) => step.plugin);
 
-const SERIALIZER_STEPS = STEPS.filter((step) => step.writesSyntax === true);
+const SERIALIZER_STEPS = STEPS.filter((step): step is SyntaxStep => step.writesSyntax === true);
 
 /** The list's extensions of the Markdown syntax, in its order: the headless serializer's. */
 export const SERIALIZER_REMARK_PLUGINS: readonly RemarkPlugin[] = SERIALIZER_STEPS.map(
@@ -268,9 +293,17 @@ export function applyParseRemarkPlugins<P extends RemarkProcessor>(
   return processor;
 }
 
-/** Registers `SERIALIZER_REMARK_PLUGINS` on `processor`, in order, and answers `processor`. */
-export function applySerializerRemarkPlugins<P extends RemarkProcessor>(processor: P): P {
-  processor.use(SERIALIZER_STEPS.map((step): Pluggable => [step.plugin, step.option]));
+/** Registers `SERIALIZER_REMARK_PLUGINS` on `processor`, in order, each with its option under
+ *  `options`, and answers `processor`. */
+export function applySerializerRemarkPlugins<P extends RemarkProcessor>(
+  processor: P,
+  options: WriteRemarkOptions
+): P {
+  processor.use(
+    SERIALIZER_STEPS.map(
+      (step): Pluggable => [step.plugin, step.fromPolicy ? step.fromPolicy(options) : step.option]
+    )
+  );
   return processor;
 }
 

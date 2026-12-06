@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1486,6 +1488,10 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 		if err != nil {
 			return nil, err
 		}
+		at, _ := pmdoc.ContainingTextblock(tree.node, r.From)
+		if out, edited, err := formulaSourceSplice(tree.node, at, r, op.Find, "", "find", "deleting find", op.Find); err != nil || edited {
+			return out, err
+		}
 		valid, err := tree.validated("DeleteTextblock")
 		if err != nil {
 			return nil, invalidSchemaOp("find", err)
@@ -2196,10 +2202,11 @@ func blockID(block *pmdoc.Node) string {
 }
 
 // applyReplace writes a replace's `with` over the text its `find` matched, on budget, the batch's.
-// The `with` goes one of two ways, and the arm stands apart from the operation switch because the
-// two ways meet again in the steps that follow the splice: a `with` naming blocks of its own is
-// written as blocks over the match (blockReplacement), and one of a single paragraph continues the
-// textblock the match sits in (inlineReplacement).
+// A match that reaches into an inline formula's source is written there as literal source, or
+// refused (formulaSourceSplice). Any other `with` goes one of two ways, and the arm stands apart
+// from the operation switch because the two ways meet again in the steps that follow the splice:
+// a `with` naming blocks of its own is written as blocks over the match (blockReplacement), and
+// one of a single paragraph continues the textblock the match sits in (inlineReplacement).
 func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
 	if op.Find == "" {
 		return nil, invalidOp("find")
@@ -2212,7 +2219,10 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 		return nil, err
 	}
 	at, _ := pmdoc.ContainingTextblock(tree.node, r.From)
-	code := at.Node.Type == "code_block"
+	if next, edited, err := formulaSourceSplice(tree.node, at, r, op.Find, op.With, "with", "with", op.With); err != nil || edited {
+		return next, err
+	}
+	literal := at.Node.Type == "code_block" || at.Node.Type == "math_block"
 	var with *pmdoc.Node
 	// blocks says `with` names blocks of its own, which are written over the match by the
 	// rules the fit applies (blockReplacement), where one paragraph of text continues the
@@ -2220,7 +2230,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 	blocks := false
 	level := 0
 	var tick *bool
-	if code {
+	if literal {
 		with = codeReplacement(op.With)
 	} else {
 		var replacement string
@@ -2282,7 +2292,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 			if with, err = parseFragmentInput(replacement, opens, budget, tree.node); err != nil {
 				return nil, invalidMarkdownOp("with", err)
 			}
-		} else if with, err = inlineReplacement(replacement, edgesOf(at, r), budget); err != nil {
+		} else if with, err = inlineReplacement(replacement, edgesOf(at, r), budget, tree.node); err != nil {
 			return nil, err
 		}
 	}
@@ -2353,7 +2363,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 	// the two (blockReadBacks). What the block path wrote is judged after them, over the
 	// document as a whole (refuseWrittenBlocks).
 	backs := blockReadBacks{}
-	if code {
+	if literal {
 		return next, refuseCodeThatReshapesItsBlock(valid, next, found, at, "with", op.With, backs)
 	}
 	if err := refuseCodePipeInTableCell(valid, next, found, "with", "with", op.With, ""); err != nil {
@@ -2381,8 +2391,8 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 // applyReplace does. Text no such parse has sorted could reach that refusal as a footnote
 // definition, a link reference definition or two paragraphs across a blank line, none of them
 // HTML. The elements it makes are spent from budget, the batch's.
-func inlineReplacement(markdown string, edges textEdges, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
-	inline, err := pmdoc.ParseInline(markdown, budget)
+func inlineReplacement(markdown string, edges textEdges, budget *pmdoc.WriteBudget, held *pmdoc.Node) (*pmdoc.Node, error) {
+	inline, err := pmdoc.ParseInlineHolding(markdown, budget, held)
 	if err != nil {
 		if errors.Is(err, pmdoc.ErrSchema) {
 			return nil, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
@@ -2787,14 +2797,118 @@ func refuseCodeThatReshapesItsBlock(before pmdoc.ValidDocument, after *pmdoc.Nod
 	)}
 }
 
-// codeReplacement is what a replacement landing in a code block splices in: a code block's text
-// is literal, whitespace, markdown syntax and references alike, so it is the replacement as sent.
+// codeReplacement is what a replacement landing in a code or display-math block splices in:
+// its source is literal, whitespace, markdown syntax and references alike.
 func codeReplacement(text string) *pmdoc.Node {
 	paragraph := &pmdoc.Node{Type: "paragraph"}
 	if text != "" {
 		paragraph.Children = []*pmdoc.Node{{Type: "text", Text: text}}
 	}
 	return &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{paragraph}}
+}
+
+// formulaSourceSplice writes text over a match r that reaches into an inline formula's source.
+// A formula holds its source literally, as a code or display-math block holds its own
+// (codeReplacement), so text goes into the source as it was sent, never read as markdown, and the
+// formula's marks and the text on each side of it stay as they are. A source edit makes no new
+// element, so a build that may only read math writes it too. A match that takes in part of a
+// formula's source and text outside it, or reaches from one formula into another, has no source
+// of one formula to change, and is refused naming the formula. A match that reaches into no
+// formula's source, holding each formula it reaches whole, is the caller's to write, and edited is
+// false. at is the textblock holding r, which findEditQuote keeps inside one; find is the quote
+// that matched; field, opening and value name what the caller sent in a refusal of what the edit
+// leaves, as refuseCodePipeInTableCell's do.
+func formulaSourceSplice(tree *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, find, text, field, opening, value string) (next *pmdoc.Node, edited bool, err error) {
+	formula, position, inside := formulaReached(at, r)
+	if formula == nil {
+		return nil, false, nil
+	}
+	source := formulaSource(formula)
+	if !inside {
+		return nil, false, &ErrInvalidOp{Field: "find", Reason: fmt.Sprintf(
+			"find %q takes in part of the source of the inline formula %q and text outside it; find text wholly inside that formula's source, or wholly outside the formula",
+			find, source,
+		)}
+	}
+	start := position + 1
+	written := source[:byteOffset16(source, r.From-start)] + text + source[byteOffset16(source, r.To-start):]
+	var children []*pmdoc.Node
+	if written != "" {
+		children = []*pmdoc.Node{{Type: "text", Text: written}}
+	}
+	next = withTextblockChild(at, formula, withChildren(formula, children))
+	// What is stored is the document's rendering, which writes the source between two dollars as
+	// it is: a source that does not read back so would store another formula, or none.
+	if err := pmdoc.RefuseMisreadWrite(tree, next); err != nil {
+		if !errors.Is(err, pmdoc.ErrSchema) {
+			return nil, false, err
+		}
+		return nil, false, &ErrInvalidOp{Field: field, Reason: fmt.Sprintf(
+			"%s %q leaves the inline formula %q the source %q, which the document reads back otherwise (%v); keep the source on one line, with no whitespace at either end and a backslash before each `$` in it",
+			opening, value, source, written, err,
+		)}
+	}
+	return next, true, nil
+}
+
+// formulaReached is the first inline formula of the textblock at whose source the match r reaches
+// into without holding the formula whole, with its position, and inside reports whether r lies
+// wholly inside that source. A formula's source starts one past the formula's own position and
+// ends one before the formula's end.
+func formulaReached(at pmdoc.TextblockAt, r pmdoc.Range) (formula *pmdoc.Node, position int, inside bool) {
+	position = at.Content.From
+	for _, child := range at.Node.Children {
+		end := position + pmdoc.Size(child)
+		if child.Type == "math_inline" && r.From < end && r.To > position && (r.From > position || r.To < end) {
+			return child, position, r.From > position && r.To < end
+		}
+		if end >= r.To {
+			break
+		}
+		position = end
+	}
+	return nil, 0, false
+}
+
+// formulaSource is an inline formula's source: the text of its children, which carry no marks.
+func formulaSource(formula *pmdoc.Node) string {
+	if len(formula.Children) == 1 {
+		return formula.Children[0].Text
+	}
+	var source strings.Builder
+	for _, child := range formula.Children {
+		source.WriteString(child.Text)
+	}
+	return source.String()
+}
+
+// byteOffset16 is the byte offset in text of the point units UTF-16 units into it, the unit a
+// ProseMirror position counts.
+func byteOffset16(text string, units int) int {
+	for offset, char := range text {
+		if units <= 0 {
+			return offset
+		}
+		units -= utf16.RuneLen(char)
+	}
+	return len(text)
+}
+
+// withTextblockChild is a copy of the document at.Ancestors ends with, holding replacement in place
+// of old, a child of the textblock at.Node. Each node from the document down to the textblock is
+// copied and every other node is shared (withChildren): nothing changes a tree a batch holds
+// (batchTree), so the tree the edit started from stays as it was.
+func withTextblockChild(at pmdoc.TextblockAt, old, replacement *pmdoc.Node) *pmdoc.Node {
+	parent := at.Node
+	for depth := 0; ; depth++ {
+		children := slices.Clone(parent.Children)
+		children[slices.Index(children, old)] = replacement
+		old, replacement = parent, withChildren(parent, children)
+		if depth == len(at.Ancestors) {
+			return replacement
+		}
+		parent = at.Ancestors[depth]
+	}
 }
 
 // textEdges reports which of a replacement's edges meet the edges of the text it lands in, where
