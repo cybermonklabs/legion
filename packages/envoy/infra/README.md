@@ -1692,10 +1692,12 @@ Each opens the store's shared pool of 64 (`store.sharedPoolSize`), though `backf
 
 The transition operators `restore-answered-asks` and `convert-decisions` also connect as the server's role.
 Declare each concurrently running operator in `otherProcesses`, with its command as `kind` and its process count.
-Use one bound for each command's modes: 78 connections, the sum of shared 64, rooms 4, room-appends 8 and compaction 2.
-Its migration phase ends before the document service starts; that phase's shared pool, one detached migration connection and one lock watch total at most 66, within the same 78 bound.
+Use one conservative bound for each command's modes: 79 connections, the sum of shared 64, rooms 4, room-appends 8, compaction 2 and one dedicated room-sync sender.
+Reserve the sender even when a run sends no room notification.
+The migration phase ends before the document service starts; that phase's shared pool, one detached migration connection and one lock watch total at most 66, within the same 79 bound.
 The dry run's one census connection closes before the shared pool opens, so it adds no connection to that bound.
-For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 78 }`; keep the same bound when using `--dry-run`.
+The command starts no block-index reconciliation loop, so it opens no separate block-index horizon pool; the decision step's own horizon uses the shared pool.
+For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 79 }`; keep the same bound when using `--dry-run`.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
 The instance's budget is 800 less 165 less 3, 632.
