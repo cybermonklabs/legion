@@ -831,7 +831,8 @@ The value is read at boot, so a new value takes effect at the evaluator's first 
 Roll the listener before Dispatch.
 The listener's pull request payload carries `draft`, `stack_read` and the pull request's stack (`stack_number`, `stack_base_ref`, `stack_position`, `stack_size`), and it publishes each merge group GitHub asks checks of or destroys on `notifications.github.<owner>.<repo>.merge_group`.
 A payload of an older listener carries no `draft` and no `stack_read`: Dispatch then keeps the pull request's state unread and its stack as it was until the reconcile reads them.
-With the window off, or for a repository outside it, the delivery intake does not decode a review, a checks settlement or a merge group (`intakeKey`), so none of them holds one of its in-flight slots.
+With the window off, or for a repository outside it, the delivery intake does not decode a review or a checks settlement (`intakeKey`), so neither holds one of its in-flight slots.
+It decodes a merge group of a repository that `DISPATCH_MERGE_WINDOW_REPOS` or `DISPATCH_MERGE_GROUP_CANCELS` names (Merge-group cancel, below), and records the window's facts of a merge group only for a repository of the window.
 
 Three prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_REPOS`:
 
@@ -1064,8 +1065,11 @@ A plan that lists nothing is a `200` whose `refused` says why, and a repository 
 
 `DISPATCH_MERGE_GROUP_CANCELS` is a comma-separated list of `owner/name/workflow file` entries, such as `acme/widgets/ci.yaml`, naming the workflows whose merge-group runs Dispatch force-cancels once the merge queue replaces or removes their group (`internal/dispatch/mergewindow/cancel`).
 An empty list turns the cancel off: no cancel App client is built, the intake records no merge group event for it, and no worker runs.
-A list without the primary App's key (`DISPATCH_APP_PEM_B64`) leaves it off too, since the delivery intakes that record its events are then idle: no worker runs, and the process logs `dispatch: merge group cancel off` with the reason in place of its start line.
-It is independent of the merge window: either list runs without the other, and one repository can be in both.
+A list without the primary App's private key leaves it off too, since the delivery intakes that record its events are then idle: no worker runs, the process logs `dispatch: merge group cancel off` with the reason in place of its start line, and startup goes on.
+`loadAppCredentials` selects the primary App (Required configuration, above).
+With a nonempty `DISPATCH_APP_CLIENT_ID`, it reads the key from `DISPATCH_APP_PEM_B64` and does not read `app.json`.
+Otherwise it reads the `pem` field of `app.json` in the configured data directory.
+The cancel is independent of the merge window: either list runs without the other, and one repository can be in both.
 The decision of which runs to cancel is CI's own (`.github/scripts/merge-group-cancels.sh`), written again in Go (`mergegroupcancel.DecideStarted` and `mergegroupcancel.DecideRemoval`), and both answer every case of `.github/merge-group-cancels.cases.json` alike.
 
 The cancel calls GitHub as a second GitHub App with Actions write, apart from the `DISPATCH_APP_*` App: `DISPATCH_CANCEL_APP_CLIENT_ID`, `DISPATCH_CANCEL_APP_ID` and `DISPATCH_CANCEL_APP_PEM_B64` (`githubapp.NewCancelClient`).

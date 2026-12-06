@@ -18,9 +18,9 @@ starts_on() {
 }
 
 # act_steps <workflow file>: the steps of the file whose `run:` calls cancel-started-act.sh, a
-# JSON array, found by the `run:` and not by a job's name: dispatch://INFRA-7845 moves the
-# started act's step into the `changes` job. Each step's `shell` is the one GitHub runs it under:
-# its own, else its job's `defaults.run.shell`, else the workflow's, else null.
+# JSON array, found by the `run:` and not by a job's name, so a step that moves to another job is
+# still found. Each step's `shell` is the one GitHub runs it under: its own, else its job's
+# `defaults.run.shell`, else the workflow's, else null.
 act_steps() {
   yq -o=json '.' "$1" | jq -c '
     (.defaults.run.shell // null) as $workflow_shell

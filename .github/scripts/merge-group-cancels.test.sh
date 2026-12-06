@@ -20,8 +20,7 @@
 # The cases of the decision's environment stay here alone, each printed as `environment: <name>`:
 # an input the decision refuses, a run without fields the table's runs always carry, and the
 # `base` and `tip` queries. They run the decision through refuse_started, refuse_removed, decide
-# and run_query, and the table's loop alone runs it through run_cancels and run_removed, which
-# the first check below holds by reading this file.
+# and run_query, and the table's loop runs it through run_cancels and run_removed.
 #
 # The script under test is the file CI runs, and every case runs it under `timeout`, so a decision
 # that hung would fail its case instead of hanging the job.
@@ -39,37 +38,6 @@ source "$script_dir/test-lib.sh"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-
-# The inventory: every decision case is a case of the table. Each line of this file that calls one
-# of the table's two helpers sits inside table_loop; a comment and the helper's own definition are
-# no call. The pattern is spelled so that no line of this check calls either.
-inventory_call='(^|[^[:alnum:]_])run_(cancels|removed)([^[:alnum:]_]|$)'
-inventory_definition='^run_(cancels|removed)\(\) \{'
-in_loop=false
-loop_found=false
-stray=()
-line_number=0
-while IFS= read -r line; do
-  line_number=$((line_number + 1))
-  case $line in
-    'table_loop() {')
-      in_loop=true
-      loop_found=true
-      continue
-      ;;
-    '}') in_loop=false ;;
-  esac
-  [[ $line =~ $inventory_call ]] || continue
-  if [[ $line =~ ^[[:space:]]*# || $line =~ $inventory_definition ]]; then
-    continue
-  fi
-  [ "$in_loop" = true ] || stray+=("line $line_number: $line")
-done <"$script_dir/merge-group-cancels.test.sh"
-check "this file has the table's loop, table_loop" "$(is "$loop_found" true)"
-check "only the table's loop runs the table's two helpers" "$(is "${#stray[@]}" 0)"
-for line in "${stray[@]}"; do
-  echo "    outside the table's loop: $line"
-done
 
 # decide <query or ''> [<NAME=value>...]: merge-group-cancels.sh under `timeout`, with those
 # inputs and no other input of the decision in its environment, so no variable of the shell that

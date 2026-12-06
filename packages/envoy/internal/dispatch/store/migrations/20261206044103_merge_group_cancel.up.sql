@@ -1,6 +1,6 @@
 -- 20261206044103_merge_group_cancel.up.sql
 --
--- The merge-group cancel's durable record (dispatch://INFRA-7879): each merge-group event of a
+-- The merge-group cancel's durable record: each merge-group event of a
 -- repository DISPATCH_MERGE_GROUP_CANCELS names, as the delivery intake recorded it before it
 -- acknowledged the message, and each force-cancel the cancel worker asked GitHub for. Package
 -- internal/dispatch/mergewindow/cancel holds every statement on both tables.

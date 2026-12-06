@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
 
-// The census the hourly projections rest on (dispatch://INFRA-7879): the replay window
-// 2026-12-03T17:00Z-2026-12-04T17:00Z held 149 merge-group runs of ci.yaml, 17 of them in its
-// busiest UTC hour, so ten times that hour is 170 groups an hour; the cancel App's installation
-// answered an x-ratelimit-limit of 15,000 an hour on its core resource on 2026-12-06, and the
-// deployment's threshold is 80% of it.
 const (
 	groupsAnHour  = 170
 	hourThreshold = 12000

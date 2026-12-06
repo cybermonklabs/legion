@@ -332,8 +332,8 @@ func groupRun(id int64, pr, parent, head int, created time.Time) *fakeRun {
 	return &fakeRun{ID: id, HeadBranch: branchOf(pr, parent), HeadSHA: sha(head), Status: "in_progress", CreatedAt: created}
 }
 
-// replacement is a queued replacement run id of run of, as dispatch://INFRA-7845 dispatches one: on
-// its branch at its head, by github-actions[bot], titled for it.
+// replacement is a queued replacement run id of run of: on its branch at its head, by
+// github-actions[bot], titled for it.
 func replacement(id int64, of *fakeRun, created time.Time) *fakeRun {
 	return &fakeRun{
 		ID: id, Event: "workflow_dispatch", HeadBranch: of.HeadBranch, HeadSHA: of.HeadSHA, Status: "queued", CreatedAt: created,

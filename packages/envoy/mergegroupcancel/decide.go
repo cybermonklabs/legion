@@ -46,7 +46,7 @@ type Removed struct {
 	Reason  string
 }
 
-// Read holds the two tips from one ls-remote read. BranchTip is empty when the
+// Read holds the branch and base tips from one ref snapshot. BranchTip is empty when the
 // removed branch is absent. An empty BaseTip means the read cannot establish a
 // ref change, not that the removed branch is gone.
 type Read struct {

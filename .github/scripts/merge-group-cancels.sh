@@ -20,7 +20,7 @@
 # ci.yaml run tests a tree that will not land, and nothing else ends it.
 #
 # A replacement run is a workflow_dispatch run of ci.yaml that runs one job of a merge-group run
-# again, on that run's own branch and head (dispatch://INFRA-7845). It tests the tree the run it
+# again, on that run's own branch and head. It tests the tree the run it
 # names tests, so both modes judge it as they judge a merge-group run: what cancels that run
 # cancels it too. A workflow_dispatch run of RUNS is a replacement only when all four hold:
 #   * its actor is github-actions[bot], the account of a dispatch that a verdict job's

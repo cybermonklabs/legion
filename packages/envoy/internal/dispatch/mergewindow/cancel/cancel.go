@@ -1,4 +1,4 @@
-// Package cancel is the merge-group cancel's durable record (dispatch://INFRA-7879): the
+// Package cancel is the merge-group cancel's durable record: the
 // merge-group events of the repositories DISPATCH_MERGE_GROUP_CANCELS lists, which the delivery
 // intake records before it acknowledges each message (RecordEvent), and the force-cancels the
 // cancel worker asks GitHub for (RecordAttempt, RecordAnswer). Its two tables are migration
@@ -82,7 +82,6 @@ const (
 	OutcomeFailed Outcome = "failed"
 )
 
-// valid reports whether o is one of the four outcomes.
 func (o Outcome) valid() bool {
 	switch o {
 	case OutcomeCancelled, OutcomeKept, OutcomeHandedOff, OutcomeFailed:

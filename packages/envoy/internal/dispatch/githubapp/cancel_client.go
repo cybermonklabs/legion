@@ -41,7 +41,6 @@ const (
 	cancelWrites
 )
 
-// permissions is the set a mint of s asks for, exactly.
 func (s cancelTokenSet) permissions() map[string]string {
 	if s == cancelWrites {
 		return map[string]string{"actions": "write"}
@@ -57,7 +56,6 @@ type cancelTokenKey struct {
 	set        cancelTokenSet
 }
 
-// cancelKey is the cache key of owner/repo's token of set.
 func cancelKey(owner, repo string, set cancelTokenSet) cancelTokenKey {
 	return cancelTokenKey{repository: strings.ToLower(owner + "/" + repo), set: set}
 }

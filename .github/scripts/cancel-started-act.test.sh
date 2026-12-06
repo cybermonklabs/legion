@@ -495,9 +495,9 @@ removed_yaml=${MERGE_GROUP_REMOVED_YAML:-$repo_root/.github/workflows/merge-grou
 source "$script_dir/cancel-started-act-workflow-test-lib.sh"
 
 echo "case: workflow: the step that ci.yaml runs on a merge group force-cancels the replaced group, with no call from the service"
-# The runner's own variables as the newer group's merge-group run has them. The started act of
-# dispatch://INFRA-7845 reads GITHUB_REF_NAME, GITHUB_RUN_ID and GITHUB_EVENT_NAME, and today's
-# reads HEAD_BRANCH and RUN_ID from the step's env:, so the row holds before and after that change.
+# The runner's own variables as the newer group's merge-group run has them. They give the step's
+# `${{ github.ref_name }}` and `${{ github.run_id }}` their values, and the step's run: also sees
+# GITHUB_REF_NAME, GITHUB_RUN_ID and GITHUB_EVENT_NAME, as a runner sets them.
 fresh
 answers runs "$merge_group_runs"
 run_step "$ci_yaml" merge_group GITHUB_EVENT_NAME=merge_group GITHUB_REF_NAME="$queue_branch" \

@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The worker's bounds (dispatch://INFRA-7879). Every wait is a due time a pass persists (Wait),
+// The worker's bounds. Every wait is a due time a pass persists (Wait),
 // measured from the event's receipt or from the start of the read before it, never a tick.
 const (
 	// askingEvery is how long after the start of a read that did not list the asking run the next
@@ -68,8 +68,6 @@ const (
 	recordTimeout = 10 * time.Second
 )
 
-// caller is the caller kind the cancel's requests are counted under in the process's rate reading
-// (githubrate.WithCaller).
 const caller = "merge_group_cancel"
 
 // errStopped ends a pass whose claim on its event has expired as it last confirmed it, or that
@@ -246,7 +244,6 @@ func (w *Worker) renewal() time.Duration {
 	return defaultRenewEvery
 }
 
-// identity is the worker's own identity (Worker.id), drawn on its first use.
 func (w *Worker) identity() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -256,7 +253,6 @@ func (w *Worker) identity() string {
 	return w.id
 }
 
-// listed reports whether an entry names e's repository and workflow.
 func (w *Worker) listed(e Event) bool {
 	return slices.Contains(w.Entries, Entry{Repo: e.Repo, Workflow: e.Workflow})
 }
@@ -315,7 +311,6 @@ type pass struct {
 	deadline time.Time
 }
 
-// stopping reports whether the pass's process is stopping.
 func (p *pass) stopping() bool {
 	return p.process.Err() != nil
 }
@@ -417,7 +412,6 @@ func (p *pass) takeOver(ctx context.Context, previous string) (result, bool) {
 	return result{}, false
 }
 
-// run works the event by its action.
 func (p *pass) run(ctx context.Context) result {
 	switch {
 	case !p.w.listed(p.ev):
@@ -502,7 +496,6 @@ func (p *pass) finish(ctx context.Context, r result) {
 	p.log.Error("dispatch: merge group cancel: record the work of an event", "outcome", r.outcome, "next_due_at", r.next, "error", err)
 }
 
-// outcomeLine writes the event's one outcome line.
 func (p *pass) outcomeLine(r result, outcome, why string) {
 	attrs := []any{"outcome", outcome, "why", why, "answers", r.answers,
 		"first_snapshot", snapshotAttr(r.first), "second_snapshot", snapshotAttr(r.second), "last_read", snapshotAttr(r.last)}

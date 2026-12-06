@@ -14,10 +14,10 @@ import (
 	"github.com/sjawhar/envoy/mergegroupcancel"
 )
 
-// namedRun reads the run a replacement dispatch's title names (dispatch://INFRA-7845's "CI
-// replacement: run <id>, ..."), so a named run absent from the listings, such as one that has
-// completed, is read by its ID and handed to the decision beside it. Whether the dispatch is a
-// replacement at all is the decision's to judge.
+// namedRun reads the run a replacement dispatch's title names ("CI replacement: run <id>, ..."),
+// so a named run absent from the listings, such as one that has completed, is read by its ID and
+// handed to the decision beside it. Whether the dispatch is a replacement at all is the
+// decision's to judge.
 var namedRun = regexp.MustCompile(`^CI replacement: run ([0-9]+),`)
 
 // started works a checks_requested event: it finds the group's own merge_group run, the asking
@@ -339,8 +339,6 @@ runs:
 				r.disposition, r.next, r.why = dispositionWait, now.Add(storeRetry), fmt.Sprintf("run %d's force-cancel record kept changing as this pass recorded its attempt", id)
 				return r
 			}
-			// The row is not as this pass read it: another pass changed it since. It is judged
-			// again as it stands, and an attempt is recorded only on it.
 			ask, err := p.reconcile(ctx, id, call, &r)
 			if err != nil {
 				return p.failed(err, r)
