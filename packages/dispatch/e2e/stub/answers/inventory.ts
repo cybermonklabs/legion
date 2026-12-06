@@ -9,6 +9,7 @@ import { hoverPreviewInventory } from "./inventory/hover-preview";
 import { indentedCodeWhitespaceLinesInventory } from "./inventory/indented-code-whitespace-lines";
 import { layoutInventory } from "./inventory/layout";
 import { leafMarksInventory } from "./inventory/leaf-marks";
+import { machinesInventory } from "./inventory/machines";
 import { navInventory } from "./inventory/nav";
 import { planTabInventory } from "./inventory/plan-tab";
 import { polishInventory } from "./inventory/polish";
@@ -50,6 +51,7 @@ export const inventory: readonly InventoryEntry[] = [
   ...agentNameInventory,
   ...searchInventory,
   ...projectInventory,
+  ...machinesInventory,
 ];
 
 function buildInventoryIndex(

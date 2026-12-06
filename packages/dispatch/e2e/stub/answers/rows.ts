@@ -9,6 +9,7 @@ import { hoverPreviewRows } from "./rows/hover-preview";
 import { indentedCodeWhitespaceLinesRows } from "./rows/indented-code-whitespace-lines";
 import { layoutRows } from "./rows/layout";
 import { leafMarksRows } from "./rows/leaf-marks";
+import { machinesRows } from "./rows/machines";
 import { navRows } from "./rows/nav";
 import { planTabRows } from "./rows/plan-tab";
 import { polishRows } from "./rows/polish";
@@ -48,6 +49,7 @@ export const rows: readonly RowSpec[] = [
   ...agentNameRows,
   ...searchRows,
   ...projectRows,
+  ...machinesRows,
 ];
 
 /** Lookup key for one row by spec file basename and exact test title. */

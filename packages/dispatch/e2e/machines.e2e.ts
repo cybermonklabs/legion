@@ -2,7 +2,6 @@
  *  recording freezes */
 import { setLiveSessions } from "./agents";
 import {
-  assertPaneProportions,
   DAEMON_SOCKET,
   DRAW_HOST,
   drawIds,
@@ -11,18 +10,21 @@ import {
   honestyIds,
   lonePlace,
   machineSession,
-  openMachine,
   PERSON_SOCKET,
-  seedDrawnMachine,
-  seedWidthMachine,
-  stripIsOneRow,
-  stripPicksInside,
-  stripScrolls,
   THREE_PANE_SIZE,
   THREE_PANES,
   WIDE,
   WIDTH_HOST,
   widthIds,
+} from "./machine-sessions";
+import {
+  assertPaneProportions,
+  openMachine,
+  seedDrawnMachine,
+  seedWidthMachine,
+  stripIsOneRow,
+  stripPicksInside,
+  stripScrolls,
 } from "./machines";
 import { expect, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -36,8 +38,8 @@ import { asUser } from "./users";
  * two cases, because a case that starts at a desktop width and narrows itself takes no `@phone`
  * tag, since under `iphone` it would start from the wrong layout: the untagged 1440 px case is a
  * stubbed row (`machines.stub.e2e.ts`), and the `@phone` case runs here at the `iphone` project's
- * own width, each measured against the ratios `e2e/machines.ts` computes from the same seeded
- * layout string.
+ * own width, each measured against the ratios `e2e/machine-sessions.ts` computes from the same
+ * seeded layout string.
  *
  * What is left here is what the clock decides and what one engine draws. A pane's state and a
  * drawing's age are read from `Date.now()` against the `last_seen` the registry reports, so a

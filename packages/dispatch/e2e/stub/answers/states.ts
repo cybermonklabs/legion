@@ -13,6 +13,7 @@ import { hoverPreviewState } from "./states/hover-preview";
 import { indentedCodeWhitespaceLinesState } from "./states/indented-code-whitespace-lines";
 import { layoutState } from "./states/layout";
 import { leafMarksState } from "./states/leaf-marks";
+import { machinesOneState, machinesState } from "./states/machines";
 import { navBadgeState, navState } from "./states/nav";
 import { planTabState } from "./states/plan-tab";
 import { polishState } from "./states/polish";
@@ -87,6 +88,8 @@ export const states: readonly RegisteredState[] = [
   projectReferencesState,
   projectBandsState,
   projectLongTitleState,
+  machinesState,
+  machinesOneState,
 ];
 
 export const statesById: ReadonlyMap<string, RegisteredState> = new Map(
