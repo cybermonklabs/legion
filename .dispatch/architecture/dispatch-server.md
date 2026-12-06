@@ -14,7 +14,6 @@ It starts the eval day-row refresher too (`evals.Store.RunRefresher`, `dispatch-
 The refresher wakes on `dispatch_events` and `delivery_changes` on the shared listener and keeps every project's stored day rows (`eval_days`) true to their inputs.
 Its first pass in each process seeds every project's evals, and each later pass seeds each project no seed has reached, so a project written by SQL holds them too.
 A project created through the API is seeded in the transaction that creates it (`api`'s `createProjectFrom`, through `evals.Store.EnsureTx`), so every project holds its `evals-md` from its first commit.
-The route table serves eight eval routes, each at `/api/v1` and at `/api/v2` (`api/evals.go`, `api/evals_items.go`): the reads of a project's evals, of evals across projects, of one eval and of its items, each answer in one snapshot, the register and readings writes, and a reading's `PUT` and `DELETE`, which it refuses.
 With the refresher's lease the lease pool holds 34 connections (`store.LeasePoolSize`), and a serving process opens at most 125 connections to Postgres (`store.ConnectionsPerProcess`).
 
 `cmd/dispatch` starts the merge window only for the repositories `DISPATCH_MERGE_WINDOW_REPOS` names, and only with the GitHub App's private key.
