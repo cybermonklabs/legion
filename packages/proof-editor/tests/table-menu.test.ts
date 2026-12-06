@@ -18,6 +18,9 @@ const BODY_ACTIONS = [
   "Delete column",
 ];
 
+/** What each item says while its table is sorted or filtered, and so takes no edit. */
+const FROZEN_REASON = "This table is sorted or filtered. Clear gives the edits back.";
+
 function tableButton(view: EditorView): HTMLButtonElement | null {
   return (
     view.dom.parentElement?.querySelector('button[aria-label="Edit table"]:not([hidden])') ?? null
@@ -300,6 +303,76 @@ test("B12: the menu anchors to a framed table and its commands cannot edit it wh
       items(view)
         .find((item) => item.textContent === "Add row below")
         ?.click();
+      expect(documentTable(view.state.doc).childCount).toBe(documentTable(before).childCount + 1);
+      expect(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(ydoc)).eq(view.state.doc)).toBe(
+        true
+      );
+    },
+    {
+      tableFrame: { onTablesChange: (tables) => (frames = tables) },
+      undo: "shared",
+    }
+  );
+});
+
+test("B13: while frozen every item is disabled with its reason, and a thaw enables the open menu", async () => {
+  let frames: readonly EditorTableFrame[] = [];
+  await withMarksEditor(
+    TABLE_DOCUMENT,
+    ({ handle, view, ydoc }) => {
+      expect(frames).toHaveLength(1);
+      const frame = frames[0];
+      placeInCell(view, 2, 1);
+      handle.setInsertHost(HOST);
+      const before = view.state.doc;
+      /** The text of the note in the menu that `item`'s `aria-describedby` names. */
+      const description = (item: HTMLButtonElement) => {
+        const id = item.getAttribute("aria-describedby");
+        return id === null
+          ? null
+          : (menu(view)?.querySelector(`[id="${id}"]`)?.textContent ?? null);
+      };
+      const press = (label: string) => {
+        const item = items(view).find((item) => item.textContent === label);
+        if (!item) throw new Error(`the menu offers no ${label}`);
+        item.click();
+      };
+
+      frame.setActive(true);
+      expect(key(view, "/", true)).toBe(true);
+      expect(labels(view)).toEqual(BODY_ACTIONS);
+      for (const item of items(view)) {
+        expect(item.getAttribute("aria-disabled"), `${item.textContent}`).toBe("true");
+        expect(description(item), `${item.textContent}`).toBe(FROZEN_REASON);
+      }
+      press("Add row below");
+      expect(labels(view), "a click on a disabled item leaves the menu open").toEqual(BODY_ACTIONS);
+      expect(view.state.doc.eq(before)).toBe(true);
+      expect(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(ydoc)).eq(before)).toBe(true);
+      expect(key(view, "ArrowDown")).toBe(true);
+      expect(items(view).find((item) => item.hasAttribute("data-active"))?.textContent).toBe(
+        "Add row below"
+      );
+      expect(key(view, "Enter")).toBe(true);
+      expect(labels(view), "Enter on a disabled item leaves the menu open").toEqual(BODY_ACTIONS);
+      expect(view.state.doc.eq(before)).toBe(true);
+      expect(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(ydoc)).eq(before)).toBe(true);
+
+      frame.setActive(false);
+      expect(labels(view), "the thaw keeps the menu open").toEqual(BODY_ACTIONS);
+      for (const item of items(view)) {
+        expect(item.hasAttribute("aria-disabled"), `${item.textContent}`).toBe(false);
+        expect(item.hasAttribute("aria-describedby"), `${item.textContent}`).toBe(false);
+      }
+      // Re-freezing without a transaction also refreshes these same choices and buttons.
+      frame.setActive(true);
+      for (const item of items(view)) {
+        expect(item.getAttribute("aria-disabled"), `${item.textContent}`).toBe("true");
+        expect(description(item), `${item.textContent}`).toBe(FROZEN_REASON);
+      }
+      frame.setActive(false);
+      press("Add row below");
+      expect(menu(view)).toBeNull();
       expect(documentTable(view.state.doc).childCount).toBe(documentTable(before).childCount + 1);
       expect(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(ydoc)).eq(view.state.doc)).toBe(
         true

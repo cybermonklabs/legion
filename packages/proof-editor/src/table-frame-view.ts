@@ -419,6 +419,9 @@ class TableFrames {
 /** Each editor's tables, by its view, for `tableFrameNodeViews`. */
 const registries = new WeakMap<EditorView, TableFrames>();
 
+/** Each editor's one hearer of a freeze or a thaw, by its view (`hearFreezes`). */
+const freezeHearers = new WeakMap<EditorView, () => void>();
+
 /**
  * A table's view: `dom` is the frame, `contentDOM` the body that holds ProseMirror's rows - its
  * header row and its body rows, in document order, which this view never edits, moves or hides.
@@ -489,12 +492,16 @@ class TableFrameView implements NodeView {
 
   setActive(active: boolean): void {
     if (!this.mounted) return;
-    if (active) this.frames.frozen.add(this);
-    else this.frames.frozen.delete(this);
+    const { frozen, view } = this.frames;
+    const was = frozen.has(this);
+    if (active) frozen.add(this);
+    else frozen.delete(this);
     this.dom.setAttribute(TABLE_FRAME_MARKS.active, String(active));
     // Tailwind's preflight holds `[hidden]` at `display: none`, over the sheet's rule for an
     // active frame's projected body.
     this.projected.hidden = !active;
+    // No transaction carries a freeze or a thaw, so no plugin view's `update` hears of it.
+    if (was !== active && view !== undefined) freezeHearers.get(view)?.();
   }
 
   /** The same view, and so the same slots and the host's portals in them, for every table node:
@@ -831,6 +838,32 @@ export function tableFrameNodeViews(view: EditorView): TableFrameNodeViews {
  */
 export function selectionIsElsewhere(view: EditorView): boolean {
   return registries.get(view)?.outsideRows(view) ?? false;
+}
+
+/**
+ * Whether `table`, the `<table>` element of one of `view`'s table views, is frozen now: the host
+ * set it active (`setActive(true)`, a sort, a search or a filter), so the filter refuses each local
+ * change to it. False for an editor made without `tableFrame`.
+ */
+export function tableIsFrozen(view: EditorView, table: HTMLTableElement): boolean {
+  const frames = registries.get(view);
+  if (frames === undefined) return false;
+  for (const frozen of frames.frozen) {
+    if (frozen.table === table) return true;
+  }
+  return false;
+}
+
+/**
+ * Has `hear` called at each freeze and thaw of one of `view`'s tables (`setActive`), which
+ * dispatches no transaction and so updates no plugin view: `./table-menu.ts`'s open menu draws
+ * what its table takes now. An editor has one hearer; the answer takes it off.
+ */
+export function hearFreezes(view: EditorView, hear: () => void): () => void {
+  freezeHearers.set(view, hear);
+  return () => {
+    if (freezeHearers.get(view) === hear) freezeHearers.delete(view);
+  };
 }
 
 /** The chords of an undo and a redo, which `consumesSharedUndo` reads. */

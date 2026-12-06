@@ -1870,6 +1870,87 @@ test("takes no edits: Enter and Backspace after a click on a copied row change n
   expect((await getArtifactText(artifactId)).markdown, "the stored text").toBe(stored);
 });
 
+/** The items of the table menu in a body cell of a middle row, in their order. */
+const TABLE_MENU_ITEMS = [
+  "Add row above",
+  "Add row below",
+  "Add column left",
+  "Add column right",
+  "Delete row",
+  "Delete column",
+] as const;
+
+/** What each item of the table menu says while its table is sorted or filtered. */
+const FROZEN_MENU_REASON = "This table is sorted or filtered. Clear gives the edits back.";
+
+// SLOW(>=2s): a sorted spec table's menu read, an Enter and a click on its disabled items, the
+// sort cleared and the menu read again, and the stored text read back.
+test("takes no edits: the table menu's add and delete items are disabled while sorted, and enabled after Clear", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize(DESKTOP);
+  const { issue } = await seedTableSpecAndComment({ beforeTable: BEFORE_TABLE });
+  const artifactId = issue.primary_artifact_id;
+  const table = (await openSpecTables(page, issue.key)).first();
+  await expect(connectedDot(page)).toHaveText("connected");
+  const frame = frameOf(table);
+  const stored = (await getArtifactText(artifactId)).markdown;
+  const menu = page.getByRole("menu", { exact: true, name: "Edit table" });
+  const item = (name: string) => menu.getByRole("menuitem", { exact: true, name });
+  const mod = await modKey(page);
+  /** Opens the table menu by its keys from the caret in row 3's Tag cell, as `step`. */
+  const openMenu = async (step: string) => {
+    await expect
+      .poll(() => caretCell(table), { message: `${step}: the caret is not in its body cell` })
+      .toEqual({ column: TAG, header: false, row: 3 });
+    await page.keyboard.press(`${mod}+/`);
+    await expect(menu.getByRole("menuitem"), `${step}: the menu's items`).toHaveText([
+      ...TABLE_MENU_ITEMS,
+    ]);
+  };
+
+  await placeCaret(page, "after", "yes", bodyCell(table, 3, TAG));
+  await frame.getByRole("button", { name: "Sort by Mixed" }).click();
+  await expect(frame).toHaveAttribute("data-markdown-table-active", "true");
+  // The press took the focus to the sort control; the editor takes it back, its caret in the cell.
+  await documentEditor(page).focus();
+  await openMenu("sorted");
+  for (const name of TABLE_MENU_ITEMS) {
+    await expect(item(name), `sorted: ${name} is disabled`).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await expect(item(name), `sorted: ${name} says why`).toHaveAccessibleDescription(
+      FROZEN_MENU_REASON
+    );
+  }
+  await page.keyboard.press("Enter");
+  await nextFrames(page);
+  await expect(menu, "Enter on the active item leaves the menu open").toBeVisible();
+  // aria-disabled holds Playwright's normal click; send the press to test the menu's own refusal.
+  await item("Add row below").click({ force: true });
+  await nextFrames(page);
+  await expect(menu, "a click on a disabled item leaves the menu open").toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu, "Escape closes the menu").toHaveCount(0);
+
+  await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
+  await frame.getByRole("button", { exact: true, name: "Clear" }).click();
+  await expect(frame).toHaveAttribute("data-markdown-table-active", "false");
+  await placeCaret(page, "after", "yes", bodyCell(table, 3, TAG));
+  await openMenu("cleared");
+  for (const name of TABLE_MENU_ITEMS) {
+    await expect(item(name), `cleared: ${name} is enabled`).not.toHaveAttribute("aria-disabled");
+    await expect(item(name), `cleared: ${name} gives no reason`).not.toHaveAttribute(
+      "aria-describedby"
+    );
+  }
+  // A pick the editor took reaches the stored text within a second, so three leave it the time.
+  await page.waitForTimeout(3_000);
+  expect((await getArtifactText(artifactId)).markdown, "the stored text").toBe(stored);
+});
+
 /** Search "middle" keeps the rows whose Center reads "Middle of row", and Team Gamma keeps rows 7,
  *  8, 9, 17, 18, 19, 27 and 28, of which row 8's Center reads "cobalt solo": 7 rows, among them
  *  row 28's worded reference and row 18's empty Mixed cell. */
