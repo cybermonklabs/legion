@@ -17,7 +17,7 @@ Every path below is relative to `packages/daemon/internal/sim/raw/testdata/captu
 
 These files are the replay's (`packages/daemon/internal/replay/testdata/` at commit `f845b19325b5`, which `main` does not hold), copied with their neutral keys; that tree's `captured/CAPTURED.md` and `signals/README.md` give each one's command and capture time (2026-11-21 to 2026-11-25).
 
-- `log/*.json` but the files of the next section: 53 daemon lines, each a one-entry array of `{timestamp, jsonPayload}`.
+- `log/*.json` but the files of the sections "New: the daemon's lines" and "Written from the releases' source": 53 daemon lines, each a one-entry array of `{timestamp, jsonPayload}`.
 - `events/*.json` but the three of the next section: 11 events of issues' logs, each a one-event array.
 - `github/commits.json`: a page of the commit listing of `main`.
 - `launcher/memory-guard.json`, `provider/minutes.jsonl`, `dispatch/settings-events.json` and `dispatch/attribution-events.json`.
@@ -81,6 +81,21 @@ GOMAXPROCS=2 GOGC=20 go test -p=1 -count=1 -v -run '^TestEachReadOfAMergeStateIs
 | `log/workflow-merge-state-read.json` | `workflow: GitHub's merge state of a pull request was read`, the line of a read of a head the record has left | 2026-12-01T20:23:35Z |
 
 No log store took these five in, so each is a one-entry array of `{jsonPayload}` with no timestamp.
+
+## Written from the releases' source
+
+The recorded releases word the teardown of an issue's pod in two lines that later releases replaced, and no file above holds either; nor does any hold the later wording of the release of a pod no role can use, which `main` writes since 2026-12-01.
+Each of these three files was written from the release's own log call, in `releaseIssue` of `packages/daemon/internal/daemon/outbox.go`, and was read from no log store: its msg and its attributes are the call's, in the order the daemon's JSON handler writes them, with neutral keys and a moment of the fixtures' day.
+
+| File | msg | Log call |
+|---|---|---|
+| `log/outbox-idle-pod-released-recorded-releases.json` | `outbox: released the idle pod of an issue; its roles resume in the same sessions at the next wake` | `legion-v19.57.3` line 1899, `legion-v20.42.5` line 2682, `legion-v22.14.1` line 3244 |
+| `log/outbox-pod-no-role-can-use-released.json` | `outbox: released the pod of an issue no role can use; the release suspended no role, so no session is waiting for a wake` | `legion-v19.57.3` line 1886, `legion-v20.42.5` line 2669, `legion-v22.14.1` line 3231 |
+| `log/outbox-pod-no-role-can-use-released-later.json` | `outbox: released the pod of an issue no role can use; the release suspended no role, and a role that a pause or an earlier release stopped comes back at its own next wake, in a new pod` | `main` at `c8826048`, line 4962 |
+
+The idle release's line carries `issue`, `tree`, `generation` and `bundle`, the bytes of the workspace bundle it saved.
+The other two carry `issue`, `tree`, `generation`, `sandbox`, the Sandbox the teardown deleted, and `claims`, each claim's role and state as the text `store.ClaimStates` marshals to (`role=state`, space separated).
+Each is a one-entry array of `{jsonPayload}` with no timestamp, as the lines above that no log store took in are.
 
 ## New: Dispatch
 

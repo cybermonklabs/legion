@@ -117,11 +117,12 @@ func (r *run) passStage(iss *issueRun) {
 // where the start falls inside it, and ended, with the next piece due at its offset, where the
 // start falls after its end. The facts of that work from the start on are placed where the record
 // gives them (run.placeMarks), and a piece running at the start stands in a turn where its own
-// turns stand there (run.readTurn). A piece that ends at the start itself ends in the run's first
-// instant, as any piece ends (run.endPiece): the reads the record shows at its end are its own,
-// which it decides there, and the send-back at its end opens its round there. A run that takes
-// its lengths from the models takes no recorded end of a piece: the work it ended comes back to
-// the line at the start.
+// turns stand there (run.readTurn). Its pod stands for what is left at the start of the idle
+// period after the last turn the record shows ending by then (run.enterIdle). A piece that ends
+// at the start itself ends in the run's first instant, as any piece ends (run.endPiece): the
+// reads the record shows at its end are its own, which it decides there, and the send-back at
+// its end opens its round there. A run that takes its lengths from the models takes no recorded
+// end of a piece: the work it ended comes back to the line at the start.
 func (r *run) enterStage(iss *issueRun) {
 	stage := iss.current()
 	last := 0
@@ -170,6 +171,7 @@ func (r *run) enterStage(iss *issueRun) {
 	}
 	r.bindEntered(iss, stage.pieces[:iss.piece])
 	r.enterSlot(iss)
+	r.enterIdle(iss)
 	r.touch(iss)
 	if ends {
 		r.endPiece(iss)

@@ -265,7 +265,8 @@ func capturedLineReadings(t *testing.T) map[string]LogLine {
 		"supervise-turn-ended-outcome.json": TurnEnded{LineHead: head("supervise: a turn ended", "2026-11-21T08:06:02.659521763Z"),
 			Claim: claimOf("legion-acme-acme-51-merger", "ACME-51", "merger"), Generation: 8, Outcome: true},
 		"supervise-launched.json": Launched{LineHead: head("supervise: launched", "2026-11-21T05:08:53.046995199Z"),
-			Claim: claimOf("legion-acme-acme-51-tester", "ACME-51", "tester"), Generation: 3, Resumed: true},
+			Claim: claimOf("legion-acme-acme-51-tester", "ACME-51", "tester"), Generation: 3, Resumed: true,
+			Incarnation: "00000000-0000-4000-8000-000000000003/3"},
 		"supervise-suspended.json": Suspended{LineHead: head("supervise: suspended", "2026-11-21T05:08:35.479252159Z"),
 			Claim: claimOf("legion-acme-acme-7-architect", "ACME-7", "architect"), By: "released", Reason: "the issue's pod has been idle for the release period"},
 		"supervise-claim-failed.json": ClaimFailed{LineHead: head("supervise: claim failed", "2026-11-18T10:37:34.716550893Z"),
@@ -287,6 +288,15 @@ func capturedLineReadings(t *testing.T) map[string]LogLine {
 			Claim: claimOf("legion-acme-acme-333-architect", "ACME-333", "architect"), Generation: 3, Pod: "legion-acme-acme-333"},
 		"outbox-idle-pod-released.json": PodReleased{LineHead: head(idleRelease, "2026-12-01T20:45:10.597179089Z"),
 			Issue: "ACME-1", Tree: "ACME-2", Generation: 2},
+		"outbox-idle-pod-released-recorded-releases.json": PodReleased{LineHead: head(
+			"outbox: released the idle pod of an issue; its roles resume in the same sessions at the next wake", "2001-03-05T10:30:05Z"),
+			Issue: "ACME-4", Tree: "ACME-3", Generation: 3},
+		"outbox-pod-no-role-can-use-released.json": PodReleased{LineHead: head(
+			"outbox: released the pod of an issue no role can use; the release suspended no role, so no session is waiting for a wake", "2001-03-05T11:00:00Z"),
+			Issue: "ACME-5", Tree: "ACME-3", Generation: 2},
+		"outbox-pod-no-role-can-use-released-later.json": PodReleased{LineHead: head(
+			"outbox: released the pod of an issue no role can use; the release suspended no role, and a role that a pause or an earlier release stopped comes back at its own next wake, in a new pod", "2001-03-05T12:00:00Z"),
+			Issue: "ACME-6", Tree: "ACME-3", Generation: 4},
 		"workflow-guard-kill-told.json": GuardKill{LineHead: head("workflow: the role whose process the memory guard ended is told why", "2026-12-01T20:36:09.416298696Z"),
 			Issue: "ACME-189", Claim: claimOf("legion-acme-acme-189-implementer", "ACME-189", "implementer"), PID: 7648},
 		"workflow-production-check-closed.json": CheckClosed{LineHead: head("workflow: production check closed", "2026-12-01T20:44:15.778513429Z"),

@@ -94,11 +94,11 @@ func TestRetroIsTheImplementersPhase(t *testing.T) {
 			`{"time":"2001-03-05T10:15:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"testing","to":"reviewing","trigger":"tester_passed","status":"in_progress"}`,
 			`{"time":"2001-03-05T10:20:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"reviewing","to":"accepting","trigger":"review_approved","status":"in_progress"}`,
 			`{"time":"2001-03-05T10:25:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"accepting","to":"retro","trigger":"sign_off","status":"in_progress"}`,
-			`{"time":"2001-03-05T10:26:00Z","level":"INFO","msg":"supervise: launched","claim":"legion-acme-acme-1-implementer","generation":1,"resumed":false}`,
+			`{"time":"2001-03-05T10:26:00Z","level":"INFO","msg":"supervise: launched","claim":"legion-acme-acme-1-implementer","generation":1,"incarnation":"00000000-0000-4000-8000-000000000001/1","resumed":false}`,
 			`{"time":"2001-03-05T10:30:00Z","level":"INFO","msg":"supervise: a turn started","claim":"legion-acme-acme-1-implementer","generation":1}`,
 			`{"time":"2001-03-05T10:40:00Z","level":"ERROR","msg":"supervise: claim failed","claim":"legion-acme-acme-1-implementer","cause":"died","why":"deaths with work outstanding ran out"}`,
 			`{"time":"2001-03-05T10:50:00Z","level":"INFO","msg":"workflow: a held phase is released","issue":"ACME-1","phase":"retro","reason":"the operator retried this phase's worker"}`,
-			`{"time":"2001-03-05T10:51:00Z","level":"INFO","msg":"supervise: launched","claim":"legion-acme-acme-1-implementer","generation":1,"resumed":false}`,
+			`{"time":"2001-03-05T10:51:00Z","level":"INFO","msg":"supervise: launched","claim":"legion-acme-acme-1-implementer","generation":1,"incarnation":"00000000-0000-4000-8000-000000000001/1","resumed":false}`,
 			`{"time":"2001-03-05T11:00:00Z","level":"INFO","msg":"workflow: a held phase is released","issue":"ACME-1","phase":"retro","reason":"the operator retried this phase's worker"}`,
 		),
 		RawEventsDir + "/ACME-1.jsonl": jsonLines(

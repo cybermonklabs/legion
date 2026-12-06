@@ -1,0 +1,13 @@
+[
+  {
+    "jsonPayload": {
+      "time": "2001-03-05T10:30:05Z",
+      "level": "INFO",
+      "msg": "outbox: released the idle pod of an issue; its roles resume in the same sessions at the next wake",
+      "issue": "ACME-4",
+      "tree": "ACME-3",
+      "generation": 3,
+      "bundle": 0
+    }
+  }
+]

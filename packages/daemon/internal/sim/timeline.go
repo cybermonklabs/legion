@@ -33,6 +33,12 @@ type Timeline struct {
 	// Order is the line's order the share of priority taken by holders is read in, the run's
 	// own priority rule; nil is the recorded releases' line, which a record runs under.
 	Order PriorityRule
+	// PodsFrom is the moment from which the timeline knows whether each issue has a pod
+	// (Stand.Pod): a run's start, since a run models every pod (assumption 11), and the start of
+	// the first pod a record observed, the zero time for a record that observed none. A span in
+	// which an issue waits for a slot and before whose end it does not fall cannot give the
+	// pod-hours of the issues that wait (Scorecard.WaitingPodHours).
+	PodsFrom time.Time
 }
 
 // Course is one issue over a timeline.
@@ -80,7 +86,9 @@ type Stand struct {
 	Blocked bool
 	// PastReview says the issue stands past its review, in accepting, retro or merging.
 	PastReview bool
-	// Pod says the issue has a pod of its own.
+	// Pod says the issue has a pod of its own: in a record, while a pod lifetime of it stands;
+	// in a run, while a worker of it is in a turn and for the idle period after its last turn
+	// (run.recordStand, assumption 11).
 	Pod bool
 	// Place is what the line's order reads of the issue, filled for a holder and for an issue
 	// that waits for a slot, which the share of priority taken by holders places (places).
@@ -162,7 +170,8 @@ func Score(w window.Window) Scorecard {
 }
 
 // recordTimeline is w's own record as the measures read it: every fact of it is the record's,
-// at the moments the record gives them.
+// at the moments the record gives them. The record knows its issues' pods from the start of the
+// first pod lifetime it holds of any of them (Timeline.PodsFrom).
 func recordTimeline(w window.Window) Timeline {
 	tl := Timeline{
 		Source: "record",
@@ -177,6 +186,11 @@ func recordTimeline(w window.Window) Timeline {
 			tl.NeverStarted++
 		}
 		tl.Issues[key] = course
+		for _, pod := range in.Timeline.Pods {
+			if tl.PodsFrom.IsZero() || pod.Start.Before(tl.PodsFrom) {
+				tl.PodsFrom = pod.Start
+			}
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(w.Repositories)) {
 		tl.Queues[name] = recordQueue(w.Repositories[name])

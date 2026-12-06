@@ -297,6 +297,10 @@ type issueRun struct {
 	version   uint64
 	recorded  bool
 	holding   int
+	// podUntil is the end of the idle period of the issue's pod after its workers' last turn,
+	// where the run takes the pod away unless another turn starts first (run.podIdle,
+	// assumption 11); the zero time for an issue none of whose turns has ended.
+	podUntil time.Time
 }
 
 // newIssueRun reads in into the work a run runs: its arrival, its stages and the marks of each

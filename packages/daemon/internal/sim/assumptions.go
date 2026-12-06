@@ -158,7 +158,7 @@ var Assumptions = []Assumption{
 		Evidence: "On one recorded day 43 of 110 waiting issues with a pod had had no role turn for more than 10 minutes.",
 		Directions: []Direction{
 			{Measure: EveryMeasure, Moves: "Doubtful: a rule that leaves more work waiting costs more pods than the run charges it."},
-			{Measure: "waitingPods", Moves: "The pod-hours of waiting issues are given apart for this reason, beside the slots."},
+			{Measure: "waitingPods", Moves: "Understated: a run takes a waiting issue's pod away ten minutes after its last role turn, the idle period every recorded release sets by default, and models none of the daemon's other holds of an idle pod, a session's background work and work not yet pushed among them, so it charges fewer pod-hours than the daemon spent where such a hold kept a pod; the pod-hours of waiting issues are given apart from the slots for this reason."},
 		},
 		Reading: "Read the pod of each waiting issue against its last role turn, over a day of the record.",
 	},

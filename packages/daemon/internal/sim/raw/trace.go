@@ -135,6 +135,9 @@ type issueTrace struct {
 	launches           []launch
 	linkedPullRequests map[string]int
 	attributions       []DispatchAttribution
+	// podUID is the UID of the pod of the last of pods, as a launch in it named it; "" where only
+	// a pod's start line named that pod (podStarted).
+	podUID string
 }
 
 type traceResult struct {
@@ -424,6 +427,47 @@ func (iss *issueTrace) holdsSlotAt(at time.Time) bool {
 	return slices.ContainsFunc(iss.slots, func(s window.SlotSpan) bool {
 		return !s.Start.After(at) && (s.End.IsZero() || s.End.After(at))
 	})
+}
+
+// openPod is the lifetime of the issue's pod that stands open, nil where none does. A lifetime
+// ends at the teardown of its pod (PodReleased), at the first launch in another pod
+// (podLaunched), or at the issue's leave (left), and at nothing else: a suspension of the pod's
+// roles, which an idle release makes before its teardown and a release that does not finish
+// leaves in the same pod, ends none.
+func (iss *issueTrace) openPod() *window.PodSpan {
+	if n := len(iss.pods); n > 0 && iss.pods[n-1].End.IsZero() {
+		return &iss.pods[n-1]
+	}
+	return nil
+}
+
+// podLaunched reads a role's launch at at in the pod of UID uid: a launch in the pod whose
+// lifetime stands open is one more role of that pod, a launch in another pod ends that lifetime,
+// the daemon having replaced its pod, and starts the new pod's, and a launch with no lifetime
+// open starts one. A lifetime a pod's start line opened, which names the pod by its name alone,
+// is the pod of the launch that names its UID.
+func (iss *issueTrace) podLaunched(at time.Time, uid string) {
+	switch open := iss.openPod(); {
+	case open != nil && iss.podUID == uid:
+		return
+	case open != nil && iss.podUID == "":
+		open.Pod, iss.podUID = uid, uid
+		return
+	case open != nil:
+		open.End = at
+	}
+	iss.pods = append(iss.pods, window.PodSpan{Pod: uid, Start: at})
+	iss.podUID = uid
+}
+
+// podStarted reads the start line of a role's process at at in the issue's pod, which names the
+// pod by its name pod: with a lifetime open it is a start in that pod, and with none it starts a
+// lifetime, whose UID the launch of the same process names (podLaunched).
+func (iss *issueTrace) podStarted(at time.Time, pod string) {
+	if iss.openPod() == nil {
+		iss.pods = append(iss.pods, window.PodSpan{Pod: pod, Start: at})
+		iss.podUID = ""
+	}
 }
 
 // inWindow says whether the window holds a fact of iss of its own: a Dispatch event of it, or a
@@ -898,21 +942,19 @@ func (b *traceBuilder) onLine(line LogLine) {
 		b.mergeWaits(l)
 	case PodStarted:
 		if l.Claim.Issue != "" {
-			iss := b.issue(l.Claim.Issue)
-			if n := len(iss.pods); n == 0 || !iss.pods[n-1].End.IsZero() {
-				iss.pods = append(iss.pods, window.PodSpan{Pod: l.Pod, Start: at})
-			}
+			b.issue(l.Claim.Issue).podStarted(at, l.Pod)
 		}
 	case PodReleased:
-		iss := b.issue(l.Issue)
-		if n := len(iss.pods); n > 0 && iss.pods[n-1].End.IsZero() {
-			iss.pods[n-1].End = at
-			iss.pods[n-1].Released = true
+		if open := b.issue(l.Issue).openPod(); open != nil {
+			open.End, open.Released = at, true
 		}
 	case Launched:
 		if iss, ok := b.t.issues[l.Claim.Issue]; ok && l.Claim.Issue != "" {
 			ended := b.holdWentOn(iss, at, l.Claim.Role)
 			iss.launches = append(iss.launches, launch{at: at, role: l.Claim.Role, resumed: l.Resumed, endedHold: ended, turns: len(iss.turns)})
+		}
+		if uid := l.PodUID(); uid != "" && l.Claim.Issue != "" {
+			b.issue(l.Claim.Issue).podLaunched(at, uid)
 		}
 	case ProcessStart, BootStage:
 	}
@@ -1114,8 +1156,8 @@ func (b *traceBuilder) left(iss *issueTrace, at time.Time, status string) {
 	if n := len(iss.mergeForwards); n > 0 && iss.mergeForwards[n-1].End.IsZero() {
 		iss.mergeForwards[n-1].End = at
 	}
-	if n := len(iss.pods); n > 0 && iss.pods[n-1].End.IsZero() {
-		iss.pods[n-1].End = at
+	if open := iss.openPod(); open != nil {
+		open.End = at
 	}
 	for _, open := range b.turns {
 		if open.issue == iss.key {

@@ -283,12 +283,25 @@ type TurnEnded struct {
 }
 
 // Launched is a `supervise: launched` line: the runtime launched a claim's session at the claim's
-// generation, resuming the session the claim recorded where Resumed.
+// generation, resuming the session the claim recorded where Resumed. Incarnation is the address of
+// the process the launch started, as every recorded release writes it (runtime.Locator): a
+// sandbox process's `<pod UID>/<generation>`, which names the issue pod it runs in, or a tmux
+// pane's `<pid>:<start ticks>`, which names none.
 type Launched struct {
 	LineHead
-	Claim      ClaimRef
-	Generation uint64
-	Resumed    bool
+	Claim       ClaimRef
+	Generation  uint64
+	Resumed     bool
+	Incarnation string
+}
+
+// PodUID is the UID of the issue pod the launched process runs in, read from its sandbox
+// incarnation, and "" for a process in no pod.
+func (l Launched) PodUID() string {
+	if match := sandboxIncarnation.FindStringSubmatch(l.Incarnation); match != nil {
+		return match[1]
+	}
+	return ""
 }
 
 // Suspended is a `supervise: suspended` line: a claim's session was suspended by the act By names
@@ -500,8 +513,9 @@ type RootJoined struct {
 }
 
 // PodStarted is a `supervise: started a role's process in its issue pod` line: a claim's role
-// process started in the issue pod Pod at the claim's generation. The first of these after the
-// pod's release, or ever, is the pod's start.
+// process started in the issue pod Pod, by the pod's name, at the claim's generation. The release
+// that writes it writes it of every start, right after the Launched line of the same process,
+// which names the pod's UID.
 type PodStarted struct {
 	LineHead
 	Claim      ClaimRef
@@ -509,9 +523,14 @@ type PodStarted struct {
 	Pod        string
 }
 
-// PodReleased is an `outbox: released the idle pod of an issue, …` line: the pod of Issue, of Tree
-// at Generation, was released for idleness, its workspace holding no work origin lacks, and its
-// roles resume in the same sessions at the next wake.
+// PodReleased is a line of the outbox's teardown of an issue's pod: the pod of Issue, of Tree at
+// Generation, is gone. The recorded releases write it as `outbox: released the idle pod of an
+// issue; …` for an idle release and `outbox: released the pod of an issue no role can use; the
+// release suspended no role, so …` for the release of a pod whose every claim has stopped, and
+// later releases write the two as `outbox: released the idle pod of an issue, whose workspace held
+// no unpushed commit …` and `outbox: released the pod of an issue no role can use; the release
+// suspended no role, and a role …`. A release that does not finish writes none of them: its roles
+// go on in the same pod.
 type PodReleased struct {
 	LineHead
 	Issue, Tree string
@@ -637,7 +656,8 @@ var logKinds = []logKind{
 		return TurnEnded{LineHead: h, Claim: a.claim("claim"), Generation: a.generation("generation"), Outcome: outcome}
 	}},
 	{msg: "supervise: launched", read: func(h LineHead, a *lineAttrs) LogLine {
-		return Launched{LineHead: h, Claim: a.claim("claim"), Generation: a.generation("generation"), Resumed: a.flag("resumed")}
+		return Launched{LineHead: h, Claim: a.claim("claim"), Generation: a.generation("generation"), Resumed: a.flag("resumed"),
+			Incarnation: a.incarnation("incarnation")}
 	}},
 	{msg: "supervise: suspended", read: func(h LineHead, a *lineAttrs) LogLine {
 		return Suspended{LineHead: h, Claim: a.claim("claim"), By: a.str("by"), Reason: a.str("reason")}
@@ -723,10 +743,12 @@ var logKinds = []logKind{
 	{msg: "supervise: started a role's process in its issue pod", read: func(h LineHead, a *lineAttrs) LogLine {
 		return PodStarted{LineHead: h, Claim: a.claim("claim"), Generation: a.generation("generation"), Pod: a.str("pod")}
 	}},
+	{msg: "outbox: released the idle pod of an issue; its roles resume in the same sessions at the next wake", read: readPodReleased},
+	{msg: "outbox: released the pod of an issue no role can use; the release suspended no role, so no session is waiting for a wake", read: readPodReleased},
 	{msg: "outbox: released the idle pod of an issue, whose workspace held no unpushed commit on a working copy or a bookmark and no working-copy change; its roles resume in the same sessions at the next wake",
-		read: func(h LineHead, a *lineAttrs) LogLine {
-			return PodReleased{LineHead: h, Issue: a.str("issue"), Tree: a.str("tree"), Generation: a.generation("generation")}
-		}},
+		read: readPodReleased},
+	{msg: "outbox: released the pod of an issue no role can use; the release suspended no role, and a role that a pause or an earlier release stopped comes back at its own next wake, in a new pod",
+		read: readPodReleased},
 }
 
 // readPassMovedSlots reads an `admission: a pass moved slots` line. The daemon's JSON handler
@@ -770,6 +792,12 @@ func readProcessStart(h LineHead, _ *lineAttrs) LogLine { return ProcessStart{Li
 // readProcessStop reads one of the lines a daemon process stops with.
 func readProcessStop(h LineHead, a *lineAttrs) LogLine {
 	return ProcessStop{LineHead: h, Project: a.str("project")}
+}
+
+// readPodReleased reads a line of the outbox's teardown of an issue's pod, in any of the wordings
+// its releases wrote (PodReleased).
+func readPodReleased(h LineHead, a *lineAttrs) LogLine {
+	return PodReleased{LineHead: h, Issue: a.str("issue"), Tree: a.str("tree"), Generation: a.generation("generation")}
 }
 
 // logKindOf is the kind of the lines of msg, nil for a msg the reader does not keep.
@@ -891,18 +919,33 @@ func (a *lineAttrs) claim(name string) ClaimRef {
 	return ref
 }
 
+// incarnation is the incarnation of a launched process in the attribute name: a sandbox
+// process's `<pod UID>/<generation>` or a tmux pane's `<pid>:<start ticks>` (Launched). One of
+// neither shape is refused.
+func (a *lineAttrs) incarnation(name string) string {
+	text := a.str(name)
+	if a.err == nil && !sandboxIncarnation.MatchString(text) && !paneIncarnation.MatchString(text) {
+		a.err = fmt.Errorf("has %s %q, where a pod's `<pod UID>/<generation>` or a pane's `<pid>:<start ticks>` is read", name, text)
+	}
+	return text
+}
+
 // isNull says whether raw is JSON's null.
 func isNull(raw json.RawMessage) bool { return bytes.Equal(bytes.TrimSpace(raw), []byte("null")) }
 
 // The shapes of a claim token, as the daemon writes them: a role claim's
 // `legion-<project>-<issue project, lower-cased>-<number>-<role>`, whose role may hold a "-" of
 // its own; the controller's `legion-<project>-controller`; a role's name; a project as a token
-// spells it; and an issue key as Dispatch writes one.
+// spells it; and an issue key as Dispatch writes one. And the two shapes of a launched process's
+// incarnation (Launched), a sandbox process's, whose first part is its pod's UID, and a tmux
+// pane's.
 var (
-	roleToken    = regexp.MustCompile(`^legion-[a-z0-9]+-([a-z][a-z0-9]*-[0-9]+)-(.+)$`)
-	roleName     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-	projectToken = regexp.MustCompile(`^[a-z0-9]+$`)
-	issueKey     = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
+	roleToken          = regexp.MustCompile(`^legion-[a-z0-9]+-([a-z][a-z0-9]*-[0-9]+)-(.+)$`)
+	roleName           = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	projectToken       = regexp.MustCompile(`^[a-z0-9]+$`)
+	issueKey           = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
+	sandboxIncarnation = regexp.MustCompile(`^([0-9a-f-]+)/[0-9]+$`)
+	paneIncarnation    = regexp.MustCompile(`^[0-9]+:[0-9]+$`)
 )
 
 // claimRefOf reads the issue and role a claim token names: the role it ends in and the issue

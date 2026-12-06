@@ -126,6 +126,41 @@ func TestTheForecastsRebuiltGroupsComeFromTheQueueModel(t *testing.T) {
 	t.Fatalf("the forecast holds no row %q", measure)
 }
 
+// A forecast compares each measure the held-out window's record gives with its forecast of it,
+// and no measure the record cannot give: the pod-hours of the issues that wait for a slot over a
+// span in which an issue waits and before whose end the record observed no pod. The record of
+// these fixtures observes no pod, and ACME-8, whose work falls before and after the span, waits
+// with no turn through the whole of it; a pod of ACME-8 from 07:50 to 08:30 gives the record half
+// an hour of it, which the forecast then compares.
+func TestAForecastComparesNoMeasureItsRecordCannotGive(t *testing.T) {
+	t.Parallel()
+	const measure = "waitingPods.hours"
+	models := fitted(t)
+	row := func(held Window) (Row, bool) {
+		for _, each := range forecastOf(t, held, models, []uint64{1}).Rows {
+			if each.Measure == measure {
+				return each, true
+			}
+		}
+		return Row{}, false
+	}
+	if got, ok := row(fixture(t, "three", "2001-03-07", 10)); ok {
+		t.Errorf("the forecast compares %s, recorded as %v, with %v, although the record observed no pod",
+			measure, got.Recorded, got.Mean)
+	}
+	observed := fixture(t, "three", "2001-03-07", 10)
+	observed.W.Issues["ACME-8"].Timeline.Pods = []window.PodSpan{{
+		Start: at(t, "2001-03-07", "07:50"), End: at(t, "2001-03-07", "08:30"), Released: true,
+	}}
+	got, ok := row(observed)
+	if !ok {
+		t.Fatalf("the forecast compares no %s, which the record observing a pod gives", measure)
+	}
+	if got.Recorded != 0.5 {
+		t.Errorf("the forecast's row of %s gives the record's value as %v; want 0.5", measure, got.Recorded)
+	}
+}
+
 // TestAForecastTakesOnlyArrivalsDependenciesAndOtherEntriesFromItsWindow proves R5: a forecast
 // reads from the held-out window its arrivals with their priorities and ranks, its
 // dependencies and its queues' entries of other projects, and every length and outcome from

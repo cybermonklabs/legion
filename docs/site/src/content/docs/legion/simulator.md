@@ -633,7 +633,10 @@ These are the measures of the spec's R4, each over the window, in a run's output
 
 - **`firstDay`**: each measure above over the window's first day, given apart, because the issues in flight at its start enter in their recorded state (assumption 6).
 
-- **`waitingPods`**: the pod-hours of the issues that wait for a slot with a pod, given apart from the slots (assumption 11).
+- **`waitingPods`**: the pod-hours of the issues that wait for a slot with a pod.
+  A run gives an issue its pod while a worker of it is in a turn and for the ten minutes of the idle release after its last turn ends.
+  A record gives no number for a span in which an issue waits for a slot and before whose end the record shows no pod: `score` prints no line of it, `score --json` writes it as null, and a forecast has no row of it, so the span never reads as a measured zero.
+  It is given apart from the slots (assumption 11).
 
 ## What a run assumes
 
@@ -707,7 +710,7 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
 - **11.** A waiting issue costs no pod after the idle release.
   Evidence: On one recorded day 43 of 110 waiting issues with a pod had had no role turn for more than 10 minutes.
   If it is wrong, every measure: Doubtful: a rule that leaves more work waiting costs more pods than the run charges it.
-  If it is wrong, `waitingPods`: The pod-hours of waiting issues are given apart for this reason, beside the slots.
+  If it is wrong, `waitingPods`: Understated: a run takes a waiting issue's pod away ten minutes after its last role turn, the idle period every recorded release sets by default, and models none of the daemon's other holds of an idle pod, a session's background work and work not yet pushed among them, so it charges fewer pod-hours than the daemon spent where such a hold kept a pod; the pod-hours of waiting issues are given apart from the slots for this reason.
   The reading that would test it: Read the pod of each waiting issue against its last role turn, over a day of the record.
 
 - **12.** An issue that stops working at the window's end would not have finished.

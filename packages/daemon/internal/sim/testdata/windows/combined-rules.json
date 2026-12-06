@@ -344,7 +344,7 @@
           "waitOnlyForSlot.hours": 0.68625,
           "slotHours.inTurn": 2.25,
           "slotHours.noTurn": 2.5,
-          "waitingPods.hours": 0.68625,
+          "waitingPods.hours": 0.17319444444444443,
           "priorityTaken": 0.16993055555555556,
           "priorityTaken.rank": 0.16993055555555556,
           "priorityTaken.priorityFirst": 0.16993055555555556,

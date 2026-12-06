@@ -188,6 +188,11 @@ type event struct {
 // fact of its instant, and only the course of the issue whose turn it is changes.
 const passTurn PassKind = "turn"
 
+// passPod is the end of the idle period of an issue's pod after its workers' last turn, where
+// the run takes the pod away (run.podIdle, assumption 11). Like a turn's start or end it is no
+// fact a rule reads and makes no pass, and only the course of the issue whose pod it is changes.
+const passPod PassKind = "pod"
+
 // passLeave reaches the terminal boundary after a stage's last worker segment.
 const passLeave PassKind = "leave"
 
@@ -201,9 +206,9 @@ const passMeasure PassKind = "measure"
 const passFiling PassKind = "filing"
 
 // kindOrder is the place of each kind of pass in the order the loop takes two facts of one
-// instant in (PassKinds), and passTurn's after them all.
+// instant in (PassKinds), and passTurn's after them all, then passMeasure's and passPod's.
 var kindOrder = func() map[PassKind]int {
-	order := make(map[PassKind]int, len(PassKinds)+4)
+	order := make(map[PassKind]int, len(PassKinds)+5)
 	for place, kind := range PassKinds {
 		order[kind] = place
 	}
@@ -211,6 +216,7 @@ var kindOrder = func() map[PassKind]int {
 	order[passFiling] = order[PassArrival]
 	order[passTurn] = len(PassKinds)
 	order[passMeasure] = len(PassKinds) + 1
+	order[passPod] = len(PassKinds) + 2
 	return order
 }()
 
@@ -1034,10 +1040,10 @@ func (r *run) loop() {
 // that a wait has stopped since is stale and does nothing. Every other fact of the window is
 // read where it is needed, from the window itself, so the event has only to wake the pass, but
 // for a tree root's re-admission while the project is paused, which gives back its tree's slots
-// under a rule that says so (releaseReadmittedTree). The start or the end of a turn changes
-// nothing a rule reads, so no pass follows it. A filing a parent's work made brings its child
-// into being (fileChild); the child's arrival, which no later work of the parent takes back,
-// only wakes the pass.
+// under a rule that says so (releaseReadmittedTree). The start or the end of a turn, and the end
+// of the idle period of a pod, change nothing a rule reads, so no pass follows them. A filing a
+// parent's work made brings its child into being (fileChild); the child's arrival, which no later
+// work of the parent takes back, only wakes the pass.
 func (r *run) apply(ev event) bool {
 	switch ev.kind {
 	case passMeasure:
@@ -1047,6 +1053,11 @@ func (r *run) apply(ev event) bool {
 		iss := r.issues[ev.issue]
 		if iss != nil && iss.running && !iss.heldEnd && iss.gen == ev.gen {
 			r.turnMoved(iss)
+		}
+		return false
+	case passPod:
+		if iss := r.issues[ev.issue]; iss != nil {
+			r.podIdle(iss)
 		}
 		return false
 	case passLeave:

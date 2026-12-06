@@ -13,8 +13,16 @@ import (
 )
 
 // This file is the run's own side of the measures of the spec's R4: what it records of its work
-// as it runs (run.record), the scenario it gives the work of an issue the record never started
-// (R2), and the slowdown factor a work segment's length takes (R3).
+// as it runs (run.record), the pod each issue has while it runs (assumption 11), the scenario it
+// gives the work of an issue the record never started (R2), and the slowdown factor a work
+// segment's length takes (R3).
+
+// idleRelease is the idle period of an issue's pod: how long the pod stands with no worker of the
+// issue in a turn before the daemon releases it, and how long a run keeps it (assumption 11). It
+// is the default of the configuration's `runtime.kubernetes.idle_release.idle_minutes`, ten, at
+// every recorded release (config's defaultIdleRelease at legion-v19.57.3, legion-v20.42.5 and
+// legion-v22.14.1), since no window records the period its deployment set.
+const idleRelease = 10 * time.Minute
 
 // slowdownStep is the step in issues in flight the slowdown factor is the slowdown for: the
 // step from 186 to 228 the record's own test measured (R3).
@@ -187,12 +195,17 @@ func (r *run) record() {
 
 // recordStand puts where iss stands at the run's moment into its course. A worker of it is in
 // a turn while the piece it runs stands inside one of its turns (readTurn), as the record reads
-// a turn from the turns it holds and not from the segment around them.
+// a turn from the turns it holds and not from the segment around them. It has its pod while a
+// worker of it is in a turn and for the idle period after its last turn ended (idleFrom), as the
+// daemon releases a pod that idle period has passed over; the run models none of the daemon's
+// other holds of an idle pod, a session's background work or work not yet pushed among them.
 func (r *run) recordStand(iss *issueRun) {
 	r.waitsDirty.add(iss.place)
 	if !iss.flight.flying && len(iss.course.States) == 0 {
 		return
 	}
+	inTurn := iss.flight.flying && iss.running && iss.turn
+	r.idleFrom(iss, inTurn)
 	kind := ""
 	if iss.flight.flying || r.due(iss) {
 		kind, _ = r.heldOf(iss)
@@ -209,7 +222,6 @@ func (r *run) recordStand(iss *issueRun) {
 		iss.course.add(r.now, stand)
 		return
 	}
-	inTurn := iss.running && iss.turn
 	stand := Stand{
 		InFlight:   true,
 		InTurn:     inTurn,
@@ -217,15 +229,54 @@ func (r *run) recordStand(iss *issueRun) {
 		Holds:      iss.slot,
 		Blocked:    kind != "",
 		PastReview: pastReview(iss.standsAt()),
-		// The run models no idle release, so an issue in flight has a pod from its first
-		// start to its done (assumption 11), and the measures give the pod-hours of the
-		// issues that wait for a slot apart.
-		Pod: true,
+		Pod:        inTurn || r.now.Before(iss.podUntil),
 	}
 	if stand.Holds || waitsForSlot(stand) {
 		stand.Place = r.placeOf(iss, stand)
 	}
 	iss.course.add(r.now, stand)
+}
+
+// idleFrom starts the idle period of the issue's pod at the run's moment where the last stand of
+// its course had a worker of it in a turn and inTurn, the one it stands in now, has none: the
+// turn has just ended, and the pod goes at the end of the period (podIdle) unless another turn
+// starts first, which moves that end on.
+func (r *run) idleFrom(iss *issueRun, inTurn bool) {
+	if last := len(iss.course.States) - 1; last >= 0 && iss.course.States[last].InTurn && !inTurn {
+		iss.podUntil = r.now.Add(idleRelease)
+		r.schedule(event{at: iss.podUntil, kind: passPod, issue: iss.key})
+	}
+}
+
+// podIdle takes the issue's pod away at the end of its idle period: the last stand of its course
+// stands on from the run's moment with no pod. An end a later turn has moved on takes nothing, and
+// neither does one a turn standing now has not reached. Nothing else of the stand changes, so the
+// pod-hours of the issues that wait for a slot are the one measure the moment moves.
+func (r *run) podIdle(iss *issueRun) {
+	last := len(iss.course.States) - 1
+	if last < 0 || r.now.Before(iss.podUntil) {
+		return
+	}
+	if stand := iss.course.States[last].Stand; stand.Pod && !stand.InTurn {
+		stand.Pod = false
+		iss.course.add(r.now, stand)
+	}
+}
+
+// enterIdle gives an issue the run enters in flight at the window's start what is left there of
+// the idle period after the last turn the record shows of it ending by then, so that an issue that
+// stood idle at the start keeps its pod no longer than the record's own turns allow.
+func (r *run) enterIdle(iss *issueRun) {
+	var ended time.Time
+	for _, turn := range iss.in.Timeline.Turns {
+		if !turn.End.IsZero() && !turn.End.After(r.now) && turn.End.After(ended) {
+			ended = turn.End
+		}
+	}
+	if until := ended.Add(idleRelease); !ended.IsZero() && until.After(r.now) {
+		iss.podUntil = until
+		r.schedule(event{at: until, kind: passPod, issue: iss.key})
+	}
 }
 
 // pace is how the run's work takes a stretch of the record: recorded is the stretch's own length
@@ -590,11 +641,12 @@ func (r *run) doneOf(iss *issueRun) time.Time {
 // timeline is the run's own work as the measures read it (Timeline): each issue's course, each
 // repository's merge queue, and the line's order under the run's own priority rule. An issue
 // reached the line where the run first brought it there (issueRun.firstArrival), and the wait of
-// urgent work reads its priority from then to its first slot.
+// urgent work reads its priority from then to its first slot. The run models each issue's pod
+// from its start (recordStand), so it knows every pod over its whole span.
 func (r *run) timeline() Timeline {
 	tl := Timeline{
 		Source: "run",
-		From:   r.w.From, To: r.w.To, End: r.end,
+		From:   r.w.From, To: r.w.To, End: r.end, PodsFrom: r.w.From,
 		Issues: make(map[string]*Course, len(r.keys)),
 		Queues: make(map[string]*QueueCourse, len(r.queues)),
 		Order:  r.priority,

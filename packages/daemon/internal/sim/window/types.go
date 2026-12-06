@@ -402,8 +402,10 @@ const (
 	EndedByWindowEnd      = "window_end"
 )
 
-// PodSpan is one lifetime of an issue's pod, from its first role start to its idle release
-// or leave.
+// PodSpan is one lifetime of an issue's pod: from the first launch of a role in it to the
+// teardown of the pod (Released), to the first launch in another pod, which replaced it, or to
+// the issue's leave, and open, a zero End, where the record shows none of them. Pod is the pod's
+// UID, which a launch names, or its name where only the start line of a role's process named it.
 type PodSpan struct {
 	Pod      string    `json:"pod,omitempty"`
 	Start    time.Time `json:"start"`
