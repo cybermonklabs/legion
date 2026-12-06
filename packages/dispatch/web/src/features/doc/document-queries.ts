@@ -10,7 +10,12 @@ export const liveTextQueryOptions = (artifactId: string) =>
     queryFn: () => api.getArtifactText(artifactId),
   });
 
-/** The owner's asks in every state, with their trees. An issue's read supplies extra fields. */
+/** An ask of the owner's read, with the server's reading of its question beside it, which the
+ *  open-decision link draws (`document-open-decision`). */
+type OwnerAsk = Ask & Pick<AskWithTrees, "question_tree">;
+
+/** The owner's asks in every state, each with its question's reading. An issue's read supplies
+ *  extra fields. */
 export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | null) => {
   const { queryKey, queryFn } =
     issueKey === null
@@ -19,7 +24,7 @@ export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | nul
           queryFn: () => api.listArtifactAsks(artifactId),
         }
       : issueAsksQuery(issueKey);
-  return queryOptions<AskWithTrees[], Error, AskWithTrees[], string[]>({ queryKey, queryFn });
+  return queryOptions<OwnerAsk[], Error, OwnerAsk[], string[]>({ queryKey, queryFn });
 };
 
 /** The owner's asks indexed from a block of this document, in every state. */

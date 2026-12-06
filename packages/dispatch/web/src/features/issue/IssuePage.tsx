@@ -711,7 +711,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         {activatedTabs.decisions ? (
           <DecisionsPanel
             artifacts={issue.data?.artifacts ?? []}
-            decisionsDocument={drawn.decisions}
             isClosed={isClosed}
             issueKey={issueKey}
           />

@@ -277,6 +277,7 @@ test("a burst of versions of a live document reads each of its reads once, a qui
   const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
     decisions: [],
     document: null,
+    entries: [],
     open_questions: [],
   });
   // The text read the file answers (`answerTextReadsWithTheSeededText`), counted.

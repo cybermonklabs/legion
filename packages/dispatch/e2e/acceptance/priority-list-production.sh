@@ -82,35 +82,26 @@ case "${BEFORE_DEPLOY:-}" in
 esac
 readonly before_deploy
 
+# The probe's three forms, as lib.sh's steps of a probe read them, with lib.sh's numbers.
 readonly forms=(page open whole)
 declare -rA title=([page]='the page of 50' [open]='the open list' [whole]='the whole list')
-readonly reads_per_form=200 stop_after=21 slow_read_us=1000000 bound_ms=200
-readonly max_time_s=60 fleet_wait_s=10800 log_window_s=7200 log_pause_s=30 log_pauses=20
-readonly agent_prefix=priority-list-production
+readonly max_time_s=60 fleet_wait_s=10800
+readonly agent_prefix=priority-list-production probe_route=/api/v1/issues
 
 work_dir
 trap 'rm -rf "$work"' EXIT
 printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
-now() { date -u +%s; }
-
-# fetch OUT URL [CURL-ARGS...]: one GET of URL, its body in OUT. Sets `code`, 000 where no answer
-# came, and `elapsed_us`, curl's time_total in microseconds, the whole --max-time where curl wrote
-# none.
-fetch() {
-  local out="$1" url="$2" total=''
-  shift 2
-  curl --compressed --max-time "$max_time_s" -sS -o "$out" -w '%{http_code} %{time_total}\n' \
-    "$@" "$url" >"$work/written" 2>"$work/curl" </dev/null || true
-  read -r code total <"$work/written" || true
-  [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
-  if [[ "$total" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
-    local fraction="${BASH_REMATCH[2]}000000"
-    elapsed_us=$((10#${BASH_REMATCH[1]} * 1000000 + 10#${fraction:0:6}))
-  elif [[ "$total" =~ ^[0-9]+$ ]]; then
-    elapsed_us=$((10#$total * 1000000))
-  else
-    elapsed_us=$((max_time_s * 1000000))
+# probe_first_answer FORM: the probe's first answer of FORM, which send_probe has found 200, holds
+# an issue, else the look fails: a list that holds none times nothing the check measures.
+probe_first_answer() {
+  local issues
+  issues="$(jq 'if type == "array" then length else (.issues | length) end' "$work/body" 2>/dev/null)" ||
+    issues=0
+  if [[ ! "$issues" =~ ^[0-9]+$ ]] || ((issues == 0)); then
+    printf '%s: the first answer of GET %s holds no issue, so its time shows nothing\n' \
+      "${title[$1]}" "${probe_path[$1]}"
+    exit 1
   fi
 }
 
@@ -118,24 +109,10 @@ fetch() {
 if ((before_deploy)); then wanted=no; else wanted=yes; fi
 readonly wanted
 
-if [[ -n "${PROBE_ID:-}${PROBE_AT:-}${PROBE_STOPPED:-}" ]]; then
+probe_numbers
+probe_inputs
+if ((replay)); then
   # A look that reads back an earlier probe: it sends nothing.
-  [[ -n "${PROBE_ID:-}" && -n "${PROBE_AT:-}" && -n "${PROBE_STOPPED:-}" ]] ||
-    cannot_measure "PROBE_ID, PROBE_AT and PROBE_STOPPED come together, as the line that ends a look prints them"
-  [[ "$PROBE_ID" =~ ^([0-9a-f]{40})/[0-9a-f]{16}$ ]] ||
-    cannot_measure "PROBE_ID is $PROBE_ID, not a commit's 40 hex digits, a slash and 16 hex digits"
-  probe_commit="${BASH_REMATCH[1]}"
-  probe_id="$PROBE_ID"
-  probe_at="$PROBE_AT"
-  epoch PROBE_AT
-  probe_at_s="$epoch_s"
-  stopped="$PROBE_STOPPED"
-  if [[ "$stopped" =~ ^(page|open|whole):([0-9]+)$ ]]; then
-    ((10#${BASH_REMATCH[2]} >= stop_after && 10#${BASH_REMATCH[2]} <= reads_per_form)) ||
-      cannot_measure "PROBE_STOPPED is $stopped: a probe stops after $stop_after to $reads_per_form reads of a form"
-  elif [[ "$stopped" != none ]]; then
-    cannot_measure "PROBE_STOPPED is $stopped, not none or a form and the reads sent of it, as page:21"
-  fi
   carries "$probe_commit"
   if [[ "$carried" != "$wanted" ]]; then
     if [[ "$carried" == yes ]]; then relation='carries'; else relation='does not carry'; fi
@@ -181,207 +158,29 @@ else
   readonly priority open_issues
   printf 'priority %s: %s open issues\n' "$priority" "$open_issues"
 
-  probe_id="$fleet/$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
-  [[ "$probe_id" =~ ^[0-9a-f]{40}/[0-9a-f]{16}$ ]] || cannot_measure "no probe id could be made: $probe_id"
   quoted="$(q "$priority")"
-  declare -rA path=(
+  declare -rA probe_path=(
     [page]="/api/v1/issues?advances=$quoted&limit=50"
     [open]="/api/v1/issues?advances=$quoted&open=true"
     [whole]="/api/v1/issues?advances=$quoted"
   )
-  probe_at_s=$(($(now) - 60))
-  probe_at="$(stamp "$probe_at_s")"
-  stopped=none
-  declare -A client_reads=()
-  for form in "${forms[@]}"; do
-    [[ "$stopped" == none ]] || break
-    slow=0
-    : >"$work/client-$form"
-    for ((i = 1; i <= reads_per_form; i++)); do
-      fetch "$work/body" "$base${path[$form]}" -H "@$work/auth" -A "$agent_prefix/$probe_id/$form"
-      client_reads[$form]=$i
-      if ((i == 1)); then
-        [[ "$code" == 200 ]] ||
-          cannot_measure "${title[$form]}: the first answer of GET ${path[$form]} is HTTP $code, not 200: $(head -c 300 "$work/body" 2>/dev/null)"
-        issues="$(jq 'if type == "array" then length else (.issues | length) end' "$work/body" 2>/dev/null)" ||
-          issues=0
-        if [[ ! "$issues" =~ ^[0-9]+$ ]] || ((issues == 0)); then
-          printf '%s: the first answer of GET %s holds no issue, so its time shows nothing\n' \
-            "${title[$form]}" "${path[$form]}"
-          exit 1
-        fi
-      fi
-      printf '%d\n' $((elapsed_us / 1000)) >>"$work/client-$form"
-      ((elapsed_us <= slow_read_us)) || slow=$((slow + 1))
-      if ((slow >= stop_after)); then
-        stopped="$form:$i"
-        break
-      fi
-    done
-  done
-  for form in "${forms[@]}"; do
-    if [[ -n "${client_reads[$form]:-}" ]]; then
-      printf "%s by curl's clock: p90 %s ms over %d reads\n" \
-        "${title[$form]}" "$(p90 "$work/client-$form")" "${client_reads[$form]}"
-    else
-      printf "%s by curl's clock: not read\n" "${title[$form]}"
-    fi
-  done
-  printf 'PROBE_ID=%s PROBE_AT=%s PROBE_STOPPED=%s\n' "$probe_id" "$probe_at" "$stopped"
+  send_probe
 fi
 readonly probe_id probe_at probe_at_s stopped
 
-# What the probe sent of each form: 200 of each before the one that stopped, the reads sent of that
-# one, and none after it.
-declare -A sent=()
-stopped_form=''
-[[ "$stopped" == none ]] || stopped_form="${stopped%%:*}"
+probe_sent
 readonly stopped_form
-after_stop=0
-for form in "${forms[@]}"; do
-  if ((after_stop)); then
-    sent[$form]=0
-  elif [[ "$form" == "$stopped_form" ]]; then
-    sent[$form]="$((10#${stopped#*:}))"
-    after_stop=1
-  else
-    sent[$form]=$reads_per_form
-  fi
-done
 
-# Fourth: the probe's lines in the container logs, from PROBE_AT to two hours after it.
-printf -v log_until 'timestamp<="%s"' "$(stamp $((probe_at_s + log_window_s)))"
-readonly log_terms=(
-  "textPayload:\"user_agent=$agent_prefix/$probe_id/\""
-  "timestamp>=\"$probe_at\""
-  "$log_until"
-)
-readonly agent_field=" user_agent=$agent_prefix/$probe_id/(page|open|whole) "
-readonly status_field=' status=([0-9]+) ' elapsed_field=' elapsed_ms=([0-9]+) '
-
-# read_log: the probe's lines the log holds now. For each form it sets `held` (its lines), `over`
-# (those over 200 ms), `failed_status` (those whose status is not 200), `statuses` (those
-# statuses) and `values` (each line's elapsed_ms, one a line).
-declare -A held=() over=() failed_status=() statuses=() values=()
-read_log() {
-  local line form status elapsed
-  local -a lines
-  access_log "${log_terms[@]}"
-  for form in "${forms[@]}"; do
-    held[$form]=0 over[$form]=0 failed_status[$form]=0 statuses[$form]='' values[$form]=''
-  done
-  mapfile -t lines <"$work/log"
-  for line in "${lines[@]}"; do
-    line=" $line "
-    [[ "$line" == *' msg="dispatch: request" '* && "$line" == *' method=GET '* &&
-      "$line" == *' route=/api/v1/issues '* && "$line" =~ $agent_field ]] || continue
-    form="${BASH_REMATCH[1]}"
-    [[ "$line" =~ $status_field ]] || cannot_measure "a line of probe $probe_id holds no status:$line"
-    status=$((10#${BASH_REMATCH[1]}))
-    [[ "$line" =~ $elapsed_field ]] || cannot_measure "a line of probe $probe_id holds no elapsed_ms:$line"
-    elapsed=$((10#${BASH_REMATCH[1]}))
-    values[$form]+="$elapsed"$'\n'
-    held[$form]=$((held[$form] + 1))
-    ((elapsed <= bound_ms)) || over[$form]=$((over[$form] + 1))
-    if ((status != 200)); then
-      failed_status[$form]=$((failed_status[$form] + 1))
-      statuses[$form]="${statuses[$form]:+${statuses[$form]} }$status"
-    fi
-  done
-}
-
-# complete: whether the log holds as many lines of each form as the probe sent.
-complete() {
-  local form
-  for form in "${forms[@]}"; do
-    ((held[$form] >= sent[$form])) || return 1
-  done
-}
-
-read_log
-pauses=0
-until complete || ((pauses >= log_pauses)); do
-  sleep "$log_pause_s"
-  pauses=$((pauses + 1))
-  read_log
-done
-for form in "${forms[@]}"; do
-  printf '%s' "${values[$form]}" >"$work/elapsed-$form"
-done
-((held[page] + held[open] + held[whole] > 0)) ||
-  cannot_measure "no line of probe $probe_id reached the log in $((log_pause_s * log_pauses / 60)) minutes: its User-Agent header did not reach it"
-printf 'the log holds lines of probe %s: %d of the page of 50, %d of the open list, %d of the whole list\n' \
-  "$probe_id" "${held[page]}" "${held[open]}" "${held[whole]}"
+# Fourth: the probe's lines in the container logs, from PROBE_AT to `log_window_s` after it.
+probe_lines
 
 # Fifth: each form's p90 by the server's clock.
-# form_over: the p90 of `form`, `value`, is over the bound, which fails the look.
-form_over() {
-  printf '%s: p90 %d ms over %d reads, over %d ms\n' \
-    "${title[$form]}" "$value" "${held[$form]}" "$bound_ms"
-  failed=1
-}
-failed=0 missing=0 restart=0
-for form in "${forms[@]}"; do
-  name="${title[$form]}"
-  if ((sent[$form] == 0)); then
-    printf '%s: not read\n' "$name"
-    continue
-  fi
-  if ((held[$form] == 0)); then
-    printf '%s: none of the %d reads sent is in the log\n' "$name" "${sent[$form]}"
-    missing=1
-    continue
-  fi
-  if [[ "$form" == "$stopped_form" ]]; then
-    # 21 lines over 200 ms put the p90 of any 200 reads over 200 ms; fewer say the network was
-    # slow and the server was not, and a new probe is owed.
-    if ((over[$form] >= stop_after)); then
-      value="$(p90 "$work/elapsed-$form")"
-      form_over
-    elif ((held[$form] < sent[$form])); then
-      printf '%s: %d of the %d reads sent are in the log\n' "$name" "${held[$form]}" "${sent[$form]}"
-      missing=1
-    else
-      printf '%s: stopped after %d reads, %d of them over %d ms on the server\n' \
-        "$name" "${sent[$form]}" "${over[$form]}" "$bound_ms"
-      restart=1
-    fi
-  elif ((held[$form] >= sent[$form])); then
-    value="$(p90 "$work/elapsed-$form")"
-    if ((value > bound_ms)); then
-      form_over
-    else
-      printf '%s: p90 %d ms over %d reads, at most %d ms\n' \
-        "$name" "$value" "${held[$form]}" "$bound_ms"
-    fi
-  elif ((over[$form] >= stop_after)); then
-    # The lines still missing cannot bring the p90 of 200 reads back to 200 ms.
-    value="$(p90 "$work/elapsed-$form")"
-    form_over
-  else
-    printf '%s: %d of the %d reads sent are in the log\n' "$name" "${held[$form]}" "${sent[$form]}"
-    missing=1
-  fi
-  if ((failed_status[$form] > 0)); then
-    printf '%s: %d of its lines answered a status other than 200 (%s)\n' \
-      "$name" "${failed_status[$form]}" "${statuses[$form]}"
-    failed=1
-  fi
-done
+failed=0
+probe_verdicts
 
 ((failed == 0)) || exit 1
-if ((missing)); then
-  now_s="$(now)"
-  if ((now_s < probe_at_s + log_window_s)); then
-    printf 'read again at or after %s with PROBE_ID=%s PROBE_AT=%s PROBE_STOPPED=%s\n' \
-      "$(stamp $((now_s + 600)))" "$probe_id" "$probe_at" "$stopped"
-  else
-    printf 'the lines of probe %s the log lacks are lost: two hours have passed since PROBE_AT\n' "$probe_id"
-    printf 'read again at or after %s with no PROBE_ID\n' "$(stamp $((now_s + 3600)))"
-  fi
-  exit 3
-fi
-if ((restart)); then
-  printf 'read again at or after %s with no PROBE_ID\n' "$(stamp $(($(now) + 3600)))"
+probe_waits
+if ((again_s)); then
+  printf 'read again at or after %s with %s\n' "$(stamp "$again_s")" "$again_with"
   exit 3
 fi

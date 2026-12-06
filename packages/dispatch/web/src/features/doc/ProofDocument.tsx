@@ -192,13 +192,7 @@ export function ProofDocument({
   );
   // The server's read of the ask the block `blockId` shows (`servedAskOfBlock`).
   const servedAsk = (blockId: string): ServedAsk | undefined =>
-    servedAskOfBlock(
-      asksQuery.data ?? [],
-      liveTextQuery.data,
-      artifact.id,
-      blockId,
-      owner.kind === "issue" ? undefined : owner.project
-    );
+    servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, artifact.id, blockId);
   const [isNameDialogOpen, setIsNameDialogOpen] = useState(false);
   // Naming a version is the name dialog's form, which shows a refusal itself; a rebuild shows
   // its own beside its button.

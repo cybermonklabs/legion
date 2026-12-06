@@ -329,7 +329,6 @@ func newSourceWriteBatch(size int) sourceWriteBatch {
 	}
 }
 
-// add appends one row: its key, its sources and its tree.
 func (b *sourceWriteBatch) add(key Key, sources, tree []byte) {
 	if len(tree) == 0 {
 		tree = nil // a tree of no bytes is no tree, which the statement leaves unstored

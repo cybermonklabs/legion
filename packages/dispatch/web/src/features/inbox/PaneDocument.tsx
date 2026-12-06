@@ -479,9 +479,8 @@ export function DocumentPane({
     [ownerIssue, project, slug]
   );
   const servedAsk = useCallback(
-    (id: string) =>
-      servedAskOfBlock(asks ?? [], text, artifactId, id, ownerIssue === null ? project : undefined),
-    [asks, text, artifactId, ownerIssue, project]
+    (id: string) => servedAskOfBlock(asks ?? [], text, artifactId, id),
+    [asks, text, artifactId]
   );
   const isClosed = issue.data !== undefined && issue.data.closed_at !== null;
   const document: DocumentAtBlock = {
