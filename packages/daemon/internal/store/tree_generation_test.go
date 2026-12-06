@@ -16,7 +16,7 @@ import (
 // runRoot is the gate root of these tests, runMember a member under it in work, and runLeftDone a
 // member under it that left the workflow done. This release stores no tree (dispatch://INFRA-4730):
 // each issue's record names its own generation, and issues.tree_generation is each issue's own gate
-// run, which a next change of the issue leaves (20261204000600_gate_run). These tests hold the
+// run, which a next change of the issue leaves (20261206050310_gate_run). These tests hold the
 // tree's run on that model.
 const runRoot, runMember, runLeftDone = "ACME-1", "ACME-2", "ACME-3"
 

@@ -77,7 +77,7 @@ func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t 
 			if _, err := store.Migrate(ctx); err != nil {
 				t.Fatalf("migrate: %v", err)
 			}
-			// The newest migration is this release's 20261204000600_gate_run (docs/kubernetes.md).
+			// The newest migration is this release's 20261206050310_gate_run (docs/kubernetes.md).
 			if got, err := store.SchemaVersion(ctx); err != nil || got != gateRunVersion {
 				t.Fatalf("schema version after upgrade = %d (%v), want %d", got, err, gateRunVersion)
 			}

@@ -269,7 +269,7 @@
   - TestAStandInAnswersARequestWithoutTheDaemonsCredential404  # 2.2 s
   - TestAStartReadThatFailsHandsTheHeadToItsBase  # 0.2 s
   - TestAStartResumesAClaimSuspendedBeforeItsSourceWasRecorded  # 0.1 s
-  - TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt  # 1.2 s
+  - TestAStartRowRetriesAClaimAnEarlierDaemonHeldForCyberPolicy  # 1.2 s
   - TestAStartThatFindsTheRootArchitectRunningTellsItItsIssue
   - TestAStartThatOutlivesItsIssuesDepartureStartsNothing  # 3.4 s
   - TestAStatusRowOfAnUnknownKindFailsNamingItsKind  # 0.2 s
@@ -554,12 +554,11 @@
   - TestTheImageProbeResolvesARelativePluginRoot  # 0.0 s
   - TestTheImageProbesBootRunMakesOnlyThePluginLoadProbe  # 0.8 s
   - TestTheIssuePodStartKindProofBuildsItsRuntimeFromItsConfiguration
-  - TestTheKeeperDoesNotRetryAControllerHeldForCyberPolicy  # 0.2 s
+  - TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy  # 0.2 s
   - TestTheKeptPodRecordsGoWithTheIssuesWork  # 0.1 s
   - TestTheKeptRunsGuardRefusesASecondConnectionOfItsOwnContext  # 0.3 s
   - TestTheLeakCheckIsReadWithAReadLeaseOnItsOwner  # 0.5 s
   - TestTheLeakCheckSettingReachesEitherRuntime  # 0.1 s
-  - TestTheLivenessSweepNamesTheOperatorsRetryForAHeldController  # 0.6 s
   - TestTheLoadProbePassesOnTheFirstAttemptEvenWhenALingeringChildHoldsTheOutputPipe  # 1.0 s
   - TestTheLoadProbeRefusesALaunchThatFailsBeforeOhMyPi  # 0.2 s
   - TestTheLoadProbeRefusesAPluginLoadedFromAnotherRoot  # 0.2 s
@@ -1482,6 +1481,7 @@
   - TestAGateSeedAnswersAGateWaitOnlyWhenTheRequestIsWithTheAgent  # 0.1 s
   - TestAGitHubRedirectOfAPairsOldNameShowsItsTransfer  # 0.4 s
   - TestAHeadHandedOverIsReadOnItsOwnLadder  # 0.9 s
+  - TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns  # 0.6 s
   - TestAHeldIssuesReturnLeavesTheStoppedEntrysSuspendUnrunAndStartsItsWorker
   - TestAHeldMergeForwardMessageWakesARoleReleasedBeforeThePauseWithThatPause  # 0.8 s
   - TestAHeldPodRecordsTheRulesOwnReason  # 0.6 s

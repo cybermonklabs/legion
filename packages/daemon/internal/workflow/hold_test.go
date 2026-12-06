@@ -781,9 +781,9 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 	}
 }
 
-// heldForCyberPolicy records role's claim of key failed on OpenAI's cyber-policy refusal, as the
-// store writes it: `provider_error` beside held_for `cyber_policy`, which record.RoleClaim reads
-// back as the machine holds it (supervise.CauseCyberPolicy).
+// heldForCyberPolicy records role's claim of key failed on OpenAI's cyber-policy refusal as an
+// earlier daemon stored it: `provider_error` beside held_for `cyber_policy`, which this release
+// reads as a claim failed under `provider_error`, since it reads no held_for.
 func heldForCyberPolicy(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `update claims set state = 'failed', suspended_by = '', failure_cause = 'provider_error',
@@ -795,18 +795,11 @@ func heldForCyberPolicy(t *testing.T, pool *pgxpool.Pool, key string, role claim
 
 // R26 of dispatch://INFRA-3320 takes any session's status write on a chain no issue of which
 // carries the legion label (sessionStatusWrite), so the workflow takes a todo that an agent of the
-// tree writes on a root whose label a person took off: it releases a held phase and restarts that
-// phase's worker (releaseHeldRoot, restart), and on a root whose architect failed it starts that
-// architect again (retryFailedArchitect). No person or architect decided either start, so neither
-// is marked decided (decides), and the outbox's start launches no agent held for OpenAI's
-// cyber-policy refusal again: the agent stays held (supervise.ErrHeldForCyberPolicy), and so does
-// the issue (the daemon outbox's heldStartRefused). A person's todo on the same root is a decision,
-// and its start is marked decided, which launches the held agent again in a new session. This test
-// reads the decided mark; internal/daemon's
-// TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt holds the outbox's launch
-// on it. Negative control, run when this was written and then reverted: with every such start
-// marked decided, the session's todo queued a decided start in both cases.
-func TestASessionsTodoOnAnUnlabelledRootMarksItsStartUndecided(t *testing.T) {
+// tree writes on a root whose label a person took off, as it takes a person's: it releases a held
+// phase and restarts that phase's worker (releaseHeldRoot, restart), and on a root whose architect
+// failed it starts that architect again (retryFailedArchitect). Each claim here is one an earlier
+// daemon held for OpenAI's cyber-policy refusal, which every start retries as any failed claim.
+func TestASessionsTodoOnAnUnlabelledRootStartsItsRole(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
 	for _, tc := range []struct {
@@ -822,10 +815,9 @@ func TestASessionsTodoOnAnUnlabelledRootMarksItsStartUndecided(t *testing.T) {
 		for _, writer := range []struct {
 			name    string
 			session string
-			decided bool
 		}{
 			{name: "a session of its tree", session: "ses"},
-			{name: "a person", decided: true},
+			{name: "a person"},
 		} {
 			t.Run(tc.name+", written by "+writer.name, func(t *testing.T) {
 				pool := migratedPool(t)
@@ -851,8 +843,8 @@ func TestASessionsTodoOnAnUnlabelledRootMarksItsStartUndecided(t *testing.T) {
 					Seq: 5, Type: "issue.updated", Status: "todo", Title: "root", Rank: "U", ActorSession: writer.session})
 
 				starts := roleStartsOf(t, pool, root, tc.role)
-				if len(starts) != 1 || starts[0].Decided != writer.decided {
-					t.Fatalf("the %s starts after the todo = %+v, want one, marked decided %t", tc.role, starts, writer.decided)
+				if len(starts) != 1 {
+					t.Fatalf("the %s starts after the todo = %+v, want one", tc.role, starts)
 				}
 				if tc.held {
 					if released := storedIssue(t, pool, root); released.Phase != phase.Implementing || released.Hold != nil {

@@ -4829,13 +4829,7 @@ type RoleClaim struct {
 	// Launch is the claim's launch (claims.generation, supervise.Claim.Generation). Its one reader
 	// is the move into merging, which tells the merger's launch the merge forward it owes
 	// (workflow's askMergerAtEntry).
-	Launch uint64
-	// FailureCause is the word for what failed the claim as its machine holds it
-	// (supervise.Claim.FailureCause; failure_cause and held_for read by supervise.DecodeCause),
-	// "" for a claim no failure is recorded on, which a retry's admission clears (supervise's
-	// retry). Its reader is the admission pass's repair, which passes over a claim held for
-	// OpenAI's cyber-policy refusal (HeldForCyberPolicy).
-	FailureCause supervise.FailureCause
+	Launch       uint64
 	SuspendedBy  supervise.SuspendSource
 	LastStartRow int64
 	// UpdateRound is the round the claim is in, "" when none is open: a pod round over its pod
@@ -4917,13 +4911,6 @@ type RoleClaim struct {
 	// confirmation where there is one.
 	Handshake supervise.EntryHandshake
 	Pending   *supervise.Delivery
-}
-
-// HeldForCyberPolicy is whether the claim is held for OpenAI's cyber-policy refusal, by the rule
-// the claim's machine holds it to (supervise.CyberPolicyHolds): no start the daemon makes by
-// itself launches its agent again.
-func (c RoleClaim) HeldForCyberPolicy() bool {
-	return supervise.CyberPolicyHolds(c.State, c.FailureCause)
 }
 
 // PhaseRowOf is role's row now among rows, read with no walk: the row with the highest entry, and

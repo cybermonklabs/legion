@@ -175,7 +175,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					case "restart", "retry":
 						return engine.restart(ctx, tx, s, role, func(at Standing) string {
 							return resumeText(s.issue, at)
-						}, nil, kind == "retry", true)
+						}, nil, kind == "retry")
 					case "resume":
 						_, err := engine.startSuspendedOwner(ctx, tx, suspendedOwner{scope: s, role: role}, record.PhaseRow{})
 						return err

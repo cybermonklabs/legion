@@ -291,7 +291,7 @@ func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	t.Helper()
 	natsURL := workflowNATS(t)
 	proof := newLiveProofOn(t, natsURL)
-	st, dsn := storeWithholding(t, "legion_release_before", 20261122154644, 20261122154645, 20261204000600)
+	st, dsn := storeWithholding(t, "legion_release_before", 20261122154644, 20261122154645, 20261206050310)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "RB" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}

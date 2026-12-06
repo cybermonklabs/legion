@@ -793,8 +793,7 @@ func (e *Engine) applyStatus(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // a stop (ReturnToWork) starts it at a new phase entry (retryAtNewEntry), as every return's start
 // does, so each queued effect of the entry before the stop is refused where it commits (R20 of
 // dispatch://INFRA-3320). A todo on a held issue that never left Legion's work restarts it in its
-// recorded session (retryInSession) and raises no entry, and that restart is decided only where
-// the todo is a decision (decides).
+// recorded session (retryInSession) and raises no entry.
 //
 // A hold of the root's plan (planHold) is not a failure a retry answers. A todo on a root held for
 // its stopped task ends the stop: a task whose work ran starts again at its first step
@@ -856,7 +855,7 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		held, w := s.issue, s.walk
 		switch {
 		case !planHold(held, w.Stored):
-			if ended, err = e.retryPhase(ctx, tx, s, releaseReason, start, decides(fact)); err != nil {
+			if ended, err = e.retryPhase(ctx, tx, s, releaseReason, start); err != nil {
 				return err
 			}
 			retried++
@@ -912,18 +911,6 @@ const operatorRetryReason = "the operator retried this phase's worker"
 // of its first step's worker and the log line of the restart carry, for the same reason, and the log
 // line of a task stopped before its first step that waits for that step again.
 const restartReason = "the issue was set to todo while its task was stopped"
-
-// decides says whether fact, a status the workflow takes, is someone's decision: a person's move,
-// and the daemon's own write of a call to its API (the controller's set_status, an operator's
-// `legion issue status`, an architect's rerun_child), carry no session
-// (intake.DispatchIssue.ActorSession). A session's write the workflow takes decides nothing: no
-// person or architect asked for what it starts, as with any session's write on a chain no issue of
-// which carries the legion label (sessionStatusWrite). So a start it causes is not marked decided
-// (record.SuperviseRequest.Decided), and it launches no agent held for OpenAI's cyber-policy
-// refusal again (supervise.ErrHeldForCyberPolicy).
-func decides(fact intake.DispatchIssue) bool {
-	return fact.ActorSession == ""
-}
 
 // observedIssue is issue with everything an observation of fact records on it: its title, rank,
 // priority, parent, label, sequence and the status Dispatch showed, with the recorded status
@@ -1477,15 +1464,6 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // as a report of pending would (endFailedLook): a done issue has no phase to hold, and the look's
 // next wake starts the claim again, a backoff out that doubles with each failed look in a row. A
 // failure of that role between looks counts the same (failedBetweenLooks), and either is told.
-//
-// A claim that failed on OpenAI's cyber-policy refusal (supervise.CauseCyberPolicy) is the
-// exception to each "starts it again" above: no start of the daemon's own launches its agent again
-// (supervise.ErrHeldForCyberPolicy), so a notice that would promise one says that the role does
-// not start again by itself instead (noStartOfItsOwn), and nothing of the cause or of who brings it
-// back: agents are told what they do, which is the same for every failure. A held phase is held
-// as for any cause, and its retry, the architect's or a person's decision, starts the agent in a
-// new session. A role outside its issue's phase holds nothing now, and the start of its phase,
-// should the issue come to it, holds the issue then (the daemon outbox's heldStartRefused).
 func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFailed) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -1508,10 +1486,6 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, nil
 		}
 		failed := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}
-		if again := noStartOfItsOwn(fact); again != "" {
-			failed.Reason = fmt.Sprintf("%s's own architect failed; its notices come to you until it runs again, and %s", issue.Key, again)
-			return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
-		}
 		restart, err := e.restartFailedOwner(ctx, tx, *issue)
 		switch {
 		case err != nil:
@@ -1582,12 +1556,12 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if !works {
 		// A merge owed to the role whose claim failed is asked again at the ready of that role's
 		// next launch (askAgainAtLaunch), and the notice its failure sends says so (owedAskClause),
-		// after the role's own clauses, so the "it" of noStartOfItsOwn still names the role.
+		// after the role's own clauses.
 		owed, err := e.owedAskClause(ctx, tx, s, fact.Role)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		reason := joinReason(fmt.Sprintf("the %s does not work %s's phase %s; nothing is held", fact.Role, issue.Key, working), noStartOfItsOwn(fact))
+		reason := fmt.Sprintf("the %s does not work %s's phase %s; nothing is held", fact.Role, issue.Key, working)
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: view.Phase, Failure: failure,
 			Reason: reason + owed})
 	}
@@ -1650,14 +1624,11 @@ func (e *Engine) gateArchitectFailed(ctx context.Context, tx pgx.Tx, issue recor
 	if !record.InLegionsWork(issue) {
 		return e.notice(ctx, tx, issue.Key, died)
 	}
-	restarted := ""
-	if noStartOfItsOwn(fact) == "" {
-		restart, err := e.restartFailedOwner(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		restarted = rootRestartSentence(issue, restart)
+	restart, err := e.restartFailedOwner(ctx, tx, issue)
+	if err != nil {
+		return err
 	}
+	restarted := rootRestartSentence(issue, restart)
 	died.Reason += restarted
 	if err := e.notice(ctx, tx, issue.Key, died); err != nil {
 		return err
@@ -1665,39 +1636,6 @@ func (e *Engine) gateArchitectFailed(ctx context.Context, tx pgx.Tx, issue recor
 	failure := noticeFailure(fact)
 	died.Failure, died.Reason = failure, strings.TrimPrefix(deathReason(fact, failure != nil)+restarted, " ")
 	return e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(died))
-}
-
-// noStartOfItsOwn is the clause a worker-died notice of a claim that failed on OpenAI's
-// cyber-policy refusal (supervise.CauseCyberPolicy) says in place of a start of the daemon's own
-// that will not come, and "" for a fact of any other cause: a child's own architect's and a role's
-// outside its issue's phase (claimFailed), and the checking role's of a production check
-// (checkRoleFailedReason). It is the one place that cause is read for a notice. No start of the
-// daemon's own launches such a claim's agent again (supervise.ErrHeldForCyberPolicy), and the
-// clause says that and no more: it names neither the cause's mechanics nor who brings the agent
-// back, since the notice goes to an agent, which acts on a failure the same way whatever failed
-// it. The operator's command lives in the operator's surfaces (supervise.RetryCommand). Two
-// notices carry no clause, since neither promises a start: the held phase's, whose retry the
-// architect decides and which starts the agent in a new session (supervise's freshSession), and the
-// architect's of an issue that holds its own gate, which the controller answers with its
-// set_status of todo on that root, a decided start that starts the architect's agent again in a
-// new session (retryFailedArchitect).
-func noStartOfItsOwn(fact intake.ClaimFailed) string {
-	if fact.Cause != supervise.CauseCyberPolicy {
-		return ""
-	}
-	return "it does not start again by itself"
-}
-
-// joinReason is a worker-died's reason with clause after it (noStartOfItsOwn), joined as
-// deathReason joins its own parts, and either alone where the other is empty.
-func joinReason(reason, clause string) string {
-	switch {
-	case clause == "":
-		return reason
-	case reason == "":
-		return clause
-	}
-	return reason + "; " + clause
 }
 
 // deathReason is what a worker-died notice says of how a claim ended: the whole reason on the two
@@ -2711,7 +2649,7 @@ func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, why s
 func (e *Engine) retryHold(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.RetryOrEscalate) error {
 	// The architect's own words where it named any, which the restarted role's task and the log
 	// line for the release both carry; a decision that names none keeps the daemon's.
-	_, err := e.retryPhase(ctx, tx, s, cmp.Or(fact.Reason, "retry held phase"), retryInSession, true)
+	_, err := e.retryPhase(ctx, tx, s, cmp.Or(fact.Reason, "retry held phase"), retryInSession)
 	return err
 }
 
@@ -2756,7 +2694,7 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 	if fact.FreshSession {
 		start = retryInFreshSession
 	}
-	_, err = e.retryPhase(ctx, tx, s, operatorRetryReason, start, true)
+	_, err = e.retryPhase(ctx, tx, s, operatorRetryReason, start)
 	return intake.Result{}, err
 }
 
@@ -2797,10 +2735,7 @@ const (
 // start is how the worker starts (retryStart). The operator's `--fresh-session`
 // (retryInFreshSession) retries the claim in a new session rather than the one it recorded. An
 // architect's retry of a held phase asks for none (retryInSession), and resumes the recorded
-// session, whatever the claim's run of refused turns (supervise's freshSession). decided is
-// whether someone decided on the retry: the architect, the operator, or whoever wrote a todo that
-// is a decision (decides). It marks the restart's start (restart), the one start that launches
-// again an agent held for OpenAI's cyber-policy refusal.
+// session, whatever the claim's run of refused turns (supervise's freshSession).
 //
 // The release is logged as it commits: the issue, the phase it comes back to and the reason,
 // which is the architect's own words where its retry named any. An issue that was held logs the
@@ -2831,7 +2766,7 @@ const (
 //
 // It answers the phase the issue ends in, which the caller that must write a status of its own
 // reads (releaseHeldRoot).
-func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason string, start retryStart, decided bool) (phase.Phase, error) {
+func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason string, start retryStart) (phase.Phase, error) {
 	held := s.issue.Phase == phase.Held
 	from := s.issue.WorkingPhase()
 	// The role of the step that works the task at from (heldStepRole), read before any hold is
@@ -2907,7 +2842,7 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason 
 		if err := e.start(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, record.PhaseRow{}, pr), StartReason: reason, StepWaitFrom: from, StartMovedBack: true}); err != nil {
 			return "", err
 		}
-	} else if err := e.restart(ctx, tx, s, role, told, pr, start == retryInFreshSession, decided); err != nil {
+	} else if err := e.restart(ctx, tx, s, role, told, pr, start == retryInFreshSession); err != nil {
 		return "", err
 	}
 	// The release puts the issue back in the phase the hold is from, which is no move between

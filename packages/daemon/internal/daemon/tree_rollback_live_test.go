@@ -429,7 +429,7 @@ func (r *treeDaemon) rollbackStep() []string {
 		}
 		run(name, path)
 	}
-	wayBack(20261204000600, "", "")
+	wayBack(20261206050310, "", "")
 	// Main's reader is still installed here, even when the destination predates tree_run and
 	// its way back below will remove that function. It must read the gate run the stopped
 	// transitions below left on a stored root, and the stored root's run for a member.

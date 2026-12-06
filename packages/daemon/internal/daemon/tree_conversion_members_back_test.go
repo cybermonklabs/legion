@@ -20,10 +20,10 @@ import (
 
 // releaseBeforeMigrations are this release's own migrations, the ones main, the release before the
 // one that stores no tree, does not carry, as `comm` reads the up.sql files of this tree against
-// those of main's tip (main b8933ef6, whose newest is 20261204000500; this release's
-// 20261204000600_gate_run stands above it). A store migrated with every migration but these is the
+// those of main's tip (main 9fbb3afe, whose newest is 20261205174728; this release's
+// 20261206050310_gate_run stands above it). A store migrated with every migration but these is the
 // store main leaves.
-var releaseBeforeMigrations = []int{20261122154644, 20261122154645, 20261126035722, 20261129055642, 20261203194500, 20261203194600, 20261204000600}
+var releaseBeforeMigrations = []int{20261122154644, 20261122154645, 20261126035722, 20261129055642, 20261203194500, 20261203194600, 20261206050310}
 
 // TestReleaseBeforeDoesNotTrackStatusOwners checks the pre-release schema, not
 // just the migration list that constructs it.

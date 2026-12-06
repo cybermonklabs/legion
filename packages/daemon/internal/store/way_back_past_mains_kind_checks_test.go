@@ -76,7 +76,7 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 	bLacks := []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, slotsReadingVersion, outboxAwaitsPodVersion}
 	ownSteps := []string{wayBackOf(t, retentionEndVersion, conversionRelease)}
 	// The ways back of the migrations above 20261203194500_retention_end, newest first, as a
-	// rollback runs them (docs/kubernetes.md): this release's 20261204000600_gate_run, main's
+	// rollback runs them (docs/kubernetes.md): this release's 20261206050310_gate_run, main's
 	// 20261204000500_stacked_merge_snapshots and 20261204000400_tree_run, and main's four task
 	// migrations. Each main build below lacks all of them.
 	newerSteps := []string{wayBackOf(t, gateRunVersion, gateRunRelease), wayBackOf(t, stackedMergeSnapshotsVersion, stackedMergeSnapshotsRelease),

@@ -60,12 +60,19 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 				}
 			}
 			conn := openWayBackConn(t, st)
-			// A rollback runs the ways back newest first: this release's gate run and main's two
-			// above the task migrations stand above every version this test rolls back.
+			// A rollback runs the ways back newest first: this release's gate run, then main's
+			// release of the cyber-policy holds and main's two above the task migrations, which
+			// stand above every version this test rolls back. Each main build this test rolls back
+			// to lacks 20261204000400_tree_run, so it is older than #6964's
+			// 20261205174728_release_cyber_policy_holds too, and the rollback runs that way back.
+			if _, err := conn.run(t, wayBackOf(t, gateRunVersion, gateRunRelease), ""); err != nil {
+				t.Fatalf("way back of %d: %v", gateRunVersion, err)
+			}
+			runTheReleaseHoldsWayBack(t, conn)
 			for _, newer := range []struct {
 				version int
 				release string
-			}{{gateRunVersion, gateRunRelease}, {stackedMergeSnapshotsVersion, stackedMergeSnapshotsRelease}, {treeRunVersion, treeRunRelease}} {
+			}{{stackedMergeSnapshotsVersion, stackedMergeSnapshotsRelease}, {treeRunVersion, treeRunRelease}} {
 				if _, err := conn.run(t, wayBackOf(t, newer.version, newer.release), ""); err != nil {
 					t.Fatalf("way back of %d: %v", newer.version, err)
 				}

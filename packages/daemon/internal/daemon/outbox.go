@@ -3207,65 +3207,10 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 }
 
 // startRetry is the retry a start row asks of a failed or retired claim (supervise.RequestRetry):
-// a new session where the row asks for one, and a decided retry where a person, the controller or
-// the issue's architect decided the start (record.SuperviseRequest.Decided: the held phase's retry
-// and the start of a promoted root's architect). Every other start of such a claim is one the
-// daemon makes by itself, which the machine refuses for a claim held for OpenAI's cyber-policy
-// refusal (supervise.ErrHeldForCyberPolicy, heldStartRefused). The retry carries the phase and run
-// the row was queued for (work, supervise.StartWork), which the machine judges again under its lock.
+// a new session where the row asks for one. The retry carries the phase and run the row was
+// queued for (work, supervise.StartWork), which the machine judges again under its lock.
 func startRetry(token claim.Token, payload record.SuperviseRequest, work supervise.StartWork) supervise.RequestRetry {
-	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession, Decided: payload.Decided, Start: work}
-}
-
-// retryRefused is a start row's answer to the machine's refusal of its retry (startRetry): the
-// refusal of a claim held for OpenAI's cyber-policy refusal is heldStartRefused's to answer, and
-// every other is the row's error, as before, naming what the row asked (`retry claim`, `launch
-// again the agent of retired claim`), the claim and the refusal.
-func (r *outbox) retryRefused(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
-	machine *supervise.Machine, err error, asked string) error {
-	if !errors.Is(err, supervise.ErrHeldForCyberPolicy) {
-		return fmt.Errorf("%s %s: %w", asked, machine.Claim().Token, err)
-	}
-	return r.heldStartRefused(ctx, row, issue, payload, machine.Claim(), err)
-}
-
-// heldStartRefused finishes a start row whose retry the machine refused for a claim held for
-// OpenAI's cyber-policy refusal, held as it stands. No start of the daemon's own may launch that
-// claim's agent again, and nothing the daemon does later lifts the hold, so a row kept would retry
-// for ever. The line is an Error, since the claim's role runs no more until a person or the
-// issue's architect decides, and it carries the refusal alone, which names the operator's command
-// (supervise.Claim.CyberPolicyRefusal).
-//
-// A start of the issue's phase by the phase worker that works it — the row's phase is the issue's,
-// which the fence above holds it to, its role works a running step of the issue at that phase
-// (record.Issue.RunsAt, at step the role the plan names), and it is
-// no production check's look — is the one start that meets the held claim with the phase waiting
-// on it, and nothing would tell anyone: a start of that phase that came by any road but the held
-// phase's retry (a todo that brings back a held issue a stop took out of Legion's work, whose
-// release starts the held phase's worker at a new entry, workflow's ReturnToWork; the first phase
-// of a new run, the architect's backlog, written in Dispatch, and then rerun_child), or a row of
-// the held phase's retry that a release before record.SuperviseRequest.Decided wrote. So the
-// claim's failure is told to the workflow again, built from the claim as it stands
-// (intake.ClaimFailedOf), which holds the issue in that phase and tells its architect (workflow's
-// claimFailed), whose retry then starts the agent again in a new session. The fact's event is this
-// row's, so a run of the row again applies it once, and admission's repair passes over a held
-// claim (admit's owedOf), so no second row of the daemon's own reaches it. Every other start of a
-// held claim tells nothing: an architect's, including at admitted, where no step runs; a
-// production check's look, which ends at its bound without a report; or the retro after a
-// close (RetroRun), which names no phase and also ends at its bound without a report.
-func (r *outbox) heldStartRefused(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
-	held supervise.Claim, err error) error {
-	r.log.Error("outbox start finishes without acting: its claim is held for OpenAI's cyber_policy refusal of its session's content, and no start of the daemon's own launches its agent again",
-		"row", row.ID, "issue", row.Issue, "role", payload.Role, "phase", payload.Phase, "claim", held.Token, "error", err)
-	if payload.CheckLook > 0 || payload.Phase == "" || payload.Phase != issue.Phase || payload.Role == claim.RoleArchitect ||
-		!issue.RunsAt(issue.Phase, payload.Role) {
-		return nil
-	}
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("start-held:%s:%d", held.Token, row.ID),
-		intake.ClaimFailedOf(held, r.supervisor.deps.Limits), r.handlers...); err != nil {
-		return fmt.Errorf("hold %s, whose %s is held for OpenAI's cyber_policy refusal: %w", issue.Key, payload.Role, err)
-	}
-	return nil
+	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession, Start: work}
 }
 
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
@@ -3738,10 +3683,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			// A start that asks for a new session has the retry forget the recorded one, inside
 			// that one decision: the operator's `legion claims retry --fresh-session`, which is
-			// refused by whatever refuses this row rather than having discarded the session first.
-			// So does the held phase's retry of a claim held for OpenAI's cyber-policy refusal,
-			// asked or not, and every other start of such a claim is refused (startRetry,
-			// supervise's freshSession).
+			// refused by whatever refuses this row rather than having discarded the session first
+			// (startRetry, supervise's freshSession).
 			// A production check look's start is the half-open trial of a checking role that
 			// failed: it retries the claim with one attempt left of each budget its failure spent,
 			// never a fresh budget, so a role that cannot start launches once a look rather than
@@ -3753,7 +3696,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			again.OneAttemptLeft = payload.CheckLook > 0
 			if err := machine.Handle(ctx, again); err != nil {
 				if !errors.Is(err, supervise.ErrStartLeft) {
-					return r.retryRefused(ctx, row, issue, payload, machine, err, "retry claim")
+					return fmt.Errorf("retry claim %s: %w", token, err)
 				}
 				brought = fmt.Errorf("retry claim %s: %w", token, err)
 			}
@@ -3765,18 +3708,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// before the agent is launched again, resuming the kept session unless it was forgotten
 			// or belongs to another agent (supervise's revive). A check start and a retro's start
 			// relaunch the role their record names, in the issue's own lifecycle, which the issue's
-			// cleanup keeps while the retro holds it (cleanupClosedIssue). A claim the retry is held from
-			// (supervise.Claim.RetryHeld) has no agent
-			// launched, so nothing is provisioned for it, and the machine's refusal finishes the row.
+			// cleanup keeps while the retro holds it (cleanupClosedIssue).
 			retry := startRetry(token, payload, work)
-			if !machine.Claim().RetryHeld(retry) {
-				if err := r.provisionWorkspace(ctx, issue); err != nil {
-					return err
-				}
+			if err := r.provisionWorkspace(ctx, issue); err != nil {
+				return err
 			}
 			if err := machine.Handle(ctx, retry); err != nil {
 				if !errors.Is(err, supervise.ErrStartLeft) {
-					return r.retryRefused(ctx, row, issue, payload, machine, err, "launch again the agent of retired claim")
+					return fmt.Errorf("launch again the agent of retired claim %s: %w", token, err)
 				}
 				brought = fmt.Errorf("relaunch retired claim %s: %w", token, err)
 			}

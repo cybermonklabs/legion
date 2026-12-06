@@ -1,5 +1,5 @@
 20261203110224_claim_session_agent adds the column `claims.session_agent`, the agent whose session a claim holds, and the function `claim_agent_from_steps`.
-Its way back runs after those of `20261204000600_gate_run`, `20261204000500_stacked_merge_snapshots` and `20261204000400_tree_run`, the four task ways back and the no-tree rollback where applicable, and before `20261203085337_phase_step_key`.
+Its way back runs after those of `20261206050310_gate_run`, `20261204000500_stacked_merge_snapshots` and `20261204000400_tree_run`, the four task ways back and the no-tree rollback where applicable, and before `20261203085337_phase_step_key`.
 It removes `agent` from queued `supervise` rows and drops the function, column and version row.
 
 #### Rolling back the release that records the agent of a claim's session

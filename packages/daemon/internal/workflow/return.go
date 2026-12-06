@@ -37,8 +37,8 @@ import (
 // An issue already in Legion's work moves only on a todo: a todo on a held issue releases its hold
 // (releaseHeldRoot), and a todo on a root whose architect claim failed starts that claim again
 // (retryFailedArchitect); a held root whose architect claim failed takes both, the release first
-// and the architect restart on the updated record. Either start is decided only where the todo is
-// a decision (decides). Any other status in work changes nothing here; admission records it.
+// and the architect restart on the updated record. Any other status in work changes nothing here;
+// admission records it.
 func (e *Engine) backInWork(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue, options ReturnOptions) error {
 	switch {
 	case issue.Phase == phase.Done:
@@ -62,7 +62,7 @@ func (e *Engine) backInWork(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 		issue = *updated
 	}
-	return e.retryFailedArchitect(ctx, tx, issue, decides(fact))
+	return e.retryFailedArchitect(ctx, tx, issue)
 }
 
 // opensNewRun says whether fact, a status in work, opens a new run of issue, a record at phase
@@ -124,14 +124,6 @@ func (e *Engine) opensNewRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // waits — at admitted for its first phase, in awaiting_children for its open children (R11:
 // a return above a waiting parent starts no role of it), or on a person — starts no phase worker
 // here: the line, the children's close or the person's answer is what starts it.
-//
-// These starts are the daemon's own and decide nothing (record.SuperviseRequest.Decided): none of
-// them launches again the agent of a claim held for OpenAI's cyber-policy refusal
-// (supervise.ErrHeldForCyberPolicy). The outbox finishes such a start without acting, and where it
-// is the start of the phase the issue stands in, by the role that works it, it holds the issue for
-// its architect (the daemon outbox's heldStartRefused), whose retry starts that agent again in a
-// new session. The start of a held phase's worker that a todo's release makes here (below) is
-// one of these starts too.
 //
 // A held issue returns held, its architect told nothing new: a todo releases the hold as a todo
 // on any held issue in work does (releaseHeldRoot), except that the worker of the phase the hold
@@ -716,12 +708,8 @@ func (e *Engine) tellAbove(ctx context.Context, tx pgx.Tx, chains *record.Chains
 // check's current look, which that look's own task alone gave, is one (dispatch://INFRA-3518). So
 // every claim stays live, and a report of the look its role read still counts while the issue runs.
 // The claims come back on their sessions when the new run's starts reach them. These starts ask
-// for no new session themselves, and decide nothing but the promotion's start of the architect of
-// an issue that starts as a root (StartPromotedArchitect): none of the others launches again the agent of a
-// claim held for OpenAI's cyber-policy refusal (supervise.ErrHeldForCyberPolicy), and the outbox's
-// refusal of the start of its phase holds the issue for its architect (the daemon outbox's
-// heldStartRefused), whose retry starts that agent again in a new session. The task of the run
-// that ended is left where it stood (leaveTaskOfRun), unless the merge's close ended it done.
+// for no new session themselves. The task of the run that ended is left where it stood
+// (leaveTaskOfRun), unless the merge's close ended it done.
 //
 // A generation that ended takes what its architect handed back with it: the new run is a handout
 // (record.Store.StartHandout), so an ask or a hand-back of the old run, delivered late, declares
@@ -852,19 +840,12 @@ func (e *Engine) keepStaleApproval(ctx context.Context, tx pgx.Tx, key string) e
 // queued for that claim is that start, so no second one is queued. It writes nothing for any other
 // issue or claim.
 //
-// The start is marked decided (record.SuperviseRequest.Decided) where decided says the todo is a
-// decision (decides), as the operator's `legion claims retry` is: a person or the controller asked
-// for it. So it takes that retry's rule exactly, the claim's own session, or a new one for a claim
-// held for OpenAI's cyber-policy refusal, which only a decided start launches again (supervise's
-// freshSession, supervise.Claim.RetryHeld). A todo a session wrote, which the workflow takes on a
-// chain no issue of which carries the legion label (sessionStatusWrite), asks for nothing, so its
-// start is not marked and launches no such claim. The root and its architect are the Dispatch
-// chain's (holdsOwnGate), and the outbox's start launches it under the gate root it reads there,
-// its own key (the daemon outbox's launchOf).
+// The root and its architect are the Dispatch chain's (holdsOwnGate), and the outbox's start
+// launches it under the gate root it reads there, its own key (the daemon outbox's launchOf).
 //
 // The claim is read before the chain: a root whose architect has not failed is the common case,
 // and the keyed reads answer it without reading the chain at all.
-func (e *Engine) retryFailedArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue, decided bool) error {
+func (e *Engine) retryFailedArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if !record.InLegionsWork(issue) {
 		return nil
 	}
@@ -888,7 +869,5 @@ func (e *Engine) retryFailedArchitect(ctx context.Context, tx pgx.Tx, issue reco
 		return nil
 	}
 	e.logOnCommit(ctx, "workflow: a todo on a root whose architect failed starts that architect again", "issue", issue.Key, "phase", issue.Phase)
-	start := childArchitectStart(issue)
-	start.Decided = decided
-	return e.enqueue(ctx, tx, issue.Key, start)
+	return e.enqueue(ctx, tx, issue.Key, childArchitectStart(issue))
 }

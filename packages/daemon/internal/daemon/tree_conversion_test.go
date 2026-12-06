@@ -402,7 +402,7 @@ func TestTheFirstBootFencesEachRowTheReleaseBeforeQueued(t *testing.T) {
 func TestACarriedRunGateAndRetentionLiveOnTheIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, _ := storeWithholding(t, "legion_carried_run", 20261122154644, 20261122154645, 20261204000600)
+	st, _ := storeWithholding(t, "legion_carried_run", 20261122154644, 20261122154645, 20261206050310)
 	deadline := time.Date(2031, 6, 1, 12, 0, 0, 0, time.UTC)
 	for _, seed := range []struct {
 		key, tree, at, status string
@@ -535,7 +535,7 @@ func TestACarriedRunGateAndRetentionLiveOnTheIssue(t *testing.T) {
 func TestTheConversionLeavesEveryClaimsCrossingsNull(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, _ := storeWithholding(t, "legion_claim_crossings", 20261122154644, 20261122154645, 20261204000600)
+	st, _ := storeWithholding(t, "legion_claim_crossings", 20261122154644, 20261122154645, 20261206050310)
 	states := []string{"queued", "launch_uncertain", "launching", "shim_connected", "registered", "ready", "working", "idle",
 		"suspended", "failed", "retired"}
 	board := &copyBoard{}
