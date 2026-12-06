@@ -1013,19 +1013,6 @@ func armLiteral(t *testing.T, where, item, column string) string {
 	return ""
 }
 
-// staleStatisticsPlanNode is the part of a node of EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) that
-// TestBacklinkCountReadsBlockTuplesByTheFarEndUnderStaleStatistics reads.
-type staleStatisticsPlanNode struct {
-	NodeType     string                    `json:"Node Type"`
-	RelationName string                    `json:"Relation Name"`
-	IndexName    string                    `json:"Index Name"`
-	IndexCond    string                    `json:"Index Cond"`
-	Loops        int64                     `json:"Actual Loops"`
-	SharedHit    int64                     `json:"Shared Hit Blocks"`
-	SharedRead   int64                     `json:"Shared Read Blocks"`
-	Plans        []staleStatisticsPlanNode `json:"Plans"`
-}
-
 // staleStatisticsBufferBound is the most buffers the ask's count may read over the fixture of
 // TestBacklinkCountReadsBlockTuplesByTheFarEndUnderStaleStatistics. With the arm keyed on the far
 // end the count read 36 buffers here. If the planner joined the 600 blocks first, the arm would run
@@ -1076,10 +1063,7 @@ func TestBacklinkCountReadsBlockTuplesByTheFarEndUnderStaleStatistics(t *testing
 	}
 	defer tx.Rollback(ctx)
 	createReferenceProject(t, tx, "CORE")
-	execFixture(t, tx, "create CORE-1", `
-		insert into issues (key, project_key, number, title, created_by, rank)
-		values ('CORE-1', 'CORE', 1, 'Stale statistics', '{"kind":"user","id":"alice"}', 'U')
-	`)
+	createReferenceIssue(t, tx, "CORE-1", "CORE")
 	ask := scanFixture(t, tx, "create the ask", `
 		insert into asks (issue_key, author, question)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'which way?')
@@ -1106,7 +1090,7 @@ func TestBacklinkCountReadsBlockTuplesByTheFarEndUnderStaleStatistics(t *testing
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit fixture: %v", err)
 	}
-	exec("analyze the tables while they hold no block", `analyze graph_nodes, graph_tuples`)
+	analyzeRelations(t, database, "graph_nodes", "graph_tuples")
 	exec("delete the comments' tuples", `delete from graph_tuples where from_kind = 'comment'`)
 	exec("delete the comments' nodes", `delete from graph_nodes where kind = 'comment'`)
 	// A document's 600 blocks, each stating five links to other blocks of it.
@@ -1126,33 +1110,18 @@ func TestBacklinkCountReadsBlockTuplesByTheFarEndUnderStaleStatistics(t *testing
 	if err != nil {
 		t.Fatalf("build the ask's count: %v", err)
 	}
-	var raw []byte
-	if err := pool.QueryRow(ctx, "explain (analyze, buffers, format json) "+statement, args...).Scan(&raw); err != nil {
-		t.Fatalf("explain the ask's count: %v", err)
-	}
-	var explained []struct {
-		Plan staleStatisticsPlanNode `json:"Plan"`
-	}
-	if err := json.Unmarshal(raw, &explained); err != nil || len(explained) != 1 {
-		t.Fatalf("read the plan (%v): %s", err, raw)
-	}
-	root := explained[0].Plan
-	var outline, unkeyed []string
-	var walk func(node staleStatisticsPlanNode, depth int)
-	walk = func(node staleStatisticsPlanNode, depth int) {
-		line := fmt.Sprintf("%s%s %s %s %s loops=%d buffers=%d", strings.Repeat("  ", depth), node.NodeType,
-			node.RelationName, node.IndexName, node.IndexCond, node.Loops, node.SharedHit+node.SharedRead)
-		outline = append(outline, line)
-		if node.IndexName == "graph_tuples_as_of_out" {
-			unkeyed = append(unkeyed, strings.TrimSpace(line))
-		}
-		for _, child := range node.Plans {
-			walk(child, depth+1)
+	plan := explaintest.AnalyzedPlanUnder(t, ctx, pool, statement, nil, args...)
+	nodes := explaintest.Nodes(t, plan)
+	root := nodes[0]
+	var unkeyed []string
+	for _, node := range nodes {
+		if node.Index == "graph_tuples_as_of_out" {
+			unkeyed = append(unkeyed, fmt.Sprintf("%s %s loops=%.0f buffers=%.0f",
+				node, node.IndexCond, node.Loops, node.SharedHitBlocks+node.SharedReadBlocks))
 		}
 	}
-	walk(root, 0)
-	read := root.SharedHit + root.SharedRead
-	t.Logf("the ask's count read %d buffers:\n%s", read, strings.Join(outline, "\n"))
+	read := int64(root.SharedHitBlocks + root.SharedReadBlocks)
+	explaintest.LogPlan(t, "the ask's count", plan)
 	if len(unkeyed) > 0 {
 		t.Errorf("the ask's count reads graph_tuples by from_kind rather than by the far end:\n%s", strings.Join(unkeyed, "\n"))
 	}
