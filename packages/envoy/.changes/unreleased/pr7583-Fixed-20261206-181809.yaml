@@ -11,4 +11,4 @@ body: |-
   record holds the claim's snapshot and the claim is live.
 time: 2026-12-06T18:18:09Z
 custom:
-    Issue: INFRA-8267
+    Issue: pr7583
