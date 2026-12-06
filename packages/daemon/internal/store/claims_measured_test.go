@@ -346,6 +346,17 @@ func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int)
 	return dsn, st, counts
 }
 
+// claimsPages is the heap pages of claims in st's database, read through st's own pool, which no
+// meter records.
+func claimsPages(t *testing.T, st *Store) int64 {
+	t.Helper()
+	var pages int64
+	if err := st.pool.QueryRow(context.Background(), "select pg_relation_size('claims') / current_setting('block_size')::bigint").Scan(&pages); err != nil {
+		t.Fatalf("read the pages of claims: %v", err)
+	}
+	return pages
+}
+
 // liveReads are the reads of the project's live claims, each by its inventory line: the reads that
 // plan with liveReadPageCost (claims.go).
 var liveReads = []string{"internal/store Store.LiveClaimsTx 1", "internal/store Store.RecordClaimsTx 1"}
@@ -474,7 +485,11 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 // main's (mainCalls), and it must be a text of main's walk of it. The statement a changed pair's
 // call sends must be a text of the statement now that main's texts of it lack, so the run never
 // measures a form main sent. It fails where a new statement's hits and reads are above main's, a
-// problem statement's are not below, or the migration takes 30 s or more.
+// problem statement's are not below, or the migration takes 30 s or more. A statement whose
+// answer is every claim of the seed is held instead to main's hits and reads plus the pages the
+// migration adds to claims, measured on the seed: the stored column retired that the migration
+// adds widens each row, and such a read's cost is the whole table. A migration that leaves claims
+// fewer pages than main's fails it too.
 //
 // The reads of the project's live claims (liveReads) plan with liveReadPageCost, and two bounds
 // hold them to it, in each plan form. On that seed each reads claims through claims_live and
@@ -491,6 +506,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	}
 	ctx := context.Background()
 	before, beforeStore, counts := seededBeforeClaimsReads(t, measuredSeed)
+	mainPages := claimsPages(t, beforeStore)
 	beforeStore.Close()
 
 	migrated := pgplan.Copy(t, before)
@@ -501,10 +517,16 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	began := time.Now()
 	migrateThrough(t, migrating, claimsReadsVersion)
 	took := time.Since(began)
+	migratedPages := claimsPages(t, migrating)
 	migrating.Close()
-	t.Logf("the migration took %s on %d claims, %d of them live", took.Round(time.Millisecond), counts[0], counts[1])
+	growth := migratedPages - mainPages
+	t.Logf("the migration took %s on %d claims, %d of them live, and adds %d pages to claims (%d → %d)",
+		took.Round(time.Millisecond), counts[0], counts[1], growth, mainPages, migratedPages)
 	if took >= 30*time.Second {
 		t.Errorf("the migration took %s on the seed, want under 30 s", took)
+	}
+	if growth < 0 {
+		t.Errorf("the migration leaves claims %d pages, fewer than main's %d on the seed", migratedPages, mainPages)
 	}
 
 	nowMeter := pgplan.New(t, "claims", writesOnCopiesOf(migrated))
@@ -737,11 +759,16 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 
 	var table strings.Builder
 	commit := os.Getenv("LEGION_CLAIMS_MEASURE_COMMIT")
-	fmt.Fprintf(&table, "Measured at commit %s, %s, on PostgreSQL with %d claims, %d of them live; the migration took %s.\n\n",
-		commit, time.Now().UTC().Format(time.RFC3339), counts[0], counts[1], took.Round(time.Millisecond))
+	fmt.Fprintf(&table, "Measured at commit %s, %s, on PostgreSQL with %d claims, %d of them live; the migration took %s; the migration adds %d pages to claims (%d → %d).\n\n",
+		commit, time.Now().UTC().Format(time.RFC3339), counts[0], counts[1], took.Round(time.Millisecond), growth, mainPages, migratedPages)
 	table.WriteString("| Pair | Statement now (main's) | Plan | Hits main → new | Reads main → new | Rows read main → new | Heap rows main → new | Workers main → new | ms main → new |\n")
 	table.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	const everyClaimOfProject = "internal/store Store.EveryClaimOfProjectTx 1"
+	// everyClaim is the pairs, by their statement now, whose answer is every claim of the seed: the
+	// read of every claim of the project, on a seed of one project's claims. Such a read's cost is
+	// the whole table, and the stored column retired that the migration adds widens each row, so it
+	// is held to main's hits and reads plus the pages the migration adds to claims (growth).
+	everyClaim := map[string]bool{everyClaimOfProject: true}
 	for _, row := range rows {
 		mainBlocks, nowBlocks := pgplan.SharedBlocks(t, row.main.Plan), pgplan.SharedBlocks(t, row.now.Plan)
 		main := row.pair.main
@@ -754,14 +781,21 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			row.main.HeapRowsFetched, row.now.HeapRowsFetched, row.main.Workers, row.now.Workers,
 			row.main.ExecutionTime, row.now.ExecutionTime)
 		mainTotal, nowTotal := mainBlocks.Hit+mainBlocks.Read, nowBlocks.Hit+nowBlocks.Read
-		if nowTotal > mainTotal {
-			t.Errorf("%s, %s plan: %d shared blocks a call, above main's %d", row.pair.now, row.now.Form, nowTotal, mainTotal)
+		bound, named := mainTotal, fmt.Sprintf("main's %d", mainTotal)
+		if everyClaim[row.pair.now] {
+			bound = mainTotal + growth
+			named = fmt.Sprintf("%d, main's %d plus the %d pages the migration adds to claims", bound, mainTotal, growth)
+		}
+		if nowTotal > bound {
+			t.Errorf("%s, %s plan: %d shared blocks a call, above %s", row.pair.now, row.now.Form, nowTotal, named)
 		}
 		// The read of every claim of the project answers what main's whole read answered, and the
 		// seed holds one project's claims, as a production database holds almost only its own
-		// project's claims: it is held to main's count like every other new statement, not below
-		// it. The problem row it stands for is below main's through the reads its other callers
-		// now make (the live claims, one issue's, one tree's), each its own pair.
+		// project's claims: it is held to main's count plus the pages the migration adds to claims
+		// (everyClaim), since the stored column retired widens each row and its cost is the whole
+		// table, and not below main's. The problem row it stands for is below main's through the
+		// reads its other callers now make (the live claims, one issue's, one tree's), each its own
+		// pair.
 		if row.pair.kind == "problem" && row.pair.now != everyClaimOfProject && nowTotal >= mainTotal {
 			t.Errorf("%s, %s plan: %d shared blocks a call, not below main's %d", row.pair.now, row.now.Form, nowTotal, mainTotal)
 		}
