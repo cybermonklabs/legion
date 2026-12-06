@@ -18,3 +18,9 @@ merge-group-entries.sh it runs on a merge group for the group's pull requests, w
 edited-migrations-base.sh that one runs for main's commit under the group and its fetch
 helper (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), and the
 ci-ok-report action, so the .github cone is the whole checkout it needs.
+
+## The check step
+
+On a merge group, `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base
+script's fetch as the changes job's base step is bounded, so the step's other reads keep the
+rest of the job's 10.

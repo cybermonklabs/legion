@@ -34,11 +34,6 @@ so they come back on every push.
 The checks whose subject is text, in a job with no database: no label term, only the every-job
 one above, since it is one of the cheapest jobs of the file.
 
-## `airlock_lean`
-
-The Lean model's own job, which is minutes rather than tens of them: no label term, so it comes
-back on every push that selects it, as the two suites above do.
-
 ## Main's objects
 
 Main's objects, one commit deep, as a push to main left them: the checkout then fetches only what
