@@ -677,6 +677,21 @@ func main() {
 		slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
 	}
 
+	// issue_sessions (migration 20261204124950) holds each (issue, session) pair named by a
+	// session event with its earliest created_at, 20261204124951's triggers keep it in step from
+	// the deploy on, and this fills it for the events stored before that in committed batches
+	// (20261204124952's comment). It must finish before any caller of the two statements that read
+	// issue_sessions starts: the Legion facts consumer (legionfacts.Run) and the HTTP listener
+	// (net.Listen), which serves the Legion board's PhaseWorkOf. On failure exit so the old pods
+	// keep serving under RollingUpdate until the fill finishes; the old build reads events and
+	// never reads issue_sessions.
+	if filled, err := database.FillIssueSessions(ctx); err != nil {
+		slog.Error("dispatch: fill issue_sessions for the events stored before this release", "error", err)
+		os.Exit(1)
+	} else if filled > 0 {
+		slog.Info("dispatch: filled issue_sessions", "rows", filled)
+	}
+
 	// The decisions step's first phase (docs.DecisionStep): every asks and ask_followers row the
 	// release before wrote is stated on its ask's node and marked, in committed batches, before
 	// this process serves, as document_search is filled above. A reading's check of its ask takes
@@ -1353,6 +1368,12 @@ func main() {
 	// singleton cursor row, so processes booting together share the work and exit as soon as
 	// `priority_members_fill.done` reads true (api.RunPriorityMembersFill).
 	go api.RunPriorityMembersFill(ctx, database)
+	// issue_resolved (migrations 20261205103100 to 20261205103102) stores what each issue resolves
+	// by its parent chain, kept by deferred constraint triggers on issues and issue_components. Its
+	// fill writes the row of every issue stored before the triggers existed, once, in the
+	// background on the shared pool with no lease, as priority_members' does and for the same
+	// reasons (api.RunIssueResolvedFill).
+	go api.RunIssueResolvedFill(ctx, database)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
@@ -1459,13 +1480,21 @@ func main() {
 
 	// A webhook that never arrived leaves a head's record behind GitHub. Every interval one
 	// process takes up the open pull request heads an event moved since a pass last looked, and
-	// reads from GitHub those whose record does not carry them (cireconcile.Reconciler.Pass): a
-	// head no webhook reached, a fork's head, a head whose record no webhook has marked (every
-	// record written before this release, until a webhook of the head marks it), and a head whose
-	// record holds no check run. No pass lists a repository's open pull requests, so a run missed
-	// whole on a head other webhooks recorded, and a head whose pull_request event was lost, are
-	// not repaired. It is a timer over rows the `pull_request` events write, so a pass with no
-	// unread head reads nothing of GitHub.
+	// beside a listener of the release before, where the process knows which listener ran in the
+	// last hour, every open head, and reads from GitHub those whose record does not carry them
+	// (cireconcile.Reconciler.Pass): a head no webhook reached, a fork's head, a head whose record
+	// no webhook has marked (every record written before this release, until a webhook of the head
+	// marks it), and a head whose record holds no check run. No pass lists a repository's open pull
+	// requests, so a run missed whole on a head other webhooks recorded, and a head whose
+	// pull_request event was lost, are not repaired. It is a timer over rows the `pull_request`
+	// events write, so beside a listener that marks records a pass with no unread head reads
+	// nothing of GitHub for heads. After the heads it lists the runs of the two CI-results
+	// workflows of each project's default repository
+	// created since its last listing of them, never before 7 days ago, and in a process's first
+	// pass and once a day after those of the last 72 days, the longest a run can hold a fresh
+	// report after a re-run (cireconcile.CIResultsSweepReach), and reads each completed run whose
+	// latest attempt no read is recorded of, at most 100 a pass (cireconcile's readCIResultsRuns),
+	// with the reader ciReconciler builds on the pass's own client and the rename pairs read above.
 	ciReconcileInterval := cireconcile.Interval
 	if boot.CIReconcileInterval > 0 {
 		ciReconcileInterval = boot.CIReconcileInterval
@@ -1484,7 +1513,7 @@ func main() {
 	// The closure reads exitDeadline when main returns, after serveUntilStopped sets it on the
 	// serving path. Passing it as a defer argument would capture zero during boot.
 	defer func() { endCIVerifyWatch(ciVerifyWatch.End, exitDeadline) }()
-	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
+	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch, renames)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
 		os.Exit(1)

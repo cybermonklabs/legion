@@ -28,6 +28,10 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_ASKS_HEADER,
+  type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
+  type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+  DISPATCH_MESSAGE_SOURCE_HEADER,
+  DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 
@@ -317,6 +321,8 @@ export function goesUnderKey(method: WriteMethod): boolean {
 /** What a request is answered with, for the type checker alone: no request carries it. */
 declare const answeredWith: unique symbol;
 
+export type AgentMessageSource = typeof DISPATCH_LIVE_VIEW_MESSAGE_SOURCE;
+
 /** One write as it goes to Dispatch: its method, its path and its body - JSON, a multipart form
  *  (an upload), or none - and, for the type checker, what Dispatch answers it with (`T`): a
  *  request's builder names it (`issuePatchRequest` answers an `Issue`), so a write made from its
@@ -326,6 +332,7 @@ export interface WriteRequest<T = unknown> {
   readonly method: WriteMethod;
   readonly path: string;
   readonly body?: unknown;
+  readonly messageSource?: AgentMessageSource;
   readonly [answeredWith]?: T;
 }
 
@@ -716,18 +723,19 @@ export function statusChangeRequest(
   return writeRequest("post", "/api/v1/issues/{key}/status-change", { key }, input);
 }
 
+const agentMessagesPath = "/api/v1/agents/{session_id}/messages";
+
 /** `POST /api/v1/agents/{session_id}/messages`: a person's message to one session
  *  (`createAgentMessage`). */
 export function agentMessageRequest(
   sessionID: string,
-  input: Body<"/api/v1/agents/{session_id}/messages", "post">
+  input: Body<typeof agentMessagesPath, "post">,
+  messageSource?: AgentMessageSource
 ) {
-  return writeRequest(
-    "post",
-    "/api/v1/agents/{session_id}/messages",
-    { session_id: sessionID },
-    input
-  );
+  return {
+    ...writeRequest("post", agentMessagesPath, { session_id: sessionID }, input),
+    messageSource,
+  };
 }
 
 /** `POST /api/v1/agents/{session_id}/interrupts`: a stop of the named turn (`interruptAgent`). */
@@ -832,6 +840,12 @@ export function artifactVersionPath(owner: ArtifactOwner, slug: string, version:
   });
 }
 
+type BrowserArtifactUploadInput = CreateArtifactInput &
+  (
+    | { readonly file: Blob; readonly uploadSource?: typeof DISPATCH_FILE_PICKER_UPLOAD_SOURCE }
+    | { readonly file?: undefined; readonly uploadSource?: never }
+  );
+
 /** What an upload carries: the JSON body the document gives the three artifact routes for text
  *  written in the browser and for a title typed with nothing under it, and a multipart form - the
  *  body those same routes take as `multipart/form-data` - for a file picked, pasted or dropped.
@@ -839,7 +853,7 @@ export function artifactVersionPath(owner: ArtifactOwner, slug: string, version:
  *  the name alone. An upload that names the base it replaces carries it either way, as the field
  *  `precondition`, which the form sends as the object's JSON text. */
 function artifactUploadBody(
-  input: CreateArtifactInput
+  input: BrowserArtifactUploadInput
 ): Body<"/api/v1/issues/{key}/artifacts", "post"> | FormData {
   if (input.file === undefined) {
     return {
@@ -860,6 +874,9 @@ function artifactUploadBody(
   }
   if (input.actor !== undefined) {
     form.set("actor", JSON.stringify(input.actor));
+  }
+  if (input.uploadSource !== undefined) {
+    form.set(DISPATCH_UPLOAD_SOURCE_FIELD, input.uploadSource);
   }
   form.set("file", input.file);
   return form;
@@ -1144,6 +1161,9 @@ export class DispatchApiClient {
         ...(keyed ? { [IDEMPOTENCY_KEY_HEADER]: key } : {}),
         ...(login === undefined ? {} : { [DISPATCH_LOGIN_HEADER]: login }),
         ...(json === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(request.messageSource === undefined
+          ? {}
+          : { [DISPATCH_MESSAGE_SOURCE_HEADER]: request.messageSource }),
       },
       ...(keepalive ? { keepalive: true } : {}),
       method,
@@ -1751,10 +1771,11 @@ export class DispatchApiClient {
   /** A person's message to one session. */
   async createAgentMessage(
     sessionID: string,
-    input: Body<"/api/v1/agents/{session_id}/messages", "post">,
-    bounds: WriteBounds
+    input: Body<typeof agentMessagesPath, "post">,
+    bounds: WriteBounds,
+    messageSource?: AgentMessageSource
   ) {
-    return this.send(agentMessageRequest(sessionID, input), bounds);
+    return this.send(agentMessageRequest(sessionID, input, messageSource), bounds);
   }
 
   interruptAgent(
@@ -1859,7 +1880,7 @@ export class DispatchApiClient {
     return this.read("/api/v1/projects/{key}/artifacts", { key }, { unlinked });
   }
 
-  uploadArtifact(owner: ArtifactOwner, input: CreateArtifactInput, bounds: WriteBounds) {
+  uploadArtifact(owner: ArtifactOwner, input: BrowserArtifactUploadInput, bounds: WriteBounds) {
     const body = artifactUploadBody(input);
     if ("issue" in owner) {
       return this.post("/api/v1/issues/{key}/artifacts", { key: owner.issue }, body, bounds);
