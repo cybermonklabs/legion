@@ -29,9 +29,10 @@ const (
 )
 
 // mergeForwardRunner is an outbox runner over an isolated database holding LEGION-208 in testing
-// (runnerIn), its pull request #86 open at head sha-1 on main with asked as the merge forward the
-// record holds, and a supervisor with no claim on it yet. It drains on the caller's goroutine
-// (RunOnce), as hookRunner's does, and logs to the buffer it answers.
+// (runnerIn), its pull request #86 open on main at sha-1 (or asked.Landed once the forward merge
+// landed), with asked as the merge forward the record holds, and a supervisor with no claim on it
+// yet. It drains on the caller's goroutine (RunOnce), as hookRunner's does, and logs to the buffer
+// it answers.
 func mergeForwardRunner(t *testing.T, publisher outboxNotices, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
 	t.Helper()
 	return mergeForwardRunnerIn(t, publisher, record.PullRequestOpen, asked)
@@ -49,9 +50,13 @@ func mergeForwardRunnerAt(t *testing.T, publisher outboxNotices, at phase.Phase,
 	ctx := context.Background()
 	logs := &syncBuffer{}
 	runner, sup, pool := runnerIn(t, at, status, publisher, slog.New(slog.NewJSONHandler(logs, nil)))
+	head := "sha-1"
+	if asked != nil && asked.Landed != "" {
+		head = asked.Landed
+	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return runner.records.PutPullRequest(ctx, tx, record.PullRequest{State: state, Issue: "LEGION-208", Repo: "acme/widgets",
-			Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-1", HeadUpdatedAt: time.Now(), Failing: []string{},
+			Number: 86, Branch: "legion/LEGION-208", HeadSHA: head, HeadUpdatedAt: time.Now(), Failing: []string{},
 			CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: asked})
 	}); err != nil {
 		t.Fatalf("seed the pull request: %v", err)
@@ -137,6 +142,9 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		// its landed would tell it to wait for a head that already came.
 		{name: "a hold queued behind the merge's landing ends undelivered", asked: landed, message: hold, why: "landed at head sha-2"},
 		{name: "an ask queued behind the merge's landing ends undelivered", asked: landed, message: ask, why: "landed at head sha-2"},
+		{name: "a landed message of an earlier head ends undelivered", asked: landed,
+			message: record.MergeForwardMessage{Role: claim.RoleTester, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-0",
+				Base: "main", Phase: phase.Testing, PullRequest: 86}, why: "the message names an earlier landed head"},
 		{name: "an ask of a closed pull request ends undelivered", state: record.PullRequestClosed, asked: asked, message: ask,
 			why: "the pull request is closed"},
 	} {
@@ -183,8 +191,8 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		}
 	})
 
-	// A stored review row is delivered as written: its paired merger task waits for that review's
-	// approval, though nothing queues a review (record.MergeForwardReview).
+	// A legacy review row outside merging is still delivered as written. New independent reads
+	// are queued only in merging (record.MergeForwardReview).
 	t.Run("a queued review is told to the reviewer", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner, sup, pool, _ := mergeForwardRunner(t, publisher, landed)
@@ -284,18 +292,9 @@ func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndeliver
 		{name: "control: a landed to the checker the deployment defines wakes it", roles: roles, asked: &landed, message: told, delivered: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			logs := &syncBuffer{}
 			publisher := &holderPublisher{}
-			runner, _, pool := runnerIn(t, phase.Step, "in_progress", publisher, slog.New(slog.NewJSONHandler(logs, nil)))
+			runner, _, pool, logs := mergeForwardRunnerAt(t, publisher, phase.Step, "in_progress", record.PullRequestOpen, tc.asked)
 			runner.deployment = config.Config{Roles: tc.roles}.Deployment()
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return runner.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208",
-					Repo: "acme/widgets", Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-1", HeadUpdatedAt: time.Now(),
-					Failing: []string{}, CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: tc.asked})
-			}); err != nil {
-				t.Fatalf("seed the pull request: %v", err)
-			}
 			// The claim's row is in the store the runner reads, since a delivery wake takes nothing
 			// for a claim the record holds no row of (store.Store.TakeDeliveryWake).
 			machine := recordedReleasedClaim(t, runner, deploymentChecker)

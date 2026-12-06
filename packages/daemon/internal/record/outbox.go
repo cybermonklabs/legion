@@ -4507,6 +4507,16 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // disk, or a pod an update round kept for its disk; `workspace-taken` (WorkspaceTakenNotice) is a
 // replacement that still took a disk that may hold work.
 //
+// `message-refused` tells the issue's architect about a Dispatch write refused for good, or a
+// forward-merge read whose kept delivery ended (internal/daemon's finishRefused). A Dispatch
+// refusal names the message or status and which writes succeeded. An undelivered read names the
+// pull request, both heads, reviewer claim and cause (internal/daemon's refuseForwardRead).
+// While that exact head still needs review in merging, its leased finish atomically queues the
+// message on the issue, this notice and one phase-independent reviewer start for recovery.
+// A stale read queues none of them. The merger remains held. The assignment carries the read
+// instead of another kept copy, and only the registered reviewer's exact-head approval releases
+// the read. No phase moves and no review round is counted.
+//
 // `hook-prompt-undelivered` is a hook's prompt to a role of the issue that ended with no session of
 // that role handed it: the role's claim failed or was retired, or no session of it held the role
 // within the prompt's hour (internal/daemon's keptRoleMessageEnded, finishRefused). The issue's

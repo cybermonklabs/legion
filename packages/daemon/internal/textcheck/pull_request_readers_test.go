@@ -125,7 +125,7 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 	{file: "internal/daemon/issue_reads.go", fn: "issueRecord"}: {reads: []string{"TaskPullRequestRows"}, class: itsRead, part: "P5",
 		test: "TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges"},
 	{file: "internal/daemon/outbox.go", fn: "outbox.supervise"}: {reads: []string{"TaskPullRequestRows"}, class: itsNumber, part: "INFRA-6539 slice 1b",
-		test: "TestAForwardMergeAfterTheLastStep"},
+		test: "TestAForwardReadRefusalAndRecoveryFenceHeadAndPhaseChanges"},
 	{file: "internal/daemon/pull_request_reads.go", fn: "workflowRuntime.openRecord"}: {reads: []string{"PullRequestRowOnBranch"}, class: itsBranch, part: "P5",
 		test: "TestTheStartReadReadsTheOpenPullRequestOfEachTask"},
 	{file: "internal/daemon/repositories.go", fn: "workflowRuntime.recordWithPullRequest"}: {reads: []string{"PullRequest"}, class: theIssues, part: "P8",

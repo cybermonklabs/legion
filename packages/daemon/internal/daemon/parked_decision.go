@@ -285,8 +285,10 @@ func (r *outbox) writeSettlement(ctx context.Context, root string, row int64, wr
 // (intake.SerializeFacts) and owns the commit hooks its writes register (projectRecords,
 // store.OnCommit), so the lane of each row its writes queue wakes as it commits. Every settlement
 // the outbox writes under the fact lock runs here: a hand-over of what a root keeps
-// (writeSettlement), and the settlement of the news a tree is owed (settleNews). The caller names
-// what was settled in the error.
+// (writeSettlement), the settlement of the news a tree is owed (settleNews), and the finish of a
+// forward-merge read whose kept delivery ended (finishRefused, refuseForwardRead), which reads the
+// read's head and phase before it queues the read's recovery start. The caller names what was
+// settled in the error.
 func (r *outbox) settleUnderFacts(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {

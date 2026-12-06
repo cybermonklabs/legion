@@ -644,18 +644,21 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 // nothing else would: the message is the daemon's only word on the issue for what it carries. A
 // hook prompt that ends undelivered (keptRoleMessageEnded) is named in the message on the issue
 // for its role's undelivered prompts, one held for an hour from the first of them
-// (tellHookPromptUndelivered), since their words reach no session otherwise. An issue's branch row
+// (tellHookPromptUndelivered), since their words reach no session otherwise. A forward-merge
+// read whose kept delivery ends (keptRoleMessageEnded) posts the failure on the issue, tells the
+// architect in a message-refused notice and queues the exact-head read as a start of the
+// reviewer, all only while the read is still current (refuseForwardRead). An issue's branch row
 // GitHub refused for good records the refusal as its issue's refusal of its generation
 // (record.Store.RefuseBranch), which the state names, and tells the owning architect
 // (branchRefusedNotice) only where that record is new: a second refused row of the generation, and
 // one run again after a restart, tell nobody.
 // Each of those rows is written in the finish's own transaction, which owns the commit hook
 // that write registers (projectRecords, store.OnCommit), so the notice's lane is woken as the
-// finish commits and the notice is published without a sweep. Only the hand-over's finish takes
-// the lock every fact applies under and settles as a fact's does (settling), since the fence it
-// drops is an input of the end of a merge's run. Every other refused row's finish writes nothing
-// a fact reads, so it runs in a plain transaction (store.Transact) and waits behind no fact. Each
-// line says the refusal as the row and the notice keep it (storetext.FarSideError); settle logged
+// finish commits and the notice is published without a sweep. A hand-over's finish takes
+// the fact lock and settles as a fact's does (settling), since it drops a fence.
+// A refused forward read also takes that lock (settleUnderFacts) to fence its recovery
+// assignment on the current head and phase. Other refusals use a plain transaction (store.Transact).
+// Each line says the refusal as the row and the notice keep it (storetext.FarSideError); settle logged
 // it whole.
 func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause error) error {
 	payload, err := record.DecodeOutboxPayload(row)
@@ -789,6 +792,18 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			r.log.Warn("outbox hook prompt finished undelivered; the issue's message names it", "row", row.ID, "issue", row.Issue,
 				"hook", value.Hook, "role", value.Role, "message_posts_at", posts, "error", kept)
 		}
+	case record.MergeForwardMessage:
+		// permanentRefusal ended a merge-forward row only on a *keptRoleMessageUndelivered, which
+		// only the reviewer's read returns, so undelivered is set.
+		var undelivered *keptRoleMessageUndelivered
+		errors.As(cause, &undelivered)
+		follow = func(ctx context.Context, tx pgx.Tx) error {
+			return r.refuseForwardRead(ctx, tx, row, value, undelivered.why)
+		}
+		told = func() {
+			r.log.Warn("outbox forward-merge read finished undelivered; any current read has a recovery assignment and its architect is told",
+				"row", row.ID, "issue", row.Issue, "head", value.Landed, "error", kept)
+		}
 	case record.IssueBranch:
 		kind, _ := ghbranch.PermanentRefusal(cause)
 		refusal := record.BranchRefusal{Issue: row.Issue, Generation: value.Generation, Row: row.ID, Write: record.BranchWriteCreate,
@@ -818,6 +833,8 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 	}
 	if dropsFence {
 		finish = r.settling
+	} else if row.Kind == record.OutboxKindMergeForward {
+		finish = r.settleUnderFacts
 	}
 	if err := finish(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if follow != nil {
@@ -1107,9 +1124,9 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		return errors.As(err, &denied) || errors.As(err, &refused)
 	case record.OutboxKindStepRecord, record.OutboxKindPlanRecord:
 		return recordRefused(err)
-	case record.OutboxKindHookPrompt:
-		// A prompt whose role will not hold its topic in time (keptRoleMessageEnded): a retry
-		// meets the same answer, and the finish posts the message on the issue that says so.
+	case record.OutboxKindHookPrompt, record.OutboxKindMergeForward:
+		// Kept delivery ended. The finish records the prompt's refusal, or
+		// preserves a current forward read as an independent supervise assignment.
 		var undelivered *keptRoleMessageUndelivered
 		return errors.As(err, &undelivered)
 	default:
@@ -3558,7 +3575,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				prs, err := r.records.TaskPullRequestRows(ctx, tx, issue.Key)
 				for _, pr := range prs {
 					if pr.Number == p.Number && pr.State == record.PullRequestOpen && pr.HeadSHA == p.Head &&
-						pr.MergeForward != nil && pr.MergeForward.Head == p.OldHead && pr.MergeForward.Read != nil &&
+						pr.MergeForward != nil && pr.MergeForward.Head == p.OldHead && pr.MergeForward.Landed == p.Head && pr.MergeForward.Read != nil &&
 						pr.MergeForward.Read.State == record.ForwardNeedsReview {
 						current = true
 					}

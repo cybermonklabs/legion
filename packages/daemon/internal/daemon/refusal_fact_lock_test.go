@@ -18,14 +18,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A refused row's finish takes the lock every fact applies under (intake.SerializeFacts) only
-// when it drops a hand-over's fence, an input of the end of a merge's run that its transaction
-// settles as a fact's does (settling). Every other refused row writes nothing a fact reads, so it
-// finishes while a fact holds the lock: here an ordinary status row Dispatch refused for good
-// finishes within seconds, its notice queued and its row gone. The control is the hand-over's
-// refusal, on the same pool and under the same held lock: it waits on the lock, has not finished
-// while the lock is held, and finishes and drops its fence once the lock is free.
-func TestOnlyARefusedRowThatDropsAFenceWaitsOnTheFactLock(t *testing.T) {
+// An ordinary status refusal writes nothing a fact reads, so it finishes while a
+// fact holds the lock, its notice queued and its row gone. The control here is a
+// hand-over's refusal: its fence is an input of the end of a merge's run, so it
+// waits on the fact lock and settles as a fact's transaction does (settling).
+// Forward-read refusals also serialize their current-head recovery decision.
+// TestAForwardReadRefusalAndRecoveryFenceHeadAndPhaseChanges covers that case.
+func TestARefusedStatusFinishesWhileAHandOverRefusalWaitsForFacts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)

@@ -2,7 +2,11 @@ package workspace
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -51,5 +55,60 @@ func TestGitProvesACleanForwardMerge(t *testing.T) {
 				t.Fatalf("a failed fetch = %t, %v", clean, err)
 			}
 		})
+	}
+}
+
+// The old head-first fetch had no ref to negotiate from when main advanced past
+// the merged parent. Git sent the shared history twice. Count the actual objects
+// upload-pack writes, rather than the calls made by CleanForwardMerge.
+func TestAForwardMergeFetchTransfersSharedHistoryOnce(t *testing.T) {
+	t.Parallel()
+	f := fixturegit.NewForwardHistory(t, false)
+	head := f.MakeForwardHead(t, "clean")
+	f.Runner.Run(f.Dir, "git", "checkout", "--quiet", "main")
+	f.Runner.Run(f.Dir, "git", "commit", "--quiet", "--allow-empty", "-m", "main advanced beyond the merged parent")
+	reachable := strings.Fields(f.Runner.Run(f.Dir, "git", "rev-list", "--objects", "--no-object-names", head, "main"))
+	trace := filepath.Join(t.TempDir(), "transfer.json")
+	run := NewRunnerIn(procgroup.NoReaper, f.Runner.With("GIT_TRACE2_EVENT="+trace).Env, CommandTimeout,
+		map[string]string{"git": fixturegit.CompiledGit(t)})
+	state := t.TempDir()
+	origin := OriginWithToken(f.Dir, func() (string, error) { return "read-lease", nil }, state)
+	if clean, err := CleanForwardMerge(context.Background(), run, origin, state, f.Old, head, "main"); err != nil || !clean {
+		t.Fatalf("Git evidence = %t, %v, want a clean merge while main is ahead", clean, err)
+	}
+	file, err := os.Open(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	written := 0
+	for decoder := json.NewDecoder(file); ; {
+		// A trace2 "data_json" event carries an object in value, so value is decoded only for
+		// the one "data" event read here, whose value is a string.
+		var event struct {
+			Event, Category, Key string
+			Value                json.RawMessage
+		}
+		if err := decoder.Decode(&event); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if event.Event == "data" && event.Category == "pack-objects" && event.Key == "write_pack_file/wrote" {
+			var value string
+			if err := json.Unmarshal(event.Value, &value); err != nil {
+				t.Fatal(err)
+			}
+			count, err := strconv.Atoi(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			written += count
+		}
+	}
+	// Negative control: restoring the head-first fetch in CleanForwardMerge
+	// sends main's shared ancestry twice and exceeds this reachable-object count.
+	if written != len(reachable) {
+		t.Fatalf("origin packed %d objects for %d reachable objects: shared history must transfer once", written, len(reachable))
 	}
 }

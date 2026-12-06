@@ -21,8 +21,10 @@ Every new pull-request head in `merging` gets a durable head-specific decision i
 The `forward_merge_read` outbox row fetches into a fresh daemon-owned bare repository through `workspace.OriginWithToken`.
 It computes Git evidence outside the fact transaction and returns `ForwardMergeComputed`.
 Exactly two parents, the previous head and a commit held by the default branch, must produce the commit's own tree.
-All other answers request the reviewer's independent read through kept role delivery.
-A task with no reviewer step starts that role without a phase.
+All other answers request the reviewer's independent read through one assignment channel.
+A live reviewer receives kept role delivery.
+An absent, failed, retired or session-less reviewer receives the read as its phase-independent start task instead.
+An ended kept read atomically queues its visible refusal, architect notice and exact-head recovery assignment while that read remains current.
 Only the review App's exact-head approval from the reviewer's registered session releases the merger.
 The decision survives restart, fences stale heads and counts no review round.
 A reported fault returns through the merger to implementation.

@@ -88,13 +88,13 @@ func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intak
 	held := claims[token]
 	message := mergeForwardMessageOf(*issue, *pr, claim.RoleReviewer, record.MergeForwardReview, pr.MergeForward.Why)
 	if session == "" || held == nil || supervise.FailedOrRetired(held.State) {
-		// Kept publication cannot start a role that has never had a claim.
+		// Kept publication cannot start a role that has never had a claim. The start's task is
+		// the read's only assignment: a kept copy beside it would reach the started reviewer a
+		// second time, or end undelivered and queue a second start.
 		start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleReviewer, Claim: token,
 			Generation: issue.Generation, Task: message.Message(issue.Key, pr.Repo),
 			ForwardRead: &record.ForwardMergeRead{Number: pr.Number, OldHead: fact.OldHead, Head: fact.Head}}
-		if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
-			return intake.Result{}, err
-		}
+		return intake.Result{}, e.enqueue(ctx, tx, issue.Key, start)
 	}
 	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, message)
 }
@@ -106,21 +106,32 @@ func forwardReadAt(pr *record.PullRequest, oldHead, head string) bool {
 
 // approveForwardMerge is deliberately separate from DecidesRound: repository
 // writers may decide an ordinary round but cannot replace this reviewer session.
+// Only the registered reviewer's review of the read's own head is ordered, so a
+// review by another author, another session or of another head cannot make that
+// reviewer's approval look old. A newer review of any state by that reviewer
+// still fences an older approval. One write stores the order and any approval.
 func (e *Engine) approveForwardMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, review intake.PullRequestReview) error {
 	m := pr.MergeForward
-	if m == nil || !forwardReadAt(pr, m.Head, pr.HeadSHA) || m.Read.State != record.ForwardNeedsReview {
+	if m == nil || !forwardReadAt(pr, m.Head, pr.HeadSHA) {
 		return nil
 	}
 	_, session, err := e.reviewersClaim(ctx, tx, s.issue)
 	if err != nil {
 		return err
 	}
-	if !strings.EqualFold(review.State, "approved") || !e.byReviewer(review, session) ||
-		review.LegionHead() != pr.HeadSHA || (review.HeadSHA != "" && review.HeadSHA != pr.HeadSHA) {
+	if !e.byReviewer(review, session) || review.LegionHead() != pr.HeadSHA || (review.HeadSHA != "" && review.HeadSHA != pr.HeadSHA) ||
+		!orderReview(pr, review) {
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
+	if !strings.EqualFold(review.State, "approved") || m.Read.State != record.ForwardNeedsReview {
+		return e.putReviewOrder(ctx, tx, pr, review)
+	}
+	lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree)
+	if err != nil {
 		return err
+	}
+	if lingers {
+		return e.putReviewOrder(ctx, tx, pr, review)
 	}
 	m.Read.State, m.Read.Session = record.ForwardApproved, session
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {

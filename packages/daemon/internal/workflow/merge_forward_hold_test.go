@@ -471,8 +471,8 @@ func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 // that confirms the conflict ends the round on the approval and moves the issue into accepting,
 // whose architect writes no workspace, the sign-off into the retro of the implementer it asked,
 // and the retro's completion into merging, where the merger waits for the implementer's merge.
-// Nothing else is sent, no move back is counted, and the landing in merging waits for the daemon's
-// head-specific Git decision before it can release the merger. One message more than main's is
+// Nothing else is sent, no move back is counted, and the landing in merging sends nothing until the
+// daemon's head-specific Git decision, whose clean answer tells the merger. One message more than main's is
 // sent, at the ready of a launch the daemon makes of the merger by itself while the merge is open:
 // the merger is held again (holdSentWorker), where main sends no message at a ready. Its checks use
 // t.Errorf, so the landing is still read on main, and after that ready too the checks-red notice is
@@ -524,10 +524,16 @@ func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T)
 	}
 
 	asked := len(mergeForwardMessages(t, pool))
-	applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
+	landing := readsAfter(4 * time.Minute)
+	applyRefusingNothing(t, pool, landing, intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead, Sender: "legion-implementer[bot]"})
+	if got := toldWho(mergeForwardMessages(t, pool)[asked:]); len(got) != 0 {
+		t.Fatalf("the landing in merging queued %v before the daemon's Git decision, want nothing", got)
+	}
+	applyRefusingNothing(t, pool, landing, intake.ForwardMergeComputed{Issue: "LEGION-208", Number: 42,
+		OldHead: conflictHead, Head: forwardHead, Clean: true})
 	if got := toldWho(mergeForwardMessages(t, pool)[asked:]); !reflect.DeepEqual(got, []string{"merger landed"}) {
-		t.Fatalf("the landing in merging queued %v, want the merger told and the reviewer asked for no new review", got)
+		t.Fatalf("the clean Git decision in merging queued %v, want the merger told and the reviewer asked for no new read", got)
 	}
 }
 

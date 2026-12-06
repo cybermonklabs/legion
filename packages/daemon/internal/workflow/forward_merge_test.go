@@ -106,16 +106,45 @@ func TestAForwardReadOrdersReviews(t *testing.T) {
 
 			messages := len(mergeForwardMessages(t, pool))
 			approval.ID, approval.SubmittedAt = 22, review.SubmittedAt.Add(time.Minute)
+			// Inverted delivery: reviews submitted after the approval arrive before it. None is
+			// the registered reviewer's review of this head, so none may order the read and make
+			// the approval look old. Both head fields must match independently.
+			outsider := approval
+			outsider.ID, outsider.SubmittedAt, outsider.Author = 30, approval.SubmittedAt.Add(time.Minute), "octocat"
+			otherSession := outsider
+			otherSession.ID, otherSession.Author = 31, testReviewApp
+			otherSession.Body = "approved\n\n<!-- legion: {\"session\":\"ses-other\",\"phase\":\"review\",\"head\":\"" + forwardHead + "\"} -->"
+			oldHead := outsider
+			oldHead.ID, oldHead.Author, oldHead.HeadSHA, oldHead.Body = 32, testReviewApp, conflictHead, reviewBody("approved", conflictHead)
+			oldCommit := oldHead
+			oldCommit.ID, oldCommit.Body = 33, approval.Body
+			oldFooter := oldHead
+			oldFooter.ID, oldFooter.HeadSHA = 34, forwardHead
+			for _, late := range []struct {
+				name   string
+				review intake.PullRequestReview
+			}{
+				{"an outsider's newer approval", outsider},
+				{"another session's newer approval", otherSession},
+				{"a newer approval of the old head", oldHead},
+				{"an old commit with the current footer head", oldCommit},
+				{"an old footer head with the current commit", oldFooter},
+			} {
+				apply(late.name, late.review)
+				if got := recordedPR(t, pool, "LEGION-208").MergeForward.Read; got.State != record.ForwardNeedsReview || got.Session != "" {
+					t.Fatalf("%s released the read: %+v", late.name, got)
+				}
+			}
 			apply("the newer exact-head approval", approval)
 			pr = recordedPR(t, pool, "LEGION-208")
-			if got, want := pr.ReviewSeen, approval.Order(); got.ID != want.ID || !got.SubmittedAt.Equal(want.SubmittedAt) {
-				t.Fatalf("stored ReviewSeen = %+v, want approving review's order %+v", got, want)
-			}
 			if got := pr.MergeForward.Read; got.State != record.ForwardApproved || got.Session != "ses-reviewer" {
 				t.Fatalf("the newer approval did not approve the head: %+v", got)
 			}
 			if got := toldWho(mergeForwardMessages(t, pool)[messages:]); !reflect.DeepEqual(got, []string{"merger approved"}) {
 				t.Fatalf("approval sent %v, want the merger told once", got)
+			}
+			if got, want := pr.ReviewSeen, approval.Order(); got.ID != want.ID || !got.SubmittedAt.Equal(want.SubmittedAt) {
+				t.Fatalf("stored ReviewSeen = %+v, want approving review's order %+v", got, want)
 			}
 			lateChangesNothing(t, pool, apply, "the same approval again", approval)
 		})

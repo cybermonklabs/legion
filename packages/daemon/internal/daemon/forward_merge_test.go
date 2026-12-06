@@ -156,23 +156,29 @@ func TestAForwardMergeAfterTheLastStep(t *testing.T) {
 					t.Fatalf("clean merge waits for an approval: %s", said)
 				}
 			} else {
+				// A started reviewer's task is the read's only copy, and a live reviewer gets the
+				// read as a kept role message.
+				var request string
 				if tc.noReviewer {
 					// worker registers a genuinely new spawn. No old reviewer claim/session exists.
 					reviewer = r.worker(claim.RoleReviewer)
-					if task := takeText(reviewer); !strings.Contains(task, head) {
-						t.Fatalf("the new reviewer got no read task: %s", task)
+					if request = takeText(reviewer); !strings.Contains(request, head) {
+						t.Fatalf("the new reviewer got no read task: %s", request)
 					}
 					reviewer.endTurn()
 				}
-				testwait.Eventually(t, "the kept independent read and the merger's wait", func() bool {
+				testwait.Eventually(t, "the independent read and the merger's wait", func() bool {
 					if reviewer != nil {
 						if launch := lastLaunch(t, r.rt, reviewer.token); launch.BootToken != reviewer.bootToken {
 							reviewer.attach(launch)
 						}
 					}
-					return strings.Contains(forwardSaid(r, claim.RoleReviewer), "read the new head") && strings.Contains(forwardSaid(r, claim.RoleMerger), "waits for the reviewer's approval")
+					return (tc.noReviewer || strings.Contains(forwardSaid(r, claim.RoleReviewer), "read the new head")) &&
+						strings.Contains(forwardSaid(r, claim.RoleMerger), "waits for the reviewer's approval")
 				})
-				request := forwardSaid(r, claim.RoleReviewer)
+				if !tc.noReviewer {
+					request = forwardSaid(r, claim.RoleReviewer)
+				}
 				for _, fact := range []string{f.Old, head, "for both behavior and the inputs of each check", "Keep the other passes"} {
 					if !strings.Contains(request, fact) {
 						t.Fatalf("read request omits %q: %s", fact, request)

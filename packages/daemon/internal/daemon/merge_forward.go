@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -19,6 +20,10 @@ import (
 // nothing else. A head-specific reviewer read uses kept delivery and the reviewer's
 // clone gate (publishKeptToRole). Other steps use deliverHeld: a released role must
 // be woken because no phase start carries an outstanding merge request.
+//
+// An ended kept read returns a typed refusal. Its settlement records the failure
+// for the issue and architect and queues a durable independent read assignment,
+// without changing the held head's decision (finishRefused, refuseForwardRead).
 //
 // Each attempt first reads the issue, its pull request and whether its tree lingers in one
 // transaction, and finishes the row undelivered, with one log line naming why, once the message is
@@ -99,7 +104,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 			atReviewHead: true,
 		})
 		if ended != nil {
-			r.log.Warn("outbox forward-merge read not delivered", append(attributes, "reason", ended.why)...)
+			return ended
 		}
 		return err
 	}
@@ -145,6 +150,51 @@ func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, p
 	}
 	if asked {
 		r.log.Info("outbox merge-forward ask sent again, to a launch its row did not reach", append(attributes, "told", told, "launch", launch)...)
+	}
+	return nil
+}
+
+// refuseForwardRead runs under the fact lock in finishRefused. The decision may
+// have changed since delivery failed, so only a still-current read gets recovery
+// work and a refusal notice. Finishing the leased row commits all three together.
+// The recovery start is queued as the workflow queues the reviewer's own start
+// (workflow.StartRow), so its task already ends with the round's sentences.
+func (r *outbox) refuseForwardRead(ctx context.Context, tx pgx.Tx, row record.OutboxRow, payload record.MergeForwardMessage, why string) error {
+	issue, pr, left, err := workflow.MergeForwardAt(ctx, r.records, tx, r.deployment, row.Issue,
+		payload.PullRequest, payload.Role, payload.Step, payload.Head)
+	if err != nil || issue == nil || left != "" {
+		return err
+	}
+	if payload.Step != record.MergeForwardReview || !record.StandsIn(*issue, phase.Merging) ||
+		pr.MergeForward.Read == nil || pr.MergeForward.Read.State != record.ForwardNeedsReview ||
+		pr.HeadSHA != payload.Landed {
+		return nil
+	}
+	token, err := record.ReadWorkerClaim(ctx, r.records, tx, r.project, row.Issue, payload.Role)
+	if err != nil {
+		return err
+	}
+	reason := fmt.Sprintf("The independent forward-merge read of %s PR #%d was not delivered: %s. The old head is %s and the unread head is %s. The merger remains held. Legion queued the exact-head read as a durable assignment for reviewer claim %s. Recover that claim when the reviewer can run again. Only the registered reviewer's approval of %s releases the merger. No phase or review round changed.",
+		row.Issue, pr.Number, why, payload.Head, payload.Landed, token, payload.Landed)
+	at := r.now().UTC()
+	start, err := workflow.StartRow(ctx, tx, r.records, row.Issue, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
+		Role: payload.Role, Claim: token, Generation: issue.Generation, Task: payload.Message(row.Issue, pr.Repo),
+		ForwardRead: &record.ForwardMergeRead{Number: pr.Number, OldHead: payload.Head, Head: payload.Landed}}, at)
+	if err != nil {
+		return err
+	}
+	if err := r.records.Enqueue(ctx, tx, start); err != nil {
+		return err
+	}
+	for _, payload := range []record.OutboxPayload{record.MessagePost{Body: reason},
+		record.Notice{Kind: "message-refused", Role: claim.RoleArchitect, Reason: reason}} {
+		next, err := record.NewOutboxRow(row.Issue, payload, at)
+		if err != nil {
+			return err
+		}
+		if err := r.records.Enqueue(ctx, tx, next); err != nil {
+			return err
+		}
 	}
 	return nil
 }

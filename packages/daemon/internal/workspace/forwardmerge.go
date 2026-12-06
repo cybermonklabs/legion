@@ -31,7 +31,9 @@ func CleanForwardMerge(ctx context.Context, run Runner, origin ReviewOrigin, sta
 	if result, err := git("check-ref-format", ref); err != nil || result.ExitCode != 0 {
 		return false, fmt.Errorf("invalid default branch %q", main)
 	}
-	for _, commit := range []string{head, ref + ":refs/heads/main"} {
+	// Keep main reachable before fetching the head: --no-write-fetch-head leaves
+	// an unreferenced head unavailable to the next fetch's negotiation.
+	for _, commit := range []string{ref + ":refs/heads/main", head} {
 		if why := fetchFromOriginInto(ctx, run, origin, commit, dir, dir); why != "" {
 			return false, errors.New(why)
 		}

@@ -1032,9 +1032,6 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	}
 	issue := &s.issue
 	if record.StandsIn(*issue, phase.Merging) && pr.MergeForward != nil && pr.MergeForward.Read != nil {
-		if newer, err := e.recordReviewOrder(ctx, tx, pr, fact); err != nil || !newer {
-			return intake.Result{}, err
-		}
 		return intake.Result{}, e.approveForwardMerge(ctx, tx, s, pr, fact)
 	}
 	reviewer, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
@@ -1133,7 +1130,10 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	// has had across rounds, so a review submitted before one already processed - redelivered, or
 	// from an earlier round - records nothing. A review without an id is ordered by when it
 	// arrives.
-	if newer, err := e.recordReviewOrder(ctx, tx, pr, fact); err != nil || !newer {
+	if !orderReview(pr, fact) {
+		return intake.Result{}, nil
+	}
+	if err := e.putReviewOrder(ctx, tx, pr, fact); err != nil {
 		return intake.Result{}, err
 	}
 	// The decision belongs to the review round, not to the pull request's head: the round must
@@ -1173,18 +1173,28 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	return intake.Result{}, err
 }
 
-// recordReviewOrder stores the newest review's order before it can decide anything.
-// Reviews without an id keep their delivery order.
-func (e *Engine) recordReviewOrder(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, review intake.PullRequestReview) (bool, error) {
+// orderReview moves pr's newest-review mark (record.PullRequest.ReviewSeen) to review's order and
+// says whether review is newer than every review ordered before it. A review without an id keeps
+// its delivery order: it is always newer and moves nothing.
+func orderReview(pr *record.PullRequest, review intake.PullRequestReview) bool {
 	if review.ID == 0 {
-		return true, nil
+		return true
 	}
 	order := review.Order()
 	if !order.After(pr.ReviewSeen) {
-		return false, nil
+		return false
 	}
 	pr.ReviewSeen = order
-	return true, e.putPullRequest(ctx, tx, *pr)
+	return true
+}
+
+// putReviewOrder stores the mark orderReview moved for review. A review without an id moved
+// nothing, so nothing is written for it.
+func (e *Engine) putReviewOrder(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, review intake.PullRequestReview) error {
+	if review.ID == 0 {
+		return nil
+	}
+	return e.putPullRequest(ctx, tx, *pr)
 }
 
 // reviewedCommitStays is why review, a deciding review of the reviewer's own session (byReviewer)

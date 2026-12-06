@@ -16,6 +16,7 @@ test ${LEGION_TEST_PG_DSN:+set}x = setx &&
 
 The thirteen subtests are clean merge, preserved conflict resolution, changed check input, behavioral resolution without changed check input, unsolicited conflict, approval identity, a faulty resolution's return, a single-parent comment, a single-parent behavioral return, GitHub's cached verdict, an edit inside a clean merge, a single-parent check input, and an absent reviewer.
 The last case uses `implementer checker` and registers the reviewer only after its phase-independent spawn.
+Its start task carries the read, without a second request on the reviewer's role topic.
 The conflict-request case waits for the real second read before it pushes the merge.
 The reviewer report is a Dispatch comment and a nonapproving `COMMENTED` review.
 The changed-input cases run the affected local Git check, record it through Dispatch at the new head, and carry the independent check without another run.
@@ -48,8 +49,40 @@ This restore check also runs when the selected test fails unexpectedly.
 After the controls, run the positive command again at the same checkout head.
 Do not edit a test to make a mutation fail.
 
-The narrow local checks are `TestGitProvesACleanForwardMerge` in `internal/workspace`, `TestAForwardReadPersistsAndFencesOldHeads` in `internal/workflow`, the required reviewer-text test, and the changed record/intake tests by name.
-Compile the untagged thirteen-case daemon driver without running its cases in the pod.
-Build the daemon and vet the touched packages.
+## Focused regressions
+
+- `internal/workspace`: `TestGitProvesACleanForwardMerge` preserves the canonical Git decision.
+  `TestAForwardMergeFetchTransfersSharedHistoryOnce` counts objects sent by real Git with main ahead of the merged parent.
+  It preserves the main-first two-fetch method.
+
+- `internal/workflow`: `TestAForwardReadPersistsAndFencesOldHeads` covers persistence, restart, exact-head approval and stale facts.
+  `TestAForwardReadOrdersReviews` delivers newer ineligible reviews before an eligible approval.
+  An outsider, another session and another head must not make that approval look old.
+  Newer eligible `COMMENTED` and `CHANGES_REQUESTED` reviews must still fence older approvals.
+  `TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts` applies the clean Git decision at four minutes, after the merger's ready.
+
+- `internal/daemon`: `TestAnUnavailableReviewerGetsOneForwardReadAssignment` delivers an initial start's read once, without an approval hiding another copy.
+  `TestAnEndedForwardReadRemainsVisibleAndRecoverable` covers ended kept delivery, visible refusal and delivery of the recovered exact-head assignment after restart.
+  `TestAForwardReadRefusalAndRecoveryFenceHeadAndPhaseChanges` covers the fact lock and stale head, phase and approval fences.
+  `TestAForwardReadRefusalWithALostLeaseQueuesNothing` covers atomic rollback after a lost lease.
+  `TestARefusedStatusFinishesWhileAHandOverRefusalWaitsForFacts` distinguishes ordinary status refusal from hand-over refusal.
+  Keep the existing role-delivery regressions `TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk` and `TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndelivered`.
+
+- `internal/prompts`: `TestTheReviewerPromptHasItsSubagentReadItsOwnCommit` preserves the reviewer instruction.
+  `internal/textcheck`: `TestEveryReaderOfAnIssuesPullRequestNamesWhichTasksItReads` checks the reader census.
+
+Compile and run the daemon-package tests in an external build Job or CI.
+The attempted daemon-package compile in the issue pod was memory-killed.
+Do not compile the daemon driver in this pod.
+Run daemon-package vet on the external surface too.
 The additional `TestAConflictPastTheReviewIsTheMergersLive` proof requires `-tags e2e` for compilation and vet.
-Use the deployment's resource and shared-lock settings for every local Go command.
+Use the deployment's resource and shared-lock settings for builds, vet and the smaller-package checks.
+
+Use throwaway product mutations for the two focused negative controls.
+Move review ordering before the author, session and head checks, while keeping the approval gate intact.
+`TestAForwardReadOrdersReviews` must fail because the eligible approval no longer approves the head.
+Then restore the initial double-assignment path by queueing the kept read after the reviewer start.
+`TestAnUnavailableReviewerGetsOneForwardReadAssignment` must fail its one-task-and-no-other-assignment assertion.
+Run the daemon control in the external build Job.
+Save and restore the exact original bytes for each mutation.
+Do not change test assertions for either control.

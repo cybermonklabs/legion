@@ -1686,7 +1686,7 @@
   - TestNoNoticeWaitsOnASuspendedSubArchitect  # 0.1 s
   - TestOneStartRowDoesTheWholeStart  # 0.6 s
   - TestOnlyAPhaseWorkerHoldsAMembersPhase  # 0.0 s
-  - TestOnlyARefusedRowThatDropsAFenceWaitsOnTheFactLock  # 0.1 s
+  - TestARefusedStatusFinishesWhileAHandOverRefusalWaitsForFacts  # 0.1 s
   - TestOpenIssueSuspensionInvariantKeepsTheExceptions  # 1.5 s
   - TestOutboxDropsSupersededStatusWrite  # 0.0 s
   - TestOutboxFinishesMessageAlreadyPostedBeforeCrash  # 0.0 s

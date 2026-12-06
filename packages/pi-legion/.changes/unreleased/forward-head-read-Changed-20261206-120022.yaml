@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The legion-retro skill now states that a new head in merging needs review unless Git proves
+  a clean forward merge. Retro still commits nothing and pushes nothing. The legion-architect
+  acceptance guide and legion-worker conflict guide describe the head-specific decision:
+  every other head needs the registered reviewer's exact-head approval, with only affected
+  checks run again. This read changes no phase, restarts no step and counts no review round.
+  A fault or a single-parent behavioral change returns through the merger to implementation.
+time: 2026-12-06T12:00:22Z
+custom:
+    Issue: forward-head-read
