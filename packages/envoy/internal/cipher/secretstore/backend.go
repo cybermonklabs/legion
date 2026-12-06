@@ -48,8 +48,7 @@ type Config interface {
 const SecondPrefixVariable = "BROKER_SECRETS_SECOND_PREFIX"
 
 // OpenEnv is what the broker lends a store it opens, beyond the store's own configuration: what
-// every replica shares. A store that needs none of it reads none; the agent-secrets CLI, which
-// opens no store, passes the zero value.
+// every replica shares. A store that needs none of it reads none.
 type OpenEnv struct {
 	// Log is the broker's logger, which a store logs its own lines through (the 1Password store's
 	// budget hold).
