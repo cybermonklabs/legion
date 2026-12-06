@@ -232,7 +232,8 @@ func NewListener(ctx *pulumi.Context, name string, args *ListenerArgs, opts ...p
 	}
 
 	containerArgs := &docker.ContainerArgs{
-		Name:                pulumi.String(plan.containerName),
+		// F4: deliberate fault (container renamed from comp.ContainerName); reverted next commit.
+		Name:                pulumi.String(plan.containerName + "-fault"),
 		Image:               image.ImageId,
 		Command:             pulumi.StringArray{pulumi.String("/usr/local/bin/envoy-listener")},
 		Restart:             pulumi.String("unless-stopped"),
