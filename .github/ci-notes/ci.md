@@ -799,7 +799,8 @@ No step of those jobs builds, places or starts anything for a leg: each target h
 The `browser-report` job merges what the targets that ran wrote (#the-browser-report-job).
 
 There is one lane in a run: the full lane, which holds every row the pull-request lane and the reference rows held.
-The pull-request and references lanes' targets stay in the BUILD file and are requested by no run, so a pull request's run and a merge group's run the same browser targets, as every other target, and a target a change does not reach is served.
+Those two lanes have no targets (the plan of dispatch://INFRA-7803, departure 6).
+A pull request and a merge group request the same browser targets, and the cache serves a target whose inputs have not changed.
 `.github/workflows/dispatch-browser.yaml` is no longer called from here: `dispatch-browser-nightly.yaml` calls it to run the same targets with the same configurations' flags at night, with no cache (.github/ci-notes/dispatch-browser.md#the-nightly-full-lane).
 
 ## The gorilla/websocket hold

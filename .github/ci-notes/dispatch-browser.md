@@ -3,14 +3,14 @@
 The derivations and the records behind the Dispatch browser suite's targets, the scripts they run, and the two workflows that run them.
 Each `# why:` line of `.github/workflows/dispatch-browser.yaml` names the section below that holds its reason, and the scripts of `.github/scripts/dispatch-browser-*.sh` cite their sections by anchor.
 
-## The suite, its two lanes and the budget rule every job follows
+## The suite, its full lane and the budget rule every job follows
 
 Every browser row of the Dispatch suite runs in a Bazel test target of `packages/dispatch/BUILD.bazel`, and no job step runs a row, starts a store or installs a tool for it.
 The full lane's targets are the six shard legs `e2e_full_shard_1` to `_6`, the four alone legs `e2e_chromium_alone`, `e2e_chromium_bus`, `e2e_firefox_alone` and `e2e_webkit_alone`, and `e2e_multiprocess`, `e2e_embedder` and `e2e_visual`.
 `ci.yaml` requests every one of them in every run, and the remote cache decides which run (`.github/ci-notes/ci.md#the-browser-report-job`): its x86-64 shard entries hold the six shard legs, its `browser` job's four entries hold the rest, and its `browser-report` job merges what the targets that ran wrote.
 `.github/workflows/dispatch-browser.yaml`, which `dispatch-browser-nightly.yaml` calls, runs the same targets with the same flags every night (#the-nightly-full-lane).
-The pull-request lane's and the references lane's shard targets (`e2e_pull_request_shard_<n>`, `e2e_references_shard_<n>`) stay in the BUILD file for a person to run; no run requests them, since the full lane holds every one of their rows.
-Their arms stay in `.github/scripts/dispatch-browser-shard-suite.sh`, which `packages/dispatch/web/src/__tests__/reference-lane.ts` reads for the references lane's spec files.
+The pull-request lane and the references lane have no targets, since the full lane holds every one of their rows (the plan of dispatch://INFRA-7803, departure 6).
+Their arms stay in `.github/scripts/dispatch-browser-shard-suite.sh`, and no target runs them: `packages/dispatch/web/src/__tests__/reference-lane.ts` reads them for the tests that hold the pull-request lane's `@pr` budget and the references lane's spec files.
 
 The budget rule for a job of these workflows that carries one: a step's budget is its measured maximum plus 15 per cent, rounded up to the next whole minute, with a floor of two minutes, and a job's budget is the sum of its step budgets plus the measured maximum of every step without one.
 `dispatch-browser-nightly.yaml`'s re-record job is held to it.
@@ -127,7 +127,7 @@ Each runs `build:dispatch`, the contracts entries Dispatch imports and no other 
 
 The shard and alone legs ran in a job with a `container:` of the browser image until their targets took the image over.
 What held there still decides where a job of these workflows runs: a `container:` job's `run:` steps run under `sh -e`, and a process in the container reaches no Docker daemon, so a job that starts a container, as the harness's Postgres image provider does, or runs `go` through the harness, runs on the runner.
-`dispatch-browser-nightly.yaml`'s re-record job runs on the runner for those two reasons, and its budget is the rule of #the-suite-its-two-lanes-and-the-budget-rule-every-job-follows.
+`dispatch-browser-nightly.yaml`'s re-record job runs on the runner for those two reasons, and its budget is the rule of #the-suite-its-full-lane-and-the-budget-rule-every-job-follows.
 A browser target that needs the image runs it from its own command (#what-a-browser-target-runs), so no job of `ci.yaml` or of `dispatch-browser.yaml` runs in a container.
 
 ## Why the multiprocess leg fetches main's history and the release tags

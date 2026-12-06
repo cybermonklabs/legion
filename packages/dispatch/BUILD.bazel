@@ -326,10 +326,10 @@ filegroup(
 # the browser image's weed. Their data are what the legs read: this package (the specs,
 # e2e/playwright.config.ts, the harness and the web sources), the web app's build inputs
 # (:build_inputs), the contracts' sources the dist is built from, the install, and the files of
-# other packages the suite opens. Every lane's shard legs name this one list, so a change reaches
-# every lane's legs together and no lane's legs read a file the other's do not. The configuration
-# passes each value a leg reads that is no file as a fixed --test_env (.github/ci/configurations.json):
-# DISPATCH_E2E_PG_CONNECTIONS, the file store's address and bucket, the Postgres image, the locale.
+# other packages the suite opens. Every leg names this one list, so a change reaches every leg
+# together. The configuration passes each value a leg reads that is no file as a fixed --test_env
+# (.github/ci/configurations.json): DISPATCH_E2E_PG_CONNECTIONS, the file store's address and
+# bucket, the Postgres image, the locale.
 filegroup(
     name = "e2e_data",
     testonly = True,
@@ -363,11 +363,11 @@ _E2E_PLACE = [
     "--",
 ]
 
-# The shard legs: six a lane, each running .github/scripts/dispatch-browser-shard-suite.sh
-# <shard> <lane> <connections> <legs> in the browser image with four Playwright workers, whose own
+# The shard legs of the full lane: six, each running .github/scripts/dispatch-browser-shard-suite.sh
+# <shard> full <connections> <legs> in the browser image with four Playwright workers, whose own
 # --shard=<shard>/<legs> splits the lane's rows, so a spec added later lands in some leg with no
-# edit here. The full lane is the one a run requests; the pull-request and references lanes'
-# targets stay for a person to run.
+# edit here. The full lane holds every row of the pull-request lane and of the references lane,
+# which have no targets (the plan of dispatch://INFRA-7803, departure 6).
 _SHARDS = 6
 
 [
@@ -406,8 +406,6 @@ _SHARDS = 6
     )
     for lane in [
         "full",
-        "pull-request",
-        "references",
     ]
     for shard in range(
         1,

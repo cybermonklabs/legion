@@ -522,18 +522,6 @@ def pin_inputs():
         held_by([".bun-version"], BUN_TARGETS, "every Bun test target")
 
 
-# The test targets no configuration requests, each with the workflow that runs it in its place and
-# why no job of ci.yaml requests it.
-_LANES_LEFT = ("the full lane's targets hold every row of the pull-request and the reference lanes, "
-               "so those two lanes left the targets every run requests (the plan of "
-               "dispatch://INFRA-7803, departure 6); dispatch-browser.yaml runs them for the nightly run")
-NOT_REQUESTED = {
-    f"//packages/dispatch:e2e_{lane}_shard_{shard}": (".github/workflows/dispatch-browser.yaml", _LANES_LEFT)
-    for lane in ("pull_request", "references")
-    for shard in range(1, 7)
-}
-
-
 def every_test_target_in_a_configuration():
     expressions = [f"tests({expression(pattern_set['patterns'])})"
                    for configuration in configurations() for pattern_set in configuration["pattern_sets"]]
@@ -545,14 +533,7 @@ def every_test_target_in_a_configuration():
         problems.append(f"the query of the test targets no configuration holds fails: {error}")
         return
     for label in sorted(unheld):
-        if label in NOT_REQUESTED:
-            workflow, _ = NOT_REQUESTED[label]
-            if label not in Path(workflow).read_text():
-                problems.append(f"{label}: no configuration requests it, and {workflow} no longer runs it either")
-            continue
         problems.append(f"{label}: no pattern of a configuration of {CONFIGURATIONS} holds it, so no job requests it")
-    for label in sorted(set(NOT_REQUESTED) - set(unheld)):
-        problems.append(f"{label}: a configuration requests it now, so NOT_REQUESTED names it for nothing")
 
 
 # The files and directories a target reads beyond what its own lines name: (target, path, why). A

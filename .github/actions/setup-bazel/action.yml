@@ -24,9 +24,10 @@ description: >-
   run (git, bash, docker, jq, strace, coreutils, perl, curl, unzip, python3, bwrap, pgrep and
   dash), which .bazelrc's ci configuration passes to every test: a runner image that changes one
   of them is a new key for every test, and one that changes none keeps every key.
-  It restores from the Actions cache, never where `restore-cache` is 'false': the repository and
-  contents caches (bazel-repository), and the Go module cache (go-modules) and Bun's install
-  cache (bun-cache) unless `restore-fills` is 'false'. It restores and never saves: the caches
+  It restores from the Actions cache, never where `restore-cache` is 'false' or the pull request's
+  head repository differs from this repository: the repository and contents caches
+  (bazel-repository), and the Go module cache (go-modules) and Bun's install cache (bun-cache)
+  unless `restore-fills` is 'false'. It restores and never saves: the caches
   are saved only by .github/workflows/ci-caches.yaml, on a push to main, or a dispatch of it on a
   branch, into that branch's scope, so no pull request or merge group writes what another run
   reads (.github/ci-notes/ci-caches.md#the-bazel-caches gives each key).
@@ -194,7 +195,8 @@ runs:
     # exact commit a fill saved (such as a branch filled by `only: bazel`), the key hits directly;
     # on every other commit the restore-keys prefix takes main's latest save for this platform.
     # Any external repository the shared entry lacks is still downloaded.
-    - if: inputs.restore-cache != 'false'
+    # why: .github/ci-notes/ci-caches.md#the-bazel-caches
+    - if: inputs.restore-cache != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -207,7 +209,7 @@ runs:
     # under this key, from main, one entry for both architectures): the modules of the workspace,
     # of each pinned release's source, of the forced-order runs and of the tools gcp_test installs,
     # keyed by the files that name them. A key no fill saved yet takes the newest entry by prefix.
-    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false'
+    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/legion-bazel/gomodcache
@@ -218,7 +220,7 @@ runs:
     # (ci-caches.yaml's bun-cache job saves it under this key, from main): the packages of the root
     # bun.lock and of each pinned release's, for this architecture, whose optional packages are
     # its own.
-    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false'
+    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/legion-bazel/bun-cache
