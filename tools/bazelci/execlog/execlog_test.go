@@ -850,6 +850,51 @@ func TestCutLogReadsWhatItHolds(t *testing.T) {
 	})
 }
 
+// OutputFiles gives each output's size, which the replay (tools/bazelci/cmd/bazel-replay) prices:
+// the baseline variant's //:datadir writes one file into its directory output, which
+// //:inputs_test reads through its runfiles, and the test's test.xml spawn writes test.xml.
+func TestOutputFilesCarryTheirDigests(t *testing.T) {
+	t.Parallel()
+	log := readFixture(t, "variants/baseline")
+	type file struct {
+		path string
+		size int64
+	}
+	var datadir, xml, test []file
+	for i := range log.Spawns {
+		s := &log.Spawns[i]
+		var files []file
+		for _, o := range s.OutputFiles {
+			if o.Digest == nil || o.Kind != execlog.InputFile {
+				t.Fatalf("%s %s: output %+v has no file digest", s.TargetLabel, s.Mnemonic, o)
+			}
+			files = append(files, file{o.Path, o.Digest.SizeBytes})
+		}
+		switch {
+		case s.TargetLabel == "//:datadir":
+			datadir = files
+		case s.IsTestXMLGeneration():
+			xml = files
+		default:
+			test = files
+			if len(s.Outputs) == 0 {
+				t.Errorf("the test spawn lists no output")
+			}
+		}
+	}
+	want := map[string][]file{
+		"datadir":  {{"bazel-out/k8-fastbuild/bin/datadir/one.txt", 8}},
+		"test.xml": {{"bazel-out/k8-fastbuild/testlogs/inputs_test/test.xml", 549}},
+		// The test spawn lists its outputs by path alone (Bazel moves them after the spawn).
+		"test": nil,
+	}
+	for name, got := range map[string][]file{"datadir": datadir, "test.xml": xml, "test": test} {
+		if !slices.Equal(got, want[name]) {
+			t.Errorf("%s: output files %v, want %v", name, got, want[name])
+		}
+	}
+}
+
 // variant reads //:inputs_test's test spawn from the variant's real run
 // (tools/bazelci/testdata/bazel/variants/<name>, `bazel-capture bazel`), with its key.
 func variant(t *testing.T, name string) (*execlog.Spawn, string) {

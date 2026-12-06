@@ -153,7 +153,12 @@ type Spawn struct {
 	// Inputs are the typed inputs, sorted by path, then kind, then value.
 	Inputs []Input
 	// Outputs are the paths of the listed outputs, sorted.
-	Outputs         []string
+	Outputs []string
+	// OutputFiles are the files of the outputs the spawn made, sorted by path: a file or an
+	// unresolved symlink output itself, and each file of a directory output, each with the digest
+	// the log gives (nil for an empty file). An output listed by path alone, which the spawn did
+	// not make, has none.
+	OutputFiles     []Input
 	TargetLabel     string
 	Mnemonic        string
 	ExitCode        int32
@@ -674,6 +679,7 @@ func (rd *reader) spawn(b []byte) (Spawn, error) {
 	var s Spawn
 	var inputSetID, toolSetID uint32
 	var outputs []string
+	var outputFiles []Input
 	err := rd.fields("Spawn", spawnFields, b, func(num protowire.Number, f field) error {
 		switch num {
 		case 1:
@@ -704,6 +710,12 @@ func (rd *reader) spawn(b []byte) (Spawn, error) {
 				}
 				if in != nil {
 					outputs = append(outputs, inputPath(in))
+					switch v := in.(type) {
+					case fileInput:
+						outputFiles = append(outputFiles, Input(v))
+					case dirInput:
+						outputFiles = append(outputFiles, v.files...)
+					}
 				}
 				return nil
 			})
@@ -759,6 +771,8 @@ func (rd *reader) spawn(b []byte) (Spawn, error) {
 	slices.SortFunc(s.Inputs, compareInputs)
 	slices.Sort(outputs)
 	s.Outputs = slices.Compact(outputs)
+	slices.SortFunc(outputFiles, compareInputs)
+	s.OutputFiles = slices.CompactFunc(outputFiles, func(a, b Input) bool { return compareInputs(a, b) == 0 })
 	return s, nil
 }
 
