@@ -81,12 +81,13 @@ const testScale = 0.01
 // message delivered in the window, and 0.0015 passes.
 const pairScale = 0.0025
 
-// oldSchemaScale is the scale the four tests of an older schema seed at
+// oldSchemaScale is the scale the five tests of an older schema seed at
 // (TestSeedBuildsTermStatisticsOnMainsSchema, TestSeedCommentsOnTheSchemaBeforeAnswers,
-// TestSeedOnTheSchemaBeforeTheSearchTable, TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable). At
-// this scale every table, graph arm, size band and anchor shape of the first two tests' censuses
-// at 0.01 still holds rows, which each of them asserts (assertSeedKeepsItsShapes), the third's seed
-// writes the issues it counts, and the fourth's the issues and the recorded mentions it counts.
+// TestSeedOnTheSchemaBeforeTheSearchTable, TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable,
+// TestSeedOnTheSchemaBeforeTheExcerptOwedTable). At this scale every table, graph arm, size band
+// and anchor shape of the first two tests' censuses at 0.01 still holds rows, which each of them
+// asserts (assertSeedKeepsItsShapes), the third's seed writes the issues it counts, and the
+// fourth's and the fifth's the issues and the recorded mentions they count.
 const oldSchemaScale = 0.001
 
 // TestSeedAtASmallScale seeds two fresh databases and holds the pair, and then one of them, to
@@ -411,7 +412,10 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 // (staleExcerptCountsBeforeFreshness), and runs to its end owing nothing. As
 // TestSeedOnTheSchemaBeforeTheSearchTable does, the test drops what that migration made from a
 // database migrated to the head, since a test process has no checkout of that release to migrate
-// from: the one table, which no trigger, view or function names.
+// from: the one table, which no trigger, view or function names. It leaves reference_excerpt_owed
+// (20261205112557), which that schema does not carry either: the seed takes that release's
+// statement wherever reference_excerpt_freshness is missing, whatever else the schema carries,
+// since both later statements name that table (writeDocument).
 //
 // Negative control: with writeDocument queuing refs.QueueRecordExcerpts whatever the schema holds,
 // the seed fails on the reference_excerpt_freshness the database does not hold.
@@ -439,6 +443,61 @@ func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
 		t.Fatal("the seed recorded no mention's excerpt on the schema before the excerpt freshness table")
 	}
 	assertNoOwedWork(t, database, staleExcerptCountsBeforeFreshness)
+}
+
+// TestSeedOnTheSchemaBeforeTheExcerptOwedTable seeds a database whose schema carries
+// reference_excerpt_freshness and no reference_excerpt_owed, the schema of the releases from
+// 20261204150510 through the one before 20261205112557 (INFRA-7790's, merged as c586f74a), which
+// the measurement protocol seeds with --no-migrate (Seed). The seed reads the catalogue for the
+// table (seedRun.excerptOwed), finds none, records each document's excerpts with that release's
+// statement (recordExcerptsBeforeOwed), which writes the freshness and names no owed row, counts
+// its stale mentions by the rule of a schema with the freshness table (staleExcerptCounts, which
+// reads no owed row), and runs to its end owing nothing, with the freshness of every document
+// holding a mention at that document's latest version. As
+// TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable does, the test drops what that migration made
+// from a database migrated to the head, since a test process has no checkout of that release to
+// migrate from: the one table and the one column of server_processes, which no trigger, view or
+// function names.
+//
+// Negative control: with writeDocument queuing refs.QueueRecordExcerpts wherever the schema carries
+// reference_excerpt_freshness, the seed fails on the reference_excerpt_owed the database does not
+// hold.
+func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		drop table reference_excerpt_owed;
+		alter table server_processes drop column excerpts_owed_by_document`); err != nil {
+		t.Fatalf("drop what 20261205112557 made: %v", err)
+	}
+	seedAtOnce(t, oldSchemaScale, database)
+	var issues, recorded, behind int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from issues),
+		       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is not null),
+		       (select count(*) from artifacts a
+		         where exists (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text)
+		           and (select f.version from reference_excerpt_freshness f where f.artifact_id = a.id)
+		               is distinct from (select max(v.number) from artifact_versions v where v.artifact_id = a.id))
+	`).Scan(&issues, &recorded, &behind); err != nil {
+		t.Fatalf("count the seeded issues, recorded mentions and documents whose freshness is not their latest version: %v", err)
+	}
+	if issues == 0 {
+		t.Fatal("the seed wrote no issue on the schema before the excerpt owed table")
+	}
+	// A data set with no recorded mention would owe no excerpt for want of any, and the counts
+	// below would hold it to nothing.
+	if recorded == 0 {
+		t.Fatal("the seed recorded no mention's excerpt on the schema before the excerpt owed table")
+	}
+	// The record of that release writes the freshness of the document it records: a document
+	// holding a mention whose freshness is missing, or other than its latest version, is one the
+	// record did not reach.
+	if behind != 0 {
+		t.Errorf("%d documents holding a mention have no reference_excerpt_freshness row at their latest version, want 0", behind)
+	}
+	assertNoOwedWork(t, database, staleExcerptCounts)
 }
 
 func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
