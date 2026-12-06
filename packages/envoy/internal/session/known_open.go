@@ -31,6 +31,8 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 		now:        time.Now,
 		retryFirst: knownBucketRetryFirst,
 		retryMax:   knownBucketRetryMax,
+		openWait:   knownBucketOpenWait,
+		serveWait:  knownBucketServeWait,
 	}
 	for _, o := range options {
 		o(&opts)
@@ -38,7 +40,7 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 	// A connection that gives no JetStream context can open nothing, now or later. It is this
 	// function's one error, read here so the caller is answered it rather than meeting it on
 	// every attempt; each attempt builds a context of its own, on the connection it runs against.
-	if _, err := knownJetStream(conn); err != nil {
+	if _, err := knownJetStream(conn, opts.openWait); err != nil {
 		return nil, err
 	}
 	s := newKnownSessions(conn, opts)
@@ -73,7 +75,7 @@ func knownGrantWait(conn *nats.Conn, err error) time.Duration {
 // whether it found the bucket missing (bucketMissing), which a write then reads: the start's
 // attempt and the background repair's alike.
 func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.KeyValue, error) {
-	kv, err := openKnownBucket(ctx, conn, s.replicas)
+	kv, err := openKnownBucket(ctx, conn, s.replicas, s.openWait, s.serveWait)
 	if !errors.Is(err, bus.ErrCopiedBucketGrantBackoff) {
 		s.bucketMissing.Store(errors.Is(err, bus.ErrBucketMissing))
 	}
@@ -85,16 +87,18 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.Ke
 // for, only through a test fixture's connection (bus.CreateCopiedBucketsOn), and otherwise answers
 // bus.ErrBucketMissing; the first attempt and the background repair's alike.
 //
-// The first read waits at most knownBucketOpenWait and learns of a grant refusal immediately
-// on a bus client's connection. Only a bucket the server says it does not hold goes through
-// bus.EnsureKeyValue, which reports a missing bucket (or creates it for a test fixture).
+// The first read waits at most openWait (knownBucketOpenWait unless a test or a test build set
+// another, WithKnownSessionOpenWait) and learns of a grant refusal immediately on a bus client's
+// connection. Only a bucket the server says it does not hold goes through bus.EnsureKeyValue,
+// which reports a missing bucket (or creates it for a test fixture).
 //
-// The handle it returns uses the same wait as the listener's other stores, so writes and watches
-// do not give up on a cluster that is merely slow. The caller's context and loss of the
+// The handle it returns waits serveWait (knownBucketServeWait, the wait the listener's other
+// stores give their bucket calls, unless a test set another, WithKnownSessionServeWait), so writes
+// and watches do not give up on a cluster that is merely slow. The caller's context and loss of the
 // connection the write went out on also bound a write (RecordWithin, bus.BoundedOn). The open's
 // shorter wait is for the attempt a start waits on, not the work that follows.
-func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int) (bus.KeyValue, error) {
-	opening, err := knownJetStream(conn)
+func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWait, serveWait time.Duration) (bus.KeyValue, error) {
+	opening, err := knownJetStream(conn, openWait)
 	if err != nil {
 		return bus.KeyValue{}, err
 	}
@@ -113,7 +117,7 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int) (bus.Ke
 	} else if err != nil {
 		return bus.KeyValue{}, err
 	}
-	serving, err := conn.JetStream(nats.MaxWait(knownBucketServeWait))
+	serving, err := conn.JetStream(nats.MaxWait(serveWait))
 	if err != nil {
 		return bus.KeyValue{}, err
 	}

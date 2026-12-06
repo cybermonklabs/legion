@@ -178,7 +178,7 @@ that waits the window out waits for the listener to say so, never for a sleep.
 Eighteen rows are driven, and each prints its verdict line as it ends: `PASS: <row> — <evidence>`
 or `FAIL: <row> — <the first check that failed>`, so that CI's record of when each line of the
 smoke's log was written times each row
-([When each shell harness ran its cases](../../../docs/testing.md#when-each-shell-harness-ran-its-cases)).
+([When each shell harness ran its cases](../../../docs/testing/when-each-shell-harness-ran-its-cases.md#when-each-shell-harness-ran-its-cases)).
 The run ends with `SMOKE ROLE TAKEOVER PASS:`, or with the rows that did not hold, each as
 `did not hold: <row> — <the check that failed>`, and then `SMOKE ROLE TAKEOVER FAIL:`. The rows:
 

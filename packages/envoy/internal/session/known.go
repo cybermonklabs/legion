@@ -55,13 +55,13 @@ const knownSessionSweepInterval = time.Hour
 // because the listener's start waits for this attempt at a store that no delivery depends on.
 const knownBucketOpenWait = 2 * time.Second
 
-// knownBucketServeWait is the wait every bucket call made after the open gets: the handle the
-// cache watcher reads and a write (RecordWithin) goes through, which its caller's own context and
-// the connection each call went out on bound besides (bus.BoundedOn). It is the 10 seconds the
-// listener's other stores give their bucket calls (store.Open, OpenSessionRegistry,
-// kvwatch.Watcher.Rewatch): the short wait above is for the attempt a start waits on, and giving
-// a write or a watch that wait would make a cluster that is merely slow look like one that
-// refuses.
+// knownBucketServeWait is the wait every bucket call made after the open gets unless a test sets
+// another (WithKnownSessionServeWait), which no deployment does: the handle the cache watcher
+// reads and a write (RecordWithin) goes through, which its caller's own context and the connection
+// each call went out on bound besides (bus.BoundedOn). It is the 10 seconds the listener's other
+// stores give their bucket calls (store.Open, OpenSessionRegistry, kvwatch.Watcher.Rewatch): the
+// short wait above is for the attempt a start waits on, and giving a write or a watch that wait
+// would make a cluster that is merely slow look like one that refuses.
 const knownBucketServeWait = 10 * time.Second
 
 // knownBucketRetryFirst and knownBucketRetryMax bound the doubling delay for missing buckets,
@@ -128,6 +128,12 @@ type knownSessionsOpts struct {
 	// (withKnownSessionRetry, export_test.go).
 	retryFirst time.Duration
 	retryMax   time.Duration
+	// openWait is the wait of each attempt's one request for the bucket (knownJetStream),
+	// knownBucketOpenWait unless a test or a test build sets another (WithKnownSessionOpenWait).
+	openWait time.Duration
+	// serveWait is the wait of every bucket call after the open (openKnownBucket),
+	// knownBucketServeWait unless a test sets it (WithKnownSessionServeWait).
+	serveWait time.Duration
 	// watch is what a test adds to the options the store's watcher is built with
 	// (withKnownSessionWatch, export_test.go): a clock to move past the stale bound, or a short
 	// scan idle timeout. No deployment sets it.
@@ -159,6 +165,35 @@ func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {
 // WithKnownSessionRepairClock sets the clock for the store's repair timers. Nil uses real time.
 func WithKnownSessionRepairClock(c envoyclock.Clock) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.repairClock = c }
+}
+
+// WithKnownSessionOpenWait sets the wait of each attempt's one request for the bucket
+// (openKnownBucket), knownBucketOpenWait unless a test or a test build sets another: a test whose
+// user may not open the bucket shortens it to read the store that did not open without waiting out
+// the production wait; a test whose rows need the bucket open sets the time left to its shared
+// give-up (cmd/listener's untilGiveUp(t) in known_session_hook_test.go and send_state_test.go's
+// openKnownSessionsOn), and cmd/listener/main.go passes storeRequestWait() for test builds (0 in
+// every deployed build, which keeps 2 s). A d of zero or less keeps knownBucketOpenWait. No
+// deployment sets it.
+func WithKnownSessionOpenWait(d time.Duration) KnownSessionsOption {
+	return func(o *knownSessionsOpts) {
+		if d > 0 {
+			o.openWait = d
+		}
+	}
+}
+
+// WithKnownSessionServeWait sets the wait every bucket call after the open gets, the JetStream
+// MaxWait openKnownBucket gives the bucket's handle, knownBucketServeWait unless a test sets it: a
+// test whose rows need each call answered sets the time left to its shared give-up, so a call the
+// server answers late is not ended at 10 s. A d of zero or less keeps knownBucketServeWait. No
+// deployment sets it.
+func WithKnownSessionServeWait(d time.Duration) KnownSessionsOption {
+	return func(o *knownSessionsOpts) {
+		if d > 0 {
+			o.serveWait = d
+		}
+	}
 }
 
 // KnownSessions is a cache-backed view of the envoy_known_sessions bucket: every session that
@@ -193,11 +228,14 @@ type KnownSessions struct {
 	now func() time.Time
 	log *slog.Logger
 	// replicas is the copies the bucket is created with, kept for the attempts that follow a
-	// bucket that did not open; retryFirst and retryMax are the waits between them, and
-	// watchOptions what a test adds to the watcher's options. chunkBarrierWait bounds how long
-	// collectChunks waits for the copy to catch up with the bucket's stream; zero uses
-	// kvchunk.WriteBound, and only tests set it.
+	// bucket that did not open, openWait the wait of each attempt's request for the bucket, and
+	// serveWait the wait of every bucket call through the handle an attempt opens; retryFirst and
+	// retryMax are the waits between the attempts, and watchOptions what a test adds to the
+	// watcher's options. chunkBarrierWait bounds how long collectChunks waits for the copy to catch
+	// up with the bucket's stream; zero uses kvchunk.WriteBound, and only tests set it.
 	replicas         int
+	openWait         time.Duration
+	serveWait        time.Duration
 	retryFirst       time.Duration
 	retryMax         time.Duration
 	repairClock      envoyclock.Clock
@@ -291,6 +329,8 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		now:          opts.now,
 		log:          opts.log,
 		replicas:     opts.replicas,
+		openWait:     opts.openWait,
+		serveWait:    opts.serveWait,
 		retryFirst:   opts.retryFirst,
 		retryMax:     opts.retryMax,
 		repairClock:  opts.repairClock,
