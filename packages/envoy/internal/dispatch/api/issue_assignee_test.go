@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -409,8 +410,8 @@ func TestListUsersReturnsSignedInPeopleToThePersonScope(t *testing.T) {
 		t.Fatalf("users = %#v, want alice then bob", users)
 	}
 	denied := agentRequest(t, handler, http.MethodGet, "/api/v1/users", nil, "agent-token")
-	if denied.Code != http.StatusForbidden || !strings.Contains(denied.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token lists users: status=%d body=%s, want 403 %s", denied.Code, denied.Body.String(), codeScopeRequired)
+	if denied.Code != http.StatusForbidden || !strings.Contains(denied.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token lists users: status=%d body=%s, want 403 %s", denied.Code, denied.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 	own := agentRequest(t, handler, http.MethodGet, "/api/v1/users", nil,
 		personalTokenHolding(t, database, model.ScopePerson))
@@ -425,7 +426,7 @@ func TestListUsersAnswersAnEmptyListWhenNobodyHasSignedIn(t *testing.T) {
 	mux := http.NewServeMux()
 	t.Cleanup(Register(mux, t.Context(), Deps{
 		Store:    storetest.Open(t),
-		Identity: identity.HeaderIdentity{Header: "X-Dispatch-User", People: unrecordedPeople{}},
+		Identity: identity.HeaderIdentity{People: unrecordedPeople{}},
 	}).Wait)
 	response := dispatchRequest(t, mux, http.MethodGet, "/api/v1/users", nil, "alice")
 	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"users":[]}` {

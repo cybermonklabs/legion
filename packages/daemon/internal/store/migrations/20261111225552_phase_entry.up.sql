@@ -130,7 +130,7 @@
 -- costs no more than that and the history it does not keep. A completion in flight is accepted
 -- exactly as it is on a first upgrade: the fill puts a claim that took the work at served_entry 1
 -- under a row at entry 1, leaves a claim that never got it at 0, and the fence compares the two
--- sides only where both name an entry (internal/api/handoff.go).
+-- sides only where both name an entry (internal/intake/facts.go, EntryFence).
 --
 -- Why the re-arm is better than a way back that left the six columns standing at zero: nothing
 -- re-derives a lost task from zeros. A role at entry 0 whose claim is at 0 is owed nothing and is

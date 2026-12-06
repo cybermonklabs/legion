@@ -1,14 +1,13 @@
 import { expect, test } from "bun:test";
 
 import type { Artifact, ArtifactBlock, CheckBlock, IssueDetails } from "../../../api/types";
+import { COMMIT_CHARACTERS, shortCommit } from "../../../lib/commits";
 import { buildIssueTree, type TreeNode } from "../issue-tree";
 import { NODE_STATE_WORDS, RESULT_STANDS_WORDS } from "../page-words";
 import { filterSignals, presetView } from "../presets";
 import { blockNodeId, namedCommit } from "../statement-rules";
 import { treeRows } from "../tree-fold";
 import {
-  COMMIT_CHARACTERS,
-  shortCommit,
   statementCounts,
   statementStandings,
   type VerificationReading,
@@ -432,6 +431,7 @@ function issueTree(checks: readonly CheckBlock[]): TreeNode {
     created_by: { id: "alice", kind: "user" },
     decisions_artifact_id: "",
     design_gates: [],
+    due_date: null,
     external_links: [],
     holder_state: null,
     key: ISSUE_KEY,
@@ -444,6 +444,8 @@ function issueTree(checks: readonly CheckBlock[]): TreeNode {
     plan_artifact_id: "",
     primary_artifact_id: spec.id,
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     progress: { children: null, tasks: null },
     project: "CORE",
     rank: "U",

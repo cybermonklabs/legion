@@ -28,8 +28,8 @@
 // directory, or otherwise goes around the CLI. Precision comes first: the gate must not refuse a
 // call that holds no Dispatch write, since a false refusal in block mode stops real work.
 //
-// Scope: twelve calls on the command line and six of them as devices, each recorded under one tool
-// name (dispatch_ask, …).
+// Scope: thirteen calls on the command line and six of them as devices, each recorded under one
+// tool name (dispatch_ask, …).
 //   - A `bash` call whose whole command is the literal grammar of one `dispatch` call
 //     (`dispatchCommandHead`): `[cd <literal path> && ] dispatch <subcommand> <literal words…>
 //     [2>&1] [<<'DELIM'] [| head|tail [-n N]]`, the here-document's body on the lines after its
@@ -46,12 +46,13 @@
 //     alone (`# --advisor-rebuttal '<line>'`, the form a rebutted command is handed back in),
 //     read as those overrides and no part of what runs (`overrideComment`). Nothing else: no
 //     assignment, other statement, other pipe, `;`, `||`, `&`, other redirect or other comment.
-//     The subcommand is `ask`, `message`, `edit-ask`, `comment`, one of the four corrections
+//     The subcommand is `ask`, `message`, `edit-ask`, `answer` (a person's answer in their name,
+//     its options and text), `comment`, one of the four corrections
 //     (`edit-comment`, `delete-comment`, `edit-message`, `delete-message`, which write and take
 //     down the text the gate reviewed under `comment` and `message`), `doc-edit`,
 //     `request-approval` (its `summary` is what the person approves), `issue` with `--spec` or
 //     `--spec-file`, or
-//     `artifact` unless its literal `--name` and literal `--path` both show it is no markdown
+//     `artifact` unless its literal `--name` and literal `--path` together show it is no markdown
 //     document (`uploadMayBeDocument`): its dry run then decides, from the name and path it
 //     prints, and an upload that is no markdown document runs with no entry. The gate learns
 //     the exact arguments by running that command with `--dry-run` after the command name, in the
@@ -315,12 +316,14 @@ const SPEC_ONLY_DEVICE = "dispatch_issue";
  * carries no body of its own: what the gate reviews for it is the call itself, because the
  * reviewed text of every gated call is the arguments its dry run printed (`renderArgs`), which
  * for a delete name the post it takes down - as they already do for a `doc-edit` whose operations
- * only `delete` or `move`.
+ * only `delete` or `move`. An answer records a person's words in their name: its reviewed text is
+ * the options and the text its dry run printed.
  */
 const SCOPED_COMMANDS = [
   "ask",
   "message",
   "edit-ask",
+  "answer",
   "comment",
   "edit-comment",
   "delete-comment",
@@ -336,9 +339,10 @@ const SPEC_FLAGS = ["--spec", "--spec-file"];
 /**
  * `dispatch artifact` is reviewed only as an upload of a markdown document. Dispatch stores an
  * upload as one when the CLI sends it as text/markdown: inline text (`--content`, `--content-file`),
- * which the CLI takes only under a name ending in `.md` or `.markdown` or with no extension, or a
- * `--path` file whose own name ends in `.md` or `.markdown`, since Bun takes a file's type from its
- * path. The gate also reviews an upload whose `--name` ends in `.md`.
+ * which the CLI takes only under a name whose extension is `.md` or `.markdown` or with none, or a
+ * `--path` file its name makes Markdown (`uploadTypeFrom`): under a name whose extension is `.md`
+ * or `.markdown`, whatever the path, or under a name with no extension and a path that, resolved
+ * as the CLI resolves it, ends in `.md` or `.markdown` (`uploadIsDocument`).
  */
 const UPLOAD_COMMAND = "artifact";
 /** The upload flags whose text is the document itself. */
@@ -380,8 +384,8 @@ const RECOMMENDED_CEILING_MS = 120_000;
 // entry's own handler cuts a record still pending RECORD_CUT_DELAY_MS after the shutdown began,
 // which falls inside that wait, so the `advisor-gate-record` entry of a record that could not land
 // is appended while the handler still holds the session.
-const SHUTDOWN_GRACE_MS = 1_000;
-const SHUTDOWN_WAIT_MS = 1_500;
+export const SHUTDOWN_GRACE_MS = 1_000;
+export const SHUTDOWN_WAIT_MS = 1_500;
 /**
  * The outcomes of a call the gate let through without a verdict and without deciding on its
  * arguments: the gate's own failure, a stop it took, its halt, or a session whose model is on an
@@ -1387,12 +1391,27 @@ const flagName = (flag: Word) => flag.value.split("=", 1)[0];
 
 /**
  * Whether an upload's words leave it possibly a markdown document: inline text, a name or path read
- * from a file, or a name or path that is not literal (an expansion, a glob), or whose literal value
- * makes one by the CLI's own predicate (`uploadIsDocument`, which trims the name as Dispatch does).
- * Only an upload whose literal name and literal path are both no markdown's is not one. An upload
- * with no `--name` or no `--path` and no inline text is one the CLI refuses before it sends.
+ * from a file, or a name or path that is not literal (an expansion, a glob), or a literal name and
+ * path that make one by the CLI's own predicate (`uploadIsDocument`, which reads the name as
+ * `uploadTypeFrom` does, trimmed as Dispatch trims it with Go's `strings.TrimSpace`,
+ * `goTrimSpace`, and the path as the CLI resolves it). Only literal words that predicate answers
+ * no to are not one: a name with an extension other than .md or .markdown, whatever the path
+ * (`--name cases.txt --path cases.md`), or a name with no extension and a path that, resolved,
+ * does not end in .md or .markdown (`notes.md/` resolves to notes.md, and is one). An upload with
+ * no `--name` is one the CLI refuses before it sends, and one with a name but no `--path` and no
+ * inline text makes an empty document, which writes no text and which the CLI's predicate does
+ * not gate either.
+ *
+ * The CLI resolves the path against the directory the command runs in, which the gate learns only
+ * as it reads the files, before the dry run whose arguments decide (`readArgs`, which gives that
+ * directory to `gatedWrite`). Resolved anywhere, a path ends in the same last part, so the root
+ * stands in for the directory here. The exception is a path that names the directory itself
+ * or one above it (`.`, `..`, `x/..`), whose last part is that directory's own name: it may be a
+ * document, and the read decides.
+ *
+ * Exported for its table test in askgate.test.ts, which holds it to `uploadIsDocument`.
  */
-function uploadMayBeDocument(flags: readonly Word[]): boolean {
+export function uploadMayBeDocument(flags: readonly Word[]): boolean {
   if (flags.some((flag) => [...INLINE_FLAGS, ...INDIRECT_FLAGS].includes(flagName(flag))))
     return true;
   const flagValue = (name: string): { value: string; literal: boolean } | undefined => {
@@ -1410,9 +1429,9 @@ function uploadMayBeDocument(flags: readonly Word[]): boolean {
   const named = flagValue("--name");
   const file = flagValue("--path");
   if (named === undefined || file === undefined) return false;
-  return (
-    !named.literal || !file.literal || uploadIsDocument({ name: named.value, path: file.value })
-  );
+  if (!named.literal || !file.literal) return true;
+  if (!path.isAbsolute(file.value) && path.resolve("/", file.value) === "/") return true;
+  return uploadIsDocument({ name: named.value, path: file.value }, "/");
 }
 
 type UnsafeFile = { flag: string; path: string; reason: string };
@@ -3367,11 +3386,13 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
 
       // Each file the argv names, read here in place, as the CLI will open it: the model reviews
       // these bytes, and the marker binds their digests, which the CLI checks before it posts.
+      // `base` is the directory a relative operand resolves against, as the CLI resolves it; the
+      // CLI's predicate reads an upload's path against it too, below.
       const files: FileDigest[] = [];
       let uploadText: string | undefined;
+      let base = cwd;
       if (scoped.fileInputs.length > 0) {
         const relativeFile = scoped.fileInputs.find((file) => !path.isAbsolute(file.operand));
-        let base = cwd;
         if (relativeFile !== undefined) {
           try {
             // A child shell's process.cwd() is physical even when the tool's cwd used a symlink.
@@ -3482,9 +3503,10 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
         const printed = clipBytes((dry.stdout || dry.stderr).trim(), GATE_PRINTED_MAX_BYTES);
         return { failure: `${scoped.label} --dry-run printed no JSON object: ${printed}` };
       }
-      // The CLI's own predicate, over the arguments it will parse: an upload that is no markdown
-      // document is no gated write, and needs neither a review nor a marker.
-      if (!gatedWrite(scoped.tool, args)) return { unscoped: true };
+      // The CLI's own predicate, over the arguments it will parse and an upload's path resolved
+      // where the gate read it: an upload that is no markdown document is no gated write, and
+      // needs neither a review nor a marker.
+      if (!gatedWrite(scoped.tool, args, base)) return { unscoped: true };
       // An upload's dry run prints its `--path`, not its text: the model reviews the bytes the
       // gate read from that path, which the marker binds and the CLI uploads.
       if (!scoped.upload || typeof args.path !== "string" || args.content !== undefined)

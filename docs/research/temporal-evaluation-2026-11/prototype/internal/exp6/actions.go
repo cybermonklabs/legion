@@ -67,17 +67,17 @@ func (m *Mapped) MapActions(events []*historypb.HistoryEvent) {
 		case "EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED":
 			actions = 1 // signal_workflow
 		case "EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED":
-			actions = 2 // the child's start costs two
+			actions = 2
 		case "EVENT_TYPE_WORKFLOW_EXECUTION_CONTINUED_AS_NEW":
-			actions = 1 // one start
+			actions = 1
 		case "EVENT_TYPE_UPSERT_WORKFLOW_SEARCH_ATTRIBUTES":
-			actions = 1 // upsert
+			actions = 1
 		case "EVENT_TYPE_MARKER_RECORDED":
 			attrs := event.GetMarkerRecordedEventAttributes()
 			task := attrs.GetWorkflowTaskCompletedEventId()
 			if attrs.GetMarkerName() == localActivityMarker && !chargedTasks[task] {
 				chargedTasks[task] = true
-				actions = 1 // every local activity of one workflow task, together
+				actions = 1
 			}
 		}
 		m.ByEventType[name] += actions

@@ -37,10 +37,8 @@ import { CannotRunError, listOf, numberOf, recordOf, stringOf } from "./corpus-i
  * outcome is a `ModelAnswer`: an answer, or a fault saying why none came.
  */
 
-/** Where the gateway's key is kept, read at the moment of each call. */
 const CLAUDE_KEY_FILE = "/var/run/model-gateway-key/key";
 
-/** The one route of the gateway this round calls. */
 const CLAUDE_PATH = "/v1/messages";
 
 /** The version header the Messages API requires. */
@@ -55,13 +53,11 @@ const JEV_KEY_VARIABLE = "TYPESAFE_API_KEY";
 /** The name the round asks its one Jev question under, and so the name the answer comes back as. */
 export const JEV_QUESTION = "verdict";
 
-/** The growing waits between the tries of one call: four retries after the first try. */
 const RETRY_WAITS_MS: readonly number[] = [2_000, 4_000, 8_000, 16_000];
 
 /** How much of a wait is drawn at random, so retried calls of one round do not march in step. */
 const JITTER = 0.4;
 
-/** No wait between tries is longer than this, however long a `retry-after` asks for. */
 const LONGEST_WAIT_MS = 60_000;
 
 /**
@@ -98,10 +94,8 @@ const DEFAULT_MAX_TOKENS = 8_192;
  */
 const DETAIL_CHARS = 2_000;
 
-/** How many times a Jev state is halved when the endpoint refuses it for its size. */
 const JEV_STATE_CUTS = 3;
 
-/** What is written where a Jev state was cut, so the cut is visible in the state itself. */
 const JEV_CUT_MARK = "\n\n[... the state was cut to the endpoint's budget ...]\n\n";
 
 /**
@@ -111,15 +105,12 @@ const JEV_CUT_MARK = "\n\n[... the state was cut to the endpoint's budget ...]\n
  */
 export type FaultKind = "transport" | "status" | "unreadable" | "model";
 
-/** The limit of one call: how long it has, and how many tokens its answer may take. */
 export interface CallBounds {
   timeMs?: number;
   maxTokens?: number;
 }
 
-/** One answer of one endpoint, which is what a judgement records. */
 export interface ModelAnswer {
-  /** The option labels the answer chose, and empty where no answer could be read. */
   chosen: string[];
   /**
    * The answer's whole text, where one came back and could be read as a label. A caller that
@@ -127,9 +118,7 @@ export interface ModelAnswer {
    * model's own words - takes it from here; a caller that wants only the label leaves it.
    */
   text?: string;
-  /** How likely each option was, keyed by label, where the endpoint reports them. */
   probabilities: Record<string, number> | null;
-  /** How sure the endpoint says it is, from 0 to 1, where it says. */
   confidence: number | null;
   /**
    * The model the answer says served the call, where it says one: the `model` of the answered
@@ -139,68 +128,51 @@ export interface ModelAnswer {
    * round reads a Jev answer that names no model as the `model` fault (`servedModelFaultOf`).
    */
   servedModel?: string;
-  /** The tokens the endpoint reports it read and wrote, and null where it reports none. */
   inputTokens: number | null;
   outputTokens: number | null;
-  /** How long the whole call took, every try of it counted. */
   latencyMs: number;
-  /** How many tries were made, the first one counted. */
   attempts: number;
-  /** Whether the state was cut to the endpoint's budget before it was accepted. */
   stateCut: boolean;
-  /** Why no answer came, or why it could not be read. Null on an answer. */
   fault: FaultKind | null;
   /** What that fault was, in words that carry no credential. */
   faultDetail: string | null;
 }
 
-/** One prompt as `recipes.ts` renders it, with the labels its answer must be one of. */
 export interface ClaudePrompt {
   system: string;
   user: string;
-  /** The option labels the case offered, one of which the answer names. */
   labels: readonly string[];
 }
 
-/** One call to Claude: the model it is put to, the prompt, and the limit of the call. */
 export interface ClaudeAsk {
   model: string;
   prompt: ClaudePrompt;
   bounds?: CallBounds;
 }
 
-/** One named choice of a Jev question: the name it is asked under, and the option it stands for. */
 export interface JevChoice {
-  /** The name the criteria are keyed by, which is what the answer names. */
   name: string;
-  /** The option label that name stands for, which is what the round records. */
   label: string;
-  /** What choosing it means, which is the criterion the model reads. */
   description: string;
 }
 
-/** What a Jev call is told beside its state: the question, its choices and the call's limit. */
 export interface JevOptions {
-  /** What the model is asked of the state, which is the recipe's own instruction text. */
   instructions: string;
   /** The named choices, in the order the case offered them. */
   choices: readonly JevChoice[];
   bounds?: CallBounds;
 }
 
-/** One call to Jev: the model, the case as its state, and the question put about it. */
 export interface JevAsk {
   model: string;
   state: string;
   options: JevOptions;
 }
 
-/** The gateway is not named, or its key could not be read, so no Claude call can be made. */
 export class GatewayError extends CannotRunError {
   override readonly name = "GatewayError";
 }
 
-/** `TYPESAFE_API_KEY` is not in the environment, so the runner was not started under the broker. */
 export class JevKeyError extends CannotRunError {
   override readonly name = "JevKeyError";
 
@@ -232,7 +204,6 @@ function jevKeyInEnvironment(): string {
   return (process.env[JEV_KEY_VARIABLE] ?? "").trim();
 }
 
-/** The Jev key a call's header carries, which must be there, and which the scrub then knows. */
 function jevKey(): string {
   const key = jevKeyInEnvironment();
   if (key === "") throw new JevKeyError();
@@ -267,7 +238,6 @@ const REDACTED = "<redacted>";
  */
 const secretsRead = new Set<string>();
 
-/** Keeps one credential for the scrub, which a key read or rolled at call time adds to. */
 function remember(secret: string): void {
   if (secret !== "") secretsRead.add(secret);
 }
@@ -286,19 +256,14 @@ export function scrubSecrets(text: string): string {
   return kept;
 }
 
-/** What one try of one call came back with. */
 interface Attempt {
   status: number;
   body: string;
-  /** Why this try gave no answer, where it gave none. */
   failure: string | null;
-  /** Whether another try could do better: a transport error, or an outage (`outage`). */
   again: boolean;
-  /** What the answer's `retry-after` header asked for, in milliseconds. */
   retryAfterMs: number | null;
 }
 
-/** A `retry-after` header, which is either a count of seconds or an HTTP date. */
 function retryAfterOf(header: string | null): number | null {
   if (header === null) return null;
   const seconds = Number(header.trim());
@@ -327,7 +292,6 @@ async function tryOnce(url: string, init: RequestInit, timeMs: number): Promise<
   }
 }
 
-/** What the ladder came back with: the answered body, or the fault that ended it. */
 interface Sent {
   body: string | null;
   attempts: number;
@@ -362,7 +326,6 @@ async function send(url: string, init: RequestInit, bounds: CallBounds | undefin
   }
 }
 
-/** An answer that came back in no shape this can read, as a result, with its body kept. */
 function unreadable(detail: string, latencyMs: number, attempts: number): ModelAnswer {
   return {
     chosen: [],
@@ -378,7 +341,6 @@ function unreadable(detail: string, latencyMs: number, attempts: number): ModelA
   };
 }
 
-/** The text of a Messages answer: every text block of its content, joined. */
 function claudeText(body: unknown): string | null {
   const text = listOf(recordOf(body)?.content)
     .map((block) => recordOf(block))
@@ -404,7 +366,6 @@ export function noTextDetail(body: unknown): string {
   return `${stop}, ${types.length === 0 ? "no blocks" : `blocks ${types.join(", ")}`}`;
 }
 
-/** What an answer reports it read and wrote, as both endpoints name those counts. */
 function usageOf(body: unknown): { inputTokens: number | null; outputTokens: number | null } {
   const usage = recordOf(recordOf(body)?.usage);
   return {
@@ -464,8 +425,6 @@ export function labelsOf(text: string, labels: readonly string[]): string[] {
     if (label !== undefined && !chosen.includes(label)) chosen.push(label);
   }
   if (chosen.length > 0) return chosen;
-  // A line that is a label and nothing else was taken above, so what is left to read here is a
-  // label with something after it.
   const qualified = new Set<string>();
   for (const line of lines) {
     for (const [key, label] of wanted) {
@@ -592,7 +551,6 @@ export async function askClaude(ask: ClaudeAsk): Promise<ModelAnswer> {
   };
 }
 
-/** Whether a refusal is the endpoint saying the state is larger than its budget. */
 function refusedForSize(detail: string | null): boolean {
   if (detail === null) return false;
   return /too (?:large|long|big)|exceed|max(?:imum)?[ _-]?(?:tokens|length|size)|context|payload/i.test(
@@ -600,7 +558,6 @@ function refusedForSize(detail: string | null): boolean {
   );
 }
 
-/** `state` cut to `chars`, head and tail kept with the cut marked between them. */
 function cutState(state: string, chars: number): string {
   if (state.length <= chars) return state;
   const keep = Math.max(1, Math.trunc((chars - JEV_CUT_MARK.length) / 2));
@@ -697,7 +654,6 @@ export async function askJev(ask: JevAsk): Promise<ModelAnswer> {
   };
 }
 
-/** The `servedModel` of an answered body, where the body names its model. */
 function servedOf(body: unknown): { servedModel?: string } {
   const served = stringOf(recordOf(body)?.model) ?? "";
   return served === "" ? {} : { servedModel: served };

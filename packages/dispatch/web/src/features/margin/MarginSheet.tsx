@@ -6,14 +6,16 @@ import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInse
 import {
   activeTabIndicatorBorder,
   activeTabIndicatorText,
+  dragHandleBg,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
   backdrop50,
   borderDefault,
   card,
-  dragHandleBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import type { ComposerKind } from "../conversation/composer-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
@@ -70,6 +72,10 @@ export interface MarginSheetModel {
   items: {
     actionFailure: CommentActionFailure | undefined;
     answeredAsksPending: boolean;
+    /** The margin has not yet arrived on the open document (`useMarginSheet`): its threads are
+     *  not in, or it has not yet shown again what it holds there, a compose that comes back with
+     *  the arrival included. The margin's card list (`CommentsTab`) is `aria-busy` until then. */
+    arriving: boolean;
     asksPending: boolean;
     commentsError: boolean;
     commentsPending: boolean;
@@ -188,6 +194,7 @@ export function MarginSheet({
     items: {
       actionFailure,
       answeredAsksPending,
+      arriving,
       asksPending,
       commentsError,
       commentsPending,
@@ -293,7 +300,7 @@ export function MarginSheet({
         className={
           drawer
             ? "min-h-0 flex-1 overflow-y-auto px-4 pt-1.5 pb-8"
-            : `fixed inset-x-0 bottom-0 ${sheet.expanded && isCompactViewport ? "z-30" : "z-10"} border-t shadow-[0_-8px_24px_rgba(15,23,42,0.08)] ${card} ${
+            : `fixed inset-x-0 bottom-0 ${sheet.expanded && isCompactViewport ? "z-30" : "z-10"} border-t shadow-[0_-8px_24px_var(--color-sheet-shadow)] ${card} ${
                 owner === undefined
                   ? "hidden"
                   : sheet.expanded
@@ -462,6 +469,7 @@ export function MarginSheet({
             <CommentsTab
               actionFailure={actionFailure}
               answeredAsksPending={answeredAsksPending}
+              arriving={arriving}
               artifactSlug={visibleArtifact.slug}
               asksPending={asksPending}
               commentsError={commentsError}

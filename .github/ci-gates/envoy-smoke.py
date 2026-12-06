@@ -6,9 +6,11 @@
 # themselves. check-image-trigger-paths.sh holds the filter to the image's inputs from the
 # other side, proving the list complete; this gate proves no pattern of the filter is idle.
 GATE = gate("envoy_smoke", "envoy-smoke", runs=[
-    step_run("envoy-smoke", "Container smoke test (testcontainers)", "go test -tags smoke -v -timeout 5m ./internal/smoke/",
+    step_run("envoy-smoke", "Container smoke test (testcontainers)",
+             "go test -tags smoke -v -timeout 5m ./internal/smoke/",
              ENVOY, ["./internal/smoke/"], tags="smoke"),
-    step_run("envoy-smoke", "Live tests of envoy-infra's host:Listener", "go test -tags pulumilive -v -timeout 15m ./host/",
+    step_run("envoy-smoke", "Live tests of envoy-infra's host:Listener",
+             "go test -tags pulumilive -v -timeout 15m ./host/",
              INFRA, ["./host/"], tags="pulumilive"),
 ], exact=[
     pinned_step("envoy-smoke", SCHEMA_STEP, INFRA, SCHEMA_SCRIPT, [
@@ -49,7 +51,7 @@ GATE = gate("envoy_smoke", "envoy-smoke", runs=[
     ("docs/site/package.json", "`packages/envoy/docker/Dockerfile#COPY docs/site/package.json` and `packages/envoy/docker/Dockerfile#RUN bun install --frozen-lockfile`, whose RUN reads every manifest above"),
     ("packages/contracts/**", "`packages/envoy/docker/Dockerfile#COPY packages/contracts/package.json`, `packages/envoy/docker/Dockerfile#COPY packages/contracts packages/contracts` and `packages/envoy/docker/Dockerfile#RUN bun run gen:go` copies the manifest and then the package, which it runs gen:go in"),
     ("packages/dispatch/**", "`packages/envoy/docker/Dockerfile#COPY packages/dispatch/package.json`, `packages/envoy/docker/Dockerfile#COPY packages/dispatch packages/dispatch` and `packages/envoy/docker/Dockerfile#RUN bun run build:web` copies the manifest and then the package, which it runs build:web in"),
-    ("packages/proof-editor/**", "`packages/envoy/docker/Dockerfile#COPY packages/proof-editor/package.json`, `packages/envoy/docker/Dockerfile#COPY packages/proof-editor/proof-sdk-*.tgz` and `packages/envoy/docker/Dockerfile#COPY packages/proof-editor packages/proof-editor` copies the manifest, the upstream tarball and then the package, which the SPA build aliases"),
+    ("packages/proof-editor/**", "`packages/envoy/docker/Dockerfile#COPY packages/proof-editor/package.json`, `packages/envoy/docker/Dockerfile#COPY packages/proof-editor/proof-sdk-*.tgz` and `packages/envoy/docker/Dockerfile#COPY packages/proof-editor packages/proof-editor` copies the manifest, the upstream tarball and then the package, whose sources the SPA build bundles through `packages/proof-editor/package.json#exports`"),
     ("scripts/third-party-notices.ts", "`packages/envoy/docker/Dockerfile#COPY scripts/third-party-notices.ts`, which the SPA build writes its notices with"),
     ("scripts/go-third-party-notices.sh", "`packages/envoy/docker/Dockerfile#COPY scripts/go-third-party-notices.sh`, `packages/envoy/docker/Dockerfile#RUN go-third-party-notices.sh --install` and `packages/envoy/docker/Dockerfile#go-third-party-notices.sh /tmp/go-notices` copies it and runs it twice"),
     ("scripts/assemble-third-party-notices.sh", "`packages/envoy/docker/Dockerfile#scripts/assemble-third-party-notices.sh /usr/local/bin/` and `packages/envoy/docker/Dockerfile#assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES` copies it and runs it"),
@@ -70,4 +72,4 @@ GATE = gate("envoy_smoke", "envoy-smoke", runs=[
              "`packages/envoy/infra/host/heldportwrapper/Dockerfile#COPY packages/envoy /src/packages/envoy`")
       for path in files_but_tests(ENVOY, suffix="", tree=True, skip=(".changes",))
       if not path.startswith(tuple(f"{ENVOY}/{d}/" for d in ("internal/integration", "internal/smoke", "deploy")))],
-) + setup_go("envoy-smoke", f"{ENVOY}/go.mod"))
+) + setup_go("envoy-smoke", f"{ENVOY}/go.mod") + install_gotestsum("envoy-smoke") + go_test_events("envoy-smoke"))

@@ -20,10 +20,11 @@ import { useTextReferences } from "../refs/useTextReferences";
 import type { ComposerAnchor, ComposerOwner, ReplyTarget } from "./composer-model";
 
 /** One pill under the draft: a reference as a reader of the stored text will read it - what it
- *  names, the page it opens, the words the draft wrote it in and what those words read as
- *  (`RefLink`), and the issue the draft will be written on, which a role reference is read
- *  against (`RecordIssue`). */
+ *  names, the page it opens, the words the draft wrote it in, whether those words are its address
+ *  and what they read as (`RefLink`), and the issue the draft will be written on, which a role
+ *  reference is read against (`RecordIssue`). */
 interface ReferencePill {
+  readonly address: boolean;
   readonly href: string;
   readonly issue: string | undefined;
   readonly reads: ReferenceReading;
@@ -131,6 +132,7 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
       }
       seen.add(found.reference);
       pills.push({
+        address: found.form === "address",
         href,
         issue,
         reads: drawn.reads,
@@ -160,6 +162,7 @@ function DraftReferencePill({ pill }: { pill: ReferencePill }): ReactNode {
     >
       <RecordIssue.Provider value={pill.issue}>
         <RefLink
+          address={pill.address}
           anchor={anchor ?? undefined}
           reads={pill.reads}
           route={pill.route}

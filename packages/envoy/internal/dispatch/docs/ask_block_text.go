@@ -188,8 +188,6 @@ func (s *Service) SetAskBlockText(
 	return *stored, nil
 }
 
-// askBlockBodyChanges reports whether edit still names a part of the body to rewrite, after the
-// parts it names but does not change have been dropped (withoutUnchanged).
 func askBlockBodyChanges(current askBlock, edit AskBlockEdit) bool {
 	edit = withoutUnchanged(current, edit)
 	return edit.Question != nil || edit.Options != nil
@@ -230,10 +228,12 @@ func withoutUnchanged(current askBlock, edit AskBlockEdit) AskBlockEdit {
 // of it is refused on its empty question (refuseEmptyQuestionEdit). An options edit of such a
 // block is refused, since the merge pairs each sent option with the item of one list
 // (mergeAskOptions) and such a block gives it no way to say which, so rebuilding across them
-// would move a person's words from one list into another.
+// would move a person's words from one list into another. The readings the block closes with
+// (pmdoc.TypedContent) are no part of the question or the options, and close it as they stand.
 func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
+	content, readings := pmdoc.TypedContent(current.node)
 	paragraphs := []*pmdoc.Node{}
-	for _, child := range current.node.Children {
+	for _, child := range content {
 		if child.Type != "bullet_list" {
 			paragraphs = append(paragraphs, child)
 		}
@@ -267,7 +267,8 @@ func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBu
 	}
 
 	children := append([]*pmdoc.Node{}, paragraphs...)
-	return append(children, lists...), nil
+	children = append(children, lists...)
+	return append(children, readings...), nil
 }
 
 // askBlockLists is every bullet list block holds, in document order.
@@ -281,9 +282,6 @@ func askBlockLists(block *pmdoc.Node) []*pmdoc.Node {
 	return lists
 }
 
-// optionListOf is the list an options edit writes, out of the lists a block holds: its one list,
-// or nil where it holds none and every option sent is new. A block holding more than one is
-// refused the edit (askBlockChildren).
 func optionListOf(lists []*pmdoc.Node) *pmdoc.Node {
 	if len(lists) != 1 {
 		return nil
@@ -387,8 +385,6 @@ func verifyAskBlockRoundTrip(next *pmdoc.Node, blockID string, want AskBlockText
 	return compareAskBlockText(reparsed, want)
 }
 
-// decidedWording is writeDecidedWording for ask as it stands, for a repair to make again on
-// another tree (repairLive): a block it cannot give the wording is left as it is.
 func decidedWording(ask model.Ask) func(*pmdoc.Node) bool {
 	return func(node *pmdoc.Node) bool {
 		changed, err := writeDecidedWording(node, ask)
@@ -464,9 +460,6 @@ func askBlockToEdit(tree *pmdoc.Node, blockID string) (block askBlock, emptyQues
 	return lenient, true, nil
 }
 
-// collectedAskBlock is the ask block blockID of tree as settlement's own collector reads it,
-// either parsed or, in unreadable, with the node and the reason the parse refused it. err is the
-// collector's own refusal of the tree, or that the tree holds no such block.
 func collectedAskBlock(tree *pmdoc.Node, blockID string) (askBlock, *invalidAskBlock, error) {
 	blocks, invalid, err := collectAskBlocksForSettlement(tree)
 	if err != nil {
@@ -601,7 +594,6 @@ func normalizeAskQuestion(question string) string {
 	return strings.TrimSpace(strings.Join(parts, "\n\n"))
 }
 
-// normalizeAskOptions trims each label and description, as parseAskBlock does.
 func normalizeAskOptions(options []model.AskOption) []model.AskOption {
 	normalized := make([]model.AskOption, 0, len(options))
 	for _, option := range options {
@@ -644,9 +636,11 @@ func normalizeAskOptions(options []model.AskOption) []model.AskOption {
 // has been told to change a document with a document edit rather than to upload its name again
 // (the dispatch_artifact tool's own description), and only the reason above lets it do otherwise
 // here. The block and the paragraph are quoted as data (quotedAskChild), never written into the
-// reason raw.
+// reason raw. The readings the block closes with stay as they are (askBlockChildren), so none is
+// weighed.
 func refuseEmptyQuestionEdit(block askBlock, edit AskBlockEdit) error {
-	for _, child := range block.node.Children {
+	content, _ := pmdoc.TypedContent(block.node)
+	for _, child := range content {
 		if child.Type == "bullet_list" || writesNothingButItsText(child) {
 			continue
 		}
@@ -689,10 +683,6 @@ func quotedAskChild(child *pmdoc.Node) (string, error) {
 	return fmt.Sprintf("%s (%s) reads %q", name, child.Type, strings.TrimSpace(markdown)), nil
 }
 
-// renderBlock is the markdown of one block, rendered as the whole of a document holding it alone:
-// the renderer takes a document, and a caller quoting a block in a refusal or weighing two blocks
-// by what they write (rendersTheSame) has one block. A tree the renderer refuses is its caller's
-// to read, as pmdoc.Render leaves it.
 func renderBlock(block *pmdoc.Node) (string, error) {
 	return pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block}})
 }

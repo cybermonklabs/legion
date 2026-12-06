@@ -8,8 +8,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -111,12 +111,31 @@ var ErrGrantMoving = errors.New("the grant kept moving to another box while the 
 // a session's process restarts, so a second attempt finds the grant still; a third is margin.
 const revokeJudgeAttempts = 3
 
+// revokeReadReserve is what a person's revoke keeps of its route's bound, wire.RelayedDeadline (4
+// seconds), after its reads of Dispatch: the person rule's, for a login the grant does not name
+// (hideUnseenGrant), and the member-kind read of an approver's revoke (revokeApproves). Each ends
+// revokeReadReserve before the request's deadline (projectaccess.ReadContext); the member-kind read
+// ends sooner where approvesSecrets' own bound, projectaccess.RelayedReadBound, does, and the
+// person rule's read has no limit of its own, so a revoke whose context has no deadline gets no
+// limit here for that read, only the client's own. A read it ends is one Dispatch did not answer,
+// decided by the answer the broker kept, as during an outage (projectaccess.OrKept,
+// projectaccess.Client.Keep). So while Dispatch takes the calls and answers none, both reads have
+// ended 1.5 seconds into the request: the person rule's kept project answers are read by 2.5
+// seconds (projectaccess's keptReadTimeout, 1 second); the member-kind read, whose context has then
+// ended, answers at once and reads its kept row by 3.5 seconds; and the transaction (revokeJudged)
+// has what is left, about 2.5 seconds while the kept reads take the milliseconds they take on a
+// database that answers. The reserve is measured from the request's deadline, not from each
+// attempt's start: a second or third attempt, which runs only when an adoption moved the grant
+// between the rule and the transaction (revokeJudgeAttempts), starts past it, so its reads answer
+// at once from the cache or the kept answers, and add their kept reads and their transaction alone.
+const revokeReadReserve = 2500 * time.Millisecond
+
 // revokeJudged is RevokeByApprover's transaction, for the grant as the person rule judged it, and
 // standing is whether login may end it as an approver (revokeApproves, mayRevoke). It
 // locks the enrollment the rule judged first, with every other live or dormant enrollment of its
 // session (lockSessionEnrollments), in a statement of its own, and reads the grant in a later one.
 // Every writer that moves a grant off an enrollment locks that enrollment's row before it moves
-// the grant: an adoption takes its predecessors for update (enroll.adopt), and the end that hands a
+// the grant: an adoption takes its predecessors for update (enroll.Service.adopt), and the end that hands a
 // claim's rows to another pod (enroll.handOver) runs under the end's own lock of the enrollment.
 // So the lock waits for such a move in flight to commit, and the later read, which under READ
 // COMMITTED takes a snapshot of its own and sees what committed before it started, sees the grant
@@ -135,7 +154,7 @@ const revokeJudgeAttempts = 3
 // operator's withhold then writes against each locked enrollment: the names bind the session, and
 // requests.Machine reads them by the enrollment's own id, so the box the session runs on must hold
 // them itself. An enrollment's adoption takes the same lock before it reads its predecessors
-// (enroll.adopt), so an enrollment of the session either committed before the lock statement, and
+// (enroll.Service.adopt), so an enrollment of the session either committed before the lock statement, and
 // is among the locked ones, or is adopted after this commits, and takes the names off the boxes
 // this wrote them on, since a withheld name makes a box a predecessor whatever state it is in
 // (adopt's withheld clause).
@@ -214,9 +233,9 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 	// names the request whose grant it ended, which is not the revoked grant's, and the
 	// enrollment that grant hung off.
 	for _, e := range withheld.ended {
-		logGrantRow("grant.revoked", actor, e.enr, e.grant.RequestID, e.grant.GrantID, e.grant.Detail)
+		m.logGrantRow("grant.revoked", actor, e.enr, e.grant.RequestID, e.grant.GrantID, e.grant.Detail)
 	}
-	logGrantRow(kind, actor, holder, requestID, grantID, rawJSON(detail))
+	m.logGrantRow(kind, actor, holder, requestID, grantID, rawJSON(detail))
 	return nil
 }
 
@@ -228,7 +247,7 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 // box the session runs on: an automatic grant of a withheld name left live there would be handed
 // back.
 //
-// That is the spelling enroll.adopt's session rule (ofThisSession) matches a successor of the
+// That is the spelling enroll.Service.adopt's session rule (ofThisSession) matches a successor of the
 // same principal by, and narrower than the rule: it also matches the principals of paired
 // accounts and a pod's legacy rows. Those spellings are a pod's alone, and no pod that names a
 // session follows a principal and withholds too, so the narrower set misses nothing a withhold
@@ -244,7 +263,7 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 // (store.LockSession) between the two reads, so an adoption of the session in flight commits
 // before the lock statement reads the session's enrollments, and one that starts later reads its
 // predecessors only after this transaction ends. The order, the session's lock and then its
-// enrollments in id order, is the one enroll.adopt takes them in, so neither waits on the other in
+// enrollments in id order, is the one enroll.Service.adopt takes them in, so neither waits on the other in
 // a cycle.
 func lockSessionEnrollments(ctx context.Context, tx pgx.Tx, holder string) ([]enrollmentRow, error) {
 	var name string
@@ -324,6 +343,47 @@ func withholdOnSession(ctx context.Context, tx pgx.Tx, set *policy.Set, boxes []
 	return w, nil
 }
 
+// withholdReadQuery is withhold's read: request $2's names of decision $3, the names withheld from
+// enrollment $1, and the names of decision $3 that $1's live grants (grantUnexpiredIndexed) hold,
+// each grant's names read by request_secrets' primary key.
+//
+// The lateral over request_secrets ends in `offset 0`, which keeps the planner from pulling it up
+// into a plain join of the statement. Pulled up, a plan that misjudges how many live grants the
+// enrollment holds hashes every name of decision $3 in request_secrets against the grants, which
+// reads all of request_secrets for a handful of grants.
+var withholdReadQuery = `select
+			array(select name from request_secrets where request_id=$2 and decision=$3),
+			array(select name from withheld_secrets where enrollment_id=$1),
+			array(select distinct a.name from grants g cross join lateral (select s.name from request_secrets s where s.request_id=g.request_id and s.decision=$3 offset 0) a
+				where g.enrollment_id=$1 and g.revoked_at is null and ` + grantUnexpiredIndexed("g") + `)`
+
+// withholdWriteQuery is withhold's write: it withholds names $4 from enrollment $1, revokes as $2
+// each live grant of $1 (grantUnexpiredIndexed) whose request got one of $5 by decision $3, reading
+// each grant's names by request_secrets' primary key, and audits each grant it revoked.
+//
+// The exists over request_secrets ends in `offset 0`, which keeps the planner from pulling it up
+// into a semi-join of the update, as withholdReadQuery's lateral does for the same reason: pulled
+// up, a plan that misjudges how many live grants the enrollment holds reads every name of $5 in
+// request_secrets, or all of it, for a handful of grants.
+var withholdWriteQuery = `with withheld as (
+			insert into withheld_secrets (enrollment_id, name) select $1, unnest($4::text[])
+			on conflict do nothing
+			returning name
+		), ended as (
+			update grants g set revoked_at=now(), revoked_by=$2
+			where g.enrollment_id=$1 and g.revoked_at is null and ` + grantUnexpiredIndexed("g") + `
+			and exists (select 1 from request_secrets a where a.request_id=g.request_id and a.decision=$3 and a.name=any($5::text[]) offset 0)
+			returning g.id, g.request_id
+		), audited as (
+			insert into audit (kind, enrollment_id, request_id, grant_id, actor, detail)
+			select 'grant.revoked', $1, e.request_id, e.id, $2, jsonb_build_object('withheld', (select jsonb_agg(a.name order by a.name)
+				from request_secrets a where a.request_id=e.request_id and a.decision=$3 and a.name=any($5::text[])))
+			from ended e
+			returning grant_id, request_id, detail
+		)
+		select coalesce((select jsonb_agg(name order by name) from withheld), '[]'::jsonb),
+			coalesce((select jsonb_agg(jsonb_build_object('grant', grant_id, 'request', request_id, 'detail', detail) order by grant_id) from audited), '[]'::jsonb)`
+
 // withhold withholds from enrollmentID every name request requestID, whose grant its operator just
 // revoked, got automatically and set did not already withhold from that enrollment, and ends every
 // other live grant of the enrollment whose request got automatically a name those newly withheld
@@ -340,22 +400,17 @@ func withholdOnSession(ctx context.Context, tx pgx.Tx, set *policy.Set, boxes []
 // which stands. It answers the names it newly withheld, and the grant.revoked audit row it wrote
 // for each grant it ended, so RevokeByApprover logs one grant-log line per row once the
 // transaction has committed.
-// It reads before it writes, in two statements of tx. RevokeByApprover holds every enrollment of
-// the session locked from its first statement on, and Create and ApplyDecision take the
-// enrollment's row for share before they write a grant on it (lockLiveEnrollment), so no grant
-// reaches it between the two.
+// It reads before it writes, in two statements of tx (withholdReadQuery, withholdWriteQuery).
+// RevokeByApprover holds every enrollment of the session locked from its first statement on, and
+// Create and ApplyDecision take the enrollment's row for share before they write a grant on it
+// (lockLiveEnrollment), so no grant reaches it between the two.
 // Everything it writes and everything it ends is keyed by enrollmentID, one enrollment of the
 // session RevokeByApprover holds locked: the one the grant hangs off now, or another live or
 // dormant enrollment of the session, which is where the session runs once it left a box that held
 // nothing, or a box whose grants the session's next adoption carries to where it runs.
 func withhold(ctx context.Context, tx pgx.Tx, set *policy.Set, enrollmentID, requestID, actor string) ([]string, []endedGrant, error) {
 	var asked, before, held []string
-	if err := tx.QueryRow(ctx, `select
-			array(select name from request_secrets where request_id=$2 and decision=$3),
-			array(select name from withheld_secrets where enrollment_id=$1),
-			array(select distinct a.name from grants g join request_secrets a on a.request_id=g.request_id and a.decision=$3
-				where g.enrollment_id=$1 and g.revoked_at is null and `+grantUnexpired("g")+`)`,
-		enrollmentID, requestID, policy.Automatic).Scan(&asked, &before, &held); err != nil {
+	if err := tx.QueryRow(ctx, withholdReadQuery, enrollmentID, requestID, policy.Automatic).Scan(&asked, &before, &held); err != nil {
 		return nil, nil, err
 	}
 	already := policy.Requester{Withheld: before}
@@ -377,25 +432,7 @@ func withhold(ctx context.Context, tx pgx.Tx, set *policy.Set, enrollmentID, req
 	}
 	var names []string
 	var ended []endedGrant
-	err := tx.QueryRow(ctx, `with withheld as (
-			insert into withheld_secrets (enrollment_id, name) select $1, unnest($4::text[])
-			on conflict do nothing
-			returning name
-		), ended as (
-			update grants g set revoked_at=now(), revoked_by=$2
-			where g.enrollment_id=$1 and g.revoked_at is null and `+grantUnexpired("g")+`
-			and exists (select 1 from request_secrets a where a.request_id=g.request_id and a.decision=$3 and a.name=any($5::text[]))
-			returning g.id, g.request_id
-		), audited as (
-			insert into audit (kind, enrollment_id, request_id, grant_id, actor, detail)
-			select 'grant.revoked', $1, e.request_id, e.id, $2, jsonb_build_object('withheld', (select jsonb_agg(a.name order by a.name)
-				from request_secrets a where a.request_id=e.request_id and a.decision=$3 and a.name=any($5::text[])))
-			from ended e
-			returning grant_id, request_id, detail
-		)
-		select coalesce((select jsonb_agg(name order by name) from withheld), '[]'::jsonb),
-			coalesce((select jsonb_agg(jsonb_build_object('grant', grant_id, 'request', request_id, 'detail', detail) order by grant_id) from audited), '[]'::jsonb)`,
-		enrollmentID, actor, policy.Automatic, fresh, covered).Scan(&names, &ended)
+	err := tx.QueryRow(ctx, withholdWriteQuery, enrollmentID, actor, policy.Automatic, fresh, covered).Scan(&names, &ended)
 	return names, ended, err
 }
 
@@ -451,7 +488,7 @@ func mayRevoke(login string, approver, operator *string, groups record.Groups, a
 // asks nothing: the operator's revoke stands on the operator's arm alone, and a login no arm admits
 // is refused whatever it is, so a group read that comes to admit login between this read and the
 // transaction's admits nothing unasked. A machine with no client of Dispatch asks nothing, and
-// every approver stands as before.
+// every approver stands as the grant names it.
 //
 // It fails open only while Dispatch does not answer (projectaccess.Unanswered: the read's bound or
 // deadline passing, a transport failure, a 408 or a 429, a gateway's 502, 503 or 504, one of
@@ -472,7 +509,9 @@ func mayRevoke(login string, approver, operator *string, groups record.Groups, a
 // one on a session that acts for no person (a service's pod, a person's pod BROKER_POD_OPERATORS no
 // longer maps, or a machine's own session: operatorOf) is ended through the broker by nobody until
 // Dispatch answers, and the way out meanwhile is cluster access (delete the pod). Each is the
-// *projectaccess.MemberKindUncheckable it returns.
+// *projectaccess.MemberKindUncheckable it returns. The read ends revokeReadReserve before the
+// request's deadline, or at approvesSecrets' own bound, whichever comes first, so the transaction
+// has its time after a read Dispatch did not answer.
 func (m *Machine) revokeApproves(ctx context.Context, login string, judged grantJudged) (approverStanding, error) {
 	if m.Projects == nil {
 		return approverStanding{approves: true}, nil
@@ -484,7 +523,9 @@ func (m *Machine) revokeApproves(ctx context.Context, login string, judged grant
 	if allowed, asOperator := mayRevoke(login, approver, judged.operator, m.Groups, true); !allowed || asOperator {
 		return approverStanding{}, nil
 	}
-	approves, err := m.approvesSecrets(projectaccess.AskedNow(ctx), login)
+	read, cancel := projectaccess.ReadContext(projectaccess.AskedNow(ctx), 0, revokeReadReserve)
+	approves, err := m.approvesSecrets(read, login)
+	cancel()
 	if err == nil {
 		return approvesAsReadBy(approves), nil
 	}
@@ -492,7 +533,7 @@ func (m *Machine) revokeApproves(ctx context.Context, login string, judged grant
 		return approverStanding{}, err
 	}
 	if ctx.Err() == nil {
-		slog.Warn(RevokeUncheckedMessage, "person", record.CanonicalLogin(login), "error", err)
+		m.logger().Warn(RevokeUncheckedMessage, "person", record.CanonicalLogin(login), "error", err)
 	}
 	return approverStanding{approves: true, unchecked: true}, nil
 }

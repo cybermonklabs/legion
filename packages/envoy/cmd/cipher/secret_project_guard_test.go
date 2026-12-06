@@ -7,7 +7,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
 // guarded is list, a requesters list ("" for none), with the project tags' rollback guard after it,
@@ -26,7 +27,7 @@ func guarded(list string) string {
 // without the guard: a google-service-account secret at agent tier names its one owner, and the
 // guard, which has no @, would otherwise read as a service listed below human tier.
 func TestCreateWritesTheRollbackGuardBesideAProjectTag(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:293); it signals the test process or changes its signal handling (main.onEachStore, main.useGCPIdentity, main.userinfoOf, (gcloudToken).Token, main.runGcloud, main.runRecorded, main.watchSignalsWhileGcloudRuns, signal.Notify at secret_gcp.go:558); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:385).
+	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		for _, c := range []struct {
 			name  string
@@ -41,8 +42,8 @@ func TestCreateWritesTheRollbackGuardBesideAProjectTag(t *testing.T) {
 			{"PLAIN_LISTED", []string{"--tier", "human", "--requesters", "ada@example.com"}, "v", "ada@example.com"},
 		} {
 			useStdin(t, c.value)
-			args := append([]string{"create", c.name, "--owner", "me"}, c.args...)
-			if _, stderr, code := runSecret(args...); code != 0 {
+			args := append([]string{"create", c.name, "--owner", "ada@example.com"}, c.args...)
+			if _, stderr, code := runSecretOn(t, store.stores(), args...); code != 0 {
 				t.Fatalf("%v: exit %d, stderr %q", args, code, stderr)
 			}
 			if got := store.tags(t, c.name)[policy.TagRequesters]; got != c.want {
@@ -50,7 +51,7 @@ func TestCreateWritesTheRollbackGuardBesideAProjectTag(t *testing.T) {
 			}
 		}
 		useStdin(t, "v")
-		if _, stderr, code := runSecret("create", "PLAIN_KEY", "--owner", "me", "--tier", "agent"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "create", "PLAIN_KEY", "--owner", "ada@example.com", "--tier", "agent"); code != 0 {
 			t.Fatalf("create with no project tag: exit %d, stderr %q", code, stderr)
 		}
 		if tags := store.tags(t, "PLAIN_KEY"); len(tags) != 2 {
@@ -66,12 +67,12 @@ func TestCreateWritesTheRollbackGuardBesideAProjectTag(t *testing.T) {
 // and keeps the guard, so the tag is written as the guard alone; beside another removal it is
 // refused before any write, since the guard's write is no removal and the two would be two calls.
 func TestRetagKeepsTheRollbackGuardWhileAProjectTagRemains(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:293); it signals the test process or changes its signal handling (main.onEachStore, main.useGCPIdentity, main.userinfoOf, (gcloudToken).Token, main.runGcloud, main.runRecorded, main.watchSignalsWhileGcloudRuns, signal.Notify at secret_gcp.go:558); it sets a package variable the package's other tests read (main.onEachStore, main.useAWS, awsClients set at secret_test.go:375).
+	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		store.put(t, "API_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman, policy.TagRequesters: "ada@example.com", policy.TagAdmin: policy.AdminTrue, policy.TagMaxGrant: "1h"}, "v1")
 		step := func(want string, args ...string) {
 			t.Helper()
-			if _, stderr, code := runSecret(append([]string{"retag", "API_KEY"}, args...)...); code != 0 {
+			if _, stderr, code := runSecretOn(t, store.stores(), append([]string{"retag", "API_KEY"}, args...)...); code != 0 {
 				t.Fatalf("retag %v: exit %d, stderr %q", args, code, stderr)
 			}
 			tags := store.tags(t, "API_KEY")
@@ -86,7 +87,7 @@ func TestRetagKeepsTheRollbackGuardWhileAProjectTagRemains(t *testing.T) {
 		step(guarded("ada@example.com"), "--project", "PRIV")
 		step(guarded("ada@example.com"), "--project-channels", "slack")
 		step(guarded("ada@example.com bob@example.com"), "--requesters", "bob@example.com ada@example.com")
-		_, stderr, code := runSecret("retag", "API_KEY", "--requesters", "none", "--admin", "none")
+		_, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--requesters", "none", "--admin", "none")
 		if code != exitUsageError || !strings.Contains(stderr, policy.RequestersRollbackGuard) {
 			t.Fatalf("retag --requesters none --admin none on a project's secret: exit %d stderr %q; want a usage error naming the guard", code, stderr)
 		}
@@ -108,10 +109,10 @@ func TestRetagKeepsTheRollbackGuardWhileAProjectTagRemains(t *testing.T) {
 // two writes, the removal and then the list's rewrite, in that order, so a failed second write
 // leaves the guard on a secret with no project tag, which no broker serves any differently.
 func TestRetagTakesTheGuardOutOfAListWithTheLastProjectTag(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.useAWS, t.Setenv at secret_test.go:372); it signals the test process or changes its signal handling (main.onEachStore, main.useGCPIdentity, main.userinfoOf, (gcloudToken).Token, main.runGcloud, main.runRecorded, main.watchSignalsWhileGcloudRuns, signal.Notify at secret_gcp.go:558); it sets a package variable the package's other tests read (main.useAWS, awsClients set at secret_test.go:375).
+	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		store.put(t, "LISTED_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman, policy.TagProject: "PRIV", policy.TagRequesters: guarded("ada@example.com")}, "v1")
-		stdout, stderr, code := runSecret("retag", "LISTED_KEY", "--project", "none")
+		stdout, stderr, code := runSecretOn(t, store.stores(), "retag", "LISTED_KEY", "--project", "none")
 		if code != 0 {
 			t.Fatalf("retag --project none: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 		}
@@ -121,14 +122,15 @@ func TestRetagTakesTheGuardOutOfAListWithTheLastProjectTag(t *testing.T) {
 		}
 	})
 	t.Run("aws write order", func(t *testing.T) {
-		listed := policytest.Secret("LISTED_KEY", "ada@example.com", policy.TierHuman, "v1")
+		listed := awstest.Secret("LISTED_KEY", "ada@example.com", policy.TierHuman, "v1")
 		listed.Tags[policy.TagProject] = "PRIV"
 		listed.Tags[policy.TagRequesters] = guarded("ada@example.com")
-		local := secrets.NewLocal(listed)
+		local := awstest.NewLocal(listed)
 		startSecretBroker(t, servedBy(local))
 		writes := &countingTagWrites{Local: local}
-		useAWS(t, writes, testAccount, adaSignIn)
-		if _, stderr, code := runSecret("retag", "LISTED_KEY", "--project", "none"); code != 0 {
+		stores := newTestStores(t)
+		awstest.Use(t, &stores.aws, writes, testAccount, adaSignIn)
+		if _, stderr, code := runSecretOn(t, stores, "retag", "LISTED_KEY", "--project", "none"); code != 0 {
 			t.Fatalf("retag --project none: exit %d, stderr %q", code, stderr)
 		}
 		if writes.untags != 1 || writes.tags != 1 {
@@ -138,10 +140,10 @@ func TestRetagTakesTheGuardOutOfAListWithTheLastProjectTag(t *testing.T) {
 		listed.Tags[policy.TagProject] = "PRIV"
 		listed.Tags[policy.TagRequesters] = guarded("ada@example.com")
 		local.Put(listed)
-		if _, _, code := runSecret("retag", "LISTED_KEY", "--project", "none"); code != 1 {
+		if _, _, code := runSecretOn(t, stores, "retag", "LISTED_KEY", "--project", "none"); code != 1 {
 			t.Fatalf("retag --project none with UntagResource refused: exit %d, want 1", code)
 		}
-		if tags := secrets.TagMap(describe(t, local, "LISTED_KEY").Tags); tags[policy.TagProject] != "PRIV" || tags[policy.TagRequesters] != guarded("ada@example.com") {
+		if tags := aws.TagMap(describe(t, local, "LISTED_KEY").Tags); tags[policy.TagProject] != "PRIV" || tags[policy.TagRequesters] != guarded("ada@example.com") {
 			t.Fatalf("a refused removal left tags %v, want the project and the guard as they were", tags)
 		}
 	})
@@ -162,65 +164,66 @@ func TestTheGuardIsNoRequesterACommandCanName(t *testing.T) {
 // and field of its own, so a census of the store finds every secret carrying a project tag
 // without it.
 func TestShowPrintsRequestersWithoutTheGuard(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.useAWS, t.Setenv at secret_test.go:372); it sets a package variable the package's other tests read (main.useAWS, awsClients set at secret_test.go:375).
-	guardedKey := policytest.Secret("GUARDED_KEY", "ada@example.com", policy.TierHuman, "v1")
-	guardedKey.Tags[policy.TagProject] = "PRIV"
-	guardedKey.Tags[policy.TagRequesters] = guarded("ada@example.com")
-	bare := policytest.Secret("BARE_KEY", "ada@example.com", policy.TierAgent, "v1")
-	bare.Tags[policy.TagProject] = "PRIV"
-	local := secrets.NewLocal(guardedKey, bare)
-	startSecretBroker(t, servedBy(local))
-	useAWS(t, local, testAccount, adaSignIn)
-	for _, c := range []struct {
-		name, requesters, line string
-		guard                  bool
-	}{
-		{"GUARDED_KEY", "ada@example.com", "yes", true},
-		{"BARE_KEY", "-", "-", false},
-	} {
-		stdout, stderr, code := runSecret("show", c.name)
-		if code != 0 {
-			t.Fatalf("show %s: exit %d, stderr %q", c.name, code, stderr)
-		}
-		for _, want := range []string{"\nrequesters: " + c.requesters + "\n", "\nrollback_guard: " + c.line + "\n"} {
-			if !strings.Contains(stdout, want) {
-				t.Errorf("show %s stdout %q must contain %q", c.name, stdout, want)
+	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
+		guardedTags := ownerTier("ada@example.com", policy.TierHuman)
+		guardedTags[policy.TagProject] = "PRIV"
+		guardedTags[policy.TagRequesters] = guarded("ada@example.com")
+		store.put(t, "GUARDED_KEY", guardedTags, "v1")
+		bareTags := ownerTier("ada@example.com", policy.TierAgent)
+		bareTags[policy.TagProject] = "PRIV"
+		store.put(t, "BARE_KEY", bareTags, "v1")
+		for _, c := range []struct {
+			name, requesters, line string
+			guard                  bool
+		}{
+			{"GUARDED_KEY", "ada@example.com", "yes", true},
+			{"BARE_KEY", "-", "-", false},
+		} {
+			stdout, stderr, code := runSecretOn(t, store.stores(), "show", c.name)
+			if code != 0 {
+				t.Fatalf("show %s: exit %d, stderr %q", c.name, code, stderr)
+			}
+			for _, want := range []string{"\nrequesters: " + c.requesters + "\n", "\nrollback_guard: " + c.line + "\n"} {
+				if !strings.Contains(stdout, want) {
+					t.Errorf("show %s stdout %q must contain %q", c.name, stdout, want)
+				}
+			}
+			jsonOut, stderr, code := runSecretOn(t, store.stores(), "show", c.name, "--json")
+			if code != 0 {
+				t.Fatalf("show %s --json: exit %d, stderr %q", c.name, code, stderr)
+			}
+			var view struct {
+				Requesters    string `json:"requesters"`
+				RollbackGuard *bool  `json:"rollback_guard"`
+			}
+			if err := json.Unmarshal([]byte(jsonOut), &view); err != nil {
+				t.Fatalf("show %s --json: %v: %s", c.name, err, jsonOut)
+			}
+			if want := strings.TrimPrefix(c.requesters, "-"); view.Requesters != want || view.RollbackGuard == nil || *view.RollbackGuard != c.guard {
+				t.Errorf("show %s --json = %s; want requesters %q and rollback_guard %v", c.name, jsonOut, want, c.guard)
 			}
 		}
-		jsonOut, stderr, code := runSecret("show", c.name, "--json")
+		stdout, stderr, code := runSecretOn(t, store.stores(), "list", "--json")
 		if code != 0 {
-			t.Fatalf("show %s --json: exit %d, stderr %q", c.name, code, stderr)
+			t.Fatalf("list --json: exit %d, stderr %q", code, stderr)
 		}
-		var view struct {
-			Requesters    string `json:"requesters"`
-			RollbackGuard *bool  `json:"rollback_guard"`
+		var views []struct {
+			Name          string  `json:"name"`
+			Project       *string `json:"project"`
+			RollbackGuard bool    `json:"rollback_guard"`
 		}
-		if err := json.Unmarshal([]byte(jsonOut), &view); err != nil {
-			t.Fatalf("show %s --json: %v: %s", c.name, err, jsonOut)
+		if err := json.Unmarshal([]byte(stdout), &views); err != nil {
+			t.Fatalf("list --json: %v: %s", err, stdout)
 		}
-		if want := strings.TrimPrefix(c.requesters, "-"); view.Requesters != want || view.RollbackGuard == nil || *view.RollbackGuard != c.guard {
-			t.Errorf("show %s --json = %s; want requesters %q and rollback_guard %v", c.name, jsonOut, want, c.guard)
+		unguarded := 0
+		for _, v := range views {
+			if v.Project != nil && !v.RollbackGuard {
+				unguarded++
+			}
 		}
-	}
-	stdout, stderr, code := runSecret("list", "--json")
-	if code != 0 {
-		t.Fatalf("list --json: exit %d, stderr %q", code, stderr)
-	}
-	var views []struct {
-		Name          string  `json:"name"`
-		Project       *string `json:"project"`
-		RollbackGuard bool    `json:"rollback_guard"`
-	}
-	if err := json.Unmarshal([]byte(stdout), &views); err != nil {
-		t.Fatalf("list --json: %v: %s", err, stdout)
-	}
-	unguarded := 0
-	for _, v := range views {
-		if v.Project != nil && !v.RollbackGuard {
-			unguarded++
+		if len(views) != 2 || unguarded != 1 {
+			t.Fatalf("list --json = %s; want two rows and one project secret without the guard", stdout)
 		}
-	}
-	if len(views) != 2 || unguarded != 1 {
-		t.Fatalf("list --json = %s; want two rows and one project secret without the guard", stdout)
-	}
+	})
 }

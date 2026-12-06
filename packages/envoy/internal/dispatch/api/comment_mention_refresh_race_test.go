@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -23,20 +24,31 @@ import (
 // A refresh whose statement has committed but whose result is not yet recorded loses to a keyed
 // repeat that claims the same queued attempt anew in that gap: the sender must end up holding the
 // repeat's claim, the one the row carries, so its next refresh writes the row again and the
-// attempt does not lapse into the delivery sweep's hands.
+// attempt does not lapse into the delivery sweep's hands. The repeat's claim is the database's
+// now() when it writes it, and past the claim the refresh just wrote, so it is not that claim; it
+// is in the past at the next refresh, on a claim lease that outlasts the row (lapsedStore), so
+// that refresh finds it live however long the row takes, since a refresh writes only a live claim,
+// and a refresh that judged a claim lapsed as soon as it was written
+// leaves it as it is. That next refresh is read as a claim a statement wrote at or after a moment
+// of the database's clock read before it (databaseNow), so the verdict rides on no clock moving.
+// The server's clock and the sender's claim refresh are held (clocktest.Held,
+// withMentionClaimRefreshOn): no window of the listener client's ends the stalled send before the
+// row releases it, and the only refreshes that run are the two the row makes.
 func TestARefreshThatLosesToAKeyedRepeatKeepsTheRepeatsClaim(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
+	lapsed, _ := lapsedStore(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: 30 * time.Second,
+		store: lapsed, envoyURL: listener.URL, clock: clock,
 	})
-	withMentionClaimRefresh(t, served, time.Hour)
+	withMentionClaimRefreshOn(t, served, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "A refresh racing a repeat", "before")
 	reached, release := state.stall("s1")
 	defer release()
 
 	postMentionOfS1(t, handler, issue.Key, "first")
-	<-reached
+	testwait.Receive(t, "the first comment's send to reach the listener, which stalls it", reached)
 	keyed := map[string]any{"body": "second", "mentions": []map[string]any{{"target": "session:s1"}}}
 	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	queued := decodeMentionedComment(t,
@@ -46,25 +58,27 @@ func TestARefreshThatLosesToAKeyedRepeatKeepsTheRepeatsClaim(t *testing.T) {
 	}
 
 	// The refresh's statement commits, then the keyed repeat claims the attempt anew, then the
-	// refresh records what its statement returned.
+	// refresh records what its statement returned. The refresh names the attempt of the send in
+	// flight too, so the repeated one is picked out by its key.
 	sender := served.mentions
+	repeated := mentionKey{comment: queued, target: "session:s1", attempt: 1}
 	realRefresh := sender.refresh
-	sender.refresh = func(ctx context.Context, queued []mentionClaim) ([]mentionClaim, error) {
-		refreshed, err := realRefresh(ctx, queued)
-		time.Sleep(20 * time.Millisecond)
+	sender.refresh = func(ctx context.Context, claims []mentionClaim) ([]mentionClaim, error) {
+		refreshed, err := realRefresh(ctx, claims)
 		// What queueLocked records for a keyed repeat that claimed the attempt anew: a newer
-		// claim on the row and the same claim in the sender's map.
+		// claim on the row and the same claim in the sender's map. It is the database's now(),
+		// past the claim the refresh just wrote on the row, so it is not that claim.
 		var newer time.Time
 		if err := database.Pool.QueryRow(context.Background(), `
-			update comment_deliveries set claimed_at = now()
-			where comment_id = $1 and target = 'session:s1' and state = 'pending' returning claimed_at
-		`, queued[0].key.comment).Scan(&newer); err != nil {
+			update comment_deliveries set claimed_at = greatest(now(), claimed_at + interval '1 microsecond')
+			where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' returning claimed_at
+		`, repeated.comment, repeated.target, repeated.attempt).Scan(&newer); err != nil {
 			t.Errorf("write the newer claim: %v", err)
 		}
 		sender.mu.Lock()
-		state := sender.held[queued[0].key]
+		state := sender.held[repeated]
 		state.claimed = newer
-		sender.held[queued[0].key] = state
+		sender.held[repeated] = state
 		sender.mu.Unlock()
 		return refreshed, err
 	}
@@ -84,10 +98,11 @@ func TestARefreshThatLosesToAKeyedRepeatKeepsTheRepeatsClaim(t *testing.T) {
 		t.Fatalf("the sender holds claim %v for the queued attempt, the row carries %v: the refresh recorded its "+
 			"own result over the repeat's claim", held, row)
 	}
+	since := databaseNow(t, database.Pool)
 	sender.refreshHeldClaims(context.Background())
-	if again := attemptClaimedAt(t, database, queued, "session:s1"); !again.After(row) {
-		t.Fatalf("the claim on the queued attempt is still %v after the next refresh, want it written again: "+
-			"left alone it lapses a lease later and the sweep may send it out of order", again)
+	if again := attemptClaimedAt(t, database, queued, "session:s1"); again.Equal(row) || again.Before(since) {
+		t.Fatalf("the claim on the queued attempt is %v after the next refresh, want it written again, at or after %v: "+
+			"left alone it lapses a lease later and the sweep may send it out of order", again, since)
 	}
 	release()
 	if sent := settledCommentDeliveries(t, database, queued); len(sent) != 1 || !allSent(sent) {
@@ -102,7 +117,12 @@ func TestARefreshThatLosesToAKeyedRepeatKeepsTheRepeatsClaim(t *testing.T) {
 // lapses with the send still parked, the lane's own send is then refused as another sender's,
 // and the issue's next mention reaches the session first (TestTheMentionSenderClaimModel finds
 // all three). The send, the refresh and the rule are the server's own, on the database; only
-// their order is the test's. The control row runs the refresh while the send is parked.
+// their order is the test's. The control row runs the refresh while the send is parked. Each
+// refresh judges a claim a statement of the row wrote, in the past by then, on a claim lease that
+// outlasts the row (lapsedStore), so it finds that claim live however long the row took since it
+// was written, and a refresh that judged a claim lapsed as soon as it was written writes nothing.
+// The last refresh is read as a claim a statement wrote at or after a moment of the database's
+// clock read before it.
 func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -113,15 +133,25 @@ func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *test
 		{name: "the refresh runs while the parked send's try is in flight", across: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			listener, _ := newMentionListener(t)
+			clock := clocktest.Held()
+			listener, _ := newMentionListenerOn(t, clock.Now)
+			lapsed, _ := lapsedStore(t)
+			// The server's clock is held (clocktest.Held): the listener answers every call of the
+			// row at once, and the sender's park timers are the row's own (sender.after).
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true,
+				store: lapsed, envoyURL: listener.URL, clock: clock,
+				outboxPublishes: true,
 			})
-			served.mentions.wait()
+			joinRegisteredMentions(t, served)
 			var gated atomic.Bool
-			refreshEntered, refreshGo := make(chan struct{}), make(chan struct{})
-			tryEntered, tryGo := make(chan struct{}), make(chan struct{})
-			sender := newMentionSender(served.lifetime, time.Hour,
+			// The gated refresh and try each wait on their release until the row lets them go; the
+			// server's cleanup lets both go first (heldUntilReleased, releaseHeld), so a row that
+			// fails while either is held fails by name rather than leave it waiting.
+			refreshGo, letRefreshGo := heldUntilReleased(t)
+			tryGo, letTryGo := heldUntilReleased(t)
+			refreshEntered, tryEntered := make(chan struct{}), make(chan struct{})
+			// Its claim refresh runs on a fake no one moves: the only refreshes are the row's.
+			sender := newMentionSenderOnHeld(served.lifetime,
 				func(ctx context.Context, item mentionSend) (mentionSend, bool) {
 					if item.heldFor != "" && gated.Load() {
 						tryEntered <- struct{}{}
@@ -148,7 +178,7 @@ func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *test
 			// rule alone.
 			issue := createInteractionIssue(t, handler, "TEST", "A refresh across a parked send's try", "before")
 			comment := postMentionOfS1(t, handler, issue.Key, "the parked one")
-			unpark := <-timers
+			unpark := testwait.Receive(t, "the parked send's park timer", timers)
 			if tc.across {
 				gated.Store(true)
 				refreshed := make(chan struct{})
@@ -156,18 +186,19 @@ func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *test
 					sender.refreshHeldClaims(context.Background())
 					close(refreshed)
 				}()
-				<-refreshEntered // the refresh holds its snapshot, the parked send in it
+				// The refresh holds its snapshot, the parked send in it.
+				testwait.Receive(t, "the refresh to take its snapshot", refreshEntered)
 				go unpark()
-				<-tryEntered // the lane has started the send's try
-				close(refreshGo)
-				<-refreshed // the refresh wrote the row and recorded what it wrote
+				testwait.Receive(t, "the lane to start the parked send's try", tryEntered)
+				letRefreshGo()
+				testwait.Receive(t, "the refresh to write the row and record what it wrote", refreshed)
 				gated.Store(false)
-				close(tryGo) // the try reads the rule alone and parks again
+				letTryGo() // the try reads the rule alone and parks again
 			} else {
 				sender.refreshHeldClaims(context.Background())
 				go unpark()
 			}
-			<-timers
+			testwait.Receive(t, "the send's park timer once its try read the rule alone", timers)
 
 			key := mentionKey{comment: comment, target: "session:s1", attempt: 1}
 			sender.mu.Lock()
@@ -180,9 +211,12 @@ func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *test
 				t.Fatalf("the sender records the parked send's claim as %v (held %t) while its row carries %v: the refresh writes only a row that carries the claim the sender records, so this one is never written again and lapses with the send still parked",
 					recorded, holds, row)
 			}
+			// The next refresh judges the claim the row carries, written in the past, on the row's
+			// own lease, so it finds it live however long the row took since it was written.
+			since := databaseNow(t, database.Pool)
 			sender.refreshHeldClaims(context.Background())
-			if again := attemptClaimedAt(t, database, comment, "session:s1"); !again.After(row) {
-				t.Fatalf("the parked send's claim is still %v after the next refresh, want it written again", again)
+			if again := attemptClaimedAt(t, database, comment, "session:s1"); again.Equal(row) || again.Before(since) {
+				t.Fatalf("the parked send's claim is %v after the next refresh, want it written again, at or after %v", again, since)
 			}
 		})
 	}
@@ -273,7 +307,14 @@ func lockCaller() string {
 // sender recording the claim the row carries: its refreshes go on writing the row through a
 // lease, the delivery sweep finds the attempt held, and s1 takes the parked comment before the
 // one posted after it. The send, the refreshes and the rule are the server's own, on the
-// database. The control row runs the refresh after the park alone.
+// database. The control row runs the refresh after the park alone. Before each of the lease's
+// refreshes the row moves the claim back on the database's clock, on its row and in the sender's
+// record alike (ageClaimAndRecord), by three of the four spans of the row's time left that its own
+// lease is (lapsedStore, claimAgeLiveThroughTheRun): the claim is then a span short of the lease,
+// so the refresh finds it live however long the row takes, and a refresh that judged it on half
+// the lease or a quarter of it writes nothing and fails the row. The sweep judges the claim the
+// last refresh wrote, in the past by then, on that same lease, so a sweep that judged a claim
+// lapsed as soon as it was written fails the row too.
 //
 // The last row lands the refresh in the window's last step: the try has answered and serve has
 // gone on to park, which waits at the sender's lock (parkGate) while the refresh runs, a refresh
@@ -296,18 +337,23 @@ func TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPar
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			listener, state := newMentionListener(t)
+			clock := clocktest.Held()
+			listener, state := newMentionListenerOn(t, clock.Now)
+			lapsed, lapse := lapsedStore(t)
+			// The server's clock is held (clocktest.Held): the listener answers every call of the
+			// row at once, and the sender's park timers are the row's own (sender.after).
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true,
+				store: lapsed, envoyURL: listener.URL, clock: clock,
+				outboxPublishes: true,
 			})
-			served.mentions.wait()
+			joinRegisteredMentions(t, served)
 			var lose, refreshed atomic.Bool
 			// unsureDuring is whether the lost refresh left the claim unsure while the try was in
 			// flight; park's timer, which the test receives, orders its write before the read.
 			var unsureDuring bool
 			gate := newParkGate(t)
 			var sender *mentionSender
-			sender = newMentionSender(served.lifetime, time.Hour,
+			sender = newMentionSenderOnHeld(served.lifetime,
 				func(ctx context.Context, item mentionSend) (mentionSend, bool) {
 					again, waits := served.sendCommentMention(ctx, item)
 					if (tc.during || tc.between) && item.heldFor == "" && refreshed.CompareAndSwap(false, true) {
@@ -332,7 +378,7 @@ func TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPar
 				},
 				served.rereadMentionClaims, served.releaseMentionClaims)
 			// No goroutine of the sender's takes its lock before a send is queued: keepClaims's
-			// first refresh is an hour away.
+			// refreshes run on a fake no one moves (clocktest.Held), so none comes.
 			sender.mu = gate
 			timers := make(chan func(), 4)
 			sender.mu.Lock()
@@ -353,7 +399,7 @@ func TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPar
 					recorded, unsure, attemptClaimedAt(t, database, a1, "session:s1"))
 				gate.release()
 			}
-			unpark := <-timers
+			unpark := testwait.Receive(t, "A-1's park timer", timers)
 			if (tc.during || tc.between) && !unsureDuring {
 				t.Fatal("the refresh whose answer was lost during the try left A-1's claim known: the case is not the one under test")
 			}
@@ -366,12 +412,28 @@ func TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPar
 					recorded, unsure, row)
 			}
 
-			// A lease passes, the sender's refresh running every third of it as keepClaims runs
-			// it, and the attempt is old enough to be owed: the sweep must find it held.
+			// More than two leases pass, the claim aging three quarters of a lease before each of
+			// three refreshes (claimAgeLiveThroughTheRun), on its row and in the sender's record
+			// alike, as that long with no statement on the row leaves it, and the attempt is old
+			// enough to be owed: each refresh must find the claim live and write the row again, and
+			// the sweep must then find the attempt held. Each refresh is read as one that wrote the
+			// row at or after a moment of the database's clock read before it. A record left behind
+			// its row, or a refresh that judged the aged claim on half the lease or less, makes that
+			// refresh write nothing, and the step finds the row still carrying the claim it carried
+			// before.
+			age := claimAgeLiveThroughTheRun(lapse)
 			ageAttempts(t, database, a1)
-			for _, step := range []time.Duration{20 * time.Second, 20 * time.Second, 21 * time.Second} {
-				ageClaimAndRecord(t, database, sender, key, step)
+			for step := range 3 {
+				ageClaimAndRecord(t, database, sender, key, age)
+				before := attemptClaimedAt(t, database, a1, "session:s1")
+				since := databaseNow(t, database.Pool)
 				sender.refreshHeldClaims(ctx)
+				recorded, unsure := recordedClaim(sender, key)
+				row := attemptClaimedAt(t, database, a1, "session:s1")
+				if row.Equal(before) || row.Before(since) || unsure || !recorded.Equal(row) {
+					t.Fatalf("refresh %d of the lease left A-1's row at %v and the sender recording %v (unsure %t), want the row written again at or after %v and the record at it: a claim no refresh writes lapses with the send still parked",
+						step+1, row, recorded, unsure, since)
+				}
 			}
 			owed, err := served.owedDeliveries(ctx)
 			if err != nil {
@@ -379,7 +441,7 @@ func TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPar
 			}
 			for _, delivery := range owed {
 				if delivery.commentID == a1 {
-					t.Fatalf("a lease on, the delivery sweep finds A-1 owed while the sender holds it parked: its claim lapsed (row %v)",
+					t.Fatalf("a lease on, the delivery sweep finds A-1 owed while the sender holds it parked under a live claim (row %v)",
 						attemptClaimedAt(t, database, a1, "session:s1"))
 				}
 			}
@@ -419,17 +481,26 @@ func TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			listener, state := newMentionListener(t)
+			clock := clocktest.Held()
+			listener, state := newMentionListenerOn(t, clock.Now)
+			// The server's clock is held (clocktest.Held): the listener answers every call of the
+			// row at once, and the sender's park timers are the row's own (sender.after).
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true,
+				envoyURL: listener.URL, clock: clock, outboxPublishes: true,
 			})
-			served.mentions.wait()
+			joinRegisteredMentions(t, served)
 			var gated atomic.Bool
-			tryEntered, tryGo := make(chan struct{}), make(chan struct{})
+			// The gated try waits on tryGo until the row lets it go; the server's cleanup lets it go
+			// first (heldUntilReleased, releaseHeld), so a row that fails while the try is held fails
+			// by name rather than leave it waiting.
+			tryGo, letTryGo := heldUntilReleased(t)
+			tryEntered := make(chan struct{})
 			// tried is the claim each try of the parked send carried, in order.
 			var mu sync.Mutex
 			var tried []time.Time
-			sender := newMentionSender(served.lifetime, time.Hour,
+			// Its claim refresh runs on a fake no one moves: nothing writes the parked send's claim
+			// again but what the row runs.
+			sender := newMentionSenderOnHeld(served.lifetime,
 				func(ctx context.Context, item mentionSend) (mentionSend, bool) {
 					if item.heldFor != "" {
 						mu.Lock()
@@ -453,7 +524,7 @@ func TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim(t *testing.T) {
 			// parks under the claim its first try took, its timer left to the test.
 			issue := createInteractionIssue(t, handler, "TEST", "A hand-off during a try", "before")
 			comment := postMentionOfS1(t, handler, issue.Key, "the parked one")
-			unpark := <-timers
+			unpark := testwait.Receive(t, "the parked send's park timer", timers)
 			key := mentionKey{comment: comment, target: "session:s1", attempt: 1}
 			// A lease and a second with no refresh: the claim the send parked under lapsed, on
 			// its row and in the sender's record alike, and the attempt is old enough to be owed.
@@ -463,7 +534,8 @@ func TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim(t *testing.T) {
 
 			gated.Store(true)
 			go unpark()
-			<-tryEntered // the lane has started the send's try, carrying the lapsed claim
+			// The lane has started the send's try, carrying the lapsed claim.
+			testwait.Receive(t, "the lane to start the parked send's try", tryEntered)
 			want := []time.Time{parked}
 			if tc.handOff {
 				owed, err := served.owedDeliveries(ctx)
@@ -490,9 +562,10 @@ func TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim(t *testing.T) {
 				want = append(want, handedOver)
 				publishIssueEvents(t, database, issue.Key)
 			}
-			close(tryGo)
+			letTryGo()
 			if !tc.handOff {
-				unpark = <-timers // the try read the rule alone, waited and parked again
+				// The try read the rule alone, waited and parked again.
+				unpark = testwait.Receive(t, "the send's park timer once its try read the rule alone", timers)
 				recorded, unsure := recordedClaim(sender, key)
 				row := attemptClaimedAt(t, database, comment, "session:s1")
 				t.Logf("parked again: the sender records %v (unsure %t), the row carries %v", recorded, unsure, row)
@@ -549,11 +622,15 @@ func TestAHandOffAfterTheRetryCheckIsNotDropped(t *testing.T) {
 			var sender *mentionSender
 			first := time.Now().Add(-30 * time.Second)
 			sweeps := time.Now()
+			// The sender stamps and judges a held send's wait on its own clock (sendClock), here a
+			// fake no one moves, which the wait's start is read off too: reportLate finds the send
+			// waited two minutes, past heldWarnAfter, with no clock moving.
+			senderClock := fakeMentionClock()
 			item := mentionSend{
 				comment: model.Comment{ID: "a-first", IssueKey: new("A-1")}, mention: ResolvedMention{Target: "session:s1"},
 				attempt: 1, claimed: first,
 				// A send the delivery sweep handed over once before (held.send): it waited.
-				heldFor: "s1", heldBy: model.MentionCopyHolder{EventID: 7}, heldSince: time.Now().Add(-2 * time.Minute),
+				heldFor: "s1", heldBy: model.MentionCopyHolder{EventID: 7}, heldSince: senderClock.Now().Add(-2 * time.Minute),
 			}
 			handOff := item
 			handOff.claimed = sweeps
@@ -572,7 +649,8 @@ func TestAHandOffAfterTheRetryCheckIsNotDropped(t *testing.T) {
 			var mu sync.Mutex
 			var tried []time.Time
 			triedHandOff := make(chan struct{}, 1)
-			sender = newMentionSender(lifetime, time.Hour,
+			// Its claim refresh runs on a fake no one moves, so none comes.
+			sender = newMentionSenderOnHeld(lifetime,
 				func(_ context.Context, try mentionSend) (mentionSend, bool) {
 					mu.Lock()
 					tried = append(tried, try.claimed)
@@ -595,12 +673,10 @@ func TestAHandOffAfterTheRetryCheckIsNotDropped(t *testing.T) {
 			// goroutines are joined before the next subtest starts: its claim keeper would otherwise
 			// outlive the subtest. The stop and the join below run first on the passing path, so
 			// the tries are read once nothing can add one; a second stop and join do nothing.
-			t.Cleanup(func() {
-				stop()
-				sender.wait()
-			})
+			t.Cleanup(func() { stopMentionSender(t, stop, sender) })
 			sender.mu.Lock()
 			sender.heldWarnAfter = time.Nanosecond
+			sender.clock = senderClock
 			sender.mu.Unlock()
 			sender.enqueue(context.Background(), item)
 			holds := func() bool {
@@ -618,8 +694,7 @@ func TestAHandOffAfterTheRetryCheckIsNotDropped(t *testing.T) {
 				}
 			})
 			held := holds()
-			stop()
-			sender.wait()
+			stopMentionSender(t, stop, sender)
 			mu.Lock()
 			defer mu.Unlock()
 			t.Logf("handed off %t; tries carried %v; hand-off claim %v; sender still holds the key %t", handedOff.Load(),

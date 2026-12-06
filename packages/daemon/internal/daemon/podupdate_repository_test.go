@@ -438,13 +438,14 @@ func TestAPodGoneAfterASecondCorrectionNamesThePodsRepositoryAndTheRecordsNow(t 
 }
 
 // A correction can land while a round that another drift opened runs. The round here opens for
-// the image alone, over a pod built from podUpdateRepo while the record still holds that
-// repository, and Dispatch moves the issue to podUpdateCorrectedRepo before the pod goes. The
-// round records the repository its pod was built from at its open, whatever drift opened it
-// (supervise.Claim.UpdateRepository), so the message on the gone pod still names the issue branch
-// of podUpdateRepo, and on a kept volume its workspace, and names podUpdateCorrectedRepo as the
-// new pod's origin. Its reasons name the image alone: a round's terms are fixed at its open.
-func TestACorrectionWhileAnImageRoundRunsNamesThePodsRepositoryWhenThePodGoes(t *testing.T) {
+// the account alone (podUpdateDrift, a drift that breaks the pod), over a pod built from
+// podUpdateRepo while the record still holds that repository, and Dispatch moves the issue to
+// podUpdateCorrectedRepo before the pod goes. The round records the repository its pod was built
+// from at its open, whatever drift opened it (supervise.Claim.UpdateRepository), so the message on
+// the gone pod still names the issue branch of podUpdateRepo, and on a kept volume its workspace,
+// and names podUpdateCorrectedRepo as the new pod's origin. Its reasons name the account alone: a
+// round's terms are fixed at its open.
+func TestACorrectionWhileAnAccountRoundRunsNamesThePodsRepositoryWhenThePodGoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -465,9 +466,9 @@ func TestACorrectionWhileAnImageRoundRunsNamesThePodsRepositoryWhenThePodGoes(t 
 			rig.tick()
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 				c := rig.awaitRound(role, podUpdateRound)
-				if c.UpdateReasons != podUpdateDrift || c.UpdateRepository != ghrepo.MustParse(podUpdateRepo) {
+				if want := recordedReasons(podUpdateDrift); c.UpdateReasons != want || c.UpdateRepository != ghrepo.MustParse(podUpdateRepo) {
 					t.Errorf("the %s's round records the reasons %q and the repository %q, want %q and %s, its pod's",
-						role, c.UpdateReasons, c.UpdateRepository, podUpdateDrift, podUpdateRepo)
+						role, c.UpdateReasons, c.UpdateRepository, want, podUpdateRepo)
 				}
 			}
 			rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
@@ -478,7 +479,7 @@ func TestACorrectionWhileAnImageRoundRunsNamesThePodsRepositoryWhenThePodGoes(t 
 			if len(messages) != 1 {
 				t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
 			}
-			if want := implementerLostWith(podUpdateDrift, tc.disk, pushedMovedTo(podUpdateCorrectedRepo)); messages[0] != want {
+			if want := implementerLostWith(recordedReasons(podUpdateDrift), tc.disk, pushedMovedTo(podUpdateCorrectedRepo)); messages[0] != want {
 				t.Fatalf("the message on the issue =\n%s\nwant\n%s", messages[0], want)
 			}
 		})
@@ -511,9 +512,9 @@ func TestARoundOpensOnlyOnATickThatReadThePodsRepository(t *testing.T) {
 	rig.tick()
 	for _, role := range roles {
 		c := rig.awaitRound(role, podUpdateRound)
-		if c.UpdateReasons != podUpdateDrift || c.UpdateRepository != ghrepo.MustParse(podUpdateRepo) {
+		if want := recordedReasons(podUpdateDrift); c.UpdateReasons != want || c.UpdateRepository != ghrepo.MustParse(podUpdateRepo) {
 			t.Errorf("the %s's round records the reasons %q and the repository %q, want %q and %s, its pod's",
-				role, c.UpdateReasons, c.UpdateRepository, podUpdateDrift, podUpdateRepo)
+				role, c.UpdateReasons, c.UpdateRepository, want, podUpdateRepo)
 		}
 	}
 }
@@ -726,8 +727,9 @@ func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing
 // what the replacement took, naming that work by podUpdateRepo, the pod's repository, and sending
 // each role to that repository's issue branch, with podUpdateCorrectedRepo as the new pod's
 // origin. Over a clean read nobody is told. The control is the same read that finds work under a
-// round over a drift the roles can keep working under, podUpdateDrift alone: that round keeps the
-// pod and replaces nothing.
+// round that does not break the pod, the one the project's controller asks for
+// (requestedPodUpdateReasons), since no drift the roles keep working under opens a round
+// (dispatch://INFRA-4754): that round keeps the pod and replaces nothing.
 func TestARepositoryCorrectionReplacesThePodWhateverItsReadFinds(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
@@ -735,7 +737,7 @@ func TestARepositoryCorrectionReplacesThePodWhateverItsReadFinds(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// corrected is whether Dispatch moved the issue to podUpdateCorrectedRepo, which opens the
-		// round; otherwise the round is over podUpdateDrift alone. work is what the read finds.
+		// round; otherwise the project's controller asks for the round. work is what the read finds.
 		corrected bool
 		work      runtime.WorkspaceWork
 		// replaced and told are whether the pod is replaced and whether the architect is told.
@@ -743,7 +745,7 @@ func TestARepositoryCorrectionReplacesThePodWhateverItsReadFinds(t *testing.T) {
 	}{
 		{"a correction over a read that finds work", true, roundUnpushed, true, true},
 		{"a correction over a clean read", true, roundClean, true, false},
-		{"control: an image drift over a read that finds work", false, roundUnpushed, false, false},
+		{"control: the controller's round over a read that finds work", false, roundUnpushed, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -751,7 +753,7 @@ func TestARepositoryCorrectionReplacesThePodWhateverItsReadFinds(t *testing.T) {
 			if tc.corrected {
 				rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
 			} else {
-				rig.drifts(podUpdateDrift)
+				newPodUpdateRoute(t, rig.s, rig.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
 			}
 			rig.tick()
 			for _, role := range roles {
@@ -768,7 +770,7 @@ func TestARepositoryCorrectionReplacesThePodWhateverItsReadFinds(t *testing.T) {
 					rig.awaitSwept(role, "its round to end with the pod kept", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 				}
 				if replaced := rig.replacements(); len(replaced) != 0 {
-					t.Fatalf("the pod was replaced %d times, want none: the round over a drift the roles keep working under kept it", len(replaced))
+					t.Fatalf("the pod was replaced %d times, want none: the controller's round, which does not break the pod, kept it", len(replaced))
 				}
 				if reason, _ := rig.keptReason(); reason == "" {
 					t.Fatalf("the issue holds no decline row, want the pod kept for the work its read found")

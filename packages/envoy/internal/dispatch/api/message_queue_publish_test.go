@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,6 +27,86 @@ import (
 // does - is queued by Dispatch itself. Dispatch publishes on that session's own subject the
 // envelope the listener's send route would have stored and records the attempt queued, as the
 // listener's own queueing of a stopped session's message is recorded (delivery_queued_test.go).
+
+// newFixedStartFake returns a fake clock that stands still until a test moves it, starting from a
+// fixed moment. Use it for rows where nothing stamped from the clock is compared with the
+// database's now(), so a test can name each armed deadline exactly without wall-clock drift.
+func newFixedStartFake() *clocktest.Fake {
+	return clocktest.New(time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC))
+}
+
+// newTakeOverWindowServer starts a test server on a fixed-start fake clock with the production
+// listenerTakeoverWindow, returning the fake beside newTestServer's results so callers of
+// answerAfterTakeoverWindow and awaitBackoff always run the window those helpers expect.
+func newTakeOverWindowServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *clocktest.Fake) {
+	t.Helper()
+	fake := newFixedStartFake()
+	options.clock = fake
+	options.takeoverWindow = listenerTakeoverWindow
+	handler, database, deps := newTestServer(t, options)
+	return handler, database, deps, fake
+}
+
+// requireCreatedMessage fails t unless response is a 201 for a created message, and answers the
+// message it holds: createIssueMessage's check, for a create run off the test goroutine.
+func requireCreatedMessage(t *testing.T, response *httptest.ResponseRecorder) model.Message {
+	t.Helper()
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create message: status=%d body=%s", response.Code, response.Body.String())
+	}
+	return decodeBody[model.Message](t, response)
+}
+
+// awaitBackoff waits until the sender's retry backoff for at is armed on fake, failing at once if
+// answered delivers an early response inside listenerTakeoverWindow. Each backoff is at most
+// takeoverMaxBackoff (2 s), strictly shorter than the listener client's 5 s CallWindow, and is
+// armed only after the prior listener call has closed its response body and cancelled its
+// CallWindow timer; waiting for the exact backoff moment and setting fake to it therefore never
+// fires a CallWindow timer.
+func awaitBackoff(
+	t *testing.T,
+	fake *clocktest.Fake,
+	answered <-chan *httptest.ResponseRecorder,
+	first, at time.Time,
+) {
+	t.Helper()
+	testwait.Until(t, "the sender's wait before its next try, armed for "+at.Format(time.RFC3339Nano), func() ([]time.Time, bool) {
+		select {
+		case response := <-answered:
+			t.Fatalf("the request answered %d %s with the fake %v after its first try, before its try at %v, inside the take-over window of %v",
+				response.Code, response.Body.String(), fake.Now().Sub(first), at.Sub(first), listenerTakeoverWindow)
+		default:
+		}
+		armed := fake.Armed()
+		return armed, slices.ContainsFunc(armed, at.Equal)
+	})
+}
+
+// answerAfterTakeoverWindow runs request on a goroutine of its own, moves fake through every
+// backoff of listenerTakeoverWindow that the sender arms on a retryable failure, and returns the
+// response once the window runs out. Its server comes from newTakeOverWindowServer, which sets
+// listenerTakeoverWindow on fake.
+func answerAfterTakeoverWindow(
+	t *testing.T,
+	fake *clocktest.Fake,
+	request func() *httptest.ResponseRecorder,
+) *httptest.ResponseRecorder {
+	t.Helper()
+	first := fake.Now()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- request()
+	}()
+	at, backoff, tries := first, takeoverFirstBackoff, 1
+	for at.Sub(first)+backoff <= listenerTakeoverWindow {
+		at = at.Add(backoff)
+		awaitBackoff(t, fake, answered, first, at)
+		fake.Set(at)
+		backoff = min(2*backoff, takeoverMaxBackoff)
+		tries++
+	}
+	return testwait.Receive(t, fmt.Sprintf("the request's answer after its %d tries in the take-over window", tries), answered)
+}
 
 // publishedBy answers what the test server's own recorder holds: newRegisteredTestServer gives
 // every server one unless its test names another publisher or none.
@@ -41,6 +124,12 @@ type failingAgentPublisher struct{ err error }
 
 func (p failingAgentPublisher) PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error) {
 	return false, p.err
+}
+
+type agentPublisherFunc func(context.Context, contracts.Envelope) (bool, error)
+
+func (p agentPublisherFunc) PublishReportingDuplicateWithin(ctx context.Context, envelope contracts.Envelope) (bool, error) {
+	return p(ctx, envelope)
 }
 
 // assertQueuedEnvelope fails t unless envelope is the one a send of attempt `attempt` of message
@@ -129,11 +218,13 @@ func sendFindsNoSessionListener(t *testing.T) (*httptest.Server, func() []listen
 func TestATargetedMessageToASessionNoStoreHoldsIsQueuedByDispatch(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.url})
+	handler, database, deps, fake := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.url})
 
-	created := postAgentMessage(t, handler, "ghost", map[string]any{
-		"body": "Anyone there?\nThe deploy waits on you.", "delivery": "steer",
-	}, "alice")
+	created := answerAfterTakeoverWindow(t, fake, func() *httptest.ResponseRecorder {
+		return postAgentMessage(t, handler, "ghost", map[string]any{
+			"body": "Anyone there?\nThe deploy waits on you.", "delivery": "steer",
+		}, "alice")
+	})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("direct message to an unknown session: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -165,6 +256,160 @@ func TestATargetedMessageToASessionNoStoreHoldsIsQueuedByDispatch(t *testing.T) 
 	}
 }
 
+func TestDispatchDeliverySweepResumesAMessageLeftPendingAtExit(t *testing.T) {
+	t.Parallel()
+	listener := stoppedAndLive(t)
+	handler, database, deps, exiting := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: takeoverFirstBackoff / 2,
+	})
+	exiting.natsExit.arm(time.Now().Add(-time.Second))
+
+	response := postAgentMessage(t, handler, "ghost", map[string]any{
+		"body": "Can you pick up the deploy?", "delivery": "steer",
+	}, "alice")
+	message := requireCreatedMessage(t, response)
+	if got := message.Deliveries; len(got) != 1 || got[0].Attempt != 1 ||
+		got[0].State != model.DeliveryStatePending || got[0].SessionID != "ghost" || got[0].Error != nil ||
+		got[0].EnvelopeID != nil {
+		t.Fatalf("the send at the cutoff answered %#v, want pending attempt 1 pinned to ghost with no envelope or error", got)
+	}
+	if got := messageDeliveryReceiptRows(t, database, message.ID); len(got) != 0 {
+		t.Fatalf("receipts at the cutoff = %#v, want none", got)
+	}
+	if got := publishedBy(t, deps); len(got) != 0 {
+		t.Fatalf("the publish started after the cutoff: %#v", got)
+	}
+
+	// Cross the sweep's minimum attempt age without waiting for, or changing, its claim lease.
+	// The exiting sender must have made the attempt available by releasing its claim.
+	ctx := t.Context()
+	aged, err := database.Pool.Exec(ctx, `
+		update message_deliveries set created_at = now() - `+model.DeliveryClaimLapseInterval+` - interval '1 second'
+		where message_id = $1 and attempt = 1 and state = 'pending' and claimed_at is null
+	`, message.ID)
+	if err != nil {
+		t.Fatalf("age the pending attempt for the sweep: %v", err)
+	}
+	if aged.RowsAffected() != 1 {
+		t.Fatal("the exiting sender did not leave attempt 1 pending with its claim released")
+	}
+	successor := register(http.NewServeMux(), ctx, deps)
+	t.Cleanup(func() { waitBackgroundOf(t, successor) })
+	if err := successor.resumeOwedDeliveries(ctx); err != nil {
+		t.Fatalf("sweep the attempt the exiting sender left: %v", err)
+	}
+
+	published := publishedBy(t, deps)
+	if len(published) != 1 {
+		t.Fatalf("the successor published %d envelopes, want one", len(published))
+	}
+	assertQueuedEnvelope(t, published[0], "ghost", message, 1, "steer")
+	if got := published[0]; got.PayloadSummary != message.Body || got.ExpectsReply != contracts.ExpectsReplyOptional {
+		t.Fatalf("queued envelope summary %q, expects_reply %q; want %q and optional", got.PayloadSummary, got.ExpectsReply, message.Body)
+	}
+	if got := messageAttempts(t, database, message.ID); len(got) != 1 || got[0].Attempt != 1 ||
+		got[0].State != model.DeliveryStateQueued || got[0].SessionID != "ghost" || got[0].Error != nil ||
+		got[0].Duplicate || got[0].EnvelopeID == nil || *got[0].EnvelopeID != published[0].EventID {
+		t.Fatalf("the sweep stored %#v, want attempt 1 queued for ghost with envelope %s", got, published[0].EventID)
+	}
+	if got := messageDeliveryReceiptRows(t, database, message.ID); len(got) != 1 ||
+		got[0].Attempt != 1 || got[0].State != model.DeliveryStateQueued {
+		t.Fatalf("receipts after the sweep = %#v, want one for attempt 1 queued", got)
+	}
+}
+
+func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		cutoff error
+	}{
+		{"not started", errQueuedPublishNotStartedAtExit},
+		{"wait ended", errQueuedPublishWaitAtExit},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			listener := stoppedAndLive(t)
+			handler, database, _ := newTestServer(t, testServerOptions{
+				envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: takeoverFirstBackoff / 2,
+				agentPublisher: failingAgentPublisher{err: fmt.Errorf("queue publish: %w", row.cutoff)},
+			})
+			message := requireCreatedMessage(t, postAgentMessage(t, handler, "ghost", map[string]any{
+				"body": "Can you pick up the deploy?", "delivery": "steer",
+			}, "alice"))
+			if got := messageAttempts(t, database, message.ID); len(got) != 1 || got[0].Attempt != 1 ||
+				got[0].State != model.DeliveryStatePending || got[0].Error != nil || got[0].EnvelopeID != nil {
+				t.Fatalf("stored attempts = %#v, want attempt 1 pending with no error or envelope", got)
+			}
+			var claimedAt *time.Time
+			if err := database.Pool.QueryRow(t.Context(), `
+				select claimed_at from message_deliveries where message_id = $1 and attempt = 1
+			`, message.ID).Scan(&claimedAt); err != nil {
+				t.Fatalf("read the attempt's claim: %v", err)
+			}
+			if claimedAt != nil {
+				t.Fatalf("the pending attempt still has a claim at %s, want it released", claimedAt)
+			}
+			if receipts := messageDeliveryReceiptRows(t, database, message.ID); len(receipts) != 0 {
+				t.Fatalf("delivery receipts = %#v, want none for the pending attempt", receipts)
+			}
+		})
+	}
+}
+
+func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) {
+	t.Parallel()
+	listener := stoppedAndLive(t)
+	publishing := make(chan contracts.Envelope, 1)
+	released, releasePublish := heldUntilReleased(t)
+	defer releasePublish()
+	handler, database, _ := newTestServer(t, testServerOptions{
+		envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: takeoverFirstBackoff / 2,
+		agentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
+			publishing <- envelope
+			<-released
+			return false, fmt.Errorf("queue publish: %w", errQueuedPublishWaitAtExit)
+		}),
+	})
+	issue := createInteractionIssue(t, handler, "TEST", "A reply before the queued publish cutoff", "before")
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+		"body": "Can you pick up the deploy?", "target": "session:ghost", "delivery": "steer",
+	}, "alice")
+	created := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		created <- response
+	}()
+
+	envelope := testwait.Receive(t, "the queued publish to reach the publisher", publishing)
+	frame := decodeDeliveryFrame(t, map[string]any{"payload": envelope.Payload})
+	messageID := frame.Event.Payload.ID
+	// The queued frame can reach the recipient before Dispatch gets a publish acknowledgement.
+	// Commit its real reply before the cutoff comes back, so the release cannot match pending.
+	reply := requireCreatedMessage(t, bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/reply", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "ghost"}, "attempt": frame.Delivery.Attempt,
+		"body": "Already on it.",
+	}))
+	if receipts := messageDeliveryReceiptRows(t, database, messageID); len(receipts) != 0 {
+		t.Fatalf("delivery receipts before the publisher returns = %#v, want none", receipts)
+	}
+	releasePublish()
+
+	message := requireCreatedMessage(t, testwait.Receive(t, "the message create to answer after the publish cutoff", created))
+	if message.ID != messageID {
+		t.Fatalf("created message = %s, want %s from the queued frame", message.ID, messageID)
+	}
+	if got := messageAttempts(t, database, messageID); len(got) != 1 || got[0].Attempt != 1 ||
+		got[0].State != model.DeliveryStateSent || got[0].SessionID != "ghost" || deref(got[0].ReplyID) != reply.ID ||
+		got[0].Error != nil || got[0].EnvelopeID != nil || got[0].Duplicate {
+		t.Fatalf("stored attempts = %#v, want attempt 1 sent with reply %s and no publish result", got, reply.ID)
+	}
+	want := deliveryReceipt{Attempt: 1, State: model.DeliveryStateSent}
+	if receipts := messageDeliveryReceiptRows(t, database, messageID); len(receipts) != 1 || receipts[0] != want {
+		t.Fatalf("delivery receipts = %#v, want exactly one %#v for the actual reply", receipts, want)
+	}
+}
+
 // A send the registry let through and the listener answered 404 is the same fact as the registry's
 // own 404, so it is queued too, as the very envelope the listener's route would have stored had
 // it held the record, and a repeat under the same key is the duplicate the stream reports rather
@@ -174,12 +419,15 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 	t.Parallel()
 	t.Run("queued as the envelope the send would have stored", func(t *testing.T) {
 		listener, sends := sendFindsNoSessionListener(t)
-		handler, _, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+		handler, _, deps, fake := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL})
 		issue := createInteractionIssue(t, handler, "TEST", "A send that finds no session", "before")
 
-		message := createIssueMessage(t, handler, issue.Key, map[string]any{
-			"body": "Can this ship?\nThe canary is green.", "target": "session:s1", "delivery": "btw", "urgency": "high",
-		}, "alice")
+		created := answerAfterTakeoverWindow(t, fake, func() *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+				"body": "Can this ship?\nThe canary is green.", "target": "session:s1", "delivery": "btw", "urgency": "high",
+			}, "alice")
+		})
+		message := requireCreatedMessage(t, created)
 		attempt := message.Deliveries
 		if len(attempt) != 1 || attempt[0].State != "queued" || attempt[0].Error != nil || attempt[0].SessionID != "s1" {
 			t.Fatalf("delivery whose send was answered 404 = %#v, want it queued for s1 with no error", attempt)
@@ -200,8 +448,10 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 		}
 
 		// The same mode again is the same key, so the stream already holds that copy.
-		retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries",
-			map[string]any{"delivery": "btw"}, "alice")
+		retry := answerAfterTakeoverWindow(t, fake, func() *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries",
+				map[string]any{"delivery": "btw"}, "alice")
+		})
 		if retry.Code != http.StatusCreated {
 			t.Fatalf("same-mode retry: status=%d body=%s", retry.Code, retry.Body.String())
 		}
@@ -217,14 +467,17 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 	t.Run("a publish that fails settles failed with both reasons", func(t *testing.T) {
 		listener, _ := sendFindsNoSessionListener(t)
 		refusal := errors.New("nats: no responders available for request")
-		handler, _, _ := newTestServer(t, testServerOptions{
+		handler, _, _, fake := newTakeOverWindowServer(t, testServerOptions{
 			envoyURL: listener.URL, agentPublisher: failingAgentPublisher{err: refusal},
 		})
 		issue := createInteractionIssue(t, handler, "TEST", "A queue that fails", "before")
 
-		message := createIssueMessage(t, handler, issue.Key, map[string]any{
-			"body": "Can this ship?", "target": "session:s1", "delivery": "steer",
-		}, "alice")
+		created := answerAfterTakeoverWindow(t, fake, func() *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+				"body": "Can this ship?", "target": "session:s1", "delivery": "steer",
+			}, "alice")
+		})
+		message := requireCreatedMessage(t, created)
 		attempt := message.Deliveries
 		if len(attempt) != 1 || attempt[0].State != "failed" || attempt[0].Error == nil ||
 			!strings.HasPrefix(*attempt[0].Error, "no live session s1") ||
@@ -256,8 +509,12 @@ func TestATargetedMessageWithNoPublisherFails(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			handler, _, _ := newTestServer(t, testServerOptions{envoyURL: tc.listener(t).URL, noAgentPublisher: true})
-			created := postAgentMessage(t, handler, "s1", map[string]any{"body": "Restart the deploy.", "delivery": "steer"}, "alice")
+			handler, _, _, fake := newTakeOverWindowServer(t, testServerOptions{
+				envoyURL: tc.listener(t).URL, noAgentPublisher: true,
+			})
+			created := answerAfterTakeoverWindow(t, fake, func() *httptest.ResponseRecorder {
+				return postAgentMessage(t, handler, "s1", map[string]any{"body": "Restart the deploy.", "delivery": "steer"}, "alice")
+			})
 			if created.Code != http.StatusCreated {
 				t.Fatalf("direct message: status=%d body=%s", created.Code, created.Body.String())
 			}
@@ -299,9 +556,11 @@ func TestATargetedMessageWhoseAttemptNamesAnotherSessionIsNotQueued(t *testing.T
 				}
 			}))
 			t.Cleanup(listener.Close)
-			handler, _, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+			handler, _, deps, fake := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL})
 
-			created := postAgentMessage(t, handler, "s1", map[string]any{"body": "Restart the deploy.", "delivery": "steer"}, "alice")
+			created := answerAfterTakeoverWindow(t, fake, func() *httptest.ResponseRecorder {
+				return postAgentMessage(t, handler, "s1", map[string]any{"body": "Restart the deploy.", "delivery": "steer"}, "alice")
+			})
 			if created.Code != http.StatusCreated {
 				t.Fatalf("direct message: status=%d body=%s", created.Code, created.Body.String())
 			}
@@ -318,9 +577,11 @@ func TestATargetedMessageWhoseAttemptNamesAnotherSessionIsNotQueued(t *testing.T
 }
 
 // A sender queues a message only while it still holds the attempt. Here the session answers the
-// attempt while the sender waits between its tries, so the sender's renew finds the attempt no
-// longer its own: it publishes nothing, since the session already has the message, and the
-// attempt reads as the session's answer made it.
+// attempt inside the sender's renew, on the renew's own read of the registry, after the renew
+// began and before it takes the claim again, so the renew finds the attempt no longer its own: it
+// publishes nothing, since the session already has the message, and the attempt reads as the
+// session's answer made it. The server runs production's take-over window on a fake the test
+// moves to the sender's first backoff, which is where the renew begins.
 func TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued(t *testing.T) {
 	t.Parallel()
 	var handler http.Handler
@@ -355,17 +616,29 @@ func TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued(t *testing.T) {
 	}))
 	t.Cleanup(listener.Close)
 	var deps Deps
-	handler, database, deps = newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	var fake *clocktest.Fake
+	handler, database, deps, fake = newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL})
 
-	created := postAgentMessage(t, handler, "s1", map[string]any{"body": "Restart the deploy.", "delivery": "steer"}, "alice")
+	first := fake.Now()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- postAgentMessage(t, handler, "s1", map[string]any{"body": "Restart the deploy.", "delivery": "steer"}, "alice")
+	}()
+	// The sender sleeps its first backoff after try 1; the move to its end starts the renew,
+	// whose registry read is the stand-in's second.
+	nextTry := first.Add(takeoverFirstBackoff)
+	awaitBackoff(t, fake, answered, first, nextTry)
+	fake.Set(nextTry)
+
+	created := testwait.Receive(t, "the message's answer once the session replied inside its renew", answered)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("direct message: status=%d body=%s", created.Code, created.Body.String())
 	}
 	mu.Lock()
-	answered := replied
+	reply := replied
 	mu.Unlock()
-	if answered == nil || answered.Code != http.StatusCreated {
-		t.Fatalf("the session's answer between the tries = %v, want it posted", answered)
+	if reply == nil || reply.Code != http.StatusCreated {
+		t.Fatalf("the session's answer between the tries = %v, want it posted", reply)
 	}
 	attempt := decodeBody[model.Message](t, created).Deliveries
 	if len(attempt) != 1 || attempt[0].State != "sent" || attempt[0].ReplyID == nil {
@@ -408,8 +681,11 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 		}
 	}))
 	t.Cleanup(listener.Close)
-	// A window shorter than the first backoff leaves one try, so the send held here is the last.
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, takeoverWindow: time.Nanosecond})
+	// A window shorter than the first backoff leaves one try, so the send held here is the last;
+	// the unmoved fake keeps the listener client's five-second call window from ending the held send.
+	handler, database, deps := newTestServer(t, testServerOptions{
+		envoyURL: listener.URL, clock: newFixedStartFake(), takeoverWindow: time.Nanosecond,
+	})
 	answerSend := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(answerSend)
 	issue := createInteractionIssue(t, handler, "TEST", "A message deleted during its last try", "before")
@@ -425,7 +701,7 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 	deleteIssueMessage(t, handler, messageID, "alice")
 	answerSend()
 
-	if answer := <-created; answer.Code != http.StatusCreated {
+	if answer := testwait.Receive(t, "the message's answer once its held send was answered", created); answer.Code != http.StatusCreated {
 		t.Fatalf("the message: status=%d body=%s", answer.Code, answer.Body.String())
 	}
 	if published := publishedBy(t, deps); len(published) != 0 {
@@ -450,15 +726,16 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 func TestAMessageToARoleWhoseHolderIsGoneStillFails(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		role func(w http.ResponseWriter)
+		name             string
+		waitsOutTakeover bool
+		role             func(w http.ResponseWriter)
 	}{
-		{name: "the role read finds its holder gone", role: func(w http.ResponseWriter) {
+		{name: "the role read finds its holder gone", waitsOutTakeover: false, role: func(w http.ResponseWriter) {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"role legion-planner holder s1 lapsed; claim retained",` +
 				`"reason":"holder_lapsed","holder":"s1","holder_state":"gone","claim_released":false}`))
 		}},
-		{name: "the holder's send finds no live session", role: func(w http.ResponseWriter) {
+		{name: "the holder's send finds no live session", waitsOutTakeover: true, role: func(w http.ResponseWriter) {
 			_, _ = w.Write([]byte(`{"role":"legion-planner","holder":"s1","title":"planner","capabilities":["aside","btw","steer"]}`))
 		}},
 	} {
@@ -476,12 +753,23 @@ func TestAMessageToARoleWhoseHolderIsGoneStillFails(t *testing.T) {
 				}
 			}))
 			t.Cleanup(listener.Close)
-			handler, _, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+			handler, _, deps, fake := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL})
 			issue := createInteractionIssue(t, handler, "TEST", "A role whose holder is gone", "before")
 
-			message := createIssueMessage(t, handler, issue.Key, map[string]any{
-				"body": "Who is planning?", "target": "role:legion-planner", "delivery": "steer",
-			}, "alice")
+			send := func() *httptest.ResponseRecorder {
+				return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+					"body": "Who is planning?", "target": "role:legion-planner", "delivery": "steer",
+				}, "alice")
+			}
+			var created *httptest.ResponseRecorder
+			if tc.waitsOutTakeover {
+				created = answerAfterTakeoverWindow(t, fake, send)
+			} else {
+				testwait.Returns(t, "the message's answer when the role read finds its holder gone", func() {
+					created = send()
+				})
+			}
+			message := requireCreatedMessage(t, created)
 			if got := message.Deliveries; len(got) != 1 || got[0].State != "failed" || got[0].Error == nil {
 				t.Fatalf("delivery to a role whose holder is gone = %#v, want it failed", got)
 			}
@@ -498,11 +786,13 @@ func TestAMessageToARoleWhoseHolderIsGoneStillFails(t *testing.T) {
 func TestASwitchToASessionNoStoreHoldsIsNotQueued(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.url})
+	handler, database, deps, fake := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.url})
 
-	created := postAgentMessage(t, handler, "ghost", map[string]any{
-		"body": "/model claude-opus", "delivery": "steer", "connected_only": true,
-	}, "alice")
+	created := answerAfterTakeoverWindow(t, fake, func() *httptest.ResponseRecorder {
+		return postAgentMessage(t, handler, "ghost", map[string]any{
+			"body": "/model claude-opus", "delivery": "steer", "connected_only": true,
+		}, "alice")
+	})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("the switch: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -527,8 +817,12 @@ func TestTheQueuedTestHookListsWhatThisProcessQueued(t *testing.T) {
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
 	t.Cleanup(listener.Close)
-	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, testHooks: true})
-	created := postAgentMessage(t, handler, "s1", map[string]any{"body": "Restart the deploy.", "delivery": "steer"}, "alice")
+	handler, _, _, fake := newTakeOverWindowServer(t, testServerOptions{
+		envoyURL: listener.URL, testHooks: true,
+	})
+	created := answerAfterTakeoverWindow(t, fake, func() *httptest.ResponseRecorder {
+		return postAgentMessage(t, handler, "s1", map[string]any{"body": "Restart the deploy.", "delivery": "steer"}, "alice")
+	})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("direct message: status=%d body=%s", created.Code, created.Body.String())
 	}

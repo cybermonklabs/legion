@@ -34,7 +34,12 @@ const ASKS: readonly IssueAskRow[] = asksOpenBody;
 const DECISIONS: IssueDecisions = decisionsBody;
 const CHANGES: readonly Comment[] = changesBody;
 const COVERAGE: IssueCoverage = coverageBody;
-const REPLIES: MyRepliesResponse = myRepliesBody;
+// Captured from a server of the release before `resolved_priority` and `priority_from`; each row
+// reads as an issue that inherits none, which no row of this file reads.
+const REPLIES: MyRepliesResponse = {
+  ...myRepliesBody,
+  rows: myRepliesBody.rows.map((row) => ({ ...row, priority_from: null, resolved_priority: null })),
+};
 
 function askOf(question: string): IssueAskRow {
   const found = ASKS.find((ask) => ask.question === question);
@@ -238,6 +243,24 @@ describe("the item table", () => {
     const [item] = items;
     expect((item?.kind === "approval" ? item.documents : []).map((one) => one.name)).toEqual([
       "plan.md",
+    ]);
+  });
+
+  test("A4: an approval without a listed document uses its lead, if the row supplies one", () => {
+    const items = waitingItems({
+      ...NOTHING,
+      asks: [requestOn([]), { ...APPROVAL, approval: undefined, id: "no-approval" }],
+    });
+    expect(items.map((item) => (item.kind === "approval" ? item.documents : null))).toEqual([
+      [
+        {
+          artifact_id: ISSUE.primary_artifact_id,
+          name: "spec.md",
+          requested_version: 2,
+          version: 2,
+        },
+      ],
+      [],
     ]);
   });
 

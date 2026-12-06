@@ -10,25 +10,26 @@ import {
 } from "react";
 
 import type { Actor, CheckBlock } from "../../../api/types";
+import { Chip } from "../../../components/Chip";
+import { shortCommit } from "../../../lib/commits";
 import {
-  focusVisibleRing,
   pageFailedText,
   pageGuideBg,
   pageHairBg,
-  pageHairBorder,
-  pageInkBorder,
-  pageInkFill,
-  pageInkText,
   pageKindBullet,
   pageKindTag,
-  pageLineBorder,
-  pageMutedText,
   pagePaneBg,
   pagePaperBg,
-  pageQuietText,
   pageStateText,
   pageWordsText,
 } from "../../../theme/classes";
+import {
+  focusVisibleRing,
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
+} from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
@@ -72,7 +73,6 @@ import {
   type CheckReading,
   STATEMENT_STATES,
   type StatementReading,
-  shortCommit,
   statementCounts,
   type VerificationReading,
   verificationReading,
@@ -163,7 +163,7 @@ export function queryTyped(query: string): boolean {
  *   from reaching past its card or over another at any width (the old tab's defect).
  *
  * A check's four attributes and what its result recorded are its node's facts
- * (`check-facts.ts`), drawn in the body that opens while the reader's focus is anywhere in the
+ * (`check-node-facts.ts`), drawn in the body that opens while the reader's focus is anywhere in the
  * check's row and while the reader has pressed it open, as the outline opens a focused node's
  * body: a `run` as a command with its own copy control, a screenshot as a picture, `when` as
  * words. A statement no check serves carries its gap in full, where the picture draws "No check
@@ -906,12 +906,6 @@ const STATEMENT_FILLS: Readonly<Record<StatementState, string>> = {
   unknown: pageHairBg,
 };
 
-/** The pressed chip's mark under forced colours, where the system draws every chip's fill and
- *  border alike: an outline in the system's text colour, so the chip that is on is still told
- *  from the rest by more than its `aria-pressed`. */
-const FORCED_PRESSED =
-  "forced-colors:aria-pressed:outline-2 forced-colors:aria-pressed:outline-offset-2 forced-colors:aria-pressed:outline-[CanvasText]";
-
 /** How a check's state is coloured: the passed green and the failed red the page already draws
  *  a check in, and the quiet grey for the five that are neither. */
 function checkTone(state: CheckState): string {
@@ -1026,6 +1020,9 @@ function Summary({
   );
 }
 
+/** The chips in their order: All, which is no state (`undefined`), then each state. */
+const VERIFICATION_CHIP_ORDER = [undefined, ...STATEMENT_STATES] as const;
+
 /** The chips over the table (the prototype's `.vchips`): All, and one per state a statement can
  *  be in with how many of the issue's stand in it. Pressing one draws those statements alone,
  *  pressing it again or pressing All draws them all, as the filter row's own controls work.
@@ -1042,41 +1039,28 @@ function Chips({
   onPress: (state: StatementState | undefined) => void;
   total: number;
 }): ReactNode {
-  const chip = (on: boolean): string =>
-    `rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${FORCED_PRESSED} ${
-      on ? `${pageInkFill} ${pageInkBorder}` : `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`
-    }`;
   return (
     <div className="my-[14px] flex min-w-0 flex-wrap gap-1.5" data-verification-chips="">
-      <button
-        aria-pressed={onlyState === undefined}
-        className={chip(onlyState === undefined)}
-        data-verification-chip="all"
-        onClick={() => onPress(undefined)}
-        type="button"
-        {...pageChrome}
-      >
-        {VERIFICATION_WORDS.all}{" "}
-        <span className="text-xs font-medium" {...authorText}>
-          {total}
-        </span>
-      </button>
-      {STATEMENT_STATES.map((state) => (
-        <button
-          aria-pressed={onlyState === state}
-          className={chip(onlyState === state)}
-          data-verification-chip={state}
-          key={state}
-          onClick={() => onPress(onlyState === state ? undefined : state)}
-          type="button"
-          {...pageChrome}
-        >
-          {VERIFICATION_WORDS.states[state]}{" "}
-          <span className="text-xs font-medium" {...authorText}>
-            {counts[state]}
-          </span>
-        </button>
-      ))}
+      {VERIFICATION_CHIP_ORDER.map((state) => {
+        const selected = state === onlyState;
+        const name = state ?? "all";
+        return (
+          <Chip
+            hooks={{ "data-verification-chip": name }}
+            key={name}
+            onClick={() => onPress(selected ? undefined : state)}
+            pageShape="pill"
+            selected={selected}
+          >
+            <span {...pageChrome}>
+              {state === undefined ? VERIFICATION_WORDS.all : VERIFICATION_WORDS.states[state]}
+            </span>{" "}
+            <span className="text-xs font-medium" {...authorText}>
+              {state === undefined ? total : counts[state]}
+            </span>
+          </Chip>
+        );
+      })}
     </div>
   );
 }
@@ -1482,7 +1466,7 @@ function Check({
  *  drawn as raw characters or parsed by the page. No commit is drawn for it, on its line or in
  *  its facts: the page names one commit for the issue's results, once, in the summary, and a
  *  result recorded against another says so in its check's word, "Out of date". So the facts it
- *  opens leave out the `commit` fact `check-facts.ts`'s `resultFacts` gives every result. */
+ *  opens leave out the `commit` fact `check-node-facts.ts`'s `resultFacts` gives every result. */
 function LatestResult({
   opened,
   result,

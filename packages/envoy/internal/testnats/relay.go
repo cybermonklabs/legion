@@ -1,3 +1,5 @@
+//go:build unix
+
 package testnats
 
 import (
@@ -6,10 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -25,7 +28,7 @@ import (
 // waits for its PONG, which is how Server.Reload keeps a reload clear of client traffic. A gate's
 // relay and a cluster's route relays cannot be held.
 type relay struct {
-	listener   net.Listener
+	listener   *net.TCPListener
 	target     func() (string, error)
 	clientPort bool
 	done       chan struct{}
@@ -73,7 +76,7 @@ func (j *joined) port() int { return j.upstream.LocalAddr().(*net.TCPAddr).Port 
 
 // newRelay starts a relay that serves listener and dials target for each connection it accepts;
 // clientPort says it is the relay of a server's client port, which a hold can stop.
-func newRelay(listener net.Listener, target func() (string, error), clientPort bool) *relay {
+func newRelay(listener *net.TCPListener, target func() (string, error), clientPort bool) *relay {
 	r := &relay{listener: listener, target: target, clientPort: clientPort, done: make(chan struct{}), joins: map[*joined]struct{}{}}
 	r.moved = sync.NewCond(&r.mu)
 	go r.serve()
@@ -415,11 +418,46 @@ func (r *relay) await(t testing.TB, end waitEnd, what string, settled func() (re
 }
 
 // Close frees the port the relay held and releases every copy a freeze or a hold holds, which then
-// runs on as a free copy does: a copy keeps running until one of its endpoints ends.
-func (r *relay) Close() {
+// runs on until one of its endpoints ends. It reports listener shutdown errors to t.
+func (r *relay) Close(t testing.TB) {
+	t.Helper()
 	r.closing.Do(func() {
 		close(r.done)
+		// A child forked while the relay listens, such as a parallel test's child binary, inherits
+		// a copy of the listener and can hold it after Close returns, until it execs or exits.
+		// Closing the relay's descriptor alone leaves the address answering dials while any copy
+		// is open.
+		//
+		// On Linux the shutdown stops the socket itself from listening, so every copy refuses
+		// dials, and a copy still open blocks no SO_REUSEADDR bind such as Gate.Open's beside its
+		// reservation.
+		//
+		// Holding ForkLock for reading across the shutdown and the close keeps a fork out
+		// meanwhile, which gVisor needs before the next bind takes the port: in an issue pod, with
+		// the shutdown alone, the regression test's gate rows failed their reopen with "bind:
+		// address already in use", and with the lock held they pass.
+		//
+		// Elsewhere the close under ForkLock is all there is: Darwin refuses shutdown on a
+		// listening socket with ENOTCONN, and StartGate refuses every system but Linux.
+		syscall.ForkLock.RLock()
+		if runtime.GOOS == "linux" {
+			raw, err := r.listener.SyscallConn()
+			if err != nil {
+				t.Errorf("get the raw listener for relay at %s: %v", r.listener.Addr(), err)
+			} else {
+				var shutdownErr error
+				if err := raw.Control(func(fd uintptr) {
+					shutdownErr = syscall.Shutdown(int(fd), syscall.SHUT_RDWR)
+				}); err != nil {
+					t.Errorf("control the listener for relay at %s: %v", r.listener.Addr(), err)
+				}
+				if shutdownErr != nil {
+					t.Errorf("shut down the listener for relay at %s: %v", r.listener.Addr(), shutdownErr)
+				}
+			}
+		}
 		_ = r.listener.Close()
+		syscall.ForkLock.RUnlock()
 		r.mu.Lock()
 		r.closed = true
 		r.moved.Broadcast()
@@ -434,8 +472,8 @@ const maxControlLine = 1 << 20
 
 // protocolStream reads one direction of a connection to a NATS server as the reading side's parser
 // does: a control line ends at its LF, and a message line (PUB or HPUB from a client, MSG or HMSG
-// from the server) is followed by as many bytes as its last field says and a CRLF. It is shown the
-// stream in order, in pieces split anywhere.
+// from the server) is followed by as many bytes as its last field says and a CRLF (payloadAfter).
+// It is shown the stream in order, in pieces split anywhere.
 type protocolStream struct {
 	// fromServer says the stream is the server's to the client.
 	fromServer bool
@@ -469,7 +507,7 @@ func (p *protocolStream) toBoundary(data []byte) int {
 		return len(data)
 	}
 	line := append(p.line[:len(p.line):len(p.line)], data[:end+1]...)
-	payload, err := payloadAfter(string(line), p.fromServer)
+	payload, err := payloadAfter(line, p.fromServer)
 	if err != nil {
 		return len(data)
 	}
@@ -496,7 +534,7 @@ func (p *protocolStream) wrote(piece []byte) {
 		case "PING":
 			p.pings++
 		}
-		p.payload, p.broken = payloadAfter(string(p.line), p.fromServer)
+		p.payload, p.broken = payloadAfter(p.line, p.fromServer)
 		p.line = p.line[:0]
 	}
 }
@@ -529,7 +567,7 @@ func (p *protocolStream) filter(piece []byte, drop func() bool) []byte {
 		}
 		if operation(p.line) != "PONG" || !drop() {
 			passed = append(passed, p.line...)
-			p.payload, p.broken = payloadAfter(string(p.line), p.fromServer)
+			p.payload, p.broken = payloadAfter(p.line, p.fromServer)
 		}
 		p.line = p.line[:0]
 	}
@@ -561,25 +599,22 @@ func operation(line []byte) string {
 }
 
 // payloadAfter is how many bytes follow the control line line before the next one: a message's
-// payload and its CRLF after a PUB or an HPUB from a client, or a MSG or an HMSG from the server,
-// and none after any other operation.
-func payloadAfter(line string, fromServer bool) (int, error) {
-	fields := strings.Fields(line)
+// payload and its CRLF after a PUB or an HPUB from a client, whose line it reads with messageLine,
+// or after a MSG or an HMSG from the server, whose size it reads with messageSize; none after any
+// other operation. A message line of a form its reader refuses is an error, which says why.
+func payloadAfter(line []byte, fromServer bool) (int, error) {
+	fields := bytes.Fields(line)
 	if len(fields) == 0 {
 		return 0, nil
 	}
 	arguments := len(fields) - 1
-	switch op := strings.ToUpper(fields[0]); {
-	case !fromServer && op == "PUB":
-		// PUB <subject> [reply-to] <#bytes>
-		if arguments != 2 && arguments != 3 {
-			return 0, fmt.Errorf("a PUB line has %d arguments: %q", arguments, line)
+	switch op := strings.ToUpper(string(fields[0])); {
+	case !fromServer && (op == "PUB" || op == "HPUB"):
+		_, size, err := messageLine(line)
+		if err != nil {
+			return 0, err
 		}
-	case !fromServer && op == "HPUB":
-		// HPUB <subject> [reply-to] <#header bytes> <#total bytes>
-		if arguments != 3 && arguments != 4 {
-			return 0, fmt.Errorf("an HPUB line has %d arguments: %q", arguments, line)
-		}
+		return size + len("\r\n"), nil
 	case fromServer && op == "MSG":
 		// MSG <subject> <sid> [reply-to] <#bytes>
 		if arguments != 3 && arguments != 4 {
@@ -593,8 +628,8 @@ func payloadAfter(line string, fromServer bool) (int, error) {
 	default:
 		return 0, nil
 	}
-	size, err := strconv.Atoi(fields[len(fields)-1])
-	if err != nil || size < 0 {
+	size, ok := messageSize(fields[len(fields)-1])
+	if !ok {
 		return 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
 	}
 	return size + len("\r\n"), nil

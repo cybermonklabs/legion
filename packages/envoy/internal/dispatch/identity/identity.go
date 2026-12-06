@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
@@ -75,16 +76,22 @@ func (i CookieIdentity) Login(r *http.Request) (string, error) {
 	return session.Login, nil
 }
 
-// HeaderIdentity resolves the person a test or local harness names in Header, by email. Every
-// person it resolves is recorded as having signed in.
+// UserHeader is the one header HeaderIdentity reads a person from. It is fixed, not a setting, so
+// header identity can never read a credential header (Authorization, Cookie) as a person: the
+// login it yields reaches the request's access line and the errors that name their caller, and a
+// header named by a setting could carry a bearer token or a session cookie there.
+// DISPATCH_IDENTITY=header:X-Dispatch-User selects it, and boot refuses any other header name.
+const UserHeader = "X-Dispatch-User"
+
+// HeaderIdentity resolves the person a test or local harness names in UserHeader, by email.
+// Every person it resolves is recorded as having signed in.
 type HeaderIdentity struct {
-	Header string
 	People auth.PeopleStore
 }
 
 // Login returns the header's person, lowercased, or ErrNoIdentity when the header is absent.
 func (i HeaderIdentity) Login(r *http.Request) (string, error) {
-	email := strings.ToLower(strings.TrimSpace(r.Header.Get(i.Header)))
+	email := strings.ToLower(strings.TrimSpace(r.Header.Get(UserHeader)))
 	if email == "" {
 		return "", ErrNoIdentity
 	}
@@ -105,26 +112,34 @@ func (NoBrowserIdentity) Login(*http.Request) (string, error) {
 	return "", ErrNoIdentity
 }
 
-// signInUnavailableMessage is what WriteError answers, with the code SIGNIN_UNAVAILABLE, a request
+// signInUnavailableMessage is what Refusal answers, with the code SIGNIN_UNAVAILABLE, a request
 // that needs the sign-in issuer while the issuer cannot be reached.
 const signInUnavailableMessage = "the sign-in issuer cannot be reached; try again in a minute"
 
-// WriteError renders an Identity error, or a sign-in's, as Dispatch's JSON error response: 401
+// Refusal is the code and message an Identity error, or a sign-in's, is refused with: 401
 // NO_IDENTITY for ErrNoIdentity; 503 SIGNIN_UNAVAILABLE for ErrSignInUnavailable (Membership: the
 // person stays signed in, and the first request after the issuer answers is served); and 500
-// IDENTITY_ERROR for anything else.
-func WriteError(w http.ResponseWriter, err error) {
-	status := http.StatusInternalServerError
-	body := map[string]string{"error": "identity resolution failed", "code": "IDENTITY_ERROR"}
+// IDENTITY_ERROR for anything else. The API's routes answer its NO_IDENTITY and
+// SIGNIN_UNAVAILABLE through their own error writer, in their version, and any other identity
+// error as their 500 INTERNAL (writeAuthenticationError); WriteError answers each on the
+// /auth routes and the GitHub proxy, and a document socket answers SIGNIN_UNAVAILABLE through it
+// and every other identity error as a plain 401.
+func Refusal(err error) (apicode.Code, string) {
 	switch {
 	case errors.Is(err, ErrNoIdentity):
-		status = http.StatusUnauthorized
-		body = map[string]string{"error": "unauthorized", "code": "NO_IDENTITY"}
+		return apicode.NoIdentity, "unauthorized"
 	case errors.Is(err, ErrSignInUnavailable):
-		status = http.StatusServiceUnavailable
-		body = map[string]string{"error": signInUnavailableMessage, "code": "SIGNIN_UNAVAILABLE"}
+		return apicode.SigninUnavailable, signInUnavailableMessage
 	}
+	return apicode.IdentityError, "identity resolution failed"
+}
+
+// WriteError renders an Identity error, or a sign-in's, as Dispatch's JSON error response: the
+// code and message of Refusal, under the name and status /api/v1 answers that code with, which
+// are the /auth routes' and a document socket's too.
+func WriteError(w http.ResponseWriter, err error) {
+	code, message := Refusal(err)
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	w.WriteHeader(code.V1Status())
+	_ = json.NewEncoder(w).Encode(map[string]string{"code": code.V1Name(), "error": message})
 }

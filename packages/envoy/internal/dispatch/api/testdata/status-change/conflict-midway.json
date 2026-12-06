@@ -24,6 +24,8 @@
           "title": "First child closed",
           "status": "done",
           "priority": null,
+          "resolved_priority": null,
+          "priority_from": null,
           "rank": "b",
           "labels": [],
           "parent": "ACME-7",
@@ -43,6 +45,7 @@
           "route": null,
           "repo": null,
           "resolved_repo": null,
+          "due_date": null,
           "created_by": {
             "kind": "user",
             "id": "alice",

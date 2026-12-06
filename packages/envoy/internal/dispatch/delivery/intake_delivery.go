@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -77,9 +78,6 @@ type intakeDelivery struct {
 	// the rule has let it through (publishHandBack). It is nil outside tests: a test sets it to take
 	// nats.go's connection lock in that moment, or to hold the hand-back there while a stop seals.
 	beforeHandBackPublish atomic.Pointer[func()]
-	// afterHandBackAdmitted, when set, runs once a hand-back is admitted and its connection marked
-	// (admitHandBack), before its publish. It is nil outside tests: a test sets it to hold an admitted
-	// hand-back there while the intake stops.
 	afterHandBackAdmitted atomic.Pointer[func()]
 	// tuning is the intake's own (heldDurable.tuning): its stop's waits, its calls' wait and the
 	// steps a test hooks.
@@ -105,10 +103,12 @@ type intakeMessage struct {
 // (subscribeDurable), for a caller that creates the durable with it right after (takeOver). The
 // subscription's callback only routes each message (receive); its handler runs on the goroutine of
 // the message's key (keyedRunner) and acknowledges it there. StopDelivering stops the subscription
-// this made last, so a caller subscribing again stops the one before first. A subscribe that fails
-// gives up its handling and the registration the client kept of it (bus.Client.ReleaseFailed): a
-// reconnect would bind that registration otherwise, and its callback, its handling given up, would
-// hand back every message until the intake's next subscribe replaced it.
+// this made last, so a caller subscribing again stops the one before first. The owner's callback
+// for a new subscription (subscribing) runs before the subscription is sent, so before the server
+// can deliver it any message. A subscribe that fails gives up its handling and the registration
+// the client kept of it (bus.Client.ReleaseFailed): a reconnect would bind that registration
+// otherwise, and its callback, its handling given up, would hand back every message until the
+// intake's next subscribe replaced it.
 func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, error) {
 	handling, abandon := context.WithCancel(context.Background())
 	delivery := &intakeDelivery{
@@ -123,6 +123,9 @@ func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, er
 		d.handle(delivery, message)
 	})
 	wanted := d.config(d.tuning)
+	if d.subscribing != nil {
+		d.subscribing()
+	}
 	sub, err := subscribeDurable(d.nats, wanted, deliverSubject, delivery.receive)
 	if err != nil {
 		abandon()
@@ -152,7 +155,6 @@ func (d *intakeDelivery) markSettled() {
 	d.settled.Store(true)
 }
 
-// settledBeforeRelease reports whether markSettled has run for a delivery made under this one's hold.
 func (d *intakeDelivery) settledBeforeRelease() bool {
 	return d.settled != nil && d.settled.Load()
 }
@@ -325,7 +327,7 @@ func (d *intakeDelivery) stop(ctx context.Context) {
 		waitedFrom := time.Now()
 		for draining != nil && draining.IsValid() {
 			connected, answered := callNATS(d.tuning, "read whether NATS is connected while the drain ends", func() (bool, error) {
-				return d.nats.Connected(), nil
+				return d.natsConnected(), nil
 			})
 			lost := !answered || !connected
 			if lost || d.handling.Err() != nil || time.Since(waitedFrom) >= time.Duration(d.tuning.drainWait.Load()) {
@@ -354,11 +356,11 @@ func (d *intakeDelivery) stop(ctx context.Context) {
 // descheduled past the wait. A call NATS has not answered by then goes on, with a WARN line
 // (callLeftRunning), and answered is false. That goroutine holds nothing of the stop's, nor any
 // lock of the bus client's while it waits for nats.go: the client reads its connection's state
-// with its own lock released (Connected, and DrainSubscription through it). Its failure is logged
-// when it ends, with attrs, to the intake's logger (tuning.log), as the WARN line is; a connection
-// already closed is how a call that outlived the stop ends when the client closes at shutdown, and
-// is logged as that rather than as an error; a publish refused because the connection is
-// reconnecting (ErrReconnectBufExceeded) is logged at INFO.
+// with its own lock released, and Connected reads no state of nats.go's at all (it is one atomic
+// load). Its failure is logged when it ends, with attrs, to the intake's logger (tuning.log), as
+// the WARN line is; a connection already closed is how a call that outlived the stop ends when the
+// client closes at shutdown, and is logged as that rather than as an error; a publish refused
+// because the connection is reconnecting (ErrReconnectBufExceeded) is logged at INFO.
 func callNATS[T any](tuning *intakeTuning, what string, call func() (T, error), attrs ...any) (value T, answered bool) {
 	answers := make(chan T, 1)
 	go func() {
@@ -528,8 +530,6 @@ func (d *intakeDelivery) publishHandBack(msg *natsgo.Msg, after time.Duration) b
 	return true
 }
 
-// handBackSealed is the line of a hand-back withheld because its delivery was sealed before the
-// hand-back was admitted (admitHandBack).
 const handBackSealed = "dispatch delivery: the intake has stopped or lost its hold, so the hand-back is withheld and the message is left with the durable for the next holder's take-over"
 
 // admitHandBack counts a hand-back about to be published (publishing), marks the client's
@@ -586,14 +586,12 @@ func (d *intakeDelivery) handBacksLanded() <-chan struct{} {
 	return d.published
 }
 
-// closedLanded is a channel that is already closed: no hand-back is waiting.
 func closedLanded() <-chan struct{} {
 	landed := make(chan struct{})
 	close(landed)
 	return landed
 }
 
-// handedBack reports whether this delivery has published any hand-back (publishHandBack).
 func (d *intakeDelivery) handedBack() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -615,7 +613,7 @@ func (d *intakeDelivery) mayHandBack() bool {
 		return false
 	}
 	connected, answered := callNATS(d.tuning, "read whether NATS is connected before a hand-back", func() (bool, error) {
-		return d.nats.Connected(), nil
+		return d.natsConnected(), nil
 	})
 	if answered && connected {
 		return true
@@ -624,6 +622,17 @@ func (d *intakeDelivery) mayHandBack() bool {
 	d.handBackAllowed = false
 	d.mu.Unlock()
 	return false
+}
+
+// natsConnected reads whether the client's connection is connected from nats.go itself
+// (nats.Conn.IsConnected), which waits for nats.go's connection lock, so that the stop's reads,
+// bounded by callNATS, take a lock held by a reconnect's handshake or by a write to a link that
+// does not move as NATS not answering: nats.go ends no drain under that lock. The client's own
+// Connected reads the flag its connection's events keep and waits on no lock (bus.Client.Connected),
+// so it answers connected while a write holds the lock.
+func (d *intakeDelivery) natsConnected() bool {
+	conn := d.nats.Connection()
+	return conn != nil && conn.IsConnected()
 }
 
 // acknowledge acknowledges msg, waiting for NATS at most bus.ConnLockWait (callNATS): the stop
@@ -705,13 +714,18 @@ func (d *intakeDelivery) mayAnswer() bool {
 }
 
 // intakeKey reads from a message's subject, notifications.github.<owner>.<repo>.<kind>..., and
-// from its envelope, whether the intake wants it and the key its handler runs under. Only three
-// shapes can carry a kind route handles: a pull request's own subject, pr.<n> and nothing after
-// it (pr.<n>.review and pr.<n>.comment carry other kinds, contracts' githubTopic), a workflow
-// run's, workflow.<file>.<action>, and a push of a branch's, push.branch.<branch>, whose branch is
-// one segment however many dots or slashes it holds (contracts.GithubPushSubject). Every other
-// subject -- checks, comments, issues, a push of a tag (push.tag.<tag>), job events -- is not
-// wanted, and is decided with no decode at all.
+// from its envelope, whether the intake wants it and the key its handler runs under. Only these
+// shapes can carry a kind route handles: a pull request's own subject, pr.<n>; a workflow run's,
+// workflow.<file>.<action>; a push of a branch's, push.branch.<branch>, whose branch is one
+// segment however many dots or slashes it holds (contracts.GithubPushSubject); and, for a
+// repository of windowRepos (DISPATCH_MERGE_WINDOW_REPOS) alone, the merge window's: a pull
+// request's review and checks settlement, pr.<n>.review and pr.<n>.checks, keyed with the pull
+// request, so one pull request's events are handled in order, and a merge group's, merge_group,
+// keyed by its repository. Every other subject -- comments and mentions (pr.<n>.comment and
+// pr.<n>.mention carry other kinds, contracts' githubTopic), issues, a push of a tag
+// (push.tag.<tag>), job events, and the window's subjects of any other repository or with the
+// window off -- is not wanted, and is decided with no decode at all, so it holds none of the
+// intake's in-flight slots (intakeMaxAckPending).
 //
 // Every wanted message is decoded, and one whose subject names a repository other than the one
 // its payload names is not wanted. That message is the second copy the listener publishes of a
@@ -744,15 +758,17 @@ func (d *intakeDelivery) mayAnswer() bool {
 // push are keyed by their subjects whatever the payload holds. A workflow message whose envelope
 // or payload does not decode is keyed by its subject, and its handler logs it; an envelope that
 // does not decode is handed on undecoded, so deliver reports the decode failure.
-func intakeKey(msg *natsgo.Msg) (key string, envelope *contracts.Envelope, wanted bool) {
+func intakeKey(msg *natsgo.Msg, windowRepos []string) (key string, envelope *contracts.Envelope, wanted bool) {
 	tokens := strings.Split(msg.Subject, ".")
 	if len(tokens) < 5 || tokens[0] != "notifications" || tokens[1] != "github" {
 		return "", nil, false
 	}
-	pullRequest := tokens[4] == "pr" && len(tokens) == 6
+	window := slices.ContainsFunc(windowRepos, func(repo string) bool { return subjectNamesRepo(tokens, repo) })
+	pullRequest := tokens[4] == "pr" && (len(tokens) == 6 || window && len(tokens) == 7 && (tokens[6] == "review" || tokens[6] == "checks"))
+	mergeGroup := window && tokens[4] == "merge_group" && len(tokens) == 5
 	workflow := tokens[4] == "workflow" && len(tokens) == 7
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
-	if !pullRequest && !workflow && !branchPush {
+	if !pullRequest && !mergeGroup && !workflow && !branchPush {
 		return "", nil, false
 	}
 	decoded, err := decodeEnvelope(msg.Data)
@@ -785,6 +801,8 @@ func subjectKey(subject string, tokens []string) string {
 		return "pr " + tokens[2] + "/" + tokens[3] + "#" + tokens[5]
 	case "push":
 		return "push " + tokens[2] + "/" + tokens[3]
+	case "merge_group":
+		return "merge_group " + tokens[2] + "/" + tokens[3]
 	}
 	return "workflow " + subject
 }

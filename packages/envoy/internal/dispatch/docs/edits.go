@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // opIndex is the batch position of the operation an error came from. The API renders these
@@ -37,16 +38,23 @@ type operationStamped interface {
 	setOperation(int)
 }
 
-// ErrInvalidOp identifies the malformed user-facing operation field.
+// ErrInvalidOp identifies the malformed user-facing operation field. Err is the refusal Reason
+// reports where another check made it - a block pointer the write may not hold
+// (pmdoc.ErrBlockPointer), the caller's markdown the schema refuses (ErrInvalidMarkdown) - so a
+// caller tells that refusal by its kind, as it does where no operation reports it; it is nil where
+// the reason is the operation's own.
 type ErrInvalidOp struct {
 	opIndex
 	Field  string
 	Reason string
+	Err    error
 }
 
 func (e *ErrInvalidOp) Error() string {
 	return fmt.Sprintf("%sinvalid document operation field %q: %s", e.prefix(), e.Field, e.Reason)
 }
+
+func (e *ErrInvalidOp) Unwrap() error { return e.Err }
 
 func invalidOp(field string) error {
 	return &ErrInvalidOp{Field: field}
@@ -799,9 +807,10 @@ func (b editBatch) outcome(applied int) (EditOutcome, pmdoc.ValidDocument, error
 	}, valid, nil
 }
 
-// editReadBackBound is how many bytes of UTF-8 an edit's read-back may hold. The bound is the
-// server's, so every caller of the edits route reads a bounded field, rather than each command
-// bounding what it prints for itself.
+// editReadBackBound is how many characters an edit's read-back may hold, each Unicode code point
+// one whatever its script and however many bytes of UTF-8 it takes: the unit the line naming a
+// cut counts in (ReadBackCutLine). The bound is the server's, so every caller of the edits route
+// reads a bounded field, rather than each command bounding what it prints for itself.
 const editReadBackBound = 2000
 
 // readBack is what the batch wrote, for the person or agent who reads the edit's answer: the
@@ -983,44 +992,41 @@ func longestRunInOrder(places []int) map[int]bool {
 	return run
 }
 
-// boundedReadBack joins entries, one blank line between them, within editReadBackBound bytes: it
-// writes them in document order until the bound, cuts the entry the bound falls in at a rune
-// boundary, and ends with the line naming what it left out. The room the closing line needs is
+// boundedReadBack joins entries, one blank line between them, within editReadBackBound characters:
+// it writes them in document order until the bound, cuts the entry the bound falls in between two
+// characters, and ends with the line naming what it left out. The room the closing line needs is
 // taken off the bound first, measured at the largest counts it could name, so the whole field
 // holds the bound whatever the cut turns out to be.
 func boundedReadBack(entries []string) string {
-	bytes, characters := 0, 0
-	for index, entry := range entries {
-		if index > 0 {
-			bytes += 2
-		}
-		bytes += len(entry)
+	// characters counts what the field would hold, and then, as entries are kept, what is left
+	// for the closing line to name.
+	characters := 0
+	for _, entry := range entries {
 		characters += utf8.RuneCountInString(entry)
 	}
-	if bytes <= editReadBackBound {
+	if characters+2*(len(entries)-1) <= editReadBackBound {
 		return strings.Join(entries, "\n\n")
 	}
-	budget := editReadBackBound - 2 - len(ReadBackCutLine(characters, len(entries)))
+	budget := editReadBackBound - 2 - utf8.RuneCountInString(ReadBackCutLine(characters, len(entries)))
 	kept, used, cut := make([]string, 0, len(entries)), 0, len(entries)
 	for index, entry := range entries {
 		separator := 0
 		if index > 0 {
 			separator = 2
 		}
-		if used+separator+len(entry) <= budget {
+		count := utf8.RuneCountInString(entry)
+		if used+separator+count <= budget {
 			kept = append(kept, entry)
-			used += separator + len(entry)
+			used += separator + count
+			characters -= count
 			continue
 		}
-		if room := runeBoundaryBelow(entry, budget-used-separator); room > 0 {
-			kept = append(kept, entry[:room])
-			characters -= utf8.RuneCountInString(entry[:room])
+		if room := budget - used - separator; room > 0 {
+			kept = append(kept, text.HeadRunes(entry, room))
+			characters -= room
 		}
 		cut = index
 		break
-	}
-	for _, entry := range entries[:cut] {
-		characters -= utf8.RuneCountInString(entry)
 	}
 	return strings.Join(append(kept, ReadBackCutLine(characters, len(entries)-cut)), "\n\n")
 }
@@ -1029,21 +1035,6 @@ func boundedReadBack(entries []string) string {
 // test reads the line this package writes rather than a copy of its wording.
 func ReadBackCutLine(characters, blocks int) string {
 	return fmt.Sprintf("cut %d characters in %d blocks", characters, blocks)
-}
-
-// runeBoundaryBelow is the largest offset into text at or below bound that opens a rune, so a cut
-// there never splits one.
-func runeBoundaryBelow(text string, bound int) int {
-	if bound >= len(text) {
-		return len(text)
-	}
-	for bound > 0 && !utf8.RuneStart(text[bound]) {
-		bound--
-	}
-	if bound < 0 {
-		return 0
-	}
-	return bound
 }
 
 // batchTree is a tree an edit batch works on, beside the one validation it pays for: the first
@@ -1556,7 +1547,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 			at = pmdoc.Range{From: 0, To: pmdoc.Size(tree.node)}
 		}
 		// Front matter opens only the document's start, so only there does the insert read it.
-		with, err := parseFragmentInput(op.Markdown, opensDocument(tree.node, at.From), budget)
+		with, err := parseFragmentInput(op.Markdown, opensDocument(tree.node, at.From), budget, tree.node)
 		if err != nil {
 			return nil, invalidMarkdownOp("markdown", err)
 		}
@@ -1784,7 +1775,7 @@ func invalidSchemaOp(field string, err error) error {
 // the route's other attribute refusals are.
 func invalidBlockPointerOp(err error) error {
 	if errors.Is(err, pmdoc.ErrBlockPointer) {
-		return &ErrInvalidOp{Field: "attributes", Reason: err.Error()}
+		return &ErrInvalidOp{Field: "attributes", Reason: err.Error(), Err: err}
 	}
 	return err
 }
@@ -1826,7 +1817,7 @@ func invalidTableIndex(tree *pmdoc.Node, blockID, axis, supplied, problem string
 
 func invalidMarkdownOp(field string, err error) error {
 	if errors.Is(err, ErrInvalidMarkdown) {
-		return &ErrInvalidOp{Field: field, Reason: err.Error()}
+		return &ErrInvalidOp{Field: field, Reason: err.Error(), Err: err}
 	}
 	return err
 }
@@ -2276,7 +2267,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 		// may send. The cost is one uncharged parse an operation, bounded by a budget of its
 		// own as every other parse is.
 		opens := opensDocument(tree.node, r.From)
-		parsed, parseErr := pmdoc.ParseFragment(replacement, opens, pmdoc.NewWriteBudget())
+		parsed, parseErr := pmdoc.ParseFragmentHolding(replacement, opens, pmdoc.NewWriteBudget(), tree.node)
 		switch {
 		case parseErr == nil:
 			// Which way the `with` goes is its blocks' types and nothing else, so this tree is
@@ -2288,7 +2279,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 		}
 		if blocks {
 			// The blocks the document keeps are the second parse's, the one the batch pays for.
-			if with, err = parseFragmentInput(replacement, opens, budget); err != nil {
+			if with, err = parseFragmentInput(replacement, opens, budget, tree.node); err != nil {
 				return nil, invalidMarkdownOp("with", err)
 			}
 		} else if with, err = inlineReplacement(replacement, edgesOf(at, r), budget); err != nil {
@@ -2385,7 +2376,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 // is kept (continueText) and a leading list or heading marker is text, never a new block. A `with`
 // that names blocks of its own is written by blockReplacement instead. Its ErrSchema refusal
 // names the `with` as HTML that opens a block, which is true of the text it can be given and of
-// no other: its caller must reach it only for a `with` the block parser (pmdoc.ParseFragment)
+// no other: its caller must reach it only for a `with` the block parser (pmdoc.ParseFragmentHolding)
 // refused with pmdoc.ErrBlockHTML, or read as one paragraph or as nothing, which is what
 // applyReplace does. Text no such parse has sorted could reach that refusal as a footnote
 // definition, a link reference definition or two paragraphs across a blank line, none of them
@@ -2760,11 +2751,12 @@ func hasHardBreak(with *pmdoc.Node) bool {
 	return false
 }
 
-// inlineAware parses a suggestion's replacement as blocks written into the document, keeping the
-// edge whitespace of a replacement that stays inline. opensDocument says whether the replacement
-// lands where the document begins; its tables are padded on budget, the accept's.
-func inlineAware(markdown string, edges textEdges, opensDocument bool, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
-	tree, err := parseFragmentInput(markdown, opensDocument, budget)
+// inlineAware parses a suggestion's replacement as blocks written into live, the document the
+// accept started from (parseFragmentInput), keeping the edge whitespace of a replacement that
+// stays inline. opensDocument says whether the replacement lands where the document begins; its
+// tables are padded on budget, the accept's.
+func inlineAware(markdown string, edges textEdges, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
+	tree, err := parseFragmentInput(markdown, opensDocument, budget, live)
 	if err != nil {
 		return nil, err
 	}

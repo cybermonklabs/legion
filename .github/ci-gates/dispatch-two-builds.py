@@ -10,6 +10,7 @@ GATE = gate("dispatch_two_builds", TWO_BUILDS_JOB, runs=[
                + at(TWO_BUILDS_JOB, "Browser-test each build's page against the first-rollout build's server"),
                ENVOY, ["./cmd/dispatch"], mode="build"),
     ceiling_run(TWO_BUILDS_JOB),
+    ceiling_run(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB)),
 ], exact=[
     two_builds_go_step(),
     two_builds_same_step(),
@@ -27,12 +28,12 @@ GATE = gate("dispatch_two_builds", TWO_BUILDS_JOB, runs=[
     ("packages/dispatch/**", at(TWO_BUILDS_JOB, "Build the dashboard") + " builds the SPA the rows read and "
      + at(TWO_BUILDS_JOB, "Browser-test each build's page against the other build's server")
      + " runs them, in packages/dispatch"),
-    ("packages/proof-editor/**", "`packages/dispatch/web/vite.config.ts#alias` (build:web), whose @legion/proof-editor entries resolve into it"),
+    ("packages/proof-editor/**", "build:web bundles the sources `packages/proof-editor/package.json#exports` names, and the upstream modules the tarball beside it installs"),
     # packages/contracts/src is no read of this gate's either: the filter's listed block holds
     # the modules dispatch_ui's tsc programs compile and the dispatch command the Go step runs
     # loads, which the changes job lists, and ci_ts_programs.py's LISTED says why this job
     # loads that union and no other. Its `Build contracts for dispatch e2e` step runs
-    # `build:dispatch`, whose five entries compile nothing outside it, and reads the package's
+    # `build:dispatch`, whose entries compile nothing outside it, and reads the package's
     # manifest, which bun_job declares.
     (f"{ENVOY}/internal/dispatch/pmdoc/schema/blocks.json", "`packages/dispatch/e2e/engine-reading.ts#blockSchema`"),
     ("scripts/e2e/lib/held-port.py", "`packages/dispatch/e2e/run-server.sh#held_port` holds the server's port through it"),

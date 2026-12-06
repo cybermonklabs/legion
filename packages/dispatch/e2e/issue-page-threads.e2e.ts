@@ -1,4 +1,5 @@
-/** What each thread of an issue lists under is the server's decision: which threads a person wrote
+/** @stack real
+ *  What each thread of an issue lists under is the server's decision: which threads a person wrote
  *  in or no person wrote in (`person=`), each thread's last activity and its page position
  *  (`order=activity`, `before`, `remaining`), which threads the reader wrote in and has not read
  *  (`me/replies` and its read marks), the reader's last read of the issue and the event log past
@@ -15,7 +16,7 @@ import {
   PRESET_NAMES,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
-import { buildIssuePath } from "../web/src/features/refs/routes";
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
   createComment,
@@ -33,10 +34,13 @@ import {
   contentsPane,
   gotoIssue,
   issuePage,
+  marginShell,
   openDetails,
   openMenu,
   phase,
   presetChooser,
+  presetMenu,
+  presetMenuItem,
   presetRow,
   presetToggles,
   viewportAt,
@@ -54,6 +58,7 @@ import {
 } from "./issue-page-g";
 import { childrenSection, expectActivePreset, focusedNodeId, focusInside } from "./issue-page-i";
 import { composer, composerTarget, outlineEnd, panelEntry, replyFromRow } from "./issue-page-l";
+import { historyItem } from "./issue-page-m";
 import {
   agentsPages,
   allFirstPages,
@@ -182,7 +187,7 @@ function endsWith(path: string): RegExp {
 }
 
 /** The names of the view row's controls, in the order drawn: the toggles' names from 1280 px up,
- *  and the names of the one control's menu items below. */
+ *  and the words of the one control's menu choices below, without the signal after them. */
 async function viewRowNames(page: Page): Promise<string[]> {
   await presetRow(page).waitFor();
   // The view row is mounted and chooses toggles or one chooser synchronously from viewport width.
@@ -192,10 +197,12 @@ async function viewRowNames(page: Page): Promise<string[]> {
     );
   }
   await presetChooser(page).click();
-  const names = await openMenu(page).evaluate((menu) =>
-    [...menu.querySelectorAll('[role="menuitemradio"]')].map((item) => {
-      const nameId = (item.getAttribute("aria-labelledby") ?? "").split(" ")[0] ?? "";
-      return (document.getElementById(nameId)?.textContent ?? "").trim();
+  const names = await presetMenu(page).evaluate((menu) =>
+    [...menu.querySelectorAll('input[type="radio"]')].map((radio) => {
+      const choice = radio.closest("label")?.cloneNode(true);
+      if (!(choice instanceof Element)) return "";
+      for (const signal of choice.querySelectorAll("[data-preset-signal]")) signal.remove();
+      return (choice.textContent ?? "").trim();
     })
   );
   await page.keyboard.press("Escape");
@@ -513,9 +520,7 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
         await threadsToggle(page).click();
       } else {
         await presetChooser(page).click();
-        await openMenu(page)
-          .getByRole("menuitemradio", { name: new RegExp(`^${PRESET_NAMES.conversation}( |$)`) })
-          .click();
+        await presetMenuItem(page, "conversation").click();
       }
       await expect(page, `the press that leaves Threads ${at} did not open Conversation`).toHaveURL(
         endsWith(presetPath(key, "conversation"))
@@ -1393,7 +1398,7 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
         [...offered].sort(),
         "New thread's chooser lists other parties than the picker"
       ).toEqual(parties.map((one) => one.target).sort());
-      const filter = panel.getByRole("textbox", { exact: true, name: CHOOSER_FILTER });
+      const filter = panel.getByRole("combobox", { exact: true, name: CHOOSER_FILTER });
       await filter.fill(live.title);
       await expect
         .poll(
@@ -1571,7 +1576,7 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
     await expect(refPicker(page), "@ in New thread's box opens the picker").toHaveCount(0);
 
     // Each box the writing list names under Threads: a covered one writes a comment and carries
-    // the picker, and one that writes a message carries none (R11).
+    // the picker behind every trigger, and one that writes a message carries none (R11).
     const rows = DISPATCH_WRITING_BOXES.filter((row) =>
       row.files.some((file) => file.includes("/features/issue-page/threads/"))
     );
@@ -1606,11 +1611,20 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
         ? scope.locator(row.reach)
         : scope.getByRole("textbox", { exact: true, name: row.reach });
       await expect(reached.first(), `the box ${row.box} is not where its row says`).toBeVisible();
-      await reached.first().fill("@");
-      if (row.covered) {
-        await expect(refPicker(page), `@ in the box ${row.box} opens no picker`).toBeVisible();
-      } else {
-        await expect(refPicker(page), `@ in the box ${row.box} opens the picker`).toHaveCount(0);
+      for (const trigger of ["@", "#", "[["]) {
+        await reached.first().fill(trigger);
+        if (row.covered) {
+          await expect(
+            refPicker(page),
+            `${trigger} in the box ${row.box} opens no picker`
+          ).toBeVisible();
+        } else {
+          await nextFrames(page);
+          await expect(
+            refPicker(page),
+            `${trigger} in the box ${row.box} opens the picker`
+          ).toHaveCount(0);
+        }
       }
     }
   });
@@ -1726,23 +1740,35 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
       `row 10 opened ${opened} held records by their rows' links, expected at least 1`
     ).toBeGreaterThan(0);
 
-    // `/messages/<id>` of a thread the outline draws opens there, as `main` opens it, and so does
-    // a message of the thread the Legion daemon began.
-    for (const message of [seed.messages.first, seed.messages.daemon]) {
-      const path = buildIssuePath({ id: message, key, kind: "message" });
-      await gotoIssue(page, path);
-      await expect(
-        threadsView(page),
-        `${path} opens Threads where the outline draws it`
-      ).toHaveCount(0);
-      await expectActivePreset(page, PRESET_NAMES.conversation);
-      await expectOpeningLanded(page);
-      await expect
-        .poll(() => focusedNodeId(page), {
-          message: `${path} does not focus its row in the outline`,
-        })
-        .toBe(message);
-    }
+    // `/messages/<id>` of a thread the outline draws opens there, as `main` opens it; the message
+    // of the thread the Legion daemon began opens Details at the history, marked and on screen
+    // (root R20, dispatch://INFRA-3948 R4).
+    const outlinePath = buildIssuePath({ id: seed.messages.first, key, kind: "message" });
+    await gotoIssue(page, outlinePath);
+    await expect(
+      threadsView(page),
+      `${outlinePath} opens Threads where the outline draws it`
+    ).toHaveCount(0);
+    await expectActivePreset(page, PRESET_NAMES.conversation);
+    await expectOpeningLanded(page);
+    await expect
+      .poll(() => focusedNodeId(page), {
+        message: `${outlinePath} does not focus its row in the outline`,
+      })
+      .toBe(seed.messages.first);
+    const daemonPath = buildIssuePath({ id: seed.messages.daemon, key, kind: "message" });
+    await gotoIssue(page, daemonPath);
+    await expect(
+      threadsView(page),
+      `${daemonPath} opens Threads where the history draws it`
+    ).toHaveCount(0);
+    await expect(marginShell(page), `${daemonPath} does not open Details`).toBeVisible();
+    const turn = historyItem(page, seed.messages.daemon);
+    await expect(turn, `${daemonPath} does not mark its turn in the history`).toHaveAttribute(
+      "aria-current",
+      "true"
+    );
+    await expect(turn, `${daemonPath} leaves its turn off screen`).toBeInViewport();
 
     // An id of another issue's thread, and an id that is no UUID, name no record of this issue;
     // the second is refused before any read.
@@ -1887,13 +1913,9 @@ test("an agent's note and a thread between agents are drawn in Threads and nowhe
   });
 });
 
-test.skip("an agent's note and a thread between agents are drawn in Threads and nowhere else on the page: the history in Details @owed", {
-  annotation: {
-    description:
-      "Owed on dispatch://INFRA-3948: the history in Details is a stub on the base (DetailsHistory in details-more.tsx draws nothing) until that part is on it, so this reading is skipped until then.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
+test("an agent's note and a thread between agents are drawn in Threads and nowhere else on the page: the history in Details", async ({
+  browser,
+}) => {
   await phase(browser, seedThreads, async (page, seed) => {
     await gotoIssue(page, presetPath(seed.key, "conversation"));
     await expectIssuePageDrawn(page);
@@ -2390,10 +2412,8 @@ test("every word that Threads draws outside the text of an entry is in the page'
     const names = new Set(
       [...seed.names, LIVE_PLANNER.title, ...parties.map((party) => party.title)].flatMap(wordsIn)
     );
-    const hints = new Set(DISPATCH_WRITING_BOXES.map((row) => row.hint));
     const undeclared = (texts: readonly string[]) =>
       texts
-        .filter((text) => !hints.has(text))
         .flatMap(wordsIn)
         .filter(
           (word) => !DECLARED_WORDS.includes(word) && !/^\d+$/.test(word) && !names.has(word)

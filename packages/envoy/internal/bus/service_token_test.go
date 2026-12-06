@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -43,6 +44,7 @@ func unsignedToken(expiry time.Time) string {
 // that is admitted, so the auth service is presented the later token twice, by that probe and by
 // the connection's one reconnect.
 func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 	dir := t.TempDir()
@@ -59,23 +61,25 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
 	}, natscallout.Deps{
-		ServiceToken: func(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
+		ServiceToken: func(_ context.Context, raw string) (identity.Caller, error) {
 			mu.Lock()
 			presented = append(presented, raw)
 			mu.Unlock()
 			parts := strings.Split(raw, ".")
 			payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 			if err != nil {
-				return "", false, time.Time{}, time.Time{}, err
+				return identity.Caller{}, err
 			}
 			var claims struct {
 				Sub      string
 				Iat, Exp int64
 			}
 			if err := json.Unmarshal(payload, &claims); err != nil {
-				return "", false, time.Time{}, time.Time{}, err
+				return identity.Caller{}, err
 			}
-			return claims.Sub, false, time.Unix(claims.Iat, 0), time.Unix(claims.Exp, 0), nil
+			// The account as the listener's entry was listed, kind and all.
+			account := identity.Account{Kind: services[0].Account.Kind, Address: claims.Sub}
+			return identity.Caller{Account: account, IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
 		},
 		Log: slog.New(slog.DiscardHandler),
 	})
@@ -205,13 +209,13 @@ func traceState(trace string) string {
 // its closed connection ends by itself at its token's renewal, about 40 minutes on with this
 // file's 50-minute tokens (natscred.ServiceRenewBefore is 10), so a wait that ended only on the
 // count would pass that keeper under any deadline past that, and a span short of it would be a
-// guess at how slow a keeper's exit may be. The test binary's deadline (testwait.UntilPolling) is
+// guess at how slow a keeper's exit may be. The test binary's deadline (testwait.Until) is
 // only a hang guard, for a natscred goroutine that never parks and never ends: one that runs for
 // ever, or waits on a lock its holder never lets go.
 func requireNoNatscredGoroutine(t *testing.T, when string) {
 	t.Helper()
 	var last natscredDump
-	testwait.UntilPolling(t, 50*time.Millisecond, "no natscred goroutine to run "+when, func() (string, bool) {
+	testwait.Until(t, "no natscred goroutine to run "+when, func() (string, bool) {
 		last = natscredGoroutines()
 		return fmt.Sprintf("%+v", last), last.all == 0 || last.stuck
 	})
@@ -231,6 +235,8 @@ func requireNoNatscredGoroutine(t *testing.T, when string) {
 // until its token's renewal, and the row fails on it as soon as the client's Close has returned
 // (requireNoNatscredGoroutine), not when a span runs out.
 func TestADiscardedReplacementConnectionLeavesNoKeeperRunning(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (the two
+	// seed variables, in unsetNkeyEnvironment).
 	unsetNkeyEnvironment(t)
 	requireNoNatscredGoroutine(t, "before the test, left by an earlier one")
 	tokenFile := filepath.Join(t.TempDir(), "token")

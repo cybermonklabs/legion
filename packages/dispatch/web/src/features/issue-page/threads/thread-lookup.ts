@@ -18,7 +18,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
-import { ApiError, api } from "../../../api/client";
+import { api, isRefusal } from "../../../api/client";
 import { queryRetry } from "../../../api/query-client";
 import { askQuery, commentQuery, EVENT_FRESH } from "../../refs/reference-target";
 import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
@@ -51,14 +51,9 @@ export type ThreadLookup =
 /** A record's id as the server stores it and every address writes it: a uuid. */
 const RECORD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Whether `error` is the server's refusal of the read, which a read again would answer alike. */
-function refused(error: unknown): boolean {
-  return error instanceof ApiError && error.status >= 400 && error.status < 500;
-}
-
 /** A lookup is retried as every read of the page is (`queryRetry`), but on no `4xx`. */
 function lookupRetry(failureCount: number, error: unknown): boolean {
-  return !refused(error) && queryRetry(failureCount, error);
+  return !isRefusal(error) && queryRetry(failureCount, error);
 }
 
 /** What a lookup's rules read of its query: its state. */
@@ -85,7 +80,7 @@ interface LookupQuery {
  *  that answer fresh; it is not pending while it is out. */
 function settledRead(query: LookupQuery): boolean {
   const { data, error, status } = query.state;
-  return status === "error" && (refused(error) || data === undefined);
+  return status === "error" && (isRefusal(error) || data === undefined);
 }
 
 /** The whole conversation of the message `id`, read by any message id in it, under the issue's
@@ -108,10 +103,9 @@ const messageThreadQuery = (key: string, id: string | undefined) =>
  * moves the record off the pages leaves the lookup reading, not failed, until the page the record
  * joins answers, so the view keeps the record open (R14); if the pages answer without it, the
  * reset route is sent again. An id that is no uuid is refused before any read, whatever the pages
- * hold. Where the comment route answers a reply with a quote, which may begin a record (R8) and
- * whose read holds only the comments whose `reply_to` names it, its thread is read once more by
- * its `reply_to` (for a comment thread) or its `ask_id` (for an ask thread), whose records give
- * the reply's.
+ * hold. A comment read can hold replies below the comment, not the whole thread. If the
+ * comment is a reply with a quote that can begin a record (R8), read the whole thread again
+ * by its `reply_to` for a comment thread or its `ask_id` for an ask thread.
  */
 export function useThreadLookup(
   issueKey: string,
@@ -239,7 +233,7 @@ function answerOf(
   issue: string | null | undefined
 ): Answer {
   return {
-    failed: read.isError && !refused(read.error),
+    failed: read.isError && !isRefusal(read.error),
     issue,
     // Pending holds neither an answer nor a failure: TanStack Query 5 makes a read with no
     // answer pending again as Retry sends it.

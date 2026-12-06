@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
   AGENT_STREAM_LIMITS,
+  AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_TRUNCATION_SUFFIX,
   AGENT_STREAM_WATCH_TTL_MS,
   type AgentStreamFrame,
@@ -9,9 +10,19 @@ import {
 } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 
-import { AgentStreamPublisher, type AgentStreamSettingsState } from "./agent-stream";
+import {
+  type AgentStreamContextTiming,
+  AgentStreamPublisher,
+  type AgentStreamSettingsState,
+} from "./agent-stream";
 import { LOCAL_ENVOY_NOTICE } from "./envoy-notice";
 import { messageTag } from "./injected-user-turns";
+
+/** The caller's record of a reading in its `interval`th interval: read a millisecond before it
+ *  went out, a second of the caller's clock to each interval. */
+function timed(interval: number): AgentStreamContextTiming {
+  return { interval, at: interval * 1_000, readAt: interval * 1_000 - 1 };
+}
 
 const SUBJECT = "agentstream.s1.frames";
 
@@ -398,6 +409,156 @@ describe("AgentStreamPublisher", () => {
   });
 });
 
+describe("the session's turn state", () => {
+  const idle = { reason: "No turn is running.", running: false, stoppable: false } as const;
+  const running = { running: true, stoppable: true, turnId: "turn-1" } as const;
+
+  test("a turn state opens every replay's tail, before the settings, the context and the commands, which stay last", () => {
+    const { publisher } = harness();
+    publisher.record(SUBJECT, assistant(50, [{ text: "Working on it.", type: "text" }]), false);
+    publisher.setTurn(SUBJECT, idle);
+    publisher.setSettings(SUBJECT, { reported: false });
+    publisher.setContext(SUBJECT, { contextWindow: 32_768, percent: 25, tokens: 8_192 });
+    publisher.setCommands(SUBJECT, [{ name: "compact", source: "builtin" }]);
+    publisher.setTurn(SUBJECT, running);
+    publisher.noteViewer();
+
+    const { frames } = publisher.replay("s1");
+    expect(frames.map((frame) => frame.kind)).toEqual([
+      "message",
+      "turn",
+      "settings",
+      "context",
+      "commands",
+    ]);
+    expect(frames[1]).toEqual({
+      ...running,
+      kind: "turn",
+      seq: SEQ_START + 6,
+      v: AGENT_STREAM_PROTOCOL,
+    });
+  });
+
+  test("a turn state that differs is published at once to a watched session, kept unpublished otherwise, and sent to a viewer that arms the publisher", () => {
+    const { published, publisher } = harness();
+    publisher.setTurn(SUBJECT, running);
+    publisher.setTurn(SUBJECT, idle);
+    publisher.publishState(SUBJECT);
+    expect(published).toEqual([]);
+    expect(publisher.replay("s1").frames).toEqual([]);
+
+    publisher.noteViewer();
+    publisher.publishState(SUBJECT);
+    expect(published).toEqual([
+      { ...idle, kind: "turn", seq: SEQ_START + 2, v: AGENT_STREAM_PROTOCOL },
+    ]);
+    expect(publisher.replay("s1").frames).toEqual(published);
+
+    const changed = { ...idle, reason: "This session cannot stop turns." };
+    publisher.setTurn(SUBJECT, changed);
+    expect(published).toHaveLength(2);
+    expect(published[1]).toEqual({
+      ...changed,
+      kind: "turn",
+      seq: SEQ_START + 3,
+      v: AGENT_STREAM_PROTOCOL,
+    });
+    expect(publisher.replay("s1").frames).toEqual(published.slice(1));
+  });
+
+  test("a turn state equal to the slot publishes nothing", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.setTurn(SUBJECT, running);
+    publisher.setTurn(SUBJECT, { turnId: running.turnId, stoppable: true, running: true });
+    expect(published).toHaveLength(1);
+    expect(publisher.replay("s1").frames).toEqual(published);
+
+    publisher.setTurn(SUBJECT, { ...running, turnId: "turn-2" });
+    expect(published).toHaveLength(2);
+    expect(published[1]).toMatchObject({ seq: SEQ_START + 2, turnId: "turn-2" });
+  });
+
+  test("the commands keep the prefix that fits the budget after the turn frame", () => {
+    const state = { ...idle, reason: "界".repeat(AGENT_STREAM_LIMITS.stopReasonChars) };
+    const settings: AgentStreamSettingsState = {
+      models: ["custom/model"],
+      reported: true,
+      thinking: null,
+    };
+    const commands = [
+      { name: "compact", source: "builtin" },
+      { name: "resume", source: "builtin" },
+    ] as const;
+    const encoder = new TextEncoder();
+
+    const sizing = harness().publisher;
+    sizing.noteViewer();
+    sizing.setSettings(SUBJECT, settings);
+    sizing.setCommands(SUBJECT, commands);
+    sizing.setTurn(SUBJECT, state);
+    const fullTailBytes = encoder.encode(JSON.stringify(sizing.replay("s1").frames)).length;
+    // Pad the settings so the full tail would exceed the budget by exactly one byte.
+    const padding = AGENT_STREAM_LIMITS.historyBytes - fullTailBytes + 1;
+
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.setSettings(SUBJECT, { ...settings, models: [`custom/model${"x".repeat(padding)}`] });
+    publisher.setCommands(SUBJECT, commands);
+    publisher.record(SUBJECT, assistant(50, [{ text: "Working on it.", type: "text" }]), false);
+    const beforeTurn = publisher.replay("s1").frames;
+    expect(beforeTurn.map((frame) => frame.kind)).toEqual(["message", "settings", "commands"]);
+    expect(beforeTurn.at(-1)).toMatchObject({ commands });
+
+    publisher.setTurn(SUBJECT, state);
+    const { frames } = publisher.replay("s1");
+    expect(frames.map((frame) => frame.kind)).toEqual(["turn", "settings", "commands"]);
+    const last = frames.at(-1);
+    expect(last?.kind === "commands" && last.commands).toEqual(commands.slice(0, 1));
+    expect(published.slice(-2)).toEqual([frames[0], frames[2]]);
+    expect(encoder.encode(JSON.stringify(frames)).length).toBeLessThanOrEqual(
+      AGENT_STREAM_LIMITS.historyBytes
+    );
+
+    publisher.setTurn(SUBJECT, running);
+    const restored = publisher.replay("s1").frames;
+    const restoredTurn = restored.find((frame) => frame.kind === "turn");
+    const restoredCommands = restored.at(-1);
+    if (restoredTurn === undefined || restoredCommands?.kind !== "commands") {
+      throw new Error("The replay lost the turn or command frame");
+    }
+    expect(restoredCommands.commands).toEqual(commands);
+    expect(published.slice(-2)).toEqual([restoredTurn, restoredCommands]);
+    expect(encoder.encode(JSON.stringify(restored)).length).toBeLessThanOrEqual(
+      AGENT_STREAM_LIMITS.historyBytes
+    );
+
+    const beforeIdle = published.length;
+    publisher.setTurn(SUBJECT, idle);
+    const unchanged = publisher.replay("s1").frames;
+    const idleTurn = unchanged.find((frame) => frame.kind === "turn");
+    if (idleTurn === undefined) throw new Error("The replay lost the idle turn frame");
+    expect(published.slice(beforeIdle)).toEqual([idleTurn]);
+    expect(unchanged.at(-1)).toEqual(restoredCommands);
+  });
+
+  test("reset forgets the turn state, and the sequence keeps rising", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.setTurn(SUBJECT, running);
+    publisher.reset();
+
+    publisher.noteViewer();
+    publisher.publishState(SUBJECT);
+    expect(publisher.replay("s2").frames).toEqual([]);
+    expect(published).toHaveLength(1);
+
+    publisher.setTurn(SUBJECT, running);
+    expect(published.map((frame) => frame.seq)).toEqual([SEQ_START + 1, SEQ_START + 2]);
+    expect(publisher.replay("s2").frames).toEqual(published.slice(1));
+  });
+});
+
 // The live view's header shows what the last `settings` frame says: it must reach a viewer who
 // opens the session after the settings were read, survive a full history and the longest command
 // list, and change only when the session's model or thinking level does.
@@ -572,25 +733,80 @@ describe("the session's context usage", () => {
 
   test("reaches a viewer as the newest reading, and an unwatched session sends none", () => {
     const { published, publisher } = harness();
-    publisher.setContext(SUBJECT, { contextWindow: 200_000, percent: 5, tokens: 10_000 });
+    publisher.setContext(SUBJECT, { contextWindow: 200_000, percent: 5, tokens: 10_000 }, timed(1));
     expect(published).toEqual([]);
 
     publisher.noteViewer();
-    publisher.setContext(SUBJECT, { contextWindow: 200_000, percent: 20, tokens: 40_000 });
-    publisher.setContext(SUBJECT, { contextWindow: 200_000, percent: 31.5, tokens: 63_000 });
+    publisher.setContext(
+      SUBJECT,
+      { contextWindow: 200_000, percent: 20, tokens: 40_000 },
+      timed(2)
+    );
+    publisher.setContext(
+      SUBJECT,
+      { contextWindow: 200_000, percent: 31.5, tokens: 63_000 },
+      timed(3)
+    );
     expect(published).toEqual([
-      { contextWindow: 200_000, kind: "context", seq: SEQ_START + 2, tokens: 40_000, v: 1 },
-      { contextWindow: 200_000, kind: "context", seq: SEQ_START + 3, tokens: 63_000, v: 1 },
+      {
+        contextWindow: 200_000,
+        ...timed(2),
+        kind: "context",
+        seq: SEQ_START + 2,
+        tokens: 40_000,
+        v: 1,
+      },
+      {
+        contextWindow: 200_000,
+        ...timed(3),
+        kind: "context",
+        seq: SEQ_START + 3,
+        tokens: 63_000,
+        v: 1,
+      },
     ]);
     // The window moves with the model the session switched to, and the frame follows it.
-    publisher.setContext(SUBJECT, { contextWindow: 1_000_000, percent: 6.3, tokens: 63_000 });
+    publisher.setContext(
+      SUBJECT,
+      { contextWindow: 1_000_000, percent: 6.3, tokens: 63_000 },
+      timed(5)
+    );
     expect(published.at(-1)).toEqual({
       contextWindow: 1_000_000,
+      ...timed(5),
       kind: "context",
       seq: SEQ_START + 4,
       tokens: 63_000,
       v: 1,
     });
+    expect(publisher.replay("s1").frames).toEqual([published.at(-1) as AgentStreamFrame]);
+  });
+
+  // The interval number is when a reading went out, not what it says: the same figures in a later
+  // interval are no news, send nothing, and keep the number they went out with.
+  test("keeps the interval an unchanged reading went out in", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const usage = { contextWindow: 200_000, percent: 25, tokens: 50_000 };
+    publisher.setContext(SUBJECT, usage, timed(1));
+    publisher.setContext(SUBJECT, usage, timed(2));
+
+    expect(published.map((frame) => (frame.kind === "context" ? frame.interval : 0))).toEqual([1]);
+    expect(publisher.replay("s1").frames).toEqual([published[0] as AgentStreamFrame]);
+  });
+
+  // A caller that keeps no record of its readings (pi-envoy's at this head) still sends each
+  // reading and each clear, each frame with the figures alone.
+  test("carries no record of the reading when the caller gives none", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.setContext(SUBJECT, { contextWindow: 200_000, percent: 25, tokens: 50_000 });
+    publisher.setContext(SUBJECT, undefined);
+
+    expect(published).toEqual([
+      { contextWindow: 200_000, kind: "context", seq: SEQ_START + 1, tokens: 50_000, v: 1 },
+      { kind: "context-cleared", seq: SEQ_START + 2, v: 1 },
+    ]);
     expect(publisher.replay("s1").frames).toEqual([published.at(-1) as AgentStreamFrame]);
   });
 
@@ -600,16 +816,27 @@ describe("the session's context usage", () => {
   test("is not sent for a reading a viewer would draw a false ring from", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
-    publisher.setContext(SUBJECT, { contextWindow: 200_000, percent: null, tokens: 0 });
+    publisher.setContext(SUBJECT, { contextWindow: 200_000, percent: null, tokens: 0 }, timed(2));
     expect(published).toEqual([]);
     expect(publisher.replay("s1").frames).toEqual([]);
 
     // A reading the session did send stands: the same answer after it neither replaces it nor
     // clears it.
-    publisher.setContext(SUBJECT, { contextWindow: 200_000, percent: 25, tokens: 50_000 });
-    publisher.setContext(SUBJECT, { contextWindow: 200_000, percent: null, tokens: 0 });
+    publisher.setContext(
+      SUBJECT,
+      { contextWindow: 200_000, percent: 25, tokens: 50_000 },
+      timed(4)
+    );
+    publisher.setContext(SUBJECT, { contextWindow: 200_000, percent: null, tokens: 0 }, timed(5));
     expect(published).toEqual([
-      { contextWindow: 200_000, kind: "context", seq: SEQ_START + 1, tokens: 50_000, v: 1 },
+      {
+        contextWindow: 200_000,
+        ...timed(4),
+        kind: "context",
+        seq: SEQ_START + 1,
+        tokens: 50_000,
+        v: 1,
+      },
     ]);
     expect(publisher.replay("s1").frames).toEqual([published[0] as AgentStreamFrame]);
   });
@@ -623,12 +850,25 @@ describe("the session's context usage", () => {
     test(`is cleared when the host answers ${answer}`, () => {
       const { published, publisher } = harness();
       publisher.noteViewer();
-      publisher.setContext(SUBJECT, { contextWindow: 32_768, percent: 25, tokens: 8_192 });
-      publisher.setContext(SUBJECT, usage);
+      publisher.setContext(
+        SUBJECT,
+        { contextWindow: 32_768, percent: 25, tokens: 8_192 },
+        timed(1)
+      );
+      publisher.setContext(SUBJECT, usage, timed(2));
 
+      // The clearing frame carries the caller's record of the answer of no window, as a reading
+      // does.
       expect(published).toEqual([
-        { contextWindow: 32_768, kind: "context", seq: SEQ_START + 1, tokens: 8_192, v: 1 },
-        { kind: "context-cleared", seq: SEQ_START + 2, v: 1 },
+        {
+          contextWindow: 32_768,
+          ...timed(1),
+          kind: "context",
+          seq: SEQ_START + 1,
+          tokens: 8_192,
+          v: 1,
+        },
+        { ...timed(2), kind: "context-cleared", seq: SEQ_START + 2, v: 1 },
       ]);
       // The replay holds the clearing frame in the reading's place, and the reading no more.
       expect(publisher.replay("s1").frames).toEqual([published.at(-1) as AgentStreamFrame]);
@@ -638,14 +878,16 @@ describe("the session's context usage", () => {
   test("is cleared once, however many answers of no window follow", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
-    publisher.setContext(SUBJECT, { contextWindow: 32_768, percent: 25, tokens: 8_192 });
-    publisher.setContext(SUBJECT, { contextWindow: 0, percent: 0, tokens: 8_192 });
-    publisher.setContext(SUBJECT, undefined);
+    publisher.setContext(SUBJECT, { contextWindow: 32_768, percent: 25, tokens: 8_192 }, timed(1));
+    publisher.setContext(SUBJECT, { contextWindow: 0, percent: 0, tokens: 8_192 }, timed(2));
+    publisher.setContext(SUBJECT, undefined, timed(3));
     expect(published.map((frame) => frame.kind)).toEqual(["context", "context-cleared"]);
+    // The clear kept is the first, with the record it went out with.
     expect(publisher.replay("s1").frames).toEqual([published.at(-1) as AgentStreamFrame]);
+    expect(published.at(-1)).toMatchObject(timed(2));
 
     // The second clear took no sequence number either: the next reading is the one after it.
-    publisher.setContext(SUBJECT, { contextWindow: 32_768, percent: 50, tokens: 16_384 });
+    publisher.setContext(SUBJECT, { contextWindow: 32_768, percent: 50, tokens: 16_384 }, timed(4));
     expect(published.at(-1)).toMatchObject({ kind: "context", seq: SEQ_START + 3 });
   });
 
@@ -655,14 +897,28 @@ describe("the session's context usage", () => {
     const { published, publisher } = harness();
     const usage = { contextWindow: 32_768, percent: 25, tokens: 8_192 };
     publisher.noteViewer();
-    publisher.setContext(SUBJECT, usage);
-    publisher.setContext(SUBJECT, { contextWindow: 0, percent: 0, tokens: 8_192 });
-    publisher.setContext(SUBJECT, usage);
+    publisher.setContext(SUBJECT, usage, timed(1));
+    publisher.setContext(SUBJECT, { contextWindow: 0, percent: 0, tokens: 8_192 }, timed(2));
+    publisher.setContext(SUBJECT, usage, timed(3));
 
     expect(published).toEqual([
-      { contextWindow: 32_768, kind: "context", seq: SEQ_START + 1, tokens: 8_192, v: 1 },
-      { kind: "context-cleared", seq: SEQ_START + 2, v: 1 },
-      { contextWindow: 32_768, kind: "context", seq: SEQ_START + 3, tokens: 8_192, v: 1 },
+      {
+        contextWindow: 32_768,
+        ...timed(1),
+        kind: "context",
+        seq: SEQ_START + 1,
+        tokens: 8_192,
+        v: 1,
+      },
+      { ...timed(2), kind: "context-cleared", seq: SEQ_START + 2, v: 1 },
+      {
+        contextWindow: 32_768,
+        ...timed(3),
+        kind: "context",
+        seq: SEQ_START + 3,
+        tokens: 8_192,
+        v: 1,
+      },
     ]);
     expect(publisher.replay("s1").frames).toEqual([published.at(-1) as AgentStreamFrame]);
   });
@@ -672,9 +928,9 @@ describe("the session's context usage", () => {
   test("is cleared before any reading, since a page may still draw an earlier process's ring", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
-    publisher.setContext(SUBJECT, { contextWindow: 0, percent: 0, tokens: 0 });
+    publisher.setContext(SUBJECT, { contextWindow: 0, percent: 0, tokens: 0 }, timed(1));
 
-    expect(published).toEqual([{ kind: "context-cleared", seq: SEQ_START + 1, v: 1 }]);
+    expect(published).toEqual([{ ...timed(1), kind: "context-cleared", seq: SEQ_START + 1, v: 1 }]);
     expect(publisher.replay("s1").frames).toEqual([published[0] as AgentStreamFrame]);
   });
 
@@ -683,10 +939,21 @@ describe("the session's context usage", () => {
   test("is sent for tokens the host reports without a percentage", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
-    publisher.setContext(SUBJECT, { contextWindow: 200_000, percent: null, tokens: 50_000 });
+    publisher.setContext(
+      SUBJECT,
+      { contextWindow: 200_000, percent: null, tokens: 50_000 },
+      timed(1)
+    );
 
     expect(published).toEqual([
-      { contextWindow: 200_000, kind: "context", seq: SEQ_START + 1, tokens: 50_000, v: 1 },
+      {
+        contextWindow: 200_000,
+        ...timed(1),
+        kind: "context",
+        seq: SEQ_START + 1,
+        tokens: 50_000,
+        v: 1,
+      },
     ]);
   });
 
@@ -698,7 +965,11 @@ describe("the session's context usage", () => {
     }
     publisher.setCommands(SUBJECT, [{ name: "compact", source: "builtin" }]);
     publisher.setSettings(SUBJECT, settings);
-    publisher.setContext(SUBJECT, { contextWindow: 200_000, percent: 25, tokens: 50_000 });
+    publisher.setContext(
+      SUBJECT,
+      { contextWindow: 200_000, percent: 25, tokens: 50_000 },
+      timed(1)
+    );
     publisher.noteViewer();
 
     const { frames } = publisher.replay("s1");
@@ -708,7 +979,7 @@ describe("the session's context usage", () => {
       "context",
       "commands",
     ]);
-    expect(frames.at(-2)).toMatchObject({ contextWindow: 200_000, tokens: 50_000 });
+    expect(frames.at(-2)).toMatchObject({ contextWindow: 200_000, tokens: 50_000, ...timed(1) });
     expect(new TextEncoder().encode(JSON.stringify(frames)).length).toBeLessThanOrEqual(
       AGENT_STREAM_LIMITS.historyBytes
     );
@@ -719,7 +990,11 @@ describe("the session's context usage", () => {
   test("as kept unwatched, goes to a viewer once it is attached", () => {
     const { published, publisher } = harness();
     publisher.setSettings(SUBJECT, settings);
-    publisher.setContext(SUBJECT, { contextWindow: 200_000, percent: 25, tokens: 50_000 });
+    publisher.setContext(
+      SUBJECT,
+      { contextWindow: 200_000, percent: 25, tokens: 50_000 },
+      timed(1)
+    );
     publisher.setCommands(SUBJECT, [{ name: "compact", source: "builtin" }]);
     publisher.publishState(SUBJECT);
     expect(published).toEqual([]);
@@ -733,8 +1008,12 @@ describe("the session's context usage", () => {
   test("as cleared unwatched, goes to a viewer once it is attached, in the reading's place", () => {
     const { published, publisher } = harness();
     publisher.setSettings(SUBJECT, settings);
-    publisher.setContext(SUBJECT, { contextWindow: 200_000, percent: 25, tokens: 50_000 });
-    publisher.setContext(SUBJECT, undefined);
+    publisher.setContext(
+      SUBJECT,
+      { contextWindow: 200_000, percent: 25, tokens: 50_000 },
+      timed(1)
+    );
+    publisher.setContext(SUBJECT, undefined, timed(2));
     publisher.setCommands(SUBJECT, [{ name: "compact", source: "builtin" }]);
     publisher.publishState(SUBJECT);
     expect(published).toEqual([]);
@@ -777,7 +1056,11 @@ describe("the session's context usage", () => {
   test("takes its room from the command list, not from the replay's budget", () => {
     const withoutContext = crowded();
     const publisher = crowded();
-    publisher.setContext(SUBJECT, { contextWindow: 200_000, percent: 25, tokens: 50_000 });
+    publisher.setContext(
+      SUBJECT,
+      { contextWindow: 200_000, percent: 25, tokens: 50_000 },
+      timed(1)
+    );
 
     const { frames } = publisher.replay("s1");
     expect(frames.map((frame) => frame.kind)).toEqual(["settings", "context", "commands"]);
@@ -794,7 +1077,7 @@ describe("the session's context usage", () => {
   test("takes the clearing frame's room from the command list too", () => {
     const withoutContext = crowded();
     const publisher = crowded();
-    publisher.setContext(SUBJECT, undefined);
+    publisher.setContext(SUBJECT, undefined, timed(1));
 
     const { frames } = publisher.replay("s1");
     expect(frames.map((frame) => frame.kind)).toEqual(["settings", "context-cleared", "commands"]);
@@ -809,13 +1092,13 @@ describe("the session's context usage", () => {
     const { published, publisher } = harness();
     const usage = { contextWindow: 200_000, percent: 25, tokens: 50_000 };
     publisher.noteViewer();
-    publisher.setContext(SUBJECT, usage);
+    publisher.setContext(SUBJECT, usage, timed(1));
     publisher.reset();
     publisher.noteViewer();
     expect(publisher.replay("s2").frames).toEqual([]);
 
     // The next session's first reading is news to its viewer, even when it reads the same.
-    publisher.setContext(SUBJECT, usage);
+    publisher.setContext(SUBJECT, usage, timed(2));
     expect(published.map((frame) => frame.kind)).toEqual(["context", "context"]);
     expect(publisher.replay("s2").frames).toEqual([published.at(-1) as AgentStreamFrame]);
   });
@@ -823,14 +1106,14 @@ describe("the session's context usage", () => {
   test("a clear goes with the conversation when the session is replaced", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
-    publisher.setContext(SUBJECT, { contextWindow: 32_768, percent: 25, tokens: 8_192 });
-    publisher.setContext(SUBJECT, undefined);
+    publisher.setContext(SUBJECT, { contextWindow: 32_768, percent: 25, tokens: 8_192 }, timed(1));
+    publisher.setContext(SUBJECT, undefined, timed(2));
     publisher.reset();
     publisher.noteViewer();
     expect(publisher.replay("s2").frames).toEqual([]);
 
     // The next session's first answer is news to its viewer, even when it is another clear.
-    publisher.setContext(SUBJECT, undefined);
+    publisher.setContext(SUBJECT, undefined, timed(3));
     expect(published.map((frame) => frame.kind)).toEqual([
       "context",
       "context-cleared",

@@ -1,14 +1,19 @@
+//go:build unix
+
 package testnats
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,12 +27,49 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(Main(m)) }
+// testnatsTestParallelism is how many of this package's tests, and of a test's parallel subtests,
+// run at once when the command line names no -parallel.
+//
+// The tests wait on servers and clusters of their own, on child test binaries and on the waits
+// they test, not on a core. On #5604's tree (main at b38d7da9, before #5898 rebuilt the package's
+// waits), a serial run of the package alone on 4 CPUs used 3.6 s of CPU time over 148 s of wall
+// time (build-cluster Job legion-ci-testnatspar-lllr2, 2026-11-25). The go test default would be
+// GOMAXPROCS, 4 on CI's runner.
+//
+// On 4 CPUs the package took 39-53 s at -parallel 4, 28-33 s at 8, and 17-31 s at 12, 16, 24
+// and 32 (build-cluster Job infra-6300-testnats-tvxvz, 2026-11-28, two or three runs each), against
+// 132-135 s serially (Job infra-6300-testnats-nk8bm, 2026-11-28). At 12 and above, the longest
+// test in each run had a cluster of its own and took 14.8-28.2 s, accounting for most of the
+// package's time.
+//
+// Every top-level test of the untagged build calls t.Parallel unless it writes state every other
+// test can read (the shared server and its cleanup, shared and sharedCleanup, or its start,
+// startShared), takes internal/testwait's process-wide clock (testwait.SetUpDone) outside a child
+// test binary, sets the environment, or has a wall-clock bound close to what it waits for. Each
+// exception says why in a `// Not parallel:` comment on its first line.
+//
+// A child-only test calls t.Parallel. It takes testwait's clock only after the child's environment
+// check, in the child binary its parent starts, where it is the only test that runs. The tests
+// behind the natslive tag, which envoy-go-natslive runs on their own, do not call t.Parallel. A
+// test that needs a server has an account of its own on the shared one (URL) or a server of its own.
+//
+// go test parses its flags inside m.Run, so a -parallel on the command line still wins.
+const testnatsTestParallelism = 16
+
+// TestMain sets the package's default -parallel and removes the NATS server the package's tests
+// share (Main).
+func TestMain(m *testing.M) {
+	if err := flag.Set("test.parallel", strconv.Itoa(testnatsTestParallelism)); err != nil {
+		panic("set this package's default -parallel: " + err.Error())
+	}
+	os.Exit(Main(m))
+}
 
 // This protects the rig's readiness boundary: a server can accept NATS's
 // protocol handshake while JetStream is still starting, so a KV test that returns at the handshake
 // races CreateKeyValue. The helper must retry the JetStream operation itself.
 func TestWaitForJetStreamRetriesTheOperationUntilItIsReady(t *testing.T) {
+	t.Parallel()
 	attempts := 0
 	waitForJetStream(t, func() error {
 		attempts++
@@ -58,6 +100,9 @@ const shortDeadline = 4 * time.Second
 // where testwait.Context's has passed. A fact that never holds fails until at its end, halfway to
 // the deadline and not before, naming what it waited for and testDeadline.
 func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
+	// Not parallel: a tight wall-clock bound: its waits end halfway to a deadline shortDeadline away,
+	// and its receive fails when the machine holds its goroutine 100 ms, as a test running beside it
+	// can.
 	began := time.Now()
 	short := deadlineRecorder{fatalRecorder: &fatalRecorder{TB: t}, deadline: began.Add(shortDeadline)}
 	if giveUp, _ := testwait.GiveUpAt(short); giveUp.After(began) {
@@ -118,6 +163,7 @@ func (noDeadline) Deadline() (time.Time, bool) { return time.Time{}, false }
 // Under -timeout 0 the test binary has no deadline, so testwait.Context has none, and nats.go
 // refuses a flush on a context with none. Context refuses nothing there: the flush on it is made.
 func TestAFlushOnContextIsMadeWhenTheBinaryHasNoDeadline(t *testing.T) {
+	t.Parallel()
 	conn := Connect(t, URL(t))
 	defer conn.Close()
 	timeless := noDeadline{t}
@@ -133,6 +179,7 @@ func TestAFlushOnContextIsMadeWhenTheBinaryHasNoDeadline(t *testing.T) {
 // directory, and is answered with the store failure; RecreateKeyValue tries it again. Every other
 // answer is the test's own failure and must not be retried into a slower one or a pass.
 func TestRetryStreamStoreFailureRetriesOnlyTheStoreFailure(t *testing.T) {
+	t.Parallel()
 	storeFailure := &natsgo.APIError{Code: 500, ErrorCode: streamCreateErrorCode, Description: streamStoreFailed}
 	t.Run("store failure", func(t *testing.T) {
 		attempts := 0
@@ -164,6 +211,9 @@ func TestRetryStreamStoreFailureRetriesOnlyTheStoreFailure(t *testing.T) {
 // messages left by one test are not there when the next asks for the server, which hands it an
 // account of its own.
 func TestEachTestGetsTheSharedServerEmpty(t *testing.T) {
+	t.Parallel()
+	// The subtests run in order: the second asks for the server once the first has left a stream
+	// and a message on it.
 	t.Run("leaves a stream and a message", func(t *testing.T) {
 		conn := Connect(t, URL(t))
 		defer conn.Close()
@@ -201,6 +251,7 @@ func TestEachTestGetsTheSharedServerEmpty(t *testing.T) {
 // test has an account of its own (URL), the subtest's apart from this one's, and running this test
 // runs the burst first.
 func TestABurstLeftInFlightDoesNotReachTheNextTest(t *testing.T) {
+	t.Parallel()
 	const burst = 20000
 	config := &natsgo.StreamConfig{Name: "BURST", Subjects: []string{"burst.>"}}
 	var publisher uint64
@@ -304,6 +355,7 @@ func (f *fatalRecorder) Deadline() (time.Time, bool) {
 // A test gets one account however often it asks, so every connection it makes reaches the streams
 // any other made; a subtest gets an account of its own, where none of its parent's streams is.
 func TestATestGetsOneAccountAndEachSubtestItsOwn(t *testing.T) {
+	t.Parallel()
 	uri := URL(t)
 	if again := URL(t); again != uri {
 		t.Fatalf("a second URL for the same test is %q, want its first, %q", again, uri)
@@ -342,6 +394,31 @@ type namedTB struct {
 
 func (n namedTB) Name() string { return n.name }
 
+// Deadline is the deadline of the test n stands in for, when it has one, so a wait of this package
+// on a server's own fact - a Reload's among them - ends before that deadline and fails by name
+// (testDeadline) rather than waiting until go test's alarm.
+func (n namedTB) Deadline() (time.Time, bool) {
+	if timed, ok := n.TB.(interface{ Deadline() (time.Time, bool) }); ok {
+		return timed.Deadline()
+	}
+	return time.Time{}, false
+}
+
+// A test under another name keeps its test's deadline, so the waits of the hand-outs it asks for,
+// a Reload's among them, end before that deadline (testDeadline).
+func TestANamedTestKeepsItsTestsDeadline(t *testing.T) {
+	t.Parallel()
+	want, wantBounded := t.Deadline()
+	var named testing.TB = namedTB{t, "named"}
+	timed, ok := named.(interface{ Deadline() (time.Time, bool) })
+	if !ok {
+		t.Fatal("namedTB names no deadline, so a wait of the hand-outs it asks for waits until go test's alarm (testDeadline)")
+	}
+	if got, bounded := timed.Deadline(); bounded != wantBounded || !got.Equal(want) {
+		t.Fatalf("namedTB's deadline is %v (bounded %t), want its test's, %v (bounded %t)", got, bounded, want, wantBounded)
+	}
+}
+
 // ownAccountServer starts an account server of the test's own, declaring accounts accounts, which
 // is shut down and removed when the test ends.
 func ownAccountServer(t *testing.T, accounts int) *accountServer {
@@ -353,6 +430,7 @@ func ownAccountServer(t *testing.T, accounts int) *accountServer {
 // next, and an account a test is still using keeps its connection and its watcher across the
 // reload.
 func TestAServerOutOfAccountsDoublesThemWithoutDisturbingOneInUse(t *testing.T) {
+	t.Parallel()
 	server := ownAccountServer(t, 2)
 	live := Connect(t, server.url(namedTB{t, "live"}))
 	defer live.Close()
@@ -392,11 +470,187 @@ func TestAServerOutOfAccountsDoublesThemWithoutDisturbingOneInUse(t *testing.T) 
 	}
 }
 
+// reloadByHandOuts hands out accounts of server, each to a test of its own name, until the server
+// has reloaded reloads times to declare more, and calls before right before each hand-out that
+// reloads it.
+func reloadByHandOuts(t *testing.T, server *accountServer, reloads int, before func()) {
+	t.Helper()
+	server.mu.Lock()
+	want := server.declared << reloads
+	server.mu.Unlock()
+	for next, done := 0, 0; done < reloads; next++ {
+		server.mu.Lock()
+		full := server.handedOut == server.declared
+		server.mu.Unlock()
+		if full {
+			before()
+			done++
+		}
+		server.url(namedTB{t, fmt.Sprintf("hand-out %d", next)})
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if server.declared != want {
+		t.Fatalf("the server declares %d accounts after %d reloads, want %d", server.declared, reloads, want)
+	}
+}
+
+// reloadReaders is how many goroutines
+// TestAServerOutOfAccountsReloadsUnderAnotherAccountsDirectGetsWithNoDataRace reads the holder's
+// bucket on.
+const reloadReaders = 4
+
+// A server out of accounts declares more by a reload while another test's account on it reads a
+// bucket by direct get, and under the race detector that reload is no data race: nats-server reads
+// the options a reload replaces without the lock as it serves a direct get (Server.Reload). The
+// holder reads its bucket on reloadReaders goroutines throughout three reloads, as nats.go's
+// KeyValue Get does on a bucket that allows direct gets.
+func TestAServerOutOfAccountsReloadsUnderAnotherAccountsDirectGetsWithNoDataRace(t *testing.T) {
+	t.Parallel()
+	server := ownAccountServer(t, 1)
+	holder := Connect(t, server.url(namedTB{t, "holder"}))
+	defer holder.Close()
+	js, err := holder.JetStream(MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: "read"})
+	if err != nil {
+		t.Fatalf("create bucket: %v", err)
+	}
+	status, err := kv.Status()
+	if err != nil {
+		t.Fatalf("read the bucket's status: %v", err)
+	}
+	if bucket, ok := status.(*natsgo.KeyValueBucketStatus); !ok || !bucket.StreamInfo().Config.AllowDirect {
+		t.Fatalf("the bucket's status %T allows no direct get, so its reads say nothing about one", status)
+	}
+	if _, err := kv.Put("key", []byte("value")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	stop := make(chan struct{})
+	stopReaders := sync.OnceFunc(func() { close(stop) })
+	var reads atomic.Int64
+	var readers sync.WaitGroup
+	// An early failure still stops the readers and joins them before the test returns: each one
+	// reports through t, which it must not do once the test has returned.
+	defer func() {
+		stopReaders()
+		readers.Wait()
+	}()
+	for r := range reloadReaders {
+		readers.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if _, err := kv.Get("key"); err != nil {
+					t.Errorf("reader %d: direct get: %v", r, err)
+					return
+				}
+				reads.Add(1)
+			}
+		})
+	}
+	until(t, boundOf(t), "the holder's first direct get to be answered", func() (int64, bool) {
+		n := reads.Load()
+		return n, n > 0
+	})
+	before := reads.Load()
+	reloadByHandOuts(t, server, 3, func() {})
+	stopReaders()
+	readers.Wait()
+	t.Logf("%d direct gets answered across 3 reloads", reads.Load()-before)
+}
+
+// reloadCreateHolders is how many accounts
+// TestAServerOutOfAccountsReloadsUnderAnotherAccountsStreamCreatesWithNoDataRace creates streams
+// in, each on a connection of its own, and reloadCreates how many stream creates each sends at once
+// before each hand-out that reloads the server.
+const (
+	reloadCreateHolders = 4
+	reloadCreates       = 50
+)
+
+// A server out of accounts declares more by a reload while other tests' accounts on it create
+// streams, and under the race detector that reload is no data race. nats-server reads the options
+// a reload replaces without the lock as it creates a stream (Server.Reload), on a goroutine of the
+// JetStream API's pool, which the relay's barrier does not wait for. Before each of three hand-outs
+// that reload the server, each of reloadCreateHolders accounts sends reloadCreates stream creates
+// at once, so the pool is still creating streams in several accounts when the reload comes: each
+// create holds its account's lock across the read, so creates in one account read one at a time.
+// Under -race a Reload that did not wait for the pool (awaitServed) drew the race report of setOpts
+// against addStreamWithAssignmentAndMode on most runs, not all: the read is a short span of each
+// create. Without -race the test checks that every create is answered across the reloads.
+func TestAServerOutOfAccountsReloadsUnderAnotherAccountsStreamCreatesWithNoDataRace(t *testing.T) {
+	t.Parallel()
+	server := ownAccountServer(t, reloadCreateHolders)
+	var answered atomic.Int64
+	var refused atomic.Pointer[string]
+	answer := func(msg *natsgo.Msg) {
+		var answer struct {
+			Error *natsgo.APIError `json:"error"`
+		}
+		if err := json.Unmarshal(msg.Data, &answer); err != nil {
+			text := fmt.Sprintf("%s: %v", msg.Data, err)
+			refused.CompareAndSwap(nil, &text)
+		} else if answer.Error != nil {
+			text := answer.Error.Error()
+			refused.CompareAndSwap(nil, &text)
+		}
+		answered.Add(1)
+	}
+	inbox := natsgo.NewInbox()
+	holders := make([]*natsgo.Conn, reloadCreateHolders)
+	for h := range holders {
+		conn := Connect(t, server.url(namedTB{t, fmt.Sprintf("holder %d", h)}))
+		t.Cleanup(conn.Close)
+		if _, err := conn.Subscribe(inbox+".*", answer); err != nil {
+			t.Fatalf("subscribe to holder %d's answers: %v", h, err)
+		}
+		holders[h] = conn
+	}
+	sent := 0
+	reloadByHandOuts(t, server, 3, func() {
+		for range reloadCreates {
+			for h, conn := range holders {
+				sent++
+				name := fmt.Sprintf("C%d", sent)
+				config, err := json.Marshal(natsgo.StreamConfig{Name: name, Subjects: []string{"create." + name}, Storage: natsgo.MemoryStorage})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := conn.PublishRequest("$JS.API.STREAM.CREATE."+name, fmt.Sprintf("%s.%d", inbox, sent), config); err != nil {
+					t.Fatalf("holder %d: send stream create %s: %v", h, name, err)
+				}
+			}
+		}
+		// A flush returns once the server has read every create its connection carried, so each
+		// is queued for the JetStream API's pool before the reload holds the connection.
+		for h, conn := range holders {
+			if err := conn.FlushWithContext(Context(t)); err != nil {
+				t.Fatalf("holder %d: flush the stream creates: %v", h, err)
+			}
+		}
+	})
+	until(t, boundOf(t), fmt.Sprintf("an answer to each of the %d stream creates", sent), func() (int64, bool) {
+		n := answered.Load()
+		return n, n == int64(sent)
+	})
+	if text := refused.Load(); text != nil {
+		t.Fatalf("a stream create was refused: %s", *text)
+	}
+	t.Logf("%d stream creates answered across 3 reloads", sent)
+}
+
 // StartNkeyAuthorized's readiness wait refuses a server that admits a client with no credential:
 // such a server enforces no nkey users, and every refusal a test expects of it would pass for the
 // wrong reason. A server started with no configuration, which asks for no credential, stands in
 // for one.
 func TestTheNkeyReadinessWaitRefusesAServerThatAdmitsAnyone(t *testing.T) {
+	t.Parallel()
 	_, uri := Start(t)
 	wait := &fatalRecorder{TB: t}
 	done := make(chan struct{})
@@ -413,6 +667,7 @@ func TestTheNkeyReadinessWaitRefusesAServerThatAdmitsAnyone(t *testing.T) {
 // A restart keeps its server's URL even when something else takes the URL's port while the server is
 // stopped, as another test's server or a free-port pick can on a busy host.
 func TestARestartKeepsItsURLWhenThePortIsContendedWhileStopped(t *testing.T) {
+	t.Parallel()
 	server, uri := Start(t)
 	server.Stop(t)
 	u, err := url.Parse(uri)
@@ -430,6 +685,7 @@ func TestARestartKeepsItsURLWhenThePortIsContendedWhileStopped(t *testing.T) {
 // of what it did: a server stopped and started again says it is ready twice, once for each server
 // that ran behind the one URL.
 func TestTheLogHoldsWhatTheServerSaidAcrossARestart(t *testing.T) {
+	t.Parallel()
 	server, _ := Start(t)
 	server.Stop(t)
 	server.Start(t)
@@ -441,6 +697,7 @@ func TestTheLogHoldsWhatTheServerSaidAcrossARestart(t *testing.T) {
 // Terminate ends the server for good and gives up the port its URL named, so nothing answers there
 // any more; the cleanup that runs at the test's end finds the work done and does it no second time.
 func TestTerminateEndsTheServerAndGivesUpItsPort(t *testing.T) {
+	t.Parallel()
 	server, uri := Start(t)
 	Connect(t, uri).Close()
 	server.Terminate(t)
@@ -457,6 +714,7 @@ func TestTerminateEndsTheServerAndGivesUpItsPort(t *testing.T) {
 // MonitorURL is where the server's /varz and /connz are, which a test reads to see what the server
 // makes of its own state.
 func TestTheMonitorURLAnswersVarz(t *testing.T) {
+	t.Parallel()
 	server, _ := Start(t)
 	response, err := http.Get(server.MonitorURL() + "/varz")
 	if err != nil {
@@ -472,6 +730,7 @@ func TestTheMonitorURLAnswersVarz(t *testing.T) {
 // second grant the server refuses fails the test with the server's reason for that grant, which
 // comes back from that Grant's own reload.
 func TestASecondGrantWaitsForItsOwnReload(t *testing.T) {
+	t.Parallel()
 	_, public := User(t)
 	grant := StartNkeyGranted(t, public, "first.>")
 	grant.Grant(t, "second.>")
@@ -493,6 +752,7 @@ func TestASecondGrantWaitsForItsOwnReload(t *testing.T) {
 // and the server goes on serving the configuration it had: its user is still admitted and a client
 // with no credential still refused.
 func TestARefusedReloadAnswersWithTheServersReasonAndKeepsTheOldConfiguration(t *testing.T) {
+	t.Parallel()
 	seed, public := User(t)
 	server, uri := StartConfig(t, publishGrantConfig(public, []string{"first.>"}), []string{"-js"}, false)
 
@@ -576,6 +836,7 @@ const reloadRequestStep = time.Minute
 // reload, and the system account still held their eight response mappings. The awaited request can
 // go once nats-server subscribes to the prefix before it hands the prefix out.
 func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
+	t.Parallel()
 	seed, public := User(t)
 	grant := func(n int) string {
 		return publishGrantConfig(public, []string{"$JS.API.>", "_INBOX.>", fmt.Sprintf("reload%d.>", n)})
@@ -668,12 +929,108 @@ func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
 	t.Logf("%d requests answered across %d reloads", answered.Load(), reloadCount)
 }
 
+// A Reload holds its server's clients still only while it can reload: when another goroutine holds
+// flagsMu once the clients are still, as another server's start or reload does, the Reload lets
+// them go while it waits for the lock, and holds them still again once the lock is free
+// (reloadHeld). The test takes flagsMu while the Reload's hold waits for a client part-way through
+// a PUB (relay.hold), so the test has the lock before the Reload can ask for it, and then ends the
+// PUB. A request sent once the Reload's barrier has gone out is answered while the test still holds
+// the lock, and the Reload reloads once the test lets it go. A Reload that waited for the lock with
+// its clients held would hold that request until the test's waits end, and the test would fail
+// naming it.
+func TestAReloadLetsItsClientsSendWhileAnotherReloadHoldsTheFlagsLock(t *testing.T) {
+	// Not parallel: it holds flagsMu, which every server start and reload in the process waits for.
+	server, uri := Start(t)
+	conn := Connect(t, uri)
+	defer conn.Close()
+	sub, err := conn.Subscribe("echo", func(msg *natsgo.Msg) { _ = msg.Respond([]byte("answer")) })
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	if err := conn.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+	partway, err := net.Dial("tcp", strings.TrimPrefix(uri, "nats://"))
+	if err != nil {
+		t.Fatalf("dial the server's relay: %v", err)
+	}
+	defer func() { _ = partway.Close() }()
+	if _, err := partway.Write([]byte("CONNECT {\"verbose\":false}\r\nPUB partway 2\r\na")); err != nil {
+		t.Fatalf("send a CONNECT and the start of a PUB: %v", err)
+	}
+	relay := server.relay
+	relayed := func(read func() bool) bool {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		return read()
+	}
+	testwait.Until(t, "the relay to have written the start of the PUB to the server", func() (bool, bool) {
+		midway := relayed(func() bool {
+			for j := range relay.joins {
+				if j.sent.connected && j.sent.payload > 0 {
+					return true
+				}
+			}
+			return false
+		})
+		return midway, midway
+	})
+
+	ctx := Context(t)
+	answered := make(chan error, 1)
+	go func() {
+		await := func(what string, done func() bool) error {
+			for !relayed(done) {
+				if err := ctx.Err(); err != nil {
+					return fmt.Errorf("%s: %w", what, err)
+				}
+				time.Sleep(time.Millisecond)
+			}
+			return nil
+		}
+		if err := await("the Reload to hold its clients", func() bool { return relay.holds > 0 }); err != nil {
+			answered <- err
+			return
+		}
+		flagsMu.Lock()
+		defer flagsMu.Unlock()
+		if _, err := partway.Write([]byte("b\r\n")); err != nil {
+			answered <- fmt.Errorf("end the PUB: %w", err)
+			return
+		}
+		if err := await("the Reload's barrier", func() bool {
+			for j := range relay.joins {
+				if j.injected > 0 {
+					return true
+				}
+			}
+			return false
+		}); err != nil {
+			answered <- err
+			return
+		}
+		_, err := conn.RequestWithContext(ctx, "echo", nil)
+		answered <- err
+	}()
+	if err := server.Reload(t, hostOnlyConfig); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if err := <-answered; err != nil {
+		t.Fatalf("a request sent while the Reload waited for the flags lock another goroutine held: %v, want its answer before the lock was let go", err)
+	}
+	if reloads := strings.Count(server.Log(), "Reloaded server configuration"); reloads != 1 {
+		t.Fatalf("the server reloaded %d times, want once", reloads)
+	}
+}
+
 // nats-server takes in a message whose Nats-Trace-Only header asks for a trace alone and whose
 // Nats-Trace-Dest is not a subject, and drops it without processing or counting it (msgtrace.go
 // 470-475 and parser.go 512-538 in 2.15.1: no in_msgs for it in /connz). A Reload after one still
 // reloads: the hold waits for the server's answer to the relay's PING, which the server sends once
 // it has read everything before it, and not for a count of messages the server never reaches.
 func TestAReloadAfterATraceOnlyMessageTheServerDropsStillReloads(t *testing.T) {
+	t.Parallel()
 	seed, public := User(t)
 	grant := func(subjects ...string) string { return publishGrantConfig(public, subjects) }
 	server, uri := StartConfig(t, grant("traced.>"), []string{"-js"}, false)
@@ -709,6 +1066,7 @@ func TestAReloadAfterATraceOnlyMessageTheServerDropsStillReloads(t *testing.T) {
 // subscribe to a subject is refused it once the server restarts on one that does not, and has it
 // again once the server restarts on the first.
 func TestARestartServesItsNewConfiguration(t *testing.T) {
+	t.Parallel()
 	seed, public := User(t)
 	granted := SubscribeGrantConfig(public, "granted.>")
 	server, uri := StartConfig(t, granted, []string{"-js"}, false)
@@ -746,6 +1104,7 @@ func TestARestartServesItsNewConfiguration(t *testing.T) {
 // command line does: -DV puts the protocol trace in its log, and without -js among them the server
 // has no JetStream, whatever a server started by another helper has.
 func TestStartConfigRunsTheArgumentsItWasGivenAndNoOther(t *testing.T) {
+	t.Parallel()
 	seed, public := User(t)
 	config := fmt.Sprintf("authorization {\n  users: [ { nkey: %q } ]\n}\n", public)
 	server, uri := StartConfig(t, config, []string{"-DV"}, false)
@@ -777,6 +1136,7 @@ const frozenRequest = time.Second
 // out while its connection is still CONNECTED, as a server that has stopped answering leaves it,
 // and the traffic resumes when the test thaws it.
 func TestAFrozenServerTimesOutARequestWithoutDroppingTheConnection(t *testing.T) {
+	t.Parallel()
 	server, uri := Start(t)
 	conn := Connect(t, uri)
 	defer conn.Close()
@@ -820,6 +1180,7 @@ const natsDefaultWait = 5 * time.Second
 // nats.go makes both contexts' timeouts before it sends (nats.go v1.55.0 jsm.go getJSContextOpts,
 // jetstream/jetstream.go wrapContextWithoutDeadline).
 func TestAJetStreamRequestOfATestsContextOutwaitsNatsGosFiveSeconds(t *testing.T) {
+	t.Parallel()
 	server, uri := Start(t)
 	conn := Connect(t, uri)
 	defer conn.Close()
@@ -867,8 +1228,10 @@ func TestAJetStreamRequestOfATestsContextOutwaitsNatsGosFiveSeconds(t *testing.T
 // binary (a second close of one gate panicked it once), a thaw left over from an earlier freeze
 // does not end a later one, and the traffic resumes once every thaw has run.
 func TestOverlappingFreezesThawInEitherOrderWithoutPanicking(t *testing.T) {
+	t.Parallel()
 	for _, secondFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("second thawed first %v", secondFirst), func(t *testing.T) {
+			t.Parallel()
 			server, uri := Start(t)
 			conn := Connect(t, uri)
 			defer conn.Close()
@@ -908,6 +1271,7 @@ func TestOverlappingFreezesThawInEitherOrderWithoutPanicking(t *testing.T) {
 // on a connection that stays CONNECTED, as an acknowledgement lost on its way back does, and
 // reaches the client once the relay passes the server's replies again.
 func TestFrozenRepliesKeepAPublishAndHoldItsAcknowledgement(t *testing.T) {
+	t.Parallel()
 	server, uri := Start(t)
 	conn := Connect(t, uri)
 	defer conn.Close()
@@ -952,6 +1316,7 @@ func TestFrozenRepliesKeepAPublishAndHoldItsAcknowledgement(t *testing.T) {
 // credential: that server is up and has no no_auth_user, so waiting out the deadline would only
 // report the same refusal later.
 func TestTheAnonymousWaitRefusesAServerThatRefusesAnyone(t *testing.T) {
+	t.Parallel()
 	_, public := User(t)
 	uri := StartNkeyAuthorized(t, public)
 	wait := &fatalRecorder{TB: t}

@@ -1,14 +1,8 @@
-import { trimReference } from "@legion/contracts";
+import { trimReference } from "@legion/contracts/reference-spans";
 
 import { codeRanges } from "./code-ranges";
-import { partyLink } from "./ref-picker";
-import {
-  buildDispatchReference,
-  type DispatchReferenceRoute,
-  deliveryAddressOf,
-  type PartyRoute,
-  partyOfAddress,
-} from "./routes";
+import { deliveryAddressOf } from "./party-mention";
+import type { DispatchReferenceRoute, PartyRoute } from "./routes";
 import { readTextReferences, type TextReference } from "./text-references";
 
 /**
@@ -34,18 +28,6 @@ import { readTextReferences, type TextReference } from "./text-references";
 /** Whether a reference names a party: an agent's session, a role, or a person. */
 export function isPartyRoute(route: DispatchReferenceRoute): route is PartyRoute {
   return route.kind === "agent-session" || route.kind === "role" || route.kind === "person";
-}
-
-/** The mention of the party at `target`, written as the link that names it: the mention sign
- *  and `title` for the words, or the sign and the address itself where the party has no name
- *  that fits on one line. Undefined for an address that names no party, which is then mentioned
- *  by nothing. */
-export function partyMention(target: string, title: string): string | undefined {
-  const route = partyOfAddress(target);
-  if (route === undefined) return undefined;
-  const named = title.trim();
-  const words = named === "" || /[\r\n]/.test(named) ? target : named;
-  return partyLink(words, buildDispatchReference(route));
 }
 
 /** What a draft's text says about who it addresses. */

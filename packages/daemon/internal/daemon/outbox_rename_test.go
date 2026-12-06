@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -202,6 +203,28 @@ func TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwner
 				t.Fatalf("the identity of an adoption of %s = %+v, %v; want %+v", recorded, adopted, err, want)
 			}
 		})
+	}
+}
+
+// A role the deployment defines commits as the bot of the App its github_app setting names: the
+// checker, set to implement, commits as the implement App's bot and the critic, which names
+// review, as the review App's. A role nothing defines gets no identity: its identity is
+// appauth.ErrRoleNotDefined.
+func TestTheGitIdentityOfADeploymentRoleIsItsAppsBot(t *testing.T) {
+	t.Parallel()
+	recorded := ghrepo.MustParse("sjawhar/legion")
+	tc := transferStates[0]
+	owner := ghrepo.MustParse(tc.want).Owner()
+	apps := appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
+	w := &workflowRuntime{tokens: identityTokens{}, repositories: renamedRepositories(tc.served, tc.renames), deployed: apps}
+	for role, app := range map[claim.Role]string{"checker": "implement", "critic": "review"} {
+		want := runtime.GitIdentity{Name: "legion-" + app + "[bot] of " + owner, Email: owner + "@users.noreply.github.com"}
+		if got, err := w.identity(context.Background(), role, recorded); err != nil || got != want {
+			t.Errorf("the identity of %s = %+v, %v; want %+v", role, got, err, want)
+		}
+	}
+	if got, err := w.identity(context.Background(), "ghost", recorded); !errors.Is(err, appauth.ErrRoleNotDefined) {
+		t.Errorf("the identity of ghost = %+v, %v; want an error that is appauth.ErrRoleNotDefined", got, err)
 	}
 }
 

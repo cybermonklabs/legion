@@ -105,7 +105,6 @@ func droppedQuoteLine(code ast.Node, quote *ast.Blockquote, source []byte) bool 
 	return bytes.Count(tail, []byte(">")) >= depth
 }
 
-// enclosingFlow is the nearest quote or typed block around node, or nil at the document's level.
 func enclosingFlow(node ast.Node) ast.Node {
 	for parent := node.Parent(); parent != nil; parent = parent.Parent() {
 		switch parent.(type) {

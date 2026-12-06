@@ -48,6 +48,7 @@ func windowAnswer(t *testing.T, topic string, outcome <-chan error) error {
 // answer is read, which is how the outbox publishes an event's destinations. Under a grant that
 // covers those same subjects, both sends are accepted.
 func TestAWindowAnswersEachDeniedJetStreamSendItsOwnDenial(t *testing.T) {
+	// Not parallel: it calls t.Setenv (NATS_NKEY_SEED, in jetStreamGrantedClient).
 	window := jetStreamGrantedClient(t).WindowUntil(nil)
 	issue := window.PublishAsync(streamEnvelope(deniedIssueTopic))
 	session := window.PublishAsync(streamEnvelope(deniedSessionTopic))
@@ -113,6 +114,7 @@ func batchEnvelope(topic, event string) contracts.Envelope {
 // outbox sends a scan's batch. Under a grant that covers the subject, both are accepted and the
 // stream holds both.
 func TestAWindowAnswersEachDeniedSendOfOneSubjectItsOwnDenial(t *testing.T) {
+	// Not parallel: it calls t.Setenv (NATS_NKEY_SEED, in jetStreamGrantedClient).
 	window := jetStreamGrantedClient(t).WindowUntil(nil)
 	first := window.PublishAsync(batchEnvelope(deniedIssueTopic, "comment-1"))
 	second := window.PublishAsync(batchEnvelope(deniedIssueTopic, "comment-2"))

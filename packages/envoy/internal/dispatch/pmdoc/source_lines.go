@@ -31,7 +31,6 @@ func (l sourceLines) itemContentColumn(item ast.Node) int {
 	return browserTextColumn(item.FirstChild(), l)
 }
 
-// leadingQuoteMarkers is how many quote markers open line, each with the spaces and tabs before it.
 func leadingQuoteMarkers(line []byte) int {
 	count := 0
 	for {
@@ -44,9 +43,6 @@ func leadingQuoteMarkers(line []byte) int {
 	}
 }
 
-// quoteContentColumn is the column the content of count quotes starts at on position's line: past
-// each quote marker, the spaces and tabs before it, and one column of the space or tab after it -
-// the rest of a tab there is the content's indentation.
 func (l sourceLines) quoteContentColumn(position, count int) int {
 	index, column := l.starts[l.lineOf(position)], 0
 	advance := func() {
@@ -75,8 +71,6 @@ func (l sourceLines) quoteContentColumn(position, count int) int {
 	return column
 }
 
-// pastQuoteMarkers is position past count quote markers on its line, each with the spaces and tabs
-// before it and the space after it.
 func (l sourceLines) pastQuoteMarkers(position, count int) int {
 	for ; count > 0; count-- {
 		for position < len(l.source) && (l.source[position] == ' ' || l.source[position] == '\t') {
@@ -154,7 +148,6 @@ func (l sourceLines) textColumn(position int) int {
 	return columnOf(l.source[l.starts[l.lineOf(position)]:position])
 }
 
-// blanksBefore is how many blank lines come right before position's line.
 func (l sourceLines) blanksBefore(position int, blank func([]byte) bool) int {
 	count := 0
 	for line := l.lineOf(position) - 1; line >= 0 && l.blank(line, blank); line-- {
@@ -167,17 +160,14 @@ func (l sourceLines) blanksBefore(position int, blank func([]byte) bool) int {
 // multiple of four.
 const tabWidth = 4
 
-// blank reports whether line is blank as blank reads it and not a line indented code holds.
 func (l sourceLines) blank(line int, blank func([]byte) bool) bool {
 	return !l.held[line] && blank(l.text(line))
 }
 
-// markersOrWhitespace reports whether line holds nothing but whitespace and quote markers.
 func markersOrWhitespace(line []byte) bool {
 	return len(bytes.Trim(line, " \t>\n")) == 0
 }
 
-// quoteDepth is how many quotes node stands in.
 func quoteDepth(node ast.Node) int {
 	depth := 0
 	for parent := node.Parent(); parent != nil; parent = parent.Parent() {

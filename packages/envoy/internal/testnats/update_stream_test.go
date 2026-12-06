@@ -1,3 +1,5 @@
+//go:build unix
+
 package testnats
 
 import (
@@ -32,6 +34,7 @@ const updateReturnBound = jetStreamWait / 2
 // two stopped for twice jetStreamWait, past any helper that waits that wait out, so such a helper
 // returns while the group still has no leader and fails the bound by name.
 func TestAnUpdateSentWhileTheStreamElectsItsLeaderIsFoundByARead(t *testing.T) {
+	t.Parallel()
 	const stream = "ELECTING"
 	cluster := StartCluster(t, 5)
 	cluster.CreateStream(t, natsgo.StreamConfig{Name: stream, Subjects: []string{"electing.>"}, Replicas: 3, Storage: natsgo.FileStorage})
@@ -114,6 +117,7 @@ func givingUpIn(t testing.TB, d time.Duration) deadlineRecorder {
 // An update that never lands fails the test once the shared wait gives up (the test's deadline
 // less testwait's margin), and not before, naming the stream and the setting no read held.
 func TestAnUpdateThatNeverLandsFailsAtTheTestsDeadlineNamingTheStreamAndTheSetting(t *testing.T) {
+	t.Parallel()
 	const stream, waited = "NEVER", 2 * time.Second
 	conn := Connect(t, URL(t))
 	t.Cleanup(conn.Close)
@@ -163,6 +167,7 @@ const refusalWait = 5 * time.Second
 // longer fails on a refusal gives up on its read-back at that deadline and the row fails by name,
 // not at go test's own timeout.
 func TestUpdateStreamReturnsTheAnswerAndFailsOnARefusal(t *testing.T) {
+	t.Parallel()
 	conn := Connect(t, URL(t))
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream()
@@ -226,6 +231,7 @@ const resentWait = 10 * time.Second
 // An update answered with a 503, which no member applied, is sent again, one read wait later, and
 // lands; every other refusal still fails at once (TestUpdateStreamReturnsTheAnswerAndFailsOnARefusal).
 func TestAnUpdateAnsweredWithA503IsSentAgainAndLands(t *testing.T) {
+	t.Parallel()
 	conn := Connect(t, URL(t))
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream()
@@ -259,6 +265,7 @@ func TestAnUpdateAnsweredWithA503IsSentAgainAndLands(t *testing.T) {
 // An update answered with a 503 that is not the leaderless one, insufficient resources (10023), is
 // a refusal: it fails the test at once with the server's answer, and is not sent again.
 func TestAnUpdateAnsweredWithAnother503IsARefusal(t *testing.T) {
+	t.Parallel()
 	conn := Connect(t, URL(t))
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream()
@@ -293,6 +300,7 @@ func TestAnUpdateAnsweredWithAnother503IsARefusal(t *testing.T) {
 // jetStreamWait; a read it answers sets the next to three times that read's own time, never under
 // firstUpdateReadWait.
 func TestUpdateStreamsReadWaitDoublesAfterALostReadAndFollowsAnAnsweredOne(t *testing.T) {
+	t.Parallel()
 	limit := &updateReadLimit{limit: firstUpdateReadWait}
 	limit.lost()
 	if limit.limit != 2*firstUpdateReadWait {
@@ -341,7 +349,13 @@ const slowLinkWait = 40 * time.Second
 // update's answer is lost, so only a read-back whose wait grows past 1.2 s after its lost reads
 // (updateReadLimit) finds the update. A read-back that keeps firstUpdateReadWait cuts every read
 // before its answer and gives up at slowLinkWait.
+//
+// The client connects before the link slows (SetLatency): the connect is the row's setup, and
+// through the slow link its CONNECT reaches nats-server 1.2 s and the machine's delays after the
+// server sends its INFO, against the server's 2 s auth timeout, so on a loaded machine the server
+// can end the connect with "Authentication Timeout" before the row reads anything.
 func TestAReadBackOverALinkSlowerThanTheFirstReadWaitFindsTheUpdate(t *testing.T) {
+	t.Parallel()
 	uri := URL(t)
 	direct := Connect(t, uri)
 	t.Cleanup(direct.Close)
@@ -353,12 +367,10 @@ func TestAReadBackOverALinkSlowerThanTheFirstReadWaitFindsTheUpdate(t *testing.T
 	if err != nil {
 		t.Fatalf("add stream: %v", err)
 	}
-	proxy := StartProxy(t, uri, ProxyLatency(1200*time.Millisecond))
-	conn, err := natsgo.Connect(proxy.URL(), natsgo.Timeout(30*time.Second), natsgo.NoReconnect())
-	if err != nil {
-		t.Fatalf("connect through the slow link: %v", err)
-	}
+	proxy := StartProxy(t, uri)
+	conn := Connect(t, proxy.URL())
 	t.Cleanup(conn.Close)
+	proxy.SetLatency(1200 * time.Millisecond)
 	js, err := conn.JetStream(MaxWait(t))
 	if err != nil {
 		t.Fatal(err)

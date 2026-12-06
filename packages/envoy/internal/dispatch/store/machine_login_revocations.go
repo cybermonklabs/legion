@@ -47,9 +47,6 @@ type OwedMachineLoginRevocation struct {
 	ClaimedAt  time.Time
 }
 
-// machineLoginApprovalsLockSQL is the person's approval lock: $1 the address, as people.email holds
-// it; %s is pg_advisory_xact_lock, which waits for it, or pg_try_advisory_xact_lock, which answers
-// at once whether it took it.
 const machineLoginApprovalsLockSQL = `select %s(hashtextextended('machine_login_approvals:' || lower(btrim($1)), 0))`
 
 // LockMachineLoginApprovals takes, for the rest of tx, the person email's approval lock, waiting
@@ -99,9 +96,6 @@ func RecordMachineLoginRevocation(ctx context.Context, tx pgx.Tx, email string) 
 // does not match it relays or records nothing either, since it is an error.
 var ErrMachineLoginApprovalInFlight = errors.New("store: another holder has the person's machine-login approval lock")
 
-// tryMachineLoginApprovals takes, for the rest of tx, the person email's approval lock without
-// waiting for it: at once where tx holds it already, and ErrMachineLoginApprovalInFlight while
-// another transaction holds it.
 func tryMachineLoginApprovals(ctx context.Context, tx pgx.Tx, email string) error {
 	var held bool
 	if err := tx.QueryRow(ctx, fmt.Sprintf(machineLoginApprovalsLockSQL, "pg_try_advisory_xact_lock"), email).Scan(&held); err != nil {
@@ -200,9 +194,6 @@ func (m *MachineLoginRevocations) Sendable(ctx context.Context, owed OwedMachine
 	return sendable, nil
 }
 
-// NextDue is how long until a claim with retry can take an owed revocation, on the database's
-// clock (the one Claim judges by), at or below zero for one it can take now; due is false when none
-// is owed.
 func (m *MachineLoginRevocations) NextDue(ctx context.Context, retry time.Duration) (wait time.Duration, due bool, err error) {
 	var micros *int64
 	if err := m.pool.QueryRow(ctx, `
@@ -233,8 +224,6 @@ func (m *MachineLoginRevocations) Owed(ctx context.Context) (count int64, oldest
 	return count, time.Duration(micros) * time.Microsecond, nil
 }
 
-// Owing reports whether a revocation of email's machine logins is owed, and its generation: what a
-// test or an operator reads to tell a debt from a paid one.
 func (m *MachineLoginRevocations) Owing(ctx context.Context, email string) (owed bool, generation int64, err error) {
 	err = m.pool.QueryRow(ctx, `
 		select done_at is null, generation from machine_login_revocations where email = lower(btrim($1))

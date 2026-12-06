@@ -98,6 +98,7 @@ const otherWriterMaxBytes = 7 << 20
 // until ctx ends, and the step then ends naming the update and ctx's cause: only the caller's
 // context, which every caller bounds by a hang guard, ends it, and no send's own wait does.
 func TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds(t *testing.T) {
+	t.Parallel()
 	js := &scriptedUpdateJetStream{config: nats.StreamConfig{Name: Stream, Replicas: 1}, neverAnswers: true}
 	// A window, not a wait: the server never answers the update, and the step must end when these
 	// 300 ms end, with context.DeadlineExceeded.

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -129,14 +130,14 @@ func TestASignInThatDeclinesItsCredentialIsRefused(t *testing.T) {
 	}
 }
 
-// TestRevokingASignInEndsTheTokenItsTradeMinted is the invariant the refusal above keeps whole:
-// no token of a person's outlives the sign-in it was minted under. The revoke ends every live
-// access token whose stored session names that person and that box key
-// (store.RevokePersonSignInTx) — the sign-in row here is the real table's, since this suite's
-// own recorder stands in for it only while the trade runs — and the credential the sign-in
-// holds ends with it (enroll.Service.RevokePersonSignIn, whose half this test does not run). That
-// second half is what ends a token from a trade that commits while the revoke's statement waits,
-// which the first half's statement does not see; it reaches only a token that names a credential.
+// TestRevokingASignInEndsTheTokenItsTradeMinted: no token of a person's outlives the sign-in it
+// was minted under. The revoke ends every live access token whose stored session names that
+// person and that box key (store.RevokePersonSignInTx) — the sign-in row here is the real
+// table's, since this suite's own recorder stands in for it only while the trade runs — and the
+// credential the sign-in holds ends with it (enroll.Service.RevokePersonSignIn, whose half this
+// test does not run). The store's half ends the token of a trade that commits while the revoke
+// waits on the sign-in row too, since it ends the tokens in a statement after the one that takes
+// the row's lock (machine's TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits holds that).
 func TestRevokingASignInEndsTheTokenItsTradeMinted(t *testing.T) {
 	f := newSignInFixture(t)
 	key := newKey(t)
@@ -187,10 +188,10 @@ func recordSignIn(t *testing.T, f *signInFixture, person, thumbprint, machine st
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := enroll.RecordPersonSignIn(ctx, tx, store.SignInTrade{
+	if _, err := enroll.RecordPersonSignIn(ctx, tx, store.SignInTrade{
 		Person: person, Thumbprint: thumbprint, MachineAccount: machine,
-		Account: store.IssuerSubject{Issuer: f.google.URL(), Subject: "109" + person}, EndUnrecorded: true,
-	}); err != nil {
+		Account: store.IssuerSubject{Issuer: f.googleIssuer.URL(), Subject: "109" + person}, EndUnrecorded: true,
+	}, google.PersonSubject(person, machine, thumbprint)); err != nil {
 		t.Fatalf("RecordPersonSignIn: %v", err)
 	}
 	var id string
@@ -259,8 +260,8 @@ func TestAReadTradeMakesOrMovesNoLauncherCredential(t *testing.T) {
 		box := newKey(t)
 		// The sign-in's credential expires with the identity token its ordinary trade presents,
 		// here a few seconds away, so it lapses while the test runs.
-		lapsing := f.google.Mint(t, f.googleKey, map[string]any{
-			"iss": f.google.URL(), "sub": "109" + person, "aud": deviceAudience, "iat": time.Now().Add(-time.Minute).Unix(),
+		lapsing := f.googleIssuer.Mint(t, f.googleKey, map[string]any{
+			"iss": f.googleIssuer.URL(), "sub": "109" + person, "aud": deviceAudience, "iat": time.Now().Add(-time.Minute).Unix(),
 			"exp": time.Now().Add(3 * time.Second).Unix(), "email": person, "email_verified": true, "hd": signInDomain,
 		})
 		status, body := f.exchange(t, signInForm(lapsing, f.machineToken(t, signInMachine, machineAudience, true), narrowedBoxSession), box)
