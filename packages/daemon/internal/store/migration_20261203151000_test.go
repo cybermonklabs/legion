@@ -111,6 +111,7 @@ func TestTheOutboxTakesEveryKindAfterEachRollbackChainOfTheReleaseThatAdmitsBySi
 		// Going on past this release's seven ways back: the releases below them, newest first, as
 		// docs/kubernetes.md's line for this release orders them.
 		{releaseHoldsVersion, releaseHoldsRelease},
+		{claimStartingSinceVersion, claimStartingSinceRelease},
 		{capPromptVersion, capPromptRelease},
 		{stackedMergeSnapshotsVersion, stackedMergeSnapshotsRelease},
 		{treeRunVersion, treeRunRelease},

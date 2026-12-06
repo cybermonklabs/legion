@@ -12,7 +12,7 @@ import (
 // refuses merge_holds_changed, on each database shape that
 // TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan builds, seeded and upgraded as it
 // does them, and on one more: a database of every migration below
-// 20261201223437_done_by_checks. It lacks that one and the seventeen above it,
+// 20261201223437_done_by_checks. It lacks that one and the eighteen above it,
 // 20261201223438_merged_new_work, the task copies' 20261202072600_task_copies, the pull requests
 // by task's 20261202072700_pull_requests_by_task, 20261202160500_branch_refusals,
 // 20261203030000_merged_into_issue_base, the outbox kinds' 20261203030347_outbox_kinds,
@@ -20,7 +20,8 @@ import (
 // 20261203151000_outbox_kind_queue_timeline_read, the held task's 20261204000100_task_held, the
 // step wait's 20261204000200_step_wait, the waited starts' 20261204000201_waited_starts, the
 // delivery branch's 20261204000300_delivery_branch, 20261204000400_tree_run,
-// 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt and
+// 20261204000500_stacked_merge_snapshots, the cap prompt's 20261204085751_cap_prompt, the
+// starting time's 20261205154717_claim_starting_since and the release holds'
 // 20261205174728_release_cyber_policy_holds, with any later migration, and the upgrade applies
 // them after every other list, in version order, as a fresh database does.
 // The task copies' 20261202072600 is the last migration that writes outbox_kind_check: of the

@@ -490,14 +490,16 @@ const mainsAppliedSequence = 20261121170714
 // its check admits, project_controller_publish of 20261201022639, close_read and
 // close_wait_publish of 20261201223437 and merge_read of 20261201223438 among them, main's
 // databases at 0f5434c8 and at fd32b27c each hold a row of each of the forty-one kinds their
-// outbox_kinds table admits, task_branch among them, and main's database at c8826048 holds a row
-// of each of the forty-two kinds its outbox_kinds table admits, cap_prompt of 20261204085751
-// among them: on all four, every pending row stands through the upgrade. None of the databases at
-// 399b1872, 0f5434c8 and fd32b27c holds 20261201090000_run_retro_beside_merge or
-// 20261201135504_slot_binding, which main numbered below each of their newest after them, so each
-// of those upgrades applies both. Main's newest at fd32b27c, 20261204000300_delivery_branch, and at
-// c8826048, 20261205174728_release_cyber_policy_holds, stand above 20261203151000, so each of those
-// two upgrades inserts queue_timeline_read below the newest version its database recorded. This
+// outbox_kinds table admits, task_branch among them, and main's databases at c8826048 and at
+// 5106334c each hold a row of each of the forty-two kinds their outbox_kinds table admits,
+// cap_prompt of 20261204085751 among them: on all five, every pending row stands through the
+// upgrade. None of the databases at 399b1872, 0f5434c8 and fd32b27c holds
+// 20261201090000_run_retro_beside_merge or 20261201135504_slot_binding, which main numbered below
+// each of their newest after them, so each of those upgrades applies both; c8826048 lacks
+// 20261205154717_claim_starting_since, which main numbered below its newest after it, and 5106334c
+// holds it. Main's newest at fd32b27c, 20261204000300_delivery_branch, and at c8826048 and
+// 5106334c, 20261205174728_release_cyber_policy_holds, stand above 20261203151000, so each of those
+// three upgrades inserts queue_timeline_read below the newest version its database recorded. This
 // branch's database at 10e98a85ef53 holds a row of the copy of Dispatch's
 // issues as the release before 20261121170714 writes one, and the upgrade gives it applied_seq at
 // 0. Its database at 03ac783258da holds a phases row as the release before 20261117034837 writes
@@ -706,6 +708,19 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		},
 		{
 			name:   "main at c8826048",
+			newest: releaseHoldsVersion,
+			lacks:  append([]int{queueTimelineReadKindVersion, claimStartingSinceVersion}, admitsBySignals...),
+			seed:   queueTableKinds,
+			check: func(t *testing.T, store *Store) {
+				tableKindsStand(t, store)
+				const pending = `select kind from outbox where kind = 'cap_prompt'`
+				if got, want := rowsAsText(t, store, pending), []string{"cap_prompt"}; !slices.Equal(got, want) {
+					t.Errorf("the cap prompts after the upgrade = %v, want %v: the one main's daemon left pending", got, want)
+				}
+			},
+		},
+		{
+			name:   "main at 5106334c",
 			newest: releaseHoldsVersion,
 			lacks:  append([]int{queueTimelineReadKindVersion}, admitsBySignals...),
 			seed:   queueTableKinds,
