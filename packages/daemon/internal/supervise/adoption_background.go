@@ -55,7 +55,7 @@ type backgroundLaunch struct {
 }
 
 func backgroundLaunchOf(c *Claim) backgroundLaunch {
-	return backgroundLaunch{generation: c.Generation, counted: !c.RunsNothing() && !c.ProcessGone && !c.DeathCharged}
+	return backgroundLaunch{generation: c.Generation, counted: c.CountsForBackground()}
 }
 
 // adoptionBackgroundHold deduplicates logs, notices and grace timers while the same holder and
@@ -74,6 +74,10 @@ type adoptionBackgroundHold struct {
 }
 
 const adoptionOutstandingTurnLog = "supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted or sent, and that prompt's result settles the task"
+
+// backgroundHoldNoticeQueuedLog is the Info line of a holder's notice queued now, once for each
+// episode of a hold (refreshBackgroundHold).
+const backgroundHoldNoticeQueuedLog = "supervise: queued a notice to the claim whose background work holds this phase task"
 
 // adoptionHeld protects the shared working copy from other claims' sends and turns, from
 // background jobs, and from the receiving agent's turn. Check other claims before the slower
@@ -283,7 +287,7 @@ func (m *Machine) refreshBackgroundHold(ctx context.Context) (AdoptionBackground
 		return activity, nil
 	}
 	if written {
-		m.log.Info("supervise: queued a notice to the claim whose background work holds this phase task",
+		m.log.Info(backgroundHoldNoticeQueuedLog,
 			"delivery", p.ID, "issue", m.claim.Issue, "holder", record.Holder, "kinds", record.Kinds,
 			"since", record.Since, "episode", record.Episode)
 	}

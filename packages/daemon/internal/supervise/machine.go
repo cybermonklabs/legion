@@ -1327,9 +1327,12 @@ type Deps struct {
 	// first, on its session (reviewHeadHolds, ReviewHeadMoved). It is asked only of a reviewer.
 	// nil asks nothing and holds nothing back.
 	ReviewHead func(ctx context.Context, issue string) (string, error)
-	// IssueBackgroundWork names a live claim holding adoption, preferring recorded while its
-	// launch still reports running work. Nil holds no delivery. A hold that awaits a turn's
-	// report lapses at RetryAt, read on the machine's own Clock.
+	// IssueBackgroundWork names a live claim holding adoption: the first claim whose launch
+	// reports running work, else the first still owed its last turn's report. recorded, the
+	// holder the task's hold names, is read first, then every other claim in the order the daemon
+	// supervises them, for a running report and for an owed turn report alike. Nil holds no
+	// delivery. A hold that awaits a turn's report lapses at RetryAt, read on the machine's own
+	// Clock.
 	IssueBackgroundWork func(ctx context.Context, issue string, recorded claim.Token) (AdoptionBackgroundHold, error)
 	// BackgroundHoldNotice queues the holder's notice under the episode's durable once-only
 	// key. It reads notice.Kinds synchronously without retaining or changing that shared

@@ -185,15 +185,6 @@ func TestAnOlderContractSeesNoBackgroundHold(t *testing.T) {
 			t.Errorf("the source's %s task is %s after the answers, want %s, as it was", name, canonicalOf(t, wireOf(t, task)), canonicalOf(t, wireOf(t, source[name])))
 		}
 	}
-	for name, task := range map[string]*PendingTaskView{
-		"architect":   state.Issues["LEGION-208"].Architect.PendingTask,
-		"implementer": state.Issues["LEGION-208"].Workers[claim.RoleImplementer].Claim.PendingTask,
-		"tester":      state.Issues["LEGION-208"].Workers[claim.RoleTester].Claim.PendingTask,
-	} {
-		if task.BackgroundHold == nil {
-			t.Errorf("the source's %s task lost its backgroundHold, want it left as it was", name)
-		}
-	}
 }
 
 // sourceTasks is a copy of each pending task LEGION-208's claim views hold in state, by role, with

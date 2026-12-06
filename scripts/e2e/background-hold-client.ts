@@ -73,10 +73,12 @@ const client = clientModule.createLegionDaemonClient(request.daemon, {
 });
 const args = request.args;
 
-function servedIssue(issue: string, whole: boolean): unknown {
-  if (servedText === undefined) return null;
-  const body = JSON.parse(servedText) as { issues?: Record<string, unknown> };
-  return whole ? body : (body.issues?.[issue] ?? null);
+function servedBody(): unknown {
+  return servedText === undefined ? null : JSON.parse(servedText);
+}
+
+function servedIssue(issue: string): unknown {
+  return (servedBody() as { issues?: Record<string, unknown> } | null)?.issues?.[issue] ?? null;
 }
 
 async function call(): Promise<{ answer: unknown; served: unknown }> {
@@ -84,11 +86,11 @@ async function call(): Promise<{ answer: unknown; served: unknown }> {
   switch (request.call) {
     case "state": {
       const state = await client.state();
-      return { answer: state.issues[issue] ?? null, served: servedIssue(issue, false) };
+      return { answer: state.issues[issue] ?? null, served: servedIssue(issue) };
     }
     case "record": {
       const record = await client.record(issue);
-      return { answer: record ?? null, served: servedIssue(issue, true) };
+      return { answer: record ?? null, served: servedBody() };
     }
     case "activity":
       await client.activity({

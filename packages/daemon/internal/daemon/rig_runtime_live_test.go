@@ -464,36 +464,21 @@ func newRigFront(t *testing.T, listenerURL string) *rigFront {
 	if err != nil {
 		t.Fatalf("parse the listener's address %s: %v", listenerURL, err)
 	}
-	listener, err := testnats.ListenLoopback()
-	if err != nil {
-		t.Fatalf("listen for the rig's front to the listener: %v", err)
-	}
 	f := &rigFront{proxy: httputil.NewSingleHostReverseProxy(target), blocked: map[string]bool{}}
-	server := httptest.NewUnstartedServer(f)
-	// The unstarted server has bound 127.0.0.1 itself, which a stray client of another test can
-	// reach; that socket is closed unused, and the front serves on its own address.
-	_ = server.Listener.Close()
-	server.Listener = listener
-	server.Start()
-	t.Cleanup(server.Close)
-	f.url = server.URL
+	f.url = serveLoopback(t, f, "the listener")
 	return f
 }
 
 func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if req.Method == http.MethodPost && (req.URL.Path == "/v1/interests/subscribe" || req.URL.Path == "/v1/roles/set") {
-		body, err := io.ReadAll(req.Body)
-		req.Body.Close()
-		if err != nil {
-			http.Error(w, "read the request", http.StatusBadRequest)
+		body, ok := peekBody(w, req)
+		if !ok {
 			return
 		}
 		var named struct {
 			SessionID string `json:"session_id"`
 		}
 		_ = json.Unmarshal(body, &named)
-		req.Body = io.NopCloser(bytes.NewReader(body))
-		req.ContentLength = int64(len(body))
 		f.mu.Lock()
 		blocked := f.blocked[named.SessionID]
 		if blocked {
@@ -548,6 +533,39 @@ func endUnanswered(w http.ResponseWriter) {
 	panic(http.ErrAbortHandler)
 }
 
+// serveLoopback serves h at a loopback address of its own (testnats.ListenLoopback,
+// docs/testing.md) until the test ends, and answers its URL; what names what the front carries
+// requests to, for a failure to listen.
+func serveLoopback(t *testing.T, h http.Handler, what string) string {
+	t.Helper()
+	listener, err := testnats.ListenLoopback()
+	if err != nil {
+		t.Fatalf("listen for the rig's front to %s: %v", what, err)
+	}
+	server := httptest.NewUnstartedServer(h)
+	// The unstarted server has bound 127.0.0.1 itself, which a stray client of another test can
+	// reach; that socket is closed unused, and the front serves on its own address.
+	_ = server.Listener.Close()
+	server.Listener = listener
+	server.Start()
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// peekBody reads req's body whole and puts the bytes back as its body, so the proxy still sends
+// it on. A body that cannot be read is answered 400, and peekBody answers false.
+func peekBody(w http.ResponseWriter, req *http.Request) ([]byte, bool) {
+	body, err := io.ReadAll(req.Body)
+	req.Body.Close()
+	if err != nil {
+		http.Error(w, "read the request", http.StatusBadRequest)
+		return nil, false
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	req.ContentLength = int64(len(body))
+	return body, true
+}
+
 // ---- the daemon's front --------------------------------------------------------------------------
 
 // rigDaemonFront is the address every pane reaches the daemon's API at where a proof asks for it
@@ -556,10 +574,9 @@ func endUnanswered(w http.ResponseWriter) {
 // answer with the session that registration named (registration), which is what a step needs to
 // post as that claim's session. Nothing of a registration is printed or written anywhere:
 // rigRegistration prints as its claim and generation alone. It records each claim route a pane
-// posts (posts): the route, the claim it names and, for an activity report, the report's own time,
-// whether it says work runs and its kinds, never the secret or the session the request carries.
-// And it can leave one claim's activity reports unanswered (blockActivity), as a daemon its
-// session cannot reach leaves them, so a turn ends with its report owed.
+// posts (posts): the route and the claim it names, never the secret or the session the request
+// carries. And it can leave one claim's activity reports unanswered (blockActivity), as a daemon
+// its session cannot reach leaves them, so a turn ends with its report owed.
 type rigDaemonFront struct {
 	url   string
 	proxy *httputil.ReverseProxy
@@ -589,17 +606,13 @@ func (g rigRegistration) String() string {
 func (g rigRegistration) GoString() string { return g.String() }
 
 // rigFrontPost is one claim route a pane posted through the daemon's front: when it reached the
-// front, the route, the claim it named (none for a registration, which names a boot token), whether
-// the front left it unanswered (blockActivity), and for an activity report the report's own time,
-// whether it said work of the session's own runs and the kinds it named.
+// front, the route, the claim it named (none for a registration, which names a boot token), and
+// whether the front left it unanswered (blockActivity).
 type rigFrontPost struct {
-	at       time.Time
-	path     string
-	claim    claim.Token
-	refused  bool
-	reportAt time.Time
-	running  bool
-	kinds    []string
+	at      time.Time
+	path    string
+	claim   claim.Token
+	refused bool
 }
 
 // rigRegisteringSession is the context key under which a registration's request carries the
@@ -622,21 +635,10 @@ func newRigDaemonFront(t *testing.T, daemonURL string) *rigDaemonFront {
 	if err != nil {
 		t.Fatalf("parse the daemon's address %s: %v", daemonURL, err)
 	}
-	listener, err := testnats.ListenLoopback()
-	if err != nil {
-		t.Fatalf("listen for the rig's front to the daemon: %v", err)
-	}
 	f := &rigDaemonFront{proxy: httputil.NewSingleHostReverseProxy(target),
 		registered: map[claim.Token]rigRegistration{}, blocked: map[claim.Token]bool{}}
 	f.proxy.ModifyResponse = f.keepRegistration
-	server := httptest.NewUnstartedServer(f)
-	// The unstarted server has bound 127.0.0.1 itself, which a stray client of another test can
-	// reach; that socket is closed unused, and the front serves on its own address.
-	_ = server.Listener.Close()
-	server.Listener = listener
-	server.Start()
-	t.Cleanup(server.Close)
-	f.url = server.URL
+	f.url = serveLoopback(t, f, "the daemon")
 	return f
 }
 
@@ -645,31 +647,17 @@ func (f *rigDaemonFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		f.proxy.ServeHTTP(w, req)
 		return
 	}
-	body, err := io.ReadAll(req.Body)
-	req.Body.Close()
-	if err != nil {
-		http.Error(w, "read the request", http.StatusBadRequest)
+	body, ok := peekBody(w, req)
+	if !ok {
 		return
 	}
-	req.Body = io.NopCloser(bytes.NewReader(body))
-	req.ContentLength = int64(len(body))
 	// The request's secret is never decoded here: only the fields the record keeps.
 	var named struct {
 		ClaimToken claim.Token `json:"claimToken"`
 		SessionID  string      `json:"sessionId"`
-		Activity   *struct {
-			At             time.Time `json:"at"`
-			BackgroundWork struct {
-				Running bool     `json:"running"`
-				Kinds   []string `json:"kinds"`
-			} `json:"backgroundWork"`
-		} `json:"activity"`
 	}
 	_ = json.Unmarshal(body, &named)
 	post := rigFrontPost{at: time.Now(), path: req.URL.Path, claim: named.ClaimToken}
-	if named.Activity != nil {
-		post.reportAt, post.running, post.kinds = named.Activity.At, named.Activity.BackgroundWork.Running, named.Activity.BackgroundWork.Kinds
-	}
 	if req.URL.Path == rigRegisterRoute {
 		req = req.WithContext(context.WithValue(req.Context(), rigRegisteringSession{}, named.SessionID))
 	}

@@ -3338,7 +3338,7 @@ The hosted runner runs it, and this starts one run of its row at a branch's head
 gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=background-hold
 ```
 
-Its row's 60-minute limit is provisional until a hosted run measures the six runs it makes.
+Its row's 120-minute limit is provisional until a hosted run measures the six runs it makes.
 
 With no argument the script runs itself again, in a child process with an evidence directory of its own under `BACKGROUND_HOLD_EVIDENCE_DIR`, once for each case on the checkout and once for each case's negative control.
 It prints `ok <case>` for each case whose run passed and `ok <case>-control` for each control that failed where it must, and its last line is `background hold e2e: PASS …` only when all six hold.

@@ -56,7 +56,7 @@ func TestABackgroundHoldNoticeIsQueuedOnceAcrossARestart(t *testing.T) {
 	ask("the first notice", record.NewStore(), held, notice, true, true)
 	assertHoldNoticeRows(t, pool, notice.Holder, 1)
 	if !holdNoticeProcessed(t, pool, notice.Episode) {
-		t.Fatalf("the first notice did not mark background-hold-notice:%s processed", notice.Episode)
+		t.Fatalf("the first notice did not mark %s processed", backgroundHoldNoticeEvent(notice.Episode))
 	}
 	ask("the same episode after a restart, its row still queued", record.NewStore(), held, notice, true, false)
 	assertHoldNoticeRows(t, pool, notice.Holder, 1)
@@ -75,7 +75,7 @@ func TestABackgroundHoldNoticeIsQueuedOnceAcrossARestart(t *testing.T) {
 	ask("a new episode", record.NewStore(), held, next, true, true)
 	assertHoldNoticeRows(t, pool, next.Holder, 1)
 	if !holdNoticeProcessed(t, pool, next.Episode) {
-		t.Fatalf("the new episode's notice did not mark background-hold-notice:%s processed", next.Episode)
+		t.Fatalf("the new episode's notice did not mark %s processed", backgroundHoldNoticeEvent(next.Episode))
 	}
 
 	other := supervise.Claim{Token: "legion-other-7-tester", Issue: "OTHER-7", Role: claim.RoleTester}
@@ -87,7 +87,7 @@ func TestABackgroundHoldNoticeIsQueuedOnceAcrossARestart(t *testing.T) {
 			queued, written, err, supervise.ErrHoldNoticeRefused)
 	}
 	if holdNoticeProcessed(t, pool, foreign.Episode) {
-		t.Fatalf("another project's notice marked background-hold-notice:%s processed", foreign.Episode)
+		t.Fatalf("another project's notice marked %s processed", backgroundHoldNoticeEvent(foreign.Episode))
 	}
 	assertHoldNoticeRows(t, pool, next.Holder, 1)
 }
@@ -143,9 +143,9 @@ func TestTheBackgroundHoldNoticeNamesTheTaskTheKindsAndTheStart(t *testing.T) {
 			if ok, written, err := p.backgroundHoldNotice(context.Background(), tester, row.notice); err != nil || !ok || !written {
 				t.Fatalf("queued=%v, written=%v, err=%v; want one notice written", ok, written, err)
 			}
-			if issue != tester.Issue || event != "background-hold-notice:"+row.notice.Episode || len(queued) != 1 {
-				t.Fatalf("queued %d rows of %s under %q; want one of %s under background-hold-notice:%s",
-					len(queued), issue, event, tester.Issue, row.notice.Episode)
+			if want := backgroundHoldNoticeEvent(row.notice.Episode); issue != tester.Issue || event != want || len(queued) != 1 {
+				t.Fatalf("queued %d rows of %s under %q; want one of %s under %s",
+					len(queued), issue, event, tester.Issue, want)
 			}
 			message, ok := queued[0].(record.RoleMessage)
 			if !ok || message.Role != string(row.notice.Holder) || message.Conflict != nil {
@@ -181,11 +181,12 @@ func (s refusedRoleMessages) Enqueue(ctx context.Context, tx pgx.Tx, row record.
 // holdNoticeProcessed is whether the holder's notice of episode is marked in processed_events.
 func holdNoticeProcessed(t *testing.T, pool *store.Pool, episode string) bool {
 	t.Helper()
+	event := backgroundHoldNoticeEvent(episode)
 	var processed bool
 	if err := pool.QueryRow(context.Background(),
 		"select exists(select 1 from processed_events where source = $1 and event_id = $2)",
-		terminalSource, "background-hold-notice:"+episode).Scan(&processed); err != nil {
-		t.Fatalf("read whether background-hold-notice:%s is processed: %v", episode, err)
+		terminalSource, event).Scan(&processed); err != nil {
+		t.Fatalf("read whether %s is processed: %v", event, err)
 	}
 	return processed
 }

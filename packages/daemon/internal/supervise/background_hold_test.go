@@ -268,11 +268,10 @@ func TestAHoldAsksForOneNoticeForEachEpisode(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		const line = "supervise: queued a notice to the claim whose background work holds this phase task"
-		if lines := r.logs.lines(line); len(lines) != 1 {
+		if lines := r.logs.lines(backgroundHoldNoticeQueuedLog); len(lines) != 1 {
 			t.Fatalf("notice lines %v, want one", lines)
 		}
-		records := r.records.of(line)
+		records := r.records.of(backgroundHoldNoticeQueuedLog)
 		if len(records) != 1 || records[0].level != slog.LevelInfo {
 			t.Fatalf("notice records %+v, want one Info line", records)
 		}
@@ -347,7 +346,7 @@ func TestAHoldAsksForOneNoticeForEachEpisode(t *testing.T) {
 		r.noticeHook = nil
 		r.store.fail("PutDelivery", nil)
 		r.advance(testProbe)
-		if !r.storedHold().NoticeQueued || len(r.logs.lines("supervise: queued a notice to the claim whose background work holds this phase task")) != 1 {
+		if !r.storedHold().NoticeQueued || len(r.logs.lines(backgroundHoldNoticeQueuedLog)) != 1 {
 			t.Fatal("retry lost the queued mark or logged another notice")
 		}
 		// A crash before the queued mark lands asks the durable episode key again. The
@@ -363,7 +362,7 @@ func TestAHoldAsksForOneNoticeForEachEpisode(t *testing.T) {
 		if err := r.refresh(); err != nil {
 			t.Fatal(err)
 		}
-		if !r.storedHold().NoticeQueued || len(r.notices) != 2 || len(r.logs.lines("supervise: queued a notice to the claim whose background work holds this phase task")) != 1 {
+		if !r.storedHold().NoticeQueued || len(r.notices) != 2 || len(r.logs.lines(backgroundHoldNoticeQueuedLog)) != 1 {
 			t.Fatal("restart did not reuse the queued episode without another notice line")
 		}
 	})

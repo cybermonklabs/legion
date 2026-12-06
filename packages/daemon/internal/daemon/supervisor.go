@@ -141,14 +141,20 @@ func (s *supervisor) claimInTurn(issue string, except claim.Token) (claim.Token,
 // included. Each claim's report is read at the launch it runs now (Deps.ClaimActivity), where the
 // activity route writes it. A report of running work holds from when it was read until a later
 // report of the same launch says nothing runs, whatever turns came between: a pane sends nothing
-// while its jobs are unchanged. A claim whose process cannot run (RunsNothing, ProcessGone, or
-// DeathCharged, which a restart keeps) is passed over, though the store keeps its report until
-// its relaunch is written.
+// while its jobs are unchanged. A claim whose launch does not count (Claim.CountsForBackground:
+// RunsNothing, ProcessGone, or DeathCharged, which a restart keeps) is passed over, though the
+// store keeps its report until its relaunch is written.
 //
 // With no running report, the first claim still owed its last turn's report (awaitsTurnReport)
 // holds from that turn's end, marked AwaitingReport, until that end plus turnEndReportGrace
 // (RetryAt), where the waiting machine decides its adoption again (supervise's
 // TimerAdoptionRetry): awaitsTurnReport, read on that machine's clock, no longer holds there.
+//
+// recorded, the holder the asking task's hold names, is read first, then every other claim in the
+// order of the supervised snapshot, for a running report and for an owed turn report alike. The
+// snapshot itself is not reordered: a restart may restore the same running claims in another
+// order, but not another episode. recorded is read only where the snapshot holds its machine, as
+// the snapshot holds every claim the read reads.
 func (s *supervisor) claimBackgroundWork(ctx context.Context, issue string, recorded claim.Token) (supervise.AdoptionBackgroundHold, error) {
 	var awaiting supervise.AdoptionBackgroundHold
 	if issue == "" || s.deps.ClaimActivity == nil {
@@ -156,31 +162,39 @@ func (s *supervisor) claimBackgroundWork(ctx context.Context, issue string, reco
 	}
 	now := s.deps.Clock.Now()
 	machines := s.supervised()
-	// Read the recorded holder first without changing the supervised snapshot's order. A
-	// restart may restore the same running claims in another order, but not another episode.
-	for pass := 0; pass < 2; pass++ {
-		if pass == 0 && recorded == "" {
+	// read reads c's report. It is done with the hold of c's running work, or with the read's
+	// error; otherwise it keeps c as awaiting where c is the first claim read still owed its last
+	// turn's report, and the next claim is read.
+	read := func(c *supervise.Claim) (hold supervise.AdoptionBackgroundHold, done bool, err error) {
+		if c.Issue != issue || !c.CountsForBackground() {
+			return hold, false, nil
+		}
+		report, held, err := s.deps.ClaimActivity(ctx, c.Token, c.Generation)
+		if err != nil {
+			return hold, true, err
+		}
+		if held && report.Background {
+			return supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: report.Kinds, Since: report.At}, true, nil
+		}
+		if awaiting.Holder == "" && awaitsTurnReport(c, report.At, now) {
+			awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Since: c.LastTurnEnd,
+				AwaitingReport: true, RetryAt: c.LastTurnEnd.Add(turnEndReportGrace)}
+		}
+		return hold, false, nil
+	}
+	if holder, ok := s.supervisedMember(recorded); ok && recorded != "" && slices.Contains(machines, holder.machine) {
+		c := holder.machine.Published()
+		if hold, done, err := read(&c); done {
+			return hold, err
+		}
+	}
+	for _, machine := range machines {
+		c := machine.Published()
+		if c.Token == recorded {
 			continue
 		}
-		for _, machine := range machines {
-			c := machine.Published()
-			if (c.Token == recorded) != (pass == 0) {
-				continue
-			}
-			if c.Issue != issue || c.RunsNothing() || c.ProcessGone || c.DeathCharged {
-				continue
-			}
-			report, held, err := s.deps.ClaimActivity(ctx, c.Token, c.Generation)
-			if err != nil {
-				return supervise.AdoptionBackgroundHold{}, err
-			}
-			if held && report.Background {
-				return supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: report.Kinds, Since: report.At}, nil
-			}
-			if awaiting.Holder == "" && awaitsTurnReport(&c, report.At, now) {
-				awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Since: c.LastTurnEnd,
-					AwaitingReport: true, RetryAt: c.LastTurnEnd.Add(turnEndReportGrace)}
-			}
+		if hold, done, err := read(&c); done {
+			return hold, err
 		}
 	}
 	return awaiting, nil
@@ -252,21 +266,28 @@ const backgroundLaunchEndedLine = "supervise: the launch whose background work h
 
 // activityStored is the activity route's hook (api.Options.ActivityStored): the store took a
 // report of holder's session at its launch generation, which the daemon received at received.
-// The store may have dropped that report as older than the one it holds, so the report is read
-// again as the store holds it now (Deps.ClaimActivity), after the write and before the published
-// views: only a stored report of that launch that says no background work runs goes on. Each
-// claim whose recorded hold that launch made (backgroundHoldRecipients) is then posted
-// supervise.BackgroundHoldCleared, which its machine decides on its own feed, so the request
-// decides nothing. With no such claim it logs nothing.
+// It first finds each claim whose recorded hold that launch made (backgroundHoldRecipients), in
+// memory and with no lock, and with none it returns, so a report of a launch that holds nothing
+// costs the request no read of the store. Otherwise, since the store may have dropped the report
+// as older than the one it holds, the report is read again as the store holds it now
+// (Deps.ClaimActivity): only a stored report of that launch that says no background work runs
+// goes on. Each recipient is then posted supervise.BackgroundHoldCleared, which its machine
+// decides on its own feed, so the request decides nothing. With no recipient, or a stored report
+// that says work runs, it logs nothing.
 //
 // The order closes the race with a decision that writes a hold while the report is stored: the
-// route stores the report before this reads the published views, and the machine publishes a new
-// record before it reads the stored report again (supervise's refreshBackgroundHold), so one of
-// the two sees the other. A read that fails is logged, and leaves each record to the held claim's
-// next decision.
+// route stores the report before this reads the published views and before it reads the store,
+// and the machine publishes a new record before it reads the stored report again (supervise's
+// refreshBackgroundHold), so a record published after this read the views is read against the
+// stored report by its own machine. A read of the store that fails is logged, and leaves each
+// record to the held claim's next decision.
 func (s *supervisor) activityStored(ctx context.Context, holder claim.Token, generation uint64, received time.Time) {
 	m, ok := s.supervisedMember(holder)
 	if !ok || s.deps.ClaimActivity == nil {
+		return
+	}
+	recipients := s.backgroundHoldRecipients(m.issue, holder, generation)
+	if len(recipients) == 0 {
 		return
 	}
 	report, held, err := s.deps.ClaimActivity(ctx, holder, generation)
@@ -276,10 +297,6 @@ func (s *supervisor) activityStored(ctx context.Context, holder claim.Token, gen
 		return
 	}
 	if !held || report.Background {
-		return
-	}
-	recipients := s.backgroundHoldRecipients(m.machine.Published().Issue, holder, generation)
-	if len(recipients) == 0 {
 		return
 	}
 	s.log.Info(backgroundHoldClearedLine,
@@ -310,7 +327,7 @@ func (s *supervisor) backgroundLaunchEnded(holder claim.Token, generation uint64
 	if !ok {
 		return
 	}
-	recipients := s.backgroundHoldRecipients(m.machine.Published().Issue, holder, generation)
+	recipients := s.backgroundHoldRecipients(m.issue, holder, generation)
 	if len(recipients) == 0 {
 		return
 	}

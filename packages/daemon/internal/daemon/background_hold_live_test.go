@@ -406,6 +406,15 @@ type holdTold struct {
 	subagent *heldRequest
 }
 
+// rowALeftATask fails the step at premise where row (a) left no held task on c's issue: rows (b)
+// to (d) read the hold that task met.
+func (h *holdLive) rowALeftATask(c *holdTold) {
+	h.t.Helper()
+	if c.job.delivery == "" {
+		h.fails("premise", "row (a) left no held task on %s", c.issue)
+	}
+}
+
 // toldOnce is row (a): with the tester's role held by a live session (role-holder), its job holds
 // the implementer's phase task (gate), and one message reaches the tester's role topic about it,
 // and no second one in holdMessageSettle (one-message): one that names the implementer's task, the
@@ -414,20 +423,16 @@ type holdTold struct {
 // stored-background-hold-message.json.
 func (h *holdLive) toldOnce(issue string) holdTold {
 	tester := h.token(issue, claim.RoleTester)
-	session := h.liveHolder(tester)
-	told := len(h.holdMessages(session, tester, issue))
+	session, told := h.toldSoFar(tester, issue)
 	suffix := randomSuffix(h.t)
 	c := holdTold{issue: issue, job: holdJob{file: h.jobFile(issue, suffix), done: "JOB-DONE-" + suffix}}
 	h.startsAJob(tester, c.job.file, c.job.done)
 	from := h.daemon.count()
 	c.job.delivery = h.queuePhaseTask(issue, claim.RoleImplementer, "Implement the told change. TOLD-"+suffix)
 	h.awaitGate("gate", from, c.job.delivery, tester, holdRunningReason)
-	if _, ok := h.awaitMessages(session, tester, issue, told+1, holdMessageWithin); !ok {
-		h.fails("one-message", "no message about %s's held task reached the role topic of %s's live holder, session %s, within %s of the hold",
-			issue, tester, session, holdMessageWithin)
-	}
-	time.Sleep(holdMessageSettle)
-	messages := h.holdMessages(session, tester, issue)
+	messages := h.oneMoreMessage("one-message", session, tester, issue, told,
+		"no message about %s's held task reached the role topic of %s's live holder, session %s, within %s of the hold",
+		issue, tester, session, holdMessageWithin)
 	if len(messages) != told+1 {
 		h.fails("one-message", "%d messages about %s's held task reached the tester's role topic, want one: %v", len(messages)-told, issue, bodies(messages[told:]))
 	}
@@ -447,12 +452,9 @@ func (h *holdLive) toldOnce(issue string) holdTold {
 // the daemon restarts and the new daemon decides the task again (decided-after-restart, its gate
 // line); and no second message reaches the tester's role topic (no-second-message).
 func (h *holdLive) toldNothingMoreForDecisions(c *holdTold) {
-	if c.job.delivery == "" {
-		h.fails("premise", "row (a) left no held task on %s", c.issue)
-	}
+	h.rowALeftATask(c)
 	implementer, tester := h.token(c.issue, claim.RoleImplementer), h.token(c.issue, claim.RoleTester)
-	session := h.liveHolder(tester)
-	told := len(h.holdMessages(session, tester, c.issue))
+	session, told := h.toldSoFar(tester, c.issue)
 	was, _ := h.rt.observations(implementer)
 	var now int
 	if !testwait.Holds(time.Minute, 200*time.Millisecond, func() bool { now, _ = h.rt.observations(implementer); return now >= was+3 }) {
@@ -464,22 +466,17 @@ func (h *holdLive) toldNothingMoreForDecisions(c *holdTold) {
 		now-was, clockAt(stopped), clockAt(serving))
 	h.awaitGate("decided-after-restart", from, c.job.delivery, tester, holdRunningReason)
 	session = h.liveHolder(tester)
-	time.Sleep(holdMessageSettle)
-	if messages := h.holdMessages(session, tester, c.issue); len(messages) != told {
-		h.fails("no-second-message", "%d more messages about the same hold reached the tester's role topic: %v", len(messages)-told, bodies(messages[told:]))
-	}
+	h.noMoreMessages("no-second-message", session, tester, c.issue, told,
+		"%d more messages about the same hold reached the tester's role topic: %v")
 	h.note("no second message about the hold reached the tester's role topic over the decisions and the restart")
 }
 
 // toldNothingMoreForARefresh is row (c): a turn of the tester's posts its report again, with a
 // newer time and the same kinds (refreshed), and no second message comes (no-second-message).
 func (h *holdLive) toldNothingMoreForARefresh(c *holdTold) {
-	if c.job.delivery == "" {
-		h.fails("premise", "row (a) left no held task on %s", c.issue)
-	}
+	h.rowALeftATask(c)
 	tester := h.token(c.issue, claim.RoleTester)
-	session := h.liveHolder(tester)
-	told := len(h.holdMessages(session, tester, c.issue))
+	session, told := h.toldSoFar(tester, c.issue)
 	before := h.stored(tester)
 	marker := "REFRESH-" + randomSuffix(h.t)
 	h.deliver(tester, "Say the word "+marker+" and nothing else.")
@@ -490,31 +487,23 @@ func (h *holdLive) toldNothingMoreForARefresh(c *holdTold) {
 	if !ok {
 		h.fails("refreshed", "no newer report naming the same kinds reached the store after the tester's turn: was %s, now %s", before, refreshed)
 	}
-	time.Sleep(holdMessageSettle)
-	if messages := h.holdMessages(session, tester, c.issue); len(messages) != told {
-		h.fails("no-second-message", "%d more messages reached the tester's role topic after its refreshed report: %v", len(messages)-told, bodies(messages[told:]))
-	}
+	h.noMoreMessages("no-second-message", session, tester, c.issue, told,
+		"%d more messages reached the tester's role topic after its refreshed report: %v")
 	h.note("the tester's report was refreshed, %s, and no second message came", refreshed)
 }
 
 // toldOnceMoreForNewKinds is row (d): the tester starts a `task` subagent beside its job, its report
 // names both kinds, and one more message reaches its role topic, naming both (new-kinds-message).
 func (h *holdLive) toldOnceMoreForNewKinds(c *holdTold) {
-	if c.job.delivery == "" {
-		h.fails("premise", "row (a) left no held task on %s", c.issue)
-	}
+	h.rowALeftATask(c)
 	tester := h.token(c.issue, claim.RoleTester)
-	session := h.liveHolder(tester)
-	told := len(h.holdMessages(session, tester, c.issue))
+	session, told := h.toldSoFar(tester, c.issue)
 	c.subagent = h.startsASubagent(tester, "NEW-KINDS-"+randomSuffix(h.t))
 	h.mustStored(tester, "its report to name both kinds", func(a activityRow) bool {
 		return slices.Contains(a.kinds, "async-job") && slices.Contains(a.kinds, "subagent")
 	})
-	if _, ok := h.awaitMessages(session, tester, c.issue, told+1, holdMessageWithin); !ok {
-		h.fails("new-kinds-message", "no message about the hold's new kinds reached the tester's role topic within %s", holdMessageWithin)
-	}
-	time.Sleep(holdMessageSettle)
-	messages := h.holdMessages(session, tester, c.issue)
+	messages := h.oneMoreMessage("new-kinds-message", session, tester, c.issue, told,
+		"no message about the hold's new kinds reached the tester's role topic within %s", holdMessageWithin)
 	if len(messages) != told+1 || !strings.Contains(messages[len(messages)-1].body, "(async-job, subagent)") {
 		h.fails("new-kinds-message", "%d messages reached the tester's role topic for the new kinds, want one naming both: %v", len(messages)-told, bodies(messages[told:]))
 	}
@@ -557,11 +546,8 @@ func (h *holdLive) toldOnceMoreWhenItComesBack(c *holdTold) {
 	if back, ok := h.awaitStored(tester, time.Minute, func(a activityRow) bool { return a.running && slices.Contains(a.kinds, "async-job") }); !ok {
 		h.fails("returned", "the tester's report of its second job did not reach the store within a minute (last: %s)", back)
 	}
-	if _, ok := h.awaitMessages(session, tester, c.issue, told+1, holdMessageWithin); !ok {
-		h.fails("one-new-message", "no new message reached the tester's role topic within %s of the hold coming back", holdMessageWithin)
-	}
-	time.Sleep(holdMessageSettle)
-	messages := h.holdMessages(session, tester, c.issue)
+	messages := h.oneMoreMessage("one-new-message", session, tester, c.issue, told,
+		"no new message reached the tester's role topic within %s of the hold coming back", holdMessageWithin)
 	if len(messages) != told+1 {
 		h.fails("one-new-message", "%d new messages reached the tester's role topic once the hold came back, want one: %v", len(messages)-told, bodies(messages[told:]))
 	}
@@ -573,19 +559,15 @@ func (h *holdLive) toldOnceMoreWhenItComesBack(c *holdTold) {
 // (own-message).
 func (h *holdLive) toldOfItsOwnWork(issue string) {
 	implementer := h.token(issue, claim.RoleImplementer)
-	session := h.liveHolder(implementer)
-	told := len(h.holdMessages(session, implementer, issue))
+	session, told := h.toldSoFar(implementer, issue)
 	suffix := randomSuffix(h.t)
 	subagent := h.startsASubagent(implementer, "OWN-TOLD-"+suffix)
 	defer subagent.let()
 	from := h.daemon.count()
 	delivery := h.queuePhaseTask(issue, claim.RoleImplementer, "Implement the told change. OWN-TOLD-TASK-"+suffix)
 	h.awaitGate("gate", from, delivery, implementer, holdRunningReason)
-	if _, ok := h.awaitMessages(session, implementer, issue, told+1, holdMessageWithin); !ok {
-		h.fails("own-message", "no message reached the implementer's role topic within %s of its own work holding its own task", holdMessageWithin)
-	}
-	time.Sleep(holdMessageSettle)
-	messages := h.holdMessages(session, implementer, issue)
+	messages := h.oneMoreMessage("own-message", session, implementer, issue, told,
+		"no message reached the implementer's role topic within %s of its own work holding its own task", holdMessageWithin)
 	words := fmt.Sprintf("Your own background work (subagent) holds your own %s task of %s since ", phase.Implementing, issue)
 	if len(messages) != told+1 || !strings.HasPrefix(messages[told].body, words) || !strings.HasSuffix(messages[told].body, holdMessageEnds) {
 		h.fails("own-message", "%d messages reached the implementer's role topic, want one opening %q: %v", len(messages)-told, words, bodies(messages[told:]))
@@ -601,8 +583,7 @@ func (h *holdLive) toldOfItsOwnWork(issue string) {
 // (no-message).
 func (h *holdLive) toldNothingWhileAReportIsOwed(issue string) {
 	implementer, tester := h.token(issue, claim.RoleImplementer), h.token(issue, claim.RoleTester)
-	session := h.liveHolder(tester)
-	told := len(h.holdMessages(session, tester, issue))
+	session, told := h.toldSoFar(tester, issue)
 	suffix := randomSuffix(h.t)
 	marker := "OWED-" + suffix
 	h.daemonFront.blockActivity(tester)
@@ -687,8 +668,7 @@ func (h *holdLive) clearSendsTheTask(issue string) {
 func (h *holdLive) clearDecidesBoth(issue string) {
 	implementer, tester := h.token(issue, claim.RoleImplementer), h.token(issue, claim.RoleTester)
 	h.pastGrace(implementer, tester)
-	session := h.liveHolder(implementer)
-	told := len(h.holdMessages(session, implementer, issue))
+	session, told := h.toldSoFar(implementer, issue)
 	h.post(implementer, true, "async-job")
 	h.mustStored(implementer, "its posted running report", func(a activityRow) bool { return a.running })
 	suffix := randomSuffix(h.t)
@@ -838,8 +818,7 @@ func (h *holdLive) holdByPostedReport(issue string, holder claim.Token, role cla
 	h.t.Helper()
 	tokens := []claim.Token{h.token(issue, claim.RoleImplementer), h.token(issue, claim.RoleTester), h.token(issue, claim.RoleReviewer)}
 	h.pastGrace(tokens...)
-	session := h.liveHolder(holder)
-	told := len(h.holdMessages(session, holder, issue))
+	session, told := h.toldSoFar(holder, issue)
 	h.post(holder, true, "async-job")
 	h.mustStored(holder, "its posted running report", func(a activityRow) bool { return a.running })
 	from := h.daemon.count()
@@ -991,11 +970,10 @@ func (h *holdLive) holdThenCall(match func(seenRequest) bool, name string, input
 	return held
 }
 
-// settledWithin waits for token to be ready or idle, holding no task unless pendingOK, and to have
-// stood so for liveSettle: an Oh My Pi phase worker's turn can run on past its prompt's result
-// (the plugin's phase reminder continues the run once), so a claim read idle once may be read
-// working again.
-func (h *holdLive) settledWithin(token claim.Token, within time.Duration, pendingOK bool) bool {
+// settledWithin waits for token to be ready or idle, holding no task, and to have stood so for
+// liveSettle: an Oh My Pi phase worker's turn can run on past its prompt's result (the plugin's
+// phase reminder continues the run once), so a claim read idle once may be read working again.
+func (h *holdLive) settledWithin(token claim.Token, within time.Duration) bool {
 	h.t.Helper()
 	deadline := time.Now().Add(within)
 	var since time.Time
@@ -1005,7 +983,7 @@ func (h *holdLive) settledWithin(token claim.Token, within time.Duration, pendin
 			h.t.Fatalf("%s failed; its workers' output is under %s", token, h.rt.paneLogs)
 		}
 		switch {
-		case (!pendingOK && held.Pending != nil) || (held.State != string(supervise.StateReady) && held.State != string(supervise.StateIdle)):
+		case held.Pending != nil || (held.State != string(supervise.StateReady) && held.State != string(supervise.StateIdle)):
 			since = time.Time{}
 		case since.IsZero():
 			since = time.Now()
@@ -1022,7 +1000,7 @@ func (h *holdLive) settledWithin(token claim.Token, within time.Duration, pendin
 // quiet waits for token to hold no task and stand ready or idle (settledWithin).
 func (h *holdLive) quiet(token claim.Token, within time.Duration) {
 	h.t.Helper()
-	if !h.settledWithin(token, within, false) {
+	if !h.settledWithin(token, within) {
 		h.t.Fatalf("timed out after %s waiting for %s to hold no task and run no turn", within, token)
 	}
 }
@@ -1314,6 +1292,39 @@ func (h *holdLive) awaitMessages(session string, token claim.Token, issue string
 	return messages, ok
 }
 
+// toldSoFar is the session the listener names the live holder of token's role (liveHolder) and
+// how many hold messages about issue the listener has stored for that session so far
+// (holdMessages): the count a step reads the messages that come later against.
+func (h *holdLive) toldSoFar(token claim.Token, issue string) (session string, told int) {
+	h.t.Helper()
+	session = h.liveHolder(token)
+	return session, len(h.holdMessages(session, token, issue))
+}
+
+// oneMoreMessage waits holdMessageWithin for a hold message about issue past the told ones to
+// reach token's role topic for session (awaitMessages), failing the step at assertion with format
+// and args where none comes. It then waits holdMessageSettle, so that a second message would come
+// too, and answers every hold message about issue the listener then holds for session.
+func (h *holdLive) oneMoreMessage(assertion, session string, token claim.Token, issue string, told int, format string, args ...any) []holdMessage {
+	h.t.Helper()
+	if _, ok := h.awaitMessages(session, token, issue, told+1, holdMessageWithin); !ok {
+		h.fails(assertion, format, args...)
+	}
+	time.Sleep(holdMessageSettle)
+	return h.holdMessages(session, token, issue)
+}
+
+// noMoreMessages waits holdMessageSettle and holds that no hold message about issue past the told
+// ones reached token's role topic for session, failing the step at assertion otherwise with more:
+// a format given how many more came and their bodies (bodies).
+func (h *holdLive) noMoreMessages(assertion, session string, token claim.Token, issue string, told int, more string) {
+	h.t.Helper()
+	time.Sleep(holdMessageSettle)
+	if messages := h.holdMessages(session, token, issue); len(messages) != told {
+		h.fails(assertion, more, len(messages)-told, bodies(messages[told:]))
+	}
+}
+
 // bodies is each message's body with its sequence and stored time, for a failure that names them.
 func bodies(messages []holdMessage) []string {
 	out := make([]string, 0, len(messages))
@@ -1424,13 +1435,19 @@ func (h *holdLive) awaitTurnFrame(token claim.Token, typ string, from time.Time,
 	return first, ok
 }
 
-// observed is, for each of tokens, how many observations of its process the runtime has handed
-// the daemon and how many probes of it the daemon has asked (localRuntime.observations).
-func (h *holdLive) observed(tokens ...claim.Token) map[claim.Token][2]int {
-	counts := map[claim.Token][2]int{}
+// holdObserved is how many observations of a claim's process the runtime has handed the daemon
+// (reported) and how many probes of it the daemon has asked (probed), as localRuntime.observations
+// counts them.
+type holdObserved struct {
+	reported, probed int
+}
+
+// observed is, for each of tokens, its holdObserved now.
+func (h *holdLive) observed(tokens ...claim.Token) map[claim.Token]holdObserved {
+	counts := map[claim.Token]holdObserved{}
 	for _, token := range tokens {
 		reported, probed := h.rt.observations(token)
-		counts[token] = [2]int{reported, probed}
+		counts[token] = holdObserved{reported: reported, probed: probed}
 	}
 	return counts
 }
@@ -1439,7 +1456,7 @@ func (h *holdLive) observed(tokens ...claim.Token) map[claim.Token][2]int {
 // any of tokens started or ended (the relay's record), no observation of their processes reached
 // the daemon and it asked no probe of them (before against now), and none of their panes posted a
 // claim route (the daemon's front). It fails the step at quiet-window naming each that did.
-func (h *holdLive) quietWindow(from, to time.Time, before map[claim.Token][2]int, tokens ...claim.Token) {
+func (h *holdLive) quietWindow(from, to time.Time, before map[claim.Token]holdObserved, tokens ...claim.Token) {
 	h.t.Helper()
 	var came []string
 	for _, token := range tokens {
@@ -1449,8 +1466,8 @@ func (h *holdLive) quietWindow(from, to time.Time, before map[claim.Token][2]int
 			}
 		}
 		reported, probed := h.rt.observations(token)
-		if was := before[token]; reported != was[0] || probed != was[1] {
-			came = append(came, fmt.Sprintf("%s: %d observations handed the daemon and %d probes asked, against %d and %d before", token, reported, probed, was[0], was[1]))
+		if was := before[token]; reported != was.reported || probed != was.probed {
+			came = append(came, fmt.Sprintf("%s: %d observations handed the daemon and %d probes asked, against %d and %d before", token, reported, probed, was.reported, was.probed))
 		}
 	}
 	for _, post := range h.daemonFront.posts() {

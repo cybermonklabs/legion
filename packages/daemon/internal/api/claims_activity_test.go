@@ -202,9 +202,11 @@ func TestTheActivityRouteHandsAStoredReportToTheHook(t *testing.T) {
 		hook   []told
 		watch  *answerWatch
 		writes = &activityWrites{ClaimActivityStore: h.store}
-		// hangUp, where set, ends the request's context once the store has taken the report and
-		// before the hook reads it, as a caller that hangs up at that moment does.
-		hangUp context.CancelFunc
+		// cancelRequest ends the context of the request post is serving. hangUpAfterWrite has the
+		// hook call it once the store has taken the report and before the hook reads it, as a
+		// caller that hangs up at that moment ends its request.
+		cancelRequest    context.CancelFunc
+		hangUpAfterWrite bool
 	)
 	handler := NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
@@ -213,8 +215,8 @@ func TestTheActivityRouteHandsAStoredReportToTheHook(t *testing.T) {
 		Pool: h.store.Pool(), ClaimActivity: writes,
 		Now: func() time.Time { return received },
 		ActivityStored: func(ctx context.Context, token claim.Token, generation uint64, receivedAt time.Time) {
-			if hangUp != nil {
-				hangUp()
+			if hangUpAfterWrite {
+				cancelRequest()
 			}
 			stored, held, err := h.store.ClaimActivity(ctx, token, generation)
 			if err != nil {
@@ -234,9 +236,7 @@ func TestTheActivityRouteHandsAStoredReportToTheHook(t *testing.T) {
 		request := httptest.NewRequest(http.MethodPost, "/legion/v1/claims/activity", bytes.NewReader(body))
 		ctx, cancel := context.WithCancel(request.Context())
 		defer cancel()
-		if hangUp != nil {
-			hangUp = cancel
-		}
+		cancelRequest = cancel
 		handler.ServeHTTP(watch, request.WithContext(ctx))
 		return recorder.Code
 	}
@@ -287,11 +287,11 @@ func TestTheActivityRouteHandsAStoredReportToTheHook(t *testing.T) {
 
 	// The caller hangs up once the store has taken its report: the hook still reads it.
 	hungUp := quiet.Add(30 * time.Second)
-	hangUp = func() {}
+	hangUpAfterWrite = true
 	if code := post(report(hungUp, false)); code != http.StatusNoContent {
 		t.Fatalf("a report whose caller hung up after the write = %d, want 204", code)
 	}
-	hangUp = nil
+	hangUpAfterWrite = false
 	wantTold("a report whose caller hung up after the write", hungUp, false)
 
 	refused := report(quiet.Add(time.Minute), false)

@@ -1818,7 +1818,7 @@ func (p plan) backgroundHoldNotice(ctx context.Context, held supervise.Claim, no
 	if !claim.KeyOfProject(p.project, held.Issue) {
 		return false, false, supervise.ErrHoldNoticeRefused
 	}
-	written, err = p.enqueueOnce(ctx, held.Issue, "background-hold-notice:"+notice.Episode, record.RoleMessage{
+	written, err = p.enqueueOnce(ctx, held.Issue, backgroundHoldNoticeEvent(notice.Episode), record.RoleMessage{
 		Role: string(notice.Holder), Body: backgroundHoldMessage(held, notice),
 	})
 	if err != nil {
@@ -1826,6 +1826,10 @@ func (p plan) backgroundHoldNotice(ctx context.Context, held supervise.Claim, no
 	}
 	return true, written, nil
 }
+
+// backgroundHoldNoticeEvent is the processed event under which the notice of a hold's episode is
+// queued once (backgroundHoldNotice).
+func backgroundHoldNoticeEvent(episode string) string { return "background-hold-notice:" + episode }
 
 // backgroundHoldMessage is the plain body of the holder's notice. It names the held task by its
 // role, phase and issue and the work by its known kinds, never by a claim token, and dates the
@@ -1840,11 +1844,11 @@ func backgroundHoldMessage(held supervise.Claim, notice supervise.BackgroundHold
 	}
 	since := notice.Since.UTC().Format(time.RFC3339Nano)
 	if notice.Self {
-		return fmt.Sprintf("Your own background work (%s) holds your own %s task of %s since %s. "+backgroundHoldEnds,
-			kinds, notice.Phase, held.Issue, since)
+		return fmt.Sprintf("Your own background work (%s) holds your own %s task of %s since %s. %s",
+			kinds, notice.Phase, held.Issue, since, backgroundHoldEnds)
 	}
-	return fmt.Sprintf("Your background work (%s) holds the %s's %s task of %s since %s. "+backgroundHoldEnds,
-		kinds, held.Role, notice.Phase, held.Issue, since)
+	return fmt.Sprintf("Your background work (%s) holds the %s's %s task of %s since %s. %s",
+		kinds, held.Role, notice.Phase, held.Issue, since, backgroundHoldEnds)
 }
 
 // backgroundHoldEnds is the sentence every holder's notice ends with: what ends the wait, and no

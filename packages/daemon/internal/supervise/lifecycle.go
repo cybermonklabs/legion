@@ -499,6 +499,15 @@ func relaunchAgain(m *Machine, ctx context.Context, _ Event) error {
 // only such a claim may move to another tree.
 func (c Claim) RunsNothing() bool { return slices.Contains(runsNothing, c.State) }
 
+// CountsForBackground is whether the claim's launch counts for the background read
+// (Deps.IssueBackgroundWork): its state runs a process, one not found gone and whose death is not
+// charged. The read passes over a launch that does not count, and a counted launch that stops
+// counting ends the holds its work made (Deps.BackgroundLaunchEnded); both decide by this one
+// predicate, so the launches the read counts are the ones whose end is told.
+func (c Claim) CountsForBackground() bool {
+	return !c.RunsNothing() && !c.ProcessGone && !c.DeathCharged
+}
+
 // Gone is whether the claim is suspended, failed or retired (GoneStates): its process has been
 // let go, so a project's pause has nothing of it to stop.
 func (c Claim) Gone() bool { return IsGone(c.State) }

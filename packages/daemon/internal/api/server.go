@@ -302,11 +302,13 @@ type Options struct {
 	// authenticated for (ClaimActivityStore answered known): the claim, that launch's generation,
 	// and receivedAt, the daemon's clock (Now) read before the write. The store may have dropped
 	// the report as older than the one it holds, so the hook reads the stored report again rather
-	// than trust the request's. It is called before the route answers 204, on a context that
-	// outlives the request and ends with the API's drain, so a caller that hangs up once the store
-	// took its report still has it read. It returns at once: the daemon's hook posts an event to
-	// each claim whose phase task that launch's background work held, and decides nothing in the
-	// request. A report refused, or one the store could not write, tells no one. Nil tells no one.
+	// than trust the request's; the daemon's hook reads the store only where some claim records a
+	// hold that launch's background work made. It is called before the route answers 204, on a
+	// context that outlives the request and ends with the API's drain, so a caller that hangs up
+	// once the store took its report still has it read. It decides nothing in the request: the
+	// daemon's hook posts an event to each claim whose phase task that launch's background work
+	// held, which that claim's machine decides on its own feed. A report refused, or one the store
+	// could not write, tells no one. Nil tells no one.
 	ActivityStored func(ctx context.Context, token claim.Token, generation uint64, receivedAt time.Time)
 	// GateRegistrationRead is told of each register_gate call once every Dispatch read it makes
 	// is made and before its fact is applied: the issue it registers, on the route's own context
