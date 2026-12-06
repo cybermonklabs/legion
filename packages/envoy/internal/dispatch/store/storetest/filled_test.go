@@ -351,8 +351,9 @@ func TestAFillWhoseConnectionsAreStillClosingMakesItsTemplate(t *testing.T) {
 // RunEagerFrom makes its templates through makeEagerly before it calls run. Exercise that setup
 // directly here: calling Run inside this package's own Main would drop the outer run's templates
 // and close its admin pool. OpenFrom must clone the eager From without calling either migration
-// again, and OpenFilled must clone the eager Filled without filling it again. makeEagerly makes the
-// From beside Open's and the Filled's templates, so the row asserts no order between them.
+// again, and OpenFilled must clone the eager Filled without filling it again. makeEagerly resolves
+// Open's template first and then makes the From beside the Filled's, so the row asserts no order
+// between the From and the Filled.
 func TestRunEagerFromMakesTheFromTemplateBeforeTheTests(t *testing.T) {
 	ready(t)
 	var migrations, fills int
