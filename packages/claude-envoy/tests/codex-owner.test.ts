@@ -19,6 +19,7 @@ import type { Subprocess } from "bun"
 import {
   acceptingCodexOwner,
   currentOwner,
+  hasSeparateStandby,
   hasStandbyServer,
   markCodexServerStopping,
   type ProcessProbe,
@@ -137,6 +138,47 @@ describe("the owner of a codex process's Envoy session", () => {
     expect((await currentOwner(directory, probeOf({ 102: "s102" })))?.pid).toBe(102)
     await unregisterServer(directory, second)
     expect(readdirSync(directory)).toEqual([`${first.seq}.json`])
+  })
+
+  test("counts as a separate standby only a live entry other than its own that a standby published", async () => {
+    const directory = join(root, "separate")
+    const owner = await registerServer(directory, 101, "s101")
+    const sibling = await registerServer(directory, 102, "s102")
+    const standby = await registerServer(directory, 103, "s103", undefined, undefined, true)
+    expect(sibling).toStrictEqual({ pid: 102, seq: sibling.seq, started: "s102" })
+    expect(standby).toStrictEqual({ pid: 103, seq: standby.seq, started: "s103", standby: true })
+    // A standby's entry alone carries the flag; every other entry is written as before.
+    expect(readFileSync(join(directory, `${sibling.seq}.json`), "utf8")).toBe(
+      '{"pid":102,"started":"s102"}',
+    )
+    expect(readFileSync(join(directory, `${standby.seq}.json`), "utf8")).toBe(
+      '{"pid":103,"started":"s103","standby":true}',
+    )
+    expect(await currentOwner(directory, probeOf({ 102: "s102" }))).toStrictEqual(sibling)
+    expect(await currentOwner(directory, probeOf({ 103: "s103" }))).toStrictEqual(standby)
+
+    const all = probeOf({ 101: "s101", 102: "s102", 103: "s103" })
+    expect(await hasSeparateStandby(directory, owner, all)).toBe(true)
+    expect(await hasSeparateStandby(directory, sibling, all)).toBe(true)
+    // Its own entry is no standby beside it, and neither is a live sibling without the flag.
+    expect(await hasSeparateStandby(directory, standby, all)).toBe(false)
+    const siblingOnly = probeOf({ 101: "s101", 102: "s102" })
+    expect(await hasStandbyServer(directory, owner, siblingOnly)).toBe(true)
+    expect(await hasSeparateStandby(directory, owner, siblingOnly)).toBe(false)
+    expect(
+      await hasSeparateStandby(directory, owner, probeOf({ 101: "s101", 103: "reused-pid" })),
+    ).toBe(false)
+
+    // An older plugin's entry has no flag: a live server, but no separate standby.
+    const older = join(root, "separate-older")
+    const current = await registerServer(older, 101, "s101")
+    writeFileSync(
+      join(older, `${current.seq + 1}.json`),
+      JSON.stringify({ pid: 104, started: "s104" }),
+    )
+    const both = probeOf({ 101: "s101", 104: "s104" })
+    expect(await hasStandbyServer(older, current, both)).toBe(true)
+    expect(await hasSeparateStandby(older, current, both)).toBe(false)
   })
 
   test("is gone only on ESRCH or a readable start that differs", () => {

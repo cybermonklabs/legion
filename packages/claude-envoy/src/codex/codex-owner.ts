@@ -34,6 +34,9 @@ export interface CodexServerEntry {
   /** When it started (`processStarted`), so a pid used again names nothing; null where it could
    *  not be read, and then only `ESRCH` says the server is gone. */
   readonly started: string | null
+  /** A separate standby (`--codex-standby`), which outlives the app server; absent for a server
+   *  Codex started for a thread, and in entries an older plugin wrote. */
+  readonly standby?: true
 }
 
 export function codexServersDirectory(stateDirectory: string, codexPid: number): string {
@@ -58,7 +61,8 @@ function entryName(entry: { readonly seq: number }): string {
  * number read off nothing. `list` reads the directory; production passes nothing, and a test wraps
  * the read to hold a server right after it, as one the scheduler stalls there.
  * `published` observes a placed ticket before temporary-file cleanup, including when cleanup
- * fails, so a mutation acquisition can still remove its own ticket in finally.
+ * fails, so a mutation acquisition can still remove its own ticket in finally. `standby` marks the
+ * entry as a separate standby's.
  */
 export async function registerServer(
   directory: string,
@@ -66,16 +70,20 @@ export async function registerServer(
   started: string | null,
   list: (directory: string) => Promise<string[]> = (path) => readdir(path),
   published: (entry: CodexServerEntry) => void = () => undefined,
+  standby = false,
 ): Promise<CodexServerEntry> {
   await mkdir(directory, { mode: 0o700, recursive: true })
   const temporary = join(directory, `.${pid}.${process.hrtime.bigint()}.tmp`)
+  const text = JSON.stringify(standby ? { pid, started, standby } : { pid, started })
   try {
-    await writeFile(temporary, JSON.stringify({ pid, started }), { mode: 0o600 })
+    await writeFile(temporary, text, { mode: 0o600 })
     let seq = Math.max(0, ...numbered(await list(directory)).map(({ seq: taken }) => taken)) + 1
     for (;;) {
       try {
-        await place(temporary, join(directory, entryName({ seq })), pid, started)
-        const entry = { pid, seq, started }
+        await place(temporary, join(directory, entryName({ seq })), text)
+        const entry: CodexServerEntry = standby
+          ? { pid, seq, started, standby: true }
+          : { pid, seq, started }
         published(entry)
         return entry
       } catch (error) {
@@ -95,14 +103,10 @@ let linkRefused = false
 /**
  * Puts the entry at `target`, failing with `EEXIST` when the name is taken: `link` of the fully
  * written `temporary`, or, on a file system that refuses hard links (`EPERM`, `ENOTSUP`,
- * `EXDEV`), an exclusive create that writes the whole entry in one small write.
+ * `EXDEV`), an exclusive create that writes the whole entry, `text`, the temporary file's
+ * contents, in one small write.
  */
-async function place(
-  temporary: string,
-  target: string,
-  pid: number,
-  started: string | null,
-): Promise<void> {
+async function place(temporary: string, target: string, text: string): Promise<void> {
   if (!linkRefused) {
     try {
       await link(temporary, target)
@@ -113,7 +117,7 @@ async function place(
       linkRefused = true
     }
   }
-  await writeFile(target, JSON.stringify({ pid, started }), { flag: "wx", mode: 0o600 })
+  await writeFile(target, text, { flag: "wx", mode: 0o600 })
 }
 
 /**
@@ -179,15 +183,19 @@ function numbered(names: readonly string[]): { seq: number; name: string }[] {
   })
 }
 
-function serverOf(text: string): Pick<CodexServerEntry, "pid" | "started"> | undefined {
-  let parsed: { pid?: unknown; started?: unknown } | undefined
+function serverOf(text: string): Pick<CodexServerEntry, "pid" | "started" | "standby"> | undefined {
+  let parsed: { pid?: unknown; started?: unknown; standby?: unknown } | undefined
   try {
-    parsed = JSON.parse(text) as { pid?: unknown; started?: unknown }
+    parsed = JSON.parse(text) as { pid?: unknown; started?: unknown; standby?: unknown }
   } catch {
     return undefined
   }
   if (typeof parsed?.pid !== "number") return undefined
-  return { pid: parsed.pid, started: typeof parsed.started === "string" ? parsed.started : null }
+  const server = {
+    pid: parsed.pid,
+    started: typeof parsed.started === "string" ? parsed.started : null,
+  }
+  return parsed.standby === true ? { ...server, standby: true } : server
 }
 
 /** How long a numbered entry may stay unreadable before it counts as dead: one small write takes
@@ -311,7 +319,8 @@ export async function currentOwner(
  * again, at the back of the order, after removing the one it had if that is still its own. The
  * server owns when the owner is any entry of its own pid. A look that fails (a directory it cannot
  * list, an entry it cannot write) changes nothing and is tried again at the next look; `warn` is
- * told once when looks start to fail, and again only after one has succeeded.
+ * told once when looks start to fail, and again only after one has succeeded. `standby` marks each
+ * entry it publishes as a separate standby's (`registerServer`).
  */
 export function waitForOwnership(
   directory: string,
@@ -322,6 +331,7 @@ export function waitForOwnership(
   pollMs = 1_000,
   probe: ProcessProbe = SYSTEM_PROBE,
   warn: (text: string) => void = (text) => void process.stderr.write(`envoy-channel: ${text}\n`),
+  standby = false,
 ): Promise<CodexServerEntry | undefined> {
   return new Promise((done) => {
     let self: CodexServerEntry | undefined
@@ -340,7 +350,7 @@ export function waitForOwnership(
         // Cleared first, so a publish that fails leaves no number this server no longer holds.
         self = undefined
         if (had !== undefined) await unregisterServer(directory, had)
-        self = await registerServer(directory, pid, started)
+        self = await registerServer(directory, pid, started, undefined, undefined, standby)
         published(self)
       }
       const owner = await currentOwner(directory, probe)
@@ -410,6 +420,21 @@ export async function hasStandbyServer(
 ): Promise<boolean> {
   const seen = await readEntries(directory, probe)
   return seen?.entries.some((entry) => entry.pid !== self.pid && serverAlive(entry, probe)) ?? false
+}
+
+/** A live separate standby beside `self`: one that outlives the app server, unlike a server Codex
+ *  started for another thread, which stops with it. */
+export async function hasSeparateStandby(
+  directory: string,
+  self: CodexServerEntry,
+  probe: ProcessProbe = SYSTEM_PROBE,
+): Promise<boolean> {
+  const seen = await readEntries(directory, probe)
+  return (
+    seen?.entries.some(
+      (entry) => entry.standby === true && entry.pid !== self.pid && serverAlive(entry, probe),
+    ) ?? false
+  )
 }
 
 /** Whether `self` still owns the session: true too when no owner can be decided now. The owner

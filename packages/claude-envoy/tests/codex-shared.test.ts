@@ -95,6 +95,15 @@ function childrenOf(parent: number): number[] {
   })
 }
 
+/** Whether process `pid` is a separate standby (`--codex-standby`), from its command line. */
+function isSeparateStandby(pid: number): boolean {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").includes("--codex-standby")
+  } catch {
+    return false
+  }
+}
+
 /**
  * The stand-in shared app server, running `servers` plugin MCP servers as its children, each
  * reading the shell's standard input as Codex keeps each server's MCP pipe open, against a stand-in
@@ -612,8 +621,15 @@ describe("under Codex's shared app server", () => {
     expect(new Set(run.deregistrations.map((each) => each.session))).toEqual(new Set([A]))
     // The next server read A's marker before it started any session: A stays ended.
     expect(run.registrations.slice(before).filter((each) => each.session === A)).toEqual([])
-    await until(run, () => run.serversInOrder().length === 1, "the stopped owner's entry removed")
-    expect(run.serversInOrder()).toEqual([next ?? 0])
+    await until(
+      run,
+      () => !run.serversInOrder().includes(owner ?? 0),
+      "the stopped owner's entry removed",
+    )
+    // The next server owns, and only the separate standby the owner kept stands by behind it.
+    const [successor, ...behind] = run.serversInOrder()
+    expect(successor).toBe(next ?? 0)
+    for (const pid of behind) expect(isSeparateStandby(pid)).toBe(true)
     // And B's tool calls reach it there.
     await until(
       run,
@@ -639,6 +655,22 @@ describe("under Codex's shared app server", () => {
       PROCESS_WAIT_MS,
     )
     expect(await whoami()).toMatchObject({ session_id: B })
+  })
+
+  test("beside a live sibling server, the owner still starts a separate standby once a thread is recorded", async () => {
+    const run = await startSharedAppServer(2)
+    await until(run, () => run.serversInOrder().length === 2, "both servers' entries")
+    const servers = run.serversInOrder()
+    await run.record(A, "alpha")
+    // The sibling can take over while the app server runs, but it stops with the app server, so
+    // only a separate standby is left to deregister A after a stop.
+    await until(
+      run,
+      () => run.serversInOrder().some(isSeparateStandby),
+      "a separate standby's live entry",
+    )
+    expect(run.serversInOrder().slice(0, 2)).toEqual(servers)
+    for (const pid of servers) expect(process.kill(pid, 0)).toBe(true)
   })
 
   test("a first prompt recorded after an idle standby's empty scan is registered by its successor", async () => {

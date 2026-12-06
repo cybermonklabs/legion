@@ -61,6 +61,7 @@ import {
   type CodexServerEntry,
   codexServersDirectory,
   currentOwner,
+  hasSeparateStandby,
   hasStandbyServer,
   markCodexServerStopping,
   stillOwner,
@@ -550,6 +551,10 @@ export async function runCodexEnvoyStandby(
       (published) => {
         entry = published
       },
+      undefined,
+      undefined,
+      undefined,
+      true,
     )
     if (owner === undefined || stopping.signal.aborted) return
     waiting = false
@@ -635,7 +640,9 @@ async function runSharedCodexOwner(
     }
     if ((standbyFor !== undefined && !idleExit) || standby?.published === true) return
     creatingStandby ??= (async () => {
-      if (await hasStandbyServer(serversDirectory, owner)) {
+      // A sibling plugin server can take over while the app server runs, but it stops with the
+      // app server: only a separate standby outlives it to deregister the threads.
+      if (await hasSeparateStandby(serversDirectory, owner)) {
         standbyBackoff.ended(serversDirectory)
         if (standby !== undefined) standby.published = true
         return

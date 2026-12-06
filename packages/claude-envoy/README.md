@@ -346,12 +346,14 @@ and does not register.
   Other record-write failures keep their original diagnostic, even if the acquisition signal expires before the write fails.
   Codex unloads a thread after `thread_unload_delay_secs` of idle time with no connected client.
   The default is 60 seconds. A message can start a turn while the thread is still loaded.
-  When several loaded threads have only one MCP process, a standby process keeps delivering
-  messages if Codex stops that MCP process. The trusted startup hook also starts an owner if
+  While threads are loaded, a standby process keeps delivering messages if Codex stops the
+  owner's MCP process. The trusted startup hook also starts an owner if
   a first prompt arrives with no MCP process. The standby exits when the last thread unloads
   or Codex stops the app server.
   This also applies when an ephemeral first thread started the MCP process: unloading that
   thread leaves every recorded, loaded thread registered and receiving messages.
+  The owner keeps a separate standby process while threads are loaded, also when another thread's plugin server stands by.
+  A thread's own plugin server stops with the app server, so only the separate standby deregisters the threads after a stop.
   When Codex stops the app server, the standby first deregisters every thread of that app server, including the threads an owner kept registered for it, but only once it reads that the app server exited.
   A standby that cannot read whether the app server exited leaves those registrations and writes a warning.
   Failed standby starts retry after one second, doubling the delay up to one minute.
