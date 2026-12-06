@@ -58,18 +58,13 @@ export function IssueIdentityRow({
   const chain = useHeaderAncestors(issueKey, parent);
   const { drawn, folded } = foldAncestors(chain, chainOpen);
   return (
-    // From 768 px up the row wraps rather than cutting a key: at 320 px of that layout the
-    // controls take a second line, and nothing on the row is ever drawn short. Below 768 px it
-    // does not wrap: the row's own acts - Pin, Close issue and the "⋯" - stay beside the tree,
-    // where the design draws them on a phone (11.1 row 9, and the 390 px picture of 18.1), and
-    // the tree gives way instead, wrapping inside itself. Drawn as words those three took more
-    // room than 390 px holds and fell onto a row of their own under the tree, with the tree's
-    // own parts over three more (step 9's review, fix 7). Below 768 px, where a control is
-    // 36 px tall and its touch target 44 px (the design's 15.1), the lines of a wrapped tree
-    // stand 8 px apart, so that two targets never overlap and a press beside a control reaches
-    // that control (Part 5, 22.3's hit targets).
+    // The tree takes the room the row's acts leave, wrapping inside that room rather than
+    // pushing Pin, Close issue or "⋯" onto another line at 1024 and 1146 px. From 768 px
+    // those acts stand at the tree's first line; its keys, the copy control beside the issue's
+    // key and the parent's word-cut title stay whole. Below 768 px the phone's layout is
+    // unchanged: the tree keeps one line, the acts are marks, and Copy reference stays in "⋯".
     <div
-      className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2 gap-y-1 max-md:flex-nowrap max-md:gap-y-2"
+      className="flex min-h-[22px] min-w-0 items-center gap-x-2 gap-y-1 max-md:gap-y-2 md:items-start"
       data-testid="issue-identity"
     >
       <ShellNavigationButton className={pageHeaderControl} />
@@ -81,7 +76,7 @@ export function IssueIdentityRow({
           issue's key and the acts at its right (`accepted-step9b.md` row 4), and the "⋯" holds
           Copy reference one press away (11.3). */}
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-2 text-xs leading-[18px] font-medium max-md:flex-auto max-md:flex-nowrap max-md:gap-x-1 ${pageQuietText}`}
+        className={`flex min-w-0 flex-wrap items-center gap-2 text-xs leading-[18px] font-medium max-md:flex-auto max-md:flex-nowrap max-md:gap-x-1 md:min-h-7 md:flex-1 ${pageQuietText}`}
       >
         {/* The project and the "›" after it are the two parts of the tree the phone's picture
             draws none of: it begins at the parent (18.1's 390 px pictures draw
@@ -187,9 +182,6 @@ export function IssueIdentityRow({
           route={{ key: issueKey, kind: "issue" }}
         />
       </div>
-      {/* What holds the acts at the row's right end from 768 px up. Below it the tree takes
-          that room itself (`max-md:flex-auto`), so this takes none of it. */}
-      <span className="flex-1 max-md:hidden" />
       {/* The header's own acts, at the right of the tree (the design's 11.1 row 9): Pin and
           Close issue, then the "⋯" with the acts a reader needs rarely. */}
       {controls}

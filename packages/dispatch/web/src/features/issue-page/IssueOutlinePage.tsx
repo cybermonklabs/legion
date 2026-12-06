@@ -151,6 +151,13 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // names that Shift+M and a press open (`SidebarFold`); and at 760 px and below after the
   // body, so a card on Dashboard is the first thing under the header. The groups are drawn once,
   // into whichever box this is (`SidebarSlot`).
+  //
+  // Beside the body the sidebar's column stands under the band that stays at the top of the
+  // screen and is never taller than the window less that band, as the Contents pane is
+  // (`contents-frame.tsx`): a sidebar taller than that scrolls inside its own column, so a wheel
+  // over it reads its lower groups and leaves the body where the reader had it, and it stays in
+  // view beside a body scrolled deep. A shorter one keeps its own height. Folded, and after the
+  // body, it stays in the page's flow.
   const props: SlotProps = { issue: issue.data, route };
   return (
     <ProvidersSlot {...props}>
@@ -199,7 +206,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
         {folded ? null : (
           <aside
             aria-label={CONTROL_LABELS.issue_properties}
-            className={`order-last min-w-0 border-t pt-4 ${PAGE_INSET} ${pageLineBorder} xl:w-[22rem] xl:shrink-0 xl:border-t-0 xl:border-l xl:pt-2.5`}
+            className={`order-last min-w-0 border-t pt-4 ${PAGE_INSET} ${pageLineBorder} xl:sticky xl:top-[var(--issue-identity-height,0px)] xl:max-h-[calc(100dvh-var(--issue-identity-height,0px))] xl:w-[22rem] xl:shrink-0 xl:overflow-y-auto xl:border-t-0 xl:border-l xl:pt-2.5`}
             data-issue-sidebar-slot=""
             ref={setSidebarBox}
           />

@@ -4580,14 +4580,15 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
   const log = Promise.withResolvers<void>();
   const titles = Promise.withResolvers<void>();
   // The window the sidebar's one column needs for both: short enough that a wheel to the end of
-  // the page takes Blocked by wholly above the view - every group of 11.2 stands between it and
-  // the history, so a taller window shows the whole of both - and tall enough that the history's
-  // entries stand in the view there. Measured at the end of the page: Blocked by's foot 51 px
-  // above the view, the first entry 56 px clear of its foot.
+  // the sidebar takes Blocked by wholly above the view - every group of 11.2 stands between it
+  // and the history, so a taller window shows the whole of both - and tall enough that the
+  // history's entries stand in the view there. From 1280 px the sidebar scrolls in a box of its
+  // own (`IssueOutlinePage.tsx`), and at 820 px the end of that box left Blocked by's foot 10 px
+  // inside the view; the box is 30 px shorter at 790 px, so its end takes the foot 20 px above.
   const { context, page } = await afterKey(
     browser,
     key,
-    { height: 820, width: 1440 },
+    { height: 790, width: 1440 },
     { log: log.promise, titles: titles.promise }
   );
   try {

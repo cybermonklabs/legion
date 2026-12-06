@@ -200,19 +200,34 @@ function issueLink(scope: Locator, key: string): Locator {
 async function assertWholeInDetails(page: Page, locators: readonly Locator[]): Promise<void> {
   const viewport = page.viewportSize();
   if (viewport === null) throw new Error("the page has no viewport");
-  let taller = 0;
-  for (const locator of locators) {
-    const hidden = await locator.evaluate((element) => {
-      let most = 0;
-      for (let node = element.parentElement; node !== null; node = node.parentElement) {
-        if (getComputedStyle(node).overflowY !== "visible") {
-          most = Math.max(most, node.scrollHeight - node.clientHeight);
+  const hiddenAround = async (): Promise<number> => {
+    let taller = 0;
+    for (const locator of locators) {
+      const hidden = await locator.evaluate((element) => {
+        let most = 0;
+        for (let node = element.parentElement; node !== null; node = node.parentElement) {
+          if (getComputedStyle(node).overflowY !== "visible") {
+            most = Math.max(most, node.scrollHeight - node.clientHeight);
+          }
         }
-      }
-      return most;
-    });
-    taller = Math.max(taller, hidden);
+        return most;
+      });
+      taller = Math.max(taller, hidden);
+    }
+    return taller;
+  };
+  // Where a box around a locator scrolls - the sidebar's own from 1280 px - it is measured once
+  // the sidebar's Review group has landed: until what stands above it has landed, the group holds
+  // its place with a loading line one control tall, and its chip and steps then take more lines
+  // (`useSettledAboveIt` in `IssueSidebarGroups.tsx`), which that box would hide. Measured at
+  // 1280 px: the group grew from 69 to 105 px after the window had been made tall enough.
+  if ((await hiddenAround()) > 0) {
+    await expect(
+      issueSidebar(page).locator('[data-testid="issue-review"] [data-approval-loading]'),
+      `the sidebar's Review group has not landed at ${viewport.width} px`
+    ).toHaveCount(0);
   }
+  const taller = await hiddenAround();
   await page.setViewportSize({ height: viewport.height + taller + 16, width: viewport.width });
   try {
     for (const locator of locators) await assertWhole(locator);
@@ -523,12 +538,11 @@ test("every property with a value is visible in Details at every width @phone", 
       const pullRequest = detailsRow(page, "Pull requests").getByRole("link", {
         name: new RegExp(`#${PULL_NUMBER}\\b`),
       });
-      // The row draws the repository as text, which wraps where a box would cut a long name: a
-      // button whose press opens the box, named by the repository it shows and what it sets.
-      const repository = detailsRow(page, PROPERTY_LABELS.repository).getByRole("button", {
-        exact: true,
-        name: repoTextControlName(one, { resolvedRepo: REPOSITORY, words: CONTROL_NAME_WORDS }),
-      });
+      // Read the full wrapping repository value, not the Edit control under it. The box's
+      // description names the repository too, after the value.
+      const repository = detailsRow(page, PROPERTY_LABELS.repository)
+        .getByText(REPOSITORY, { exact: true })
+        .first();
       // The row draws the due date as text too: a button whose press opens the date box, named by
       // the day it shows and what it sets.
       const dueDate = detailsRow(page, PROPERTY_LABELS.due_date).getByRole("button", {
@@ -605,10 +619,14 @@ test("every property with a value is visible in Details at every width @phone", 
         dueDate,
         `the Due date row does not draw ${ONE_DUE_DATE} at ${width} px`
       ).toHaveText(ONE_DUE_DATE);
-      // Enter on the text opens the box in its place, with the focus and the repository in it;
-      // Escape draws the text again with the focus on it, so the next width starts from the
-      // same row.
-      await repository.focus();
+      // Enter on Edit, under the repository's text, opens the box in the row's value, with the
+      // focus and the repository in it; Escape draws the text again with the focus back on Edit,
+      // so the next width starts from the same row.
+      const repositoryEdit = detailsRow(page, PROPERTY_LABELS.repository).getByRole("button", {
+        exact: true,
+        name: repoTextControlName(one, { resolvedRepo: REPOSITORY, words: CONTROL_NAME_WORDS }),
+      });
+      await repositoryEdit.focus();
       await page.keyboard.press("Enter");
       const repositoryBox = detailsRow(page, PROPERTY_LABELS.repository).getByRole("combobox", {
         exact: true,
@@ -662,8 +680,8 @@ test("every property with a value is visible in Details at every width @phone", 
       // holds that at every width, and the box is held to its value's width above.
       await page.keyboard.press("Escape");
       await expect(
-        repository,
-        `Escape in the repository's box did not give the focus back to its text at ${width} px`
+        repositoryEdit,
+        `Escape in the repository's box did not give the focus back to Edit at ${width} px`
       ).toBeFocused();
       await expect(detailsRow(page, PROPERTY_LABELS.blocked_by)).toContainText(three);
       await expect(detailsRow(page, PROPERTY_LABELS.blocked_by)).toContainText(seeded.titles.three);

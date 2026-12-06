@@ -1861,6 +1861,31 @@ function dueDateTextName(day: string | null): string {
   return dueDateTextControlName("CORE-1", { dueDate: day, words: CONTROL_NAME_WORDS });
 }
 
+test("Opened by omits terminal icon-font glyphs and keeps the author's words and emoji", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({
+    ...issue,
+    created_by: {
+      id: "terminal-author",
+      kind: "session",
+      origin: { session_title: "\uE000\u{F01BC}\u{100000} CACHE 🦉" },
+    },
+  });
+  const { unmount } = renderDetails();
+  try {
+    // The wait reads the author's words alone, so a glyph left before them fails the check
+    // after it rather than a wait for words drawn whole.
+    await waitFor(() => expect(detailsRow("Opened by").textContent).toContain("CACHE 🦉"));
+    const opened = detailsRow("Opened by");
+    expect(opened.textContent).not.toMatch(/\p{Co}/u);
+    within(opened).getByText("CACHE 🦉", { exact: true });
+    expect(opened.querySelector("time")).not.toBeNull();
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
 // The day the issue is due is a row of Where it sits, beside the children's progress: directly
 // after All under it and before the Checklist, with the issue's day as its value. `main` drew it
 // in Details beside the issues this one waits on; Details is gone and the sidebar's groups hold

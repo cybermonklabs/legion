@@ -1097,7 +1097,14 @@ export function IssueSidebarGroups({
             // dispatch://INFRA-6758/comment/b2241d92-8d4a-4d19-aa96-4bb091dd9f03), the row draws
             // in words what the tooltip said: the author's whole label, their name with the
             // owner it acts for. Today's page keeps the tooltip, which R6 does not bind.
-            <span {...page?.authorText}>{agentText.label(issue.created_by)}</span>
+            // Terminal icon-font characters have no glyph in the page's fonts. Keep the
+            // author's words, but not a missing-glyph box or blank before them.
+            <span {...page?.authorText}>
+              {agentText
+                .label(issue.created_by)
+                .replace(/\p{Co}/gu, "")
+                .trim()}
+            </span>
           )}
           <Timestamp at={issue.created_at} />
         </SidebarRow>

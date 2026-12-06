@@ -683,6 +683,49 @@ test("inside NoTooltips an input method's Escape leaves the repository box open,
   }
 });
 
+test("a sidebar repository stays whole above Edit, which opens its box and takes focus back on Escape", async () => {
+  const repository = "acme/a-repository-name-of-exactly-forty-chars";
+  const user = userEvent.setup();
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+  const view = draw(
+    <RepoControl
+      inRow
+      issueKey="CORE-1"
+      project="CORE"
+      repo={repository}
+      resolvedRepo={repository}
+    />,
+    "inside"
+  );
+  const scope = within(view.container);
+  try {
+    // The box's description names the repository too, so the value is read beside Edit.
+    const edit = scope.getByRole("button", { name: "Edit, Repository of CORE-1" });
+    const value = edit.previousElementSibling;
+    expect(value?.textContent, "the whole repository stands above Edit").toBe(repository);
+    expect(
+      value?.closest("button"),
+      "the value still makes its control grow when it wraps"
+    ).toBeNull();
+    expect(edit).toHaveTextContent(CONTROL_LABELS.edit);
+    await user.click(edit);
+    const box = await scope.findByRole("combobox", { name: "Repository of CORE-1" });
+    expect(box).toHaveValue(repository);
+    await waitFor(() => expect(box).toHaveFocus());
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(scope.getByRole("button", { name: "Edit, Repository of CORE-1" })).toHaveFocus()
+    );
+    expect(
+      scope.getByRole("button", { name: "Edit, Repository of CORE-1" }).previousElementSibling
+        ?.textContent
+    ).toBe(repository);
+  } finally {
+    undraw(view);
+    listProjects.mockRestore();
+  }
+});
+
 // A typed text the issue already holds names an option, so the list offers no row to use it,
 // and Enter takes that option, which writes nothing.
 test("RepoControl writes nothing for a typed repository the issue already holds", async () => {
