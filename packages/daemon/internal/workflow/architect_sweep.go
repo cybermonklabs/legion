@@ -254,7 +254,7 @@ func ArchitectRelaunchOf(run record.RoleRun, floor, now time.Time) ArchitectRela
 // StartArchitect raised, or one the upgrade gave no task, and its task is derived again from the
 // record as it stands (architectStartWork) rather than sent as written. The reason is the kept
 // decisions such a task names: a kept decision is claimed by the outbox row that names it, and
-// record.Postgres.UnclaimedKept locks and reads only what nothing claims, so a text composed once
+// record.Postgres.UnclaimedKeptOf locks and reads only what nothing claims, so a text composed once
 // and sent again could name a decision another telling has already claimed. The derivation reads
 // what is still unclaimed now, and EnqueueNaming claims exactly what this row names in the same
 // transaction. That holds for every task the derivation writes, the one with no first-task

@@ -17,11 +17,10 @@ import (
 )
 
 // The documents of the steps these tests gate: artifact-root is the root's primary document,
-// which the spec step binds to, and criteriaDoc is its Verification document. register_gate
-// carries no step of its own yet, so a registration writes the row the document it names already
-// holds and records the spec step for a document no row holds: a step other than spec is given
-// its row once with PutGate, to bind the document to the step, and every fact after that is the
-// engine's own.
+// which the spec step binds to, and criteriaDoc is its Verification document. A registration
+// names its step (intake.GateRegistered.Step), and one that names none is of the spec step. The
+// engine takes the step from the fact (workflow's gateRegistered), so a row a test seeds before a
+// registration is only what the record already holds: it does not select the step.
 const criteriaDoc = "artifact-criteria"
 
 // A step the deployment gates that nobody has registered holds the tree's work and asks nobody:
