@@ -23,7 +23,7 @@ import { isRefusal } from "../../../api/client";
 import { queryRetry } from "../../../api/query-client";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { askPageQuery, commentPageQuery, messagePageQuery, type RecordPage } from "./record-reads";
-import { quoteOf, type ThreadRecord, threadRecords } from "./thread-records";
+import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 
 /** What the main column draws for an id no page holds. */
 export type ThreadLookup =
