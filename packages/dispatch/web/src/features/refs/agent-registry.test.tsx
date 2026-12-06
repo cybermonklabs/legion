@@ -6,7 +6,7 @@ import {
   QueryClientProvider,
 } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
-import { type ReactNode, StrictMode } from "react";
+import { type ReactNode, StrictMode, useMemo } from "react";
 import { MemoryRouter, type NavigateFunction, Route, Routes, useNavigate } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
@@ -24,6 +24,7 @@ import {
   useAgentRegistry,
   useAgentRows,
 } from "./agent-registry";
+import { mentionOptions } from "./party-options";
 import { roleHolders } from "./role-holders";
 
 /**
@@ -98,7 +99,7 @@ function Citation({
   readonly name: string;
   readonly sessions: readonly string[];
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(sessions.join("\n"));
   return (
     <p data-testid={name}>{sessions.map((id) => text.author({ id, kind: "session" })).join(" ")}</p>
   );
@@ -492,13 +493,13 @@ test("draft text drops its old session when replaced instead of keeping it in la
   const view = page(() => [session("s-1"), session("s-2"), session("s-3")]);
   try {
     await view.show(
-      <DraftNaming.Provider value={true}>
+      <DraftNaming.Provider value="s-1">
         <Citation key="first" name="draft" sessions={["s-1"]} />
       </DraftNaming.Provider>
     );
     expect(text("draft")).toBe("Title of s-1");
     await view.show(
-      <DraftNaming.Provider value={true}>
+      <DraftNaming.Provider value="s-2">
         <Citation key="second" name="draft" sessions={["s-2"]} />
       </DraftNaming.Provider>
     );
@@ -508,6 +509,193 @@ test("draft text drops its old session when replaced instead of keeping it in la
     expect(text("saved")).toBe("Title of s-3");
     expect(view.reads.at(-1)?.sessions).toEqual(["s-3"]);
     expect(view.fullReads).toEqual([]);
+  } finally {
+    view.end();
+  }
+});
+
+test("a mounted citation replaces its session, then navigation polls only its current name", async () => {
+  const view = page(() => [session("s-1"), session("s-2")]);
+  try {
+    await view.show(<Citation name="cite" sessions={["s-1"]} />);
+    expect(text("cite")).toBe("Title of s-1");
+    await view.show(<Citation name="cite" sessions={["s-2"]} />);
+    expect(text("cite")).toBe("Title of s-2");
+    await act(async () => {
+      await navigateTo?.("/issues/CORE-2");
+    });
+    await tick(0);
+    const before = view.reads.length;
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.slice(before).map(({ sessions }) => sessions)).toEqual([["s-2"]]);
+    expect(view.fullReads).toEqual([]);
+  } finally {
+    view.end();
+  }
+});
+
+test("a mounted draft citation replaces its session without a key change", async () => {
+  const view = page(() => [session("s-1"), session("s-2")]);
+  const draft = (sessions: readonly string[]) => (
+    <DraftNaming.Provider value={JSON.stringify(sessions)}>
+      <Citation name="draft" sessions={sessions} />
+    </DraftNaming.Provider>
+  );
+  try {
+    await view.show(draft(["s-1"]));
+    expect(text("draft")).toBe("Title of s-1");
+    await view.show(draft(["s-2"]));
+    expect(text("draft")).toBe("Title of s-2");
+    expect(view.reads.at(-1)?.sessions).toEqual(["s-2"]);
+    const before = view.reads.length;
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.slice(before).map(({ sessions }) => sessions)).toEqual([["s-2"]]);
+    expect(view.fullReads).toEqual([]);
+  } finally {
+    view.end();
+  }
+});
+
+test("a mounted draft releases just the removed names, and an empty draft stops polling", async () => {
+  const view = page(() => [session("s-1"), session("s-2")]);
+  const draft = (sessions: readonly string[]) => (
+    <DraftNaming.Provider value={JSON.stringify(sessions)}>
+      <Citation name="draft" sessions={sessions} />
+    </DraftNaming.Provider>
+  );
+  try {
+    await view.show(draft(["s-1", "s-2"]));
+    expect(view.reads.at(-1)?.sessions).toEqual(["s-1", "s-2"]);
+    await view.show(draft(["s-1"]));
+    expect(text("draft")).toBe("Title of s-1");
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.at(-1)?.sessions).toEqual(["s-1"]);
+    await view.show(draft([]));
+    expect(text("draft")).toBe("");
+    const before = view.reads.length;
+    await tick(2 * AGENT_REGISTRY_POLL_MS);
+    expect(view.reads).toHaveLength(before);
+    expect(view.fullReads).toEqual([]);
+  } finally {
+    view.end();
+  }
+});
+
+test("a filtered picker of 250 candidates leaves only the drawn states reader polling", async () => {
+  const listed = Array.from({ length: 250 }, (_, index) => session(`s-${index + 1}`));
+  const view = page(() => listed);
+  function FilteredPicker(): ReactNode {
+    const live = useAgentRows();
+    const agentText = useAgentText(null);
+    const options = mentionOptions(live.agents, agentText.cached);
+    return <p data-testid="pick">{options.find((option) => option.sessionId === "s-1")?.title}</p>;
+  }
+  try {
+    await view.show(
+      <>
+        <Reader name="drawn" sessions={["s-1"]} />
+        <FilteredPicker />
+      </>
+    );
+    expect(text("pick")).toBe("Title of s-1");
+    expect(view.fullReads).toHaveLength(1);
+    await view.show(<Reader name="drawn" sessions={["s-1"]} />);
+    const before = view.reads.length;
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.slice(before).map(({ sessions }) => sessions)).toEqual([["s-1"]]);
+    expect(view.fullReads).toHaveLength(1);
+  } finally {
+    view.end();
+  }
+});
+
+test("memoized draft text keeps its name through an unrelated render without recomputing", async () => {
+  const view = page(() => [session("s-1"), session("s-2")]);
+  let computations = 0;
+  function MemoCitation({ unrelated }: { readonly unrelated: number }): ReactNode {
+    const agentText = useAgentText("s-1");
+    const citation = useMemo(() => {
+      computations++;
+      return agentText.sessionText("s-1", undefined);
+    }, [agentText]);
+    return (
+      <p data-testid="memo">
+        {citation}:{unrelated}
+      </p>
+    );
+  }
+  const draft = (unrelated: number) => (
+    <DraftNaming.Provider value="unchanged draft">
+      <MemoCitation unrelated={unrelated} />
+    </DraftNaming.Provider>
+  );
+  try {
+    await view.show(draft(0));
+    expect(text("memo")).toBe("Title of s-1:0");
+    const beforeComputations = computations;
+    await view.show(draft(1));
+    expect(text("memo")).toBe("Title of s-1:1");
+    expect(computations).toBe(beforeComputations);
+    const before = view.reads.length;
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.slice(before).map(({ sessions }) => sessions)).toEqual([["s-1"]]);
+    await act(async () => {
+      await navigateTo?.("/issues/CORE-2");
+    });
+    await tick(0);
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.at(-1)?.sessions).toEqual(["s-1"]);
+  } finally {
+    view.end();
+  }
+});
+
+test("a persistent text reader emptied in place releases its count and retains no name on the next route", async () => {
+  const view = page(() => [session("s-1"), session("s-2")]);
+  try {
+    await view.show(<Citation name="cite" sessions={["s-1"]} />);
+    expect(text("cite")).toBe("Title of s-1");
+    await view.show(<Citation name="cite" sessions={[]} />);
+    expect(text("cite")).toBe("");
+    const before = view.reads.length;
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads).toHaveLength(before);
+    await act(async () => {
+      await navigateTo?.("/issues/CORE-2");
+    });
+    await tick(0);
+    await view.show(
+      <>
+        <Citation name="cite" sessions={[]} />
+        <Reader name="drawn" sessions={["s-2"]} />
+      </>
+    );
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.at(-1)?.sessions).toEqual(["s-2"]);
+  } finally {
+    view.end();
+  }
+});
+
+test("a draft naming generation does not rebuild memoized candidate labels", async () => {
+  const view = page(() => [session("s-1")]);
+  let computations = 0;
+  function Options({ draft }: { readonly draft: string }): ReactNode {
+    const live = useAgentRows();
+    const { cached } = useAgentText(draft);
+    const options = useMemo(() => {
+      computations++;
+      return mentionOptions(live.agents, cached);
+    }, [cached, live.agents]);
+    return <p data-testid="options">{options[0]?.title}</p>;
+  }
+  try {
+    await view.show(<Options draft="" />);
+    expect(text("options")).toBe("Title of s-1");
+    const before = computations;
+    await view.show(<Options draft="unrelated words" />);
+    expect(computations).toBe(before);
+    expect(text("options")).toBe("Title of s-1");
   } finally {
     view.end();
   }

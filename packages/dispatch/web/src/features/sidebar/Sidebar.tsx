@@ -62,7 +62,7 @@ function PinnedAgentRow({
   sessionId: string;
   unread: number;
 }): ReactNode {
-  const name = useAgentText().sessionText(sessionId, undefined);
+  const name = useAgentText(sessionId).sessionText(sessionId, undefined);
   return (
     <li
       aria-current={selected ? "page" : undefined}

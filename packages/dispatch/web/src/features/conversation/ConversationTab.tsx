@@ -260,7 +260,7 @@ function ConversationReply({
   root: MessageConversation;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const text = useAgentText();
+  const text = useAgentText(reply, root.root.target);
   const targetName = recipientOf(reply.deliveries ?? [], root.root.target);
   const retry = useKeyedWrite({
     label: (delivery: MessageDeliveryMode) =>
@@ -832,7 +832,7 @@ function CommentTurn({
   viewerLogin: string;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const agentText = useAgentText();
+  const agentText = useAgentText(item);
   const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
   /** One attempt of a comment edit's save, under the composer's key (`sendRequest`). */
   const editComment = useCallback(
@@ -1007,7 +1007,7 @@ function TargetedMessageTurn({
   replyDisabled: boolean;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const text = useAgentText();
+  const text = useAgentText(item.root);
   const targetName = recipientOf(item.root.deliveries ?? [], item.root.target);
   const retry = useKeyedWrite({
     label: (delivery: MessageDeliveryMode) =>

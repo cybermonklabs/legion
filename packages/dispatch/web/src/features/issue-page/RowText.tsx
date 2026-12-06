@@ -219,7 +219,7 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     lines,
     names: known,
   } = useKnownReferences();
-  const { author } = useAgentText();
+  const { author } = useAgentText(words, issue, cited, deletions);
   const issues = useMemo(() => knownIssueKeys(known), [known]);
   const found = useMemo(() => rowReferences(words, issues, ambiguous), [ambiguous, issues, words]);
   // A document's own read would answer only the name its chip never draws.

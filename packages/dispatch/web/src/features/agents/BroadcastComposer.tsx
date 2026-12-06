@@ -155,7 +155,7 @@ export function BroadcastComposer({
     ]),
     ` ${asideOnly.length > 1 ? "do" : "does"} not advertise BTW.`,
   ];
-  const text = useAgentText();
+  const text = useAgentText(plan, selected, delivery, body);
   // The server counts the `session_ids` it is sent - these recipients - against the shared limit
   // and refuses a send over it; saying so before Send saves the round trip. The notice line is
   // Send's reason when it refuses for the limit or for nobody to reach; otherwise it still bears

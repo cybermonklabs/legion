@@ -216,7 +216,7 @@ export function IssueRouteDetails({
   ...form
 }: DetailsEditorProps): ReactNode {
   const { drafts, isClosed } = form;
-  const agentText = useAgentText();
+  const agentText = useAgentText(drafts.route);
   const handOff = useSavedEditorHandOff(onEditingChange);
   // A `session:` route is an agent: its button names it as `AgentName` does, with the agent's own
   // live link beside it. A role route is its address.

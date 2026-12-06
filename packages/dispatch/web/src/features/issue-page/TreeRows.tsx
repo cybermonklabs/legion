@@ -90,7 +90,7 @@ export function TreeRows({
   // Each row's author by the page's one rule for naming one (`AgentText.author`), read once for
   // every row rather than once a row: a name and a shape for every node, the page's own words
   // where the model holds no author.
-  const agentText = useAgentText();
+  const agentText = useAgentText(rows);
   // The reader, whose own words carry the ink rule and whose name is drawn in the ink.
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   // What each document's room last admitted the page to, read once for every row: a row of a

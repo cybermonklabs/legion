@@ -90,7 +90,7 @@ export function useSendToAgentOffer({
   const registry = useAgentRegistry({
     sessions: claim?.actor.kind === "session" ? [claim.actor.id] : [],
   });
-  const text = useAgentText();
+  const text = useAgentText(null).cached;
   const [here, setState] = useWordsState<OfferState>(words);
   const holder = liveHolderOf(detail.data, registry);
   // Nothing to offer and nothing to say: no words, or no live agent on the issue. Once a press
@@ -106,7 +106,7 @@ export function useSendToAgentOffer({
         setState(
           outcome.kind === "refused"
             ? { kind: "refused", refusal: outcome.refusal, words }
-            : { agent: text.label({ id: session, kind: "session" }), kind: outcome.kind, words }
+            : { agent: text.sessionText(session, undefined), kind: outcome.kind, words }
         );
       },
       (error: unknown) => {

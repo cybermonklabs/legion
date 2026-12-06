@@ -120,6 +120,25 @@ function rowTarget(agent: Agent): AgentPart {
   return { sessionId: agent.session_id, storedTitle: agent.title };
 }
 
+/** A delivery retry stays pending through the bounded read that draws its new attempt, so the
+ *  pressed control keeps its focus until that read takes it away. */
+function useAgentDeliveryRetry(
+  agent: Agent,
+  messageId: string,
+  holdThroughRead: (press: WritePress) => Promise<void>
+) {
+  const text = useAgentText(agent.session_id);
+  const label = text.sessionText(agent.session_id, agent.title);
+  return useKeyedWrite({
+    label: (delivery: MessageDeliveryMode) =>
+      `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
+    onMutate: pressOfWrite,
+    onSuccess: (_attempt, _delivery, press: WritePress) => holdThroughRead(press),
+    method: "POST",
+    write: (delivery, bounds) => api.createMessageDelivery(messageId, delivery, bounds),
+  });
+}
+
 function AgentExchangeReply({
   agent,
   holdThroughRead,
@@ -139,22 +158,7 @@ function AgentExchangeReply({
   reply: MessageWithTrees;
   replyDisabled: boolean;
 }): ReactNode {
-  const text = useAgentText();
-  const label = text.sessionText(agent.session_id, agent.title);
-  const retry = useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
-    // Pending through the read that draws the new attempt: Retry and the mode changes stay held
-    // (`DeliveryRetry`), so the pressed one keeps the focus until that read takes them away. The
-    // read settles either way, and a failed one lets them go. A read that has not settled by the
-    // request deadline (`REQUEST_DEADLINE_MS`) - one paused while the browser is offline - lets
-    // them go then, and the conversation says why it is not read yet (`useReadBound`). The hold
-    // is the press's the retry began under (`pressOfWrite`).
-    onMutate: pressOfWrite,
-    onSuccess: (_attempt, _delivery, press: WritePress) => holdThroughRead(press),
-    method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(reply.id, delivery, bounds),
-  });
+  const retry = useAgentDeliveryRetry(agent, reply.id, holdThroughRead);
   const replies = read.replies ?? [];
   const parent = [read.message, ...replies].find((item) => item.id === reply.in_reply_to);
   const answer = replies.find(
@@ -236,18 +240,7 @@ function AgentTargetedMessage({
   read: MessageRead;
   replyDisabled: boolean;
 }): ReactNode {
-  const text = useAgentText();
-  const label = text.sessionText(agent.session_id, agent.title);
-  const retry = useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
-    // Pending through the read that draws the new attempt, as a reply's retry is, and bounded
-    // the same way.
-    onMutate: pressOfWrite,
-    onSuccess: (_attempt, _delivery, press: WritePress) => holdThroughRead(press),
-    method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(read.message.id, delivery, bounds),
-  });
+  const retry = useAgentDeliveryRetry(agent, read.message.id, holdThroughRead);
   const replies = read.replies ?? [];
   const answer = replies.find((reply) => reply.author.kind === "session");
   return (
@@ -373,7 +366,7 @@ function AgentMessageList({
     agent.session_id,
     !open || messages.isPending || agentState.isPending ? undefined : rendered
   );
-  const text = useAgentText();
+  const text = useAgentText(agent.session_id);
   const label = text.sessionText(agent.session_id, agent.title);
   // The cutoff is the newest visible message's own timestamp, not the browser clock: both are
   // compared against `created_at` (the server's clock), so a slow browser clock would otherwise
@@ -593,7 +586,7 @@ function AgentRow({
    *  rather than as what is left of `open_asks`. */
   waitingOnAgent: number;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(agent.session_id);
   // The row's attributes name the session as its `AgentName` does: by its current registry title.
   const label = text.sessionText(agent.session_id, agent.title);
   const machineAndDir = `${agent.host} · ${agent.dir}`;

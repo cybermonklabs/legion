@@ -2,6 +2,7 @@
  *  agents list answer from; which of the two the page polls follows what the page mounts and its
  *  route, on the page's own clock */
 import { writer } from "./agent-name";
+import { expectPane, openColumn, openRow, pane } from "./agent-workspace";
 import { boxSession, setLiveSessions } from "./agents";
 import {
   claimIssue,
@@ -13,6 +14,7 @@ import {
 } from "./api";
 import { withIssuePage } from "./issue-page-option";
 import {
+  backToList,
   CHOOSER,
   NEW_THREAD,
   newThreadPanel,
@@ -48,14 +50,19 @@ const pHolder = boxSession("switch-p-holder", "P holder");
 const pWriter = boxSession("switch-p-writer", "P writer");
 const qHolder = boxSession("switch-q-holder", "Q holder");
 const qWriter = boxSession("switch-q-writer", "Q writer");
+const workspaceA = boxSession("workspace-a", "Workspace A");
+const workspaceB = boxSession("workspace-b", "Workspace B");
+const undrawn = Array.from({ length: 250 }, (_, index) =>
+  boxSession(`candidate-${index}`, `Undrawn candidate ${index}`)
+);
 
 /** Each read's `id` values, one line per read, for a step's message. */
 function idsOf(reads: readonly WireRead[]): string[][] {
   return reads.map((read) => read.url.searchParams.getAll("id"));
 }
 
-// SLOW(>=2s): two issues seeded with four sessions' writes, and seven polls moved on the page's
-// clock across New thread opened and closed and a move to the second issue.
+// SLOW(>=2s): seed the roster and two issues, then move polls across the mention picker, issue
+// navigation and closing the active one of two agent workspace views.
 test("a page reads the full agents list only while New thread's mention options are open, the states of the sessions it draws otherwise, and a route change starts its set of ids again", async ({
   browser,
 }) => {
@@ -63,7 +70,7 @@ test("a page reads the full agents list only while New thread's mention options 
   const p = await createIssue({ project: "CORE", title: "Issue P" });
   const q = await createIssue({ project: "CORE", title: "Issue Q" });
   await Promise.all([patchIssue(p.key, { status: "todo" }), patchIssue(q.key, { status: "todo" })]);
-  await setLiveSessions([pHolder, pWriter, qHolder, qWriter]);
+  await setLiveSessions([pHolder, pWriter, qHolder, qWriter, workspaceA, workspaceB, ...undrawn]);
   const token = await mintAgentToken("poll-cut-read-switch", "alice");
   await claimIssue(p.key, { ...writer(pHolder.session_id, pHolder.title), token });
   await claimIssue(q.key, { ...writer(qHolder.session_id, qHolder.title), token });
@@ -122,6 +129,10 @@ test("a page reads the full agents list only while New thread's mention options 
     await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).click();
     await expect(
       newThreadPanel(page).getByRole("listbox", { exact: true, name: CHOOSER }).getByRole("option")
+    ).toHaveCount(256);
+    await newThreadPanel(page).getByRole("combobox").fill("switch-");
+    await expect(
+      newThreadPanel(page).getByRole("listbox", { exact: true, name: CHOOSER }).getByRole("option")
     ).toHaveCount(4);
     const [{ seq: listed }] = await reads.waitForAnswers(
       AGENTS,
@@ -151,11 +162,13 @@ test("a page reads the full agents list only while New thread's mention options 
       `step 2: a states read while the full list is read:\n${describeReads(family(opened))}`
     ).toEqual([]);
 
-    // (3) The mention options close, as a record the reader opens takes the main column from New
-    // thread: two states reads within 40 s, and no full list from the close on.
+    // (3) Close the options without navigating, so a route restart cannot conceal candidate
+    // names kept by the picker. Two states reads must arrive within 40 s, with no full list.
     const closed = reads.mark();
-    await threadRow(page, pMessage.id).getByRole("link").click();
+    await page.setViewportSize({ height: 900, width: 900 });
+    await backToList(page).click();
     await expect(newThreadPanel(page)).toHaveCount(0);
+    await expect(page).toHaveURL(new RegExp(`${threadsPath(p.key)}$`));
     const statesAgain = await moveClockUntil(
       page,
       reads,
@@ -181,6 +194,24 @@ test("a page reads the full agents list only while New thread's mention options 
       `step 3: a full list read after the mention options closed:\n${describeReads(family(closed))}`
     ).toEqual([]);
     if (statesAgain !== undefined) throw statesAgain;
+    const afterClose = reads.sent(STATES, closed);
+    expect(
+      idsOf(afterClose)
+        .flat()
+        .filter((id) => !pSessions.includes(id)),
+      `step 3: states reads name undrawn candidates after the mention options closed:\n${describeReads(afterClose)}`
+    ).toEqual([]);
+    expect(
+      [...new Set(idsOf(afterClose).flat())].sort(),
+      `step 3: states reads must still name the drawn sessions:\n${describeReads(afterClose)}`
+    ).toEqual([...pSessions].sort());
+    expect(
+      afterClose.flatMap((read) => read.url.searchParams.getAll("role")),
+      `step 3: states reads name roles the page does not draw:\n${describeReads(afterClose)}`
+    ).toEqual([]);
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await threadRow(page, pMessage.id).getByRole("link").click();
+    await expect(newThreadPanel(page)).toHaveCount(0);
 
     // (4) Issue page Q, reached inside the app, draws its own sessions: two states reads, whose
     // ids name Q's sessions and none of P's, and no full list.
@@ -226,6 +257,59 @@ test("a page reads the full agents list only while New thread's mention options 
       `step 4: issue page Q's states reads:\n${describeReads(onQ)}`
     ).toEqual(qSessions.sort());
     expect(reads.sent(AGENTS, moved), `step 4: ${describeReads(family(moved))}`).toEqual([]);
+
+    // (5) The shell stays mounted while its active view closes. The next route must not retain
+    // the closed session through the shell's former title.
+    const a = { id: workspaceA.session_id, name: workspaceA.title };
+    const b = { id: workspaceB.session_id, name: workspaceB.title };
+    await navigateInApp(page, `/agents/${b.id}/live`);
+    await expectPane(pane(page, "left"), b);
+    const viewingA = reads.mark();
+    await navigateInApp(page, `/agents/${a.id}/live`);
+    await expectPane(pane(page, "left"), a);
+    await expect(pane(page, "left")).toHaveAttribute("data-active-pane", "true");
+    await moveClockUntil(
+      page,
+      reads,
+      {
+        failure: () =>
+          `UNKNOWN: step 5: no states read names the active workspace session A:\n${describeReads(family(viewingA))}`,
+        pathnames: [STATES, AGENTS],
+        stepMs: POLL_MS,
+        withinMs: 2 * POLL_MS,
+      },
+      () => idsOf(reads.sent(STATES, viewingA)).flat().includes(a.id)
+    );
+    console.log(`c-read-switch step 5, active A:\n${describeReads(family(viewingA))}`);
+    await openRow(openColumn(page), a)
+      .getByRole("button", { exact: true, name: `Close ${a.name}` })
+      .click();
+    await expect(openRow(openColumn(page), a)).toHaveCount(0);
+    await expectPane(pane(page, "left"), b);
+    await expect(pane(page, "left")).toHaveAttribute("data-active-pane", "true");
+    const returned = reads.mark();
+    await navigateInApp(page, threadsPath(p.key));
+    await expect(threadRow(page, pMessage.id)).toBeVisible();
+    await moveClockUntil(
+      page,
+      reads,
+      {
+        failure: () =>
+          `UNKNOWN: step 5: fewer than two states reads after returning to P:\n${describeReads(family(returned))}`,
+        pathnames: [STATES, AGENTS],
+        stepMs: POLL_MS,
+        withinMs: 2 * POLL_MS,
+      },
+      () => reads.sent(STATES, returned).length >= 2
+    );
+    const afterReturn = reads.sent(STATES, returned);
+    console.log(`c-read-switch step 5, returned to P:\n${describeReads(family(returned))}`);
+    expect(
+      idsOf(afterReturn)
+        .flat()
+        .filter((id) => id === a.id),
+      `step 5: states reads still name closed workspace session A:\n${describeReads(afterReturn)}`
+    ).toEqual([]);
   } finally {
     await alice.close();
   }

@@ -173,6 +173,10 @@ function agentInitials(name: string): string {
 }
 
 export interface AgentText {
+  /** The same session labels from the client's registry, without holding a name or starting a
+   *  read. Candidate lists use these before filtering; drawn and addressed parties hold their
+   *  own names. */
+  readonly cached: Pick<AgentText, "author" | "label" | "sessionShown" | "sessionText">;
   /** Who wrote a thing, as the new issue page names an author.
    *  Inside `NoTooltips`: a session as `sessionShown` names it there (by its registry title, else
    *  the title stamped on its write, else the page's word for an agent nothing names, and never by
@@ -274,14 +278,34 @@ function markedPersonName(
  * byline, chip, heading or sentence: that is `AgentName`. `label`, `part` and `sessionText` spell
  * a name by the rule `AgentName` draws by outside `NoTooltips`, on every surface, so text that is
  * stored or sent names the same session wherever it was written; `sessionShown` and `author` say
- * what `AgentName` draws on the surface they are read on. Reads the registry titles the client
- * already holds and fetches nothing itself; each session a name resolves goes into the page's set
- * after the commit (`useAgentTitles`), so the page's states read names it and its title stays
- * current.
+ * what `AgentName` draws on the surface they are read on. Each source is a stable input to the
+ * text that names agents, compared by identity like a memo dependency. A changed source starts a
+ * naming generation, so removed names release their holds and memoized text recollects once.
+ * Use primitive values or stable query answers, never a fresh container on every render.
+ *
+ * Reads the registry titles the client already holds and fetches nothing itself; each session a
+ * name resolves goes into the page's set after commit (`useAgentTitles`), so its title stays
+ * current. `cached` formats candidates and event-time labels without registering them.
  */
-export function useAgentText(): AgentText {
-  const { name, registry } = useAgentTitles();
+export function useAgentText(...sources: readonly [unknown, ...unknown[]]): AgentText {
+  const { name, registry } = useAgentTitles(...sources);
   const page = usePageWords();
+  const cached = useMemo<AgentText["cached"]>(
+    () => ({
+      author: (actor) =>
+        page === null
+          ? actor === undefined
+            ? ""
+            : labelText({ actor }, registry)
+          : authorName(actor, registry, page),
+      label: (actor) => labelText({ actor }, registry),
+      sessionShown: (sessionId, storedTitle) =>
+        drawnSessionName({ sessionId, storedTitle }, registry, page).name,
+      sessionText: (sessionId, storedTitle) =>
+        resolveAgent({ sessionId, storedTitle }, registry).name,
+    }),
+    [page, registry]
+  );
   return useMemo(() => {
     // Every session a name resolves goes into the page's set (`useAgentTitles`).
     const nameRef = (ref: AgentRef) => {
@@ -293,6 +317,7 @@ export function useAgentText(): AgentText {
       return labelText(ref, registry);
     };
     return {
+      cached,
       author: (actor: Actor | undefined) => {
         if (page === null) return actor === undefined ? "" : label({ actor });
         if (actor !== undefined) nameRef({ actor });
@@ -313,7 +338,7 @@ export function useAgentText(): AgentText {
         return resolveAgent({ sessionId, storedTitle }, registry).name;
       },
     };
-  }, [name, page, registry]);
+  }, [cached, name, page, registry]);
 }
 
 /** The text before and after a resolution's actor. A withdrawal is the close of the ask's issue,

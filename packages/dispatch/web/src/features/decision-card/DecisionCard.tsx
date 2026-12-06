@@ -328,7 +328,7 @@ export function DecisionCard({
   renderText,
 }: DecisionCardProps): ReactNode {
   const tones = TONES[palette];
-  const agentText = useAgentText();
+  const agentText = useAgentText(decision, authorLine);
   const level = levelWord(decision, authorLine);
   // The level the read holds is a value; "Unsure" is the card's own word.
   const levelMark = level === decision.uncertainty ? marks?.authorText : marks?.pageChrome;

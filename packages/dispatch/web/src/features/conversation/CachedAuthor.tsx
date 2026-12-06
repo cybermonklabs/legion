@@ -14,7 +14,7 @@ export type AgentNames = "live" | "cache";
 
 /** The lookup inside `CachedNaming`, so the author's text never counts as a live names reader. */
 function CachedAuthorText({ actor }: { actor: Actor }): ReactNode {
-  return useAgentText().author(actor);
+  return useAgentText(actor).author(actor);
 }
 
 /** An author's name from the registry the cache already holds, which starts no read: for a

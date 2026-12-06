@@ -2126,7 +2126,7 @@ const collaboratorsAnswer: IssueCollaborators = {
 
 /** The naming the picker does outside React: no stopped session is in the registry cache, so each
  *  name falls back to the title the collaborators read stamped on it. */
-const storedNames: Pick<AgentText, "sessionText"> = {
+const storedNames: Pick<AgentText["cached"], "sessionText"> = {
   sessionText: (_sessionId, storedTitle) => storedTitle ?? "",
 };
 

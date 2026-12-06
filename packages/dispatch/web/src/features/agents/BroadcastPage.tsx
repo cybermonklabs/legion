@@ -81,7 +81,7 @@ function BroadcastRecipientRow({
   liveAgents: readonly Agent[] | undefined;
   recipient: BroadcastRecipient;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(recipient.session_id);
   const queryClient = useQueryClient();
   // The recipient is the session the broadcast addressed: `AgentName` draws it wherever the row
   // names it, and the row's accessible name is the same name as text.

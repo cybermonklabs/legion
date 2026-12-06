@@ -97,7 +97,7 @@ function withPin(state: UserAgentState | undefined, pinned: boolean, at: string)
  */
 export function useAgentPinWrite(): (sessionId: string, pinned: boolean) => Promise<boolean> {
   const queryClient = useQueryClient();
-  const text = useAgentText();
+  const text = useAgentText(null).cached;
   const reread = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey });
   }, [queryClient]);

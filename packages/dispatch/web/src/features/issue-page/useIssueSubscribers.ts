@@ -35,7 +35,7 @@ export interface IssueSubscribers {
 
 export function useIssueSubscribers(issueKey: string): IssueSubscribers {
   const queryClient = useQueryClient();
-  const agentText = useAgentText();
+  const agentText = useAgentText(null).cached;
   const subscribers = useQuery({
     queryKey: ["subscribers", issueKey],
     queryFn: () => api.getIssueSubscribers(issueKey),

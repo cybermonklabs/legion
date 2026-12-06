@@ -227,7 +227,7 @@ export function AskHeader(props: AskHeaderProps): ReactNode {
 }
 
 function NamedAskHeader(props: AskHeaderProps & { ask: Ask }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(props.ask.author);
   const { author } = props.ask;
   // `author` is `label` everywhere but inside `NoTooltips`, where it is the name `AgentName`
   // draws there: a session nothing names is the page's word for an agent, never its short id.
@@ -599,7 +599,7 @@ function CardAskHeader({
   marks,
   tooltips,
 }: PlaceProps): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(ask?.author);
   const author = ask?.author;
   const session = author?.kind === "session" ? author : undefined;
   const dot = ownPart(marks, <Dot />);

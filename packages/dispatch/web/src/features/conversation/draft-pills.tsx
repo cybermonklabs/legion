@@ -180,7 +180,7 @@ function DraftReferencePill({ pill }: { pill: ReferencePill }): ReactNode {
 export function DraftPills({ pills }: { pills: readonly ReferencePill[] }): ReactNode {
   if (pills.length === 0) return null;
   return (
-    <DraftNaming.Provider value={true}>
+    <DraftNaming.Provider value={JSON.stringify(pills.map((pill) => pill.reference))}>
       <section aria-label="References" className="flex flex-wrap gap-2">
         {pills.map((pill) => (
           <DraftReferencePill key={pill.reference} pill={pill} />

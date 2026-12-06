@@ -300,6 +300,14 @@ class RegistryPage extends Subscribed {
   readonly full = new ReaderCount();
   #statesReaders = 0;
   #poll: PollState = { chunks: [], full: false, states: false };
+  readonly #restarting = new Set<() => void>();
+
+  onRestart(listener: () => void): () => void {
+    this.#restarting.add(listener);
+    return () => {
+      this.#restarting.delete(listener);
+    };
+  }
 
   readonly pollState = (): PollState => {
     this.#cut();
@@ -338,6 +346,7 @@ class RegistryPage extends Subscribed {
   /** A route change: the set starts again from what the mounted readers hold, and keeps past
    *  their release only what a mounted reader names to be kept. */
   restart(): void {
+    for (const restart of this.#restarting) restart();
     this.#kept = new Set(this.#keeping.keys());
     this.#hold((value) => this.#held.has(value));
   }
@@ -865,10 +874,10 @@ export async function readAgentStates(
   }
 }
 
-/** Whether the names drawn inside are a draft's, which its writer may still be typing: each
- *  registry reader inside holds them in the page's set only while it names them (`keep: false`),
- *  as a draft's pills draw their references (`DraftPills`). */
-export const DraftNaming = createContext(false);
+/** A draft's naming generation, stable until its references change. Changing it recollects text
+ *  names, including memoized text, so removed references release their holds. Outside a draft,
+ *  names are kept until the route changes. */
+export const DraftNaming = createContext<string | undefined>(undefined);
 
 /** Text names inside are passive, as `agentNames="cache"` asks (`CachedAuthor`) and Dashboard
  *  names its records: read the page's source and hold names in its set, but start no states read
@@ -899,7 +908,7 @@ export function useAgentRegistry(
   const { ledger, page } = registryOf(client);
   const values = useNamedValues(names);
   const draft = useContext(DraftNaming);
-  useRegistryPolling(page, values, enabled, naming.keep ?? !draft);
+  useRegistryPolling(page, values, enabled, naming.keep ?? draft === undefined);
   const full = useSyncExternalStore(page.full.subscribe, page.full.any, page.full.any);
   useStatesReads(page, values, enabled && !full);
   const { data, error, errorUpdateCount, status } = useQuery({
@@ -1014,17 +1023,29 @@ export function useAgentRows(
   );
 }
 
-/** The sessions a text names, held from the commit after their render until the naming hook
- *  unmounts. Outside `CachedNaming`, the hook counts as a states reader while holding any values,
- *  so the shell's poller reads and refreshes names even when no component draws their state. */
-class TextNames {
+/** The sessions a text generation names, held after commit. Route changes and draft edits start
+ *  a fresh generation so memoized text recollects its names once, not on unrelated renders.
+ *  Outside `CachedNaming`, held names count as a states reader of the shared poller. */
+class TextNames extends Subscribed {
   readonly #pending = new Set<string>();
   readonly #held = new Set<string>();
   #releases: (() => void)[] = [];
   #uncount: (() => void) | undefined;
+  #name = this.#makeName();
 
-  readonly name = (sessionId: string): void => {
-    if (!this.#held.has(sessionId)) this.#pending.add(sessionId);
+  readonly snapshot = (): ((sessionId: string) => void) => this.#name;
+
+  #makeName(): (sessionId: string) => void {
+    return (sessionId) => {
+      if (!this.#held.has(sessionId)) this.#pending.add(sessionId);
+    };
+  }
+
+  readonly restart = (): void => {
+    this.release();
+    this.#pending.clear();
+    this.#name = this.#makeName();
+    this.notify();
   };
 
   /** Holds each name named since the last call, kept past its release where `keep`, and counts
@@ -1066,21 +1087,28 @@ class TextNames {
  * at the page's one cadence even where nothing else on the page draws a state, and reads no chunk
  * while a full-list reader is open. `CachedNaming` keeps explicit cache-only consumers passive.
  */
-export function useAgentTitles(): {
+export function useAgentTitles(...sources: readonly [unknown, ...unknown[]]): {
   readonly name: (sessionId: string) => void;
   readonly registry: Pick<AgentRegistry, "title" | "titles">;
 } {
   const client = useQueryClient();
   const { ledger, page } = registryOf(client);
-  const named = useRef<TextNames | null>(null);
-  named.current ??= new TextNames();
-  const names = named.current;
-  const keep = !useContext(DraftNaming);
+  const draft = useContext(DraftNaming);
+  // Each source is a stable naming dependency supplied by the caller.
+  const names = useMemo(() => new TextNames(), [draft, page, ...sources]);
+  const name = useSyncExternalStore(names.subscribe, names.snapshot, names.snapshot);
+  const keep = draft === undefined;
   const counted = !useContext(CachedNaming);
   useEffect(() => {
     names.hold(page, keep, counted);
   });
-  useEffect(() => () => names.release(), [names, page]);
+  useEffect(() => {
+    const unsubscribe = page.onRestart(names.restart);
+    return () => {
+      unsubscribe();
+      names.release();
+    };
+  }, [names, page]);
   const full = useSyncExternalStore(page.full.subscribe, page.full.any, page.full.any);
   const listed = useQuery({ ...agentsQuery(), enabled: false }).data;
   const states = useSyncExternalStore(ledger.subscribe, ledger.snapshot, ledger.snapshot);
@@ -1098,7 +1126,7 @@ export function useAgentTitles(): {
           },
     [full, listed, states]
   );
-  return useMemo(() => ({ name: names.name, registry }), [names, registry]);
+  return useMemo(() => ({ name, registry }), [name, registry]);
 }
 
 /**

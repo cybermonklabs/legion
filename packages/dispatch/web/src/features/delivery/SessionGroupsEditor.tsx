@@ -151,7 +151,6 @@ function GroupCard({
   ) => void;
 }): ReactNode {
   const id = useId();
-  const text = useAgentText();
   const queryClient = useQueryClient();
   // The reader's rename draft, kept as they typed it while the group changes under it (a member
   // added, a rename from another tab): null while the reader has typed nothing, so the field
@@ -168,6 +167,7 @@ function GroupCard({
   const [rename, setRename] = useState<RenameDraft>(NO_RENAME);
   const [landed, setLanded] = useState<DeliverySessionGroup | undefined>(undefined);
   const current = laterGroup(group, landed);
+  const text = useAgentText(current.sessions);
   // The version this render draws, which a landing with no answer reads as the one in effect then.
   const currentRef = useRef(current);
   currentRef.current = current;
@@ -401,7 +401,7 @@ export function SessionGroupsEditor({
     ? save.variables
     : undefined;
 
-  const text = useAgentText();
+  const text = useAgentText(counts, groups);
   const storedTitle = (session: string): string | undefined => storedSessionTitle(titles, session);
   const groupOf = new Map<string, string>();
   for (const group of groups) {

@@ -25,7 +25,7 @@ export function AgentRecipientList({
   triggerClassName,
 }: AgentRecipientListProps): ReactNode {
   const { agents, isError, isPending, refetch } = useAgentRows();
-  const text = useAgentText();
+  const text = useAgentText(null).cached;
   const [open, setOpen] = useState(false);
   const seen = useRef<Map<string, string> | null>(null);
   seen.current ??= new Map();

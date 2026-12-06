@@ -246,7 +246,7 @@ export function MountedLiveViews({
   const columnToggleFocus = useRef<boolean | null>(null);
   const reorderFocus = useRef<{ node: HTMLElement; sessionId: string; to: number } | null>(null);
   const mounted = useMountedLiveViews();
-  const names = useAgentText();
+  const names = useAgentText(activeSession);
   const title =
     activeSession === null
       ? "Agent workspace · Dispatch"

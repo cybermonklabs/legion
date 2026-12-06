@@ -48,8 +48,8 @@ import { type RowNames, threadRow } from "./thread-row";
  * person by the page's name of them, and an agent by its role's word, out of the title the page
  * names its session by (`agentRoleWord`). `threadRow` names the Legion daemon itself.
  */
-export function useRowNames(project: string): RowNames {
-  const text = useAgentText();
+export function useRowNames(project: string, source: unknown): RowNames {
+  const text = useAgentText(source);
   return useMemo(
     () => ({
       author: (actor) =>
@@ -528,7 +528,7 @@ export function ThreadList({
   readonly onNewThread: () => void;
 }): ReactNode {
   const { choice, choose, marks, showNext, view } = lists;
-  const names = useRowNames(issue.project);
+  const names = useRowNames(issue.project, view.rows);
   return (
     <div className="flex min-w-0 flex-col gap-3" data-thread-list="">
       <ThreadChoices choice={choice} onChoose={choose} />

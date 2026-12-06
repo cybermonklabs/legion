@@ -273,7 +273,7 @@ export function AgentConversationPage({
   const [seenListed, setSeenListed] = useState<string | null>(null);
   if (agent !== undefined && seenListed !== sessionId) setSeenListed(sessionId);
   // The registry gives the composer and pin control the same name as the header.
-  const label = useAgentText().sessionText(sessionId, undefined);
+  const label = useAgentText(sessionId).sessionText(sessionId, undefined);
   // The pin is the person's, not this browser's (INFRA-812): pinning here lists the session in
   // the rail, as pinning its row on the Agents page does, and either place unpins it.
   const pinned = usePinnedAgents().includes(sessionId);

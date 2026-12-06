@@ -557,7 +557,7 @@ test("the text API names agents by the titles the client holds and fetches nothi
   ]);
   const owned: Actor = { id: LISTED_ID, kind: "session", owner: "alice" };
   function Texts(): ReactNode {
-    const text = useAgentText();
+    const text = useAgentText(owned, emojiId, flagId, skinToneId);
     return (
       <ul>
         <li>{text.label(owned)}</li>
@@ -597,7 +597,7 @@ test("a session named only through useAgentText gets its current title from a st
     statesOf([listed(LISTED_ID, "Planner"), listed(textOnly, "Renamed since")])
   );
   function Sentence(): ReactNode {
-    return <p data-testid="sentence">{useAgentText().sessionText(textOnly, "Stamped")}</p>;
+    return <p data-testid="sentence">{useAgentText(textOnly).sessionText(textOnly, "Stamped")}</p>;
   }
   const { view } = renderWith(
     <>

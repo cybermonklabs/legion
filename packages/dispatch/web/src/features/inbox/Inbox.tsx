@@ -294,7 +294,7 @@ function pick<T extends string>(values: readonly T[], next: string): T | undefin
  *  so the issue's key and title keep the rest, and a long agent name ends in an ellipsis
  *  inside it, the whole of it in the title. */
 function InboxRowChip({ ask }: { ask: InboxRow }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(ask.last_reply?.author, ask.waiting_on);
   if (ask.waiting_on === "human" && ask.last_reply?.author.kind === "session") {
     return (
       <span className={`${pillClassName("label")} min-w-0 max-w-[40%]`} data-inbox-reply-chip="">
@@ -1377,7 +1377,7 @@ function InboxBody({
     if (more === null) act(element);
     else more.reach(element, act);
   };
-  const agentText = useAgentText();
+  const agentText = useAgentText(filter.agent);
   // Every row's snooze write, held by ask around this list (`Inbox`) rather than by the control
   // that pressed, which can go while the write is out: the column's head goes when the reader
   // moves the selection. A row whose write is out (`snoozing`) stays in the band the reader saw

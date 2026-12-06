@@ -1216,7 +1216,6 @@ export function useReferenceLabel(
   target: Pick<ReferenceTarget, "cited" | "deleted" | "edited" | "missing" | "refused" | "title">,
   address: boolean
 ): ReferenceLabel {
-  const agentText = useAgentText();
   const cites = address && citesPost(route);
   // Read under the route with its short ids written whole, the read `useReferenceData` keys it
   // by, so no read is made, or cached, under a prefix, and the label adds no request. A
@@ -1225,6 +1224,7 @@ export function useReferenceLabel(
     useWholeRouteRead(cites ? route : undefined, REFERENCE_READ).route,
     target.cited
   );
+  const agentText = useAgentText(cited, target.deleted, target.missing, target.refused, address);
   const kind = route === undefined ? undefined : referenceTargetKind(route);
   if (route !== undefined && cites) {
     if (target.missing || target.refused || (target.deleted !== null && kind === "block")) {

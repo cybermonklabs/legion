@@ -97,7 +97,6 @@ export function useIssueTableItems(
   { readsRegistry, wantsDone }: { readsRegistry: boolean; wantsDone: boolean }
 ) {
   const queryClient = useQueryClient();
-  const text = useAgentText();
   // Scoped, the listing is the priority's own, which names no project: a priority belongs to
   // none, so the work under it is every project's. A listing its open read answers whole never
   // asks for this one (`answeredWhole`, which `IssuesTable` reads).
@@ -118,6 +117,7 @@ export function useIssueTableItems(
   const listingError =
     wantsDone && everyIssue.isError ? everyIssue : issues.isError ? issues : undefined;
   const all = useMemo(() => issues.data ?? [], [issues.data]);
+  const text = useAgentText(all);
   const holders = useMemo(() => (readsRegistry ? claimHolders(all) : []), [all, readsRegistry]);
   const registry = useAgentRegistry({ sessions: holders }, readsRegistry);
   const missingParents = useMemo(() => {

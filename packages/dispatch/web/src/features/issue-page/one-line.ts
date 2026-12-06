@@ -399,7 +399,7 @@ function useNamedActorsAuthor(
   cited: LineNames["cited"],
   deleted: LineNames["deleted"]
 ): AgentText["author"] {
-  const { author } = useAgentText();
+  const { author } = useAgentText(cited, deleted);
   // Each post's author and each deleted post's actor as `author` names them, the names their
   // citations and deleted lines draw, and null for one that names nobody, whose line names none
   // (`citedPostName`, `deletedLineText`): read again only where one of the three changes.

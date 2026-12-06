@@ -121,7 +121,7 @@ function unreadEntries<Write extends Entry>(
 }
 
 function EntryView({ entry, source }: { entry: Entry; source: TextSource | undefined }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(entry.author);
   return (
     <li className="space-y-1" data-thread-entry={entry.id}>
       <p className={`text-xs ${pageQuietText}`} {...pageChrome}>

@@ -447,7 +447,7 @@ export function useRefPicker({
     // the picker reads parties.
     if (readsParties) void refreshAgents({ cancelRefetch: false });
   }, [readsParties, refreshAgents]);
-  const agentText = useAgentText();
+  const agentText = useAgentText(null).cached;
   const readsCollaborators = readsParties && issueKey !== undefined;
   const collaborators = useQuery({
     ...issueCollaboratorsQuery(issueKey),

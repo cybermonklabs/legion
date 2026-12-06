@@ -55,7 +55,7 @@ export function NewThread({
   readonly issueKey: string;
   readonly onSent: (message: Message) => void;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(null).cached;
   const live = useAgentRows();
   const collaborators = useQuery({ ...issueCollaboratorsQuery(issueKey), ...EVENT_FRESH });
   const [chosen, setChosen] = useState<string>();

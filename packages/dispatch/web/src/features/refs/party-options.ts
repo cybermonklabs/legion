@@ -19,6 +19,10 @@ import { recordedRoles, roleHolders } from "./role-holders";
  * It costs no read of its own: the pair of sources is a registry read the host holds - the full
  * list while a picker or the mention options are open (`useAgentRows`), else the states of the
  * parties a draft names (`useAgentStates`) - and the issue's collaborators, both already fetched.
+ *
+ * The host supplies `useAgentText().cached`, which resolves registry titles without registering
+ * candidates before the picker filters them. Drawn references and addressed parties hold their
+ * own names.
  */
 export interface MentionOption {
   readonly capabilities: readonly string[];
@@ -56,7 +60,7 @@ type OptionRow = Pick<
  *  for a row the read gave none. */
 function optionOf(
   agent: OptionRow,
-  text: Pick<AgentText, "sessionText">,
+  text: Pick<AgentText["cached"], "sessionText">,
   target: string,
   title: string
 ): MentionOption {
@@ -84,7 +88,7 @@ function bySeen(left: OptionRow, right: OptionRow): number {
 
 function roleOptions(
   agents: readonly OptionRow[],
-  text: Pick<AgentText, "sessionText">
+  text: Pick<AgentText["cached"], "sessionText">
 ): MentionOption[] {
   return [...roleHolders(agents).entries()]
     .sort(([left], [right]) => {
@@ -101,7 +105,7 @@ function roleOptions(
 
 export function mentionOptions(
   agents: readonly OptionRow[],
-  text: Pick<AgentText, "sessionText">
+  text: Pick<AgentText["cached"], "sessionText">
 ): MentionOption[] {
   return [
     ...roleOptions(agents, text),
@@ -137,7 +141,7 @@ export function mentionOptions(
 export function stoppedRoleOptions(
   live: readonly OptionRow[],
   collaborators: readonly IssueCollaboratorAgent[],
-  text: Pick<AgentText, "sessionText">,
+  text: Pick<AgentText["cached"], "sessionText">,
   notRunning: RefPickerWords["stoppedRole"] = REF_PICKER_DEFAULT_WORDS.stoppedRole
 ): MentionOption[] {
   const held = roleHolders(live);

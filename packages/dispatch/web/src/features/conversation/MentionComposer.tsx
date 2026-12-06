@@ -938,7 +938,8 @@ export function MentionComposer({
   // and a refusal about the old mark says nothing about the new one. A quote anchor (a closed
   // issue's document) has no mark.
   const [kindRefusal, setKindRefusal] = useState<KindRefusal>();
-  const text = useAgentText();
+  const text = useAgentText(body, replyTo);
+  const labels = text.cached;
   const compact = inline || edit !== undefined;
   /** Drawn as the issue page's box at the foot of its outline (`OutlineLook`). */
   const outlined = outline !== undefined;
@@ -1147,7 +1148,7 @@ export function MentionComposer({
     keep: false,
   });
   const agents = suppliedAgents ?? parties.agents;
-  const options = useMemo(() => mentionOptions(agents, text), [agents, text]);
+  const options = useMemo(() => mentionOptions(agents, labels), [agents, labels]);
   const { targetOptions, plainMode } = resolvePlainDelivery(owner, replyTo, sendParties, options);
   /** The send as the composer's own state addresses and shapes it (`composeRequest`). */
   const composedRequest = (
@@ -1274,7 +1275,7 @@ export function MentionComposer({
               request.owner,
               request.replyTo,
               addressed,
-              mentionOptions(rows, text)
+              mentionOptions(rows, labels)
             );
             forgetUnsent();
             return { ...request, plainDelivery: plainMode };

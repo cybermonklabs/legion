@@ -1798,7 +1798,7 @@ function AuthorProbe({
 }: {
   actors: readonly (readonly [string, Actor | undefined])[];
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(actors);
   return (
     <ul>
       {actors.map(([name, actor]) => (
@@ -1815,8 +1815,8 @@ function AuthorProbe({
  *  rather than says what is drawn: `sessionText`, and the title of the mention picker's option for
  *  that session listed untitled, the `@` text a sent message keeps. */
 function SpelledProbe(): ReactNode {
-  const text = useAgentText();
-  const option = mentionOptions([listed(NAMELESS_SESSION, "")], text).find(
+  const text = useAgentText(NAMELESS_SESSION);
+  const option = mentionOptions([listed(NAMELESS_SESSION, "")], text.cached).find(
     (each) => each.target === `session:${NAMELESS_SESSION}`
   );
   return (

@@ -308,7 +308,7 @@ export function OutlineWriterProvider({
   const [statement, setStatement] = useState<StatementTarget | undefined>(
     () => store.get(sendKey)?.request.statement
   );
-  const agentText = useAgentText();
+  const agentText = useAgentText(null);
   const drawer = useMarginDrawer();
   // The reads the outline is drawn from, under the keys it reads them by and kept fresh as it
   // keeps them (`reference-target.ts`'s `EVENT_FRESH`), so a reply's target costs no request of its
@@ -414,7 +414,7 @@ export function OutlineWriterProvider({
         focus();
         return;
       }
-      const target = replyTargetOf(item, issueKey, comments.data, messages.data, agentText);
+      const target = replyTargetOf(item, issueKey, comments.data, messages.data, agentText.cached);
       setAnswer(undefined);
       setEditing(undefined);
       setStatement(undefined);
