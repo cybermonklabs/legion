@@ -254,8 +254,11 @@ export function AskCard({
   // The one order every thread reads in, the reader's own (`threads/thread-order.ts`). The
   // thread's head changes it through this same instance, so the card redraws at once.
   const [threadOrder, setThreadOrder] = useThreadOrder();
-  // 16 px under the answer controls, as every control under them stands, so each 44 px target is
-  // its own under a finger.
+  // "Referenced by (N)" stands in one place on every ask: under the controls, 16 px under them as
+  // every control under them stands, so each 44 px target is its own under a finger (the design's
+  // Part 2, 9.2 row 11). An open ask's controls are its answer's, under its thread; a settled
+  // ask's are its reply box's, under its thread too, where it stood over the replies and read as
+  // their heading.
   const referencedByNode =
     reference === undefined || referencedByCount === 0 ? null : (
       <div className="mt-4">
@@ -303,7 +306,6 @@ export function AskCard({
           ask={currentAsk}
           createReply={reply}
           currentReplyId={currentReplyId}
-          embedded={completed === null}
           markNewest={answerIsNewest ? undefined : markNewest}
           onOrderChange={setThreadOrder}
           order={threadOrder}
@@ -320,7 +322,6 @@ export function AskCard({
         ask={currentAsk}
         createReply={reply}
         currentReplyId={currentReplyId}
-        embedded={completed === null}
         markNewest={answerIsNewest ? undefined : markNewest}
         onOrderChange={setThreadOrder}
         order={threadOrder}
@@ -377,8 +378,8 @@ export function AskCard({
       <>
         {questionReads}
         {body}
-        {referencedByNode}
         {threadNode}
+        {referencedByNode}
       </>
     ) : (
       <>
@@ -389,7 +390,7 @@ export function AskCard({
       </>
     );
 
-  // A settled ask's record, then its references and its thread under it. Inside its decision
+  // A settled ask's record, then its thread and its references under it. Inside its decision
   // block the block's frame stands around them.
   if (completed !== null && inBlock) return content;
 
@@ -430,11 +431,7 @@ export function AskCard({
           v25). It names the state of a settled ask (CR-1), so it reads the state of the
           thread's own ask, which a question answered or closed under the reader carries before
           the host's row does. */}
-      <AskFrameHead
-        ask={{ ...ask, resolution: currentAsk.resolution, state: currentAsk.state }}
-        head={head}
-        reference={reference}
-      />
+      <AskFrameHead ask={{ ...ask, ...currentAsk }} head={head} reference={reference} />
       {/* In the phone's reading view the body starts 8 px under the head's foot, so the item's
           words stand within the 92 px the 44 px strip and the 36 px head line leave above them
           (c-fixes row 1 at 390 px, `inbox-phone.e2e.ts`; Verification v25).

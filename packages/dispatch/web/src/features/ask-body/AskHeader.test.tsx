@@ -1,7 +1,7 @@
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, within } from "@testing-library/react";
+import { render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -171,7 +171,14 @@ test("the answered record keeps the card's state once, who asked and the copy co
     expect(view.container.querySelectorAll("[data-ask-state]")).toHaveLength(1);
     const byline = view.container.querySelector<HTMLElement>("[data-ask-byline]");
     if (byline === null) throw new Error("the card drew no byline");
-    expect(await within(byline).findByText(/Architect for CORE-1/)).toBeDefined();
+    // The asker's name is the byline's agent name, whose one-line run draws each word after the
+    // first as a box of its own so its cut ends after a whole word (`SessionName`'s `wordRuns`):
+    // the name is that element's whole text, not one text node's.
+    await waitFor(() =>
+      expect(byline.querySelector("[data-agent-name]")?.textContent).toContain(
+        "Architect for CORE-1"
+      )
+    );
     expect(byline.querySelector("time")?.dateTime).toBe("2026-09-10T09:00:00Z");
     await user.click(within(head).getByRole("button", { name: /^More for / }));
     expect(
@@ -198,6 +205,45 @@ test("the resolved record keeps how it closed once in the card's head, and the c
     ).toBeDefined();
   } finally {
     view.unmount();
+  }
+});
+
+test("an approval head uses the request's persisted answer and reviewed version", () => {
+  const answer = answeredAsk.answer;
+  if (answer === null) throw new Error("The answered fixture has no answer");
+  for (const [choice, word] of [
+    ["Approve", "Approved v7"],
+    ["Request changes", "Changes requested"],
+    ["A future option", "Answered"],
+  ] as const) {
+    const input: Ask = {
+      ...answeredAsk,
+      kind: "approval",
+      options: [{ label: choice }],
+      approval: {
+        artifact_id: "artifact-1",
+        name: "spec.md",
+        version: 7,
+        requested_version: 3,
+        documents: [
+          {
+            artifact_id: "artifact-1",
+            name: "spec.md",
+            version: 7,
+            requested_version: 3,
+          },
+        ],
+      },
+      answer: { ...answer, selected: [choice] },
+    };
+    const view = cardOf(input);
+    try {
+      expect(headOf(view.container).querySelector("[data-ask-state]")?.textContent).toBe(word);
+      expect(view.getByRole("img", { name: "Selected" })).toBeTruthy();
+      expect(view.queryByText("Other", { exact: true })).toBeNull();
+    } finally {
+      view.unmount();
+    }
   }
 });
 

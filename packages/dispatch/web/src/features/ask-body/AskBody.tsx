@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
 import type { Ask, AskOptionWithTrees } from "../../api/types";
-import { dsControlBox } from "../../components/design-controls";
+import { dsControlBox, dsGhostControlStart } from "../../components/design-controls";
 import { firstFocusableIn } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton, refusableLook } from "../../components/RefusableButton";
@@ -997,17 +997,22 @@ export function AskBody({
   // what sends it, Ask back and Answer, or an approval's own two (`approvalActions`). The
   // right-hand pair keeps the right end wherever the line wraps - on a phone Decline is its
   // mark alone, so the four hold one line (critic v7's fault 2) - and what the box says of
-  // itself stands under the whole line. In the card the line stands under the whole thread, so
-  // nothing of the body's stands between the box and the newest reply the box is drawn next to
-  // in either thread order (c-fixes row 12); every other surface draws it under the box, in the
-  // form, as it always stood.
+  // itself stands under the whole line. In a body 80 rem wide or wider (2560 and 3840 px) the
+  // whole line stands together at its right end, Answer still last: at the line's two ends
+  // "Reaches N" and Decline stood up to 1,806 px from Ask back and Answer. In the card the line
+  // stands under the whole thread, so nothing of the body's stands between the box and the
+  // newest reply the box is drawn next to in either thread order (c-fixes row 12); every other
+  // surface draws it under the box, in the form, as it always stood.
   const answerControls = (
     <>
       {/* 12 px between the lines, not 8: a control is 36 px under a finger and its press square
           44 px, so two lines 8 px apart have their squares share a pixel, and a press at that
           pixel goes to whichever is drawn over the other (the audit's pairwise check in
           `e2e/header-ask-card.e2e.ts`; step 9's review). The gap along the line stays 8 px. */}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-3" data-ask-box-controls="">
+      <div
+        className="flex flex-wrap items-center gap-x-2 gap-y-3 @min-[80rem]/ask-body:justify-end"
+        data-ask-box-controls=""
+      >
         {recipients}
         {/* The person's way out of a question they will not answer. An approval request draws
             none: it is answered with Approve or Request changes. */}
@@ -1020,7 +1025,10 @@ export function AskBody({
             palette={palette}
           />
         ) : null}
-        <div className="ml-auto flex items-center gap-2" ref={setSendsInto} />
+        <div
+          className="ml-auto flex items-center gap-2 @min-[80rem]/ask-body:ml-0"
+          ref={setSendsInto}
+        />
       </div>
       {answerFailure === null ? null : (
         <QueryError
@@ -1191,11 +1199,13 @@ export function AskBody({
         displayedAsk.block_id === undefined ||
         displayedAsk.block_id === null ||
         displayedAsk.block_artifact === undefined ? null : (
-          <p
-            className={`text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}
-            {...marks?.pageChrome}
-          >
-            <AskBlockLink ask={displayedAsk} />
+          // "Open in document" is a control, the design language's ghost control in the ink,
+          // starting its line at the card's content edge, where it stood as plain ink.
+          <p {...marks?.pageChrome}>
+            <AskBlockLink
+              ask={displayedAsk}
+              className={`${dsGhostControlStart} ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+            />
           </p>
         )}
       </div>

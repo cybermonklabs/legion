@@ -662,7 +662,11 @@ const MARKS = "svg, img, [role='img'], input[type='checkbox'], input[type='radio
  *  of a control's height, so the audit holds it to the design's one icon size, 16 by 16 px (Part
  *  5, rule 3), and not to the control height, which would draw a 28 px tick box beside a 14 px
  *  line of words. Its hit target is still read with touch (`hitTargetsOf`), where a press on its
- *  label counts. */
+ *  label counts.
+ *
+ *  A capped group's "+N" control (`CappedGroup`, marked `data-layout-more`) is a 44 px press box
+ *  around the pill it draws, which is the box of the control's height: the audit reads the pill,
+ *  and the press-square audit still reads the press box around it. */
 async function controlsOf(page: Page, selector: string) {
   return page.evaluate(
     (controls) =>
@@ -679,12 +683,19 @@ async function controlsOf(page: Page, selector: string) {
           const mark =
             element instanceof HTMLInputElement &&
             (element.type === "checkbox" || element.type === "radio");
+          const pill =
+            element.matches("button[data-layout-more], [data-layout-more] > button") &&
+            element.firstElementChild instanceof HTMLElement
+              ? element.firstElementChild
+              : null;
           const box = (
             mark
               ? element
-              : element.classList.contains("ds-overlay")
-                ? (element.parentElement ?? element)
-                : (element.closest<HTMLElement>("label.ds-control") ?? element)
+              : pill !== null
+                ? pill
+                : element.classList.contains("ds-overlay")
+                  ? (element.parentElement ?? element)
+                  : (element.closest<HTMLElement>("label.ds-control") ?? element)
           ).getBoundingClientRect();
           const label =
             element.getAttribute("aria-label") ??
@@ -3728,6 +3739,10 @@ async function findings(
         const lines = new Set<Element>();
         for (const element of elements) {
           if (element.matches("[data-approval-source]")) lines.add(element);
+          // A settled record's sentence, "Asked ‹age› · Answered by ‹who› ‹age›" or how it
+          // closed: a line of the card's that holds ages and "·", which the readings below
+          // passed over.
+          if (element.matches("[data-ask-record-meta]")) lines.add(element);
           if (element.matches("[data-sidebar-row]") && element.lastElementChild !== null) {
             lines.add(element.lastElementChild);
           }
@@ -3775,10 +3790,88 @@ async function findings(
               report(`${nameOf(line)}: line ${index + 1} ends with "·"`);
             }
           }
+          // The ages read here are the card's, not the sidebar's exact-date values.
+          if (line.closest("[data-ask-card]") === null) continue;
+          // No age of the line breaks inside itself: "7 hours" over "ago" on a phone.
+          for (const time of line.querySelectorAll("time")) {
+            if (!drawn(time)) continue;
+            range.selectNodeContents(time);
+            const tops = new Set(
+              [...range.getClientRects()]
+                .filter((rect) => rect.width > 0 && rect.height > 0)
+                .map((rect) => Math.round(rect.top))
+            );
+            if (tops.size > 1) report(`${nameOf(line)}: its age breaks over ${tops.size} lines`);
+          }
         }
       }
 
       if (check === "overflow") {
+        // The approval head's controls keep one row at a phone width. A host may draw
+        // its issue or its snooze explanation below that row; those are not controls of it.
+        if (document.documentElement.clientWidth < 768) {
+          for (const head of document.querySelectorAll("[data-ask-card-head]")) {
+            const kind = head.querySelector('[data-ask-kind="approval"]');
+            if (kind === null || !drawn(kind)) continue;
+            const row = [
+              kind,
+              ...head.querySelectorAll(
+                "[data-ask-state], [data-ask-urgency], [data-ask-priority], [data-inbox-snooze], [data-ask-more]"
+              ),
+            ].filter(drawn);
+            const top = kind.getBoundingClientRect().top;
+            if (row.some((part) => Math.abs(part.getBoundingClientRect().top - top) > 1)) {
+              report(`${nameOf(head)}: approval head controls occupy more than one row`);
+            }
+          }
+        }
+        // An open status trigger keeps its mark and chevron on one line and inside its
+        // box. A closed status is a value without a button or chevron, so it is not read here.
+        for (const trigger of document.querySelectorAll("[data-header-status] button")) {
+          if (!drawn(trigger)) continue;
+          const icons = [...trigger.querySelectorAll("svg")];
+          if (icons.length !== 2) {
+            report(
+              `${nameOf(trigger)}: status trigger needs its mark and chevron, found ${icons.length}`
+            );
+            continue;
+          }
+          const [mark, chevron] = icons.map((icon) => icon.getBoundingClientRect());
+          if (mark === undefined || chevron === undefined) continue;
+          const box = trigger.getBoundingClientRect();
+          const centered =
+            Math.abs((mark.top + mark.bottom - chevron.top - chevron.bottom) / 2) <= 1;
+          const contained = [mark, chevron].every(
+            (icon) =>
+              icon.left >= box.left - 1 &&
+              icon.right <= box.right + 1 &&
+              icon.top >= box.top - 1 &&
+              icon.bottom <= box.bottom + 1
+          );
+          if (!centered || mark.right > chevron.left || !contained) {
+            report(
+              `${nameOf(trigger)}: status mark and chevron must share one centered line inside the trigger`
+            );
+          }
+        }
+        // The painted fragments of an inline code chip keep the card's content inset,
+        // not just the viewport. A fragment's own side padding counts as paint.
+        for (const code of document.querySelectorAll("[data-ask-card] .dispatch-markdown code")) {
+          if (code.closest("pre") !== null || !drawn(code)) continue;
+          const card = code.closest("[data-ask-card]");
+          if (card === null) continue;
+          const box = card.getBoundingClientRect();
+          const pad = Number.parseFloat(getComputedStyle(code).getPropertyValue("--ask-card-pad"));
+          if (!Number.isFinite(pad)) continue;
+          for (const fragment of code.getClientRects()) {
+            if (
+              fragment.left < box.left + 1 + pad - 1 ||
+              fragment.right > box.right - 1 - pad + 1
+            ) {
+              report(`${nameOf(code)}: inline code paints into the card's ${pad} px content inset`);
+            }
+          }
+        }
         // How far right what an element draws reaches: its drawn children, their own drawn
         // content where they let it overflow, and its words. The scroll width counts a design
         // control's touch target too, an invisible `::after` of at least 44 by 44 px centred on
@@ -3807,8 +3900,7 @@ async function findings(
         // A finger has no hover, so a tooltip gives a cut line back to nobody who reads with one:
         // under touch (`any-pointer: coarse`, the `iphone` project) a cut line gives its words to
         // assistive technology instead, in the accessibility tree of the row that holds it
-        // (rule 4; INFRA-6758's architect's ruling,
-        // dispatch://INFRA-6758/comment/d705571e-f0d8-49c9-9475-a2f06f99b2f8).
+        // (rule 4).
         const touch = matchMedia("(any-pointer: coarse)").matches;
         // What a screen reader says in place of the words an element holds: its label, where the
         // element is a control, a link, an image or a heading. Elsewhere - a list item, a

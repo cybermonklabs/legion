@@ -52,9 +52,9 @@ import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
 import { answerAskInput } from "./answer-ask";
 import { setAnswerDraft, useAnswerDraft } from "./answer-drafts";
+import { REQUEST_CHANGES } from "./ask-approval-answer";
 import { postAskComment } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
-import { REQUEST_CHANGES } from "./done";
 import { emptyDraftRefusal } from "./draft-store";
 import {
   AskAnswerWritesContext,

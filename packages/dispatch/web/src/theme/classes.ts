@@ -784,6 +784,8 @@ export const PAGE_COLORS = {
   "icon-rail-text": pair(P.ICON_RAIL_TEXT),
   "page-bullet": pair(P.PAGE_BULLET, P.SLATE_500),
   "page-agent": pair(P.PAGE_AGENT, P.SLATE_400),
+  "page-avatar": pair(P.PAGE_INK, P.SLATE_700),
+  "page-avatar-text": pair(P.PAGE_PAPER, P.SLATE_200),
   "page-check": pair(P.PAGE_CHECK, P.INDIGO_400),
   "page-check-tint": pair(P.PAGE_CHECK_TINT, P.INDIGO_950),
   "page-child": pair(P.PAGE_CHILD, P.PINK_400),
@@ -793,6 +795,8 @@ export const PAGE_COLORS = {
   "page-decision-tint": pair(P.PAGE_DECISION_TINT, P.VIOLET_950),
   "page-failed": pair(P.PAGE_FAILED, P.RED_400),
   "page-guide": pair(P.PAGE_GUIDE, P.SLATE_800),
+  "page-held": pair(P.PAGE_HAIR, P.SLATE_800),
+  "page-held-text": pair(P.PAGE_MUTED, P.SLATE_400),
   "page-hair": pair(P.PAGE_HAIR, P.SLATE_700),
   "page-in-progress": pair(P.PAGE_IN_PROGRESS, P.AMBER_400),
   "page-ink": pair(P.PAGE_INK, P.SLATE_100),
@@ -889,8 +893,12 @@ export const pageStatusIdleText = "text-page-not-run";
 export const pageWaitingChip = "border-page-waiting bg-page-waiting-tint text-page-waiting-text";
 /** A label as the header and Details draw it (the prototype's `.lchip`). */
 export const pageLabelChip = "border-page-hair bg-page-pane text-page-muted";
-/** A person's initial in a filled circle (the prototype's `.ava`). */
-export const pageAvatar = "bg-page-ink text-page-paper";
+/** A person's initial in a filled circle (the prototype's `.ava`), and the ask card's author
+ *  tile (`ask-body/ask-agent.tsx`): the ink's tile with the paper's letters in the light scheme,
+ *  and in the dark a slate tile with light letters, where the ink and the paper drew a white
+ *  one. */
+export const pageAvatar = "bg-page-avatar text-page-avatar-text";
+registerText("page avatar letters", pageColor("page-avatar-text"), pageColor("page-avatar"));
 export const pageSegmentProgressBg = "bg-page-in-progress";
 export const pageSegmentBg = "bg-page-hair";
 /** A row of Details (the prototype's `.frow`): its rule, and the hover of a row that is a
@@ -1194,6 +1202,14 @@ for (const ground of ["page-paper", "page-pane"] as const) {
 // grey it turns.
 registerText("page-muted text on page-mark", pageColor("page-muted"), pageColor("page-mark"));
 registerText("page-muted text on page-hair", pageColor("page-muted"), pageColor("page-hair"));
+// A held filled send's words on its ground (`components/RefusableButton.tsx`'s `PAGE_FILLED`):
+// at the normal text's ratio in both schemes, since its label may be the only thing on screen
+// saying why it holds.
+registerText(
+  "page-held-text text on page-held",
+  pageColor("page-held-text"),
+  pageColor("page-held")
+);
 
 /** The icon rail the issue page draws in place of the navigation column (R14): the prototype's
  *  `#rail`, dark in both schemes, its current entry white on a lighter ground with an accent

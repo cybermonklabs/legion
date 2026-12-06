@@ -82,6 +82,7 @@ export function AskRowCard({
   priority,
   read,
   unassigned,
+  urgentMark,
 }: {
   /** The answer the page's writer holds for this row, which decides how the card opens: a
    *  change of the reader's settled answer where Change answer set it (`AnswerTarget.replacing`),
@@ -96,6 +97,10 @@ export function AskRowCard({
   /** Whether nobody holds the issue, which the head's Assign to me asks for: a host that holds
    *  the issue hands it, and one that does not offers no Assign to me. */
   unassigned?: boolean;
+  /** P0's mark in the head's priority, which the page the card stands on names
+   *  (`AskCardHead.urgentMark`): Dashboard's list draws the cards of today's page and the new
+   *  one, so the list says which. */
+  urgentMark?: AskCardHead["urgentMark"];
 }): ReactNode {
   // Read before the early return, as every hook must be: the artifact's read is held out until
   // an ask with a request is here.
@@ -135,6 +140,7 @@ export function AskRowCard({
                 ? {}
                 : { openPage: buildIssuePath({ id: ask.id, key: ask.issue_key, kind: "ask" }) }),
               priority,
+              urgentMark,
             }}
             initialSelected={held?.selected}
             initialThread={{ ask, ...ask.thread }}

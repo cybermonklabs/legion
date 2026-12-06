@@ -137,7 +137,7 @@ test("a shape drawn by its glyph alone is hidden, names nothing and takes its sl
   }
 });
 
-// The prototype's three sets of status icons (dispatch://INFRA-6758 R2 and R3), which the places
+// The prototype's three sets of status icons, which the places
 // that drew `StatusIcon` draw through `set`: each set draws one icon for each status, no two
 // alike, an image named by the status's words, and `chosen` draws the set the reader chose in
 // Settings.

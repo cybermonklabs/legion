@@ -58,7 +58,7 @@ type StatusGlyphProps =
  *  its Status row.
  *
  *  Given a `set` too, the status's icon in one of the prototype's three sets, which the owner
- *  chooses between (dispatch://INFRA-6758 R2 and R3; `prototype-choices.ts`): one icon for each
+ *  chooses between (`prototype-choices.ts`): one icon for each
  *  of the nine statuses, no two alike, 16 px square, in the design language's status colours, an
  *  image named and titled by the status's words. `chosen` draws the set the reader chose in
  *  Settings, and Settings' preview draws each set by its name. A status Dispatch does not know

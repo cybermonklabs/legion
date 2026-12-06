@@ -4,7 +4,7 @@ import {
   sessionLabel,
   shortSessionId,
 } from "@legion/contracts/actor-label";
-import type { MouseEventHandler, ReactNode } from "react";
+import { Fragment, type MouseEventHandler, type ReactNode } from "react";
 
 import type { Actor } from "../../api/types";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
@@ -256,22 +256,50 @@ function splitKeyTail(name: string): { lead: string; tail: string } | undefined 
   return at <= 0 ? undefined : { lead: name.slice(0, at), tail: name.slice(at) };
 }
 
+/** The words a one-line host cuts, each an atomic box of its own after an empty one, so the cut
+ *  falls after a whole word, with "…" after it: a line's ellipsis hides an atomic inline whole,
+ *  but clips the line's first one (CSS Overflow 3, `text-overflow`). The empty box is that first
+ *  one, so a first word wider than the whole run is hidden whole too, and the line draws "…"
+ *  alone. The card's byline cut a name inside a word on a phone, "NIGHT: Delegate dashboard bu…"
+ *  (the design's Part 5, 21.2 rule 4). The name stays whole in the text and the accessible name,
+ *  and the words and the spaces between them are the name's own characters. */
+function wordRuns(text: string): ReactNode {
+  let at = 0;
+  return (
+    <>
+      <span aria-hidden="true" className="inline-block" />
+      {text.split(" ").map((word, index) => {
+        const start = at;
+        at += word.length + 1;
+        return (
+          <Fragment key={start}>
+            {index === 0 ? null : " "}
+            <span className="inline-block">{word}</span>
+          </Fragment>
+        );
+      })}
+    </>
+  );
+}
+
 /** The name as the host draws it: the page's word for a session nothing names in its own mark
  *  (`fallbackMark`); else the name, in a run the host cuts where it draws it on one line
- *  (`oneLine`), and with the issue key its title ends in (`parts`) a run of its own that never
- *  breaks, beside the role's words the host cuts. `cutTitle` is the cut run's tooltip. */
+ *  (`oneLine`), after a whole word where it asks for that (`byWords`, `wordRuns`), and with the
+ *  issue key its title ends in (`parts`) a run of its own that never breaks, beside the role's
+ *  words the host cuts. `cutTitle` is the cut run's tooltip. */
 function shownNameOf(
   name: string,
   parts: { lead: string; tail: string } | undefined,
   fallbackMark: Readonly<Record<string, string>> | undefined,
   oneLine: boolean,
+  byWords: boolean,
   cutTitle: string | undefined
 ): ReactNode {
   if (fallbackMark !== undefined) return <span {...fallbackMark}>{name}</span>;
   if (parts === undefined) {
     return oneLine ? (
       <span className="min-w-0 truncate" data-name-cut="" title={cutTitle}>
-        {name}
+        {byWords ? wordRuns(name) : name}
       </span>
     ) : (
       name
@@ -290,7 +318,7 @@ function shownNameOf(
   return (
     <>
       <span className="min-w-0 truncate" data-name-cut="" title={cutTitle}>
-        {parts.lead}
+        {byWords ? wordRuns(parts.lead) : parts.lead}
       </span>
       <span className="shrink-0 whitespace-pre" data-name-key="">
         {parts.tail}
@@ -309,6 +337,7 @@ export function SessionAgentName({
   subject,
   unnamedAs,
   variant,
+  wholeWords = false,
 }: {
   className: string | undefined;
   inline: boolean | undefined;
@@ -329,6 +358,9 @@ export function SessionAgentName({
   subject: SessionRef;
   unnamedAs: string | undefined;
   variant: AgentVariant;
+  /** Whether the run a one-line host cuts ends after a whole word (`wordRuns`): the ask card's
+   *  byline asks for it (`AgentName`'s `wholeWords`). */
+  wholeWords?: boolean;
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
@@ -361,7 +393,7 @@ export function SessionAgentName({
   // (`oneLineTitle`), and where tooltips are drawn, the run it cuts carries the whole name as its
   // tooltip: a cut line gives back what it cut (the design's Part 5, 21.2 rule 4).
   const cutTitle = oneLineTitle && tooltips ? name : undefined;
-  const shownName = shownNameOf(name, parts, fallbackMark, oneLine, cutTitle);
+  const shownName = shownNameOf(name, parts, fallbackMark, oneLine, wholeWords, cutTitle);
   // Whether the name stands in a run of its own that gives way inside the host's line.
   const ownRun = oneLine && fallbackMark === undefined;
   const state = registry.state(sessionId);

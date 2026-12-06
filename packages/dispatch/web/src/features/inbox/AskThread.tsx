@@ -117,29 +117,35 @@ function AskReply({
       ref={markRef}
     >
       {/* Its author's avatar, the unread mark, its author and its age above its words (the
-          design's Part 2, 9.2 row 8). The "·" stands in one unbreakable run with the spaces
-          beside it, so a byline that wraps never starts or ends a line with one (the design's
-          Part 5, 22.3). */}
+          design's Part 2, 9.2 row 8). The byline wraps only between the words of the names it
+          links - the author's, and what the thread is on - and holds the rest whole: the age,
+          the "·" before it, " · edited" and the live mark after the name stand on the line of
+          the name's last word. So no line of it starts or ends with "·" (the design's Part 5,
+          22.3) and no age breaks inside itself, which on a phone drew "· 4 weeks ago" on a line
+          of its own. No break stands before a space, so the "·" stays with the name. */}
       <p
         className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
       >
         <AskAvatar actor={comment.author} tone={tooltips ? "main" : "page"} />
         {unread ? <UnreadMark /> : null}
-        <span className="min-w-0" data-reply-byline="">
+        <span className="min-w-0 whitespace-nowrap [&_a]:whitespace-normal" data-reply-byline="">
           <AgentName actor={comment.author} inline markAfterName />
           <ThreadOn owner={threadOn} />
-          <span className="whitespace-nowrap" {...page?.pageChrome}>
-            {" · "}
-          </span>
+          <span {...page?.pageChrome}>{" · "}</span>
           <Timestamp at={comment.created_at} />
           <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
         </span>
         {/* A reply is a node like any other, so it carries the one copy control for its own
             reference (`dispatch://<KEY>/comment/<id>`), as a margin thread's comments do, at the
-            design language's one control height and at the end of the byline's line, away from
-            the thread head's own controls, so no finger's target covers another's. */}
+            design language's one control height. Up to a thread 80 rem wide it stands at the
+            end of the byline's line, away from the thread head's own controls, so no finger's
+            target covers another's; in a wider thread (2560 and 3840 px) it stands beside the
+            byline, which it stood up to 1,877 px away from at the line's end. */}
         {reference === undefined ? null : (
-          <CopyRefButton className="ds-control ml-auto h-7 min-h-0! max-md:h-9" route={reference} />
+          <CopyRefButton
+            className="ds-control ml-auto h-7 min-h-0! max-md:h-9 @min-[80rem]/ask-thread:ml-0"
+            route={reference}
+          />
         )}
       </p>
       {/* The reply's words stand in the indent's second column, under its author's name and on
@@ -414,15 +420,16 @@ export function AskReplyComposer({
   const send = (reasonId: string | undefined, refusedPress: () => void) => (
     <>
       {/* Where the thread stands the send (`sendInto`), it keeps the right end of the box's one
-          line, with what the reply reaches at its left; where it stands under the box, it stays
-          at the line's start as it always did (CR-8). */}
+          line, with what the reply reaches at its left, and in a foot 80 rem wide or wider
+          (2560 and 3840 px) the two stand together at that end (`answerFoot`); where it
+          stands under the box, it stays at the line's start as it always did (CR-8). */}
       {/* The card's one filled send: the thread's box stands under a settled ask alone
           (`takesReply`), where Reply is the act the card is for, and an outlined button
           standing alone among ghost controls is what the design forbids (the design's Part 5,
           22.2 fault 24 and 21.2 rule 3; the triage's item 28). */}
       <RefusableButton
         busy={sending ? "Replying…" : uploading ? "Reply" : undefined}
-        className={sendInto === undefined ? "self-start" : "ml-auto"}
+        className={sendInto === undefined ? "self-start" : "ml-auto @min-[80rem]/ask-foot:ml-0"}
         held={held}
         look="card"
         onRefusedPress={refusedPress}
@@ -510,8 +517,6 @@ export interface AskThreadProps {
   /** False where the caller renders the reply composer itself: a collapsed thread
    *  (Conversation, decision blocks) puts it after its own Write a reply control. */
   showComposer?: boolean;
-  /** A thread inside an open ask card inherits the card's compact flow. */
-  embedded?: boolean;
   /** Where a file pasted or dropped into the reply goes (`AskReplyComposer`). */
   uploadOwner?: ArtifactOwner;
   /** The shared thread read mark for the ask (`AskCard`, `useMarkThreadRead`), placed on the
@@ -564,7 +569,6 @@ export function AskThread({
   createReply: reply = createReply,
   recipients,
   showComposer = true,
-  embedded = false,
   uploadOwner,
   markNewest,
   currentReplyId,
@@ -575,6 +579,7 @@ export function AskThread({
   unread,
   threadOn,
 }: AskThreadProps): ReactNode {
+  const tooltips = useTooltips();
   const replies = thread.data?.replies ?? [];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
   const { composerFirst, folded, foldedUnread, shown } = threadLayout({
@@ -702,14 +707,18 @@ export function AskThread({
   // The foot of the box: for an open question the card's own line of controls, and for a
   // settled one the reply box's own line - what the reply reaches at its left and the send the
   // composer stands here at its right, so a settled ask draws one box with one line under it,
-  // as an open ask's does (CR-8).
+  // as an open ask's does (CR-8). In a foot 80 rem wide or wider (2560 and 3840 px) the two
+  // stand together at the line's end, as the open question's do (`AskBody`'s
+  // `answerControls`): at its two ends they stood up to 2,100 px apart.
   const answerFoot =
     answerControls === undefined && !ownComposer ? null : ownComposer ? (
-      <div
-        className={`flex flex-wrap items-center gap-2 ${pinsWhole ? "" : "mt-3"}`}
-        ref={setSendFoot}
-      >
-        {recipients}
+      <div className={`@container/ask-foot ${pinsWhole ? "" : "mt-3"}`}>
+        <div
+          className="flex flex-wrap items-center gap-2 @min-[80rem]/ask-foot:justify-end"
+          ref={setSendFoot}
+        >
+          {recipients}
+        </div>
       </div>
     ) : (
       <div className={pinsWhole ? "space-y-3" : "mt-3 space-y-3"} ref={setSendFoot}>
@@ -735,10 +744,15 @@ export function AskThread({
       {children}
     </div>
   );
+  // One rule between the question and its thread on every ask, open or settled, on the card's
+  // content edges: an open ask drew none, so its thread ran on from its options. A thread whose
+  // box and controls stand pinned at the column's foot holds nothing here, and the pinned block
+  // draws its own rule. The section is the size container its replies' copy controls read
+  // (`AskReply`).
   const threadSection = (
     <section
       aria-label="Replies"
-      className={embedded ? "mt-4 space-y-3" : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`}
+      className={`@container/ask-thread mt-4 space-y-3 ${pinsWhole ? "" : `border-t pt-4 ${tooltips ? borderDefault : ON_PAGE.rule}`}`}
       data-testid={`thread-${ask.id}`}
       ref={pinned ? watchThread : undefined}
     >
@@ -776,6 +790,8 @@ export function AskThread({
             <button
               className={`ds-control inline-flex h-7 items-center text-sm font-medium max-md:h-9 ${linkText} ${linkHoverText}`}
               data-ask-answer-jump=""
+              // The reader's place moves through the one module that records it, so the
+              // landing correction does not read this jump as the reader's own scroll.
               onClick={() => {
                 if (sendFoot !== null) placeInView(sendFoot, { block: "end" });
               }}

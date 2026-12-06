@@ -19,6 +19,7 @@ import {
   textMutedOnSurface,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
+import { approvalAnswer } from "../inbox/ask-approval-answer";
 import { askResolutionReason } from "../refs/actor";
 import { issueArtifactItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
@@ -170,7 +171,7 @@ export function AskAnswerHistory({
       </p>
       {/* A control and the panel it opens, not a `details`/`summary`: a summary carries the
           disclosure's own role, which no reader names as a button and no row finds by one
-          (the design's 9.5: the earlier answer is one press away). */}
+          (the design's 9.3: the earlier answers are one press away). */}
       <button
         aria-controls={panelId}
         aria-expanded={open}
@@ -269,7 +270,9 @@ export function OrphanedAnchorNotice({
  *  says what was decided, and the document the question was written in is still where a reader
  *  goes to read it (the design's Part 2, 9.2 row 6; the triage's item 16, "A settled decision
  *  block ask ('◆ Decision') draws no 'Open in document'"). The block's own card draws none:
- *  the reader is already in that document, at that block. */
+ *  the reader is already in that document, at that block. It is drawn as a control, the design
+ *  language's ghost control in the ink, starting its line at the card's content edge, as Change
+ *  answer is. */
 function SettledBlockLink({
   ask,
   frame,
@@ -281,8 +284,8 @@ function SettledBlockLink({
 }): ReactNode {
   if (frame === "block") return null;
   return (
-    <p className={`mt-1 text-sm empty:hidden ${tone}`} data-ask-block-link="">
-      <AskBlockLink ask={ask} />
+    <p className="mt-1 empty:hidden" data-ask-block-link="">
+      <AskBlockLink ask={ask} className={`${dsGhostControlStart} ${tone}`} />
     </p>
   );
 }
@@ -307,6 +310,48 @@ function RecordAsker({
         unnamedAs={ASK_CARD_WORDS.unnamed_agent}
       />
     </p>
+  );
+}
+
+/** The top of a settled record, as the open body draws it: the source line, the question - left
+ *  out inside its decision block, whose editor content is the question - and who asked it where
+ *  no source line names them. An answered and a resolved record draw it alike, each reading its
+ *  question as its own surface (`surface`). */
+function RecordQuestion({
+  agentNames,
+  ask,
+  frame,
+  palette,
+  renderText,
+  sourceLine,
+  surface,
+}: {
+  agentNames: AgentNames;
+  ask: AskWithTrees;
+  frame: AskFrame;
+  palette: AskPalette;
+  renderText: AskTextRenderer;
+  sourceLine: ReactNode;
+  surface: "answered-ask" | "resolved-ask";
+}): ReactNode {
+  const tones = TONES[palette];
+  return (
+    <>
+      {sourceLine}
+      {frame === "block" ? null : (
+        <div className={`${RECORD_QUESTION} ${tones.ink}`}>
+          {renderText({
+            markdown: ask.question,
+            source: textSourceOf("ask", ask.id, ask.issue_key),
+            surface,
+            tree: ask.question_tree,
+          })}
+        </div>
+      )}
+      {sourceLine === undefined ? (
+        <RecordAsker agentNames={agentNames} ask={ask} tone={tones.quiet} />
+      ) : null}
+    </>
   );
 }
 
@@ -343,14 +388,19 @@ function AnsweredAsk({
   // record the card draws from the ask alone - is the same as one that answers with none.
   const answer = ask.answer ?? null;
   const tones = TONES[palette];
-  // A chosen "Other" answer carries no real option (answer.selected is empty) but still has
-  // free text - render it under an Other label so the record reads as a chosen option, not an
-  // unlabeled addendum. An ask with no options at all has no Other row to have chosen, so its
-  // free text is always the plain answer instead.
+  // The free text of an answer to a question with options stands under the label "Other",
+  // whether or not a real option was picked beside it: the record reads it as a chosen option,
+  // not an unlabelled addendum. An ask with no options
+  // at all has no Other row to have chosen, so its free text is always the plain answer, and so
+  // is an approval request's note: "Other" is never on an approval (the design's Part 2, 9.2
+  // row 10a).
   const otherText =
-    (ask.options ?? []).length > 0 && answer !== null && (answer.selected ?? []).length === 0
+    ask.kind !== "approval" && (ask.options ?? []).length > 0 && answer !== null
       ? answer.text
       : null;
+  // Only this request's positive approval result gets a green tick. A question's pick and a
+  // request for changes stay neutral, even if someone later approves the document.
+  const approved = approvalAnswer(ask) === "approved" ? (answer?.selected ?? []) : [];
   return (
     // No panel: the record stands on the card's own ground, as the open body does, so the
     // question keeps its place at the content edge and its own colour (CR-2).
@@ -361,20 +411,15 @@ function AnsweredAsk({
     >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
-        {sourceLine}
-        {frame === "block" ? null : (
-          <div className={`${RECORD_QUESTION} ${tones.ink}`}>
-            {renderText({
-              markdown: ask.question,
-              source: textSourceOf("ask", ask.id, ask.issue_key),
-              surface: "answered-ask",
-              tree: ask.question_tree,
-            })}
-          </div>
-        )}
-        {sourceLine === undefined ? (
-          <RecordAsker agentNames={agentNames} ask={ask} tone={tones.quiet} />
-        ) : null}
+        <RecordQuestion
+          agentNames={agentNames}
+          ask={ask}
+          frame={frame}
+          palette={palette}
+          renderText={renderText}
+          sourceLine={sourceLine}
+          surface="answered-ask"
+        />
         {/* What the question was about stands under the question, not over who asked it (the
             design's Part 2, 9.2 orders 4, 5 and 6; step 9's review, fix 3). A settled block
             ask keeps its "Open in document", as the open one does: the record says what was
@@ -383,7 +428,7 @@ function AnsweredAsk({
         <div className="mt-2 empty:hidden">
           <AskAnchorHeader ask={ask} inBlock={frame === "block"} palette={palette} tone="surface" />
           <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
-          <SettledBlockLink ask={ask} frame={frame} tone={tones.link} />
+          <SettledBlockLink ask={ask} frame={frame} tone={tones.ink} />
         </div>
         {ask.kind === "approval" && documentLink ? (
           // The documents the request covers are links, drawn in the link colour as every
@@ -406,6 +451,7 @@ function AnsweredAsk({
           renderText={renderText}
         />
         <AskOptionList
+          approved={approved}
           options={ask.options ?? []}
           palette={palette}
           renderText={renderText}
@@ -432,7 +478,10 @@ function AnsweredAsk({
               </div>
             </div>
           </div>
-        ) : answer === null || answer.text === null || answer.text === "" ? null : (
+        ) : otherText !== null ||
+          answer === null ||
+          answer.text === null ||
+          answer.text === "" ? null : (
           <div className="mt-3">
             {renderText({
               markdown: answer.text,
@@ -442,16 +491,18 @@ function AnsweredAsk({
             })}
           </div>
         )}
-        <p className={`mt-2 text-xs ${tones.quiet}`}>
+        {/* 16 px under the last option, a section's step. Each age is held whole, and the "·"
+            after the first stands in one run with it and with "Answered by", so no line starts
+            or ends with one and no age breaks inside itself on a phone (the design's Part 5,
+            22.3). */}
+        <p className={`mt-4 text-xs ${tones.quiet}`} data-ask-record-meta="">
           {`${ASK_RECORD_WORDS.asked} `}
-          <Timestamp at={ask.created_at} />
+          <Timestamp at={ask.created_at} className="whitespace-nowrap" />
           {answer === null ? null : (
             <>
-              {/* The "·" stands in one unbreakable run with the words beside it, so no line of
-                  the record starts or ends with one (the design's Part 5, 22.3). */}
               <span className="whitespace-nowrap">{` · ${ASK_RECORD_WORDS.answered_by} `}</span>
               <span className="font-semibold">{actorActText(answer.user, answer.act)}</span>{" "}
-              <Timestamp at={answer.at} />
+              <Timestamp at={answer.at} className="whitespace-nowrap" />
             </>
           )}
         </p>
@@ -509,25 +560,20 @@ function ResolvedAsk({
     <article className={`text-sm ${frame === "block" ? "mt-3" : ""}`} data-testid={`ask-${ask.id}`}>
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
-        {sourceLine}
-        {frame === "block" ? null : (
-          <div className={`${RECORD_QUESTION} ${tones.ink}`}>
-            {renderText({
-              markdown: ask.question,
-              source: textSourceOf("ask", ask.id, ask.issue_key),
-              surface: "resolved-ask",
-              tree: ask.question_tree,
-            })}
-          </div>
-        )}
-        {sourceLine === undefined ? (
-          <RecordAsker agentNames={agentNames} ask={ask} tone={tones.quiet} />
-        ) : null}
+        <RecordQuestion
+          agentNames={agentNames}
+          ask={ask}
+          frame={frame}
+          palette={palette}
+          renderText={renderText}
+          sourceLine={sourceLine}
+          surface="resolved-ask"
+        />
         {/* What the question was about stands under the question (fix 3, as above), with the
             block ask's own "Open in document" (the triage's item 16). */}
         <div className="mt-2 empty:hidden">
           <AskAnchorHeader ask={ask} inBlock={frame === "block"} palette={palette} tone="surface" />
-          <SettledBlockLink ask={ask} frame={frame} tone={tones.link} />
+          <SettledBlockLink ask={ask} frame={frame} tone={tones.ink} />
         </div>
         {ask.kind === "approval" && documentLink ? (
           <p className={`mt-1 text-sm ${tones.link}`}>
@@ -548,13 +594,24 @@ function ResolvedAsk({
           palette={palette}
           renderText={renderText}
         />
-        <p className={`mt-2 text-xs ${tones.quiet}`}>
+        {/* Each age is held whole, and each "·" stands in one run with the words on both sides
+            of it - the first with its age and with the first word of the sentence after it, the
+            second with its age - so on a phone no line of the sentence starts or ends with one
+            and no age breaks inside itself; the sentence wraps between its own words (the
+            design's Part 5, 22.3). */}
+        <p className={`mt-4 text-xs ${tones.quiet}`} data-ask-record-meta="">
           {`${ASK_RECORD_WORDS.asked} `}
-          <Timestamp at={ask.created_at} />
-          <span className="whitespace-nowrap"> · </span>
-          <AskResolutionActor agentNames={agentNames} resolution={resolution} />
-          <span className="whitespace-nowrap"> · </span>
-          <Timestamp at={resolution.at} />
+          <Timestamp at={ask.created_at} className="whitespace-nowrap" />
+          <span className="whitespace-nowrap">
+            {" · "}
+            <span className="whitespace-normal">
+              <AskResolutionActor agentNames={agentNames} resolution={resolution} />
+            </span>
+          </span>
+          <span className="whitespace-nowrap">
+            {" · "}
+            <Timestamp at={resolution.at} />
+          </span>
         </p>
         {reason === undefined ? null : (
           // The reason the question closed is the resolver's own words: the body's text size on

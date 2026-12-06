@@ -32,6 +32,10 @@ export const ASK_CARD_WORDS = Object.freeze({
    *  closed (`ASK_SHARED_WORDS.resolution`). The card draws no badge of its own beside it
    *  (dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be, CR-1 and CR-3). */
   answered: "Answered",
+  /** An answered approval's state. The head adds its reviewed version, "Approved v19", or says
+   *  "Changes requested", consistently with its row. */
+  approved_version: "Approved",
+  changes_requested: "Changes requested",
   copy_id: "ID",
   copy_id_what: "session ID",
   copy_title: "title",
