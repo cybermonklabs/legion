@@ -7376,9 +7376,12 @@ Each item below names a path with its method and identity, then its purpose.
 
   Everyone who worked the issue, running or not, as `{issue_key, people, agents, legion_registry}`.
   `people` (`kind: "user"`, one per lowercase login): the assignee, everyone who claimed it, posted a comment, message, ask or document version on it or its documents, or answered one of its asks.
-  `agents` (`kind: "session"`, one per session id): the same writers that are agent sessions (the Legion daemon's `legion-daemon:<PROJECT>` writer left out), merged with every session the listener's Legion agent registry records for the issue, which adds `legion: {role, role_token, started_at, replaced_by, replaced_at}` and the registry's `title`.
-  Each row carries `reasons` (`assignee`, `claimed`, `posted`, `answered`) and `last_at`; no running state.
-  When the listener is not configured or does not answer, `legion_registry` is `"unavailable"` and the rest still answers; `404 NOT_FOUND` for an unknown issue.
+  `agents` (`kind: "session"`, one per session id): the same writers that are agent sessions (the Legion daemon's `legion-daemon:<PROJECT>` writer left out), merged with every session that holds or held a role of the issue, which adds `legion: {role, role_token, started_at, replaced_by, replaced_at}`.
+  Those sessions are Dispatch's own records: each pair of a role and a session that the issue's stored role holders (`issue_role_holders`) or one of its `issue.role_holders_changed` events names, `started_at` being the first time Dispatch recorded the pair, `role_token` `legion-<project>-<issue>-<role>` lower-cased; within a role the session the stored set names is the current one and stands last, whatever the times, the others before it in the order of each pair's newest recorded time, then session id, and `replaced_by`/`replaced_at` name the session that comes after it and the first time that session took the role after this one's last hold, `null` for the role's last session.
+  A session that held more than one role is one row carrying the entry of the role the stored set names for it, or where the stored set names none, the pair it took last (newest recorded time, ties in role order), standing where that entry stands.
+  Each row carries `reasons` (`assignee`, `claimed`, `posted`, `answered`), `last_at` and the newest title the session stamped on what it wrote; no running state.
+  The route asks no listener, so `legion_registry` is `"ok"`; a server of an earlier release answers `"unavailable"` when its listener does not answer, with only the sessions the events name.
+  `404 NOT_FOUND` for an unknown issue.
 
 - `/api/v1/references?to=|from=&kind=&since=` (GET; cookie, trusted header, or bearer)
 
@@ -8267,7 +8270,7 @@ Each item below names a path with its method and identity, then its purpose.
   The session is a session id (`text.IsSessionID`) of at most 256 bytes: it holds no whitespace, no control character, no backtick and none of `/?#<>"'[]|`.
   The body is the whole set of the issue, and `[]` is an issue where no session holds a role.
   The write replaces the stored set, so a session that the body does not name holds no role of the issue.
-  A pair that did not change keeps its `recorded_at`.
+  A pair that did not change keeps its `recorded_at`; a new pair's `recorded_at` is the clock the write reads once it holds the issue's lock, not its transaction's start, so two writes of one issue record their pairs in the order they stored their sets.
   The session `legion-daemon:<project>`, the key up to its first `-`, is the session that the daemon of the issue's project writes as.
   With `DISPATCH_LEGION_STATUS_SCOPE` on, only a credential that holds `legion-status` can publish, and it must prove this session.
   The daemon of another project can publish too: its broker token holds `legion-status`, names its project `P` and proves its session `legion-daemon:<P>`.
