@@ -21,6 +21,14 @@
 # release comparison, publishes no `requested_jobs` and is judged as every other run is, once its
 # `changes` succeeded.
 #
+# A skip run is judged apart from every other, before anything else: a pull_request run whose
+# `changes` published `same_head_run`, the id of another run of the pull request at this head that
+# does or did this run's work (ci-pull-request-runs.sh same-head). It starts no work job, so its own
+# jobs say nothing of the head; its verdict is that run's: it passes only when the `ci-ok` job of
+# that run's latest attempt, read through the jobs API, completed `success`, and fails naming that
+# run when that ci-ok ended otherwise, has not completed, or the read is refused at every attempt
+# (.github/ci-notes/ci-job-ci-ok.md#a-skip-runs-verdict).
+#
 # A dispatch whose `changes` did not succeed is judged apart from both, whatever it asked for: a
 # request, a refusal, the dispatch of main, the release comparison, and a dispatch whose `changes`
 # published no outputs at all, from a lost runner or a job setup that failed. On a dispatch every
@@ -89,7 +97,8 @@
 #                      every filter rather than a gate on a job: it is how a job a pull request
 #                      held back is told from one its paths never selected (ci-ok.jq). Two more
 #                      are written on a request alone: `requested_jobs`, whose presence turns the
-#                      request's judgement on (above), and `refusal`.
+#                      request's judgement on (above), and `refusal`; and one on a skip run alone,
+#                      `same_head_run` (above).
 #   EVENT              `github.event_name`.
 #   SELECTED_BY        a JSON object mapping every job but those ALWAYS_RUN names to the
 #                      `changes` output its `if:` tests; the job is selected when that output is
@@ -108,7 +117,8 @@
 #   GH_TOKEN           the job's github.token, with `checks: write` (or `checks: read`): a job
 #                      that ends `failure` is asked about on the commit's check runs, where the
 #                      runner's shutdown annotation tells a platform kill from a fault of the
-#                      change (runner-shutdown.sh).
+#                      change (runner-shutdown.sh); and with `actions: read`, for a skip run's read
+#                      of the jobs of the run whose verdict it takes.
 #   HEAD_SHA           the commit this run's check runs are on: a pull request's head or
 #                      github.sha, which is the expression ci.yaml's ci-ok job and the
 #                      ci-ok-report action both already pass.
@@ -179,6 +189,31 @@ if ! jq -e 'type == "array" and all(.[]; type == "string") and any(. == "changes
   <<<"$ALWAYS_RUN" >/dev/null 2>&1; then
   echo "::error::ALWAYS_RUN is not a JSON array of job names naming changes, whose outputs every other job is judged by: $ALWAYS_RUN"
   exit 1
+fi
+
+# A skip run takes the verdict of the run whose work it found (the header says why).
+same_head_run=$(jq -r '.changes.outputs.same_head_run // ""' <<<"$NEEDS")
+if [ -n "$same_head_run" ]; then
+  if ! [[ $same_head_run =~ ^[1-9][0-9]*$ ]]; then
+    echo "::error::needs.changes.outputs.same_head_run is '$same_head_run', which is no run id"
+    exit 1
+  fi
+  if ! verdict=$(gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$same_head_run/jobs?filter=latest&per_page=100" \
+    --jq '.jobs[] | select(.name == "ci-ok") | "\(.status) \(.conclusion // "")"'); then
+    echo "::error::GitHub refused the read of run $same_head_run's jobs at every attempt, so this skip run has no verdict of run $same_head_run, whose work it found at this head, to take"
+    exit 1
+  fi
+  read -r status conclusion <<<"$verdict"
+  if [ "${status:-}" != completed ]; then
+    echo "::error::the ci-ok of run $same_head_run, whose work this skip run found at this head, has not completed (${status:-not started}), so this run has no verdict to take; run $same_head_run's own ci-ok gives the head's"
+    exit 1
+  fi
+  if [ "$conclusion" != success ]; then
+    echo "::error::the ci-ok of run $same_head_run, whose work this skip run found at this head, ended $conclusion, and this run takes its verdict"
+    exit 1
+  fi
+  echo "this run started no work job: run $same_head_run did this head's work, and its ci-ok ended success"
+  exit 0
 fi
 
 # Which of this run's failures were a runner shutdown rather than a fault of the change: the

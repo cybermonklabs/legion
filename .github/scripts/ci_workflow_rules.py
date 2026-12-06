@@ -62,6 +62,7 @@ from ci_filter_coverage import (
     GATE_REF,
     REPO,
     REQUEST_OUTPUTS,
+    SAME_HEAD_OUTPUT,
     WORKFLOW,
     RepositoryInputError,
     around_reason,
@@ -1671,15 +1672,19 @@ GRAPH_PROGRAM = """include "ci-job-graph";
    flags: $flags,
    gates: ($graph | step_gates($flags))}"""
 # The conjuncts of the list that are one text each, by kind: a status function, which needs a
-# dispatch term beside it; the draft term; the rerun term (check_rerun_guard's RERUN_GUARD); and
-# the bare dispatch term, which needs changes to succeed on a dispatch.
+# dispatch term beside it; the draft term; the rerun term (check_rerun_guard's RERUN_GUARD); the
+# bare dispatch term, which needs changes to succeed on a dispatch; and the skip term, which keeps
+# a job off a skip run (lint's and priority-conflicts'): on every dispatch same_head_run is empty,
+# so it holds there, and it reads an output of changes, so the job must need changes.
 DISPATCH_TERM = "(github.event_name != 'workflow_dispatch' || needs.changes.result == 'success')"
+SKIP_TERM = f"!needs.changes.outputs.{SAME_HEAD_OUTPUT}"
 FIXED_FORMS = {
     "!cancelled()": "status",
     "always()": "status",
     "!github.event.pull_request.draft": "draft",
     RERUN_GUARD[0][1:-1]: "rerun",
     DISPATCH_TERM[1:-1]: "bare",
+    SKIP_TERM: "same_head",
 }
 # A positive test of an output, bare (an own flag's, or a shared flag's) or inside today's
 # fail-open term (an own flag's alone); ID_TERM, below id_term, is the dispatch term with a job's id.
@@ -1718,7 +1723,8 @@ LIST_SHOWN = (f"rule 29's list holds, at the top level of the `if:` of a job a r
               f"own id `{id_term('<id>')}`; and beside it only `!cancelled()` or `always()` with a dispatch term, "
               f"`!github.event.pull_request.draft`, `{RERUN_GUARD[0]}`, the bare dispatch term `{DISPATCH_TERM}`, "
               f"`needs.changes.outputs.<flag> == 'true'` of a flag another such job tests too, beside the dispatch "
-              f"term with its own id, and `needs.<id>.result != 'skipped'` of a job <id> of its own `needs:`")
+              f"term with its own id, `needs.<id>.result != 'skipped'` of a job <id> of its own `needs:`, and the "
+              f"skip term `{SKIP_TERM}` on a job that needs changes")
 
 
 def needs_of(job) -> list:
@@ -1736,11 +1742,11 @@ def check_request_conditions(document: dict, problems: list) -> None:
     naming it; a test of an output that is no flag (ci-job-graph.jq's flags), or of a step gate (its
     step_gates), own or shared, naming the job that reads the gate; a shared flag's test without the
     dispatch term with the job's own id; no start gate, or a second; a status function without a dispatch
-    term; the fail-open term without the bare one; the dispatch term with an id on a job that does
-    not need changes; a skip guard `needs.<id>.result != 'skipped'` whose <id> is no job of the
-    job's own `needs:`; and a job whose one gate is that term and whose `if:` holds a status
-    function beside a need but changes that no skip guard names, which would start on the release
-    comparison beside that skipped need.
+    term; the fail-open term without the bare one; the dispatch term with an id, or the skip term
+    (SKIP_TERM), on a job that does not need changes; a skip guard `needs.<id>.result != 'skipped'`
+    whose <id> is no job of the job's own `needs:`; and a job whose one gate is that term and whose
+    `if:` holds a status function beside a need but changes that no skip guard names, which would
+    start on the release comparison beside that skipped need.
     Read on a passing release comparison, as GitHub decides (a flag test holds there only for
     RELEASE_FLAGS, every other conjunct of the list holds, and each need but changes has to start
     there, or, beside a status function, each need a skip guard names), a job that starts there but
@@ -1865,6 +1871,9 @@ def check_request_conditions(document: dict, problems: list) -> None:
         if "id" in have and "changes" not in needs:
             refuse(j, f"holds the dispatch term with its own id, and {j} does not need changes, whose result and "
                       f"requested_jobs that term reads")
+        if "same_head" in have and "changes" not in needs:
+            refuse(j, f"holds the skip term `{SKIP_TERM}`, and {j} does not need changes, whose same_head_run that "
+                      f"term reads, so it never holds the job off a skip run")
         guarded_needs = {name for kind, _, name in kinds if kind == "skip"}
         unguarded = [n for n in needs if n != "changes" and n not in guarded_needs]
         if "id" in have and not have & {"own", "failopen", "shared"} and status and unguarded:

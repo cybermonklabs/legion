@@ -109,10 +109,12 @@ jobs:
     # A pull request's runs share one group per PR number. A new head's run cancels the build of the
     # head it replaced, whether that build is waiting for the group, waiting for a runner or running.
     # The call comes from ci.yaml on pull_request, whose own concurrency group (one per pull request
-    # number, cancel-in-progress on pull_request) already cancels an older head's whole run, this
-    # call included, and which tests-closed.yaml joins when the pull request closes, cancelling a
-    # build still waiting or running then; this group also cancels a build that a re-run of an older
-    # head's run starts. Only a head that starts a run of its own can do this. Another pull
+    # and head, which never cancels: a second event at the head waits behind the first) cancels
+    # nothing of an older head; the cancel step of the newer head's changelog-fragments job cancels
+    # an older head's whole run, this call included, and tests-closed.yaml joins the closed head's
+    # group, cancelling a build still waiting or running then. So this group is what cancels the
+    # build of an older head's run that is still running, or that a re-run of that run starts.
+    # Only a head that starts a run of its own can do this. Another pull
     # request's build is in another group. Other events key on github.sha, not github.ref, so a
     # pending run of one main commit never drops another commit's.
     # They never cancel: in a call from release.yaml the caller's `github.event_name` is (`push` or

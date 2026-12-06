@@ -66,11 +66,13 @@ jobs:
     # behaves identically for its two triggers, `workflow_call` and `workflow_dispatch`.
     # A pull request's runs share one group per PR number. A new head's run cancels the build of
     # the head it replaced, whether that build is waiting for the group, waiting for a runner or
-    # running. The call comes from ci.yaml, whose own concurrency group (one per pull request
-    # number, cancel-in-progress on pull_request) already cancels an older head's whole run, this
-    # call included, and which tests-closed.yaml joins when the pull request closes, cancelling a
-    # build still waiting or running then; this group also cancels a build that a re-run of an
-    # older head's run starts. Only a head that starts a run of its own can do this. Another pull
+    # running. The call comes from ci.yaml, whose own concurrency group (one per pull request and
+    # head, which never cancels on pull_request: a second event at the head waits behind the first)
+    # cancels nothing of an older head; the cancel step of the newer head's changelog-fragments job
+    # cancels an older head's whole run, this call included, and tests-closed.yaml joins the closed
+    # head's group, cancelling a build still waiting or running then. So this group is what cancels
+    # the build of an older head's run that is still running, or that a re-run of that run starts.
+    # Only a head that starts a run of its own can do this. Another pull
     # request's build is in another group. A scheduled run keys on its run id (a called workflow's
     # `github` context is its caller's), as ci.yaml's own group does: keyed on github.sha, a
     # scheduled run would share main's tip's group with the bypass check's dispatch there, and

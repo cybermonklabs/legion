@@ -450,13 +450,13 @@ check "names envoy_smoke and the read" \
 
 ci="$repo/.github/workflows/ci.yaml"
 # selecting <outputs>: the outputs that select a job, as `name=value`, one per line: every output
-# but filter_verdicts, matched_filters, ref_is_main, requested_jobs and refusal.
-selecting() { grep -E '^[a-z0-9_]+=' <<<"$1" | grep -Ev '^(filter_verdicts|matched_filters|ref_is_main|requested_jobs|refusal)=' || true; }
+# but filter_verdicts, matched_filters, ref_is_main, requested_jobs, refusal and same_head_run.
+selecting() { grep -E '^[a-z0-9_]+=' <<<"$1" | grep -Ev '^(filter_verdicts|matched_filters|ref_is_main|requested_jobs|refusal|same_head_run)=' || true; }
 # on_of / off_of <outputs>: the selecting outputs that are 'true' / not 'true', space-separated.
 on_of() { selecting "$1" | sed -n 's/=true$//p' | tr '\n' ' '; }
 off_of() { selecting "$1" | grep -v '=true$' | cut -d= -f1 | tr '\n' ' ' || true; }
 # How many outputs select a job, read from the file itself, so a case that reads fewer fails.
-n_selecting=$(python3 -c 'import sys, yaml; outs = yaml.safe_load(open(sys.argv[1]))["jobs"]["changes"]["outputs"]; print(len([k for k in outs if k not in ("filter_verdicts", "matched_filters", "ref_is_main", "requested_jobs", "refusal")]))' "$ci")
+n_selecting=$(python3 -c 'import sys, yaml; outs = yaml.safe_load(open(sys.argv[1]))["jobs"]["changes"]["outputs"]; print(len([k for k in outs if k not in ("filter_verdicts", "matched_filters", "ref_is_main", "requested_jobs", "refusal", "same_head_run")]))' "$ci")
 mapfile -t names < <(python3 -c 'import sys, yaml; print("\n".join(yaml.safe_load(open(sys.argv[1]))))' "$filters")
 old=1111111111111111111111111111111111111111
 new=2222222222222222222222222222222222222222
@@ -590,8 +590,8 @@ else
   check "copy_with found dispatch_two_builds_go flag term" false
 fi
 if broken=$(copy_with "$work/two-builds-filter-runs" ci.yaml \
-  "if: \${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.requested_jobs }}" \
-  "if: \${{ !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs }}"); then
+  "if: \${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.requested_jobs && !steps.scope.outputs.same_head_run }}" \
+  "if: \${{ !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs && !steps.scope.outputs.same_head_run }}"); then
   got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature --input two-builds-previous="$old" --verdicts true)
   check "a filter step that runs: a branch whose filters all say yes then selects all $n_selecting" \
     "$(is "$(on_of "$got" | wc -w)" "$n_selecting")"
@@ -638,48 +638,50 @@ concurrency_of() {
   [ "$rc" -eq 0 ] && { tr '\n' ' ' <<<"$out"; } || echo "ERROR(exit $rc) "
 }
 echo "case: a newer dispatch of a branch cancels the older one; a dispatch of main never is"
-check "a pull request keys on its number and cancels" \
-  "$(is "$(concurrency_of "$ci" --event pull_request)" "group=ci-1 cancel-in-progress=true ")"
+# Every run but a pull request's queues single, GitHub's default; a pull request's group is R3's
+# below ("a pull_request run's group is ci-<number>-<head sha> ...").
+check "a pull request keys on its number and its head (forty 2s), never cancels and queues max" \
+  "$(is "$(concurrency_of "$ci" --event pull_request)" "group=ci-1-$new cancel-in-progress=false queue=max ")"
 check "a merge group keys on its commit and is never cancelled" \
-  "$(is "$(concurrency_of "$ci" --event merge_group --sha "$old")" "group=ci-$old cancel-in-progress=false ")"
+  "$(is "$(concurrency_of "$ci" --event merge_group --sha "$old")" "group=ci-$old cancel-in-progress=false queue=single ")"
 check "a dispatch of main keys on its commit and is never cancelled" \
-  "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/main --sha "$old")" "group=ci-$old cancel-in-progress=false ")"
+  "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/main --sha "$old")" "group=ci-$old cancel-in-progress=false queue=single ")"
 check "  so a second dispatch of main at another commit is a group of its own" \
-  "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/main --sha "$new")" "group=ci-$new cancel-in-progress=false ")"
+  "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/main --sha "$new")" "group=ci-$new cancel-in-progress=false queue=single ")"
 check "a dispatch of a branch keys on the branch and cancels" \
-  "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/feature --sha "$old")" "group=ci-refs/heads/feature cancel-in-progress=true ")"
+  "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/feature --sha "$old")" "group=ci-refs/heads/feature cancel-in-progress=true queue=single ")"
 check "  and a newer dispatch of it at another commit joins that group" \
-  "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/feature --sha "$new")" "group=ci-refs/heads/feature cancel-in-progress=true ")"
+  "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/feature --sha "$new")" "group=ci-refs/heads/feature cancel-in-progress=true queue=single ")"
 check "  while another branch is another group" \
-  "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/other)" "group=ci-refs/heads/other cancel-in-progress=true ")"
+  "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/other)" "group=ci-refs/heads/other cancel-in-progress=true queue=single ")"
 check "a branch spelled Main keys on its commit, since the expression ignores case, and is never cancelled" \
-  "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/Main --sha "$old")" "group=ci-$old cancel-in-progress=false ")"
+  "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/Main --sha "$old")" "group=ci-$old cancel-in-progress=false queue=single ")"
 
 echo "case: a scheduled run is a group of its own, keyed on its run id, and is never cancelled"
 check "a scheduled run keys on its run id" \
-  "$(is "$(concurrency_of "$ci" --event schedule --sha "$old" --run-id 46000000001)" "group=ci-schedule-46000000001 cancel-in-progress=false ")"
+  "$(is "$(concurrency_of "$ci" --event schedule --sha "$old" --run-id 46000000001)" "group=ci-schedule-46000000001 cancel-in-progress=false queue=single ")"
 check "  so a second scheduled run at the same commit is another group" \
-  "$(is "$(concurrency_of "$ci" --event schedule --sha "$old" --run-id 46000000002)" "group=ci-schedule-46000000002 cancel-in-progress=false ")"
+  "$(is "$(concurrency_of "$ci" --event schedule --sha "$old" --run-id 46000000002)" "group=ci-schedule-46000000002 cancel-in-progress=false queue=single ")"
 
 echo "case: two-build dispatches share a group only with the same ref and previous build"
 for ref in refs/tags/legion-envoy-v1.2.3 refs/heads/feature; do
   check "$ref without a previous build keeps its group" \
-    "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref "$ref" --sha "$old")" "group=ci-$ref cancel-in-progress=true ")"
+    "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref "$ref" --sha "$old")" "group=ci-$ref cancel-in-progress=true queue=single ")"
   check "$ref with an empty previous build keeps its group" \
-    "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref "$ref" --input two-builds-previous=)" "group=ci-$ref cancel-in-progress=true ")"
+    "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref "$ref" --input two-builds-previous=)" "group=ci-$ref cancel-in-progress=true queue=single ")"
   for sha in "$old" "$new"; do
     check "$ref with previous $old at $sha uses the same separate group" \
-      "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref "$ref" --sha "$sha" --input two-builds-previous="$old")" "group=ci-$ref-$old cancel-in-progress=true ")"
+      "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref "$ref" --sha "$sha" --input two-builds-previous="$old")" "group=ci-$ref-$old cancel-in-progress=true queue=single ")"
   done
   check "$ref with another previous build uses another group" \
-    "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref "$ref" --input two-builds-previous="$new")" "group=ci-$ref-$new cancel-in-progress=true ")"
+    "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref "$ref" --input two-builds-previous="$new")" "group=ci-$ref-$new cancel-in-progress=true queue=single ")"
 done
 check "a dispatch of main that names a previous build, which the scope step refuses, is a group of its own at its commit, never cancelled" \
-  "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/main --sha "$old" --input two-builds-previous="$new")" "group=ci-$old-$new cancel-in-progress=false ")"
+  "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/main --sha "$old" --input two-builds-previous="$new")" "group=ci-$old-$new cancel-in-progress=false queue=single ")"
 if broken=$(copy_with "$work/concurrency-no-previous" ci.yaml \
   ", inputs.two-builds-previous && '-' || '', inputs.two-builds-previous)" ", '', '')"); then
   check "a group that reads no previous build fails it: a tag's two-build run and one beside another release then share the tag's group" \
-    "$(is "$(concurrency_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$new")" "group=ci-refs/tags/legion-envoy-v1.2.3 cancel-in-progress=true ")"
+    "$(is "$(concurrency_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$new")" "group=ci-refs/tags/legion-envoy-v1.2.3 cancel-in-progress=true queue=single ")"
 else
   check "copy_with found two-builds-previous concurrency term" false
 fi
@@ -709,7 +711,7 @@ check "a dispatch of a branch then keys on its commit" \
 echo "case: a cancel key without the schedule arm fails the scheduled-run case"
 broken=$(copy_with "$work/no-schedule-key" ci.yaml "github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || " "")
 check "a scheduled run then keys on its commit, the group a dispatch of main at that commit joins" \
-  "$(is "$(concurrency_of "$broken" --event schedule --sha "$old" --run-id 46000000001)" "group=ci-$old cancel-in-progress=false ")"
+  "$(is "$(concurrency_of "$broken" --event schedule --sha "$old" --run-id 46000000001)" "group=ci-$old cancel-in-progress=false queue=single ")"
 
 echo "case: a generation step handed no merge base fails the branch and pull-request cases"
 # The generation step's own line: the restore of the base's cached filters names the same
@@ -1467,17 +1469,17 @@ g3=$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/feature --s
 g4=$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/other --sha "$old" --run-id 47000000004 --input job=test)
 g5=$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/Main --sha "$old" --run-id 47000000005 --input job=test)
 g6=$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/MAIN --sha "$old" --run-id 47000000006 --input job=test)
-check "request 1 keys by its run id and never cancels" "$(is "$g1" "group=ci-request-47000000001 cancel-in-progress=false ")"
+check "request 1 keys by its run id and never cancels" "$(is "$g1" "group=ci-request-47000000001 cancel-in-progress=false queue=single ")"
 check "two requests of one job at one head never share a group" "$(is "$([ "$g1" != "$g2" ] && echo diff)" diff)"
 check "two requests at two heads never share a group" "$(is "$([ "$g1" != "$g3" ] && echo diff)" diff)"
 check "two requests on two branches never share a group" "$(is "$([ "$g1" != "$g4" ] && echo diff)" diff)"
 check "requests on refs/heads/Main and refs/heads/MAIN never share a group" "$(is "$([ "$g5" != "$g6" ] && echo diff)" diff)"
 check "a dispatch of exactly main that names a job keys by its run id and never cancels" \
   "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/main --sha "$old" --run-id 47000000007 --input job=text-checks)" \
-    "group=ci-request-47000000007 cancel-in-progress=false ")"
+    "group=ci-request-47000000007 cancel-in-progress=false queue=single ")"
 check "a refusal with no job keys as today's dispatch of its ref" \
   "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/feature --sha "$old" --run-id 47000000008)" \
-    "group=ci-refs/heads/feature cancel-in-progress=true ")"
+    "group=ci-refs/heads/feature cancel-in-progress=true queue=single ")"
 
 echo "case: three dispatches of test at one ref and SHA, and two of tool-fallback, never block or cancel each other"
 c_running=$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/feature --sha "$pr_head" --run-id 48000000001 --input job=test --input head-sha="$pr_head")
@@ -1506,7 +1508,7 @@ else
   check "copy_with found request group expression" false
 fi
 if broken=$(copy_with "$work/conc-request-cancels" ci.yaml \
-  "!(github.event_name == 'workflow_dispatch' && inputs.job != '') && " ""); then
+  "inputs.job == '' && " ""); then
   check "a request whose cancel-in-progress is not guarded cancels in progress" \
     "$(contains "$(concurrency_of "$broken" --event workflow_dispatch --ref refs/heads/feature --sha "$old" --run-id 48000000023 --input job=test)" 'cancel-in-progress=true')"
 else

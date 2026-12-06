@@ -1804,11 +1804,15 @@ change to the input's name or to what the bypass check passes changes both.
 
 ## What a newer push cancels, and what is never cancelled
 
-A newer push to a pull request cancels its older run, waiting or running. On pull_request the key
-is the pull request's number: tests-closed.yaml joins this same group when the pull request
-closes, cancelling what still waits or runs, and a merged pull request's closed event carries
-github.ref = the base branch, so the number is the only key that names the pull request on every
-event. A reopen within about a minute of the close can race tests-closed.yaml's run:
+A newer push to a pull request cancels its older head's run, waiting or running, through the cancel
+step of its changelog-fragments job
+(.github/ci-notes/ci-job-changelog-fragments.md#the-cancel-of-older-heads), not through the group.
+On pull_request the key is the pull request's number and head, `ci-<number>-<head sha>`, both read
+from the event (a merged pull request's closed event carries github.ref = the base branch), with
+cancel-in-progress false and `queue: max`: a second event at the same head waits for the run there
+rather than cancelling it or starting beside it, and a third does not replace the one that waits.
+tests-closed.yaml joins the closed head's group when the pull request closes, cancelling what still
+waits or runs there. A reopen within about a minute of the close can race tests-closed.yaml's run:
 tests-closed.yaml says what happens and what to do. A merge group is a group of its own per
 commit (its head) and is never cancelled: the queue waits for its ci-ok. A `workflow_dispatch` that
 names `job` runs in a concurrency group of its own run id and is never cancelled

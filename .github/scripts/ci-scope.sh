@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # The changes job's scope step (`.github/workflows/ci.yaml#changes`): what a scheduled run and a
 # workflow_dispatch select, written as outputs of the step, one for each output of changes that it
-# turns on. On every other event (a pull request, a merge group, an approval's call) it writes
-# nothing, and those runs select through the paths filter alone.
+# turns on. A pull request's run it hands to `ci-pull-request-runs.sh same-head`, which writes
+# same_head_run where another run of the pull request at its head does or did its work (that
+# script's header says when; such a run starts no work job); on every other event (a merge group,
+# an approval's call) it writes nothing, and those runs, and a pull request's run with no
+# same_head_run, select through the paths filter alone.
 #
 # A flag is an output of changes whose expression opens with its own scope output's term,
 # `${{ steps.scope.outputs.<name> && 'true' || ` (tool_fallback's also reads the schedule step:
@@ -50,7 +53,7 @@
 # second holds what the first leaves out: for the head commit of a fork's open pull request the
 # commit's list is empty, and for a commit of main it names only the merged pull request that
 # introduced it. Each list read carries -X GET, since gh sends a call with -f fields as a POST
-# otherwise. No pull request is read on any other run.
+# otherwise. No pull request is read on any other run, a pull request's own among them.
 #
 # Every input reaches this script through the step's `env:`, never as an expression in its `run:`,
 # and every one that goes into a notice has `%`, CR and LF escaped, as GitHub's workflow commands
@@ -61,7 +64,8 @@
 # Its environment: the step's JOB, PULL_REQUEST, HEAD_SHA, ISSUE, CHECK and TWO_BUILDS_PREVIOUS (the
 # workflow_dispatch inputs), IS_MAIN (the ref step's is_main), GH_TOKEN and STEP_TIMEOUT_MINUTES
 # (for gh-read.sh's wait), and the runner's GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_SHA,
-# GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER and GITHUB_OUTPUT. It reads .github/workflows/ci.yaml
+# GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER and GITHUB_OUTPUT, and on a pull request its
+# GITHUB_EVENT_PATH, GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT. It reads .github/workflows/ci.yaml
 # and .github/wait-in-place-producers.yaml under its working directory.
 #
 # Run from the checkout's root, as the step runs it: .github/scripts/ci-scope.sh
@@ -75,6 +79,7 @@ source "$script_dir/gh-read.sh"
 
 case $GITHUB_EVENT_NAME in
   schedule | workflow_dispatch) ;;
+  pull_request) exec "$script_dir/ci-pull-request-runs.sh" same-head ;;
   *) exit 0 ;;
 esac
 

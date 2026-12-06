@@ -929,9 +929,13 @@ check "runs only on the verdict step's own failure, on a merge group's first att
   "$(is "$(jq -r .if <<<"$hold")" "\${{ !cancelled() && $hold_term }}")"
 check "so no failure() a later step's failure could make true starts it" \
   "$(is "$(contains "$(jq -r .if <<<"$hold")" 'failure()')" false)"
+# The hold's term closes the condition of every step after it, or stands right before the reconcile
+# step's skip term, which keeps a skip run's reconcile off as well
+# (.github/ci-notes/ci-job-ci-ok.md#a-skip-runs-verdict).
 check "and every step after it is skipped in exactly that case" \
   "$(is "$(jq -r --argjson i "$hold_at" --arg term "!($hold_term) }}" \
-    '[.steps[$i + 1:][] | .if // "" | endswith($term)] | all' <<<"$ci_ok_job")" true)"
+    --arg skip "!($hold_term) && !needs.changes.outputs.same_head_run }}" \
+    '[.steps[$i + 1:][] | .if // "" | endswith($term) or endswith($skip)] | all' <<<"$ci_ok_job")" true)"
 check "runs ci-ok-hold.sh" "$(is "$(jq -r .run <<<"$hold")" .github/scripts/ci-ok-hold.sh)"
 check "with the group's base, head and branches" \
   "$(is "$(jq -r '[.env.BASE_SHA, .env.BASE_REF, .env.HEAD_SHA, .env.HEAD_REF] | join(" ")' <<<"$hold")" \

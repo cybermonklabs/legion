@@ -315,12 +315,28 @@ refused "fix+docs, a request missing its issue" "names no issue" "${fix_docs[@]}
 check "the stand-in gh was asked for head=cybermonklabs:fix+docs" "$(holds "$calls" "head=cybermonklabs:fix+docs ")"
 refused "fix+docs, a request missing its check" "names no check" "${fix_docs[@]}" "${four[@]}" CHECK=
 
-echo "case: a pull request, a merge group and an approval's call get no output, and read no pull request"
-for event in pull_request merge_group pull_request_review; do
+echo "case: a merge group and an approval's call get no output, and read no pull request"
+for event in merge_group pull_request_review; do
   scope GITHUB_EVENT_NAME=$event GITHUB_REF=refs/pull/7154/merge JOB=text-checks TWO_BUILDS_PREVIOUS=legion-envoy-v1.2.2
   check "$event: exits 0, writes no output, prints nothing and calls no gh" \
     "$(is "$status|$outputs|$said|$calls" "0|{}||")"
 done
+
+echo "case: a pull request's run is handed to the same-head read, which reads its runs at its head and no pull request"
+# What that read decides of each run is ci-pull-request-runs.test.sh's (plan of INFRA-7844, D3).
+# Here this harness's stand-in gh answers no runs list, so the read is refused at every attempt of
+# gh-read.sh: the step writes nothing, warns, and succeeds, and the run selects through the paths
+# filter as before. The payload is #7307's synchronize at a8cd52e2.
+pr_event=$script_dir/testdata/ci-pull-request-runs/event-synchronize.json
+pr_at=a8cd52e24e851015ee8ff157d8ab0912f159fe17
+scope GITHUB_EVENT_NAME=pull_request GITHUB_REF=refs/pull/7307/merge GITHUB_EVENT_PATH="$pr_event" \
+  GITHUB_RUN_ID=47600000100 GITHUB_RUN_ATTEMPT=1 JOB=text-checks TWO_BUILDS_PREVIOUS=legion-envoy-v1.2.2
+check "pull_request: exits 0 and writes no output" "$(is "$status|$outputs" "0|{}")"
+check "  reads the runs at its head, every page, and nothing else" \
+  "$(is "$(grep -cv "^api --paginate repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=pull_request&head_sha=$pr_at&per_page=100 " <<<"$calls" || true)|$([ -n "$calls" ] && echo read)" "0|read")"
+check "  prints the group the run evaluated" "$(holds "$said" "concurrency group: ci-7307-$pr_at")"
+check "  and warns that the read was refused, so the run does its work" \
+  "$(holds "$said" "::warning title=same-head read refused::GitHub refused the read of this pull request's runs at $pr_at, so this run does its work")"
 
 # flags_of <workflow>: every flag of its changes job, an output whose expression reads its own
 # filter's verdict, sorted, a space after each; read here, not through the selector.

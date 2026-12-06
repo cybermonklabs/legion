@@ -641,12 +641,14 @@ jobs:
           CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-router-outputs.test.sh .github/scripts/ci-router-outputs.test.sh
 
-      # The changes job's scope step, which reads a request's job and four values, over fixture
-      # roots with a stand-in gh that serves captured answers of the pulls API, so it reads no
-      # network and no token.
-      - name: Test the dispatch selector (a stand-in GitHub)
+      # The changes job's scope step, which reads a request's job and four values, and the script
+      # it and changelog-fragments run on a pull request's runs, over fixture roots with a stand-in
+      # gh that serves captured answers of GitHub's API, so they read no network and no token.
+      - name: Test the dispatch selector and the pull request's runs (a stand-in GitHub)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_scope_test"')
-        run: .github/scripts/harness-pool.sh start .github/scripts/ci-scope.test.sh .github/scripts/ci-scope.test.sh
+        run: |
+          .github/scripts/harness-pool.sh start .github/scripts/ci-scope.test.sh .github/scripts/ci-scope.test.sh
+          .github/scripts/harness-pool.sh start .github/scripts/ci-pull-request-runs.test.sh .github/scripts/ci-pull-request-runs.test.sh
 
       # After setup-go, which installs the Go packages/daemon/go.mod pins; go.work and
       # packages/envoy/go.work pin the same version, so the check switches no toolchain in either

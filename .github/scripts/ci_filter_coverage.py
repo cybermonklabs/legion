@@ -1263,18 +1263,26 @@ CHECKOUT_ACTIONS = ("actions/cache/restore@", "actions/checkout@")
 VERDICTS_OUTPUT = "filter_verdicts"
 VERDICTS_VALUE = (f"${{{{ steps.{SCOPE_STEP_ID}.outputs.every_job && '{{}}' || "
                   f"toJSON(steps.{FILTER_STEP_ID}.outputs) }}}}")
-# The scope step's two outputs of a request, each the step's value alone: requested_jobs, the
+# The scope step's outputs beside the flags, each the step's value alone: requested_jobs, the
 # closure of an accepted request as a JSON list ([] on a refused one, empty on every run that is
 # no request), which each job's dispatch term (`contains(needs.changes.outputs.requested_jobs,
-# '"<job>"')`) and the verdict read, and refusal, why a request was refused, which the verdict
-# reads. Neither is a filter's verdict, so no condition that tests one gates on a filter
-# (gated_filters), and the changes job must hand both on.
+# '"<job>"')`) and the verdict read; refusal, why a request was refused, which the verdict reads;
+# and SAME_HEAD_OUTPUT, the run whose work a pull_request run found at its head
+# (ci-pull-request-runs.sh same-head), which the skip term `!needs.changes.outputs.same_head_run`
+# of lint, priority-conflicts and the verdict job's reconcile step and the verdict read. None is a
+# filter's verdict, so no condition that tests one gates on a filter (gated_filters), and the
+# changes job must hand each on.
+SAME_HEAD_OUTPUT = "same_head_run"
 REQUEST_OUTPUTS = {
     "requested_jobs": (f"${{{{ steps.{SCOPE_STEP_ID}.outputs.requested_jobs }}}}",
                        "the closure of an accepted request, which each job's dispatch term and the verdict read, "
                        "empty on every run that is no request"),
     "refusal": (f"${{{{ steps.{SCOPE_STEP_ID}.outputs.refusal }}}}",
                 "why a request was refused, which the verdict reads and every selection output is off beside"),
+    SAME_HEAD_OUTPUT: (f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{SAME_HEAD_OUTPUT} }}}}",
+                       "the run whose work a pull_request run found at its head, which the skip term of lint, "
+                       "priority-conflicts and the verdict job's reconcile step and the verdict read, empty "
+                       "on every other run"),
 }
 
 
@@ -2864,14 +2872,16 @@ PR_TITLE_IF = ("${{ !cancelled() && !github.event.pull_request.draft && (github.
 PR_TITLE_NEEDS = "changes"
 # The verdict job's step that sets every other ci-ok on the head to its conclusion, and the one
 # `if:` it carries: it runs after a failed verdict (always()), on no dispatch but one of exactly
-# refs/heads/main, since every other ci-ok on such a head is a pull request's or the queue's, and
-# not where the hold step runs (HOLD_TERM): a merge group's first attempt whose verdict failed,
-# where every ci-ok posted on the head is failure already and the hold must be the job's last
-# step (.github/scripts/ci-ok-hold.sh's header).
+# refs/heads/main, since every other ci-ok on such a head is a pull request's or the queue's, not
+# where the hold step runs (HOLD_TERM): a merge group's first attempt whose verdict failed, where
+# every ci-ok posted on the head is failure already and the hold must be the job's last step
+# (.github/scripts/ci-ok-hold.sh's header), and not on a skip run (SAME_HEAD_OUTPUT), whose verdict
+# is the other run's, so a failure of its own read never turns that run's ci-ok red.
 RECONCILE_STEP = "Set every other ci-ok on this head to this job's conclusion"
 HOLD_TERM = "steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1'"
 RECONCILE_IF = (f"${{{{ always() && (github.event_name != 'workflow_dispatch' || "
-                f"needs.changes.outputs.{REF_OUTPUT} == 'true') && !({HOLD_TERM}) }}}}")
+                f"needs.changes.outputs.{REF_OUTPUT} == 'true') && !({HOLD_TERM}) "
+                f"&& !needs.changes.outputs.{SAME_HEAD_OUTPUT} }}}}")
 
 
 def dispatch_name(job_id: str) -> str:
@@ -3003,8 +3013,9 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
                                             f"{squash(str(step.get('if', '')))}`: give it `if: {RECONCILE_IF}`, so that "
                                             f"it runs after a failed verdict, on no workflow_dispatch run but one of "
                                             f"exactly refs/heads/main, since any other dispatch's verdict is no pull "
-                                            f"request's and must set none of a pull request's ci-ok check runs, and not "
-                                            f"after the hold step, which must end the job"))
+                                            f"request's and must set none of a pull request's ci-ok check runs, not "
+                                            f"after the hold step, which must end the job, and not on a skip run, whose "
+                                            f"verdict is another run's and must set none of that run's ci-ok"))
     # The output the name and the reconcile step read, and the one step that writes it.
     changes = jobs.get("changes") or {}
     have_output = (changes.get("outputs") or {}).get(REF_OUTPUT)

@@ -2,8 +2,12 @@ name: CI (closed pull request)
 
 # Cancels a closed pull request's CI run (ci.yaml) still waiting or running, every job in it
 # included: the worker-image build its worker-image job calls, too. This workflow joins ci.yaml's
-# concurrency group, ci-<pull request number>, with cancel-in-progress, so that CI run ends
-# `cancelled`. What that cancelled run leaves on the head is a verdict, not a skipped pass:
+# concurrency group of the closed head, ci-<pull request number>-<head sha>, with
+# cancel-in-progress, so the run of that head ends `cancelled`, and so does each run that waits
+# behind it there (a second event at the head). A run of an older head is in a group of its own,
+# which the close does not join: the cancel step of the newer head's changelog-fragments job cancels
+# such a run (.github/ci-notes/ci-job-changelog-fragments.md#the-cancel-of-older-heads), or spares
+# it with its reason. What that cancelled run leaves on the head is a verdict, not a skipped pass:
 # `.github/workflows/ci.yaml#ci-ok` job is gated on `always()`, which runs a job in a cancelled run too (a
 # force-cancel is the one that does not, as
 # .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top says),
@@ -23,17 +27,18 @@ name: CI (closed pull request)
 # failure there green.
 #
 # The quick-reopen race: when a pull request is reopened within about a minute of its close, GitHub
-# can create this closed run after the reopened pull request's CI run. This run then cancels it,
-# and that run's ci-ok job judges its cancelled jobs, so the reopened head carries a failing ci-ok
-# rather than a pass nothing tested. To refresh a pull request's runs, push, or wait a minute
-# between close and reopen. If the CI run shows cancelled after a quick reopen, push or reopen
-# again.
+# can create this closed run after the reopened pull request's CI run, which is at the same head
+# and so in the same group. This run then cancels it, and that run's ci-ok job judges its
+# cancelled jobs, so the reopened head carries a failing ci-ok rather than a pass nothing tested.
+# To refresh a pull request's runs, push, or wait a minute between close and reopen. If the CI run
+# shows cancelled after a quick reopen, push or reopen again: a run that ended cancelled never
+# counts as one that did the head's work, so the next run at the head does it.
 on:
   pull_request:
     types: [closed]
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number }}
+  group: ci-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
   cancel-in-progress: true
 
 permissions: {}

@@ -65,8 +65,9 @@ on:
 # why: ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
 # why: ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && inputs.job && format('ci-request-{0}', github.run_id) || format('ci-{0}{1}{2}', github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha, inputs.two-builds-previous && '-' || '', inputs.two-builds-previous) }}
-  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' && inputs.job != '') && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main') }}
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.job && format('ci-request-{0}', github.run_id) || format('ci-{0}{1}{2}', github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha, inputs.two-builds-previous && '-' || '', inputs.two-builds-previous) }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && inputs.job == '' && github.ref != 'refs/heads/main' }}
+  queue: ${{ github.event_name == 'pull_request' && 'max' || 'single' }}
 
 # why: ci.md#why-the-routers-permissions-block-holds-those-two-scopes
 permissions:
@@ -190,6 +191,8 @@ jobs:
       requested_jobs: ${{ steps.scope.outputs.requested_jobs }}
       # Why a request was refused.
       refusal: ${{ steps.scope.outputs.refusal }}
+      # why: ci-job-changes.md#same_head_run
+      same_head_run: ${{ steps.scope.outputs.same_head_run }}
     steps:
       # why: ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       - name: Read whether this run's ref is exactly refs/heads/main
@@ -276,7 +279,7 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         timeout-minutes: 3
-        if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.requested_jobs }}
+        if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.requested_jobs && !steps.scope.outputs.same_head_run }}
         with:
           predicate-quantifier: some-with-excludes
           filters: ${{ runner.temp }}/ci-filters.yaml
@@ -294,7 +297,7 @@ jobs:
   # why: ci-job-lint.md#when-it-runs
   lint:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"lint"'))) }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && !needs.changes.outputs.same_head_run && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"lint"'))) }}
     # why: ci.md#why-the-lint-job-holds-each-of-its-scopes
     permissions:
       contents: read
@@ -309,7 +312,7 @@ jobs:
   # why: ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails
   priority-conflicts:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"priority-conflicts"'))) }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && !needs.changes.outputs.same_head_run && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"priority-conflicts"'))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -1146,12 +1149,22 @@ jobs:
     continue-on-error: true
     permissions:
       contents: read
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
+      # why: ci-job-changelog-fragments.md#the-cancel-of-older-heads
+      - name: Cancel the runs of this pull request's older heads
+        id: cancel-older-heads
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 3
+        run: .github/scripts/ci-pull-request-runs.sh cancel
       - name: Warn about added changelog fragments
+        if: ${{ !cancelled() }}
         run: |
           base=$(.github/scripts/edited-migrations-base.sh)
           .github/scripts/check-changelog-fragments.py "$base" HEAD
@@ -1304,7 +1317,7 @@ jobs:
 
       # why: ci.md#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion
       - name: Set every other ci-ok on this head to this job's conclusion
-        if: ${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') && !needs.changes.outputs.same_head_run }}
         timeout-minutes: 10
         env:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait

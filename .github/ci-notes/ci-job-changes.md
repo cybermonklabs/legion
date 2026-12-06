@@ -45,3 +45,23 @@ this run's commit adds to them.
 
 The base's filters as the push of that commit to main computed them, which the generation reads
 rather than generating the base tree again.
+
+## `same_head_run`
+
+On a `pull_request` run the scope step hands the run to `.github/scripts/ci-pull-request-runs.sh
+same-head`, with the `actions: read` this job holds, before any install step. It prints the
+concurrency group the run evaluated, `ci-<number>-<head sha>`, and lists the runs of the pull
+request at its head. Where another one, not cancelled and created before this run, has a `changes`
+job that has not completed, or a work job that did not end skipped (any job but `changes`,
+`ci-ok`, `pr-title` and `changelog-fragments`), it writes that run's id to `same_head_run`, with a
+notice naming it and why. A draft's run and a skip run start no work job, so neither counts; a run
+created after this one waits behind it in the group, so it never counts either. The output is the
+scope step's value alone, as rule 19 of `.github/scripts/check-ci-filters.sh` holds it.
+
+With `same_head_run` set, the run is a skip run: the paths-filter step is skipped, so every flag
+is empty or false and no job a flag gates starts; `lint` and `priority-conflicts` carry
+`!needs.changes.outputs.same_head_run`; `pr-title`, which main's ruleset requires, and the
+advisory `changelog-fragments` still run; and `ci-ok` takes the verdict of the run `same_head_run`
+names (.github/ci-notes/ci-job-ci-ok.md#a-skip-runs-verdict). A read GitHub refuses at every
+attempt writes no `same_head_run`, warns under the title `same-head read refused`, and fails
+nothing, so the run does its work as a pull request's run did before.
