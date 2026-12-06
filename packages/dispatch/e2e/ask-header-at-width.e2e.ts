@@ -1,4 +1,5 @@
-/** Every header it reads is in a state the server derives from the row's own seeded writes - the
+/** @stack real
+ *  Every header it reads is in a state the server derives from the row's own seeded writes - the
  *  agent's turn the reader's reply hands back, and a decision block's ask indexed out of the spec
  *  and answered on an issue the row closes - and the margin card's and the decision block's
  *  headers are drawn inside the live document, whose Yjs socket no recording replays. */
@@ -117,9 +118,10 @@ const BLOCK_HEADER_ROWS = {
  * on a build of that tree served by its own harness. There it was 80 px in three rows in the
  * 491 px column 1280 px leaves beside the margin (the urgency and `Decision`; who asked, when
  * and the copy control; who answered), 44 px in one row in the 939 px column at 1024, and 68
- * px in two in the 683 px column at 768 - below 1280 px every button is a 44 px box
- * (`web/src/styles.css`), the copy control with them. A label that made the header taller
- * there, or pushed "Answered by" to a row of its own at 1024, fails it. A phone's 305 px header
+ * px in two in the 683 px column at 768. The row runs with touch on so the 44 px touch floor
+ * applies to every button below 1280 px, including the copy control (`web/src/styles.css`).
+ * A label that makes the header taller there, or pushes "Answered by" to a row of its own at
+ * 1024, fails it. A phone's 305 px header
  * is held to its rows alone: `main` wrapped who asked onto two lines there, 112 px to these
  * rows' 92.
  *
@@ -141,7 +143,7 @@ test("a read-only decision block's header is one wrapping row where its line fit
 }) => {
   const { answeredAt, issue } = await seedAnsweredBlock();
   await patchIssue(issue.key, { status: "done" });
-  const alice = await asUser(browser, "alice");
+  const alice = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await alice.newPage();
     // The page's `Date` is held at the moment the server says the block was answered, its

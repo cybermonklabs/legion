@@ -1402,7 +1402,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	member := r.pendingWorld([]string{"Ski lift ticketing", "Mountain resort upgrade"}, pendingOptions{place: ancestorLive, member: "Gondola cabin heater"})
 	r.registerOn(member.basisRun)
 	r.pendingRegistered(member.basisRun, member.ask, true, phase.AwaitingChildren)
-	mark := r.markOpening(member.root.Key, member.member.Key, record.AudienceHolder)
+	mark := r.markOpening(member.root.Key, member.member.Key, record.AudienceHolder, claim.Agent(claim.RolePlanner))
 	r.approve(member.parent.PrimaryArtifactID)
 	r.reopenedOnPending(member.basisRun, phase.AwaitingChildren)
 	// The planner is told the opening once: by a role message, or, where it is owed news of the

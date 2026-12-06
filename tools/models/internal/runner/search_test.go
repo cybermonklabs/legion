@@ -415,7 +415,7 @@ func TestTLCUsesAPerRunBoundWhereNamedAndTheKindBoundElsewhere(t *testing.T) {
 		case "q_noObservation0 == ~reached":
 			return checker.Output{Text: tlcWitness, Code: 1}
 		case "q_inv == first":
-			if c.Timeout == 7*time.Second { // The planted fault runs at its own bound.
+			if c.Timeout == 7*time.Second {
 				return checker.Output{Text: tlcBad, Code: 1}
 			}
 		}

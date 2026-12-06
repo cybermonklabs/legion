@@ -246,6 +246,24 @@ describe("the item table", () => {
     ]);
   });
 
+  test("A4: an approval without a listed document uses its lead, if the row supplies one", () => {
+    const items = waitingItems({
+      ...NOTHING,
+      asks: [requestOn([]), { ...APPROVAL, approval: undefined, id: "no-approval" }],
+    });
+    expect(items.map((item) => (item.kind === "approval" ? item.documents : null))).toEqual([
+      [
+        {
+          artifact_id: ISSUE.primary_artifact_id,
+          name: "spec.md",
+          requested_version: 2,
+          version: 2,
+        },
+      ],
+      [],
+    ]);
+  });
+
   test("S1: the Verification document's approval reads stale, by the reader: one stale item", () => {
     expect([VERIFICATION?.approval?.state, VERIFICATION?.approval?.by?.id]).toEqual([
       "stale",

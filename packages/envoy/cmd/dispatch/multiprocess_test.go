@@ -62,7 +62,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/crafted"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -70,6 +70,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -800,7 +801,7 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 			fmt.Sprintf(`{"body":"comment %d"}`, i), http.StatusCreated)
 	}
 
-	waitForEveryEventPublished(t, pair.database, 60*time.Second)
+	waitForEveryEventPublished(t, pair.database)
 
 	// The holder's forwards are read after every event is marked published, plus a settling read:
 	// a second publish of an already published event would arrive after the mark, and this is
@@ -1257,7 +1258,7 @@ func newOutboxScene(t *testing.T, pair *dispatchPair, issues, roleIssues, replyI
 			scene.roots[key] = root.commentID
 		}
 	}
-	waitForEveryEventPublished(t, pair.database, outboxDeliveryWithin)
+	waitForEveryEventPublished(t, pair.database)
 	return scene
 }
 
@@ -1504,7 +1505,7 @@ func (p *dispatchPair) requireRunning(t *testing.T) {
 // readBracket is when one read of /healthz was issued and when it was answered. The field
 // outbox_publisher describes an instant somewhere in there and nowhere narrower: healthzHandler
 // evaluates Publishing() in the response's encode, after a probe of the database bounded at
-// store.healthProbeTimeout (2 s), and the body still has to reach the reader. So a read is
+// store.HealthProbeTimeout (2 s), and the body still has to reach the reader. So a read is
 // compared with the publishing periods as a span, and one that straddles an edge of them decides
 // nothing. A fixed tolerance in its place would be twenty times too small under the load this row
 // is soaked at, and would fail at random, which is the kind of assertion this row was rid of.
@@ -1949,7 +1950,7 @@ func TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWi
 	family := "notifications.dispatch.issue." + key + "."
 	watcher := newTestSession(t, rig, "ses_"+strings.ToLower(project)+"_watcher", family+">")
 	// The process publishes, and has nothing left to publish, when its NATS freezes.
-	waitForEveryEventPublished(t, pair.database, outboxDeliveryWithin)
+	waitForEveryEventPublished(t, pair.database)
 
 	proxy.Freeze()
 	first := rig.postComment(killed, key, "Comment 1.")
@@ -2267,7 +2268,7 @@ func TestARoleHolderWhoseConnectionMovesGetsTheEventOnceAndInOrder(t *testing.T)
 		t.Helper()
 		key, _ := pair.a.createIssueIn(t, project, "Routed to "+role, "Routed.")
 		pair.a.call(t, http.MethodPatch, "/api/v1/issues/"+key, fmt.Sprintf(`{"route":"role:%s"}`, role), http.StatusOK)
-		waitForEveryEventPublished(t, pair.database, outboxDeliveryWithin)
+		waitForEveryEventPublished(t, pair.database)
 		return key
 	}
 	writeComment := func(t *testing.T, key, body string) string {
@@ -4129,11 +4130,14 @@ func waitForPassBehind(
 }
 
 // The first statement of each pass this test waits for, as pg_stat_activity shows it: the
-// reference-excerpt pass's write (refs.MarkStaleExcerpts) and the block-index pass's read of the
+// reference-excerpt pass's read of documents whose freshness is behind their latest version
+// (refs.MarkStaleExcerpts, staleExcerptDocumentsQuery), named by its probe of each document's
+// mention, which stands on one line of that query, so a re-indent of the query leaves it whole, and
+// which no other statement either process sends carries; and the block-index pass's read of the
 // documents owed an index (docs' owedDocuments), which reads each of its two partial indexes in a
 // branch of its own and holds this text in both.
 const (
-	referenceExcerptPassStatement = "update refs r set excerpt_version = null"
+	referenceExcerptPassStatement = "cross join lateral (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text limit 1) mention"
 	blockIndexPassStatement       = "select artifact_id from document_block_versions"
 )
 
@@ -4191,11 +4195,15 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	if _, err := pair.database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('LEASE', 'Lease', 'alice')`); err != nil {
 		t.Fatalf("create the project the term-statistics refresh rebuilds: %v", err)
 	}
-	// refs is where the reference-excerpt reconciliation's first statement writes
-	// (refs.MarkStaleExcerpts), and search_term_totals where the term-statistics refresh's first
-	// write for a project goes (its first statement only reads projects, which an exclusive lock
-	// does not hold).
-	gate := lockTables(t, pair.database, "exclusive", "refs", "search_term_totals")
+	// search_term_totals is where the term-statistics refresh's first write for a project goes
+	// (its first statement only reads projects, which an exclusive lock does not hold).
+	gate := lockTables(t, pair.database, "exclusive", "search_term_totals")
+	// The reference-excerpt reconciliation's first statement (refs.MarkStaleExcerpts,
+	// staleExcerptDocumentsQuery) is a select that reads reference_excerpt_freshness, which takes
+	// access share and so only access exclusive holds back. Only excerpt writers read or write
+	// reference_excerpt_freshness, so holding it holds that pass without holding the block-index
+	// pass or the term-statistics refresh.
+	excerptGate := lockTables(t, pair.database, "access exclusive", "reference_excerpt_freshness")
 	// The block-index reconciliation's first statements read document_block_versions and
 	// block_grammar_owed, which only access exclusive mode holds back. They are held in a gate of
 	// their own, released as soon as the other process has found the lease held: that pass's
@@ -4205,13 +4213,13 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	blockGate := lockTables(t, pair.database, "access exclusive", "document_block_versions", "block_grammar_owed")
 	pair.start(t, githubAppEnv(t, fake.URL()))
 
-	if !waitForPassBehind(t, pair.database, gate, referenceExcerptPassStatement, 60*time.Second) {
-		t.Fatalf("no reference-excerpt pass reached the refs lock, so neither process took the lease:\nA:\n%s\nB:\n%s",
+	if !waitForPassBehind(t, pair.database, excerptGate, referenceExcerptPassStatement, 60*time.Second) {
+		t.Fatalf("no reference-excerpt pass reached the reference_excerpt_freshness lock, so neither process took the lease:\nA:\n%s\nB:\n%s",
 			pair.a.Output.String(), pair.b.Output.String())
 	}
 	waitForLease(t, pair, leaseSkipped, "reference-excerpts", 60*time.Second)
 	if ran := countLease(pair.a, leaseRan, "reference-excerpts") + countLease(pair.b, leaseRan, "reference-excerpts"); ran != 0 {
-		t.Errorf("a reference-excerpt pass reported running %d times while the one holding the lease is still inside the refs lock", ran)
+		t.Errorf("a reference-excerpt pass reported running %d times while the one holding the lease is still inside the reference_excerpt_freshness lock", ran)
 	}
 	waitForLease(t, pair, leaseSkipped, "search-term-stats", 60*time.Second)
 	if ran := countLease(pair.a, leaseRan, "search-term-stats") + countLease(pair.b, leaseRan, "search-term-stats"); ran != 0 {
@@ -4251,8 +4259,11 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	waitForLease(t, pair, leaseRan, "webhook-redelivery", 60*time.Second)
 	requireLeasedOncePerPeriod(t, pair, "webhook-redelivery")
 
+	if err := excerptGate.Rollback(context.Background()); err != nil {
+		t.Fatalf("release reference_excerpt_freshness that the reference-excerpt pass is waiting on: %v", err)
+	}
 	if err := gate.Rollback(context.Background()); err != nil {
-		t.Fatalf("release the table the passes are waiting on: %v", err)
+		t.Fatalf("release search_term_totals that the term-statistics pass is waiting on: %v", err)
 	}
 	// The process that skipped retries a little over two seconds after each skip; a minute is
 	// room for the held pass to finish and for that retry to run a pass of its own.
@@ -5533,8 +5544,11 @@ func placeMark(t *testing.T, editor *docstest.Peer, login, quote, id string) {
 }
 
 // roomRendering asks the room for its whole document over the editor's socket and renders the
-// answer on its own: what the room holds, not what the editor's copy holds. The room answers a
-// sync step 1 after every message the editor sent before it, so this is also a barrier.
+// answer on its own: what the room holds, not what the editor's copy holds. The answer is a run
+// of frames - the room cuts its state into updates that each integrate on their own and ends the
+// run with a sync step 2 - and the whole run is applied, as a browser applies it, since no one
+// frame of it holds the document. The room answers a sync step 1 after every message the editor
+// sent before it, so this is also a barrier.
 func roomRendering(editor *docstest.Peer, within time.Duration) (string, error) {
 	for drained := false; !drained; {
 		select {
@@ -5547,9 +5561,9 @@ func roomRendering(editor *docstest.Peer, within time.Duration) (string, error) 
 		return "", fmt.Errorf("ask the room for its document: %w", err)
 	}
 	select {
-	case state := <-editor.Answers:
-		doc := crdt.New()
-		if err := crdt.ApplyUpdateV1(doc, state, nil); err != nil {
+	case answer := <-editor.Answers:
+		doc, err := docspeer.AnswerDoc(answer)
+		if err != nil {
 			return "", fmt.Errorf("apply the room's document: %w", err)
 		}
 		return renderDocument(doc), nil
@@ -7442,23 +7456,6 @@ func requireDeliveredOnce(t *testing.T, pair *dispatchPair, listener *fakeListen
 // expects never to answer: the process is killed while it is held.
 func (p *dispatchProcess) sendInBackground(method, path, body string) {
 	go func() { _, _ = p.trySend(method, path, body, asUser(dispatchTestLogin)) }()
-}
-
-// backDatePendingAttempts moves every pending attempt's claim and creation two minutes back, past
-// both ages the delivery sweep judges an attempt owed by (api/delivery_sweep.go,
-// owedMessageAttempt): the one-minute claim lease, and the minute a row must have been open for,
-// so a row does not wait real minutes for its attempts to be owed.
-func backDatePendingAttempts(t *testing.T, database *store.Store) {
-	t.Helper()
-	for _, table := range []string{"message_deliveries", "comment_deliveries"} {
-		if _, err := database.Pool.Exec(context.Background(), `
-			update `+table+`
-			set claimed_at = claimed_at - interval '2 minutes', created_at = created_at - interval '2 minutes'
-			where state = 'pending'
-		`); err != nil {
-			t.Fatalf("back-date the pending attempts of %s: %v", table, err)
-		}
-	}
 }
 
 // sweepWait is the hang guard on the surviving process's delivery sweep sending what a killed

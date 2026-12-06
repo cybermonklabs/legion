@@ -147,7 +147,7 @@ func (f *roleForwarder) publish(sessionID string) {
 			forward = refreshed
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
-		wait, err := f.cfg.forwardRole(subject, forward.forwarded(), forward.msgID(subject), roleForwardTimeout)
+		wait, err := f.cfg.forwardRole(subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout)
 		if err != nil {
 			f.finish(forward, err)
 			continue
@@ -161,18 +161,18 @@ func (f *roleForwarder) publish(sessionID string) {
 
 // lateForwardFailure is err, or the failure of a forward the stream stored later than its
 // resolution's fence and the wait that forward ran under (roles.ForwardStoredTooLate,
-// roleForwardTimeout): a forward whose process was held between the fence check and the
+// listenerLaneForwardTimeout): a forward whose process was held between the fence check and the
 // acknowledgement. Its holder may have lost the role, and the takeover record that would copy the
 // message to the next holder may have ended (takeoverRecordLife), so the copy is no delivery: it
 // is reported failed (roles.ErrForwardStoredTooLate), which clears the attempt, and the sender's
 // next send resolves the holder again. A forward whose resolution is zero - the kept lane's walk,
 // which reads the claim before each copy - is never late.
 func lateForwardFailure(cfg listenerDeliveryHandlerConfig, forward roleForward, err error) error {
-	if err != nil || !roles.ForwardStoredTooLate(forward.resolvedAt, cfg.now(), roleForwardTimeout) {
+	if err != nil || !roles.ForwardStoredTooLate(forward.resolvedAt, cfg.now(), listenerLaneForwardTimeout) {
 		return err
 	}
 	return fmt.Errorf("%w: resolved %s ago, the fence is %s and the wait %s",
-		roles.ErrForwardStoredTooLate, cfg.now().Sub(forward.resolvedAt), roles.ForwardFenceAge, roleForwardTimeout)
+		roles.ErrForwardStoredTooLate, cfg.now().Sub(forward.resolvedAt), roles.ForwardFenceAge, listenerLaneForwardTimeout)
 }
 
 // refreshStaleRoleForward resolves the holder of forward's role again, for a forward whose
@@ -311,9 +311,9 @@ func startRoleLane(cfg config.Service, edge *edgeGrant, handler nats.MsgHandler,
 
 // drain ends the role lane at shutdown: it drains the lane's client within timeout, so the handler
 // takes every role message the server already delivered and no more, then waits for the forwards it
-// handed over, the forward window after that at most, since a forward published by then has its
-// outcome within it. A forward still waiting then is logged and left to the main client's drain. A
-// lane with no client, an edge listener's, waits for the forwards alone.
+// handed over, the forward window (listenerLaneForwardTimeout) after that at most, since a forward
+// published by then has its outcome within it. A forward still waiting then is logged and left to
+// the main client's drain. A lane with no client, an edge listener's, waits for the forwards alone.
 func (l roleLane) drain(logger *logging.Logger, timeout time.Duration) {
 	if l.stopWatch != nil {
 		l.stopWatch()
@@ -323,7 +323,7 @@ func (l roleLane) drain(logger *logging.Logger, timeout time.Duration) {
 			logger.Warn("role lane drain error", slog.String("error", err.Error()))
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), roleForwardTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), listenerLaneForwardTimeout)
 	defer cancel()
 	if !l.forwards.wait(ctx) {
 		logger.Warn("role forwards still waiting at shutdown", slog.Int("outstanding", l.forwards.outstanding()))

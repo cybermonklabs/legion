@@ -172,6 +172,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
+    // The scan covers the standalone empty state. Browser workspace checks drive the shared
+    // layout with live conversations in both panes and at the phone width.
+    layers: ["scan"],
+    name: "agent-workspace",
+    path: () => "/agents/workspace",
+    pattern: "/agents/workspace",
+    ready: (page) => [page.getByText("Open an agent from Agents or the sidebar.")],
+  },
+  {
+    kind: "reviewed",
     layers: bothLayers,
     name: "broadcasts",
     path: () => "/agents/broadcasts",
@@ -304,9 +314,12 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // (`web/src/features/plan/PlanTab.tsx`'s `BlockLink`, `refs/routes.ts`'s `shortForm`). The
     // tab's own test id is drawn before that answer, which is why the probe read the chip in
     // one run and the title in the other. The words are the plan task `e2e/review-seed.ts`
-    // writes, so a change to that corpus fails this row rather than a baseline.
+    // writes, so a change to that corpus fails this row rather than a baseline. And the status
+    // mark the editor draws before the bare issue key the plan's first line writes ("How CORE-1
+    // is built."), as the issue-verification row reads it.
     ready: (page) => [
       page.getByTestId("plan-task-needs").getByRole("link", { name: "Write the route table." }),
+      page.getByTestId("plan-tab").locator("a.dispatch-reference svg[data-status-glyph]"),
     ],
   },
   {
@@ -315,13 +328,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "issue-verification",
     path: (seed) => `/issues/${seed.issue}/verification`,
     pattern: "/issues/:key/*",
-    // The title the editor draws over the bare issue key its document's first line writes
-    // ("How CORE-1 is proved."): the key's own characters are hidden and the issue's title is
-    // drawn in their place once `issueSummaryQuery` answers (`proof-editor`'s
-    // `reference-decorations.ts`, `web/src/features/doc/document-references.tsx`). The tab's
-    // own test id is drawn with the empty document, so the probe read the bare key in one run
-    // and the title in the other; this waits for the document and that answer together.
-    ready: (page) => [page.getByTestId("verification-tab").locator("a.dispatch-reference")],
+    // The status mark the editor draws, with the key, over the bare issue key its document's
+    // first line writes ("How CORE-1 is proved."): the key's own characters are hidden and the
+    // mark and the key are drawn in their place once `issueSummaryQuery` answers with the issue's
+    // status (`proof-editor`'s `reference-decorations.ts`,
+    // `web/src/features/doc/document-references.tsx`). The tab's own test id is drawn with the
+    // empty document, so a page read on it alone is shot with the bare key or with the mark; this
+    // waits for the document and that answer together.
+    ready: (page) => [
+      page.getByTestId("verification-tab").locator("a.dispatch-reference svg[data-status-glyph]"),
+    ],
   },
   {
     kind: "reviewed",
@@ -632,7 +648,7 @@ export const shotRoutes: readonly ReviewedRoute[] = reviewed.filter((route) =>
  *  and the `visual-phone` project runs. Derived from the layer each entry carries, as
  *  `shotRoutes` is, so a page joins this set by saying so in its own row.
  *
- *  A phone width is one under 768 px (`packages/dispatch/README.md`, "Projects"), where
+ *  A phone width is one under 768 px (`packages/dispatch/e2e/README.md`, "Projects"), where
  *  the shell hides the sidebar behind the navigation drawer and shows the compact top bar. That
  *  alone changes every page, so the entries that carry `shoot-phone` are those whose own content
  *  the width rearranges rather than only its frame: the Inbox becomes the compact row list with

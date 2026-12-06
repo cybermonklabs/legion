@@ -4159,9 +4159,10 @@ test("a handoff's Retry keeps the focus through a second Enter while its read is
 });
 
 // A handoff's prose field draws through the shared renderer from the server's reading in the
-// bodies answer (`field_trees`), so a `dispatch://` reference in it reads as its target's name
-// and links to it, never as the raw address.
-test("a handoff's prose field draws a reference as its target's name, not its address", async () => {
+// bodies answer (`field_trees`), so a `dispatch://` reference in it reads as its target and links
+// to it, never as the raw address: an issue as its status mark and its key on one line, its title
+// in the link's accessible name alone.
+test("a handoff's prose field draws a reference as its target's status mark and key, not its address", async () => {
   await warmMarkdownRenderer();
   const reference = "dispatch://CORE-2";
   const summary = `Follows ${reference} and **keeps** the tests green.`;
@@ -4199,24 +4200,32 @@ test("a handoff's prose field draws a reference as its target's name, not its ad
         })
       )
     ).unmount;
+    const name = "CORE-2, In progress, Warm the cache";
     const link = await waitFor(() => {
       const found = summaryField()?.querySelector<HTMLAnchorElement>(
         `a[data-dispatch-ref="${reference}"]`
       );
-      if (found == null || found.textContent !== "CORE-2 Warm the cache") {
+      if (found == null || found.getAttribute("aria-label") !== name) {
         throw new Error(
-          `summary did not draw the reference's target name (text: ${summaryField()?.textContent})`
+          `summary did not draw the reference's target (text: ${summaryField()?.textContent})`
         );
       }
       return found;
     });
     expect(link).toHaveAttribute("href", "/issues/CORE-2");
     expect(summaryField()?.textContent).not.toContain(reference);
+    expect(summaryField()?.textContent).not.toContain("Warm the cache");
     expect(summaryField()?.querySelector("strong")?.textContent).toBe("keeps");
-    expect(
-      document.querySelector(`[data-handoff-field="proof"] a[data-dispatch-ref="${reference}"]`)
-        ?.textContent
-    ).toBe("CORE-2 Warm the cache");
+    const proof = document.querySelector(
+      `[data-handoff-field="proof"] a[data-dispatch-ref="${reference}"]`
+    );
+    expect(proof).toHaveAttribute("aria-label", name);
+    for (const drawn of [link, proof]) {
+      const mark = drawn?.querySelector("svg[data-status-glyph]");
+      expect(mark).toHaveAttribute("aria-label", "In progress");
+      expect(mark?.parentElement).toHaveClass("whitespace-nowrap");
+      expect(drawn?.textContent?.trim()).toBe("CORE-2");
+    }
     // A list is one numbered entry for each item, its words plain text (the plan's D11).
     expect(
       [...document.querySelectorAll('[data-handoff-field="files"] ol > li')].map(
@@ -4232,8 +4241,9 @@ test("a handoff's prose field draws a reference as its target's name, not its ad
 
 // A line of the history that names a block by a UUID names it by the one line of the node that
 // carries it, as the outline draws a node's line: a `dispatch://` address in the question reads as
-// its target's name, from the names the page published, and never as the address its author typed.
-test("a block's line in the history reads a reference as its target's name", async () => {
+// its target, from the names the page published, and never as the address its author typed. The
+// line is plain text, so an issue reads as its key alone, with no status mark and no title.
+test("a block's line in the history reads a reference to an issue as its key", async () => {
   await warmMarkdownRenderer();
   const block = "01f349b4-2a84-4ebb-81be-91fa2f4e2300";
   const askId = "7a1c3e5f-9b2d-4e6a-8c0f-1d3b5a7c9e20";
@@ -4272,9 +4282,13 @@ test("a block's line in the history reads a reference as its target's name", asy
     await waitFor(() =>
       expect(
         line.querySelector(`a[href="${path}"]`)?.textContent,
-        "the block's line does not read its reference as its target's name"
-      ).toBe("Wait on CORE-2 Ship the release first.")
+        "the block's line does not read its reference as its target's key"
+      ).toBe("Wait on CORE-2 first.")
     );
+    expect(
+      line.querySelector(`a[href="${path}"] svg`),
+      "the block's line draws a status mark"
+    ).toBeNull();
     expect(line.textContent).toContain("repaired server-owned state on block “Wait on CORE-2");
     expect(line.textContent, "the block's line draws the address as typed").not.toContain(
       "dispatch://"

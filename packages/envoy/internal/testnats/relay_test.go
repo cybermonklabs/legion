@@ -104,6 +104,7 @@ func TestTheRelayRefusesAStreamItCannotRead(t *testing.T) {
 		fromServer         bool
 	}{
 		{"a PUB with no size", "PUB notes.one\r\n", "a PUB line has 1 arguments", false},
+		{"a PUB with a CR before its size", "PUB notes.one\r3\r\nabc\r\n", "a PUB line has 1 arguments", false},
 		{"a PUB with too many arguments", "PUB a b c 3\r\nabc\r\n", "a PUB line has 4 arguments", false},
 		{"an HPUB with one size", "HPUB notes.one 3\r\nabc\r\n", "an HPUB line has 2 arguments", false},
 		{"a size that is not a number", "PUB notes.one three\r\nabc\r\n", "is not a count of bytes", false},

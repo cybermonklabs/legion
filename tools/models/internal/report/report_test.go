@@ -90,7 +90,7 @@ func TestFaultEventsFollowPropertiesInManifestOrder(t *testing.T) {
 	bad := result("bad", "go-tests", verdict.Fail, nil)
 	badFault, goodFault := bad, good
 	badFault.Fault, goodFault.Fault = "break-bad", "break-good"
-	r.Rows = []Row{good, bad, badFault, goodFault} // Fault order differs from property order.
+	r.Rows = []Row{good, bad, badFault, goodFault}
 	var got []string
 	for _, e := range eventsFor(r) {
 		if e.Test == "" {

@@ -2,7 +2,6 @@ package record
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -20,9 +19,8 @@ import (
 // written and rows stand level on entry, so neither the table's order nor the entry alone decides.
 // A stuck review's wait on an older row of the reviewer is no due review, and one on the row now is.
 //
-// The record keys phases by issue and role, which holds one row of each role, so this test
-// re-keys its own database by (issue, role, step_task, step_place) to hold several rows of one
-// role, and writes its rows in plain SQL, because PutPhase upserts on (issue, role).
+// The record keys phases by the issue, the role and the step, so it holds several rows of one
+// role, which PutPhase writes.
 func TestEveryStatementOfARolesRowAnswersFromItsRowNow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -51,23 +49,11 @@ func TestEveryStatementOfARolesRowAnswersFromItsRowNow(t *testing.T) {
 		{Issue: "LEGION-403", Role: claim.RoleImplementer, Claim: "i403-a-2", StepTask: "a", StepPlace: 2, Entry: 2},
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		var key string
-		must(t, tx.QueryRow(ctx, `select conname from pg_constraint where conrelid = 'phases'::regclass and contype = 'p'`).Scan(&key))
-		_, err := tx.Exec(ctx, `alter table phases drop constraint `+pgx.Identifier{key}.Sanitize()+`, add primary key (issue, role, step_task, step_place)`)
-		must(t, err)
 		for _, issue := range issues {
 			must(t, records.PutIssue(ctx, tx, issue))
 		}
 		for _, row := range rows {
-			var decision []byte
-			if row.Decision != nil {
-				decision, err = json.Marshal(row.Decision)
-				must(t, err)
-			}
-			_, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, step_task, step_place, completed_at, decision)
-				values ($1, $2, $3, $4, 0, '', $5, $6, $7, $8, $9::jsonb)`,
-				row.Issue, string(row.Role), string(row.Claim), row.HandoffCommit, row.Entry, row.StepTask, row.StepPlace, row.CompletedAt, decision)
-			must(t, err)
+			must(t, records.PutPhase(ctx, tx, row))
 		}
 	})
 
