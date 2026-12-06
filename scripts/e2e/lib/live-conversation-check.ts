@@ -77,6 +77,17 @@ type Tool = { name: string; command: string; id: string } & (
   | { kind: "result"; output: string }
 );
 type QueueWitness = { eventId: string; callId: string; callRow: string; bridgeLogLine: number };
+/**
+ * A Pi Send pressed while a held Bash call kept the turn running: `get_state` once the session
+ * had queued it, and the journal lines that must come in this order.
+ */
+export type HeldTurnWitness = {
+  firstCallId: string;
+  steer: string;
+  streaming: boolean;
+  steering: string[];
+  lines: { firstResult: number; steer: number; secondCall: number; send: number; reply: number };
+};
 export type Check = {
   kind: string;
   operation: string;
@@ -100,6 +111,7 @@ export type Check = {
   tool?: (row: TranscriptRow, rows: TranscriptRow[]) => Tool | undefined;
   dispatch?: StoredSend;
   queue?: QueueWitness;
+  heldTurn?: HeldTurnWitness;
   reasoning?: boolean;
   nativeOrder?: number;
 };
@@ -491,6 +503,7 @@ export type Report = {
   nativeOrder?: number;
   toolCallId?: string;
   queue?: QueueWitness;
+  heldTurn?: HeldTurnWitness;
   sendWatch?: SendWatch & { rowsAboveSend: number; rowsAboveSendWhileScrolled: number };
   privacy?: {
     guardedValues: number;
@@ -810,40 +823,61 @@ export async function checkPhase({
     }
     if (check.bodyRow && !bodyRow) failures.push("no linked native body witness");
     if (check.kind === "Dispatch Send" && !check.dispatch) failures.push("no stored Dispatch Send");
+    const held = check.heldTurn;
+    if (held) {
+      const [first, second] = held.steering;
+      if (
+        held.firstCallId === "" ||
+        !held.streaming ||
+        held.steering.length !== 2 ||
+        first !== held.steer ||
+        second !== check.dispatch?.body
+      ) {
+        failures.push("the Send was not queued behind the steer while the turn ran");
+      }
+      const { firstResult, steer, secondCall, send, reply } = held.lines;
+      const order = [firstResult, steer, secondCall, send, reply];
+      if (row?.line !== send || order.some((line, index) => line <= (order[index - 1] ?? 0))) {
+        failures.push("the held turn's journal lines are missing or out of order");
+      }
+    }
     const watch = check.dispatch?.watch;
     const aboveSend = watch?.insertions.filter((insertion) => insertion.aboveSend) ?? [];
     const whileScrolled = aboveSend.filter((insertion) => insertion.window !== null);
-    if (watch && watch.sendId === null) failures.push("the pending Send row was never drawn");
-    if (watch?.insertions.some((insertion) => !insertion.sameSend)) {
-      failures.push("a row drawn while the Send was pending redrew the Send row");
-    }
-    if (aboveSend.some((insertion) => !insertion.focusKept)) {
-      failures.push("a row drawn above the pending Send moved the focus");
-    }
-    const finalPlace = watch?.finalPlace;
-    const samples = [
-      ...whileScrolled,
-      // A resize or frame callback can move the reader after a checked row was recorded.
-      ...(finalPlace && whileScrolled.some((insertion) => insertion.window === finalPlace.window)
-        ? [finalPlace]
-        : []),
-    ];
-    if (
-      samples.some((sample) => {
-        const place = sample.window && watch?.baselines[sample.window];
-        return (
-          !place ||
-          sample.anchorTop === null ||
-          sample.scrollTop === null ||
-          Math.abs(sample.anchorTop - place.anchorTop) > 1 ||
-          Math.abs(sample.scrollTop - place.scrollTop) > 1
-        );
-      })
-    ) {
-      failures.push("a row drawn above the pending Send moved the reader's place");
-    }
-    if (watch?.canScroll && aboveSend.length > 0 && whileScrolled.length === 0) {
-      failures.push("no row was drawn above the pending Send while the reader was scrolled up");
+    // The pinned baseline's viewer predates the pending Send row, so only the head is held to it.
+    if (watch && !baseline) {
+      if (watch.sendId === null) failures.push("the pending Send row was never drawn");
+      if (watch.insertions.some((insertion) => !insertion.sameSend)) {
+        failures.push("a row drawn while the Send was pending redrew the Send row");
+      }
+      if (aboveSend.some((insertion) => !insertion.focusKept)) {
+        failures.push("a row drawn above the pending Send moved the focus");
+      }
+      const { baselines, finalPlace } = watch;
+      const samples = [
+        ...whileScrolled,
+        // A resize or frame callback can move the reader after a checked row was recorded.
+        ...(whileScrolled.some((insertion) => insertion.window === finalPlace.window)
+          ? [finalPlace]
+          : []),
+      ];
+      if (
+        samples.some((sample) => {
+          const place = sample.window && baselines[sample.window];
+          return (
+            !place ||
+            sample.anchorTop === null ||
+            sample.scrollTop === null ||
+            Math.abs(sample.anchorTop - place.anchorTop) > 1 ||
+            Math.abs(sample.scrollTop - place.scrollTop) > 1
+          );
+        })
+      ) {
+        failures.push("a row drawn above the pending Send moved the reader's place");
+      }
+      if (watch.canScroll && aboveSend.length > 0 && whileScrolled.length === 0) {
+        failures.push("no row was drawn above the pending Send while the reader was scrolled up");
+      }
     }
     if (check.tool && !tool) failures.push("no exact native tool call ID");
     if (row || hook) {
@@ -887,6 +921,7 @@ export async function checkPhase({
       operation: check.operation,
       phase,
       queue: check.queue,
+      heldTurn: check.heldTurn,
       sendWatch: watch && {
         ...watch,
         rowsAboveSend: aboveSend.length,

@@ -345,6 +345,15 @@ export class ConversationPage {
     });
   }
 
+  /** The running Send watch's record so far, which leaves the watch running. */
+  async readSendWatch(): Promise<Omit<SendWatch, "finalPlace">> {
+    return this.page.evaluate(() => {
+      const state = (window as SendWatchWindow).__liveConversationSendWatch;
+      if (!state) throw new Error("Dispatch Send watch was not started");
+      return state.record;
+    });
+  }
+
   async rows(budget: Budget, expandTools: boolean, eventIds: ReadonlySet<string>): Promise<Row[]> {
     // Open only collapsed cards. Use the same deadline for all the clicks and the DOM read.
     const thread = this.page.getByTestId("agent-thread");

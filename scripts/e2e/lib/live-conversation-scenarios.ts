@@ -1,4 +1,4 @@
-import { open, readFile } from "node:fs/promises";
+import { type FileHandle, open, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { decode } from "@toon-format/toon";
 import { PICTURE_PLACEHOLDER } from "../../../packages/contracts/src/dispatch-text-rules";
@@ -10,6 +10,7 @@ import {
   checkPhase,
   DISPATCH_ANSWER,
   DISPATCH_ANSWERS_SOURCE,
+  type HeldTurnWitness,
   type Report,
 } from "./live-conversation-check";
 import {
@@ -1053,6 +1054,191 @@ export async function scenarios(
       custom("date-cwd-reminder"),
       (row) => nonempty(fields(row.data).reminder)
     ),
+  ]);
+
+  await arm("Oh My Pi Send during a running turn");
+  const heldOperation = "Dispatch Send during a running Pi turn";
+  const heldMarker = "CONVERSATION-PI-BUSY-SEND";
+  const heldReply = `${heldMarker}-ACK`;
+  const heldSecondOutput = "CONVERSATION-PI-HELD-SECOND";
+  const heldFifos = ["local-held-first", "local-held-second"];
+  const heldFirst = `read -r _ < ./${heldFifos[0]}; printf CONVERSATION-PI-HELD-FIRST`;
+  const heldSecond = `read -r _ < ./${heldFifos[1]}; printf ${heldSecondOutput}`;
+  const held: HeldTurnWitness = {
+    firstCallId: "",
+    lines: { firstResult: 0, reply: 0, secondCall: 0, send: 0, steer: 0 },
+    steer: `Call the bash tool once with exact command \`${heldSecond}\`. Do not reply before it returns.`,
+    steering: [],
+    streaming: false,
+  };
+  const steeringQueue = (state: Fields) => {
+    const queue = fields(state.queuedMessages).steering;
+    return Array.isArray(queue) ? queue.map(text) : [];
+  };
+  await attempt(heldOperation, async () => {
+    await idle(rig.pi);
+    const { interruptMode, steeringMode } = await rpc(rig.pi, { type: "get_state" });
+    if (typeof interruptMode !== "string" || typeof steeringMode !== "string") {
+      throw new Error("Pi did not report its interrupt and steering modes");
+    }
+    // In the default mode a queued steer moves a foreground Bash call to the background at once.
+    // A run copies the mode when it starts.
+    await rpc(rig.pi, { mode: "wait", type: "set_interrupt_mode" });
+    const gates: FileHandle[] = [];
+    let prompt: Promise<Fields> | undefined;
+    let stored: StoredSend | undefined;
+    try {
+      // One queued input per tool-batch boundary, so the Send waits behind the steer.
+      if (steeringMode !== "one-at-a-time") {
+        await rpc(rig.pi, { mode: "one-at-a-time", type: "set_steering_mode" });
+      }
+      for (const fifo of heldFifos) {
+        const path = join(rig.pi.home, "cwd", fifo);
+        if (Bun.spawnSync(["mkfifo", path]).exitCode !== 0) {
+          throw new Error("Could not create a held Bash release FIFO");
+        }
+        gates.push(await open(path, "r+"));
+      }
+      const [firstGate, secondGate] = gates;
+      prompt = rpc(
+        rig.pi,
+        {
+          message: `Call the bash tool once with exact command \`${heldFirst}\`. Do not reply before it returns.`,
+          type: "prompt",
+        },
+        "prompt_result"
+      );
+      // Awaited at the end, or in the cleanup after an earlier failure.
+      void prompt.catch(() => undefined);
+      const call = await seen(
+        "the held first Bash call",
+        (row) => bashCall(row, "pi", heldFirst) !== ""
+      );
+      held.firstCallId = bashCall(call, "pi", heldFirst);
+      const firstDone = (row: TranscriptRow) => bashResult(row, "pi", held.firstCallId);
+      if (
+        (await rpc(rig.pi, { type: "get_state" })).isStreaming !== true ||
+        (await journal.read()).some(firstDone)
+      ) {
+        throw new Error("The first Bash call was not held in a running turn");
+      }
+      // Read the journal after the state, so the state saw the first Bash call still running.
+      const queued = (what: string, want: string[]) =>
+        waitFor(
+          what,
+          async () => {
+            const state = await rpc(rig.pi, { type: "get_state" });
+            if ((await journal.read()).some(firstDone)) {
+              throw new Error("The first Bash call ended before the Send was queued");
+            }
+            return JSON.stringify(steeringQueue(state)) === JSON.stringify(want)
+              ? state
+              : undefined;
+          },
+          30000,
+          signal
+        );
+      await rpc(rig.pi, { message: held.steer, type: "steer" });
+      await queued("the steer in Pi's steering queue", [held.steer]);
+      stored = await view.send(`Reply ${heldReply}. Do not call tools.`);
+      sends.set(heldMarker, stored);
+      const { id, body } = stored;
+      const state = await queued("the steer, then the Send, in Pi's steering queue", [
+        held.steer,
+        body,
+      ]);
+      held.streaming = state.isStreaming === true;
+      held.steering = steeringQueue(state);
+      const tagged = (row: TranscriptRow) => fields(row.message).tag === id;
+      if (!held.streaming || (await journal.read()).some((row) => firstDone(row) || tagged(row))) {
+        throw new Error("The session took the Send before the first Bash call ended");
+      }
+      const drawn = (await view.readSendWatch()).insertions.length;
+      await firstGate.writeFile("release\n", { signal });
+      const result = await seen(
+        "the held first Bash call's result",
+        (row) => row.line > call.line && firstDone(row)
+      );
+      held.lines.firstResult = result.line;
+      const steered = await seen(
+        "the steer after the first Bash result",
+        (row) => row.line > result.line && exactUserText(row, held.steer)
+      );
+      held.lines.steer = steered.line;
+      const secondCall = await seen(
+        "the second Bash call after the steer",
+        (row) => row.line > steered.line && bashCall(row, "pi", heldSecond) !== ""
+      );
+      held.lines.secondCall = secondCall.line;
+      const secondId = bashCall(secondCall, "pi", heldSecond);
+      if (!baseline) {
+        await waitFor(
+          "a row drawn above the pending Send",
+          async () =>
+            (await view.readSendWatch()).insertions.slice(drawn).some((row) => row.aboveSend)
+              ? true
+              : undefined,
+          15000,
+          signal
+        );
+      }
+      const busy = await rpc(rig.pi, { type: "get_state" });
+      if (
+        busy.isStreaming !== true ||
+        !steeringQueue(busy).includes(body) ||
+        (await journal.read()).some((row) => tagged(row) || bashResult(row, "pi", secondId))
+      ) {
+        throw new Error("The session took the Send before the second Bash call ended");
+      }
+      await secondGate.writeFile("release\n", { signal });
+      const taken = await seen(
+        "the Send after the second Bash result",
+        (row) => row.line > secondCall.line && tagged(row) && exactUserText(row, body)
+      );
+      held.lines.send = taken.line;
+      const reply = await seen(
+        "the exact reply to the Send",
+        (row) => row.line > taken.line && exactPiReply(row, heldReply)
+      );
+      held.lines.reply = reply.line;
+      await prompt;
+    } finally {
+      if (stored) sends.set(heldMarker, { ...stored, watch: await view.endSendWatch() });
+      // Closing the only writer ends a read that still waits.
+      await Promise.all(gates.map((gate) => gate.close()));
+      await prompt?.catch(() => undefined);
+      await idle(rig.pi);
+      await rpc(rig.pi, { mode: interruptMode, type: "set_interrupt_mode" });
+      if (steeringMode !== "one-at-a-time") {
+        await rpc(rig.pi, { mode: steeringMode, type: "set_steering_mode" });
+      }
+    }
+  });
+  const heldSend = dispatchSend(heldOperation, heldMarker);
+  await check([
+    { ...heldSend, heldTurn: held },
+    {
+      ...words("steer during a held Bash call", heldOperation, "user", heldSecondOutput, (row) =>
+        exactUserText(row, held.steer)
+      ),
+      id: piPersonId,
+    },
+    ...tools(heldOperation, "pi", heldFirst).map((tool) => ({
+      ...tool,
+      kind: `first held Bash ${tool.kind}`,
+    })),
+    ...tools(heldOperation, "pi", heldSecond).map((tool) => ({
+      ...tool,
+      kind: `second held Bash ${tool.kind}`,
+    })),
+    {
+      ...words("reply to the Send after the held turn", heldOperation, "assistant", heldReply),
+      exactPart: heldReply,
+      select: (rows) => {
+        const taken = heldSend.select?.(rows);
+        return taken && rows.find((row) => row.line > taken.line && exactPiReply(row, heldReply));
+      },
+    },
   ]);
 
   await arm("Oh My Pi compaction");
