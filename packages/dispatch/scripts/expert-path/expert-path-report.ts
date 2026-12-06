@@ -125,13 +125,15 @@ function summaryRow(
   return {
     row: {
       ...row,
-      // The median is over the bound when its lower middle run is, and at least the mean of that
-      // run and the bound when only its upper middle run is.
-      median: lo.overBound
-        ? OVER_BOUND
-        : hi.overBound
-          ? { atLeast: (lo.ms + PRESS_LIMIT_MS) / 2 }
-          : lo.ms + (hi.ms - lo.ms) / 2,
+      // A lower middle run over the bound makes the median over it. When only the upper middle
+      // run is over the bound, a measured lower middle run at or above it does too; below it,
+      // the median is at least the mean of that run and the bound.
+      median:
+        lo.overBound || (hi.overBound && lo.ms >= PRESS_LIMIT_MS)
+          ? OVER_BOUND
+          : hi.overBound
+            ? { atLeast: (lo.ms + PRESS_LIMIT_MS) / 2 }
+            : lo.ms + (hi.ms - lo.ms) / 2,
       p90: ranked.overBound ? OVER_BOUND : ranked.ms,
       max: max.overBound ? OVER_BOUND : max.ms,
     },

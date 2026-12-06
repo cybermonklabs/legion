@@ -485,8 +485,9 @@ and it ranks above every measured run.
 A p90 or maximum that falls on such a run reads `over 15 s`.
 A median reads `over 15 s` when its middle run is over the bound,
 and for an even count when both middle runs are.
-When only the upper middle run of an even count is over the bound, the median is unknown,
-but it is at least the mean of the lower middle run and 15 s.
+When only the upper middle run of an even count is over the bound, the median reads `over 15 s`
+if the measured lower middle run is at least 15 s.
+If that measured run is below 15 s, the median is unknown but at least the mean of that run and 15 s.
 It then reads `at least <n> ms`, where n is that mean,
 and the row's source counts the runs over the bound, as it does for a maximum over the bound.
 So no figure reads lower than what people waited.
@@ -626,8 +627,9 @@ dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
 It reads an `over 15 s` figure, an `at least <n> ms` median and the count of runs over the bound,
 and a row without that count counts none, so a record written before the bound marks still validates.
 It refuses a figure whose kind disagrees with that count, with the runs over the bound ranked on top:
-the median reads `over 15 s` exactly when its lower middle run is over the bound,
-and `at least <n> ms` exactly when its upper middle run alone is, with n from 7500 to below 15000;
+the median reads `over 15 s` when its lower middle run is over the bound;
+when only its upper middle run is, it reads `over 15 s` or `at least <n> ms`,
+with n from 7500 to below 15000, since the count does not give the measured lower middle run's time;
 the p90 and the maximum read `over 15 s` exactly when the run at their rank is over the bound.
 It also refuses a count that is not a whole number at the end of the source,
 and a count on a row that cannot hold runs over the bound.

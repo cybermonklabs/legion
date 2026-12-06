@@ -208,8 +208,8 @@ function partAllowed(step: Step, part: string): boolean {
   );
 }
 
-// A median at least a value is the mean of a measured lower middle run and the bound, so it lies
-// from half the bound to below the bound. No other figure is one.
+// A median at least a value is the mean of a measured lower middle run below the bound and the
+// bound, so it lies from half the bound to below the bound. No other figure is one.
 function validFigure(figure: Figure, median: boolean): boolean {
   if (figure === OVER_BOUND) return true;
   if (typeof figure === "number") return Number.isFinite(figure);
@@ -283,8 +283,8 @@ export function validateRows(rows: readonly ReportRow[]): void {
       )
         throw new TimingError(`${name}: invalid timing figures.`);
       // Sorted ascending with the runs over the bound on top, the run at index `i` is over the
-      // bound exactly when `i >= count - overBound`. A figure is over the bound exactly when its
-      // run is, and the median is at least a value exactly when its upper middle run alone is.
+      // bound exactly when `i >= count - overBound`. Only the upper middle run over the bound
+      // allows either median kind: its measured lower middle run can also reach the bound.
       const over = (i: number) => i >= row.count - overBound;
       for (const [label, figure, kind] of [
         [
@@ -301,7 +301,7 @@ export function validateRows(rows: readonly ReportRow[]): void {
       ] as const) {
         const actual =
           figure === OVER_BOUND ? "over" : typeof figure === "number" ? "number" : "at least";
-        if (actual !== kind)
+        if (actual !== kind && !(label === "median" && kind === "at least" && actual === "over"))
           throw new TimingError(
             `${name}: the ${label} disagrees with ${overBound} runs over the ${BOUND} bound.`
           );
@@ -385,7 +385,7 @@ export function renderReport(
     "",
     ...context,
     "",
-    `The median averages the two middle values for an even count. The p90 is the value at rank ceil(0.9 × count). A run over the ${BOUND} bound is an event of its step and ranks above every measured run. A figure on such a run reads "${OVER_BOUND_CELL}". The median reads "${OVER_BOUND_CELL}" when its middle run is over the bound, and for an even count when both middle runs are. When only the upper middle run of an even count is over the bound, the median is unknown but at least the mean of the lower middle run and ${BOUND}. It then reads "at least N ms", where N is that mean. A count below 20 gives no timing figures. An endpoint timing without a browser join is not first-screen or press-to-result time. Draw estimates stay separate from native paints and can fall before or after paint. Draw estimate width is the interval between animation callbacks. It does not bound the paint time or measure the estimate's error. Browser request, server and Event Timing intervals can overlap. Do not add them.`,
+    `The median averages the two middle values for an even count. The p90 is the value at rank ceil(0.9 × count). A run over the ${BOUND} bound is an event of its step and ranks above every measured run. A figure on such a run reads "${OVER_BOUND_CELL}". The median reads "${OVER_BOUND_CELL}" when its middle run is over the bound, and for an even count when both middle runs are. When only the upper middle run of an even count is over the bound, the median reads "${OVER_BOUND_CELL}" if the measured lower middle run is at least ${BOUND}. If that measured run is below ${BOUND}, the median is unknown but at least the mean of that run and ${BOUND}. It then reads "at least N ms", where N is that mean. A count below 20 gives no timing figures. An endpoint timing without a browser join is not first-screen or press-to-result time. Draw estimates stay separate from native paints and can fall before or after paint. Draw estimate width is the interval between animation callbacks. It does not bound the paint time or measure the estimate's error. Browser request, server and Event Timing intervals can overlap. Do not add them.`,
     "",
     HEADER,
     `|${" --- |".repeat(11)}`,

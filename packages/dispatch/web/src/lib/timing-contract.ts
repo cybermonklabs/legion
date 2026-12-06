@@ -117,6 +117,14 @@ type PendingRequest = {
 export type MeasuredRequest = AnsweredRequest & { request_attempts?: number };
 /** An over-bound mark's request, which counts no attempts. */
 type OverBoundRequest = (AnsweredRequest | PendingRequest) & { request_attempts?: never };
+export const PRESS_REQUEST_FIELDS = {
+  request_id: true,
+  request_route: true,
+  request_ms: true,
+  request_pending: true,
+  request_attempts: true,
+  request_replayed: true,
+} satisfies Record<Fields<MeasuredRequest | PendingRequest>, true>;
 type NoPressRequest = { [Field in Fields<MeasuredRequest | PendingRequest>]?: never };
 /** `Measured` names the request fields a measured press mark may carry, `OverBound` those an
  *  over-bound one may carry. */

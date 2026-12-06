@@ -180,7 +180,7 @@ test("a run over the bound counts toward the 20 events a row needs for figures",
   expect(reportRow(rows, "inbox-first", "configured").overBound).toBe(1);
 });
 
-test("a median whose upper middle run alone is over the bound reads at least the mean of its lower middle run and the bound", () => {
+test("a median whose upper middle run alone is over the bound and whose measured lower middle run is below it reads at least their mean", () => {
   const summary = halfOverBound();
   const { rows } = summary;
   // Measured 20 to 29, then the ten runs over the bound: the lower middle run is 29.
@@ -199,13 +199,52 @@ test("a median whose upper middle run alone is over the bound reads at least the
     max: OVER_BOUND,
   });
   const markdown = renderReport(summary, [], []);
-  expect(markdown).toContain(
-    'When only the upper middle run of an even count is over the bound, the median is unknown but at least the mean of the lower middle run and 15 s. It then reads "at least N ms", where N is that mean.'
-  );
   expect(timingRow(markdown, "Inbox first screen", "Whole step", "Configured login")).toEndWith(
     "| 20 | at least 7514.5 ms | over 15 s | over 15 s | RUM dispatch.first-screen · Ranked sample: rum:inbox-first-8 · Runs over the 15 s bound: 10. | The trace shows the issue read waiting on a locked row. [Reviewed evidence](<https://rum.example.test/8>) |"
   );
   checkRecord(markdown);
+});
+
+test("a median with only its upper middle run over the bound reads over 15 s when the measured lower middle run reaches the bound", () => {
+  for (const lowerMiddleMs of [15_010, PRESS_LIMIT_MS]) {
+    const input = inboxFirstOverBound([1, 2, 3, 4, 5, 6, 7, 8, 9, 20]);
+    const summary = makeReport({
+      ...input,
+      marks: input.marks.map((mark) =>
+        mark.id === "inbox-first-19"
+          ? required(
+              projectMark(
+                markEnvelope(mark.id, mark.at, mark.name, mark.view, mark.login, {
+                  duration_ms: lowerMiddleMs,
+                  render_source: "element",
+                }),
+                scope
+              )
+            )
+          : mark
+      ),
+      reviewed: inboxFirstCauses({ configured: 8, all: 6 }),
+    });
+    expect(figures(summary.rows, "inbox-first", "configured")).toEqual({
+      count: 20,
+      median: OVER_BOUND,
+      p90: OVER_BOUND,
+      max: OVER_BOUND,
+    });
+    expect(reportRow(summary.rows, "inbox-first", "configured").overBound).toBe(10);
+    // The 40-run cohort's two middle runs remain measured at 41 and 42 ms.
+    expect(figures(summary.rows, "inbox-first", "all")).toEqual({
+      count: 40,
+      median: 41.5,
+      p90: OVER_BOUND,
+      max: OVER_BOUND,
+    });
+    const markdown = renderReport(summary, [], []);
+    expect(timingRow(markdown, "Inbox first screen", "Whole step", "Configured login")).toEndWith(
+      "| 20 | over 15 s | over 15 s | over 15 s | RUM dispatch.first-screen · Ranked sample: rum:inbox-first-8 · Runs over the 15 s bound: 10. | The trace shows the issue read waiting on a locked row. [Reviewed evidence](<https://rum.example.test/8>) |"
+    );
+    checkRecord(markdown);
+  }
 });
 
 test("a median whose two middle runs are both over the bound reads over 15 s", () => {

@@ -10,6 +10,7 @@ import {
   isDisplayMissingReason,
   NAMED_PRESS_NAMES,
   PRESS_LIMIT_MS,
+  PRESS_REQUEST_FIELDS,
   type RawTimingContext,
   RENDER_SOURCE,
   type RenderSource,
@@ -63,14 +64,7 @@ function isWritePressName(name: TimingMarkName): name is WritePressName {
 // The fields with which a named press's mark names its request. An Inbox open's mark with none of
 // them names no request: the cache or an earlier read drew its result, or its own read's first
 // attempt answered with no timing ID.
-const PRESS_REQUEST_FIELDS = [
-  "request_id",
-  "request_route",
-  "request_ms",
-  "request_pending",
-  "request_attempts",
-  "request_replayed",
-] as const satisfies readonly (keyof RawTimingContext)[];
+const pressRequestFields = Object.keys(PRESS_REQUEST_FIELDS);
 
 export interface Window {
   from: number;
@@ -740,7 +734,7 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
   const inboxPress = name === TIMING_MARK.inboxOpen && isInboxRumView(view);
   // A rejected claim is not a requestless press, even if none of its fields can be projected.
   const requestlessInbox =
-    inboxPress && !PRESS_REQUEST_FIELDS.some((field) => Object.hasOwn(context, field));
+    inboxPress && !pressRequestFields.some((field) => Object.hasOwn(context, field));
   // A measured mark counts its request's attempts as a positive whole number, and a mark at the
   // bound counts none. A replay answered its press: it names no pending request, it names its
   // answering attempt's time, a measured one counts its attempts, and a timing ID it names is a
