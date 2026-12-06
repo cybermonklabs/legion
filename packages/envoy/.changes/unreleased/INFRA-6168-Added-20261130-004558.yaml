@@ -33,6 +33,9 @@ body: |-
   not exist, and the listing's `parent=` filter answers such a parent as a key no issue holds. A
   write that sends `parent` null on an issue whose parent its writer does not see keeps that
   parent.
+  An issue's collaborators, on both API versions, list no session the reader may not see: such a
+  session has no row, no title and no Legion entry, and no other session's entry names it as the
+  session that took its role.
 time: 2026-11-30T00:45:58Z
 custom:
   Issue: INFRA-6168
