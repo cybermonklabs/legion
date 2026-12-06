@@ -345,13 +345,20 @@ export class ConversationPage {
     });
   }
 
-  /** The running Send watch's record so far, which leaves the watch running. */
-  async readSendWatch(): Promise<Omit<SendWatch, "finalPlace">> {
-    return this.page.evaluate(() => {
+  /**
+   * The running Send watch's insertion count, and whether an insertion from index `from` on was
+   * drawn above the Send. The watch keeps running.
+   */
+  async readSendWatch(from = 0): Promise<{ count: number; aboveSince: boolean }> {
+    return this.page.evaluate((from) => {
       const state = (window as SendWatchWindow).__liveConversationSendWatch;
       if (!state) throw new Error("Dispatch Send watch was not started");
-      return state.record;
-    });
+      const { insertions } = state.record;
+      return {
+        count: insertions.length,
+        aboveSince: insertions.slice(from).some((row) => row.aboveSend),
+      };
+    }, from);
   }
 
   async rows(budget: Budget, expandTools: boolean, eventIds: ReadonlySet<string>): Promise<Row[]> {

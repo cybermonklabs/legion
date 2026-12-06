@@ -1,4 +1,4 @@
-import { type FileHandle, open, readFile } from "node:fs/promises";
+import { type FileHandle, open, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { decode } from "@toon-format/toon";
 import { PICTURE_PLACEHOLDER } from "../../../packages/contracts/src/dispatch-text-rules";
@@ -1084,16 +1084,18 @@ export async function scenarios(
     // In the default mode a queued steer moves a foreground Bash call to the background at once.
     // A run copies the mode when it starts.
     await rpc(rig.pi, { mode: "wait", type: "set_interrupt_mode" });
+    const heldPaths = heldFifos.map((fifo) => join(rig.pi.home, "cwd", fifo));
     const gates: FileHandle[] = [];
     let prompt: Promise<Fields> | undefined;
     let stored: StoredSend | undefined;
+    // The operation's own failure first, then each cleanup step's. The first one is thrown.
+    const errors: unknown[] = [];
     try {
       // One queued input per tool-batch boundary, so the Send waits behind the steer.
       if (steeringMode !== "one-at-a-time") {
         await rpc(rig.pi, { mode: "one-at-a-time", type: "set_steering_mode" });
       }
-      for (const fifo of heldFifos) {
-        const path = join(rig.pi.home, "cwd", fifo);
+      for (const path of heldPaths) {
         if (Bun.spawnSync(["mkfifo", path]).exitCode !== 0) {
           throw new Error("Could not create a held Bash release FIFO");
         }
@@ -1153,7 +1155,7 @@ export async function scenarios(
       if (!held.streaming || (await journal.read()).some((row) => firstDone(row) || tagged(row))) {
         throw new Error("The session took the Send before the first Bash call ended");
       }
-      const drawn = (await view.readSendWatch()).insertions.length;
+      const drawn = baseline ? 0 : (await view.readSendWatch()).count;
       await firstGate.writeFile("release\n", { signal });
       const result = await seen(
         "the held first Bash call's result",
@@ -1174,10 +1176,7 @@ export async function scenarios(
       if (!baseline) {
         await waitFor(
           "a row drawn above the pending Send",
-          async () =>
-            (await view.readSendWatch()).insertions.slice(drawn).some((row) => row.aboveSend)
-              ? true
-              : undefined,
+          async () => ((await view.readSendWatch(drawn)).aboveSince ? true : undefined),
           15000,
           signal
         );
@@ -1202,17 +1201,35 @@ export async function scenarios(
       );
       held.lines.reply = reply.line;
       await prompt;
-    } finally {
-      if (stored) sends.set(heldMarker, { ...stored, watch: await view.endSendWatch() });
-      // Closing the only writer ends a read that still waits.
-      await Promise.all(gates.map((gate) => gate.close()));
-      await prompt?.catch(() => undefined);
-      await idle(rig.pi);
-      await rpc(rig.pi, { mode: interruptMode, type: "set_interrupt_mode" });
-      if (steeringMode !== "one-at-a-time") {
-        await rpc(rig.pi, { mode: steeringMode, type: "set_steering_mode" });
-      }
+    } catch (error) {
+      errors.push(error);
     }
+    // Every cleanup step runs even when the operation or an earlier step failed.
+    const cleanup = async (step: () => Promise<unknown>) => {
+      try {
+        await step();
+      } catch (error) {
+        errors.push(error);
+      }
+    };
+    await cleanup(async () => {
+      if (stored) sends.set(heldMarker, { ...stored, watch: await view.endSendWatch() });
+    });
+    // Unlink before the close: a read already open sees end of file once its only writer closes,
+    // and a later `< ./local-held-*` finds no FIFO rather than waiting for a writer.
+    for (const path of heldPaths) await cleanup(() => rm(path, { force: true }));
+    for (const gate of gates) await cleanup(() => gate.close());
+    await prompt?.catch(() => undefined);
+    await cleanup(() => idle(rig.pi));
+    await cleanup(() => rpc(rig.pi, { mode: interruptMode, type: "set_interrupt_mode" }));
+    if (steeringMode !== "one-at-a-time") {
+      await cleanup(() => rpc(rig.pi, { mode: steeringMode, type: "set_steering_mode" }));
+    }
+    for (const error of errors.slice(1)) {
+      const status = error instanceof Error ? error.message : String(error);
+      console.error(`${phase} / ${heldOperation}: cleanup failed too: ${status}`);
+    }
+    if (errors.length > 0) throw errors[0];
   });
   const heldSend = dispatchSend(heldOperation, heldMarker);
   await check([
