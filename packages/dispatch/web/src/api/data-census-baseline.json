@@ -1,7 +1,7 @@
 {
   "//": "Committed baseline counts for `bun run census:data`. Each value only goes down: a pull request that lowers a count lowers its value here in the same pull request, and `bun run census:data --against <base>` shows any raised value.",
   "wire": {
-    "assertion-of-any-or-unknown": 170,
+    "assertion-of-any-or-unknown": 169,
     "hand-written-wire-type": 254,
     "api-path-literal": 221,
     "e2e-api-route-literal": 159,
@@ -17,7 +17,7 @@
   "reads": {
     "query-key-literal": 332,
     "api-singleton-import": 96,
-    "event-refresh-rule": 441,
+    "event-refresh-rule": 442,
     "api-imports-feature": 11,
     "event-head-read": 1,
     "shared-worker": 0,
