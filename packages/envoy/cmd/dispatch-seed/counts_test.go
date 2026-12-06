@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -531,9 +532,8 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 	})
 
 	t.Run("the empty shape writes the harness's people alone", func(t *testing.T) {
-		// A database storetest made from its migrated template, which --counts migrates again as
-		// Seed migrates any (store.Migrate is a no-op at the head) until it takes no migration of
-		// its own.
+		// A database storetest made from its migrated template, which --counts fills as it is,
+		// with no migration of its own (the next subtest).
 		emptyDB := storetest.Open(t)
 		emptySubjectsPath := filepath.Join(t.TempDir(), "subjects-empty.json")
 		if err := Seed(ctx, Options{
@@ -568,6 +568,53 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		}
 		if !emptySubj.Empty || emptySubj.Project != "" || emptySubj.SubjectIssue != "" || len(emptySubj.RosterSessions) != 0 || len(emptySubj.Projects) != 0 {
 			t.Errorf("empty subjects = %+v, want Empty=true and empty fields", emptySubj)
+		}
+	})
+
+	t.Run("the counts seed runs no migration and refuses a database the migrations have not reached", func(t *testing.T) {
+		// A clone of the migrated template records every migration the build embeds, the newest
+		// last.
+		embedded := migrationVersionsOf(t, storetest.Open(t))
+		if len(embedded) < 2 {
+			t.Fatalf("the migrated template records the migrations %v; want two or more", embedded)
+		}
+		newest, older := embedded[len(embedded)-1], embedded[len(embedded)-2]
+
+		// On a clone of the migrated template the seed says it ran no migration, and names none,
+		// though Migrate asks for one.
+		var out bytes.Buffer
+		if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, storetest.Open(t)), CountsPath: emptyPath, Migrate: true, Out: &out}); err != nil {
+			t.Fatalf("Seed the empty shape on a clone of the migrated template: %v", err)
+		}
+		if !strings.Contains(out.String(), "dispatch-seed: the seed ran no migration\n") || strings.Contains(out.String(), "dispatch-seed: migrated ") {
+			t.Errorf("the counts seed of a migrated database wrote %q; want its line that it ran no migration, and no migration's", out.String())
+		}
+
+		// A database migrated through the migration before the newest is refused before any write
+		// and any migration, naming both.
+		behindURL := storetest.Empty(t)
+		behind, err := store.Open(ctx, behindURL)
+		if err != nil {
+			t.Fatalf("open the database to migrate: %v", err)
+		}
+		defer behind.Pool.Close()
+		if err := behind.MigrateThrough(ctx, older); err != nil {
+			t.Fatalf("migrate through %d: %v", older, err)
+		}
+		before := migrationVersionsOf(t, behind)
+		out.Reset()
+		err = Seed(ctx, Options{DatabaseURL: behindURL, CountsPath: ciPath, Migrate: true, Out: &out})
+		if err == nil || !strings.Contains(err.Error(), strconv.Itoa(older)) || !strings.Contains(err.Error(), strconv.Itoa(newest)) {
+			t.Errorf("the counts seed of a database migrated through %d answered %v; want a refusal naming %d and the build's newest, %d", older, err, older, newest)
+		}
+		if after := migrationVersionsOf(t, behind); !slices.Equal(after, before) {
+			t.Errorf("schema_migrations holds %v after the refusal and held %v before it", after, before)
+		}
+		for _, table := range []string{"people", "projects", "issues"} {
+			want(t, table+" of the refused database", count(t, behind, `select count(*) from `+table), 0)
+		}
+		if out.Len() != 0 {
+			t.Errorf("the refused seed wrote %q", out.String())
 		}
 	})
 

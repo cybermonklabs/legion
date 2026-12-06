@@ -325,13 +325,20 @@ func (c ShapeCounts) validate() error {
 	return nil
 }
 
-// readShapeCounts reads the resolved counts file at path. It decodes strictly: a field the file
-// holds and ShapeCounts does not name, and anything after the one JSON value, is refused.
+// readShapeCounts reads the resolved counts file at path (decodeShapeCounts).
 func readShapeCounts(path string) (ShapeCounts, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return ShapeCounts{}, err
 	}
+	return decodeShapeCounts(raw)
+}
+
+// decodeShapeCounts decodes raw, a resolved counts file's bytes, strictly: a field the file holds
+// and ShapeCounts does not name, and anything after the one JSON value, is refused. The template
+// step decodes the bytes its key digests (templateStep), so the counts it seeds are those it named
+// the template by.
+func decodeShapeCounts(raw []byte) (ShapeCounts, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	var counts ShapeCounts

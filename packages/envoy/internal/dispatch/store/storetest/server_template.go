@@ -579,6 +579,12 @@ func findOrMakeOpen(end time.Time, bounded bool) (name string, made bool, host s
 	}
 	// serverFromEnv refused a URL that does not parse.
 	server, _ := url.Parse(raw)
+	return findOrMakeOpenOn(server, end, bounded)
+}
+
+// findOrMakeOpenOn is findOrMakeOpen on server, which a caller names: DISPATCH_TEST_DATABASE_URL's
+// for findOrMakeOpen, the seed's for ServerTemplate.
+func findOrMakeOpenOn(server *url.URL, end time.Time, bounded bool) (name string, made bool, host string, err error) {
 	c, err := templateConnection(*server, end, bounded)
 	if err != nil {
 		return "", false, server.Host, err

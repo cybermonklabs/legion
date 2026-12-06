@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,6 +22,80 @@ import (
 // blocks at production-10x and the copies' documents far more.
 func settleBound(blocks int) time.Duration {
 	return 2*time.Minute + time.Duration(blocks/100)*time.Second
+}
+
+// seedShape fills the database databaseURL names with the shape counts names (seedCounts), with no
+// migration of its own, whatever --no-migrate says: the database is a clone of the server's
+// migrated template, as the template step makes one (templateStep), so a migration here would be
+// a seed's own, which a measure's data set never takes. Before any write it refuses a database that
+// already holds data (refuseFilledDatabase) and one the migrations of the seed's build have not
+// reached (refuseUnmigratedDatabase), then prints `dispatch-seed: the seed ran no migration`.
+func seedShape(ctx context.Context, databaseURL string, counts ShapeCounts, subjectsPath string, out io.Writer) error {
+	database, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	defer database.Pool.Close()
+	if err := refuseFilledDatabase(ctx, database); err != nil {
+		return err
+	}
+	if err := refuseUnmigratedDatabase(ctx, database, databaseURL); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "dispatch-seed: the seed ran no migration")
+	return seedCounts(ctx, database, counts, subjectsPath, out)
+}
+
+// refuseUnmigratedDatabase refuses database, which databaseURL names, where its newest applied
+// migration is not the newest the seed's build embeds, naming both, or where a migration of the
+// build below that newest one is not applied (store.CheckVersions' Pending), naming how many: a
+// --counts seed runs no migration, so it fills only a database the migrations have reached.
+//
+// The build's newest migration is read through the check: each embedded file is either recorded
+// on the database or pending, so it is the newest of the pending files and of the recorded versions
+// that have a file (all but the check's NoFile).
+func refuseUnmigratedDatabase(ctx context.Context, database *store.Store, databaseURL string) error {
+	check, err := store.CheckVersions(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("read the database's migrations: %w", err)
+	}
+	var recorded []int
+	if present, err := schemaCarriesTable(ctx, database, "schema_migrations"); err != nil {
+		return err
+	} else if present {
+		rows, err := database.Pool.Query(ctx, `select version from schema_migrations`)
+		if err == nil {
+			recorded, err = pgx.CollectRows(rows, pgx.RowTo[int])
+		}
+		if err != nil {
+			return fmt.Errorf("read the database's migrations: %w", err)
+		}
+	}
+	applied, embedded := 0, 0
+	for _, version := range recorded {
+		applied = max(applied, version)
+		if !slices.Contains(check.NoFile, version) {
+			embedded = max(embedded, version)
+		}
+	}
+	for _, name := range check.Pending {
+		number, _, _ := strings.Cut(name, "_")
+		version, err := strconv.Atoi(number)
+		if err != nil {
+			return fmt.Errorf("read the version of the build's migration %s: %w", name, err)
+		}
+		embedded = max(embedded, version)
+	}
+	const why = "a --counts seed runs no migration, so it fills only a database the migrations have reached, such as a clone of the server's migrated template, which --template-on makes"
+	switch {
+	case len(recorded) == 0:
+		return fmt.Errorf("the database records no migration, and this build's newest is %d: %s", embedded, why)
+	case applied != embedded:
+		return fmt.Errorf("the database's newest migration is %d, and this build's newest is %d: %s", applied, embedded, why)
+	case len(check.Pending) > 0:
+		return fmt.Errorf("the database's newest migration is %d, this build's newest, and %d of this build's migrations below it are not applied: %s", applied, len(check.Pending), why)
+	}
+	return nil
 }
 
 // seedCounts fills an open, migrated, empty database with the shape counts names (shape.go), through
