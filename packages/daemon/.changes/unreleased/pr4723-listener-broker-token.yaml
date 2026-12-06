@@ -13,8 +13,9 @@ body: |-
   those of `dispatch_token_broker`; a daemon that sets both makes one trade.
 
   After the trade, the boot reads the project's controller role at the listener with that token. It
-  waits out a listener that does not answer, or answers an outage status (`listenerwire.Outage`: a
-  408, a 429, or any 5xx but the listener's own 500). It goes on only on an
+  waits out a listener that does not answer, or answers 429, 502, 503 or 504, but a refusal of the
+  secrets broker that no retry cures, met when the lookup trades again, refuses the boot in the
+  broker's words. It goes on only on an
   answer the listener gives behind its credential check (a holder, none, or a 500), and refuses to
   boot on any other (a 401 or 403, a redirect, or a body that is not the listener's), naming
   `envoy_url` and `ENVOY_PUBLIC_URL`. The boot then logs

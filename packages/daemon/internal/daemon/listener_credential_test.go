@@ -466,11 +466,21 @@ runtime:
 // listener gives behind its credential check, and refuses on every other, naming envoy_url and
 // ENVOY_PUBLIC_URL, rather than leave every listener call failing with no line saying why. A 401
 // or 403 (a listener that takes no broker token, or whose ENVOY_PUBLIC_URL is not envoy_url), a
-// redirect, and a 404 whose body is not the listener's (a server at envoy_url that is not the
-// listener) each refuse it; a 503 before a refusal is waited out first. The controls: a 503, as a
-// starting listener answers, is asked again, and the boot goes on once the listener answers that
-// nobody holds the controller role; a 500, which only the listener's route handlers write, after
-// the check, lets the boot go on after that one lookup. Each row counts the lookups the boot made.
+// redirect, a 404 whose body is not the listener's (a server at envoy_url that is not the
+// listener), and an outage status the boot does not wait out, a 501 or a 408, each refuse it; a 503
+// before a refusal is waited out first. The 501 and the 408 are each followed by the answer that
+// nobody holds the controller role, so a boot that waited either out would ask again and go on,
+// which fails its row rather than hang it. The controls: a 503, as a starting listener answers, and
+// a 429, as a limiter answers, are each asked again, and the boot goes on once the listener
+// answers that nobody holds the controller role; a 500, which only the listener's route handlers
+// write, after the check, lets the boot go on after that one lookup. Each row counts the lookups
+// the boot made.
+//
+// The last row is a boot that waits out a listener past the life of the token its first trade got:
+// the lookup's token transport then trades again, the broker refuses that trade for good
+// (invalid_grant), and the boot refuses in the broker's words rather than ask again for ever.
+// Behind that refusal the broker mints a token again and the listener answers that nobody holds
+// the role, so a boot that asked again would go on, which fails the row rather than hang it.
 func TestTheBootRefusesAListenerThatRefusesTheDaemonsToken(t *testing.T) {
 	// Not parallel: it writes the package variable readinessRetry (fastReadiness).
 	fastReadiness(t, bootprobe.Retry{Initial: time.Millisecond, Max: 4 * time.Millisecond})
@@ -481,47 +491,59 @@ func TestTheBootRefusesAListenerThatRefusesTheDaemonsToken(t *testing.T) {
 	type answer struct {
 		status int
 		body   string
+		// hold is how long the listener holds the answer before it writes it.
+		hold time.Duration
+	}
+	// boot is the boot's settling of its credentials, trading at broker, against a listener that
+	// gives answers in turn, the last to every later lookup: the listener's URL, the role lookups
+	// it was asked, and the boot's error.
+	boot := func(t *testing.T, broker *credentialBroker, answers []answer) (string, int, error) {
+		t.Helper()
+		var mu sync.Mutex
+		asked := 0
+		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			given := answers[min(asked, len(answers)-1)]
+			asked++
+			mu.Unlock()
+			time.Sleep(given.hold)
+			if given.status == http.StatusTemporaryRedirect {
+				w.Header().Set("Location", "http://elsewhere.invalid"+r.URL.Path)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(given.status)
+			_, _ = io.WriteString(w, given.body)
+		}))
+		t.Cleanup(listener.Close)
+		_, err := settleCredentials(t.Context(), listenerBrokerConfig(listener.URL), "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
+		mu.Lock()
+		defer mu.Unlock()
+		return listener.URL, asked, err
 	}
 	for name, tc := range map[string]struct {
 		answers []answer
 		refused bool
 		asked   int
 	}{
-		"a 401":                                {[]answer{{http.StatusUnauthorized, `{"error":"unauthorized"}`}}, true, 1},
-		"a 403":                                {[]answer{{http.StatusForbidden, `{"error":"forbidden"}`}}, true, 1},
-		"a redirect":                           {[]answer{{http.StatusTemporaryRedirect, ""}}, true, 1},
-		"a 404 that is not the listener's":     {[]answer{{http.StatusNotFound, foreign}}, true, 1},
-		"a 503, then a 401":                    {[]answer{{http.StatusServiceUnavailable, ""}, {http.StatusUnauthorized, `{"error":"unauthorized"}`}}, true, 2},
-		"control: a 503, then no holder":       {[]answer{{http.StatusServiceUnavailable, ""}, {http.StatusNotFound, unclaimed}}, false, 2},
-		"control: a 500 from behind the check": {[]answer{{http.StatusInternalServerError, `{"error":"the role claim does not decode"}`}}, false, 1},
+		"a 401":                                {[]answer{{status: http.StatusUnauthorized, body: `{"error":"unauthorized"}`}}, true, 1},
+		"a 403":                                {[]answer{{status: http.StatusForbidden, body: `{"error":"forbidden"}`}}, true, 1},
+		"a redirect":                           {[]answer{{status: http.StatusTemporaryRedirect}}, true, 1},
+		"a 404 that is not the listener's":     {[]answer{{status: http.StatusNotFound, body: foreign}}, true, 1},
+		"a 501":                                {[]answer{{status: http.StatusNotImplemented, body: `<html>501 Not Implemented</html>`}, {status: http.StatusNotFound, body: unclaimed}}, true, 1},
+		"a 408":                                {[]answer{{status: http.StatusRequestTimeout, body: `<html>408 Request Timeout</html>`}, {status: http.StatusNotFound, body: unclaimed}}, true, 1},
+		"a 503, then a 401":                    {[]answer{{status: http.StatusServiceUnavailable}, {status: http.StatusUnauthorized, body: `{"error":"unauthorized"}`}}, true, 2},
+		"control: a 503, then no holder":       {[]answer{{status: http.StatusServiceUnavailable}, {status: http.StatusNotFound, body: unclaimed}}, false, 2},
+		"control: a 429, then no holder":       {[]answer{{status: http.StatusTooManyRequests, body: `<html>429 Too Many Requests</html>`}, {status: http.StatusNotFound, body: unclaimed}}, false, 2},
+		"control: a 500 from behind the check": {[]answer{{status: http.StatusInternalServerError, body: `{"error":"the role claim does not decode"}`}}, false, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			broker := newCredentialBroker(t, mintsTheDaemonsToken)
-			var mu sync.Mutex
-			asked := 0
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				mu.Lock()
-				given := tc.answers[min(asked, len(tc.answers)-1)]
-				asked++
-				mu.Unlock()
-				if given.status == http.StatusTemporaryRedirect {
-					w.Header().Set("Location", "http://elsewhere.invalid"+r.URL.Path)
-				}
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(given.status)
-				_, _ = io.WriteString(w, given.body)
-			}))
-			t.Cleanup(listener.Close)
-			_, err := settleCredentials(t.Context(), listenerBrokerConfig(listener.URL), "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
-			mu.Lock()
-			made := asked
-			mu.Unlock()
+			listenerURL, made, err := boot(t, newCredentialBroker(t, mintsTheDaemonsToken), tc.answers)
 			if made != tc.asked {
-				t.Fatalf("the boot made %d role lookups, want %d", made, tc.asked)
+				t.Fatalf("the boot made %d role lookups, want %d (settleCredentials = %v)", made, tc.asked, err)
 			}
 			if tc.refused {
-				if err == nil || !strings.Contains(err.Error(), "envoy_url "+listener.URL) || !strings.Contains(err.Error(), "ENVOY_PUBLIC_URL") {
-					t.Fatalf("settleCredentials = %v, want the boot refused naming envoy_url %s and ENVOY_PUBLIC_URL", err, listener.URL)
+				if err == nil || !strings.Contains(err.Error(), "envoy_url "+listenerURL) || !strings.Contains(err.Error(), "ENVOY_PUBLIC_URL") {
+					t.Fatalf("settleCredentials = %v, want the boot refused naming envoy_url %s and ENVOY_PUBLIC_URL", err, listenerURL)
 				}
 				return
 			}
@@ -530,4 +552,38 @@ func TestTheBootRefusesAListenerThatRefusesTheDaemonsToken(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("the broker refusing for good the trade the lookup makes again", func(t *testing.T) {
+		const words = "system:serviceaccount:legion:legion-daemon is listed by no exchange entry"
+		broker := newCredentialBroker(t, func(n int64) (int, map[string]any) {
+			switch n {
+			case 0:
+				// A token of one second: never good for the transport's live margin, and past
+				// its renewal moment half a second after it lands (cipherclient's renewalAt), so
+				// a lookup after that trades again.
+				return http.StatusOK, map[string]any{
+					"access_token": daemonBrokerToken, "token_type": "DPoP", "expires_in": 1,
+					"issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+				}
+			case 1:
+				return http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": words}
+			}
+			return mintsTheDaemonsToken(n)
+		})
+		// The listener holds its first answer, a 503, for the token's whole life, so the lookup
+		// the boot makes after it finds the token lapsed.
+		_, made, err := boot(t, broker, []answer{{status: http.StatusServiceUnavailable, hold: time.Second}, {status: http.StatusNotFound, body: unclaimed}})
+		if err == nil || !strings.Contains(err.Error(), "invalid_grant: "+words) || strings.Contains(err.Error(), "ENVOY_PUBLIC_URL") {
+			t.Fatalf("settleCredentials = %v, want the boot refused in the broker's words %q, not as a listener that refuses the token", err, words)
+		}
+		if trades := broker.trades.Load(); trades != 2 {
+			t.Fatalf("the broker was asked %d trades, want 2: the first, and the one the lookup made again, which a refusal no retry cures ends", trades)
+		}
+		// The first lookup presents the token inside its first half second, unless a loaded
+		// machine stalls the boot that long between the trade and the lookup, and then that
+		// lookup's own trade is the one refused: either way no lookup follows the refusal.
+		if made > 1 {
+			t.Fatalf("the boot made %d role lookups, want at most 1: the boot asked the listener again after the broker refused the trade for good", made)
+		}
+	})
 }

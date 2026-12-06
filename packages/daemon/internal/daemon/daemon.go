@@ -1387,17 +1387,21 @@ type listenerCredential struct {
 // sender limit, as the shared bearer's were not (packages/envoy/cmd/listener's daemonCaller).
 //
 // Under the broker the boot reads the project's controller role at the listener with that token
-// first, at the boot gate's pacing (readinessRetry), and waits out a listener that does not answer,
-// or answers an outage status (listenerwire.Outage: a 408, a 429, or any 5xx but the listener's
-// own 500), as it waits out Dispatch's whoami. The boot goes on only on an
-// answer the listener gives behind its credential check: a holder, no holder (its 404 naming the
-// role unclaimed), or a 500, which only its route handlers write (a role claim it cannot decode),
-// and which the boot does not wait out, since asking again changes nothing until an operator mends
-// that claim. Every other answer refuses the boot, naming envoy_url and ENVOY_PUBLIC_URL: a 401 or
-// 403, which a listener that takes no broker token, or one whose ENVOY_PUBLIC_URL is not envoy_url
-// (the origin every proof names), gives every call; and a redirect or a body that is not the
-// listener's (a 404 it cannot read, say), which is a server at envoy_url that is not the listener.
-// Otherwise every listener call the daemon makes would fail for ever and no line would say why.
+// first, at the boot gate's pacing (readinessRetry), and waits out a listener that does not
+// answer, or answers 429, 502, 503 or 504 (listenerUnanswered), as it waits out Dispatch's whoami.
+// The boot goes on only on an answer the listener gives behind its credential check: a holder, no
+// holder (its 404 naming the role unclaimed), or a 500, which only its route handlers write (a
+// role claim it cannot decode), and which the boot does not wait out, since asking again changes
+// nothing until an operator mends that claim. Every other answer refuses the boot, naming
+// envoy_url and ENVOY_PUBLIC_URL: a 401 or 403, which a listener that takes no broker token, or
+// one whose ENVOY_PUBLIC_URL is not envoy_url (the origin every proof names), gives every call; a
+// redirect or a body that is not the listener's (a 404 it cannot read, say), which is a server at
+// envoy_url that is not the listener; and every other status, a 408, a 501 or a 505 among them.
+// Otherwise every listener call the daemon makes would fail for ever and no line would say why. A
+// refusal of the secrets broker that no retry cures (tradeTransient), which the lookup's token
+// transport answers when it trades again, as it does once the token in hand lapses while the boot
+// waits, refuses the boot too, in the broker's words, as the first trade's refusal does
+// (tradeBrokerCredential).
 func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken string, brokerClient *cipherclient.Client, log *slog.Logger) (listenerCredential, error) {
 	if !cfg.ListenerPresentsBrokerToken() {
 		return listenerCredential{bearer: envoyToken}, nil
@@ -1416,6 +1420,10 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 		return err
 	}, bootTimeout, listenerUnanswered))
 	if err != nil {
+		if !tradeTransient(err) {
+			return listenerCredential{}, fmt.Errorf("%s: the daemon's broker credential, a token of the session %s, cannot be traded again for the boot's role lookup at the Envoy listener at envoy_url %s: %w",
+				brokerReason(cfg), dispatch.DaemonSession(cfg.Project), cfg.EnvoyURL, err)
+		}
 		return listenerCredential{}, fmt.Errorf("envoy_token_file is unset, so the daemon presents its broker token to the Envoy listener at envoy_url %s, which does not answer it as the listener: %w; the listener must take broker tokens (ENVOY_AGENT_SECRETS_URL and the settings beside it), and envoy_url must be its ENVOY_PUBLIC_URL, the origin every proof names",
 			cfg.EnvoyURL, err)
 	}
@@ -1424,12 +1432,27 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 }
 
 // listenerUnanswered is every failed role lookup the boot asks again: a listener that did not
-// answer, or whose answer could not be read to its end, or that answered an outage status
-// (listenerwire.Outage: a 408, a 429, or any 5xx but the listener's own 500). A refusal
-// (notify.RoleLookupRefused) is the answer the listener gives however often it is asked.
+// answer, or whose answer could not be read to its end, or that answered 429, 502, 503 or 504
+// (notify.RoleLookupOutage): the listener's own 503 while its bus fails, a gateway's 502, 503 or
+// 504 in front of a listener that is gone or not yet up, and the 429 of a limiter, or of the
+// listener itself for a DPoP token presented too often (listenerwire.Outage). It asks again, too,
+// where the lookup's token transport traded again and that trade failed in any way but a refusal
+// no retry cures (tradeTransient), as the first trade does. Every other failure refuses the boot:
+// a refusal (notify.RoleLookupRefused), which the listener gives however often it is asked; every
+// other outage status, a 408, a 501, a 505, a 507, a 511 or any other 5xx but the listener's own
+// 500, an answer the listener's credential check did not pass; and a refusal of the secrets broker
+// that no retry cures, which the token transport answers inside the lookup's *url.Error.
 func listenerUnanswered(err error) bool {
+	var outage *notify.RoleLookupOutage
+	if errors.As(err, &outage) {
+		switch outage.Status {
+		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return true
+		}
+		return false
+	}
 	var refused *notify.RoleLookupRefused
-	return !errors.As(err, &refused)
+	return !errors.As(err, &refused) && tradeTransient(err)
 }
 
 // publisher is the daemon's client of the Envoy listener at envoyURL, presenting c.
