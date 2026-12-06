@@ -460,6 +460,20 @@ def _resolve_commit(commit, main, tool):
     return {"main": main, "head": tool}.get(commit, commit.lower())
 
 
+def _holds_commit(runner, tree, commit):
+    return not _git(runner, tree, "cat-file", "-e", f"{commit}^{{commit}}", check=False).returncode
+
+
+def _ensure_commit(runner, tree, commit):
+    """Whether the tool tree holds the commit, fetching it from origin first when it does not."""
+    if _holds_commit(runner, tree, commit):
+        return True
+    # A clone of one branch lacks the other build commits, main's head among them, and the
+    # per-path check would then call every script of such a commit absent.
+    _git(runner, tree, "fetch", "--no-tags", "--quiet", "origin", commit, check=False)
+    return _holds_commit(runner, tree, commit)
+
+
 def resolve_commits(spec, tree, runner):
     if _git(runner, tree, "status", "--porcelain", "--untracked-files=all").stdout:
         raise Refused("working copy is dirty; run from a clean, pushed tool commit")
@@ -472,14 +486,21 @@ def resolve_commits(spec, tree, runner):
     if "refs/heads/main" not in heads:
         raise Refused("origin does not advertise refs/heads/main")
     main_commit = heads["refs/heads/main"]
-    builds = []
-    for build in spec["builds"]:
-        commit = _resolve_commit(build["commit"], main_commit, tool_commit)
+    builds = [build | {"commit": _resolve_commit(build["commit"], main_commit, tool_commit)}
+              for build in spec["builds"]]
+    held = set()
+    for build in builds:
+        commit = build["commit"]
+        if not build["scripts"] or commit in held:
+            continue
+        if not _ensure_commit(runner, tree, commit):
+            raise Refused(f"{build['name']}: build commit {commit} is not in the tool tree, and origin did not give it")
+        held.add(commit)
+    for build in builds:
         for script in build["scripts"]:
             path = script["path"]
-            if _git(runner, tree, "cat-file", "-e", f"{commit}:{path}", check=False).returncode:
-                raise Refused(f"{build['name']}: {path} is absent from build commit {commit}")
-        builds.append(build | {"commit": commit})
+            if _git(runner, tree, "cat-file", "-e", f"{build['commit']}:{path}", check=False).returncode:
+                raise Refused(f"{build['name']}: {path} is absent from build commit {build['commit']}")
     return tool_commit, main_commit, builds
 
 

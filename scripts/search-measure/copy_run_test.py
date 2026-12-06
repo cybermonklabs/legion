@@ -91,6 +91,8 @@ class Runner:
         self.kube = []
         self.git = []
         self.missing = set()
+        self.absent_commits = set()
+        self.unfetchable = set()
         self.dirty = ""
         self.heads = f"{MAIN}\trefs/heads/main\n{HEAD}\trefs/heads/example\n"
         self.frames = None
@@ -146,7 +148,17 @@ class Runner:
             elif operation == "ls-remote":
                 output = self.heads
             elif operation == "cat-file":
-                status = int(argv[-1] in self.missing)
+                assert argv[2] == "-e", argv
+                target = argv[-1]
+                if target.endswith("^{commit}"):
+                    status = int(target.removesuffix("^{commit}") in self.absent_commits)
+                else:
+                    status = int(target in self.missing)
+            elif operation == "fetch":
+                assert argv[2:-1] == ["--no-tags", "--quiet", "origin"], argv
+                status = int(argv[-1] in self.unfetchable)
+                if not status:
+                    self.absent_commits.discard(argv[-1])
             else:
                 raise AssertionError(argv)
         elif argv[0] == "go":
@@ -902,13 +914,40 @@ class RefusalTest(CommandTest):
                 self.refused(request, f"Job environment values total {total:,} characters. The limit is 1,000,000.",
                              client=Dispatch(query_set))
 
+    def object_checks(self):
+        return [argv for argv in self.runner.git if argv[0] in ("cat-file", "fetch")]
+
     def test_a_named_script_its_builds_tree_lacks_is_refused_before_any_job(self):
         path = "scripts/search-measure/not-on-main.sh"
         self.runner.missing.add(f"{MAIN}:{path}")
         request = spec(builds=[build("head-script", "head", scripts=[{"path": path}]),
                                build("main-script", "main", scripts=[{"path": path}])])
         self.refused(request, f"{path} is absent from build commit {MAIN}")
-        self.assertEqual(self.runner.git[-2:], [["cat-file", "-e", f"{sha}:{path}"] for sha in (HEAD, MAIN)])
+        self.assertEqual(self.object_checks(), [["cat-file", "-e", f"{sha}^{{commit}}"] for sha in (HEAD, MAIN)]
+                         + [["cat-file", "-e", f"{sha}:{path}"] for sha in (HEAD, MAIN)])
+
+    def test_a_build_commit_the_tree_lacks_is_fetched_once_and_then_its_scripts_are_checked(self):
+        path = "scripts/search-measure/run_search.py"
+        unscripted = "c" * 40
+        self.runner.absent_commits.update((MAIN, unscripted))
+        request = spec(builds=[build("main-full", "main", scripts=[{"path": path}]),
+                               build("main-keywords", "main", scripts=[{"path": path}]),
+                               build("unscripted", unscripted)])
+        self.manifest(request)
+        held = ["cat-file", "-e", f"{MAIN}^{{commit}}"]
+        self.assertEqual(self.object_checks(), [held, ["fetch", "--no-tags", "--quiet", "origin", MAIN], held,
+                                                *[["cat-file", "-e", f"{MAIN}:{path}"]] * 2])
+
+    def test_a_build_commit_origin_does_not_give_is_refused_before_any_script_check(self):
+        path = "scripts/search-measure/run_search.py"
+        self.runner.absent_commits.add(MAIN)
+        self.runner.unfetchable.add(MAIN)
+        request = spec(builds=[build("head-script", "head", scripts=[{"path": path}]),
+                               build("main-script", "main", scripts=[{"path": path}])])
+        self.refused(request, f"main-script: build commit {MAIN} is not in the tool tree, and origin did not give it")
+        held = ["cat-file", "-e", f"{MAIN}^{{commit}}"]
+        self.assertEqual(self.object_checks(), [["cat-file", "-e", f"{HEAD}^{{commit}}"], held,
+                                                ["fetch", "--no-tags", "--quiet", "origin", MAIN], held])
 
     def test_a_script_that_starts_a_server_beside_a_dev_sign_in_build_is_refused(self):
         script = {"path": "scripts/example.sh", "starts_server": True}
