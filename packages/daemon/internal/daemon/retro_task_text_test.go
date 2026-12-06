@@ -50,7 +50,11 @@ func (r *ownerStepsRig) releaseIdlePod(c *stepClaimant) {
 	c.waitState(supervise.StateIdle)
 	architect := r.worker(claim.RoleArchitect)
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "nothing of "+r.key+" on its way before its pod's release", func() bool {
-		return r.unfinishedRows(record.OutboxKindSupervise) == 0 && r.d.claim(c.token).Pending == nil && r.d.claim(architect.token).Pending == nil
+		if r.unfinishedRows(record.OutboxKindSupervise) != 0 {
+			return false
+		}
+		claims := r.d.claims()
+		return listedClaim(t, claims, c.token).Pending == nil && listedClaim(t, claims, architect.token).Pending == nil
 	})
 	architect.awaitAlone(architect.workedAlone())
 	delete(r.claims, c.token)

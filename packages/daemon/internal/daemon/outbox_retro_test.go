@@ -88,7 +88,9 @@ type retroOutboxRig struct {
 
 // newRetroOutboxRig records issues, the first of them the root of their tree, and builds the rig
 // over them. handlers are what the runner applies the facts of its rows through, beside the
-// rig's own record of every such fact (retroOutboxRig.facts).
+// rig's own record of every such fact (retroOutboxRig.facts). The supervisor's callbacks are the
+// daemon's own (workflowRuntime), as the daemon wires them, the send-time read of a held task's
+// text among them (Deps.TaskText), so a send in the rig rewrites a task as production's does.
 func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.Handler) *retroOutboxRig {
 	t.Helper()
 	ctx := context.Background()
@@ -100,11 +102,13 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 	st := outboxTreeStore(t, pool, issues[0].Tree)
 	rt := fake.NewRuntime()
 	sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+	answers := &workflowRuntime{pool: pool, records: records}
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-		RootHears:            (&workflowRuntime{pool: pool, records: records}).rootHears,
-		RetroWakeHolds:       (&workflowRuntime{pool: pool, records: records}).retroWakeHolds,
-		RetroAfterCloseHolds: (&workflowRuntime{pool: pool, records: records}).retroAfterCloseHolds,
+		RootHears:            answers.rootHears,
+		RetroWakeHolds:       answers.retroWakeHolds,
+		RetroAfterCloseHolds: answers.retroAfterCloseHolds,
+		TaskText:             answers.taskText,
 		Limits:               supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:             supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:       24,

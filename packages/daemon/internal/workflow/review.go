@@ -2068,7 +2068,8 @@ func taskSentence(w Walk) string {
 // The round that tells also prompts the agents of the task (capAgents, CapPrompt,
 // record.CapPrompt), under the same mark and in the same transaction as the notice, so a conflict
 // round prompts nobody, and neither does a later round at the same cap. The notice names whom the
-// prompt went to and who writes the patch, from that prompt (PRBlockedNotice).
+// prompt went to, and the notice and the message name who writes the patch, each from that prompt
+// (PRBlockedNotice, capPrompted), so the prompt's one list of writers is the list all three give.
 //
 // Nothing here holds the move back: the transition starts the next role whatever the counts read. A write that fails is still an error of the move's transaction, as
 // every other write of that transaction is, and is returned rather than swallowed.
@@ -2112,11 +2113,11 @@ func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 			message += fmt.Sprintf(" %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s.",
 				issue.Key, openChildNames(waitingOn))
 		}
-		message += capPrompted(w, agents)
+		prompt := CapPrompt(issue.Key, task, e.cfg.ReviewRoundCap, counted, agents)
+		message += capPrompted(w, agents, prompt.Writers)
 		if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: message + taskSentence(w)}); err != nil {
 			return err
 		}
-		prompt := CapPrompt(issue.Key, task, e.cfg.ReviewRoundCap, counted, agents)
 		blocked := PRBlockedNotice(issue.Key, noticeTask(w), e.cfg.ReviewRoundCap, counted, counts.ConflictRounds, prompt)
 		if len(waitingOn) > 0 {
 			blocked.Children = openChildFacts(waitingOn)
@@ -2197,24 +2198,25 @@ func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // capPromptTypes are the types of the steps whose agents the review round cap prompts (capAgents).
 var capPromptTypes = []plan.Type{plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
 
-// capWriters names the agents of agents whose step has the type implementation, each by its role:
-// the agents that write the task's patch, a deployment's own role of that type included. A round
-// the cap counts returns the work to such a step (returnOf), so a task the cap prompts has one;
-// where its agent's claim could not be named (capAgents), the step is named by its type.
-func capWriters(agents []CapAgent) string {
-	var writers []string
-	for _, to := range agents {
-		if to.Type == plan.TypeImplementation {
-			writers = append(writers, "the "+string(to.Role))
-		}
-	}
+// capWriters names writers, the roles of the task's implementation steps among the agents the cap
+// prompted (capWriterRoles), each as "the <role>". A round the cap counts returns the work to such a
+// step (returnOf), so a task the cap prompts has one; where its agent's claim could not be named
+// (capAgents), the step is named by its type.
+func capWriters(writers []claim.Role) string {
 	if len(writers) == 0 {
 		return "the agent of the task's implementation step"
 	}
-	return listed(writers, "or")
+	named := make([]string, len(writers))
+	for i, role := range writers {
+		named[i] = "the " + string(role)
+	}
+	return listed(named, "or")
 }
 
-// capWriterRoles names the prompted implementation-step roles, in step order.
+// capWriterRoles is the role of each agent of agents whose step has the type implementation, in the
+// order of the steps: the agents that write the task's patch, a deployment's own role of that type
+// included. It is the one rule of who writes the patch: the cap's prompt and its notice carry these
+// roles (CapPrompt, PRBlockedNotice), and the cap's message names them (capWriters).
 func capWriterRoles(agents []CapAgent) []claim.Role {
 	var writers []claim.Role
 	for _, to := range agents {
@@ -2238,11 +2240,12 @@ func CapPrompt(issue, task string, value, counted int, agents []CapAgent) record
 }
 
 // capPrompted is the sentence the cap's message adds for agents, the agents of w's task it
-// prompted (CapPrompt), and "" where it prompted none. It names the task by the one rule the
-// message's own task sentence names it by (taskSentence): on a run with plan rows, which can hold
-// more than one task, and not on a run with none, which has no task to name. Each agent's prompt
-// names the task whatever the run (CapPrompt).
-func capPrompted(w Walk, agents []CapAgent) string {
+// prompted (CapPrompt), and "" where it prompted none, with writers, the roles among them that
+// write the patch, as the prompt carries them (record.CapPrompt.Writers, capWriterRoles). It names
+// the task by the one rule the message's own task sentence names it by (taskSentence): on a run
+// with plan rows, which can hold more than one task, and not on a run with none, which has no task
+// to name. Each agent's prompt names the task whatever the run (CapPrompt).
+func capPrompted(w Walk, agents []CapAgent, writers []claim.Role) string {
 	if len(agents) == 0 {
 		return ""
 	}
@@ -2255,5 +2258,5 @@ func capPrompted(w Walk, agents []CapAgent) string {
 		of = " of task " + w.Task
 	}
 	return fmt.Sprintf(" Legion prompted %s%s to agree on one list of every finding still open, which %s records on the issue and closes with one final patch.",
-		listed(named, "and"), of, capWriters(agents))
+		listed(named, "and"), of, capWriters(writers))
 }

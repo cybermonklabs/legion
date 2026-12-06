@@ -166,6 +166,13 @@ func roleMessagesSince(t *testing.T, pool *pgxpool.Pool, mark int64) []string {
 	if err != nil {
 		t.Fatalf("read the outbox rows queued since row %d: %v", mark, err)
 	}
+	return roleMessagesOf(t, queued)
+}
+
+// roleMessagesOf lists the recipient, urgency and complete record of each role message of queued
+// (roleMessagesSince), for a caller that reads queued once and inspects it again.
+func roleMessagesOf(t *testing.T, queued []heldRow) []string {
+	t.Helper()
 	told := []string{}
 	for _, message := range queuedOn[record.RoleMessage](queued) {
 		rec, err := message.Record()
@@ -980,11 +987,11 @@ func heldParentReaders() []heldParentReader {
 					t.Fatalf("conflicting read %d was refused: %+v", i+1, result.Refusal)
 				}
 			}
-			answers := roleMessagesSince(t, p.r.pool, mark)
 			queued, err := queuedSince(t.Context(), p.r.pool, mark)
 			if err != nil {
 				t.Fatal(err)
 			}
+			answers := roleMessagesOf(t, queued)
 			for _, message := range queuedOn[record.RoleMessage](queued) {
 				if message.Conflict == nil {
 					continue

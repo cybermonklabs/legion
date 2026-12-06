@@ -230,11 +230,7 @@ func (r *retroRig) readmits(t *testing.T, key string) {
 // mark is the id of the newest outbox row, 0 for none: every row a later fact writes is newer.
 func (r *retroRig) mark(t *testing.T) int64 {
 	t.Helper()
-	var id int64
-	if err := r.pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from outbox`).Scan(&id); err != nil {
-		t.Fatalf("read the newest outbox row: %v", err)
-	}
-	return id
+	return lastOutboxID(t, r.pool)
 }
 
 // closeOnChecks is what closes key once its merge stood it in verifying at run: the outbox's read

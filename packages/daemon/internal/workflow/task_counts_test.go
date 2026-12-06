@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -62,19 +61,12 @@ func TestAnIssueWithNoPlanRowsNamesNoTaskInItsCapNoticeOrHookPrompt(t *testing.T
 		reviewerRequestsChanges(t, pool, engine, round, headOne)
 	}
 
-	want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." +
-		" Legion prompted the implementer, the tester and the reviewer to agree on one list of every finding still open," +
-		" which the implementer records on the issue and closes with one final patch."
+	want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." + capPromptedOnDefault
 	assertCapNotice(t, pool, "LEGION-208", "", 0,
 		[]claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, []claim.Role{claim.RoleImplementer})
 	messages, _ := capPosts(t, pool)
 	if !sameStrings(messages, []string{want}) {
 		t.Fatalf("the cap's messages = %q, want the one message %q", messages, want)
-	}
-	for _, text := range messages {
-		if strings.Contains(text, "task") {
-			t.Fatalf("the cap's text %q names a task, want none: the issue has no plan rows", text)
-		}
 	}
 	prompts := hookPrompts(t, pool)
 	if len(prompts) != 3 {

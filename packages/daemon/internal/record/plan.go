@@ -1317,7 +1317,10 @@ func scanPlanVersion(row scanner, extra ...any) (PlanVersion, error) {
 	var givenBy string
 	var earlier []string
 	var document *string
-	if err := row.Scan(append([]any{&version.Issue, &generation, &version.Version, &version.Source, &version.ArtifactID, &givenBy, &version.GivenAt, &earlier, &document}, extra...)...); err != nil {
+	dest := make([]any, 0, 9+len(extra))
+	dest = append(dest, &version.Issue, &generation, &version.Version, &version.Source, &version.ArtifactID, &givenBy, &version.GivenAt, &earlier, &document)
+	dest = append(dest, extra...)
+	if err := row.Scan(dest...); err != nil {
 		return PlanVersion{}, err
 	}
 	version.Generation, version.GivenBy, version.GivenAt = uint64(generation), claim.Token(givenBy), version.GivenAt.UTC()
