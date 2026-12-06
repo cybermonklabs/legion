@@ -140,7 +140,10 @@ What a reading's cache gives, read from the cache alone (but for job logs):
       or ceil((bound + 1.5 x longest) / 60) where it does other work too, at least 2; where that
       does not fit below the job's limit less 1, smaller bounds down to the least of its BOUNDS row,
       since no job's limit rises; below that least the step is named for the architect. A step
-      that runs install-frozen-bun.sh takes the bound 2 x (B + 5) + 10 s of its site's B, the
+      that runs its window once per item takes one window per item: pull-test-images 120 s for
+      each image its consts and images inputs name, a registry read 120 s for each read its
+      script or its loop makes. A step that runs install-frozen-bun.sh takes the bound
+      2 x (B + 5) + 10 s of its site's B, the
       larger of 90 s and 1.5 times the nearest-rank 99th percentile of the site's successful
       installs in the 7-day reading (each through ALIASES), rounded up to 5 s, or 90 s where it
       has none; FROZEN_BUN_KEPT's two sites keep #6900's B. A continue-on-error install's sample
@@ -267,6 +270,7 @@ from workflow_paths import (  # noqa: E402
     shell_lines,
     shell_parts,
 )
+from ci_images import BUILT, UPSTREAM, row_kind, upstream_parts  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # The dispositions' rules and the bounded-attempt table (BOUNDS)
@@ -429,7 +433,8 @@ def _fetch_action(what: str, *fetches: tuple[tuple[str, ...], str]) -> dict[str,
 # entry may also name the `--max-time` of each ci_tools_curl ladder it takes as "ladders". match_bound sizes a
 # derived entry from its ladders, takes any entry's ladders under the CI_TOOLS_RETRY_WINDOW its step sets, and the
 # longest of them as one fetch's bound (D15). install-frozen-bun.sh gives a formula of its B instead, and
-# ci-ok-hold.sh's bound is read from its step's env (hold_bound).
+# ci-ok-hold.sh's bound is read from its step's env (hold_bound). A row of "window" gives one item's window instead,
+# which match_bound takes once for each item its step runs it for (pull_images, _READ_COUNTS).
 BOUNDS: dict[str, dict[str, Any]] = {
     "install-frozen-bun.sh": {
         "kind": "command",
@@ -487,22 +492,21 @@ BOUNDS: dict[str, dict[str, Any]] = {
         "note": "go-install-archive.sh (ci_tools_curl): listing (130 + 15 s) + archive (130 + 45 s) + sha256/tar unpack",
     },
     # A registry read's attempts and an image's pulls carry no bound of their own, so no window smaller than theirs
-    # is shown to keep a second attempt: their least is their bound.
+    # is shown to keep a second attempt: a step's least is its whole bound, one window for each read it makes
+    # (_READ_COUNTS) or each image it pulls (pull_images), and where that does not fit, one item's window is one
+    # fetch's bound (D15).
     "registry-read": {
         "kind": "command",
-        "bound_seconds": 120,
-        "min_seconds": 120,
+        "window": 120,
         "case": "other work",
         "note": "registry read (120 s ladder window) + surrounding step work",
     },
-    # pull-test-images.sh pulls an image again after waits of 5, 10, 20, 40, then 40 s while a
-    # wait still ends within 120 s of that image's first pull, so its last pull starts before 120 s.
+    # pull-test-images.sh pulls an image again after waits of 5, 10, 20, 40, then 40 s while a wait still ends within
+    # 120 s of that image's first pull, so its last pull starts before 120 s; it starts that window anew for each image.
     "pull-test-images": {
         "kind": "action",
-        "bound_seconds": 120,
-        "min_seconds": 120,
+        "window": 120,
         "case": "other work",
-        "note": "pull-test-images.sh: waits of 5, 10, 20, 40 s within 120 s of an image's first pull + the pulls",
     },
     # build-dispatch-build.sh runs install-frozen-bun.sh 90 in the archive of the commit it builds, beside the
     # build itself; its --resolve builds and installs nothing. 90 s is the proved B, so its least is its bound.
@@ -735,6 +739,114 @@ _READ_LADDERS: dict[str, Callable[[], tuple[int, ...]]] = {
     "ci-tools-proof.sh stage": stage_ladders,
 }
 
+# The `images:` lines of pull-test-images that are an expression their step resolves only when it runs, by that
+# expression, each with the file whose FROM lines it stands for at the head. ci-job-envoy-smoke.yaml's step "Read the
+# smoke image's base images" writes the output steps.base-images.outputs.images names: one line for each line of that
+# Dockerfile whose first word is FROM (dockerfile_froms).
+PULL_IMAGES_FROM: dict[str, str] = {
+    "steps.base-images.outputs.images": "packages/envoy/docker/Dockerfile",
+}
+
+
+@functools.cache
+def dockerfile_froms(path: str) -> tuple[str, ...]:
+    """The images the step that writes a PULL_IMAGES_FROM expression prints from a file beside this script, as its awk
+    reads that file: the second word of each line whose first word is FROM, each repeat kept, and none for a FROM line
+    with no second word, whose empty line pull-test-images.sh skips. Its awk also puts in each ARG's default, which
+    changes no count."""
+    text = (Path(__file__).resolve().parents[2] / path).read_text(encoding="utf-8")
+    return tuple(words[1] for words in map(str.split, text.splitlines()) if len(words) > 1 and words[0] == "FROM")
+
+
+def pull_images(inputs: dict[str, Any] | None, each: int) -> tuple[int, str]:
+    """The images pull-test-images.sh pulls for a step's `with:` map, each in a window of `each` seconds of its own,
+    and the note that names them, counted as the script counts them: each line of its `consts:` that names a file and
+    each line of its `images:` that is not blank, a repeat pulled again, and for an `images:` line that is a
+    PULL_IMAGES_FROM expression, the FROM lines of its file (dockerfile_froms). ValueError for a line of either that
+    holds any other expression, whose images are known only when the step runs."""
+    counts = {"consts": 0, "images": 0}
+    resolved: list[str] = []
+    for key in counts:
+        for line in str((inputs or {}).get(key) or "").splitlines():
+            if "${{" not in line:
+                if line.split():
+                    counts[key] += 1
+                continue
+            expr = _EXPR_RE.match(line.strip())
+            path = PULL_IMAGES_FROM.get(expr.group(1)) if expr and key == "images" else None
+            if path is None:
+                raise ValueError(f"pull-test-images: the line {line.strip()!r} of its {key} input holds an expression "
+                                 f"no row of PULL_IMAGES_FROM resolves, so how many images it pulls, each in a {each}-s "
+                                 f"window of its own, is known only when it runs: add the row of what it stands for")
+            froms = dockerfile_froms(path)
+            counts[key] += len(froms)
+            resolved.append(f"{expr.group(1)} is the {len(froms)} FROM lines of {path}")
+    total = sum(counts.values())
+    named = f"{counts['consts']} of its consts and {counts['images']} of its images" + (
+        f" ({'; '.join(resolved)})" if resolved else "")
+    return total, (f"pull-test-images.sh: {total} image{'' if total == 1 else 's'} x {each} s, {named}, each pulled "
+                   f"again after waits of 5, 10, 20, 40 s within {each} s of its first pull, + the pulls")
+
+
+@functools.cache
+def _ci_image_rows() -> tuple[tuple[str, str], ...]:
+    """The kind and the source of each row of the .github/ci-images.yaml beside this script that ci_images.row_kind
+    reads, the one reader of a row's kind that mirror-ci-images.sh and check-ci-images.sh share; neither reads the
+    registry for any other row."""
+    doc = _load_yaml_file(Path(__file__).resolve().parents[2] / ".github/ci-images.yaml")
+    rows = doc.get("images") if isinstance(doc, dict) else None
+    return tuple(kind for kind in map(row_kind, rows if isinstance(rows, list) else []) if kind is not None)
+
+
+def mirror_image_reads(each: int) -> tuple[int, str]:
+    """mirror-ci-images.sh's registry reads, each in a window of its own (gh-read.sh's registry_read), for the rows of
+    the .github/ci-images.yaml beside this script, and the note that counts them: for each row it copies (upstream),
+    the read of its tag's digest and the same read again after the copy (--after-write), and for each library/golang
+    row whose upstream names a tag, the read of its config too (check_go); none for a row this repository builds."""
+    copied = [source for kind, source in _ci_image_rows() if kind == UPSTREAM]
+    # The script's claimed_go: the Go a library/golang row's tag names, the part of the tag before its first hyphen.
+    golang = sum(1 for _, repository, tag, _ in map(upstream_parts, copied)
+                 if repository == "library/golang" and tag.partition("-")[0])
+    reads = 2 * len(copied) + golang
+    return reads, (f"mirror-ci-images.sh: {reads} registry reads x {each} s, the digest of each of the {len(copied)} "
+                   f"rows of .github/ci-images.yaml it copies and that digest again after the copy, and the config of "
+                   f"its {golang} library/golang row(s), + the copies")
+
+
+def package_check_reads(each: int) -> tuple[int, str]:
+    """`check-ci-images.sh package`'s registry reads, each in a window of its own (its registry_read_py), for the rows
+    of the .github/ci-images.yaml beside this script, and the note that counts them: the pull token, the manifest HEAD
+    of each row, and the config of each row this repository builds (built), whose label it reads."""
+    rows = _ci_image_rows()
+    built = sum(1 for kind, _ in rows if kind == BUILT)
+    reads = 1 + len(rows) + built
+    return reads, (f"check-ci-images.sh package: {reads} registry reads x {each} s, the pull token, the manifest HEAD "
+                   f"of each of the {len(rows)} rows of .github/ci-images.yaml, and the config of its {built} built "
+                   f"row(s)")
+
+
+def candidate_reads(legs: list[dict[str, Any]] | None, each: int) -> tuple[int, str]:
+    """The archives image-candidate.yaml's "Push the candidate" reads back, each in a window of its own, and the note
+    that counts them: it refuses unless it holds as many as its job's env LEGS, the `legs` of its matrix row, so the
+    largest `legs` of the rows it runs on. ValueError where none of them names a whole number."""
+    counts = [n for n in (_parse_int(leg.get("legs")) for leg in legs or []) if n is not None]
+    if not counts:
+        raise ValueError(f"its run reads back as many archives as its matrix row's legs, each in a {each}-s window of "
+                         f"its own, and no row it runs on names a whole number of legs")
+    return max(counts), (f"Push the candidate: {max(counts)} archive{'' if max(counts) == 1 else 's'} x {each} s, the "
+                         f"largest legs of its job's matrix rows, each read back within {each} s, + the pushes")
+
+
+# The registry-read steps whose run reads once per item, each read in a window of its own, by the text that names
+# them, each with the count of its reads and the note that counts them, from the matrix legs the step runs on and one
+# read's window. Any other registry-read step makes one read.
+_READ_COUNTS: tuple[tuple[re.Pattern[str], Callable[[list[dict[str, Any]] | None, int], tuple[int, str]]], ...] = (
+    (re.compile(r"\bmirror-ci-images\.sh\b"), lambda legs, each: mirror_image_reads(each)),
+    (re.compile(r"\bcheck-ci-images\.sh\s+package\b"), lambda legs, each: package_check_reads(each)),
+    # image-candidate.yaml's "Push the candidate", whose job's env sets LEGS to its matrix row's legs.
+    (re.compile(r'"\$\{#archives\[@\]\}"\s+-ne\s+"\$LEGS"'), candidate_reads),
+)
+
 
 def _frozen_bun_bound(b: int, case: str, note: str = "") -> BoundSpec:
     entry = BOUNDS["install-frozen-bun.sh"]
@@ -743,12 +855,16 @@ def _frozen_bun_bound(b: int, case: str, note: str = "") -> BoundSpec:
                      attempt_bound=b)
 
 
-def match_bound(uses: str, run: str, inputs: dict[str, Any] | None = None, env: Any = None) -> BoundSpec | None:
+def match_bound(uses: str, run: str, inputs: dict[str, Any] | None = None, env: Any = None,
+                legs: list[dict[str, Any]] | None = None) -> BoundSpec | None:
     """The BoundSpec of a step that uses a BOUNDS action (with `inputs`, its `with:` map) or runs a BOUNDS command;
     None for any other step. A row of ladders alone takes them under the CI_TOOLS_RETRY_WINDOW `env`, its `env:`
-    map, sets (step_window)."""
+    map, sets (step_window). A row of a "window" takes it once for each item the step runs it for: each image it
+    pulls (pull_images), or each registry read it makes (_READ_COUNTS, by `legs`, the matrix legs it runs on).
+    ValueError where those items are known only when the step runs."""
     m_local = LOCAL_ACTION.match(uses.strip())
     name: str | None = None
+    joined = ""
     if m_local:
         name = m_local.group(1)
         if name == "install-model-tools" and str((inputs or {}).get("java", "")).strip().lower() == "true":
@@ -792,6 +908,17 @@ def match_bound(uses: str, run: str, inputs: dict[str, Any] | None = None, env: 
         return BoundSpec(name=name, bound_seconds=sum(reads), case=entry["case"], min_seconds=sum(reads),
                          note=f"{len(reads)} registry read(s), each started within its window "
                               f"({' + '.join(f'{w} s' for w in reads)}) + surrounding step work")
+    if "window" in entry:
+        each = int(entry["window"])
+        if name == "pull-test-images":
+            items, note = pull_images(inputs, each)
+        else:
+            items, note = next((count(legs, each) for pattern, count in _READ_COUNTS if pattern.search(joined)),
+                               (1, entry["note"]))
+        # Each item keeps a second attempt only in the whole window of its own, so the least bound is all of them;
+        # where that does not fit, one item's window is one fetch's bound (D15).
+        return BoundSpec(name=name, bound_seconds=items * each, case=entry["case"], note=note,
+                         min_seconds=items * each, one_fetch=each)
     return BoundSpec(name=name, bound_seconds=int(entry["bound_seconds"]), case=entry["case"], note=entry["note"],
                      min_seconds=int(entry["min_seconds"]), one_fetch=one_fetch)
 
@@ -1605,7 +1732,11 @@ def inventory_steps(root: Path) -> list[StepRecord]:
                     job_lims = [360]
 
                 with_map = step.get("with")
-                bound = match_bound(uses, run, with_map if isinstance(with_map, dict) else None, step.get("env"))
+                try:
+                    bound = match_bound(uses, run, with_map if isinstance(with_map, dict) else None, step.get("env"),
+                                        app_legs)
+                except ValueError as exc:
+                    raise ValueError(f"{rel_wf}#{job_id} step {idx} ({dname}): {exc}") from exc
                 raw_step_timeout = step.get("timeout-minutes")
                 step_lims, step_status = _resolve_timeout(raw_step_timeout, app_legs)
                 if step_status == "resolved" and step_lims:

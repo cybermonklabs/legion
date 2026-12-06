@@ -602,8 +602,7 @@ ci_tools__tempfile() {
 # `--max-time` bounds one attempt, and `--retry-max-time` bounds when curl may still decide on a
 # new attempt, not when that attempt ends: against a source that refused at once, curl 8.14.1
 # started its last attempt at about 127 s (`.github/scripts/step-limits.py#LADDER_NEW_ATTEMPTS`),
-# and that attempt runs to its `--max-time`. Self-contained so `export -f ci_tools_curl` needs no
-# second helper.
+# and that attempt runs to its `--max-time`.
 # The window is 120 s unless the step sets CI_TOOLS_RETRY_WINDOW, a whole number of seconds from
 # 30 to 120, which a step whose job's limit leaves no room for the whole window sets shorter
 # (`.github/ci-notes/step-limits.md#the-reading`); `.github/scripts/step-limits.py#ladder` sizes

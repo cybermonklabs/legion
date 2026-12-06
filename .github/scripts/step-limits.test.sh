@@ -2055,8 +2055,9 @@ check "the wrapper's row at the head is 4, its 86-s run beside it" \
 
 echo "case: a bounded step with other work adds 1.5 times its longest run"
 check "install-omp, 120 + 60 s and 31 s, gives 4" "$(is "$(calc 'sl.bounded_limit(180, "other work", 31, 360).final')" 4)"
-check "install-zsh, 2 x 22 s and 34 s, gives 2" "$(is "$(calc 'sl.bounded_limit(44, "other work", 34, 360).final')" 2)"
-check "the arithmetic it prints" "$(is "$(calc 'sl.bounded_limit(44, "other work", 34, 360).arithmetic')" "44 s + 1.5 × 34 s")"
+check "install-zsh, 2 ladders of 140 s and 34 s, gives 6" "$(is "$(calc 'sl.bounded_limit(280, "other work", 34, 360).final')" 6)"
+check "the arithmetic it prints" "$(is "$(calc 'sl.bounded_limit(280, "other work", 34, 360).arithmetic')" "280 s + 1.5 × 34 s")"
+check "install-zsh's row of BOUNDS is those two ladders" "$(is "$(calc 'sl.BOUNDS["install-zsh"]["bound_seconds"]')" 280)"
 
 echo "case: a step that runs only a command that bounds its own run takes that bound alone"
 check "ci-filters-generate.sh: 300 s for both trees, killed 15 s later, and the base's fetch, 175 s killed 5 s later" \
@@ -2378,5 +2379,110 @@ reading_tool "$fixtures/heads/$h_merge" read --end "$t0" --days 7 --cache "$work
   --files ci-job-tool-fallback-arm.yaml --runs "$work/runs-bad.txt"
 check "read --runs refuses a line that is no run id: it exits 2, names the line and makes no API call" \
   "$(is "$status|$gh_calls|$(contains "$(<"$work/stderr")" "runs-bad\.txt:2: 'not-a-run' is no run id$")" '2||true')"
+
+echo "case: a step that runs its window once per item takes one window per item"
+# pull-test-images.sh pulls each image in a 120-s window of its own: one image for each consts line
+# that names a file and each images line that is not blank, as the script counts them. Each image
+# keeps its second pull only in its own window, so the least bound is the whole bound, and one
+# image's window is one fetch's (D15).
+root=$(fixture pull-images)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Pulls
+on: push
+jobs:
+  three:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: ./.github/actions/pull-test-images
+        timeout-minutes: 9
+        with:
+          consts: |
+            pkg/one.go Image
+
+            pkg/two.go Image
+          images: registry.example/three@sha256:0000
+  one:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: ./.github/actions/pull-test-images
+        timeout-minutes: 5
+        with:
+          images: |
+            registry.example/one@sha256:0000
+
+YAML
+pull_bound() { calc "[(r.bound.bound_seconds, r.bound.min_seconds, r.bound.one_fetch) for r in sl.inventory_steps(sl.Path('$root')) if r.job_id == '$1']"; }
+check "three images, two consts lines beside a blank one and an images line, take 3 x 120 s, all of it their least, one image's 120 s one fetch's" \
+  "$(is "$(pull_bound three)" "[(360, 360, 120)]")"
+check "one image takes 120 s" "$(is "$(pull_bound one)" "[(120, 120, 120)]")"
+# Push the candidate reads each archive back in a 120-s window of its own, and refuses unless it
+# holds as many archives as its row's legs.
+root=$(fixture candidate-legs)
+cp "$repo_root/.github/workflows/image-candidate.yaml" "$root/.github/workflows/"
+candidate_bound() { calc "[r.bound.bound_seconds for r in sl.inventory_steps(sl.Path('$root')) if r.display_name == 'Push the candidate']"; }
+check "Push the candidate, each row of its job naming legs: 2, takes 2 x 120 s" "$(is "$(candidate_bound)" "[240]")"
+sed -i '0,/^            legs: 2$/s//            legs: 3/' "$root/.github/workflows/image-candidate.yaml"
+check "and with one row of legs: 3, the largest, 3 x 120 s" "$(is "$(candidate_bound)" "[360]")"
+
+echo "case: on the real tree, a pull step takes a window for each image it names, the smoke image's base images read from their Dockerfile"
+# The natslive job's pull names five images, each a consts line. The smoke job's names HubImage and
+# the output of its base-images step, one image for each FROM of packages/envoy/docker/Dockerfile,
+# which that step's own awk counts here.
+froms=$(cd "$repo_root/packages/envoy" && awk '$1 == "FROM" && $2 != "" { n++ } END { print n + 0 }' docker/Dockerfile)
+real_pulls=$(calc "sorted((r.job_id, r.bound.bound_seconds) for r in sl.inventory_steps(sl.Path('$repo_root')) if r.bound and r.bound.name == 'pull-test-images' and (r.workflow, r.job_id) in (('.github/workflows/ci-job-envoy-go.yaml', 'envoy-go-natslive'), ('.github/workflows/ci-job-envoy-smoke.yaml', 'envoy-smoke')))")
+check "the natslive job's pull of five images takes 600 s, and the smoke job's of HubImage and $froms FROM images $(( (1 + froms) * 120 )) s" \
+  "$(is "$real_pulls" "[('envoy-go-natslive', 600), ('envoy-smoke', $(( (1 + froms) * 120 )))]")"
+
+echo "case: a pull step whose images line is an expression no table resolves fails loudly, naming the step"
+# Its images are known only when it runs, so no bound of all its pulls can be read.
+root=$(fixture pull-unresolved)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Pulls
+on: push
+jobs:
+  leg-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Pull the leg's image
+        uses: ./.github/actions/pull-test-images
+        timeout-minutes: 5
+        with:
+          images: ${{ matrix.image }}
+YAML
+run_tool "$root" list
+check "list exits 1" "$(is "$status" 1)"
+check "and names the step and its line, which no row of PULL_IMAGES_FROM resolves" \
+  "$(contains "$out" "^ValueError: \.github/workflows/ci\.yaml#leg-image step 1 (Pull the leg's image): pull-test-images: the line '\${{ matrix\.image }}' of its images input holds an expression no row of PULL_IMAGES_FROM resolves")"
+
+echo "case: the ci-images steps take a window for each registry read their scripts make for each row, and one read's under D15"
+ci_reads=$(with_sl "$repo_root/.github/ci-images.yaml" <<'PY'
+import sys
+
+import yaml
+
+rows = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["images"]
+copied = [row["upstream"] for row in rows if "upstream" in row]
+golang = sum(1 for upstream in copied
+             if sl.upstream_parts(upstream)[1] == "library/golang" and sl.upstream_parts(upstream)[2])
+built = sum(1 for row in rows if "built" in row)
+mirror = sl.match_bound("", ".github/scripts/mirror-ci-images.sh")
+package = sl.match_bound("", ".github/scripts/check-ci-images.sh package")
+print(mirror.bound_seconds == 120 * (2 * len(copied) + golang) == mirror.min_seconds and mirror.one_fetch == 120)
+print(package.bound_seconds == 120 * (1 + len(rows) + built) == package.min_seconds and package.one_fetch == 120)
+print(sl.bounded_limit(mirror.bound_seconds, mirror.case, 277, 25, None, None, mirror.min_seconds, mirror.one_fetch).final,
+      sl.bounded_limit(package.bound_seconds, package.case, 58, 25, None, None, package.min_seconds,
+                       package.one_fetch).final,
+      mirror.least_minutes(25), package.least_minutes(25))
+PY
+)
+check "mirror-ci-images.sh: two reads of each row it copies, and a third of a library/golang row's config" \
+  "$(is "$(sed -n 1p <<<"$ci_reads")" True)"
+check "check-ci-images.sh package: the token, each row's manifest, and each built row's config" \
+  "$(is "$(sed -n 2p <<<"$ci_reads")" True)"
+check "neither fits its 25-minute job, so each takes one read's 120 s and its run (D15): 9 and 4 minutes, which check holds at 2" \
+  "$(is "$(sed -n 3p <<<"$ci_reads")" "9 4 2 2")"
 
 summary "step-limits.py"

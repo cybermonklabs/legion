@@ -9,6 +9,7 @@ Each workflow file whose step limits this file derives names it once, in a `# wh
 
 Each step that installs or downloads something has a time limit of its own, at least 1 minute below the smallest limit of its job (a matrix leg's own where legs differ, else the job's `timeout-minutes`, else GitHub's 360), so that a fetch that hangs fails its own step and not its whole job.
 A step that bounds its own attempts, or its own run, takes the limit of its bound, the time its attempts and the grace of each can take, in whole minutes rounded up, and at least 2 minutes (`.github/scripts/step-limits.py#BOUNDS` holds each bound).
+A step that runs its window once per item takes one window per item, 120 s for each image pull-test-images pulls and for each registry read its script or its loop makes, and where those windows do not fit, one item's window is its one fetch (D15, below).
 Where the step runs its bounded command and nothing else, its limit is its bound alone.
 Where the step does other work beside it, its limit adds 1.5 times the step's own longest successful run to the bound, which the reading gives.
 No job's limit rises for a step.
