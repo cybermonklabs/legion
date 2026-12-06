@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  Booting a new release over a live Dispatch database no longer locks `server_processes` for the
+  reference-excerpt registration. Migration `20261205112557_reference_excerpt_owed` previously
+  ran `alter table server_processes add column excerpts_owed_by_document`, which requested
+  `ACCESS EXCLUSIVE` on `server_processes` behind every page read and document transaction. It now
+  creates a separate key-only table, `server_process_excerpts_owed_by_document (instance uuid
+  primary key)`, with no foreign key to `server_processes`, taking no lock on any existing table.
+  Server admission writes both rows in one transaction, and deregistration and prune delete both
+  atomically.
+
+  Migration `20261206134926_server_process_excerpts_owed_by_document` creates the registration
+  table empty (`create table if not exists`) for databases that already applied the replaced text
+  of `20261205112557`, leaving the unused `server_processes.excerpts_owed_by_document` column in
+  place with no backfill. Both migrations carry `select 0` censuses. During a mixed roll beside
+  an earlier build, or beside a build that registered only the column, a version that owes its
+  document still falls back to setting each mention row null.
+time: 2026-12-06T14:07:04Z
+custom:
+    Issue: excerpt-registration-lock

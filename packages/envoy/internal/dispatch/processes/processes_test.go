@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -329,14 +330,12 @@ func TestARowAtTheDefaultsPredatesTheFleetColumns(t *testing.T) {
 }
 
 // ExcerptsOwedByRow answers whether a live process's build reads a document's owed excerpts from
-// its refs rows alone: one whose row a build before migration 20261205112557 wrote, which names no
-// excerpts_owed_by_document and so holds null. A process of this build, which registers
-// ExcerptsOwedByDocument, leaves it false, and so does a row of the release before whose heartbeat
-// has lapsed; a live row of the release before makes it true.
+// its refs rows alone: one that registers no row in server_process_excerpts_owed_by_document. A
+// process of this build, which writes that row in admit, leaves it false, and so does a row of an
+// earlier build whose heartbeat has lapsed; a live row of an earlier build makes it true.
 //
-// Negative control: with selectExcerptsOwedByRow reading excerpts_owed_by_document = false rather
-// than is not true, the release before's live row, which holds null, is not counted and the answer
-// stays false; with it reading no heartbeat, the lapsed row makes it true.
+// Negative control: with selectExcerptsOwedByRow omitting the not-exists check or heartbeat window,
+// either the earlier build's live row is missed or the lapsed row makes it true.
 func TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -358,8 +357,8 @@ func TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive(
 			t.Errorf("ExcerptsOwedByRow with %s = %t, want %t", fleet, byRow, want)
 		}
 	}
-	// insertReleaseBefore writes a row as the release before's registration writes it, with no
-	// excerpts_owed_by_document, its heartbeat age before the database's now().
+	// insertReleaseBefore writes a row as an earlier build's registration writes it, with no row
+	// in server_process_excerpts_owed_by_document, its heartbeat age before the database's now().
 	insertReleaseBefore := func(age time.Duration) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, `
@@ -427,6 +426,9 @@ func TestDeregisterDeletesTheRow(t *testing.T) {
 	if rowExists(t, database, registration.ID) {
 		t.Error("the deregistered process's row is still in the registry")
 	}
+	if processestest.RegistrationRowExists(t, database, registration.ID) {
+		t.Error("the deregistered process's registration row is still in server_process_excerpts_owed_by_document")
+	}
 	if got := liveIDs(t, database); len(got) != 0 {
 		t.Errorf("live = %v after the only process deregistered, want none", got)
 	}
@@ -464,11 +466,20 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	if processestest.RegistrationRowExists(t, database, old.ID) {
+		t.Error("the prune loop left the pruned process's row in server_process_excerpts_owed_by_document")
+	}
 	if !rowExists(t, database, recent.ID) {
 		t.Error("the prune loop deleted a row whose heartbeat is nine minutes old")
 	}
+	if !processestest.RegistrationRowExists(t, database, recent.ID) {
+		t.Error("the prune loop deleted the registration row of a process whose heartbeat is nine minutes old")
+	}
 	if !rowExists(t, database, live.ID) {
 		t.Error("the prune loop deleted a live process's row")
+	}
+	if !processestest.RegistrationRowExists(t, database, live.ID) {
+		t.Error("the prune loop deleted a live process's registration row")
 	}
 }
 
@@ -752,12 +763,18 @@ func lapse(t *testing.T, tx pgx.Tx, id string) {
 	}
 }
 
-// prunedRow deletes the row, as the prune loop does once its heartbeat is PruneAge old.
+// prunedRow deletes both rows of id, as the prune loop does once its heartbeat is PruneAge old.
 func prunedRow(t *testing.T, tx pgx.Tx, id string) {
 	t.Helper()
-	tag, err := tx.Exec(context.Background(), `delete from server_processes where instance = $1`, id)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("delete process %s's row: %v (%d rows)", id, err, tag.RowsAffected())
+	if err := deregister(context.Background(), tx, id); err != nil {
+		t.Fatalf("delete process %s's rows: %v", id, err)
+	}
+	var stillThere bool
+	if err := tx.QueryRow(context.Background(), `
+		select exists (select 1 from server_processes where instance = $1)
+			or exists (select 1 from server_process_excerpts_owed_by_document where instance = $1)`,
+		id).Scan(&stillThere); err != nil || stillThere {
+		t.Fatalf("process %s still has rows after prune delete: stillThere=%t err=%v", id, stillThere, err)
 	}
 }
 

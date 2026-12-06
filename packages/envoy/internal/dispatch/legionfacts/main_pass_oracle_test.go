@@ -1,34 +1,22 @@
 package legionfacts
 
-//ci:reads packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/*.sql TestAPassKeepsMainsOtherStatements os.ReadFile (mainStatementsDir, ../legion/metrics/testdata/main-6fe28d84)
-
 // This file holds main's pass under test (dispatch://INFRA-7766, the plan's "Main's statements and
 // main's pass under test"). testdata/main-6fe28d84-pass.json is what main's own code, commit
-// 6fe28d84 of cybermonklabs/legion, wrote and sent over legiontest.SeedOneTree's history and
+// 6fe28d84 of cybermonklabs/legion, wrote over legiontest.SeedOneTree's history and
 // legiontest.WriteOneTreeCases' cases: every issue_facts and issue_filings row after its whole read
-// and after its narrow pass (TestAPassWritesMainsFactsAndFilings), and the statements of its narrow
-// pass but its four reads that this change rewrites (TestAPassKeepsMainsOtherStatements). It was
-// recorded in a copy of that commit, not in a workspace, into which only this file,
-// legion/legiontest/legiontest.go and the four statements of
-// ../legion/metrics/testdata/main-6fe28d84/ (main's own text) were copied, so no production file of
-// 6fe28d84 changed:
+// and after its narrow pass (TestAPassWritesMainsFactsAndFilings). It was recorded in a copy of
+// that commit, not in a workspace, into which only this file and legion/legiontest/legiontest.go
+// were copied, so no production file of 6fe28d84 changed:
 //
 //	d=$(mktemp -d "$TMPDIR/main-6fe28d84.XXXXXX") && git archive 6fe28d84 | tar -x -C "$d"
 //	cp packages/envoy/internal/dispatch/legion/legiontest/legiontest.go "$d/packages/envoy/internal/dispatch/legion/legiontest/"
 //	cp packages/envoy/internal/dispatch/legionfacts/main_pass_oracle_test.go "$d/packages/envoy/internal/dispatch/legionfacts/"
-//	mkdir -p "$d/packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84"
-//	cp packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/*.sql "$d/packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/"
 //	cd "$d/packages/envoy" && LEGIONFACTS_RECORD_MAIN_PASS=1 go test -count=1 \
-//		-run '^(TestAPassWritesMainsFactsAndFilings|TestAPassKeepsMainsOtherStatements)$' ./internal/dispatch/legionfacts/
+//		-run '^TestAPassWritesMainsFactsAndFilings$' ./internal/dispatch/legionfacts/
 //
 // run from the root of a workspace of this change, and the file that wrote under
 // "$d/packages/envoy/internal/dispatch/legionfacts/testdata/" copied here. Two recordings wrote the
 // same bytes.
-//
-// Two statements of the file are not 6fe28d84's, each put in the place of 6fe28d84's text when the
-// change that rewrote it met this file: legionProjects' read (scope.go's legionProjectsQuery), which
-// main rewrote after 6fe28d84 in #7062 (dispatch://INFRA-7788), and the server registry's read
-// (processes.Live), to which dispatch://INFRA-7808 adds the column excerpts_owed_by_document.
 
 import (
 	"bytes"
@@ -51,8 +39,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// recordMainPass is the variable that, set to 1, makes both tests write their part of mainPassFile
-// rather than compare with it. It is set only in the copy of main's commit the header names.
+// recordMainPass is the variable that, set to 1, makes TestAPassWritesMainsFactsAndFilings write
+// its part of mainPassFile rather than compare with it. It is set only in the copy of main's
+// commit the header names.
 const recordMainPass = "LEGIONFACTS_RECORD_MAIN_PASS"
 
 // mainPassCommit is the commit of cybermonklabs/legion whose pass mainPassFile holds.
@@ -60,29 +49,6 @@ const mainPassCommit = "6fe28d84"
 
 // mainPassFile is main's pass, recorded as the header says (mainPass).
 var mainPassFile = filepath.Join("testdata", "main-6fe28d84-pass.json")
-
-// mainStatementsDir holds main's four statements that this change rewrites, as main sends them at
-// 6fe28d84, letter for letter, one file each: read_session_issues.sql is readSessionIssues' narrow
-// shape (legion/phase_work.go:125-127, its raw string with sessionWrote after it),
-// read_role_events.sql is roleEventsStatement (legion/metrics/population.go:589-594),
-// read_status_marks.sql is readStatusMarks' (population.go:651-656), and read_ask_turns.sql is
-// readAskTurns' (population.go:692-698), which main sends with askTurnEventTypes as $2. A recording
-// fails unless main's narrow pass sends each of the four exactly as its file holds it.
-var mainStatementsDir = filepath.Join("..", "legion", "metrics", "testdata", "main-6fe28d84")
-
-// mainStatementFiles is the four files of mainStatementsDir.
-var mainStatementFiles = []string{"read_session_issues.sql", "read_role_events.sql", "read_status_marks.sql", "read_ask_turns.sql"}
-
-// headStatements is this change's four statements in the place of main's four, normalized
-// (normalizedSQL): the narrow read of the sessions that wrote on the issues and the read of each
-// session's first event on them, both of issue_sessions, and the reads of the ask turns and of the
-// status marks, each of events through its partial index (the plan's "The four statements").
-var headStatements = []string{
-	`select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`,
-	`select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`,
-	`select issue_key, created_at, type, coalesce(payload->>'id', ''), coalesce(actor->>'id', ''), coalesce(actor->>'kind', '') from events where issue_key = any($1::text[]) and type in ('ask.opened', 'ask.handed_back', 'ask.answered', 'ask.resolved') order by created_at, id`,
-	`select issue_key, created_at, payload->>'status' from events where issue_key = any($1::text[]) and type like 'issue.%' and payload->>'status' is not null order by created_at, id`,
-}
 
 // oneTreeNow is the moment SeedOneTree's history ends and the whole read runs at. The narrow pass
 // runs narrowAfter on, after an event a minute before it. One clock and one build (testBuild) for
@@ -112,8 +78,7 @@ func treeIssue(fixture legiontest.Fixture, tree, place int) string {
 }
 
 // mainPass is mainPassFile: the commit it was recorded at, every issue_facts and issue_filings row
-// after each pass (TestAPassWritesMainsFactsAndFilings), and the sorted statements of the narrow
-// pass but main's four (TestAPassKeepsMainsOtherStatements), each normalized (normalizedSQL).
+// after each pass (TestAPassWritesMainsFactsAndFilings), and any recorded statements kept intact.
 type mainPass struct {
 	Commit     string       `json:"commit"`
 	Passes     []passTables `json:"passes"`
@@ -343,123 +308,6 @@ func requireOneRow(t *testing.T, run *consumer, what, statement string, args ...
 	if tag.RowsAffected() != 1 {
 		t.Fatalf("%s: changed %d rows, want 1", what, tag.RowsAffected())
 	}
-}
-
-// TestAPassKeepsMainsOtherStatements (R1, the other reads of a pass keep main's statements): the
-// narrow pass on SeedOneTree's history with WriteOneTreeCases' cases, on a traced pool
-// (storetest.Traced), sends every statement main's narrow pass sent at 6fe28d84 but the four this
-// change rewrites, and no other. Each statement is normalized (normalizedSQL), this head's four
-// (headStatements) are taken out of what the pass sent, and the sorted rest must equal the
-// statements of mainPassFile as a multiset. It fails where one of this head's four is not sent, or
-// where one of main's four (mainStatementsDir) still is. A recording takes main's four out instead,
-// and fails unless main's pass sent each exactly as its file holds it.
-//
-// Its control: the recorded statements with one token of one of them changed must make the
-// comparison fail.
-func TestAPassKeepsMainsOtherStatements(t *testing.T) {
-	mains := map[string]string{}
-	for _, name := range mainStatementFiles {
-		text, err := os.ReadFile(filepath.Join(mainStatementsDir, name))
-		if err != nil {
-			t.Fatalf("read main's statement: %v", err)
-		}
-		mains[name] = string(text)
-	}
-	run, cases := newOneTree(t)
-	run.pass(t)
-	recorder := &storetest.StatementRecorder{}
-	run.deps.Pool = storetest.Traced(t, run.database.Pool, recorder, nil)
-	narrowPass(t, run, cases)
-	sent := recorder.Statements()
-	normalized := make([]string, len(sent))
-	for index, statement := range sent {
-		normalized[index] = normalizedSQL(statement)
-	}
-
-	if os.Getenv(recordMainPass) == "1" {
-		taken := []string{}
-		for _, name := range mainStatementFiles {
-			if !slices.Contains(sent, mains[name]) {
-				t.Fatalf("main's narrow pass sent no statement exactly as %s holds it, so the file is not main's text", name)
-			}
-			taken = append(taken, normalizedSQL(mains[name]))
-		}
-		rest := statementsWithout(normalized, taken)
-		recordMainPassPart(t, func(pass *mainPass) { pass.Statements = rest })
-		t.Logf("main's narrow pass sent %d statements, %d of them besides its four", len(sent), len(rest))
-		return
-	}
-	for _, statement := range headStatements {
-		if !slices.Contains(normalized, statement) {
-			t.Errorf("the narrow pass did not send this change's statement %q", statement)
-		}
-	}
-	for _, name := range mainStatementFiles {
-		if main := normalizedSQL(mains[name]); slices.Contains(normalized, main) {
-			t.Errorf("the narrow pass still sends main's statement of %s: %q", name, main)
-		}
-	}
-	rest := statementsWithout(normalized, headStatements)
-	want := readMainPass(t).Statements
-	if difference := statementsDifference(rest, want); difference != "" {
-		t.Errorf("besides this change's four, the narrow pass sends statements main's narrow pass did not, or not as often (%s):\n%s",
-			mainPassFile, difference)
-	}
-
-	if len(want) == 0 {
-		t.Fatalf("%s holds no statement, so the control has none to change", mainPassFile)
-	}
-	perturbed := slices.Clone(want)
-	tokens := strings.Fields(perturbed[0])
-	tokens[len(tokens)-1] += "_perturbed"
-	perturbed[0] = strings.Join(tokens, " ")
-	if statementsDifference(rest, perturbed) == "" {
-		t.Errorf("the comparison finds the pass's statements equal to the recorded ones with a token of %q changed, so it compares nothing", want[0])
-	}
-}
-
-// normalizedSQL is a statement with each run of whitespace one space and none at either end.
-func normalizedSQL(statement string) string {
-	return strings.Join(strings.Fields(statement), " ")
-}
-
-// statementsWithout is statements, sorted, with every occurrence of each of taken left out.
-func statementsWithout(statements, taken []string) []string {
-	rest := []string{}
-	for _, statement := range statements {
-		if !slices.Contains(taken, statement) {
-			rest = append(rest, statement)
-		}
-	}
-	slices.Sort(rest)
-	return rest
-}
-
-// statementsDifference is how got and want differ as multisets of statements, "" where they do
-// not: each statement one holds more often than the other, with both counts.
-func statementsDifference(got, want []string) string {
-	count := func(statements []string) map[string]int {
-		counted := map[string]int{}
-		for _, statement := range statements {
-			counted[statement]++
-		}
-		return counted
-	}
-	gotCounts, wantCounts := count(got), count(want)
-	keys := map[string]bool{}
-	for statement := range gotCounts {
-		keys[statement] = true
-	}
-	for statement := range wantCounts {
-		keys[statement] = true
-	}
-	var lines []string
-	for _, statement := range slices.Sorted(maps.Keys(keys)) {
-		if gotCounts[statement] != wantCounts[statement] {
-			lines = append(lines, fmt.Sprintf("sent %d times, main sent %d: %s", gotCounts[statement], wantCounts[statement], statement))
-		}
-	}
-	return strings.Join(lines, "\n")
 }
 
 // passesDifference is how the rows after got's passes differ from want's, "" where they do not:

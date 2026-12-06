@@ -305,14 +305,26 @@ func liveProcess(t *testing.T, service *Service, commit string) func() {
 	t.Helper()
 	var instance string
 	if err := service.store.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol, excerpts_owed_by_document)
-		values (gen_random_uuid(), $1, '{fingerprint}', $2, $3, $4, true)
-		returning instance::text`,
+		with registered as (
+			insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol)
+			values (gen_random_uuid(), $1, '{fingerprint}', $2, $3, $4)
+			returning instance
+		), excerpt_mode as (
+			insert into server_process_excerpts_owed_by_document (instance)
+			select instance from registered
+		)
+		select instance::text from registered`,
 		commit, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&instance); err != nil {
 		t.Fatalf("add a live server process of build %q: %v", commit, err)
 	}
 	return func() {
-		if _, err := service.store.Pool.Exec(context.Background(), `delete from server_processes where instance = $1`, instance); err != nil {
+		if _, err := service.store.Pool.Exec(context.Background(), `
+			with removed as (
+				delete from server_processes where instance = $1
+				returning instance
+			)
+			delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`,
+			instance); err != nil {
 			t.Errorf("delete the live server process of build %q: %v", commit, err)
 		}
 	}
