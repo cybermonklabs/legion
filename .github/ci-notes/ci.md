@@ -1658,8 +1658,11 @@ A run started by hand is the exception, for a result that no run of the pull req
 - A check that a suite still passes on the branch's tree after a change outside that suite's filter, which no run of the change selects.
   The missing read in that job's gate under .github/ci-gates is a fix to make in the same change; once the gate reads the path, the change's own runs select the job.
 
+- A run of the formal models at depth `deep` on a branch, started with `formal-models-deep=true`, which selects the `formal-models` job alone among the filtered jobs (#a-dispatch-can-run-the-formal-models-at-deep-depth).
+  A pull request and a merge group run that job at depth `ci` only.
+
 The person who owns the change decides each such run; in a Legion tree, the issue's architect decides, and names the case on the issue before anyone starts the run.
-The `every-job` input (`gh workflow run ci.yaml --ref <branch> -f every-job=true`, default off) selects every job on a branch, as a run of main does, for these cases alone.
+The `every-job` input (`gh workflow run ci.yaml --ref <branch> -f every-job=true`, default off) selects every job on a branch, as a run of main does, for the first two cases alone; the scope step refuses it beside `formal-models-deep`.
 The bypass check's run at main and release_publish's run at a release's tag (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone) are dispatches too, which their workflows start and no one chooses.
 
 The `round-trips` choice sets how a selected envoy-go job [measures its Postgres round trips](#the-round-trips-of-each-envoy-go-jobs-postgres) and defaults to `default`.
