@@ -149,7 +149,9 @@ function standIns(dir: string, production: Production): Record<string, string> {
     `local dir='${dir}' probe='' argument='' text=''`,
     gcloudRecord(dir),
     ...announcementAnswer(production.announcement),
-    ...(production.logRefused ? logReadRefused : probeLogAnswer("priority-page-production", "")),
+    ...(production.logRefused
+      ? logReadRefused
+      : probeLogAnswer(dir, "priority-page-production", 0, "log", "")),
   ];
   const sleep = [`printf '%s\\n' "$*" >>'${join(dir, "sleeps")}'`];
   const date: Record<string, string[]> =
