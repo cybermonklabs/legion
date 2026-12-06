@@ -45,6 +45,38 @@ func TestAProberNeedsNoSupervision(t *testing.T) {
 	}
 }
 
+func TestTheDaemonProberKeepsTheStableBootProbeName(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	opts := goldenOptions()
+	full, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.Tokens, opts.GitHubBundles, opts.Store, opts.Conns, opts.StreamURL = nil, nil, nil, nil, ""
+	prober, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prober.r.probeRun != "" {
+		t.Fatalf("daemon probe has an operator run suffix %q", prober.r.probeRun)
+	}
+	name := probeName(full.project, testDigestHex, full.probeRun)
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	want, err := encodeProbe(full.probeManifest(name, probeOptions(t), at))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := encodeProbe(prober.r.probeManifest(name, probeOptions(t), at))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Object, want.Object) {
+		t.Fatal("the daemon-only prober changed the boot probe manifest")
+	}
+}
+
 // Every refusal of what the probe itself reads stands for the prober: the namespace, the
 // digest-pinned image, a selector of the retired Legion pool's label, and each pod's reservation.
 func TestAProberRefusesWhatTheFullRuntimeRefusesOfTheProbe(t *testing.T) {
@@ -83,11 +115,11 @@ func TestAProberBuildsTheProbeSandboxTheDaemonBuilds(t *testing.T) {
 	}
 	opts := goldenOptions()
 	opts.Tokens, opts.GitHubBundles, opts.Store, opts.Conns, opts.StreamURL = nil, nil, nil, nil, ""
-	prober, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts)
+	prober, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	another, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts)
+	another, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +188,7 @@ func TestAProberAndABootingDaemonEachKeepTheirOwnProbeSandbox(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			g := newProbeRig(t, nil).succeeds(okLine(3))
 			var prober *Prober
-			g.startWatched(func() (err error) { prober, err = newProber(g.ctx, g.clients, g.opts); return err })
+			g.startWatched(func() (err error) { prober, err = newProber(g.ctx, g.clients, g.opts, false); return err })
 			proberName := probeName(testProject, testDigestHex, prober.r.probeRun)
 			daemon := func() error { _, err := g.r.ProbeImage(g.ctx, probeOptions(t)); return err }
 			probe := func() error { _, err := prober.ProbeImage(g.ctx, probeOptions(t)); return err }
@@ -219,7 +251,7 @@ func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 	opts := g.opts
 	opts.GitHubRefreshInterval = tick
 	var prober *Prober
-	g.startWatched(func() (err error) { prober, err = newProber(g.ctx, g.clients, opts); return err })
+	g.startWatched(func() (err error) { prober, err = newProber(g.ctx, g.clients, opts, false); return err })
 	if prober.r.gitHubRefresh != tick {
 		t.Fatalf("the Prober's refresh interval is %s, want the %s its Options set", prober.r.gitHubRefresh, tick)
 	}

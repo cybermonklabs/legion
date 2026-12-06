@@ -1,0 +1,6 @@
+kind: Added
+body: |
+  The daemon reads its project's privacy state with its own Dispatch credential and holds launches while that state is unavailable or too old.
+  The optional runtime.kubernetes.private_placement block defines a separate namespace and complete pod configuration without public pod settings.
+  A deferred worker-image probe holds new work without blocking daemon readiness.
+time: 2026-12-06T13:43:47Z

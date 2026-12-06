@@ -38,8 +38,8 @@ const sandboxNamespace = "legion"
 // whose claim the pod owns: only a foreground delete, which garbage collection carries
 // through the pod to the claim, takes it.
 //
-// What it serves is the subset the runtime uses: the Sandboxes, pods, Services and Secrets of one
-// namespace, each resource listable, watchable (with client-go's watch-list semantics: the initial
+// What it serves is the subset the runtime uses: namespaced Sandboxes, pods, Services and Secrets,
+// each resource listable, watchable (with client-go's watch-list semantics: the initial
 // ADDED events and the `k8s.io/initial-events-end` bookmark), readable, writable and deletable.
 // Every PersistentVolumeClaim request is refused, as the restricted daemon identity's is.
 //
@@ -57,9 +57,14 @@ type issueSandboxAPI struct {
 	watches map[string][]chan kubeEvent
 	// unexpected is every request the API did not know, which the rig fails on: a runtime asking
 	// for something this stand-in does not serve is a hole in the stand-in, never a pass.
-	unexpected  []string
-	pvcRequests int
-	uids        int
+	unexpected   []string
+	pvcRequests  int
+	requests     []string
+	beforeWrite  func(method, namespace, resource, name string)
+	uids         int
+	finishProbes bool
+	probePending bool
+	probeOutput  string
 	// disks are the disks of the Sandboxes' pods, by Sandbox name, while they exist: an issue
 	// pod's disk is its own generic ephemeral volume, whose claim `<pod>-issue` the pod owns, so
 	// a Sandbox's arrival stands for its pod's disk and only the Sandbox's foreground delete,
@@ -134,8 +139,15 @@ func newIssueSandboxAPI(sandboxes ...map[string]any) *issueSandboxAPI {
 		a.objects[r.resource] = map[string]map[string]any{}
 	}
 	for _, object := range sandboxes {
-		name := object["metadata"].(map[string]any)["name"].(string)
-		a.objects["sandboxes"][name], a.disks[name] = object, true
+		meta := object["metadata"].(map[string]any)
+		name, _ := meta["name"].(string)
+		namespace, _ := meta["namespace"].(string)
+		if namespace == "" {
+			namespace = sandboxNamespace
+			meta["namespace"] = namespace
+		}
+		key := kubeObjectKey(namespace, name)
+		a.objects["sandboxes"][key], a.disks[key] = object, true
 	}
 	return a
 }
@@ -272,8 +284,12 @@ func (a *issueSandboxAPI) reconcile() {
 			uid := a.createPodLocked(name, object)
 			todo = append(todo, work{pod: name, uid: uid, roles: a.launcherTokensLocked(name)})
 		case mode != "Running" && hasPod:
-			a.deleteLocked("pods", name)
-			todo = append(todo, work{pod: name, gone: true})
+			pod := a.objects["pods"][name]
+			uid, _ := pod["metadata"].(map[string]any)["uid"].(string)
+			next := kubeClone(pod)
+			next["metadata"].(map[string]any)["deletionTimestamp"] = time.Now().UTC().Format(time.RFC3339Nano)
+			a.putLocked("pods", name, next)
+			todo = append(todo, work{pod: name, uid: uid, gone: true})
 		}
 		if service, _ := spec["service"].(bool); service {
 			if _, made := a.objects["services"][name]; !made {
@@ -289,8 +305,12 @@ func (a *issueSandboxAPI) reconcile() {
 	}
 	for name := range a.objects["pods"] {
 		if _, live := a.objects["sandboxes"][name]; !live {
-			a.deleteLocked("pods", name)
-			todo = append(todo, work{pod: name, gone: true})
+			pod := a.objects["pods"][name]
+			uid, _ := pod["metadata"].(map[string]any)["uid"].(string)
+			next := kubeClone(pod)
+			next["metadata"].(map[string]any)["deletionTimestamp"] = time.Now().UTC().Format(time.RFC3339Nano)
+			a.putLocked("pods", name, next)
+			todo = append(todo, work{pod: name, uid: uid, gone: true})
 		}
 	}
 	project := a.onSecret
@@ -319,9 +339,19 @@ func (a *issueSandboxAPI) reconcile() {
 	gone := a.onPodGone
 	a.mu.Unlock()
 	for _, w := range todo {
-		if w.gone && gone != nil {
+		if !w.gone {
+			continue
+		}
+		if gone != nil {
 			gone(w.pod)
 		}
+		// Kubernetes removes a pod only after its processes have stopped. Keep the terminating
+		// object visible during the real launcher's connection and transcript cleanup.
+		a.mu.Lock()
+		if pod := a.objects["pods"][w.pod]; pod != nil && pod["metadata"].(map[string]any)["uid"] == w.uid {
+			a.deleteLocked("pods", w.pod)
+		}
+		a.mu.Unlock()
 	}
 	for _, p := range projections {
 		project(p.pod, p.slot, p.data)
@@ -404,11 +434,16 @@ func slotOfSecret(pod, name string) (string, bool) {
 
 // A name alone can match the prefix of another Sandbox's name, such as "issue-1" and "issue-1-8".
 func ownedBySandboxNamed(object map[string]any, sandbox string) bool {
+	namespace, plain := kubeObjectIdentity(sandbox)
+	metaNamespace, _ := object["metadata"].(map[string]any)["namespace"].(string)
+	if metaNamespace != "" && metaNamespace != namespace {
+		return false
+	}
 	meta, _ := object["metadata"].(map[string]any)
 	refs, _ := meta["ownerReferences"].([]any)
 	for _, ref := range refs {
 		owner, _ := ref.(map[string]any)
-		if owner["kind"] == "Sandbox" && owner["name"] == sandbox {
+		if owner["kind"] == "Sandbox" && owner["name"] == plain {
 			return true
 		}
 	}
@@ -445,6 +480,7 @@ func (a *issueSandboxAPI) createPodLocked(name string, sandbox map[string]any) s
 	}
 	meta, _ := sandbox["metadata"].(map[string]any)
 	uid, _ := meta["uid"].(string)
+	namespace, plain := kubeObjectIdentity(name)
 	labels := map[string]any{}
 	if templateMeta, _ := template["metadata"].(map[string]any); templateMeta != nil {
 		if written, _ := templateMeta["labels"].(map[string]any); written != nil {
@@ -457,14 +493,23 @@ func (a *issueSandboxAPI) createPodLocked(name string, sandbox map[string]any) s
 	pod := map[string]any{
 		"apiVersion": "v1", "kind": "Pod",
 		"metadata": map[string]any{
-			"name": name, "namespace": sandboxNamespace, "labels": labels,
+			"name": plain, "namespace": namespace, "labels": labels,
 			"uid": podUID, "creationTimestamp": time.Now().UTC().Format(time.RFC3339),
 			"ownerReferences": []any{map[string]any{
-				"apiVersion": "agents.x-k8s.io/v1beta1", "kind": "Sandbox", "name": name, "uid": uid, "controller": true,
+				"apiVersion": "agents.x-k8s.io/v1beta1", "kind": "Sandbox", "name": plain, "uid": uid, "controller": true,
 			}},
 		},
 		"spec":   podSpec,
 		"status": sandboxPodStatus(podSpec),
+	}
+	if labels["legion.dev/probe"] == "image" {
+		switch {
+		case a.probePending:
+			delete(podSpec, "nodeName")
+			pod["status"] = map[string]any{"phase": "Pending", "conditions": []any{map[string]any{"type": "PodScheduled", "status": "False", "reason": "Unschedulable", "message": "fixture pool has no capacity"}}}
+		case a.finishProbes:
+			pod["status"] = map[string]any{"phase": "Succeeded", "containerStatuses": []any{map[string]any{"name": "probe", "state": map[string]any{"terminated": map[string]any{"exitCode": float64(0), "reason": "Completed"}}}}}
+		}
 	}
 	a.putLocked("pods", name, pod)
 	return podUID
@@ -508,13 +553,14 @@ func sandboxPodStatus(podSpec map[string]any) map[string]any {
 // controllerService is the headless Service the Agent Sandbox controller makes for a Sandbox that
 // asks for one, as outbox_issue_suspend_test.go's controllerService builds it.
 func controllerService(name, uid string) map[string]any {
+	namespace, plain := kubeObjectIdentity(name)
 	hash := fnv.New32a()
-	_, _ = hash.Write([]byte(name))
+	_, _ = hash.Write([]byte(plain))
 	label := map[string]any{"agents.x-k8s.io/sandbox-name-hash": fmt.Sprintf("%08x", hash.Sum32())}
 	return map[string]any{
 		"apiVersion": "v1", "kind": "Service",
-		"metadata": map[string]any{"name": name, "namespace": sandboxNamespace, "labels": label,
-			"ownerReferences": []any{map[string]any{"apiVersion": "agents.x-k8s.io/v1beta1", "kind": "Sandbox", "name": name, "uid": uid, "controller": true}}},
+		"metadata": map[string]any{"name": plain, "namespace": namespace, "labels": label,
+			"ownerReferences": []any{map[string]any{"apiVersion": "agents.x-k8s.io/v1beta1", "kind": "Sandbox", "name": plain, "uid": uid, "controller": true}}},
 		"spec": map[string]any{"clusterIP": "None", "selector": label},
 	}
 }
@@ -530,6 +576,12 @@ func (a *issueSandboxAPI) putLocked(resource, name string, object map[string]any
 		meta = map[string]any{}
 		stored["metadata"] = meta
 	}
+	namespace, plain := kubeObjectIdentity(name)
+	if explicit, _ := meta["namespace"].(string); explicit != "" {
+		namespace = explicit
+	}
+	meta["name"], meta["namespace"] = plain, namespace
+	name = kubeObjectKey(namespace, plain)
 	_, existed := a.objects[resource][name]
 	meta["resourceVersion"] = fmt.Sprint(a.rv)
 	a.objects[resource][name] = stored
@@ -745,10 +797,31 @@ func (a *issueSandboxAPI) requireServed(t *testing.T) {
 }
 
 func (a *issueSandboxAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	resource, name, ok := kubePath(r.URL.Path)
+	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/log") {
+		namespace, resource, name, ok := kubePath(strings.TrimSuffix(r.URL.Path, "/log"))
+		a.mu.Lock()
+		_, present := a.objects["pods"][kubeObjectKey(namespace, name)]
+		output := a.probeOutput
+		a.requests = append(a.requests, r.Method+" "+r.URL.Path)
+		a.mu.Unlock()
+		if ok && resource == "pods" && present && output != "" {
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = io.WriteString(w, output)
+			return
+		}
+		a.unserved(w, r)
+		return
+	}
+	namespace, resource, name, ok := kubePath(r.URL.Path)
 	if !ok {
 		a.unserved(w, r)
 		return
+	}
+	a.mu.Lock()
+	a.requests = append(a.requests, r.Method+" "+r.URL.Path)
+	a.mu.Unlock()
+	if name != "" {
+		name = kubeObjectKey(namespace, name)
 	}
 	if resource == "persistentvolumeclaims" {
 		a.mu.Lock()
@@ -794,7 +867,7 @@ func (a *issueSandboxAPI) unserved(w http.ResponseWriter, r *http.Request) {
 // kubePath is the resource and object name of a namespaced Kubernetes path, for the two API roots
 // the runtime uses: /api/v1/namespaces/<ns>/<resource>[/<name>] and
 // /apis/<group>/<version>/namespaces/<ns>/<resource>[/<name>].
-func kubePath(path string) (resource, name string, ok bool) {
+func kubePath(path string) (namespace, resource, name string, ok bool) {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	for i, part := range parts {
 		if part != "namespaces" || i+2 >= len(parts) {
@@ -803,13 +876,33 @@ func kubePath(path string) (resource, name string, ok bool) {
 		rest := parts[i+2:]
 		switch len(rest) {
 		case 1:
-			return rest[0], "", true
+			return parts[i+1], rest[0], "", true
 		case 2:
-			return rest[0], rest[1], true
+			return parts[i+1], rest[0], rest[1], true
 		}
-		return "", "", false
+		return "", "", "", false
 	}
-	return "", "", false
+	return "", "", "", false
+}
+
+func kubeObjectKey(namespace, name string) string {
+	if namespace == "" || namespace == sandboxNamespace {
+		return name
+	}
+	return namespace + "/" + name
+}
+
+func kubeObjectIdentity(key string) (namespace, name string) {
+	if namespace, name, ok := strings.Cut(key, "/"); ok {
+		return namespace, name
+	}
+	return sandboxNamespace, key
+}
+
+func kubeRequestSelects(r *http.Request, object map[string]any) bool {
+	namespace, _, _, ok := kubePath(r.URL.Path)
+	meta, _ := object["metadata"].(map[string]any)
+	return ok && meta["namespace"] == namespace
 }
 
 func kubeStatus(w http.ResponseWriter, code int, reason metav1.StatusReason) {
@@ -823,7 +916,7 @@ func (a *issueSandboxAPI) list(w http.ResponseWriter, r *http.Request, kind kube
 	a.mu.Lock()
 	items := []any{}
 	for _, object := range a.objects[kind.resource] {
-		if kubeSelected(object, r.URL.Query().Get("labelSelector")) {
+		if kubeRequestSelects(r, object) && kubeSelected(object, r.URL.Query().Get("labelSelector")) {
 			items = append(items, object)
 		}
 	}
@@ -859,6 +952,15 @@ func (a *issueSandboxAPI) create(w http.ResponseWriter, r *http.Request, kind ku
 	}
 	meta, _ := object["metadata"].(map[string]any)
 	name, _ := meta["name"].(string)
+	namespace, _, _, _ := kubePath(r.URL.Path)
+	meta["namespace"] = namespace
+	name = kubeObjectKey(namespace, name)
+	a.mu.Lock()
+	before := a.beforeWrite
+	a.mu.Unlock()
+	if before != nil {
+		before(r.Method, namespace, kind.resource, meta["name"].(string))
+	}
 	a.mu.Lock()
 	if _, taken := a.objects[kind.resource][name]; taken {
 		a.mu.Unlock()
@@ -894,6 +996,13 @@ func (a *issueSandboxAPI) replace(w http.ResponseWriter, r *http.Request, kind k
 		return
 	}
 	a.mu.Lock()
+	before := a.beforeWrite
+	a.mu.Unlock()
+	if before != nil {
+		namespace, plain := kubeObjectIdentity(name)
+		before(r.Method, namespace, kind.resource, plain)
+	}
+	a.mu.Lock()
 	if _, ok := a.objects[kind.resource][name]; !ok {
 		a.mu.Unlock()
 		kubeStatus(w, http.StatusNotFound, metav1.StatusReasonNotFound)
@@ -901,7 +1010,8 @@ func (a *issueSandboxAPI) replace(w http.ResponseWriter, r *http.Request, kind k
 	}
 	meta, _ := object["metadata"].(map[string]any)
 	if meta == nil {
-		meta = map[string]any{"name": name}
+		namespace, plain := kubeObjectIdentity(name)
+		meta = map[string]any{"name": plain, "namespace": namespace}
 		object["metadata"] = meta
 	}
 	object["apiVersion"], object["kind"] = kind.apiVersion, kind.kind
@@ -1069,7 +1179,7 @@ func (a *issueSandboxAPI) watch(w http.ResponseWriter, r *http.Request, kind kub
 	var initial []map[string]any
 	if r.URL.Query().Get("sendInitialEvents") == "true" {
 		for _, object := range a.objects[kind.resource] {
-			if kubeSelected(object, selector) {
+			if kubeRequestSelects(r, object) && kubeSelected(object, selector) {
 				initial = append(initial, object)
 			}
 		}
@@ -1122,7 +1232,7 @@ func (a *issueSandboxAPI) watch(w http.ResponseWriter, r *http.Request, kind kub
 		case <-r.Context().Done():
 			return
 		case event := <-events:
-			if !kubeSelected(event.Object, selector) {
+			if !kubeRequestSelects(r, event.Object) || !kubeSelected(event.Object, selector) {
 				continue
 			}
 			a.mu.Lock()

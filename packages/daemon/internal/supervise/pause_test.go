@@ -618,7 +618,7 @@ func TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing(t *testing.T) {
 		h.start(queuedClaim())
 		return h, flag, stops, taken, func() { armed.Store(true) }
 	}
-	const refusedStopLine = "supervise: the runtime did not confirm the stop of the process this launch let go; the launch waits for the project's pause to end all the same"
+	const refusedStopLine = "supervise: the runtime did not confirm the stop of the process this launch let go; the launch waits all the same"
 	// staleRelaunch is the runtime finding the idle claim's live process at an address a process
 	// launched now is not handed, past the pause's start: the relaunch lets that process go, and
 	// the pause meets its try after its write. It answers the process let go.
@@ -683,7 +683,7 @@ func TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing(t *testing.T) {
 		if calls := h.calls("Suspend"); len(calls) != 1 || calls[0].Locator != replaced {
 			t.Fatalf("stops = %+v, want the one stop of the process the relaunch let go, %+v", calls, replaced)
 		}
-		if lines := h.logs.lines(refusedStopLine, "claim="+string(h.token)); len(lines) != 0 {
+		if lines := h.logs.lines(refusedStopLine, `waitsFor="the project's pause to end"`, "claim="+string(h.token)); len(lines) != 0 {
 			t.Fatalf("refused-stop lines = %v, want none", lines)
 		}
 		h.advance(0)
@@ -707,7 +707,7 @@ func TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing(t *testing.T) {
 		if !unconfirmed {
 			t.Fatal("the stop the runtime refused is not recorded as unconfirmed")
 		}
-		if lines := h.logs.lines(refusedStopLine, "claim="+string(h.token)); len(lines) != 1 {
+		if lines := h.logs.lines(refusedStopLine, `waitsFor="the project's pause to end"`, "claim="+string(h.token)); len(lines) != 1 {
 			t.Fatalf("refused-stop lines = %v, want one", lines)
 		}
 		h.wantState(StateLaunching)

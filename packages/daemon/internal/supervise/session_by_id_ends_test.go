@@ -36,6 +36,16 @@ func (l *logRecords) prefixed(prefix string) []loggedRecord {
 	defer l.mu.Unlock()
 	var matched []loggedRecord
 	for _, r := range l.kept {
+		if prefix == goneForgetLine || prefix == notResumedForgetLine {
+			if r.message != "supervise: starting a fresh session" && r.message != "supervise: a far-side operation failed" {
+				continue
+			}
+			text, ok := r.attr("log_message")
+			if ok && strings.HasPrefix(text.String(), prefix) {
+				matched = append(matched, r)
+			}
+			continue
+		}
 		if strings.HasPrefix(r.message, prefix) {
 			matched = append(matched, r)
 		}

@@ -1181,7 +1181,8 @@ func (r *personHandoverRig) personHandoverLogLines(key, source string) int {
 	r.t.Helper()
 	lines := 0
 	for _, line := range loggedLines(r.t, r.logs.String(), "admission: queued a person's handover") {
-		if line["msg"] == "admission: queued a person's handover" && line["issue"] == key && line["source"] == source {
+		message, _ := line["msg"].(string)
+		if daemonLogMessageIs(message, line, "admission: queued a person's handover") && line["issue"] == key && line["source"] == source {
 			lines++
 		}
 	}

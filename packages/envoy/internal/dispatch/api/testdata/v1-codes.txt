@@ -386,3 +386,4 @@ CONFIRMED_REPOSITORIES_CHANGED 409 # project-privacy switch harness, fenced repo
 BROKER_READS_NO_PROJECT_STATE 409 # project-privacy switch harness, broker refused the closing fence
 REPOSITORY_JOIN_NOT_READY 409 # project-privacy switch harness, membership write needs a ready name/id join
 REPOSITORY_ID_UNAVAILABLE 503 # project-privacy switch harness, GitHub identity read did not answer
+PRIVACY_READER_ROUTE 403 # project-privacy switch harness, a privacy reader's token outside its own project's three reads

@@ -38,7 +38,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -1004,9 +1003,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 // standing version mode reads. openWorkflow runs it before the boot's first write of a record and
 // before any fact: the repository backfill, the publications and seeds queued after it, the open
 // of the uncounted runs, the reconcile, the catch-up and the consumers all come after it, and so
-// do the daemon's port, its supervision and the image probe. The boot and the reset commit
-// together, so a boot that fails after this leaves its marked row, which it stamps as it returns
-// (stampRecordedBoot), and the next boot resets nothing over rows this release wrote since; and
+// do the daemon's port, supervision and deferred image probe. A synchronous public image probe
+// passes before openWorkflow is called, so its refusal records no boot. A later failure leaves
+// the marked row, stamped as Run returns (stampRecordedBoot), and
 // run takes over the id written here (takeBoot) rather than recording a second row. A boot that
 // cannot write it fails, as the publications after it do.
 func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store) error {
@@ -1600,6 +1599,13 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		Experiments:  cfg.ExperimentsDeclared(),
 		WorkspaceDir: engineWorkspaceDir(cfg),
 	}
+}
+
+// useExperimentPolicy binds both draw paths before the first fact is applied.
+// Admission keeps its static declaration for assignment inheritance.
+func (w *workflowRuntime) useExperimentPolicy(policy func() []config.Experiment) {
+	w.engine.UseExperimentPolicy(policy)
+	w.admission.UseExperimentPolicy(policy)
 }
 
 // workflowAdmission is the workflow's admission over records and engine, as openWorkflow builds it
@@ -2744,7 +2750,7 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 // zero deployment.
 func (w *workflowRuntime) attach(supervision *supervision) {
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
-	w.outbox = w.newOutbox(notify.New(supervision.cfg.EnvoyURL, supervision.plan.secrets["ENVOY_TOKEN"]),
+	w.outbox = w.newOutbox(supervision.plan.envoyPublisher(supervision.cfg, w.log),
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
 		supervision.plan.tools, supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
@@ -3907,7 +3913,7 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 			}
 		}
 		if _, err := intake.ApplyFact(ctx, w.pool, "supervise", id, fact, w.handlers...); err != nil {
-			w.log.Warn(what, "claim", c.Token, "error", err)
+			w.log.Warn("workflow: apply a session fact", "detail", what, "claim", c.Token, "error", err)
 		}
 	}()
 }

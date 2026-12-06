@@ -7,13 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	standardlog "log"
 	"log/slog"
 	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -23,6 +23,7 @@ import (
 	"unicode"
 
 	"github.com/spf13/cobra"
+	"k8s.io/klog/v2"
 
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -184,7 +186,14 @@ func newStartCommand(stderr io.Writer) *cobra.Command {
 		Args:  configOnly,
 	}
 	configPath := cmd.Flags().String("config", defaultConfigPath, "path to legion.yaml")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int { return start(ctx, *configPath, stderr) })
+	child := cmd.Flags().Bool("output-child", false, "internal daemon output child")
+	_ = cmd.Flags().MarkHidden("output-child")
+	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+		if *child {
+			return startChild(ctx, *configPath, stderr)
+		}
+		return start(ctx, *configPath, stderr)
+	})
 	return cmd
 }
 
@@ -484,17 +493,25 @@ func reservedUnder(request, limit string) string {
 	return request + " under " + limit
 }
 
-// start runs a legion in this process until its context is done. The registry entry is this
-// process's one claim on the team on this host — there is no second record on the host to
-// disagree with it — so `legion stop`, `legion status` and `legion legions` read one answer and
-// not the daemon's own opinion of itself. The daemon's claim on the project in its database is
-// the store's hold, which daemon.Run takes once its store opens.
-//
-// Every error start writes to stderr passes the URL rule the log's handler applies to every
-// record (printRefusal).
-func start(ctx context.Context, configPath string, stderr io.Writer) int {
-	log := slog.New(slog.NewJSONHandler(stderr, redact.HandlerOptions(nil)))
+// startChild keeps the daemon's normal startup in the output parent's child. Only it runs key
+// commands and owns the project hold/migration order. The parent owns the host registry through
+// final output drain; all child output, including a runtime panic, goes through the parent.
+func startChild(ctx context.Context, configPath string, stderr io.Writer) int {
+	ctx, closeOutput, err := outputChildContext(ctx)
+	if err != nil {
+		privacy.NewOutputGate(privacy.OutputOptions{Output: stderr}).Diagnostic(slog.LevelError, "legion output child refused", "code", "OUTPUT_PIPES_INVALID")
+		return 1
+	}
+	defer closeOutput()
+	handler := slog.NewJSONHandler(stderr, redact.HandlerOptions(&slog.HandlerOptions{
+		ReplaceAttr: privacy.ErrorAttribute,
+	}))
+	log := slog.New(handler)
 	slog.SetDefault(log)
+	// SetDefault's standard-log bridge and klog's printf bridge otherwise put arbitrary text
+	// in msg alone. Keep that text as an attribute, outside the identifier-key table.
+	standardlog.SetOutput(privacy.LogWriter{Log: log})
+	klog.SetSlogLogger(slog.New(privacy.ContentHandler{Handler: handler}))
 
 	// The inherited socket is adopted first, before the configuration's key commands run, so none
 	// of them inherits its descriptor: from here on only the close-on-exec copy serving it is open.
@@ -508,21 +525,30 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 		// is a harmless second close after.
 		defer inherited.Close()
 	}
+	bootConfig, err := config.LoadForValidation(configPath, nil)
+	if err != nil {
+		printRefusal(stderr, "legion start", err)
+		return 1
+	}
+	ctx, stopPrivacy, err := daemon.StartOutputPrivacy(ctx, bootConfig, dispatchRelease())
+	if err != nil {
+		printRefusal(stderr, "legion start", err)
+		return 1
+	}
+	defer stopPrivacy()
 	cfg, err := config.Load(configPath, nil)
 	if err != nil {
 		printRefusal(stderr, "legion start", err)
 		return 1
 	}
-	// Each warning the loader has (config.Config.Warnings) is logged once, here and nowhere
-	// further down: daemon.Run logs none of them, so a boot that goes on to serve writes each
-	// line once and not twice. They come before any other work this boot does with the
-	// configuration — before the team is claimed, which another legion's entry refuses — so a
-	// start that never reaches a boot has logged them too, and the lines are the first a reader of
-	// the log meets
-	// (docs/solutions/envoy/a-setting-another-repositorys-deployment-sets-is-removed-in-two-releases-pr2674.md).
-	// The boot goes on: a key another deployment still sets is ignored, never refused.
-	for _, warning := range cfg.Warnings {
-		log.Warn(warning)
+	// A configured Dispatch project logs its warnings through the child's gate. The
+	// no-dispatch_url parent logged them before claiming the team, preserving the existing
+	// refusal/warning order without emitting a warning twice on a successful boot.
+	// daemon.Run logs none of these warnings.
+	if cfg.DispatchURL != "" {
+		for _, warning := range cfg.Warnings {
+			log.Warn("legion configuration warning", "detail", warning)
+		}
 	}
 	// legion.yaml always resolves both bind and port, and both must name the inherited socket: the
 	// registry entry, the default daemon_url and `legion state --port` all dial them.
@@ -536,47 +562,6 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	}
 	applyLinkedPlugins(&cfg)
 	cfg.Revision = revision
-	absoluteConfig, err := filepath.Abs(configPath)
-	if err != nil {
-		printRefusal(stderr, "legion start: resolve "+configPath, err)
-		return 1
-	}
-	// The state directory is where the worker stream socket, the panes' secret files, and their
-	// home live; the registry refuses a second live legion on it, which only holds if every
-	// start names it the same way. The load makes it absolute (config's resolve), so every start
-	// names it so.
-	legions, err := registryPath()
-	if err != nil {
-		printRefusal(stderr, "legion start", err)
-		return 1
-	}
-
-	// Taking the team is one step, not a read and then a write: two starts released together
-	// would both pass a separate check, and the loser's release would delete the winner's entry,
-	// leaving that daemon serving with nothing to stop or read it by.
-	held, claimed, err := registry.Claim(legions, registry.Entry{
-		Team:       cfg.Project,
-		ConfigPath: absoluteConfig,
-		PID:        os.Getpid(),
-		Port:       cfg.Port,
-		Bind:       cfg.Bind,
-		StateDir:   cfg.StateDir,
-		StartedAt:  time.Now().UTC(),
-	})
-	if err != nil {
-		printRefusal(stderr, "legion start", err)
-		return 1
-	}
-	if !claimed {
-		fmt.Fprintf(stderr, "legion start: %s is already running (pid %d)\n", cfg.Project, held.PID)
-		return 1
-	}
-	// Only this process's own entry: a daemon that replaced it owns the team now.
-	defer func() {
-		if err := registry.RemoveIf(legions, cfg.Project, os.Getpid()); err != nil {
-			printRefusal(stderr, "legion start", err)
-		}
-	}()
 
 	if err := daemon.Run(ctx, cfg, log, inherited, dispatchRelease()); err != nil {
 		printRefusal(stderr, "legion start", err)
@@ -1880,8 +1865,8 @@ func runRestart(ctx context.Context, team string, stderr io.Writer) int {
 			return 1
 		}
 	}
-	// The restarted legion is this process, started from the configuration the stopped one
-	// recorded: a restart changes the process, never the deployment.
+	// This process becomes the restarted output parent, from the same recorded
+	// configuration. It owns the registry until its new child's output has drained.
 	return start(ctx, entry.ConfigPath, stderr)
 }
 

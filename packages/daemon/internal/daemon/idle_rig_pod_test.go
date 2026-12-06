@@ -53,6 +53,9 @@ type idleRigPods struct {
 	// session is the Cloud SQL session database the launchers proxy to, and dial is its upstream.
 	session ompsessions.Database
 	dial    func(ctx context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error)
+	// configure maps the namespace's mounted session files and placement into its isolated
+	// launcher process. Nil leaves the ordinary idle rig unchanged.
+	configure func(pod, uid string, cfg *launcher.Config)
 
 	mu sync.Mutex
 	// running is each live pod's launchers, by pod name.
@@ -168,9 +171,12 @@ func (p *idleRigPods) podReady(pod, podUID string, roles map[string]string, reco
 		processes.dirs = append(processes.dirs, dir)
 		record(role, dir, processes)
 		cfg := launcher.Config{
-			Connect: connect, MicroVM: microVM, Token: token, Sandbox: pod, Role: role, PodUID: podUID, PrivateDir: dir,
+			Connect: connect, MicroVM: microVM, Token: token, Sandbox: func() string { _, name := kubeObjectIdentity(pod); return name }(), Role: role, PodUID: podUID, PrivateDir: dir,
 			Stdout: p.logs, Stderr: p.logs, StopGrace: 10 * time.Second,
 			SessionDatabase: p.session, SessionDialer: p.dial, Workspace: p.workspace, GHDir: gh,
+		}
+		if p.configure != nil {
+			p.configure(pod, podUID, &cfg)
 		}
 		processes.run(func(ctx context.Context) {
 			if err := launcher.Run(ctx, cfg); err != nil && ctx.Err() == nil {

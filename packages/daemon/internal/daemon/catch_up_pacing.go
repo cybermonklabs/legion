@@ -93,7 +93,7 @@ func (p *catchUpPacing) again(what string, id int64, issue string, err error, wr
 	}
 	retry := cmp.Or(p.retry, wakeWriteRetry)
 	failed := func(err error) {
-		p.log.Warn("wake: could not "+what+"; trying again", "row", id, "issue", issue, "in", retry, "error", err)
+		p.log.Warn("wake: write failed; trying again", "log_message", "wake: could not "+what+"; trying again", "row", id, "issue", issue, "in", retry, "error", err)
 	}
 	failed(err)
 	go writeAgainUntilMade(p.ctx, retry, write, failed)

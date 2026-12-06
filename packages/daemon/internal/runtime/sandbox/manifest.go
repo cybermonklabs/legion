@@ -105,7 +105,8 @@ var runtimeOwned = func() map[string]bool {
 		"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true,
 		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true,
 		"POD_UID": true, bootTokenKey + "_FILE": true, dispatchTokenKey + "_FILE": true,
-		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true, slackChannelsVariable: true,
+		launcher.PlacementVariable: true,
+		"AGENT_SECRETS_URL":        true, "AGENT_SECRETS_KEY_DIR": true, slackChannelsVariable: true,
 		"UV_PYTHON_INSTALL_DIR": true, "UV_CACHE_DIR": true, "UV_LINK_MODE": true,
 		"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_CRON": true,
 		claudelaunch.SessionVariable: true, ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
@@ -341,8 +342,8 @@ func (l launch) leakChecker(r *Runtime) string {
 }
 
 // Records the PI_CONFIG_FILES entries a pod was built with so kept-pod launches use them rather
-// than newer config entries the pod may lack. Excluded from pod shape and drift checks so overlay
-// changes alone do not replace pods.
+// than newer entries the pod may lack. Excluded from pod shape; public drift reads the declared
+// inventory, while private drift reads only the selected arms recorded here.
 const settingsOverlaysAnnotation = "legion.dev/settings-overlays"
 
 // Roles has a key for each role of the pod's kind, so a role that is told nothing reads apart from
@@ -351,6 +352,9 @@ const settingsOverlaysAnnotation = "legion.dev/settings-overlays"
 type overlayRecord struct {
 	Roles map[claim.Role]roleOverlayRecord `json:"roles"`
 	Arms  []string                         `json:"arms"`
+	// PrivateSelected names only overlay arms selected and certified in this private placement.
+	// Omitted on public pods, whose record and deployment-wide Arms inventory stay unchanged.
+	PrivateSelected []runtime.Variant `json:"private_selected,omitempty"`
 }
 
 type roleOverlayRecord struct {
@@ -367,9 +371,17 @@ const (
 	overlaysUnreadable overlayRecordState = "unreadable"
 )
 
-func (r *Runtime) settingsOverlaysRecord(roles []claim.Role) string {
+func (r *Runtime) settingsOverlaysRecord(roles []claim.Role, selected []runtime.Variant) string {
 	operator := recordList(r.operatorOverlays())
 	record := overlayRecord{Roles: make(map[claim.Role]roleOverlayRecord, len(roles)), Arms: recordList(r.variantFiles)}
+	if r.privatePlacement {
+		record.Arms = recordList(runtime.VariantOverlays(selected))
+		for _, variant := range selected {
+			if len(variant.ConfigFiles) > 0 {
+				record.PrivateSelected = append(record.PrivateSelected, variant)
+			}
+		}
+	}
 	for _, role := range roles {
 		record.Roles[role] = roleOverlayRecord{Operator: operator, Own: recordList(r.roleConfigFiles[role])}
 	}
@@ -816,7 +828,7 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
 	}
-	if record := r.settingsOverlaysRecord(l.roles); record != "" {
+	if record := r.settingsOverlaysRecord(l.roles, l.spec.Variants); record != "" {
 		annotations[settingsOverlaysAnnotation] = record
 	}
 	return podTemplate{
@@ -829,6 +841,9 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 // command; only a value the kubelet must resolve, the downward API's, is set on the container.
 func (r *Runtime) launcherContainer(l launch, providersMounts []corev1.VolumeMount) corev1.Container {
 	resolved, _ := r.launchEnvironment(l)
+	if r.privatePlacement {
+		resolved = append(resolved, corev1.EnvVar{Name: launcher.PlacementVariable, Value: launcher.PrivatePlacement})
+	}
 	return l.kind.launcherContainer(r, l, resolved, providersMounts)
 }
 
@@ -1166,6 +1181,9 @@ func (r *Runtime) roleOperatorEnv(l launch) []corev1.EnvVar {
 			return operator + ":" + told
 		}
 	})
+	if r.privatePlacement {
+		return env
+	}
 	spec := l.spec
 	spec.Variants = carried
 	return composeEntry(env, runtime.SpendAttributesVariable, func(operator string) string {
@@ -1385,7 +1403,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	if _, issue := l.kind.(issuePod); issue && r.testPostgres {
 		add(launcher.TestPGVariable, testPGStartDSN)
 	}
-	if spec.Role == claim.RoleController {
+	if spec.Role == claim.RoleController && !r.privatePlacement {
 		add(slackChannelsVariable, r.slackChannelsValue())
 	}
 	if l.runsClaude() {

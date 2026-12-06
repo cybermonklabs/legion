@@ -359,7 +359,7 @@ func (d *daemonEnd) close(t *testing.T) []stream.Event {
 func (d *daemonEnd) warnings() []string {
 	var other []string
 	for _, line := range d.log.lines() {
-		if !strings.Contains(line, "worker-stream: rejected hello (unknown boot token)") {
+		if !strings.Contains(line, "worker-stream: rejected hello reason=unknown boot token") {
 			other = append(other, line)
 		}
 	}

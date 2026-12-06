@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -78,6 +79,9 @@ const recheckInterval = 500 * time.Millisecond
 // Runtime is the Agent Sandbox runtime. Build one with New.
 type Runtime struct {
 	namespace, project, image, storageClass string
+	privacy                                 *privacy.Gate
+	placementLock                           *sync.RWMutex
+	privatePlacement                        bool
 	// probeRun tells this runtime's image probe Sandbox from every other creator's (probeName): ""
 	// for the daemon's runtime, whose probe is one per project and image, and a suffix drawn for
 	// each run by a Prober (newProber), so a probe-boot and a booting daemon never take each other's
@@ -107,8 +111,18 @@ type Runtime struct {
 	// since any unit may be drawn into any arm — the pod's overlay drift (movedRoleOverlays), the
 	// arms' files a pod's settings overlays record holds (settingsOverlaysRecord), and the image
 	// probe, which reads one value per role per arm (probeManifest).
-	experimentVariants      []runtime.Variant
-	variantFiles            []string
+	// PrivateOptions clears both; private probes, records and drift use selected arms instead.
+	experimentVariants []runtime.Variant
+	variantFiles       []string
+	// privateArmTurn single-flights probes of unseen selected files. privateArmMu guards
+	// privateArmFiles: a present file was attempted within a valid private epoch, and true is a
+	// safe verdict. Fully cached selections read it without waiting behind an unrelated probe.
+	privateArmTurn           chan struct{}
+	privateArmMu             sync.RWMutex
+	privateArmFiles          map[string]bool
+	privateArmProbe          *ImageProbe
+	recordOverlaySharedStore func(map[string]bool)
+
 	providerKeys            map[string]string
 	providersSecrets        []string
 	natsUser                string
@@ -506,7 +520,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		}
 	}
 	issueRoles := issueRolesOf(opts.DeploymentApps)
-	if err := CheckPod(opts.Pod, issueRoles, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
+	if err := CheckPod("runtime.kubernetes.pod", opts.Pod, issueRoles, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
 		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker)); err != nil {
 		return refuse("%v", err)
 	}
@@ -544,12 +558,14 @@ func configureProber(opts Options) (*Runtime, error) {
 	}
 	r := &Runtime{
 		namespace: opts.Namespace, project: opts.Project, image: opts.Image, storageClass: opts.StorageClass,
+		privacy: opts.Privacy, placementLock: opts.PlacementLock, privatePlacement: opts.PrivatePlacement,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
 		dispatch: opts.Dispatch, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
 		pod: opts.Pod, issueRoles: issueRoles, deploymentApps: opts.DeploymentApps,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
-		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
+		variantFiles:    runtime.VariantOverlays(opts.ExperimentVariants),
+		privateArmProbe: opts.PrivateArmProbe, recordOverlaySharedStore: opts.RecordOverlaySharedStore,
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
 		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels), controllerWatchedWorkflows: watchedWorkflowsValue(opts.ControllerWatchedWorkflows),
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
@@ -570,6 +586,10 @@ func configureProber(opts Options) (*Runtime, error) {
 		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories,
 		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 	}
+	if r.privatePlacement {
+		r.privateArmTurn = make(chan struct{}, 1)
+		r.privateArmFiles = make(map[string]bool)
+	}
 	if len(r.agent) == 0 {
 		r.agent = []string{defaultAgent}
 	}
@@ -585,6 +605,7 @@ func configureProber(opts Options) (*Runtime, error) {
 	// log what they could not carry or record, so they are built once the runtime's log is settled.
 	r.launchers = newLaunchers(opts.LeakCheckSetting, opts.LeakCheck, opts.KeptPodStart, opts.MemoryGuardKilled,
 		opts.ControllerMemoryGuardKilled, opts.VolumeReported, r.log)
+	r.launchers.startReady = r.startReadiness
 	// Last, after the logger a failed encoding is reported through: every input is settled above
 	// and none is written again, so each kind's shape in each sandbox is encoded here and only
 	// read afterwards.
@@ -1514,13 +1535,13 @@ func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 		keeps = "the pod keeps it until its idle release, unless the floor rises above the pod's contract"
 	}
 	if other, drifted := imageDrift(pod, r.image); drifted {
-		r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs image %s, the configured image is %s; its agents call this daemon as the older release, and %s", u.GetName(), other, r.image, keeps),
+		r.log.Warn("sandbox runtime: the pod runs a different image", "detail", fmt.Sprintf("sandbox runtime: %s runs image %s, the configured image is %s; its agents call this daemon as the older release, and %s", u.GetName(), other, r.image, keeps),
 			"sandbox", u.GetName(), "pod", pod.UID)
 	}
 	if kind, err := podKindOf(u.GetLabels()); err == nil {
 		configured := kind.serviceAccount(r)
 		if account, drifted := accountDrift(pod, configured); drifted {
-			r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs as ServiceAccount %s, the configured ServiceAccount is %s; its agents hold that identity until the pod is replaced — by its update round where a round covers the pod, by the next launch of one of its roles where none does",
+			r.log.Warn("sandbox runtime: the pod runs as a different ServiceAccount", "detail", fmt.Sprintf("sandbox runtime: %s runs as ServiceAccount %s, the configured ServiceAccount is %s; its agents hold that identity until the pod is replaced — by its update round where a round covers the pod, by the next launch of one of its roles where none does",
 				u.GetName(), account, serviceAccountOr(configured)),
 				"sandbox", u.GetName(), "pod", pod.UID)
 		}
@@ -1531,7 +1552,7 @@ func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 		if current == "" {
 			current = "none"
 		}
-		r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs leak check manifest %s, the configured manifest is %s; its agents keep the held check, and %s",
+		r.log.Warn("sandbox runtime: the pod runs a different leak check manifest", "detail", fmt.Sprintf("sandbox runtime: %s runs leak check manifest %s, the configured manifest is %s; its agents keep the held check, and %s",
 			u.GetName(), held, current, keeps), "sandbox", u.GetName(), "pod", pod.UID)
 	}
 }
@@ -1661,7 +1682,7 @@ func (r *Runtime) deleteFenced(ctx context.Context, s *sandbox, msg string, attr
 	case err == nil:
 		r.forgetLauncherCredentials(s)
 		r.noteTaken(name, sandboxTaken{uid: uid})
-		r.log.Info(msg, append([]any{"sandbox", name, "uid", uid}, attrs...)...)
+		r.log.Info("sandbox runtime: deleted a Sandbox", append([]any{"log_message", msg, "sandbox", name, "uid", uid}, attrs...)...)
 	case apierrors.IsNotFound(err):
 		r.forgetLauncherCredentials(s)
 		r.noteTaken(name, sandboxTaken{uid: uid})

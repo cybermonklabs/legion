@@ -18,6 +18,8 @@
 # names no successor until its /api/v2 route lands, and its answers link GET /api/v2.
 GET /api/v1
 GET /api/v1/access/projects/{key} # #6135, R1.2 forbids a second address for a project item
+GET /api/v1/access/projects/{key}/admitted-repositories # project-privacy switch harness, successor is /api/v2/access-answers/{key}/admitted-repositories
+GET /api/v1/access/projects/{key}/held-issues # project-privacy held-issues, successor is /api/v2/access-answers/{key}/held-issues
 GET /api/v1/access/projects/{key}/repositories # project-privacy switch harness, successor is /api/v2/access-answers/{key}/repositories
 GET /api/v1/agents
 GET /api/v1/agents/known # #3125, one reference framework: a page links a dispatch://agent/<session id> reference only where Dispatch holds a record of that session

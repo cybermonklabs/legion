@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+    Dispatch serves `GET /api/v1/access/projects/{key}/admitted-repositories`: exactly `{project, repositories}`, sorted byte-wise and unique.
+    A closing or private project lists its admitted repositories alone, never a repository only an open join names; a public project lists what the repositories route lists.
+    A read that fails before or after it began answers `503 DATABASE_UNAVAILABLE` with no list.
+    The access accounts, the verified `session-watch` confirmer subject and a project's privacy reader read it; other confirmers and broker tokens do not.
+    The new `DISPATCH_PRIVACY_READERS` setting binds each private session watch's exact projected service-account subject to one project key.
+    That token reads its project's two privacy answers and its admitted repositories alone, in every state.
+    Another key answers `404 PROJECT_NOT_FOUND` before any project read, and every other route or method, `HEAD` and unknown paths included, answers `403 PRIVACY_READER_ROUTE`.
+    A malformed, wildcard, default-account or repeated entry refuses startup, and leaving the setting unset changes no caller.
+    The v2 admitted-repositories successor remains access-account-only, and the global v1 retirement still governs the watches' v1 reads.
+    Broker tokens retain their independent permissions.
+time: 2026-12-06T13:00:00Z
+custom:
+    Issue: project-privacy-readers

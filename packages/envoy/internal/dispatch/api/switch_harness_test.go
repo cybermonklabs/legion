@@ -24,6 +24,9 @@ func TestSwitchHarnessServes(t *testing.T) {
 	signals := make(chan os.Signal, 1)
 	ossignal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
 	defer ossignal.Stop(signals)
+	if err := rig.writeReadyFile(); err != nil {
+		t.Fatalf("write harness ready addresses: %v", err)
+	}
 	fmt.Println("switchharness ready")
 	select {
 	case <-signals:

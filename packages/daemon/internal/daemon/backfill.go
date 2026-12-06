@@ -166,7 +166,7 @@ func fillRepositories(ctx context.Context, pool *store.Pool, records record.Stor
 				return err
 			}
 			store.OnCommit(ctx, func() {
-				log.Info("legion workflow backfill filled "+fill.key+" with "+fill.repo+"@"+fill.branch, "issue", fill.key, "repo", fill.repo,
+				log.Info("legion workflow backfill filled an issue's repository", "log_message", "legion workflow backfill filled "+fill.key+" with "+fill.repo+"@"+fill.branch, "issue", fill.key, "repo", fill.repo,
 					"defaultBranch", fill.branch, "githubRepo", fill.github.String())
 			})
 		}
@@ -412,7 +412,7 @@ func nameRepositories(ctx context.Context, pool *store.Pool, records record.Stor
 				return err
 			}
 			store.OnCommit(ctx, func() {
-				log.Info("legion workflow backfill named "+issue.Key+"'s repository "+issue.Repo+" as GitHub spells it, "+name.String(),
+				log.Info("legion workflow backfill named an issue's repository as GitHub spells it", "log_message", "legion workflow backfill named "+issue.Key+"'s repository "+issue.Repo+" as GitHub spells it, "+name.String(),
 					"issue", issue.Key, "repo", issue.Repo, "githubRepo", name.String())
 			})
 		}

@@ -125,7 +125,7 @@ func TestAnAdoptionTheShimAnswersOkIsLogged(t *testing.T) {
 			h.must(tc.deliver)
 			h.wantPrompts(tc.prompts)
 
-			if refusals := h.records.of(adoptRefusedLine); len(refusals) != tc.refused {
+			if refusals := h.records.ofMessage("supervise: a far-side operation failed", adoptRefusedLine); len(refusals) != tc.refused {
 				t.Fatalf("%q was written %d times, want %d", adoptRefusedLine, len(refusals), tc.refused)
 			}
 			adopted := h.records.of(adoptedLine)

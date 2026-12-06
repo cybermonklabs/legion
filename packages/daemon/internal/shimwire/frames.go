@@ -226,7 +226,9 @@ type LauncherHello struct {
 	// of 1% of the limit after it gave a rise up. A launcher of an image before those steps sends
 	// no member, and the daemon sends it an issue pod's act share for a guard that reads nothing
 	// after a give-up (MemoryGuardIssueEarlierActDefault) where the deployment sets none.
-	ActsAfterGiveUp bool `json:"actsAfterGiveUp,omitempty"`
+	ActsAfterGiveUp             bool `json:"actsAfterGiveUp,omitempty"`
+	DiscardsCancelledReadiness  bool `json:"discardsCancelledReadiness,omitempty"`
+	HoldsPrivateWorkForTheFence bool `json:"holdsPrivateWorkForTheFence,omitempty"`
 }
 
 // LauncherHelloAck admits a launcher to receive child process commands, and hands it the
@@ -723,6 +725,16 @@ type LauncherStart struct {
 	// slot's Secret anew within its sync period. A new pod's Secret was written before
 	// the pod started, so its start omits this field and the child starts without a wait.
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
+	// Readiness belongs to one transition. A generation's stop cancels it before any store dial.
+	PublicReadiness  *time.Time        `json:"publicReadiness,omitempty"`
+	PrivateReadiness *PrivateReadiness `json:"privateReadiness,omitempty"`
+}
+
+// PrivateReadiness is the state whose store fence opened this private start.
+// State uses Dispatch's state spelling; the sender is the daemon's authenticated gate.
+type PrivateReadiness struct {
+	State        string     `json:"state"`
+	ClosingSince *time.Time `json:"closing_since,omitempty"`
 }
 
 // LauncherGitHubCredential names the credential the gh files of a start's role must hold:

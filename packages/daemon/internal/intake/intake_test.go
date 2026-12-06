@@ -2563,9 +2563,9 @@ func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 			if tc.limited {
 				want = rateLimitWait
 			}
-			const failed = `msg="read the reviewer's repository permission"`
+			const failed = `log_message="read the reviewer's repository permission"`
 			written := logs.String()
-			if naks, line := strings.Count(written, failed), logLine(written, "level=WARN", failed); naks != 1 || !strings.Contains(line, " retry_in="+want.String()+" ") {
+			if naks, line := strings.Count(written, failed), logLine(written, "level=WARN", `msg="intake: message handling"`, failed); naks != 1 || !strings.Contains(line, " retry_in="+want.String()+" ") {
 				t.Fatalf("the intake logged %d naks of the failed permission read, the first %q, want one asking a delay of %s:\n%s", naks, line, want, written)
 			}
 			if gap := asks[1].Sub(asks[0]); gap < want {

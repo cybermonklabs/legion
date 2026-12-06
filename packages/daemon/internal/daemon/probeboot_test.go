@@ -22,17 +22,21 @@ import (
 )
 
 // probeBootConfig is a Kubernetes daemon's configuration over the cluster at server, with the whole
-// workflow configured, whose Postgres cannot be reached, whose NATS listens nowhere and whose
-// Dispatch counts every request it gets: a probe-boot that opened its store, connected to NATS or
-// asked Dispatch anything would fail or show it.
+// workflow configured, unreachable record and NATS stores, and a Dispatch that counts its privacy
+// reads. The probe must make that state read without opening the workflow's stores or connections.
 func probeBootConfig(t *testing.T, server string) (config.Config, *atomic.Int32) {
 	t.Helper()
 	t.Setenv("LEGION_TEST_PG_DSN", "postgres://legion:legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
 	cfg := kubernetesConfig(t, server)
 	var dispatched atomic.Int32
-	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	public := privacyFixture(t, "public")
+	cfg.Project = public.project(t)
+	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		dispatched.Add(1)
-		w.WriteHeader(http.StatusInternalServerError)
+		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/privacy") {
+			t.Errorf("unexpected probe-boot Dispatch request: %s %s", r.Method, r.URL.Path)
+		}
+		public.serve(w)
 	}))
 	t.Cleanup(dispatch.Close)
 	cfg.DispatchURL = dispatch.URL
@@ -128,7 +132,7 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe(t *testing.T)
 	cfg, dispatched := probeBootConfig(t, apiServer.URL)
 
 	_, err := probeBoot(context.Background(), cfg, lookup(nil), quietLogger(),
-		func(context.Context, *rest.Config, sandbox.Options) (imageProber, error) {
+		func(context.Context, *rest.Config, sandbox.Options) (sandbox.ImageProber, error) {
 			t.Error("the probe ran on a cluster without Agent Sandbox")
 			return &recordedProber{}, nil
 		})
@@ -152,9 +156,9 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe(t *testing.T)
 
 // On a cluster boot's check passes, probe-boot runs the cluster check and then the image probe a
 // booting daemon runs (sandboxBootOf, one value for both), on a runtime built from the Options boot
-// reads and holding no token source, store or connections, and it answers the probe's report. The
-// prober is built only once the check's last read, the census's Sandbox list, has been made. It
-// opens no store (its Postgres cannot be reached), connects to no NATS and asks Dispatch nothing.
+// reads and holding no token source, store or connections, and it answers the probe's report.
+// The prober is built only after the cluster check and the fresh public privacy read.
+// It opens no record store and connects to no NATS.
 func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (probeBootConfig).
 	var mu sync.Mutex
@@ -169,7 +173,7 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	report, err := probeBoot(ctx, cfg, lookup(nil), quietLogger(),
-		func(_ context.Context, _ *rest.Config, opts sandbox.Options) (imageProber, error) {
+		func(_ context.Context, _ *rest.Config, opts sandbox.Options) (sandbox.ImageProber, error) {
 			mu.Lock()
 			checkedFirst = slices.Contains(requested, census)
 			mu.Unlock()
@@ -201,8 +205,8 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 	if opts.Tokens != nil || opts.GitHubBundles != nil || opts.Store != nil || opts.Conns != nil || opts.StreamURL != "" {
 		t.Errorf("built with supervision's options (%+v); probe-boot has none", opts)
 	}
-	if n := dispatched.Load(); n != 0 {
-		t.Errorf("probe-boot sent Dispatch %d requests, want none", n)
+	if n := dispatched.Load(); n != 1 {
+		t.Errorf("probe-boot sent Dispatch %d requests, want its fresh privacy read", n)
 	}
 	mu.Lock()
 	defer mu.Unlock()

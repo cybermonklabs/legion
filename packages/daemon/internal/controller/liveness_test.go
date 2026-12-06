@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,8 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var probeNow = time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
@@ -377,5 +380,46 @@ func TestProbeFollowsNoRedirect(t *testing.T) {
 	}
 	if !strings.Contains(log.String(), "status=302") || !strings.Contains(log.String(), "answered the controller role lookup with a redirect, which the probe does not follow") {
 		t.Errorf("the log %q does not name the redirect, not followed, and its status", log.String())
+	}
+}
+
+func TestTheControllerSelectsItsListenerCredentialAtEachProbe(t *testing.T) {
+	heard := make(chan string, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		heard <- r.Header.Get("Authorization")
+		_, _ = io.WriteString(w, holder("ses_ctl", probeNow))
+	}))
+	defer server.Close()
+	token := "first-platform"
+	var failure error
+	prober := NewProber(ProberOptions{
+		EnvoyURL: server.URL, EnvoyToken: "shared", Project: "demo",
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Credential: func(call notify.Call) (string, error) {
+			if call != notify.RoleReadCall {
+				t.Errorf("liveness selected credential for call %d, want role read", call)
+			}
+			return token, failure
+		},
+	})
+	for _, fresh := range []string{"first-platform", "rotated-platform"} {
+		token = fresh
+		if got := prober.Probe(t.Context(), "ses_ctl"); got != Live {
+			t.Fatalf("probe after rotation = %s", got)
+		}
+		if got := testwait.Receive(t, "the probe's captured credential", heard); got != "Bearer "+fresh {
+			t.Fatal("the probe retained a previous credential")
+		}
+	}
+	failure = errors.New("platform unavailable")
+	if got := prober.Probe(t.Context(), "ses_ctl"); got != Unknown {
+		t.Fatalf("probe with unavailable platform credential = %s", got)
+	}
+	if len(heard) != 0 {
+		t.Fatal("the probe fell back to shared after a credential failure")
+	}
+	failure = nil
+	if got := prober.Probe(t.Context(), "ses_ctl"); got != Live {
+		t.Fatalf("probe after credential recovery = %s", got)
 	}
 }

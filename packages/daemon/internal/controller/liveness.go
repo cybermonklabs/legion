@@ -41,6 +41,8 @@ const (
 type ProberOptions struct {
 	// EnvoyURL is the listener's base URL; EnvoyToken its bearer ("" sends none).
 	EnvoyURL, EnvoyToken string
+	// Credential, when set, selects the bearer anew for every role read.
+	Credential notify.Credential
 	// Project is the project token (claim.ProjectToken): the lookup is its controller token.
 	Project string
 	// Log receives each non-alive verdict's reason; nil is slog.Default().
@@ -66,6 +68,7 @@ type Prober struct {
 	lookup, shown, host, port string
 	user                      *url.Userinfo
 	token                     string
+	credential                notify.Credential
 	log                       *slog.Logger
 	client                    *http.Client
 }
@@ -76,7 +79,7 @@ type Prober struct {
 // client copies to a redirect's target on the same host or a subdomain, and the listener answers
 // the lookup itself, so a redirect is an answer the probe reads as Unknown.
 func NewProber(opts ProberOptions) *Prober {
-	p := &Prober{token: opts.EnvoyToken, log: opts.Log, client: &http.Client{
+	p := &Prober{token: opts.EnvoyToken, credential: opts.Credential, log: opts.Log, client: &http.Client{
 		Timeout:       probeTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
@@ -127,13 +130,22 @@ func (p *Prober) Probe(ctx context.Context, session string) Liveness {
 		p.log.Warn("controller liveness: envoy_url does not parse as a URL, so the controller role lookup cannot be sent")
 		return Unknown
 	}
+	token := p.token
+	if p.credential != nil {
+		var err error
+		token, err = p.credential(notify.RoleReadCall)
+		if err != nil {
+			p.log.Warn("controller liveness: the listener credential is unavailable", "session", session)
+			return Unknown
+		}
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.lookup, nil)
 	if err != nil {
 		p.log.Warn("controller liveness: build the role lookup", "url", p.shown, "error", p.errorShown(err))
 		return Unknown
 	}
-	if p.token != "" {
-		request.Header.Set("Authorization", "Bearer "+p.token)
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
 	} else if p.user != nil {
 		password, _ := p.user.Password()
 		request.SetBasicAuth(p.user.Username(), password)
@@ -185,10 +197,10 @@ func (p *Prober) Probe(ctx context.Context, session string) Liveness {
 		if response.StatusCode >= 300 && response.StatusCode < 400 {
 			reason = "the Envoy listener answered the controller role lookup with a redirect, which the probe does not follow"
 		}
-		if p.token == "" {
+		if token == "" {
 			reason += " with no bearer token sent"
 		}
-		p.log.Warn("controller liveness: "+reason, "url", p.shown, "status", response.StatusCode)
+		p.log.Warn("controller liveness: the controller role lookup failed", "reason", reason, "url", p.shown, "status", response.StatusCode)
 		return Unknown
 	}
 	var answer listenerwire.RoleHolder

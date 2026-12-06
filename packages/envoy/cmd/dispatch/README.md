@@ -207,6 +207,15 @@ Malformed names, empty subjects and repeated stopper names refuse startup.
 Only a projected service-account token verified by the configured issuer and audience can confirm a declared stopper.
 A broker-issued token whose service happens to name that subject cannot confirm it.
 The declaration also lets that subject read whole privacy answers, but does not make it an access account for the repositories route.
+The subject declared for `session-watch`, and no other declared subject, also reads the admitted-repositories route of every project.
+
+`DISPATCH_PRIVACY_READERS` holds whitespace-separated `<subject>=<KEY>` entries, each binding a private session watch's exact, non-default projected service-account subject (`system:serviceaccount:<namespace>:<name>`) to one project key.
+A malformed entry, a wildcard, a namespace's default account and a subject listed twice refuse startup; unset, the setting changes no caller.
+A token the configured issuer and audience verify for a listed subject reads `GET /api/v1/projects/{KEY}/privacy`, `GET /api/v2/projects/{KEY}/privacy` and `GET /api/v1/access/projects/{KEY}/admitted-repositories` for its own key, in every state of that project.
+Another key, a public project's included, is `404 PROJECT_NOT_FOUND` before Dispatch reads any project, and every other route or method, `HEAD` of those three included, is `403 PRIVACY_READER_ROUTE`: the router refuses it a path or a method no route serves too, and no generic viewer of the public projects is resolved for it.
+The entry binds that projected subject whatever other setting names it; a broker-issued token whose service names the same subject is no reader and keeps its own permissions.
+The projected reader needs no broker exchange entry, access-account entry or confirmer entry.
+The global `/api/v1` retirement and its response headers remain authoritative, including for reader refusals.
 
 Every switch needs `session-watch`, `store-fence`, `scheduler`, `scheduler-transcripts` and `ctx-publish`, plus each other declared stopper.
 It needs `ci-exchange` only when its fenced repository set is non-empty.
@@ -7505,10 +7514,33 @@ Each item below names a path with its method and identity, then its purpose.
   That answer also carries `repository_ids`, each `{repository, repository_id}`, sorted by name and then id.
   Only subjects in `DISPATCH_ACCESS_ACCOUNTS` may read it; every other authenticated caller is `403 ACCESS_ACCOUNT_REQUIRED`.
 
+- `/api/v1/access/projects/{key}/admitted-repositories` (GET; verified access-account bearer, the `session-watch` confirmer's verified subject, or the project's privacy reader)
+
+  Answer exactly `{project, repositories}`, the names sorted byte-wise and listed once, and `[]` for none, read from the database at each request with `Cache-Control: private, no-store`.
+  A closing or private project answers its admitted repositories, the default and departed repositories and both names of a renamed one included, and never a repository that only an open join names: a joining repository is listed once its join is ready and a write has made it a member.
+  A public project answers what `/api/v1/access/projects/{key}/repositories` lists.
+  A read that fails before or after it began is `503 DATABASE_UNAVAILABLE` with no list.
+  Readers are the subjects in `DISPATCH_ACCESS_ACCOUNTS`, the subject `DISPATCH_CLOSING_CONFIRMERS` declares for `session-watch`, and a `DISPATCH_PRIVACY_READERS` subject for its own key, each a directly verified projected token; another key of a privacy reader is `404 PROJECT_NOT_FOUND`, and every other authenticated caller, another declared confirmer and a broker-issued token among them, is `403 ACCESS_ACCOUNT_REQUIRED`.
+  Its successor `/api/v2/access-answers/{key}/admitted-repositories` serves access accounts alone; the additional watch permissions grant only the v1 GET.
+  The global `/api/v1` retirement and its headers apply to these watch reads too.
+
+- `/api/v1/access/projects/{key}/held-issues` and `/api/v2/access-answers/{key}/held-issues` (GET; verified access-account bearer)
+
+  Answer only `{project, held_issues}`, with the asked project's own issue keys sorted byte-wise and listed once.
+  An empty list is `[]`.
+  A closing or private project lists every own issue.
+  A public project lists each issue whose parent chain reaches an issue of another closing or private project, through any number of projects within 32 parent links (`refs.IssueDepthCap`).
+  A loop or a chain beyond that cap also holds the issue while any other project is closing or private.
+  With every project public, the answer is empty, even for a loop or excessive depth.
+  One database statement reads project existence, current states and ancestry on each request; no earlier copier read is required.
+  Other authenticated callers receive `403 ACCESS_ACCOUNT_REQUIRED` before any project read, and an authorized caller's missing project receives `404 PROJECT_NOT_FOUND`.
+  A failed read returns `503 DATABASE_UNAVAILABLE` without `held_issues` or a partial answer, so the copier must hold the whole project.
+  Ordinary issue reads still mask a hidden parent as `null`; that value is not proof of complete ancestry.
+
 - `/api/v1/projects/{key}/privacy` and `/api/v2/projects/{key}/privacy` (GET)
 
   Answer `{project, state, closing_since, confirmations, public_since, return_confirmations}`.
-  Every reader of the project sees both confirmation lists whole, and declared confirmer subjects can read the answer on the system pool.
+  Every reader of the project sees both confirmation lists whole, and declared confirmer subjects can read the answer on the system pool, as a `DISPATCH_PRIVACY_READERS` subject can for its own key alone.
   Only proofs of the current generation appear.
   Closing and private answers also give `admitted_repositories` and `repository_joins`, with the verified GitHub ids.
   A hidden or missing project is `404 PROJECT_NOT_FOUND`.
@@ -9819,6 +9851,10 @@ Each item below names a status and code, then its meaning.
 
   The caller does not own the visible project, does not own the group, is a limited member who lists, changes or deletes a group, is not a configured administrator, or does not present a verified token for a configured access service account, respectively.
 
+- `403 PRIVACY_READER_ROUTE`
+
+  A `DISPATCH_PRIVACY_READERS` subject called a route or a method other than `GET` of its own project's two privacy routes and its admitted-repositories route, `HEAD` of those and a path no route serves included.
+
 - `404 PROJECT_NOT_FOUND`, `404 GROUP_NOT_FOUND`, `404 NOT_FOUND`, `404 PROJECT_TOKEN_NOT_FOUND`
 
   The project is not visible or does not exist, or the group does not exist where required.
@@ -10096,18 +10132,19 @@ DISPATCH_REPOSITORY_STOPPERS=lane-writes-h \
 ```
 
 The server refuses a test deadline, so `-test.timeout 0` and the exact `-test.run` selection are required.
-Its listener addresses are loopback only.
+Its listener addresses are loopback by default.
 `SWITCH_HARNESS_DISPATCH_PORT`, `SWITCH_HARNESS_ISSUER_PORT` and `SWITCH_HARNESS_MINTER_PORT` default to `18180`, `18181` and `18182`.
 Set a port to `0` to let the kernel choose it.
 The harness reports the three bound URLs before printing exactly `switchharness ready` on a line of its own.
 It serves until `POST /harness/stop`, `SIGTERM` or `SIGINT`.
 
 `DISPATCH_CLOSING_CONFIRMERS` is the comma-separated `stopper=subject` setting, and `DISPATCH_REPOSITORY_STOPPERS` is the comma-separated repository-scoped subset.
-The harness uses the production parsers and refuses a bad pair of settings before serving.
+`DISPATCH_PRIVACY_READERS` holds the private watches' `<subject>=<KEY>` entries, and the harness holds those subjects to their reads, on a path or method no route serves too, as the router does.
+The harness uses the production parsers and refuses a bad setting before serving.
 `SWITCH_HARNESS_ACCESS_ACCOUNTS`, when set, supplies the access-account subjects.
 Otherwise every declared confirmer subject is an access account.
 The harness also lists its broker's project-access account.
-The broker subject is `system:serviceaccount:harness:broker`.
+The default broker subject is `system:serviceaccount:harness:broker`; process-proof mode also appends `SWITCH_HARNESS_BROKER_ACCESS_ACCOUNT`.
 The harness includes it even when `SWITCH_HARNESS_ACCESS_ACCOUNTS` is set.
 An access account that is a declared confirmer can confirm its own stopper, never another subject's.
 
@@ -10141,64 +10178,159 @@ This lets a driver model name reuse, a name that GitHub does not verify, and an 
 The issuer serves `/.well-known/openid-configuration` and its advertised key set.
 The minter serves `POST /v1/tokens`.
 `{"subject":"system:serviceaccount:example:stopper"}` returns `{"token","expires_at"}`, a projected-token stand-in for that subject, with Dispatch's audience and one hour of life.
+For negative controls, that subject body also accepts `issuer`, `audience`, `iat` and `exp`; the times are Unix seconds.
+The minter signs these chosen claims with the same fixture key, without exporting it, so a driver can test wrong issuers, audiences and expired tokens through the real verifier.
+Omitting the controls preserves the default audience and one-hour lifetime. Signing controls cannot accompany `person`.
 `{"person":"harness-writer@example.com"}` returns a real Dispatch personal bearer for that seeded person.
 Only seeded people may be minted.
 That bearer is a session credential that names no project: it reads a public or closing project its person reads, but row security gives a private project's owner arm only to a person's browser credential, so the bearer reads no private project.
 The harness Dispatch runs header identity, so a seeded person's browser request sends `X-Dispatch-User: <email>` and no other credential; a private project's owner reads its privacy that way.
 The harness renews its owned service token files every 30 minutes.
 A run that supplies an external token file must renew that file itself.
-Subject tokens retain their one-hour lifetime.
+Default subject tokens retain their one-hour lifetime.
 
 ### Process dependencies and restart
 
-Counts and fences cross HTTP to a separately compiled `cmd/cipherd` process.
-That broker reads project access back over HTTP from this Dispatch.
-No in-process `ciphertest` broker is started or consulted.
-Without external dependency inputs, the harness builds and owns real `cipherd` and `internal/testnats/cmd/natsd` subprocesses, isolated databases and a JetStream store of its own.
-Their addresses are reported from bound listeners, not chosen by releasing a free port.
-Shutdown stops and waits for those exact children before dropping their databases.
+The default invocation above, `c-switch-harness` and the `ciexchange` consumer keep their existing behavior.
+Set `SWITCH_HARNESS_PROCESS_PROOF=1` to use dependencies that the driver owns.
+In that mode the harness neither starts nor consults an in-process broker, and starts no broker, NATS or issuer subprocess.
+Counts and closing fences cross HTTP to the supplied `cmd/cipherd`; project access crosses HTTP back to this Dispatch.
+The outbox publishes through the supplied NATS connection while local event fanout remains active.
+Bucket reconciliation and the automatic closing, membership, recovery and rename passes run against those real dependencies.
 
-A process-proof run can instead supply these run-owned dependencies:
+Every input marked required below must be non-empty in process-proof mode:
 
-| Variable | Meaning |
+| Variable | Required | Meaning |
+| --- | --- | --- |
+| `SWITCH_HARNESS_PROCESS_PROOF` | Yes | `1` selects the external process fixture contract. |
+| `SWITCH_HARNESS_BROKER_URL` | Yes | The real broker's HTTP base URL. |
+| `SWITCH_HARNESS_BROKER_TOKEN_FILE` | Yes | A projected service-account JWT for the broker's API audience, whose account `BROKER_API_ACCOUNTS` lists as `dispatch`; carried into `api.DepsInput.AgentSecretsTokenFile`. |
+| `SWITCH_HARNESS_BROKER_ACCESS_ACCOUNT` | Yes | The broker's projected-token subject for Dispatch's access answers; appended even when `SWITCH_HARNESS_ACCESS_ACCOUNTS` is set. |
+| `SWITCH_HARNESS_DATABASE_URL` | Yes | A dedicated externally owned Dispatch database; the harness applies its migrations and closes its pools on stop, but never drops this database. |
+| `SWITCH_HARNESS_NATS_URL` | Yes | This run's real NATS address, used by the outbox and bucket reconciliation. |
+| `SWITCH_HARNESS_NATS_CREDS_FILE` | Yes | A file of the issuer-minted platform JWT for Dispatch's NATS service account, not a NATS `.creds` bundle or an nkey seed; selects `bus.ServiceTokenFileEnvVar` through `bus.WithEnvironment`, using the production `natscred` service credential and renewal keeper. |
+| `SWITCH_HARNESS_ISSUER_URL` | Yes | The persistent `cmd/dev-oidc-issuer` URL; the minter calls its actual `POST /_dev/mint` endpoint. |
+| `SWITCH_HARNESS_LISTENER_URL` | Yes | The real `cmd/listener` HTTP base URL used by Dispatch's listener client. |
+| `SWITCH_HARNESS_LISTENER_TOKEN_FILE` | Yes | A projected JWT for that listener's `ENVOY_OIDC_AUDIENCE`, with the Dispatch subject named by `ENVOY_DISPATCH_PRINCIPAL`. |
+| `SWITCH_HARNESS_READY_FILE` | Yes | An atomic JSON ready-address output, separate from logs and credentials. |
+| `SWITCH_HARNESS_HOST` | No | Bind host for the harness listeners, `127.0.0.1` when unset; a run may supply its reachable IP without changing the default ports or ready line. |
+| `SWITCH_HARNESS_DIR` | No | Run-owned fixture directory; retain it for fake GitHub controls and other fixture files across harness restarts. |
+| `SWITCH_HARNESS_DISPATCH_FD` | No | Inherited listening socket for Dispatch, instead of binding `SWITCH_HARNESS_DISPATCH_PORT`. |
+| `SWITCH_HARNESS_MINTER_FD` | No | Inherited listening socket for the minter, instead of binding `SWITCH_HARNESS_MINTER_PORT`. |
+| `SWITCH_HARNESS_ISSUER_FD` | No | Inherited local issuer socket in default mode only; process-proof mode uses the external issuer instead. |
+
+The port variables retain the defaults `18180`, `18181` and `18182`, and each accepts `0`.
+Process-proof mode uses no local issuer port.
+The ready file contains `dispatch_url`, `issuer_url`, `minter_url`, `broker_url`, `nats_url`, `github_url`, process-id fields, `database_owned` and `process_proof`.
+It is written before the unchanged `switchharness ready` line.
+Remove an old ready file before a launch and wait for the replacement, rather than reading a previous process's file as ready.
+
+Keep the issuer process alive across service restarts.
+Its signing key is in memory alone: keeping a directory or restarting the issuer on the same address does not preserve signing trust.
+The minter sends `{"subject":"…","audience":"dispatch"}` to `POST /_dev/mint`, reads the returned JWT's expiry and retains the one-hour token lifetime.
+The issuer's mint control accepts loopback callers only, so the harness and issuer run on the same host.
+The issuer's `--token <audience>=<account>=<file>` options keep service token files renewed at four fifths of their one-hour lifetime.
+The run must renew any supplied token file not managed that way.
+The broker's project-access JWT has audience `dispatch`; its subject must equal `SWITCH_HARNESS_BROKER_ACCESS_ACCOUNT`, and `BROKER_PROJECT_ACCESS_URL` must name the harness Dispatch URL.
+The Dispatch-to-broker JWT instead uses `BROKER_K8S_OIDC_AUDIENCE`, and the NATS JWT uses `BROKER_NATS_K8S_AUDIENCE`; these audiences are distinct.
+The listener JWT uses that listener's own audience, not either broker audience.
+For a non-loopback NATS URL, a manual invocation also sets the standard `ENVOY_ALLOW_REMOTE_NATS=1`; the library sets it in its isolated fixture children.
+
+#### Reusable process fixture
+
+`scripts/e2e/lib/project-privacy/stack.sh` supplies lifecycle functions, not a proof verdict.
+It sources the lower-level callout and project-access setup and the existing `rig.sh`, `held-port.py`, database and process-stop helpers; it does not combine `dev-stack.sh` mode switches.
+It runs real `cmd/cipherd` replicas, `cmd/listener`, `internal/testnats/cmd/natsd`, a persistent `cmd/dev-oidc-issuer` and the existing `cmd/dev-proxy-stands front` TCP relay.
+The broker uses the memory secret backend over a run-owned `broker-memory.json`, never a cloud secret store.
+
+A driver supplies the `rig.sh` globals `root`, `work` and `evidence`, defines `note` and `fail`, and installs an `EXIT` trap calling `project_privacy_cleanup` before preparing the fixture.
+Run these functions in the driver's shell, not in a command substitution:
+
+```sh
+source "$root/scripts/e2e/lib/project-privacy/stack.sh"
+trap project_privacy_cleanup EXIT
+project_privacy_prepare
+project_privacy_build
+project_privacy_start
+```
+
+The driver needs Bash, Python 3 with libpq, `psql`, `jq` and `curl`, plus Go when it builds the programs.
+`TMPDIR` must be set; the default fixture directory is `$work/project-privacy` and must be under it.
+`project_privacy_build` builds the five programs above and `switchharness.test` with the `switchharness` tag, with build and module caches in that fixture directory.
+To use prebuilt programs instead, set `PROJECT_PRIVACY_BIN_DIR` before `project_privacy_prepare`; the directory must contain executable `cipherd`, `listener`, `natsd`, `dev-oidc-issuer`, `dev-proxy-stands` and `switchharness.test`.
+The build function then checks those files and performs no build.
+
+`SWITCH_HARNESS_DATABASE_URL` supplies the Dispatch database, and `PROJECT_PRIVACY_BROKER_DATABASE_URL` supplies the broker database.
+When either is unset, preparation creates that database on the loopback server `LEGION_TEST_PG_DSN` names.
+The databases must be separate: the two applications have separate migration sets.
+The first broker migrates the broker store before the second starts; the harness migrates the Dispatch store before reporting ready.
+Never supply a sessions database or a production credential.
+Cleanup drops only databases whose create succeeded in this run, and only after stopping and waiting for the exact processes it started.
+A supplied database is never dropped, on a harness stop, service restart or final cleanup.
+
+`SWITCH_HARNESS_PROJECTS` selects the fixture projects, `PRIV,OTHER` by default in this library.
+Each has an own-project daemon exchange entry fixing `legion-daemon:<KEY>`, a pod in `legion-<lowercase key>`, the daemon-to-pod registrar pair, and renewed broker, exchange and NATS audience token files as applicable.
+The library registers the worker's actual pod token through `POST /v1/oauth/exchange/pod-sessions`.
+Its shared outside account has no fixed project, and a separate job entry lists `public` and the fixture projects.
+`BROKER_API_ACCOUNTS` lists the actual Dispatch and listener accounts.
+The broker's separate access-answer account is admitted by the harness.
+The library's API accounts are `system:serviceaccount:harness:dispatch` and `system:serviceaccount:harness:listener`; its access-answer account is `system:serviceaccount:example-ns:example-broker`.
+Its broker API, exchange, NATS and listener audiences are respectively `legion-broker-pod`, `legion-broker-exchange`, `envoy-nats` and `legion-envoy-listener`, with `dispatch` reserved for Dispatch's access answers and stopper tokens.
+NATS uses the retained auth-callout service, issuer and curve seeds, and real `listener`, `dispatch`, project-scoped `daemon`, `operator` and dedicated `private-projects` reader service entries.
+The infrastructure reader is not an exchange account.
+For additional fixture identities, append issuer flags to `PROJECT_PRIVACY_ISSUER_ARGS` after preparation and before startup.
+`PROJECT_PRIVACY_BROKER_ENV` and `PROJECT_PRIVACY_HARNESS_ENV` are arrays of extra `NAME=value` settings retained across subsequent service starts.
+
+Startup exports the shared `SWITCH_HARNESS_*` dependency inputs and client URLs above.
+It also exports `PROJECT_PRIVACY_LISTENER_URL`, `PROJECT_PRIVACY_NATS_MONITOR_URL`, `PROJECT_PRIVACY_BROKER_1_URL` and `PROJECT_PRIVACY_BROKER_2_URL`.
+It exports the additional token-file paths `PROJECT_PRIVACY_LISTENER_TOKEN_FILE`, `PROJECT_PRIVACY_OPERATOR_TOKEN_FILE`, `PROJECT_PRIVACY_BUCKET_READER_TOKEN_FILE`, `PROJECT_PRIVACY_OUTSIDE_TOKEN_FILE`, `PROJECT_PRIVACY_OUTSIDE_POD_TOKEN_FILE`, `PROJECT_PRIVACY_REGISTRAR_TOKEN_FILE` and `PROJECT_PRIVACY_JOB_TOKEN_FILE` for drivers.
+The two broker URLs are independent persistent TCP fronts over two separate broker processes sharing one store and one public OAuth issuer.
+The fronts relay bytes and make no authorization or state decision.
+The broker processes bind port zero and report their actual backend addresses; a replacement updates only its front's backend file.
+The harness's Dispatch and minter sockets and the listener socket remain held by `held-port.py` keepers across service stops.
+The library chooses these held ports through the kernel; it does not change the standalone harness's posted defaults.
+NATS reports its actual bound `client_url` and `monitor_url` through `-ready-file`; `-a` supplies the run's bind host, with loopback unchanged when unset.
+
+`project_privacy_services_stop`, `project_privacy_services_start` and `project_privacy_services_restart` operate on both brokers, the listener and harness, retaining the issuer, NATS process and store, TCP fronts, held sockets, fake GitHub files and database ownership.
+`project_privacy_broker_stop`, `project_privacy_broker_start` and `project_privacy_broker_restart` take `1` or `2` and operate on one broker replica.
+Neither restart path regenerates issuer trust, rewrites the memory fixture or resets an existing project's state.
+An unexpectedly exited persistent fixture is an error, not a reason to replace its signing key or endpoint silently.
+Final `project_privacy_cleanup` stops the persistent fixtures too, retains files and rotated logs for the driver to collect, and leaves supplied databases intact.
+The driver owns removal of its scratch directory after collecting evidence.
+
+#### Process-only dependency controls
+
+`POST /harness/background/pause` quiesces document work, drains in-flight API database work, and blocks and drains background pool acquisitions.
+It answers `{"paused":true}` once the scheduling barrier is held.
+For a reader no-read interval, pause before recording both pools' external pgwire traffic, make the request and capture the counters, then call `POST /harness/background/resume` in a `finally` or cleanup path.
+Resume answers `{"paused":false}`.
+These routes control scheduling only; they answer no authorization or query outcome.
+
+The bucket dependency controls are mounted only in process-proof mode:
+
+| Method and path | Request and effect |
 | --- | --- |
-| `SWITCH_HARNESS_BROKER_URL` | The real broker's HTTP base URL; requires the token file below. |
-| `SWITCH_HARNESS_BROKER_TOKEN_FILE` | Disposable Dispatch account token that this run's broker lists as `dispatch`. |
-| `SWITCH_HARNESS_NATS_URL` | This run's real NATS address, used by both the outbox and bucket reconciliation. |
-| `SWITCH_HARNESS_DATABASE_URL` | This run's dedicated Dispatch database, migrated but not dropped by the harness. |
-| `SWITCH_HARNESS_DIR` | Run-owned directory for the issuer key, fake GitHub controls, service token files and owned NATS store. |
-| `SWITCH_HARNESS_BROKER_DATABASE_URL` | Dedicated persistent database for an owned broker. It is not dropped. Used only without an external broker URL. |
-| `SWITCH_HARNESS_CIPHERD_BINARY` | Precompiled real `cmd/cipherd` binary. Otherwise the harness builds it once. |
-| `SWITCH_HARNESS_NATSD_BINARY` | Precompiled real `internal/testnats/cmd/natsd` binary. Otherwise the harness builds it once. |
+| `POST /harness/bucket/{writes\|deletes}/hold` | Required JSON `{}` matches every key; `{"key":"PRIV"}` matches that key only. Holds the actual matching dependency call until release. |
+| `POST /harness/bucket/{writes\|deletes}/fail` | The same JSON selector; fails matching dependency calls without replacing any authorization or state answer. |
+| `POST /harness/bucket/{writes\|deletes}/wait` | No body. Waits until an armed hold or failure observes an actual matching dependency invocation, not until a bucket state holds. |
+| `POST /harness/bucket/{writes\|deletes}/release` | No body. Idempotently clears the fault and lets held real dependency calls proceed. |
+| `POST /harness/bucket/projects/{key}` | Writes the exact canonical `privatebucket.Project` JSON bytes to the existing bucket through the actual NATS connection, bypassing only the hold/fail wrappers; permits a driver to present a stale generation without changing Dispatch state. |
 
-For a restart case, retain the Dispatch database and `SWITCH_HARNESS_DIR`.
-Keep the external broker, NATS process and NATS store alive while the harness restarts.
-The directory preserves the disposable issuer key and fake GitHub controls.
-Startup seeds do not reset an existing project's state.
+The first four answer `200 {"operation":"writes|deletes","control":"hold|fail|wait|release"}`, with the selected operation and control.
+Arming an already armed operation is `409`; malformed selector JSON is `400`.
+`wait` returns `409` when no fault is armed, it was released before observation, or its request context ends.
+Always release a hold in cleanup.
+These controls supply no state, completeness, count, fence or grant decision.
 
-Alternatively, retain both database URL inputs and the directory when using owned subprocesses.
-The harness restarts those subprocesses against the same stores.
-Read their new bound addresses from the startup output.
+The direct write body must be canonical JSON with sorted unique lists, a matching project key and a UTC microsecond timestamp, with no trailing newline or whitespace:
 
-For an external broker, configure these fixture identities:
+```json
+{"key":"PRIV","slack_channels":["C0123ABC"],"people":["a@example.com"],"private_since":"2026-11-29T14:49:17.123456Z"}
+```
 
-- `BROKER_K8S_OIDC_ISSUER` names the harness issuer URL.
-- `BROKER_K8S_OIDC_AUDIENCE` is `dispatch`.
-- `BROKER_API_ACCOUNTS` lists `dispatch=system:serviceaccount:harness:dispatch`.
-- `BROKER_PROJECT_ACCESS_URL` names the harness Dispatch URL.
-- `BROKER_PROJECT_ACCESS_TOKEN_FILE` names `broker-dispatch-access-token` inside `SWITCH_HARNESS_DIR`.
-
-The harness writes and renews that project-access token file.
-Its requests use the real access-account routes.
-External NATS connections use the standard `NATS_SERVICE_TOKEN_FILE` or nkey settings.
-The run must supply disposable credentials with the actual Dispatch grant.
-An owned NATS connection ignores ambient NATS credentials and proxy settings.
-
-Startup reports process IDs and bound dependency URLs before the ready line.
-Keep those records with the run's binary hashes and commands.
-Use dedicated test databases and a directory under `$TMPDIR`.
-Do not pass the sessions database or a production token.
-The run owns external dependencies and removes them when its proof ends.
+The route validates with `privatebucket.Decode` and forwards the unchanged bytes.
+It answers `200 {"key":"PRIV","revision":<actual NATS revision>}` after the real write, `400` for an invalid or oversized body, `503` without a connection and `502` for a NATS failure.
+The dependency call is bounded by `privatebucket.WriteTimeout`, five seconds.
 
 ### Harness client
 

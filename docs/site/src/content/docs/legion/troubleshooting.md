@@ -72,9 +72,15 @@ legion config check --config legion.yaml
 | `projects.<KEY>.experiments.<NAME> and projects.<KEY>.experiments.<NAME> both set plan: one experiment sets how an issue is done` | Each issue would hold two words on how it is done, which may disagree, and one experiment would be measured under the other's arms: keep `plan` in one experiment of the project. |
 | `projects.<KEY>.commit_issue_trailer_repos[<n>] must be "owner/name" (got "…")` or `projects.<KEY>.commit_issue_trailer_repos names <owner>/<name> twice` (or, for an entry the refusal does not print, `projects.<KEY>.commit_issue_trailer_repos[<n>] must be "owner/name": …` or `projects.<KEY>.commit_issue_trailer_repos[<n>] names the repository projects.<KEY>.commit_issue_trailer_repos[<m>] names: …`) | Each entry is one repository, written `owner/name`, and one repository is named once: names are compared as GitHub compares them, without case, so a second spelling of one name is the file saying the same thing twice. If an entry contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case, the message gives its position alone. Open the file at that entry. |
 | `projects.<KEY>.commit_issue_trailer_repos[<n>] (<owner>/<name>) and projects.<KEY>.commit_issue_trailer_repos[<m>] (<owner>/<name>) name one repository: repository_renames makes … one repository, so the list names it twice; name it once` (an entry the refusal does not print is named by its place alone, with no `(<owner>/<name>)` after it) | A configured rename makes the two entries select the same repository. Keep the one the project uses now and delete the other. |
-| `<PROJECT> is already running (pid <n>)` (from `legion start` itself) | A daemon for this project is already registered on the machine: `legion status <PROJECT>`, `legion legions`. |
+| `<PROJECT> is already running (pid <n>)` (from `legion start` with no `dispatch_url`), or `msg="legion start refused" code="ALREADY_RUNNING" project=<PROJECT> pid=<n>` | A daemon for this project is already registered on the machine: `legion status <PROJECT>`, `legion legions`. A configured Dispatch project reports identifiers alone before its first privacy read. |
 | `project <PROJECT> is held by another live daemon on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>` or `the hold keys of projects <PROJECT> and <OTHER> collide on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>` (from `legion start` itself, once its store opened and its tries of the project's hold spanned at least 90 seconds) | Another daemon holds this project on this database, where `<boot>` is the `daemon_boot row <id> (started <time>)` that the holder's session names, `daemon_boot row <id>` alone where its row cannot be read, or `a holder whose session names no boot`, which a daemon that recorded its boot also shows where naming it on its hold failed: if this daemon is to drive the project, stop that one first, with the pid the refusal names, on the pod or host whose name starts with the refusal's host, since the server can cut the host short; a pod and its replacement can share that start and that pid, and the `daemon_boot` row and the server session the refusal names tell the holder apart; where no running daemon is the holder, its server session outlived it, and [Clearing a hold a vanished daemon left](https://github.com/sjawhar/legion/blob/main/docs/kubernetes.md#clearing-a-hold-a-vanished-daemon-left) reads the holder and ends that session; the second text means the holder's session names another project whose key equals this one's on this database, so give one of the two projects a database of its own ([One daemon of a project on a database](https://github.com/sjawhar/legion/blob/main/docs/kubernetes.md#one-daemon-of-a-project-on-a-database)). |
 | `capability <name> is open: <detail>; to record a decision, add to legion.yaml: capabilities.decided.<name>: "<reason>"` (after the `Config OK` line, exit 0) | A report, not a refusal: the deployment leaves a worker capability open. The check names the rows the file alone decides — `resource-limits` while a role lacks CPU and memory in both requests and limits, `secrets` while no broker is configured — and the daemon logs the same line at boot for every open row, `model-fallback` included when the probe read `retry.modelFallback` false under your overlay or could not read it at all (the probe's OK line marks that `model-fallback=unread`, the probe pod's log says why), `pool-capacity` when the image probe pod was Unschedulable before it scheduled (the detail counts the attempts that waited and quotes the scheduler's reason), and `repository-cache-room` when a repository cache's last health read carries a failure for lack of space, logged also at the first controller tick after the row opens (the detail names each such cache with its claim, its room and the step that failed, and says that room comes from growing the cache's claim in place and raising `runtime.kubernetes.repository_cache.volume`). Close the gap, or add the `capabilities.decided.<name>: "<reason>"` line it prints to record your decision. `legion state --json` lists every row under `capabilities`, each deployment row carrying `source` (`configuration` or `boot`, and `caches` on `repository-cache-room`), and the controller's daily report names each open one. In the daemon's log alone (the check prints no such row), a line without the `; to record a decision` tail — `capability <name> is open: pod <sandbox>/<container> (<role>, <issue>): <fact>`, or `pane <window>:<pane>` under tmux — is a live row (`subagents`, `web-search`, `mcp`, `repository-extensions`, `dispatch-envoy-tools`, `github`) that a running session's own check at its start failed: the daemon logs the fact alone, with the claim, role, issue and locator as the line's attributes, as the session reports ready, then this pod-naming form at boot and at the first controller tick after the set of open rows changed, and `legion state` shows the row `open` with that detail, naming each failing session. The fact is what the session measured inside its Oh My Pi (`web_search is not a registered tool`, `not connected: <server> (<error>)`, `agents the prompts dispatch that the task tool does not resolve: <names>`, `not discovered: <paths>`, `Envoy tools missing: <names>`, `dispatch read failed: <stderr>`, `gh viewer login failed: <stderr>`, or `did not finish within 8 s`, which the `github` row follows with the step `legion gh` was in: `did not finish within 8 s; at <step>, <ms> ms after legion gh started`, or `did not finish within 8 s; legion gh wrote no step`). No `capabilities.decided` line applies: fix what the fact names in the session's environment, and the row heals when that process is relaunched with the gap closed or reports anew at its next boot — a session that booted during a Dispatch, GitHub or search-provider outage reads open until then. The session's own report is under `issues.<KEY>.architect.capabilities` or `issues.<KEY>.workers.<role>.claim.capabilities` in `legion state --json`. |
+
+`legion config check` prints the capability sentence shown above.
+In daemon JSON logs, the same sentence is the `description` attribute, beside
+`msg="capabilities: deployment has an open capability"`.
+A session's failed row instead uses `msg="capabilities: session reported an open capability"`,
+with its `capability <name> is open: <fact>` sentence in `detail`.
 
 **At boot, after the check passes**, the daemon checks its GitHub Apps, the cluster and the image.
 The key proof under the App's JWT mints no token for an owner; every other step of the boot that
@@ -223,13 +229,15 @@ A running daemon reads the deployment's `instructions` file, and each declared a
 every launch, so an edit reaches each role at its next launch. A role that is running keeps the
 prompt it launched with until then.
 
-- **The daemon logs `legion daemon launches with the instructions it last read: the file no longer
-  reads` at WARN.** The file `file` names was missing, unreadable or blank when a launch read it
+- **The daemon logs `msg="legion daemon launches with the instructions it last read"` at WARN,
+  with `log_message="legion daemon launches with the instructions it last read: the file no longer reads"`.**
+  The file `file` names was missing, unreadable or blank when a launch read it
   (`error` says which). Launches go on carrying the text the daemon read last. Fix the file: the
   next launch reads it again and logs `legion daemon read an edited instructions file`, or
   `legion daemon reads an instructions file again` when it holds the text the daemon kept.
-- **The daemon logs `legion daemon launches with the instructions it last read: its copy could not
-  be replaced` at ERROR.** The daemon read the edit but could not write its own copy under the state
+- **The daemon logs `msg="legion daemon launches with the instructions it last read"` at ERROR,
+  with `log_message="legion daemon launches with the instructions it last read: its copy could not be replaced"`.**
+  The daemon read the edit but could not write its own copy under the state
   directory, which the prompt is composed from (`error` names the path and the cause). Launches go
   on carrying the old text while the old copy is still there. Never delete the copy yourself: while
   the write fails, each launch whose prompt reads that copy fails to compose it. For the deployment's
@@ -1627,15 +1635,16 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   workspace as the last pod left it. That volume goes when the issue leaves the workflow, when its
   disk's shape changes, or when the daemon resets it after a failed init container
   (`docs/kubernetes.md` in the repository, "A kept volume on a microVM pod").
-- **`worker-stream: rejected hello (stale worker generation)`** in the daemon's log is the fence
+- **`msg="worker-stream: rejected hello"` with `reason="stale worker generation"`** in the daemon's log is the fence
   working: a pod from an older generation of a claim tried to connect after a newer one replaced it.
   Nothing to do.
 - **`worker-stream: could not resolve a hello's boot token; the shim redials`** means the daemon's
   Postgres did not answer while a pod's shim said hello. The hello is not refused: the shim
   redials, and the hello is accepted once the store answers. If the line keeps coming, look at the
   database, not the pod.
-- **`supervise: the agent registered and never said it was ready; retired its process`** means an
-  agent registered and its ready never came within the registration deadline
+- **`msg="supervise: retired the agent's process before it became ready"` with
+  `log_message="supervise: the agent registered and never said it was ready; retired its process"`**
+  means an agent registered and its ready never came within the registration deadline
   (`worker_boot_timeout_seconds × worker_boot_registration_deadline_intervals`, 6 minutes at the
   defaults), often because the registration's answer never reached it. The daemon resumes the same
   session one generation later and counts a launch failure; after `launch_failure_limit` of them

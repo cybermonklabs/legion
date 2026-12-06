@@ -354,7 +354,7 @@ func TestAnInstructionsCopyThatCannotBeReplacedIsLoggedOnce(t *testing.T) {
 	rt.prompt(d.spawn(worker("LEGION-2", claim.RoleImplementer)))
 	rt.prompt(d.spawn(worker("LEGION-3", claim.RoleTester)))
 	refused := loggedLines(t, logs.String(), instructionsKeptLine)
-	if len(refused) != 1 || refused[0]["level"] != "ERROR" || refused[0]["msg"] != instructionsKeptLine+": its copy could not be replaced" || refused[0]["file"] != arm {
+	if len(refused) != 1 || refused[0]["level"] != "ERROR" || refused[0]["msg"] != instructionsKeptLine || refused[0]["log_message"] != instructionsKeptLine+": its copy could not be replaced" || refused[0]["file"] != arm {
 		t.Fatalf("lines saying %q = %v, want one at ERROR naming %s and its copy", instructionsKeptLine, refused, arm)
 	}
 

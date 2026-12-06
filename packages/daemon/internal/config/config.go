@@ -18,8 +18,8 @@
 // the private-name rule file (internal/daemon's launchSecrets), and the runtime's client, so a
 // configuration loads on a machine that has none of the files it names; `legion config check`
 // then reads them as boot does (daemon.CheckStart). The daemon reads an instructions file again
-// at each launch, so an edit of one needs no restart, and reads `envoy_daemon_token_file` at each
-// clean stop of a role's session alone (notify.HTTPPublisher.StopsAs).
+// at each launch, so an edit of one needs no restart. It reads `envoy_daemon_token_file` at each
+// clean stop and each listener call whose last known project state is closing or private.
 package config
 
 import (
@@ -85,9 +85,11 @@ type Config struct {
 	// `legion start` sets it, and the daemon names it after its NATS connection's name
 	// (natsauth.ConnectionName).
 	Revision string
-	Project  string
-	Port     int
-	Bind     string
+	// overlayClassifications is shared by value copies; project declarations stay immutable.
+	overlayClassifications *overlayClassifications
+	Project                string
+	Port                   int
+	Bind                   string
 	// AdvertiseHost is `advertise_host`: the host every pod's shim dials the worker stream at in
 	// Bind's place, so Bind can be the unspecified address a daemon running as a pod listens on; ""
 	// (the default) has pods dial Bind. Only runtime: kubernetes accepts it, and readAdvertiseHost
@@ -195,14 +197,15 @@ type Config struct {
 	OperatorTokenFile string
 	EnvoyURL          string
 	NatsURLs          []string
-	// EnvoyTokenFile is the Envoy bearer's file, "" when none; every pane receives the token as
-	// a 0600 file of its own.
+	// EnvoyTokenFile is the Envoy bearer's file, "" when none; public panes receive the token as
+	// a 0600 file of their own. Private placement gives no pane this shared credential.
 	EnvoyTokenFile string
-	// EnvoyDaemonTokenFile is the file holding a token of the daemon's own platform identity, which
-	// its clean stop of a role's session presents to the Envoy listener in EnvoyTokenFile's place
-	// (notify.HTTPPublisher.StopsAs), read afresh at each stop and never handed to a pod, "" when
-	// the file names none. The loader refuses it naming a file a pod receives
-	// (checkEnvoyDaemonTokenFile).
+	// EnvoyDaemonTokenFile holds the daemon's own platform identity token, never given to a pod.
+	// Every clean-stop delete presents it (notify.HTTPPublisher.StopsAs), as do publishes, role
+	// reads and registration reads after the last successful state answer was closing or private.
+	// Each call reads the file again for rotation. No file preserves the legacy delete fallback,
+	// but holds private publication; a named unreadable or blank file never falls back to shared.
+	// The loader refuses a file a pod receives (checkEnvoyDaemonTokenFile).
 	EnvoyDaemonTokenFile string
 	// NatsNkeySeedFile is the file holding the NATS nkey user seed every pane receives, and the
 	// daemon connects as when it has neither a service token (NatsDaemonServiceTokenFile, else
@@ -607,6 +610,9 @@ func load(path string, env func(string) string, resolveAppKeys bool) (Config, er
 		return Config{}, err
 	}
 	cfg, err := resolve(file, env, filepath.Dir(path))
+	if err == nil {
+		cfg.InitExperimentPolicy()
+	}
 	if err != nil || !resolveAppKeys || file.GitHubApps == nil {
 		return cfg, err
 	}
@@ -1755,6 +1761,16 @@ func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 	}
 	if k := file.Kubernetes; k != nil && cfg.ControllerLaunch != ControllerLaunchDaemon && k.Pod.ControllerServiceAccount != "" {
 		return errors.New("runtime.kubernetes.pod.controller_service_account names the ServiceAccount of the pod of the controller the daemon launches, and controller: operator launches none: set controller: daemon or drop the key")
+	}
+	if k := file.Kubernetes; k != nil && k.PrivatePlacement != nil {
+		key := privatePlacementKey + ".pod.controller_service_account"
+		account := k.PrivatePlacement.Pod.ControllerServiceAccount
+		if cfg.ControllerLaunch == ControllerLaunchDaemon && account == "" {
+			return fmt.Errorf("%s is required under controller: daemon", key)
+		}
+		if cfg.ControllerLaunch != ControllerLaunchDaemon && account != "" {
+			return fmt.Errorf("%s names a controller pod's account but controller: operator launches none: set controller: daemon or drop the key", key)
+		}
 	}
 	return nil
 }

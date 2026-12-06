@@ -186,7 +186,7 @@ func resolveProviderKey(key ProviderKey, entry string, env []string, log *slog.L
 	switch status.Tier {
 	case "agent":
 	case "human":
-		log.Warn(fmt.Sprintf("requesting the secretsd key %s names (human tier; a YubiKey tap may be needed)", entry))
+		log.Warn("requesting a secretsd key (human tier; a YubiKey tap may be needed)", "detail", fmt.Sprintf("requesting the secretsd key %s names (human tier; a YubiKey tap may be needed)", entry))
 	default:
 		return "", fmt.Errorf("%s: %s reported tier %q, which is neither agent nor human", entry, shownCommand("--no-request"), status.Tier)
 	}

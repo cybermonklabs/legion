@@ -70,9 +70,11 @@ type specs struct {
 	// architect is told it after its addressing (ProductionCheckFragment). The empty role, a
 	// test's zero value, reads `off`.
 	productionCheck claim.Role
-	// slackChannels is the project's slack_channels, which the controller is told after the
-	// design gate steps (SlackChannelsFragment); its LEGION_SLACK_CHANNELS is the runtime's to set.
+	// slackChannels is the project's slack_channels. Each controller launch reads private before
+	// adding SlackChannelsFragment; the runtime separately owns LEGION_SLACK_CHANNELS.
 	slackChannels []string
+	// private reads the project's current privacy state at each launch, not at boot.
+	private func() bool
 	// watchedWorkflows is the project's watched_workflows, which the controller is told after its
 	// Slack channels (WatchedWorkflowsFragment); its plugin reads the list from its registration's
 	// answer, and no variable carries it.
@@ -320,20 +322,17 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		Addressing:                 addressing,
 		DeploymentInstructionsPath: s.instructions,
 	}
-	// The arms are read from the record alone: a unit the daemon drew into an arm keeps that
-	// arm's overlays and its instructions while the project's file names them, whatever the
-	// experiment's mode is now — the mode decides which new units are drawn, and only taking the
-	// arm out of the file takes the files away. An experiment whose `roles` leaves this claim's
-	// role out gives this launch none of its arms, while the unit keeps the arm it drew
-	// (config.Experiment.Reaches). A specs with no reader (variants nil, a test's) asks
-	// nothing, so each of its launches runs in no experiment, and an arm that names no
-	// instructions file appends nothing, its roles getting the overlays alone.
+	// The recorded arm survives mode changes, but its current declaration and privacy policy
+	// decide what this launch may use. Closing and private launches receive none of an arm whose
+	// overlays name a shared store or have not been classified, including its instructions.
+	// Role exclusions still apply (config.Experiment.Reaches). A specs with no reader asks nothing.
 	if s.variants != nil {
 		arms, err := s.variants(ctx, c.Tree, c.Issue, c.Role)
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the experiment variants of %s: %w", c.Token, err)
 		}
 		spec.Variants, spec.Prompt.VariantInstructionsPaths = arms.Variants, arms.Instructions
+		spec.VariantPrivacy = arms.Privacy
 	}
 	// The claim's own identity is the six variables its commits carry (GitIdentity.Env), and a
 	// failed mint of it fails the launch. Every role's — Legion's six and each role the deployment
@@ -629,11 +628,17 @@ func (s specs) controllerSpawnSpec() (runtime.SpawnSpec, error) {
 		return runtime.SpawnSpec{}, err
 	}
 	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(claim.RoleController))
-	if len(s.slackChannels) > 0 {
+	privateAddressing := ""
+	if len(s.slackChannels) > 0 && (s.private == nil || !s.private()) {
+		privateAddressing = addressing
 		addressing += " " + SlackChannelsFragment(s.slackChannels)
 	}
 	if len(s.watchedWorkflows) > 0 {
-		addressing += " " + WatchedWorkflowsFragment(api.WatchedWorkflowsOf(s.watchedWorkflows))
+		fragment := " " + WatchedWorkflowsFragment(api.WatchedWorkflowsOf(s.watchedWorkflows))
+		addressing += fragment
+		if privateAddressing != "" {
+			privateAddressing += fragment
+		}
 	}
 	return runtime.SpawnSpec{
 		Env:     map[string]string{},
@@ -641,6 +646,7 @@ func (s specs) controllerSpawnSpec() (runtime.SpawnSpec, error) {
 		Prompt: runtime.PromptParts{
 			RolePromptPaths:            paths,
 			Addressing:                 addressing,
+			PrivateAddressing:          privateAddressing,
 			DeploymentInstructionsPath: s.instructions,
 		},
 	}, nil

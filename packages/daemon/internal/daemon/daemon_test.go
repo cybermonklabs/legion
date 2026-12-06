@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -1714,7 +1715,8 @@ func (q *aloneTurnQueue) streaming() bool {
 // once the daemon's hello_ack arrives.
 func dialShim(t *testing.T, address, bootToken string) *shim {
 	t.Helper()
-	conn, err := net.Dial("unix", strings.TrimPrefix(address, "unix://"))
+	network, endpoint, _ := strings.Cut(address, "://")
+	conn, err := net.Dial(network, endpoint)
 	if err != nil {
 		t.Fatalf("dial the worker stream %s: %v", address, err)
 	}
@@ -2546,6 +2548,11 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	}
 	var body any
 	switch {
+	case r.URL.Path == "/api/v2/projects/"+project+"/privacy":
+		// Existing boards model an ordinary public project. Privacy-specific tests intercept
+		// this request first and serve the actual route captures, including refusals.
+		body = dispatch.Privacy{Project: project, State: dispatch.PrivacyPublic,
+			Confirmations: []dispatch.PrivacyConfirmation{}, ReturnConfirmations: []dispatch.PrivacyReturnConfirmation{}}
 	case strings.HasPrefix(r.URL.Path, "/api/v1/github/app-installation/"):
 		body = map[string]bool{"installed": true}
 	case strings.HasPrefix(r.URL.Path, "/api/v1/artifacts/") &&

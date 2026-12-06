@@ -216,6 +216,8 @@ type Options struct {
 	Experiments      []config.Experiment
 	ExperimentSource func(uint64) (uint64, error)
 	Now              func() time.Time
+	// ExperimentPolicy supplies a current privacy/classification snapshot at each draw.
+	ExperimentPolicy func() []config.Experiment
 	// GitHubAPI is GitHub's REST root, which the daemon's own reads of a pull request and its
 	// compares go under; empty, in production, is https://api.github.com, and a
 	// test points it at a stand-in.
@@ -443,17 +445,18 @@ type server struct {
 	// experiments, source and now are Options.Experiments, Options.ExperimentSource and
 	// Options.Now: what the spawn's own draw for a tree it opens for the first time reads
 	// (drawExperiments).
-	experiments []config.Experiment
-	source      func(uint64) (uint64, error)
-	now         func() time.Time
-	pool        *store.Pool
-	handlers    []intake.Handler
-	prepare     func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
-	unread      func(resolved string) bool
-	await       func(repo, tree, child, parent string) bool
-	records     record.Store
-	dispatch    dispatch.Client
-	claimReady  func(c supervise.Claim)
+	experiments      []config.Experiment
+	experimentPolicy func() []config.Experiment
+	source           func(uint64) (uint64, error)
+	now              func() time.Time
+	pool             *store.Pool
+	handlers         []intake.Handler
+	prepare          func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
+	unread           func(resolved string) bool
+	await            func(repo, tree, child, parent string) bool
+	records          record.Store
+	dispatch         dispatch.Client
+	claimReady       func(c supervise.Claim)
 	// handoffCompleted is Options.HandoffCompleted.
 	handoffCompleted func(issue, task string)
 	// promptAgents and capabilityReported are Options.PromptAgents and Options.CapabilityReported,
@@ -551,6 +554,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		releaser:            opts.Releaser,
 		trees:               opts.Trees,
 		experiments:         opts.Experiments,
+		experimentPolicy:    opts.ExperimentPolicy,
 		source:              opts.ExperimentSource,
 		now:                 opts.Now,
 		grants:              opts.Grants,

@@ -12,11 +12,14 @@ var (
 	BrokerReadsNoProjectState    = both("BROKER_READS_NO_PROJECT_STATE", http.StatusConflict)
 	RepositoryJoinNotReady       = both("REPOSITORY_JOIN_NOT_READY", http.StatusConflict)
 	RepositoryIDUnavailable      = both("REPOSITORY_ID_UNAVAILABLE", http.StatusServiceUnavailable)
-	RepositoryJoinInput          = v2Only("REPOSITORY_JOIN_INPUT", http.StatusBadRequest)
-	RepositoryAlreadyAdmitted    = v2Only("REPOSITORY_ALREADY_ADMITTED", http.StatusConflict)
-	RepositoryJoinNotFound       = v2Only("REPOSITORY_JOIN_NOT_FOUND", http.StatusNotFound)
-	RepositoryIDUnverified       = v2Only("REPOSITORY_ID_UNVERIFIED", http.StatusConflict)
-	ProjectPublic                = v2Only("PROJECT_PUBLIC", http.StatusConflict)
+	// PrivacyReaderRoute refuses a DISPATCH_PRIVACY_READERS subject every route and method but
+	// its project's two privacy GETs and its admitted-repositories GET, HEAD of those included.
+	PrivacyReaderRoute        = both("PRIVACY_READER_ROUTE", http.StatusForbidden)
+	RepositoryJoinInput       = v2Only("REPOSITORY_JOIN_INPUT", http.StatusBadRequest)
+	RepositoryAlreadyAdmitted = v2Only("REPOSITORY_ALREADY_ADMITTED", http.StatusConflict)
+	RepositoryJoinNotFound    = v2Only("REPOSITORY_JOIN_NOT_FOUND", http.StatusNotFound)
+	RepositoryIDUnverified    = v2Only("REPOSITORY_ID_UNVERIFIED", http.StatusConflict)
+	ProjectPublic             = v2Only("PROJECT_PUBLIC", http.StatusConflict)
 )
 
 var (

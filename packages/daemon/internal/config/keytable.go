@@ -245,8 +245,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.EnvoyTokenFile = v }),
 		},
 		{
-			Name: "envoy_daemon_token_file", Default: "none: the daemon's clean stop of a role's session presents the `envoy_token_file` bearer", RequiredBy: "no",
-			Description: "The file holding a token of the daemon's own platform identity — a projected Kubernetes ServiceAccount token for the listener's `ENVOY_OIDC_AUDIENCE`, or a Google identity token for its `ENVOY_OIDC_GOOGLE_AUDIENCE` — which the daemon's clean stop of a role's session alone presents to the Envoy listener, read afresh at each stop; the listener's `ENVOY_LEGION_DAEMON_PRINCIPALS` names that identity with the projects the daemon serves, so the stop removes the registration of a session of a closing or private project of them. No pod receives it, and a file a launch carries is refused.",
+			Name: "envoy_daemon_token_file", Default: "none: clean-stop deletes use the `envoy_token_file` bearer; closing or private publication is held", RequiredBy: "when dispatch_url is configured and the last state read is closing or private",
+			Description: "The file holding the daemon's own platform identity token: a projected Kubernetes ServiceAccount token for the listener's `ENVOY_OIDC_AUDIENCE`, or a Google identity token for its `ENVOY_OIDC_GOOGLE_AUDIENCE`. Every clean-stop delete presents it. Publishes, role lookups, controller liveness and clean-stop registration reads present it after the last successful project-state answer was closing or private, and the shared `envoy_token_file` bearer after public. Each call reads the file again for rotation. Before the first state answer, publishes wait in the outbox while liveness and clean stops continue with the public credentials. With no `dispatch_url`, public behavior is unchanged. A missing configuration holds private publication; a named unreadable or blank file never falls back to shared. The listener's `ENVOY_LEGION_DAEMON_PRINCIPALS` lists this identity's projects. No pod receives it, and a file a launch carries is refused.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.EnvoyDaemonTokenFile = v }),
 		},
 		{
@@ -694,6 +694,8 @@ var nestedKeys = []memberGroup{
 			Description: "Removed (LEGION-270): a pod's model route is the operator's own, which `pod` carries; the loader refuses a file that still sets it."},
 		{Name: "pod", Default: "a pod carries only what Legion gives it", RequiredBy: "no",
 			Description: "What the operator adds to every pod Legion runs, the image probe's included: its variables, volumes, mounts and ServiceAccount, the model route among them, since Legion holds none."},
+		{Name: "private_placement", Default: "no private placement: no pod starts while the project is closing or private", RequiredBy: "no",
+			Description: "The project's private namespace and complete pod block, never merged with the public pod block; its namespace and accounts must differ from the public placement's, service_account is required, and controller: daemon requires controller_service_account."},
 		{Name: "session_store", Default: "none: a file that names no store is refused", RequiredBy: "yes",
 			Description: "Where every pod's Oh My Pi keeps its conversation: `postgres`, whose URL the providers Secret holds, or `cloudsql-iam`, which each pod signs in to over IAM; `pvc` and an omitted key are refused, since a conversation kept as a file on the pod's own disk dies with the pod and the next launch's resume fails on it."},
 		{Name: "session_dsn_secret", Default: "none: `postgres` is refused without it", RequiredBy: "when `session_store` is `postgres`",
@@ -724,6 +726,12 @@ var nestedKeys = []memberGroup{
 			Description: "The cache trimmer in each issue pod's launcher process: when it reads the volume, at which used fraction it sweeps the pod's four cache roots, of which `$TMPDIR` gives up only Go's own build trees, toward which fraction, and how old an entry must be to be deleted."},
 		{Name: "sandbox", Default: "every issue pod and the controller's pod run in gVisor", RequiredBy: "no",
 			Description: "The sandbox the project's issue pods and its controller's pod run in, gVisor or a GKE Sandbox microVM, the issues whose pods run in the other one for a canary, and where a microVM pod runs; the controller's pod follows `type` alone, and the repository cache pods and the image probe run in gVisor whatever it says."},
+	}},
+	{Path: privatePlacementKey, Members: []member{
+		{Name: "namespace", Default: "none: a private placement without a namespace is refused", RequiredBy: "yes",
+			Description: "The namespace of the project's private pods, Sandboxes, volumes and Secrets; it must differ from runtime.kubernetes.namespace, so its Secret volumes cannot mount the public placement's shared keys."},
+		{Name: "pod", Default: "none: a private placement without service_account is refused", RequiredBy: "yes",
+			Description: "The complete private pod block, with runtime.kubernetes.pod's keys and checks; no public env, volume, mount or account is inherited, service_account is required, controller: daemon requires controller_service_account, and neither may be a public pod or repository cache account."},
 	}},
 	{Path: kubernetesKey + ".scheduling", Members: []member{
 		{Name: "node_selector", Default: "a pod selects no node label but a microVM pod's ComputeClass", RequiredBy: "no",

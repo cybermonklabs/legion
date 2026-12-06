@@ -168,8 +168,9 @@ func TestPodUpdateTheControllerAsksForOpensTheRoundAndItsAskReachesEachReadyRole
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times before any role answered", len(calls))
 	}
-	lines := loggedLines(t, rig.logs.String(), `"msg":"`+podUpdateLogLine+`"`)
-	if len(lines) != 1 || lines[0]["issue"] != podUpdateIssue || lines[0]["round"] != podUpdateRound || lines[0]["opened"] != true {
+	lines := loggedLines(t, rig.logs.String(), `"msg":"api: asked for the replacement of an issue's pod"`)
+	if len(lines) != 1 || lines[0]["log_message"] != podUpdateLogLine || lines[0]["issue"] != podUpdateIssue ||
+		lines[0]["round"] != podUpdateRound || lines[0]["opened"] != true {
 		t.Fatalf("lines %q = %v, want one naming %s and round %s opened", podUpdateLogLine, lines, podUpdateIssue, podUpdateRound)
 	}
 }

@@ -72,9 +72,9 @@ func TestAnArchitectClosesItsAdmittedRootBeforeItsFirstPhase(t *testing.T) {
 	apply("done-event", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done", Title: "Root", Rank: "U"})
 	apply("linger", intake.LingerExpired{Issue: "LEGION-1", Generation: 2})
 	want := []string{
-		`msg="workflow: issue left the workflow" issue=LEGION-1 tree=LEGION-1 status=done`,
-		`msg="workflow: tree lingers" tree=LEGION-1 generation=2 until=2026-09-23T01:00:00.000Z`,
-		`msg="workflow: linger closed the tree" tree=LEGION-1 generation=2 issues=1`,
+		`msg="workflow: transaction committed" log_message="workflow: issue left the workflow" issue=LEGION-1 tree=LEGION-1 status=done`,
+		`msg="workflow: transaction committed" log_message="workflow: tree lingers" tree=LEGION-1 generation=2 until=2026-09-23T01:00:00.000Z`,
+		`msg="workflow: transaction committed" log_message="workflow: linger closed the tree" tree=LEGION-1 generation=2 issues=1`,
 	}
 	var got []string
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
@@ -238,11 +238,11 @@ func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 	startUnblockedChildren(t, pool, engine)
 	var got []string
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		if strings.Contains(line, `msg="workflow: phase changed"`) {
+		if strings.Contains(line, `msg="workflow: transaction committed" log_message="workflow: phase changed"`) {
 			got = append(got, line[strings.Index(line, "msg="):])
 		}
 	}
-	if want := `msg="workflow: phase changed" issue=LEGION-1 tree=LEGION-1 from=admitted to=planning trigger=gate_opened status=in_progress`; fmt.Sprint(got) != "["+want+"]" {
+	if want := `msg="workflow: transaction committed" log_message="workflow: phase changed" issue=LEGION-1 tree=LEGION-1 from=admitted to=planning trigger=gate_opened status=in_progress`; fmt.Sprint(got) != "["+want+"]" {
 		t.Fatalf("phase lines %q, want %q", got, want)
 	}
 }

@@ -10,7 +10,9 @@ import (
 // closingFenceRequest is Dispatch's body of POST /v1/admin/closing-fences: the project and the
 // start of its closing state, as Dispatch's projects row names it (closing_since).
 type closingFenceRequest struct {
-	Project      string     `json:"project"`
+	// Project is the one project key whose closing state Dispatch is fencing.
+	Project string `json:"project"`
+	// ClosingSince is the database timestamp that names that closing state.
 	ClosingSince *time.Time `json:"closing_since"`
 }
 
@@ -18,10 +20,14 @@ type closingFenceRequest struct {
 // state's start, when the broker wrote the fence on its database's clock, and whether the
 // broker's listed identities hold the project's Legion daemon (oauth.Provider.DaemonListed).
 type closingFenceResponse struct {
-	Project      string    `json:"project"`
+	// Project is the project whose closing state was fenced.
+	Project string `json:"project"`
+	// ClosingSince is the closing state's database timestamp.
 	ClosingSince time.Time `json:"closing_since"`
-	FencedAt     time.Time `json:"fenced_at"`
-	DaemonListed bool      `json:"daemon_listed"`
+	// FencedAt is when the broker's database wrote the fence.
+	FencedAt time.Time `json:"fenced_at"`
+	// DaemonListed reports whether the broker lists the project's daemon identity.
+	DaemonListed bool `json:"daemon_listed"`
 }
 
 // fenceClosingProject writes the broker's fence of one closing state of a project

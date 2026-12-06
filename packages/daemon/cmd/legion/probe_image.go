@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
@@ -384,6 +385,10 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	if natsUser != "" {
 		fmt.Fprintln(stdout, bootprobe.NATSUserLine(natsUser))
 	}
+	sharedStore := classifyOverlayFiles(f.roleOverlays)
+	if len(sharedStore) > 0 {
+		fmt.Fprintln(stdout, bootprobe.OverlaySharedStoreLine(sharedStore))
+	}
 	fmt.Fprintln(stdout, bootprobe.OKLine(omp, expected, sessionStorage, agentModels, checked, modelFallback, ompVersion, sessionIDFlag))
 	return 0
 }
@@ -392,6 +397,21 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 type roleOverlays struct {
 	role  string
 	files []string
+}
+
+// classifyOverlayFiles classifies each supplied file on its own, not the combined
+// role/operator settings. A file the classifier cannot read or parse is left out,
+// so the daemon reads it as unknown, never as safe.
+func classifyOverlayFiles(entries []roleOverlays) map[string]bool {
+	return config.ClassifyOverlayFiles(func(yield func(string) bool) {
+		for _, entry := range entries {
+			for _, file := range entry.files {
+				if !yield(file) {
+					return
+				}
+			}
+		}
+	})
 }
 
 // roleConfigFilesFlag is every --role-config-files value, in the order given, one entry per

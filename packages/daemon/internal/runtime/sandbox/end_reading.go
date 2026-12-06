@@ -3,6 +3,7 @@ package sandbox
 import (
 	"cmp"
 	"context"
+	"log/slog"
 	"maps"
 	"regexp"
 	"slices"
@@ -683,11 +684,11 @@ func (r *Runtime) logEndReading(uid string, end endReading) bool {
 		return false
 	}
 	slices.Sort(ended)
-	write := r.log.Info
+	level := slog.LevelInfo
 	if end.reading == runtime.PodEndNotOurs {
-		write = r.log.Warn
+		level = slog.LevelWarn
 	}
-	write(endReadingLine, "pod", end.name, "uid", uid, "reading", string(end.reading),
+	r.log.Log(context.Background(), level, endReadingLine, "pod", end.name, "uid", uid, "reading", string(end.reading),
 		"cause", end.words, "reason", end.reason, "ended", ended)
 	return true
 }

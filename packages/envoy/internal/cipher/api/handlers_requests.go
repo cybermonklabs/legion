@@ -549,11 +549,14 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 // private project the session cannot see, and 503 PROJECT_ACCESS_UNAVAILABLE, releasing nothing,
 // when Dispatch could not say. A stored secret under a proxy block of kind dpop is answered 403
 // MINTED_ONLY, releasing nothing: the refusal is the policy's, never a fault of the broker's. A
-// release whose caller went away before it finished (context.Canceled), so that a mint or a read
-// of the store failed on that end, is 503 REQUEST_ENDED, writes no line and is counted
-// cancelled, as a reread and a held read are: it says nothing of the broker, the store or the
-// upstream. One that passed the request bound (context.DeadlineExceeded) waited on a store or an
-// upstream too slow to answer, which is a failure: it keeps its line and is counted failed.
+// session preservation service (BROKER_SESSION_PRESERVE_SERVICES) is answered 403
+// SESSION_PRESERVE_SCOPE, releasing nothing and ending nothing, for a release its limit does not
+// allow, and 503 PROJECT_ACCESS_UNAVAILABLE while Dispatch's admitted repositories of its project
+// cannot be read. A release whose caller went away before it finished (context.Canceled), so that
+// a mint or a read of the store failed on that end, is 503 REQUEST_ENDED, writes no line and is
+// counted cancelled, as a reread and a held read are: it says nothing of the broker, the store or
+// the upstream. One that passed the request bound (context.DeadlineExceeded) waited on a store or
+// an upstream too slow to answer, which is a failure: it keeps its line and is counted failed.
 func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentID string) {
 	id, ok := pathUUID(w, r, "id", "GRANT_ID_INPUT", "grant")
 	if !ok {
@@ -598,6 +601,14 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentI
 		// mints and holds, and nothing of the stored value is released, to the session or to the
 		// proxy. The refusal is the policy's, never a fault of the broker's.
 		writeError(w, http.StatusForbidden, "MINTED_ONLY", err.Error())
+		return
+	case errors.Is(err, requests.ErrSessionPreserveScope):
+		// A session preservation service's release its limit does not allow: a name that is no
+		// github-app profile of one repository, or a repository Dispatch's admitted repositories
+		// of its project do not list. Nothing was released and the grant stays live, so the same
+		// release succeeds once Dispatch admits the repository; a read of that answer that did not
+		// happen is ErrProjectAccessUnavailable below, never this.
+		writeError(w, http.StatusForbidden, "SESSION_PRESERVE_SCOPE", err.Error())
 		return
 	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
 		// The caller went away first, so whatever its leaving cut short failed on it, not on the

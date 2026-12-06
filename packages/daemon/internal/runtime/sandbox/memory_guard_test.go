@@ -587,15 +587,13 @@ func TestKernelKillServeLauncherHandsTheReceiverTheReportWithItsCause(t *testing
 func TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		token   claim.Token
-		issue   string
-		warning string
+		name   string
+		token  claim.Token
+		issue  string
+		setter string
 	}{
-		{"an issue pod's launcher", workerToken, testTree, "this runtime has no receiver for it, which is dropped; " +
-			"the daemon sets one in internal/daemon/kubernetes.go's sandboxRuntime (opts.MemoryGuardKilled)"},
-		{"the controller's launcher", controllerToken, "", "this runtime has no receiver for it, which is dropped; " +
-			"the daemon sets one in internal/daemon/kubernetes.go's sandboxRuntime (opts.ControllerMemoryGuardKilled)"},
+		{"an issue pod's launcher", workerToken, testTree, "opts.MemoryGuardKilled"},
+		{"the controller's launcher", controllerToken, "", "opts.ControllerMemoryGuardKilled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs lockedLog
@@ -632,8 +630,10 @@ func TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake(t *testing.T) {
 				t.Fatal("the launcher's state after the report was not read, want the connection serving")
 			}
 			text := logs.String()
-			if !strings.Contains(text, tc.warning) || !strings.Contains(text, "launcher="+string(tc.token)) || !strings.Contains(text, "sequence=1") {
-				t.Fatalf("log = %q, want a warning %q naming the launcher and the report", text, tc.warning)
+			const warning = "this runtime has no receiver for it, which is dropped; the daemon sets one in internal/daemon/kubernetes.go's sandboxRuntime"
+			if !strings.Contains(text, warning) || !strings.Contains(text, "setter="+tc.setter) ||
+				!strings.Contains(text, "launcher="+string(tc.token)) || !strings.Contains(text, "sequence=1") {
+				t.Fatalf("log = %q, want a warning %q naming the receiver %s, launcher and report", text, warning, tc.setter)
 			}
 		})
 	}

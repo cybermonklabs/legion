@@ -55,7 +55,7 @@ type reviewerPods struct {
 
 func newReviewerPods(rt runtime.Runtime, contracts sandbox.Contracts, log *slog.Logger) *reviewerPods {
 	p := &reviewerPods{contracts: contracts, log: log, waiting: map[string]string{}}
-	if sandboxRuntime, ok := rt.(*sandbox.Runtime); ok {
+	if sandboxRuntime, ok := rt.(sandbox.IssueContractReader); ok {
 		p.pods = sandboxRuntime.IssuePodContract
 	}
 	return p

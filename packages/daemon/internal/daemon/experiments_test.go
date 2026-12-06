@@ -118,7 +118,7 @@ func TestLaunchVariantsReadsNoRecordWhereNoDeclaredArmNamesAFile(t *testing.T) {
 	if len(declared) != 1 || declared[0].Name != config.MemoryExperimentName {
 		t.Fatalf("a project that writes no experiment declares %+v, want the memory experiment alone", declared)
 	}
-	arms, err := launchVariants(nil, declared, "/state")(context.Background(), tree, issue, claim.RoleImplementer)
+	arms, err := launchVariants(nil, declared, "/state", nil)(context.Background(), tree, issue, claim.RoleImplementer)
 	if err != nil || arms.Variants != nil || arms.Instructions != nil {
 		t.Fatalf("launchVariants over a fileless declaration = %+v, %v, want no arm and no error", arms, err)
 	}
@@ -127,7 +127,7 @@ func TestLaunchVariantsReadsNoRecordWhereNoDeclaredArmNamesAFile(t *testing.T) {
 		Variants: []config.Variant{{Name: "on", Weight: 1, ConfigFiles: []string{"/etc/legion-alpha/alpha.yml"}}, {Name: "off", Weight: 1}}}}
 	read := func() (queried bool) {
 		defer func() { queried = recover() != nil }()
-		_, _ = launchVariants(nil, naming, "/state")(context.Background(), tree, issue, claim.RoleImplementer)
+		_, _ = launchVariants(nil, naming, "/state", nil)(context.Background(), tree, issue, claim.RoleImplementer)
 		return false
 	}
 	if !read() {

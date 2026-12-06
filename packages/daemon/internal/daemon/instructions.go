@@ -174,6 +174,6 @@ func (f *instructionsCopy) refused(ctx context.Context, log *slog.Logger, level 
 	}
 	if refusal := why + ": " + cause.Error(); refusal != f.failure {
 		f.failure = refusal
-		log.Log(ctx, level, "legion daemon launches with the instructions it last read: "+why, "file", f.source, "error", err)
+		log.Log(ctx, level, "legion daemon launches with the instructions it last read", "log_message", "legion daemon launches with the instructions it last read: "+why, "file", f.source, "error", err)
 	}
 }

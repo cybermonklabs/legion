@@ -424,7 +424,7 @@ func (r *providerErrorLive) ladderWalks() {
 	}
 
 	errors := r.logs(func(record loggedRecord) bool {
-		return record.Message == providerErroredMessage &&
+		return (record.Message == "supervise: a provider error ended a turn" && record.Attrs["log_message"] == providerErroredMessage) &&
 			record.Attrs["httpStatus"] == float64(529)
 	})
 	if len(errors) < ladderSends-1 {
@@ -514,7 +514,7 @@ func (r *providerErrorLive) refusalGoesAgain() {
 		t.Fatalf("deliver the refused task = %d %s, want 200", status, body)
 	}
 	errored := r.awaitLogFrom("the turn a content filter ended", from, 4*time.Minute, func(record loggedRecord) bool {
-		return record.Message == providerErroredMessage &&
+		return (record.Message == "supervise: a provider error ended a turn" && record.Attrs["log_message"] == providerErroredMessage) &&
 			record.Attrs["claim"] == string(token)
 	})
 	// A refusal carries no HTTP status at all, and an error with no status is one the daemon
@@ -596,7 +596,7 @@ func (r *providerErrorLive) cannotClearFails() {
 		t.Fatalf("deliver the malformed task = %d %s, want 200", status, body)
 	}
 	errored := r.awaitLogFrom("the turn a malformed request ended", from, 4*time.Minute, func(record loggedRecord) bool {
-		return record.Message == providerErroredMessage &&
+		return (record.Message == "supervise: a provider error ended a turn" && record.Attrs["log_message"] == providerErroredMessage) &&
 			record.Attrs["claim"] == string(token)
 	})
 	if errored.Attrs["retryable"] != false || errored.Attrs["httpStatus"] != float64(400) {

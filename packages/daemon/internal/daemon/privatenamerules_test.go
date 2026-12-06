@@ -44,7 +44,8 @@ func rulesLines(t *testing.T, log, named string) (none, anyNamed, exactly int) {
 	t.Helper()
 	for line := range strings.Lines(log) {
 		var entry struct {
-			Msg string `json:"msg"`
+			Msg    string `json:"msg"`
+			Detail string `json:"detail"`
 		}
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
 			t.Fatalf("a log line that is no JSON: %q: %v", line, err)
@@ -52,9 +53,9 @@ func rulesLines(t *testing.T, log, named string) (none, anyNamed, exactly int) {
 		switch {
 		case entry.Msg == privateNameRulesNone:
 			none++
-		case strings.HasPrefix(entry.Msg, namedRulesPrefix):
+		case entry.Msg == "daemon: the deployment's private-name rules are handed to every launch" && strings.HasPrefix(entry.Detail, namedRulesPrefix):
 			anyNamed++
-			if entry.Msg == named {
+			if entry.Detail == named {
 				exactly++
 			}
 		}

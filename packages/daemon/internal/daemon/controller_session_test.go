@@ -151,7 +151,8 @@ func linesOf(t *testing.T, logs *syncBuffer, msg string) []map[string]any {
 		if err := json.Unmarshal([]byte(line), &record); err != nil {
 			t.Fatalf("decode the log line %s: %v", line, err)
 		}
-		if record["msg"] == msg {
+		message, _ := record["msg"].(string)
+		if daemonLogMessageIs(message, record, msg) {
 			lines = append(lines, record)
 		}
 	}

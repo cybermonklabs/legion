@@ -805,7 +805,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 				if pending.NewsOnly {
 					why = "supervise: the untaken task of news alone gives way to the newer entry's task, which carries that news itself"
 				}
-				m.log.Info(why,
+				m.log.Info("supervise: a newer task superseded the pending task", "detail", why,
 					"superseded", pending.ID, "supersededGeneration", pending.Generation, "supersededEntry", pending.Entry,
 					"delivery", id, "generation", request.Generation, "entry", request.Entry)
 				if err := m.dropPending(ctx); err != nil {
@@ -1088,6 +1088,9 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	}
 	p := m.claim.Pending
 	if p == nil || !p.ConfirmedAt.IsZero() || m.send != nil {
+		return nil
+	}
+	if m.deps.TaskHold != nil && !updatesRound(p, m.claim.UpdateRound) && m.deps.TaskHold(ctx, m.claim) != "" {
 		return nil
 	}
 	// Nor is a claim whose every `legion` call this daemon refuses for a stale plugin handed its
@@ -3034,7 +3037,7 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 	if p == nil || p.ConfirmedAt.IsZero() {
 		return "", nil
 	}
-	m.log.Warn("supervise: "+why+"; the task waits for the relaunch", "delivery", p.ID)
+	m.log.Warn("supervise: the interrupted task waits for the relaunch", "reason", why, "delivery", p.ID)
 	next := *p
 	next.ID, next.ConfirmedAt, next.Interrupted, next.OutOfMemory = rotateTaskID(p.ID), time.Time{}, true, outOfMemory
 	// The confirmation goes, and with it the credit its copy held: the write ends it with the

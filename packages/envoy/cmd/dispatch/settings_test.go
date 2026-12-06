@@ -1274,6 +1274,154 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				}
 			}
 		},
+		"DISPATCH_PRIVACY_READERS": func(t *testing.T) {
+			// The parse main hands on, each refusal of an entry refusing startup, and the router's
+			// hold of the reader: its token reads another project's privacy as a project it cannot
+			// see, where with the setting unset it is the generic caller that reads a public one.
+			const reader = "system:serviceaccount:legion-acme-sessions:agent-session-watch"
+			boot := resolveWith(t, map[string]string{"DISPATCH_PRIVACY_READERS": " " + reader + "=ACME\n system:serviceaccount:legion-core-sessions:agent-session-watch=CORE "})
+			if len(boot.PrivacyReaders) != 2 || boot.PrivacyReaders[reader] != "ACME" || boot.PrivacyReaders["system:serviceaccount:legion-core-sessions:agent-session-watch"] != "CORE" {
+				t.Errorf("PrivacyReaders = %v", boot.PrivacyReaders)
+			}
+			if boot := resolveWith(t, nil); boot.PrivacyReaders != nil {
+				t.Errorf("unset: PrivacyReaders = %v", boot.PrivacyReaders)
+			}
+			for _, value := range []string{reader, reader + "=acme", "system:serviceaccount:legion-acme-sessions:*=ACME", reader + "=ACME " + reader + "=CORE", "system:serviceaccount:legion-acme-sessions:default=ACME"} {
+				refusedWith(t, map[string]string{"DISPATCH_PRIVACY_READERS": value}, "DISPATCH_PRIVACY_READERS")
+			}
+			issuer := oidctest.New(t)
+			signing := issuer.PublishKey(t, "service-token-key")
+			database := storetest.Open(t)
+			if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice'), ('CORE', 'Core', 'alice')`); err != nil {
+				t.Fatal(err)
+			}
+			for _, configured := range []bool{true, false} {
+				values := map[string]string{"DISPATCH_OIDC_ISSUER": issuer.URL(), "DISPATCH_OIDC_AUDIENCE": "dispatch"}
+				status := http.StatusOK
+				if configured {
+					values["DISPATCH_PRIVACY_READERS"] = reader + "=ACME"
+					status = http.StatusNotFound
+				}
+				boot := resolveWith(t, values)
+				handler := routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)})
+				req := httptest.NewRequest(http.MethodGet, "/api/v2/projects/CORE/privacy", nil)
+				req.Header.Set("Authorization", "Bearer "+issuer.Mint(t, signing, issuer.Claims(reader, "dispatch")))
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, req)
+				if response.Code != status {
+					t.Errorf("configured=%t: status=%d body=%s, want %d", configured, response.Code, response.Body, status)
+				}
+			}
+		},
+		"DISPATCH_CLOSING_CONFIRMERS": func(t *testing.T) {
+			const subject = "system:serviceaccount:settings-test:session-watch"
+			for _, value := range []string{"daemon=" + subject, "broker=" + subject, "writer=", "Bad_Name=" + subject, "writer=" + subject + ",writer=" + subject} {
+				refusedWith(t, map[string]string{"DISPATCH_CLOSING_CONFIRMERS": value}, "DISPATCH_CLOSING_CONFIRMERS")
+			}
+			issuer := oidctest.New(t)
+			signing := issuer.PublishKey(t, "settings-confirmers")
+			database := storetest.Open(t)
+			since := time.Now().UTC().Truncate(time.Microsecond)
+			if _, err := database.Pool.Exec(t.Context(), `insert into projects(key,name,default_assignee,visibility,closing_since)
+				values('CNFR','Settings confirmer','alice','private',$1)`, since); err != nil {
+				t.Fatal(err)
+			}
+			for _, configured := range []bool{true, false} {
+				values := map[string]string{"DISPATCH_OIDC_ISSUER": issuer.URL(), "DISPATCH_OIDC_AUDIENCE": "dispatch"}
+				if configured {
+					values["DISPATCH_CLOSING_CONFIRMERS"] = " session-watch = " + subject + " "
+				}
+				boot := resolveWith(t, values)
+				if configured && (len(boot.ClosingConfirmers) != 1 || boot.ClosingConfirmers["session-watch"] != subject) {
+					t.Fatalf("the boot parsed confirmers %v", boot.ClosingConfirmers)
+				}
+				if !configured && len(boot.ClosingConfirmers) != 0 {
+					t.Fatalf("unset confirmers = %v", boot.ClosingConfirmers)
+				}
+				handler := routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)})
+				for _, test := range []struct {
+					method, path, body string
+					status             int
+					code               string
+				}{
+					{http.MethodGet, "/api/v2/projects/CNFR/privacy", "", http.StatusNotFound, "PROJECT_NOT_FOUND"},
+					{http.MethodPut, "/api/v1/projects/CNFR/privacy/confirmations/session-watch", `{"closing_since":"` + since.Format(time.RFC3339Nano) + `"}`, http.StatusForbidden, "CLOSING_CONFIRMER_REQUIRED"},
+				} {
+					if configured {
+						test.status, test.code = http.StatusOK, ""
+					}
+					req := httptest.NewRequest(test.method, test.path, strings.NewReader(test.body))
+					req.Header.Set("Content-Type", "application/json")
+					req.Header.Set("Authorization", "Bearer "+issuer.Mint(t, signing, issuer.Claims(subject, "dispatch")))
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, req)
+					var refusal struct {
+						Code string `json:"code"`
+					}
+					_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+					if response.Code != test.status || (test.code != "" && refusal.Code != test.code) {
+						t.Errorf("configured=%t, %s %s = %d %s, want %d %s", configured, test.method, test.path, response.Code, response.Body.String(), test.status, test.code)
+					}
+				}
+			}
+		},
+		"DISPATCH_REPOSITORY_STOPPERS": func(t *testing.T) {
+			const subject = "system:serviceaccount:settings-test:lane-writes"
+			declarations := map[string]string{"DISPATCH_CLOSING_CONFIRMERS": "lane-writes=" + subject}
+			for _, value := range []string{"undeclared", "lane-writes,lane-writes", "Bad_Name"} {
+				refusedWith(t, map[string]string{"DISPATCH_CLOSING_CONFIRMERS": declarations["DISPATCH_CLOSING_CONFIRMERS"], "DISPATCH_REPOSITORY_STOPPERS": value}, "DISPATCH_REPOSITORY_STOPPERS")
+			}
+			issuer := oidctest.New(t)
+			signing := issuer.PublishKey(t, "settings-repositories")
+			database := storetest.Open(t)
+			since := time.Now().UTC().Truncate(time.Microsecond)
+			if _, err := database.Pool.Exec(t.Context(), `insert into projects(key,name,default_assignee,closing_since)
+				values('REPO','Settings repository stopper','alice',$1)`, since); err != nil {
+				t.Fatal(err)
+			}
+			for _, configured := range []bool{true, false} {
+				values := map[string]string{
+					"DISPATCH_OIDC_ISSUER": issuer.URL(), "DISPATCH_OIDC_AUDIENCE": "dispatch",
+					"DISPATCH_CLOSING_CONFIRMERS": declarations["DISPATCH_CLOSING_CONFIRMERS"],
+				}
+				want := []string{"ci-exchange"}
+				if configured {
+					values["DISPATCH_REPOSITORY_STOPPERS"] = " lane-writes "
+					want = append(want, "lane-writes")
+				}
+				boot := resolveWith(t, values)
+				if !slices.Equal(boot.RepositoryStoppers, want) {
+					t.Fatalf("configured=%t: repository stoppers %q, want %q", configured, boot.RepositoryStoppers, want)
+				}
+				handler := routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)})
+				for _, withRepositories := range []bool{true, false} {
+					body := map[string]any{"closing_since": since.Format(time.RFC3339Nano), "resources": 0}
+					if withRepositories {
+						body["repositories"] = []string{}
+					}
+					raw, err := json.Marshal(body)
+					if err != nil {
+						t.Fatal(err)
+					}
+					req := httptest.NewRequest(http.MethodPut, "/api/v1/projects/REPO/privacy/confirmations/lane-writes", bytes.NewReader(raw))
+					req.Header.Set("Content-Type", "application/json")
+					req.Header.Set("Authorization", "Bearer "+issuer.Mint(t, signing, issuer.Claims(subject, "dispatch")))
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, req)
+					var answer map[string]json.RawMessage
+					if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+						t.Fatal(err)
+					}
+					if configured == withRepositories {
+						if response.Code != http.StatusOK || (answer["repositories"] != nil) != configured {
+							t.Errorf("configured=%t, repositories=%t: %d %s", configured, withRepositories, response.Code, response.Body.String())
+						}
+					} else if response.Code != http.StatusBadRequest || string(answer["code"]) != `"CLOSING_CONFIRMATION_INPUT"` {
+						t.Errorf("configured=%t, repositories=%t: %d %s, want 400 CLOSING_CONFIRMATION_INPUT", configured, withRepositories, response.Code, response.Body.String())
+					}
+				}
+			}
+		},
 		"DISPATCH_PROJECT_OWNER_FALLBACK": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": " operator@example.com "}); boot.ProjectOwnerFallback != "operator@example.com" {
 				t.Errorf("ProjectOwnerFallback = %q", boot.ProjectOwnerFallback)

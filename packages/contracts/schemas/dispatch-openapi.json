@@ -379,6 +379,53 @@
         "x-auth": "bearer"
       }
     },
+    "/api/v1/access/projects/{key}/held-issues": {
+      "get": {
+        "description": "Read the asked project's own held issue keys as a verified service account listed in DISPATCH_ACCESS_ACCOUNTS. Closing or private projects list every own key. Public projects list issues under a closing or private ancestor across any project, and incomplete cyclic or excessive-depth chains while another project is closing or private. Keys are byte-sorted and unique; an empty list is []. Other authenticated callers receive 403 ACCESS_ACCOUNT_REQUIRED before any project read; an unknown project is 404 PROJECT_NOT_FOUND. A failed read is 503 DATABASE_UNAVAILABLE with no held_issues or partial answer. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV1AccessProjectsByKeyHeldIssues",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectHeldIssuesAnswer"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "bearer"
+      }
+    },
     "/api/v1/access/projects/{key}/repositories": {
       "get": {
         "description": "Read the project's complete canonical repository set as a verified service account listed in DISPATCH_ACCESS_ACCOUNTS. Public projects resolve every issue through its own repository, nearest ancestor or default. Closing and private projects give the durable fenced set and verified repository_ids. Names are byte-sorted and unique; an unresolved chain fails the whole answer. Other authenticated callers receive 403 ACCESS_ACCOUNT_REQUIRED; an unknown project is 404 PROJECT_NOT_FOUND. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
@@ -32919,6 +32966,27 @@
         },
         "required": [
           "steps"
+        ],
+        "type": "object"
+      },
+      "ProjectHeldIssuesAnswer": {
+        "properties": {
+          "held_issues": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "held_issues"
         ],
         "type": "object"
       },

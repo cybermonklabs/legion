@@ -424,7 +424,7 @@ func (p *projectPause) writeResumeClock(token claim.Token, issue string, role cl
 		}
 		retry := cmp.Or(p.retry, wakeWriteRetry)
 		failed := func(err error) {
-			p.log.Warn("wake: could not "+what+"; trying again", "claim", token, "in", retry, "error", err)
+			p.log.Warn("wake: write failed; trying again", "log_message", "wake: could not "+what+"; trying again", "claim", token, "in", retry, "error", err)
 		}
 		if err := bounded(p.ctx); err != nil && p.ctx.Err() == nil {
 			failed(err)

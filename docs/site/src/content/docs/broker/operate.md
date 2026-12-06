@@ -1594,6 +1594,93 @@ connects as given and mints nothing. The broker substitutes no password into the
 to start while the removed `BROKER_DATABASE_PASSWORD` is set or the URL names its
 `${BROKER_DATABASE_PASSWORD}` placeholder.
 
+## Session preservation services
+
+Set `BROKER_SESSION_PRESERVE_SERVICES` to restrict each project's session-preservation service:
+
+```sh
+BROKER_SESSION_PRESERVE_SERVICES='legion-{key}-session-preserve'
+```
+
+The setting takes whitespace-separated service-name patterns. Each holds `{key}` exactly once
+for a Dispatch project key in lower case; `legion-acme-session-preserve` is the service for
+`ACME`. Patterns use the broker's service-name grammar, not Kubernetes namespace grammar:
+1–64 lower-case letters, digits and hyphens after substitution. A missing or repeated
+placeholder, an invalid character or a pattern too long for a project key refuses startup.
+A captured key must be one lower-case letter followed by 1–9 lower-case letters or digits.
+The broker sends the key to Dispatch in upper case.
+
+Bind both the public-namespace preservation Job and its project's private-namespace return Job
+to the same service in `BROKER_SERVICES` and `BROKER_SERVICE_LOGINS`. These example entries
+bind two distinct projected identities to ACME's service:
+
+```sh
+BROKER_SERVICES='legion-acme-session-preserve=system:serviceaccount:agent-sessions:session-preserve legion-acme-session-preserve=system:serviceaccount:legion-acme-sessions:session-preserve'
+BROKER_SERVICE_LOGINS='legion-acme-session-preserve=system:serviceaccount:agent-sessions:session-preserve legion-acme-session-preserve=system:serviceaccount:legion-acme-sessions:session-preserve'
+```
+
+Append those entries to the deployment's other services, rather than replacing their entries.
+The broker uses trusted enrollment data: its resolved service, recorded launcher service and
+the service currently bound to the pod's verified account. A match from any applies the limit.
+Every match must resolve to the same valid project key. Conflicting identities or overlapping
+patterns that give different keys release nothing; repeated matches of the same key are allowed.
+Unset or blank, the setting changes no service and adds no authorization read.
+
+Serve the Job through an **untagged, service-only GitHub profile** from a `github-app` source.
+List its service as a requester and grant it at agent tier. Neither the source nor the profile
+may carry `dispatch-project`: preservation adds no enrollment project claim and does not weaken
+that existing project rule. Request exactly one repository explicitly, for example
+`--target acme/widgets`. The profile's normal account and permission limits still apply.
+The broker refuses an absent target, an owner target even when its profile narrows to one
+repository, multiple repositories, a non-GitHub name, the App's own JWT, a `github-installations`
+source, and a repository the project's admitted answer does not list. A legacy `github_app`
+field is checked in the effective installation-token form actually minted, including its
+read-only permission cut.
+
+The broker reads `GET /api/v1/access/projects/<KEY>/admitted-repositories` at
+`BROKER_PROJECT_ACCESS_URL` with its own projected account token from
+`BROKER_PROJECT_ACCESS_TOKEN_FILE`. Dispatch must serve that route and list the broker's
+verified subject in `DISPATCH_ACCESS_ACCOUNTS`. Neither Job needs that token or any Dispatch
+read permission. R7's `/repositories` answer is discovery, can include an open join and never
+authorizes preservation. R13 must return a complete two-key object with the requested project
+and a non-null, sorted, unique repository list; case differences in GitHub owner/repository names
+do not change membership.
+
+Every value release checks the whole effective grant before any source read or mint, including
+names an airlock-only release does not return. Every new broker-owned upstream request using a
+preservation credential also needs a fresh successful R13 answer, including requests reusing a
+cached token and requests selected through a sibling grant's placeholder. The selected grant's
+fixed target is checked, not the CONNECT password's target. A still-valid token is reused after
+authorization; neither its lifetime nor an unchanged policy version grants permission to make
+the next call. There is no stale-answer fallback or authorization TTL. Periodic carried-call
+checks do not add preservation authorization or a new mid-stream abort policy.
+
+A carried call's value-cache miss can still reach the release preflight. A preservation refusal
+there authorizes no new value, but leaves that already-authorized operation open, with no retry,
+replacement request or additional mint. Grant expiry/revocation, changed policy, bound-name and
+slot cuts retain their existing behavior. On this path alone the broker writes
+`airlock proxy: a carried value-cache miss reached preservation preflight` with the original
+`answer_id`, selected grant/name/slot, `cache=miss`, `release_preflight=preservation`, the
+`preservation_result`, `policy_version` and `continued=true`. The observation contains no
+credential, and a cache hit writes no such line.
+
+| Refusal | Release API | Airlock proxy | Retry |
+| --- | --- | --- | --- |
+| Requested form, identity or repository is outside the preservation limit | `403 SESSION_PRESERVE_SCOPE` | `403 GRANT_REFUSED` | Correct the requested form or wait for admission; the same live grant can then succeed. |
+| R13 reader is absent, its request fails or its answer is malformed, incomplete or refused | `503 PROJECT_ACCESS_UNAVAILABLE` | `503 GRANT_UNREADABLE` | Retain the session disk and retry once the read works. No kept answer is used. |
+
+Neither refusal releases a credential or placeholder, forwards the request, or ends the grant.
+A configured preservation service with no reader fails closed at use; it does not prevent the
+broker from starting or change unrelated services' grants or token-cache behavior.
+These refusals are documented in the generated
+[HTTP API](/legion/broker/reference/api/) and [error reference](/legion/broker/reference/errors/).
+
+GitHub installation tokens write every ref their permissions allow in the one named repository;
+the broker cannot limit them to a ref prefix. The preservation Job's pinned image, command and
+admission restrictions must enforce `refs/heads/sessions/` and prohibit exec or attach.
+Configuring those Jobs and their deployment entries belongs to INFRA-6433; this broker setting
+does not supply that admission fence or grant a project-scoped broker token.
+
 ## What it depends on
 
 | Dependency | What the broker needs from it |

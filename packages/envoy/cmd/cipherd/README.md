@@ -64,6 +64,37 @@ A process that has read no answer of a listed project refuses `temporarily_unava
 an answer an earlier process kept in Postgres does not suffice. The approver's member-kind
 check still serves a kept full-member answer for at most one hour.
 
+`BROKER_SESSION_PRESERVE_SERVICES` restricts the named preservation services, for example
+`legion-{key}-session-preserve`. It takes whitespace-separated service-name patterns, each with
+one `{key}` for a lower-case Dispatch project key; malformed patterns refuse startup. Bind both
+the public-namespace Job and its project's private-namespace Job to that same service through
+`BROKER_SERVICES` and `BROKER_SERVICE_LOGINS`. A match from the resolved service, recorded
+launcher service or bound pod service applies the limit; conflicting project keys release
+nothing. Unset, it changes no service.
+
+Use an untagged, service-only GitHub profile from a `github-app` source, and request it with one
+explicit repository target, such as `--target acme/widgets`. Neither the source nor the profile
+may carry a `dispatch-project` tag: that existing rule still refuses a service with no project
+claim, and preservation grants no such claim. An owner/no/multiple target, a non-GitHub name,
+a `github-installations` source and an unadmitted repository release nothing. The broker reads
+`GET /api/v1/access/projects/<KEY>/admitted-repositories` with its own account at
+`BROKER_PROJECT_ACCESS_URL`, not R7's discovery route. Configure its token through
+`BROKER_PROJECT_ACCESS_TOKEN_FILE`; give neither preservation Job that token or a Dispatch
+read permission. Every release and every new preservation proxy request reads the route again,
+including both warm-cache paths. A valid token is reused after authorization. A carried call's
+value-cache miss can reach release preflight, but a preservation denial there releases no new
+value and does not cut the already-authorized operation. Existing grant/policy cuts still apply.
+
+A scope refusal is release API `403 SESSION_PRESERVE_SCOPE`, proxy `403 GRANT_REFUSED`.
+An absent reader or unreadable/malformed R13 answer is release API
+`503 PROJECT_ACCESS_UNAVAILABLE`, proxy `503 GRANT_UNREADABLE`. Both leave the grant live and
+release/forward nothing. Retain the session disk and retry after a read failure; a scope refusal
+needs admission or the requested form corrected before the same grant can succeed. Ordinary
+services keep their grants and token-cache behavior. The broker imposes no ref-prefix limit:
+the pinned preservation Job's image, command and admission restrictions enforce the push to
+`refs/heads/sessions/`. The full deployment guidance is in the operate page's
+"Session preservation services" section.
+
 Only Dispatch may read `GET /v1/admin/machine-tokens?project=<KEY>` or write
 `POST /v1/admin/closing-fences` with `project` and the RFC 3339 `closing_since`.
 The count includes every live outside token listing that project, including narrowed tokens

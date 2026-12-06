@@ -130,13 +130,14 @@ func (notOwnerError) Error() string { return "this request belongs to another ow
 
 func (notOwnerError) Is(target error) bool { return target == ErrNotYours }
 
-// refusals is every sentinel this package refuses a request or a grant with: the ones above and
-// the two of airlock.go. A sentinel added to this package belongs in it, which is why it sits
-// beside them rather than in a caller that reads them.
+// refusals is every sentinel this package refuses a request or a grant with: the ones above, the
+// two of airlock.go, and session_preserve.go's ErrSessionPreserveScope. A sentinel added to this
+// package belongs in it, which is why it sits beside them rather than in a caller that reads them.
 var refusals = []error{
 	ErrNotYours, ErrNotOwner, ErrNotApprover, ErrTerminal, ErrExpired, ErrNotExpired, ErrGrantNotLive, ErrGrantChainInvalid,
 	ErrSecretNotInStore, ErrMixedApprovers, ErrGrantRequiresLifetime, ErrMintFailed,
 	ErrRequestPending, ErrTargetRefused, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape, ErrMintedOnly,
+	ErrSessionPreserveScope,
 }
 
 // IsRefusal reports whether err is one of this package's own refusals, as against a read that
@@ -432,6 +433,17 @@ type Machine struct {
 	// entry maps a pod's or a machine's account to (exchange.Set.MappedProjects), which is the
 	// project such a credential names. nil names none.
 	Exchange *exchange.Set
+	// SessionPreserve is BROKER_SESSION_PRESERVE_SERVICES: the service-name patterns of each
+	// project's session preservation service (preservationOf). Every release of a grant to such
+	// a service, and every call the airlock proxy starts with a value it holds for one
+	// (AirlockUse), is held to that service's limit (preserved, session_preserve.go). Its zero
+	// value names no service, and every release is decided as without it, reading nothing more.
+	SessionPreserve record.ServicePatterns
+	// Admitted reads Dispatch's admitted repositories of a project, afresh for each release and
+	// each use the limit checks (projectrepos.Client.AdmittedRepositories, on the Dispatch and account of
+	// BROKER_PROJECT_ACCESS_URL). nil on a broker with no such client, which releases nothing to a
+	// session preservation service (ErrProjectAccessUnavailable) and reads nothing for any other.
+	Admitted AdmittedRepositories
 	// SignInOff is BROKER_SIGNIN=off: the broker signs nobody in and serves no approval page, so
 	// no person can ever decide a request. Create then denies at once every name whose answer
 	// would be an approval, policy.ReasonSignInOff, and writes no pending request, no record and

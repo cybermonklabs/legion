@@ -59,6 +59,46 @@ Each item below names a script, then what it proves.
   `pool-capacity` present, since tmux runs no probe pod; `repository-cache-room` present with `source` `caches`, since tmux runs no repository cache), registers itself in the Go daemon's own legions registry, survives a restart against the same store with its first boot time intact, refuses a wrong Postgres password at once by the host and never by the password, and, as a second daemon behind a proxy that resets its first two connections to that Postgres, opens its store by trying again 1 s and then 2 s later, and serves;
   a second `legion start` of the project, while its daemon serves, waits on the project's hold and does not serve, and boots once the first daemon has stopped, which frees the hold
 
+- `privacy-github` (a peer of the project-privacy process harness, not a check)
+
+  - Start and configuration.
+    Build from `packages/envoy` with `go build -tags privacyharness -o "$work/privacy-github" ./cmd/privacy-github`, and run `"$work/privacy-github" --config "$work/github.json" --ready-file "$work/github-ready.json"`.
+    Both JSON paths belong outside the checkout, the configuration is mode `0600`, and the ready file must not exist.
+    The configuration has absolute `root`, `git`, `captures`, `repository_captures` and `ref_captures` paths, explicit `apps` and explicit `repositories`.
+    `captures` names `packages/envoy/internal/testprivacy/testdata/captured`, `repository_captures` names `packages/contracts/fixtures/github-repository-read`, and `ref_captures` names `packages/daemon/internal/githubtest/testdata/captured`, or copies staged into the Job.
+    Each App names `name`, positive `id`, `slug`, positive `bot_id` and an `installations` object mapping lowercased owners to positive installation ids.
+    Each repository names lowercased `name` (`owner/name`), positive `id`, `default_branch` and, optionally, an absolute `bare_dir` for an existing bare origin; otherwise the peer makes a seeded bare origin under its root.
+    A configuration's optional `mint` has `arm`, `carried`, `lifetime_seconds` and `distinct_tokens`, with the same rules as the fault control below.
+    Omitted listeners bind port zero; `--api-fd`, `--git-fd`, `--proxy-fd` and `--control-fd` take inherited held socket descriptors instead.
+    Stdout is one JSONL ready record, with addresses, `environment`, `app_keys`, `ca_key_file`, `inventory_file`, `evidence_file` and `token_commands`, never their secret contents; logs go to stderr.
+    Give each client the reported environment, including `HTTPS_PROXY`, empty `NO_PROXY`, `GIT_SSL_CAINFO` and `SSL_CERT_FILE`.
+    The disposable Job also supplies `--system-ca-file /usr/local/share/ca-certificates/privacy-run.crt`, which installs only that run's CA file and runs `update-ca-certificates`; do not run that option on a developer host.
+    The two HTTPS origins remain `https://api.github.com` and `https://github.com`.
+    An outside destination or unknown API/git call fails the fixture, with no fallback.
+
+  - Credentials, repository controls and evidence.
+    `token_commands.<app>` is the executable private file for that App's daemon `token_command`.
+    It invokes the same binary's `token-command --file <inventory> --app <name>` mode, which prints the real `installations` release using the daemon's owner/read-only variables.
+    For Dispatch's switch harness, set `PRIVACY_GITHUB_CONTROL_URL` to the ready record's loopback `control_url`, `PRIVACY_GITHUB_APP_ID` to the fixture App id, and `PRIVACY_GITHUB_APP_KEY_FILE` to its `app_keys` path.
+    Keep the peer alive across Dispatch restarts.
+    `POST <control_url>/repositories` accepts the existing `repository`, `repository_id`, `full_name` and `unavailable` overrides, plus `capture` selecting an existing repository-read capture; each update is persisted under the peer root.
+    `GET <control_url>/refs?repository=owner/name` reads the actual bare origin's refs after a real clone, fetch or push.
+    Evidence in `requests.jsonl` records commands, request paths/statuses, credential classes, ref changes and mint observations, never a raw token or authorization header.
+    A peer stopped by SIGTERM or SIGINT exits nonzero if an unknown call, outside destination or internal fixture failure occurred.
+
+  - Carried-call observations.
+    Carried-call arms alone use `POST <control_url>/faults/mint` with `{"arm":"<run-arm>","carried":"withdrawn","lifetime_seconds":360,"distinct_tokens":true}`, or `carried` `unreadable`.
+    Every other arm uses `{"arm":"<run-arm>"}`, which restores the one-hour lifetime.
+    `GET <control_url>/mints` returns the ledger's App name/id, installation owner/id, request-body `repositories` and `repository_ids`, arm, mint time, expiry and credential hash; the same rows are recorded as `kind: mint` in the evidence.
+    Register a held observation with `POST <control_url>/faults/receive-pack` and `{"repository":"owner/name","nonce":"<short-label>","arm":"<run-arm>"}`.
+    Send the real proxy a single POST to `https://github.com/owner/name.git/git-receive-pack` with `X-Privacy-Nonce: <short-label>` and the grant placeholder.
+    The peer accepts a known credential, flushes `privacy-first:<short-label>\n`, records receipt/hash/expiry, and waits without interpreting the project's admitted repositories.
+    `GET <control_url>/faults/receive-pack?nonce=<short-label>` exposes request count and receipt/release/disconnect/completion timestamps.
+    Release with `POST <control_url>/faults/receive-pack/release` and `{"nonce":"<short-label>"}` only after the driver's real carry-cache-miss and preflight observations.
+    The response then ends with `privacy-final:<short-label>\n`; a client context cancelled before that is recorded as `carried-disconnect`.
+    Client and upstream timeouts must exceed 240 seconds; the peer's Go client uses five minutes, and its HTTP servers have no response-write timeout.
+    These controls observe the original call and mint count; they neither grant access nor synthesize an outcome.
+
 - `leak-guard-image-job.sh`
 
   the published worker image's own `git` and `jj` refuse a push that names something private and clear a push that can only write to a local path, driven as one Kubernetes Job on the image digest the caller names, under the rules of `docs/kubernetes.md`, "Running a workload in the cluster from a role":
@@ -560,6 +600,13 @@ Each item below names a script, then what it proves.
   `MERGER_QUEUED_CONFLICT_SCENARIO`, `MERGER_QUEUED_CONFLICT_ARM` and `MERGER_QUEUED_CONFLICT_RUNS` narrow the runs to one scenario, one arm and a count of runs, so one command measures one arm.
   Such a run is a measurement, and its last line reads `MEASURED`, never `PASS`.
   A model and a loopback PostgreSQL; no GitHub, no cluster
+
+- `project-privacy.sh`
+
+  Runs the canonical project-privacy process checks with separate positive and wrong-build arms.
+  Its registry, assertion ledger and evidence writer reject an incomplete run, including a successful client that reports no behavior.
+  Launcher checks run in `grade`, other standalone checks in `builds`, and the actual-watch check in paired-head integration CI.
+  See [the runner contract](#project-privacysh); the runner's Bun regressions are not privacy-check results.
 
 - `dispatch-broker.sh`
 
@@ -2184,6 +2231,107 @@ LEGION_TEST_PG_DSN=… DISPATCH_CLI="$base/packages/envoy-client/bin/dispatch.ts
   bash scripts/e2e/dispatch-served-addresses.sh
 # → FAIL naming c-l-cli alone (old and b refused from a, old refused from b), exit 1
 ```
+
+## project-privacy.sh
+
+Run the exact command and complete required-case set from the check's Verification document.
+The common interface is:
+
+```sh
+bash scripts/e2e/project-privacy.sh \
+  --check "$PRIVACY_E2E_CHECK" \
+  --head "$PRIVACY_E2E_HEAD" --base "$PRIVACY_E2E_BASE" \
+  --evidence-dir "$PRIVACY_E2E_EVIDENCE_DIR" \
+  --required-cases "$PRIVACY_E2E_REQUIRED_CASES"
+```
+
+Only `c-return-destination-integration` also takes `--private-watch-image "$PRIVACY_E2E_PRIVATE_WATCH_IMAGE"` and `--private-watch-revision "$PRIVACY_E2E_PRIVATE_WATCH_REVISION"`.
+It requires the consumer-prepared private `PRIVACY_E2E_SCENE_DIR`.
+The image may be a same-job local immutable config ID or a named digest reference; it need not be published.
+`--help` lists the seventeen checks and their distinct executors.
+The six daemon checks and `c-all-public` require the namespace-capable `grade` route; the actual-watch scene uses paired CI, not a substitute standalone fixture.
+
+`lib/project-privacy/catalog.json` preserves every exact Verification v39 selector and its negative-control specification.
+There are **384 selected check/case identities**, 45 of them for `c-token-gate`; the older count of 378 is v37's.
+The six additional token-gate identities are the four cached-use cases and the two carried-call cache-miss cases, kept in the approved command's order.
+`behaviors.json` holds the source-defined full tables, state/requirement rows and implicit matrices beneath those identities.
+`registry.ts` assigns every row an assertion identity and its concrete component client.
+A selected top-level case owns its whole table, including children not repeated in the command.
+Neither case selection nor client output can remove those rows.
+
+The checkout must be clean at the full supplied head.
+The driver verifies that the public remote serves that exact pushed object, and records advertised refs and submission provenance.
+The comparison base must be a full commit object; it is recorded, not required to be an ancestor.
+`TMPDIR`, builds, control overlays, generated credentials and evidence remain outside that checkout.
+Each attempt gets a fresh UUID directory under `--evidence-dir`.
+Positive and control arms each have their own `manifest.json`, `cases.jsonl`, `summary.json` and client log.
+The attempt's manifest points to its arm directories, and its summary preserves the original failing exit status.
+
+### Component-client interface
+
+The driver invokes only the canonical check's component: `broker.sh`, `dispatch.sh`, `listener.sh`, `daemon.sh` or `return.sh`, under `lib/project-privacy/`.
+An absent client fails explicitly.
+These clients implement the actual behaviors and protection-only overlays; the accounting code does not replace a component's decision.
+
+First the driver runs `bash <client> --controls --check <check-id>`.
+That command writes one JSON array, with no setup logs on stdout.
+Each entry has `id`, `matches`, `protection`, `overlay`, `binary` and `obligations`.
+Each element of `matches` has `case`, `row`, `assertion` and the registered `mismatch`.
+Several matches are allowed only where one overlay removes one protection and so fails each of those assertions; the arm is caught only when every match fails for its mismatch.
+`obligations` lists the canonical negative-control obligation IDs the control exercises.
+The driver rejects an empty matrix, duplicate/unknown IDs, an unknown matching assertion or an omitted obligation.
+`c-token-gate` also names three controls the matrix must carry: `cached-use-skips-authorization`, matching the two cached-use refusal cases, and `carried-withdrawal-cuts-call` and `carried-outage-cuts-call`, matching the two carried-call cases.
+Each source obligation's complete wrong behavior remains required; a matrix must split distinct protections rather than claim unrelated faults are equivalent.
+
+For each positive or control arm it then runs `bash <client> --run-file <private-json>`.
+The file contains the complete check registry, head/base inputs, attempt/arm identity, source provenance, arm work/evidence paths and `credentials_file`.
+The client keeps generated credential values in that private JSON array, never in evidence.
+The driver supplies isolated HOME/TMPDIR and no ambient broker, GitHub or cluster credential.
+Stdout is a JSONL observation protocol; diagnostics go to stderr.
+Only these messages are accepted:
+
+- One `ready` object, with nonempty `processes`, `binaries`, `authentication`, `configuration` and `time_bounds`.
+  Each process has `name`, actual `pid`, `/proc` `start_time` and bound `address`.
+  Each Go binary has `name`, `path`, `source_root` and actual `sha256`.
+  The changed control binary additionally has `overlay_file` and `overlay_sha256`; its replacement files remain outside the clean checkout.
+  The driver checks actual process starts, executable hashes, source revisions, Go VCS stamps and overlay/replacement hashes.
+
+- A `checkpoint` object after readiness, with a unique `id` and the same process, binary, authentication, configuration and time-bound fields.
+  It records later process identities after a restart and elapsed observations without creating a case result.
+  The manifest retains each checkpoint separately.
+
+- An `assertion` object with `case`, `row`, `assertion`, nonempty sanitized `observation` and `outcome` (`passed`, `failed` or `skipped`).
+  A failure also identifies its `category` (`behavior`, `build`, `startup`, `authentication`, `timeout` or `fixture`) and, for the intended wrong behavior, the registered `mismatch`.
+  The registry supplies the expected predicate; a printed name or Go PASS line supplies none.
+
+- A `terminal` request with `case` only.
+  It supplies no outcome: the driver derives that from completed assertions and child results.
+  Children must finish before their parent.
+  Duplicate assertions/terminals, missing rows, skipped assertions and failed or absent children fail the arm.
+
+A control establishes a catch only when its matching behavior assertion observes the intended mismatch.
+The raw failing assertion stays failed in its ledger; `ok` in that control's summary means the intended counterexample was caught, not that a privacy case passed.
+An unrelated failure, timeout, startup error or failed authentication cannot establish a catch.
+A zero client exit without the complete ledger still fails.
+The EXIT trap uses `run_end`/`run_verdict` and never turns teardown success into a passing run.
+Before evidence may be uploaded, the runner scans every evidence file for the run-generated credentials and encoded forms; a hit or unsafe evidence file fails the run.
+
+The four cached-use cases run on a grant warmed by one authorized use, with the recording stand's one-hour token lifetime.
+The two carried-call cases use native cache staleness: in those arms alone, the recording stand mints a token that expires six minutes out.
+The broker's held value goes stale within five minutes of expiry, so the first 15-second carry check after about 60 seconds misses the cache with reason `expiry_margin` and reaches the release preflight.
+No clock, watch interval, policy change, source reread, cache endpoint or proxy restart is used.
+The positive needs the correlated carry-miss line with the denied or unreadable outcome before the upstream barrier is released, then the whole response, one upstream request, no further mint and no cut.
+Each carried wrong build needs that line, the existing carry cut line and the upstream's observed premature close before the barrier opens.
+The exact withdrawal setup and the carried overlay's mechanism wait for the corrected planner body; the registry marks those rows pending.
+
+Runner unit/regression command:
+
+```sh
+bun test scripts/e2e/lib/project-privacy.test.ts
+```
+
+This command tests accounting failures and source inventories only.
+It produces no formal privacy-check result.
 
 ## verification-results.sh
 

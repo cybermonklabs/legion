@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/placement"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -48,6 +49,7 @@ type issuePods interface {
 // Without it, a sandbox.Runtime missing a method fails the rt.(issuePods) checks with no error.
 var _ issuePods = (*sandbox.Runtime)(nil)
 var _ runtime.IssuePodRoles = (*sandbox.Runtime)(nil)
+var _ issuePods = (*placement.Runtime)(nil)
 
 // podLacksAllRoles is whether rt reads one live pod of issue as built without every role in roles
 // (runtime.IssuePodRoles.PodLacks, asked of each role in its own slot and read as its role lack).

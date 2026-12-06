@@ -150,8 +150,11 @@ type bootConfig struct {
 	// Admins are the canonical email addresses named by DISPATCH_ADMINS.
 	Admins []string
 	// AccessAccounts are the service-account subjects named by DISPATCH_ACCESS_ACCOUNTS.
-	AccessAccounts     []string
-	ClosingConfirmers  map[string]string
+	AccessAccounts    []string
+	ClosingConfirmers map[string]string
+	// PrivacyReaders is DISPATCH_PRIVACY_READERS parsed (api.ParsePrivacyReaders): each private
+	// session watch's projected subject and the one project key it reads; nil is none.
+	PrivacyReaders     map[string]string
 	RepositoryStoppers []string
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE=on: main runs R25's one-time fix at boot
 	// (api.RunParentStatusFixAtBoot), and the server it builds refuses a write that leaves a
@@ -2360,6 +2363,10 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if err != nil {
 		return bootConfig{}, err
 	}
+	boot.PrivacyReaders, err = api.ParsePrivacyReaders(env.get("DISPATCH_PRIVACY_READERS"))
+	if err != nil {
+		return bootConfig{}, err
+	}
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
 		return bootConfig{}, errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
 	}
@@ -3059,6 +3066,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.Admins = boot.Admins
 	built.AccessAccounts = boot.AccessAccounts
 	built.ClosingConfirmers = boot.ClosingConfirmers
+	built.PrivacyReaders = boot.PrivacyReaders
 	built.RepositoryStoppers = boot.RepositoryStoppers
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession

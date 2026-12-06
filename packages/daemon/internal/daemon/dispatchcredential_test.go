@@ -93,6 +93,11 @@ func newCredentialDispatch(t *testing.T, whoami map[string]any) *credentialDispa
 		switch {
 		case r.URL.Path == "/api/v1/whoami":
 			_ = json.NewEncoder(w).Encode(d.whoami)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/privacy"):
+			// Ordinary credential tests are public; privacy tests serve the captured route.
+			project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/projects/"), "/privacy")
+			_ = json.NewEncoder(w).Encode(dispatch.Privacy{Project: project, State: dispatch.PrivacyPublic,
+				Confirmations: []dispatch.PrivacyConfirmation{}, ReturnConfirmations: []dispatch.PrivacyReturnConfirmation{}})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			_, _ = io.WriteString(w, "[]")
 		default:

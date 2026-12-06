@@ -17,12 +17,14 @@ import (
 type Arms struct {
 	Variants     []runtime.Variant
 	Instructions []string
+	// Privacy lets the final runtime boundary exclude file-bearing arms if
+	// placement changes after this resolution. Fileless arms need no metadata.
+	Privacy []runtime.VariantPrivacy
 }
 
-// Launch resolves the arms a launch runs in from the experiments a project declares. It is built
-// once, at boot, and asked at every launch, so the two questions the declaration alone settles —
-// whether any arm names a file at all, and whether any experiment draws for the issue rather than
-// the tree — are answered once here rather than per spawn.
+// Launch resolves the arms a launch runs in from the experiments a project declares. Its boot
+// declaration settles which record keys a launch needs. WithDeclarations replaces only the
+// classification/exclusion snapshot used by Arms, without rescanning those fixed key facts.
 //
 // stateDir is the daemon's own state directory, under which the daemon keeps its copy of each
 // arm's instructions file (config.VariantInstructionsFile, written by
@@ -51,6 +53,13 @@ func ForLaunch(declared []config.Experiment, stateDir string) Launch {
 		namesFile: slices.ContainsFunc(declared, namesFile),
 		byIssue:   slices.ContainsFunc(declared, func(e config.Experiment) bool { return e.Unit == config.ExperimentIssue }),
 	}
+}
+
+// WithDeclarations applies a current policy snapshot of the same declaration. Privacy changes
+// neither its file-bearing units nor their keys, so the boot-built Keys metadata stays valid.
+func (l Launch) WithDeclarations(declared []config.Experiment) Launch {
+	l.declared = declared
+	return l
 }
 
 // Keys are the issue keys whose recorded answers a launch of issue, which stands in the tree
@@ -96,6 +105,8 @@ func (l Launch) Keys(tree, issue string) []string {
 //
 // No mode is read: the mode decides which new units are drawn, and a unit already drawn into an
 // arm keeps that arm's files whatever the mode is now.
+// Privacy exclusions are independent of mode: an excluded recorded arm supplies
+// no overlays, instructions, exposure attributes or final-placement metadata.
 func (l Launch) Arms(recorded map[string][]record.Assignment, tree, issue string, role claim.Role) Arms {
 	var arms Arms
 	for _, experiment := range l.declared {
@@ -116,12 +127,20 @@ func (l Launch) Arms(recorded map[string][]record.Assignment, tree, issue string
 			continue
 		}
 		for _, variant := range experiment.Variants {
-			if variant.Name != drawn {
+			if variant.Name != drawn || variant.Excluded() {
 				continue
 			}
 			arms.Variants = append(arms.Variants, arm(experiment, variant))
+			instructions := ""
 			if variant.InstructionsPath != "" {
-				arms.Instructions = append(arms.Instructions, config.VariantInstructionsFile(l.stateDir, experiment.Name, variant))
+				instructions = config.VariantInstructionsFile(l.stateDir, experiment.Name, variant)
+				arms.Instructions = append(arms.Instructions, instructions)
+			}
+			if len(variant.ConfigFiles) > 0 {
+				arms.Privacy = append(arms.Privacy, runtime.VariantPrivacy{
+					Experiment: experiment.Name, Name: variant.Name,
+					Safe: variant.SharedStore == config.SharedStoreSafe, InstructionsPath: instructions,
+				})
 			}
 		}
 	}

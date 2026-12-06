@@ -1,0 +1,11 @@
+kind: Fixed
+body: |
+  Daemon log messages keep configuration text, command output and other computed content in attributes, so the privacy output gate can retain it while a project is closing or private.
+  A typed source inventory checks slog calls across the daemon module, resolves named string constants and checks each caller of the explicitly listed constant-message forwarders.
+  `legion start` and `legion restart` run the daemon as a child behind a persistent output gate, including standard-log output, klog and unrecovered panic reports.
+  The parent's bounded PostgreSQL queue retains original bytes until a state read decides their form; independent state and control pipes continue through stderr backpressure.
+  First boot keeps normal project-hold-before-migration ordering, and stop or child exit drains the pipe before returning the child's status.
+  A lasting store outage uses identifier-only fallback after 20 seconds, leaving committed rows for restart; a daemon with no Dispatch URL keeps immediate whole output.
+time: 2026-12-06T14:36:06Z
+custom:
+    Issue: pr7481

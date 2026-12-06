@@ -979,7 +979,7 @@ func (a *apiWrites) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	resource, name, _ := kubePath(r.URL.Path)
+	_, resource, name, _ := kubePath(r.URL.Path)
 	write := apiWrite{method: r.Method, resource: resource, name: name, body: string(body)}
 	a.mu.Lock()
 	refuse := a.refused > 0 && write.setsRecord(name)

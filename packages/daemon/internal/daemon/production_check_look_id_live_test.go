@@ -825,7 +825,7 @@ func (f *lookIDFixture) awaitLogged(what string, from int, role claim.Role, pref
 	var found *loggedRecord
 	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, what, func() bool {
 		found = f.logged.firstAfter(from, func(kept loggedRecord) bool {
-			if !strings.HasPrefix(kept.Message, prefix) || kept.Attrs["claim"] != token {
+			if !daemonLogMessageHasPrefix(kept.Message, kept.Attrs, prefix) || kept.Attrs["claim"] != token {
 				return false
 			}
 			for key, value := range attrs {
@@ -2414,10 +2414,10 @@ func (r *lookIDLive) rootMergesAgain() {
 	closedAt, openedAt := -1, -1
 	testwait.Holds(lookIDWait, 50*time.Millisecond, func() bool {
 		openedAt = f.loggedIndex(mark, func(kept loggedRecord) bool {
-			return kept.Message == "workflow: production check opened" && kept.Attrs["issue"] == f.key && kept.Attrs["mergeCommit"] == merge
+			return (kept.Message == "workflow: transaction committed" && kept.Attrs["log_message"] == "workflow: production check opened") && kept.Attrs["issue"] == f.key && kept.Attrs["mergeCommit"] == merge
 		})
 		closedAt = f.loggedIndex(mark, func(kept loggedRecord) bool {
-			return kept.Message == "workflow: production check closed" && kept.Attrs["issue"] == f.key &&
+			return (kept.Message == "workflow: transaction committed" && kept.Attrs["log_message"] == "workflow: production check closed") && kept.Attrs["issue"] == f.key &&
 				kept.Attrs["outcome"] == string(record.CheckNotRun) && kept.Attrs["replacedBy"] == merge
 		})
 		return openedAt >= 0
@@ -2665,8 +2665,8 @@ func (f *lookIDFixture) wakeStartsNoLook(assertion string) {
 	var ran *loggedRecord
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, "the wake row made due to run", func() bool {
 		ran = f.logged.firstAfter(mark, func(kept loggedRecord) bool {
-			return kept.Attrs["issue"] == f.key && (kept.Message == "workflow: production check wake deferred while its issue runs again" ||
-				kept.Message == "workflow: production check wake starts no look")
+			return kept.Attrs["issue"] == f.key && ((kept.Message == "workflow: transaction committed" && kept.Attrs["log_message"] == "workflow: production check wake deferred while its issue runs again") ||
+				(kept.Message == "workflow: transaction committed" && kept.Attrs["log_message"] == "workflow: production check wake starts no look"))
 		})
 		return ran != nil || f.check().Looks != before.Looks
 	})
@@ -3486,7 +3486,7 @@ func (r *lookIDLive) upgradeStrippedLookTask() {
 	r.lookGivenAnID(f, 1, check.OpenedAt, kept.id)
 	why := "none"
 	if at := f.loggedIndex(0, func(logged loggedRecord) bool {
-		return logged.Message == "workflow: the boot gave an open production check look an id of its own and a new task" && logged.Attrs["issue"] == f.key
+		return (logged.Message == "workflow: transaction committed" && logged.Attrs["log_message"] == "workflow: the boot gave an open production check look an id of its own and a new task") && logged.Attrs["issue"] == f.key
 	}); at >= 0 {
 		why = fmt.Sprint(f.loggedAt(at).Attrs["why"])
 	}

@@ -407,7 +407,7 @@ func main() {
 	// member is served as one and everyone else is refused 503 MEMBER_KIND_UNCHECKABLE, as before,
 	// and its hold in person_standing, which the hold gate answers from; and it keeps each project
 	// answer in project_standing for the request machine's person rule (projectaccess.Client.Keep).
-	projectClient, projectRepositories := projectAccessClients(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile)
+	projectClient, projectRepositories, admittedRepositories := projectAccessClients(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile)
 	var projectAccess projectaccess.Access
 	if projectClient != nil {
 		projectClient.Keep(st, slog.Default(), registry)
@@ -553,7 +553,10 @@ func main() {
 	// machine and the model judge share it, its token cache and its client.
 	dispatch := judgeDispatch(cfg)
 	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, secrets.NewRetry(registry), dispatch, groupReader)
-	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
+	// The admitted repositories a session preservation service's releases are held to, read afresh
+	// for each release on the Dispatch and account of project access: nil where
+	// BROKER_PROJECT_ACCESS_URL is unset, which releases nothing to such a service.
+	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects, reqMachine.Admitted = projectAccess, exchangePolicy, identities.Registry, admittedRepositories
 	// The model judge, on ctx rather than on serving: a run writes a grant, so an in-flight one
 	// has to end at the first SIGTERM, before the drain, leaving its request pending for the
 	// person who decides it today rather than approving it while the pod is going away.
@@ -1539,6 +1542,11 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		ServicesByAccount: cfg.ServicesByAccount,
 		ServiceEnrollers:  cfg.ServiceEnrollers,
 		PodOperators:      cfg.PodOperators,
+		// BROKER_SESSION_PRESERVE_SERVICES: each project's session preservation service, whose
+		// every release, and every call the airlock proxy starts with a value it holds for one, is
+		// held to a github-app token of one repository its project admits. Its reader of those
+		// repositories is main's, set beside the project access client (Admitted).
+		SessionPreserve: cfg.SessionPreserveServices,
 		// The three types whose minter calls an endpoint of its own carry the local stack's
 		// stand-in endpoints when it named them, and the real ones otherwise: a minter left
 		// zero mints against GitHub, Google and Anthropic themselves.
@@ -1617,26 +1625,28 @@ func endUnrecordedSignIns(projectAccess projectaccess.Access) bool {
 	return projectAccess != nil
 }
 
-// projectAccessClients is the broker's two clients of the Dispatch at baseURL, both reading the
+// projectAccessClients is the broker's three clients of the Dispatch at baseURL, all reading the
 // broker's own projected ServiceAccount token at tokenFile, read at call time: its project access,
-// over projectAccessHTTPClient, and the repository answer GET /v1/project-repositories relays. Both
-// are nil when baseURL is empty, so a broker with no BROKER_PROJECT_ACCESS_URL holds none. Each
-// names the broker's build in its User-Agent (buildRelease). The
+// over projectAccessHTTPClient, the repository answer GET /v1/project-repositories relays, and the
+// admitted repositories a session preservation service's releases are held to
+// (BROKER_SESSION_PRESERVE_SERVICES, requests.Machine.Admitted). All are nil when baseURL is empty,
+// so a broker with no BROKER_PROJECT_ACCESS_URL holds none and releases nothing to a session
+// preservation service. Each names the broker's build in its User-Agent (buildRelease). The
 // project access client is the concrete client, which main keeps answers on (Client.Keep) and
 // builds the hold gate on; main puts it in an Access field only where it is not nil, since a nil
 // *Client in an interface is a non-nil Access. main wires the broker with these, and the test of the
 // client's connections reads its project access through this same call, so a client built here on
 // another transport fails it.
-func projectAccessClients(baseURL, tokenFile string) (*projectaccess.Client, api.ProjectRepositoriesReader) {
+func projectAccessClients(baseURL, tokenFile string) (*projectaccess.Client, api.ProjectRepositoriesReader, requests.AdmittedRepositories) {
 	if baseURL == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	account := ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", tokenFile)
 	access := projectaccess.New(baseURL, account, projectAccessHTTPClient())
 	access.Commit = buildRelease()
 	repositories := projectrepos.New(baseURL, account, nil)
 	repositories.Commit = buildRelease()
-	return access, repositories
+	return access, repositories, repositories
 }
 
 // The broker's group reader answers every question a decision site asks of group members.

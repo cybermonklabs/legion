@@ -46,12 +46,11 @@ func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing
 	issueRoles := append(slices.Clone(claim.Roles), claim.Role(long))
 	roles := append(slices.Clone(issueRoles), claim.RoleController)
 	check := func(name string) error {
-		return CheckPod(operatorVolumePod(name), issueRoles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
+		return CheckPod("runtime.kubernetes.pod", operatorVolumePod(name), issueRoles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
 	}
 	for _, name := range []string{"launcher-implementer", "private-tester", "state-controller", "gh-architect", "agent-secrets-key-merger", "gh-" + long} {
-		want := "runtime.kubernetes.pod.volumes[0].name " + name + " is a volume Legion puts in every pod"
-		if err := check(name); err == nil || err.Error() != want {
-			t.Errorf("CheckPod of an operator volume %s = %v, want %q", name, err, want)
+		if err := check(name); !refusalNaming(err, podVolumeField, name) {
+			t.Errorf("CheckPod of an operator volume %s = %v, want a refusal naming %s %s", name, err, podVolumeField, name)
 		}
 		if got := PodVolumeWarnings(operatorVolumePod(name), roles); len(got) != 0 {
 			t.Errorf("PodVolumeWarnings of an operator volume %s = %q, want none: CheckPod refuses it", name, got)

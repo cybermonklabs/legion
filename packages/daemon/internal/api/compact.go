@@ -132,7 +132,7 @@ func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.log.Info("api: "+callerName(target.by)+" compacted an agent's session", "claim", target.token, "issue", target.issue,
+	s.log.Info("api: compacted an agent's session", "log_message", "api: "+callerName(target.by)+" compacted an agent's session", "claim", target.token, "issue", target.issue,
 		"role", target.role, "compacted", answer.Compacted, "reason", answer.Reason)
 	s.writeAnswer(w, r, AnswerCompact, http.StatusOK, answer)
 }

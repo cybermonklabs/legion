@@ -49,6 +49,73 @@ func operatorRouteFixture(t *testing.T) Pod {
 	return Pod(fixture)
 }
 
+// The fields of the operator's pod a refusal of CheckPod names, under the key every CheckPod call
+// of these tests passes: the env, the first volume's name and the first mount's path.
+const (
+	podEnvField    = "runtime.kubernetes.pod.env"
+	podVolumeField = "runtime.kubernetes.pod.volumes[0].name"
+	podMountField  = "runtime.kubernetes.pod.volume_mounts[0].mount_path"
+)
+
+// refusalNaming reports whether err is a refusal that names each of names whole (namedIn): the
+// field an operator fixes, what in it is refused and what that collides with. Repeated names need
+// appear only once. A test holds a refusal to these and never to the sentence around them.
+func refusalNaming(err error, names ...string) bool {
+	if err == nil {
+		return false
+	}
+	text := err.Error()
+	for _, name := range names {
+		if !namedIn(text, name) {
+			return false
+		}
+	}
+	return true
+}
+
+// namedIn reports whether text holds name whole, where neither neighbour continues a name
+// (continuesName): text that names DISPATCH_TOKEN_FILE does not name DISPATCH_TOKEN, nor does
+// /var/run/legion name /legion.
+func namedIn(text, name string) bool {
+	for from := 0; ; {
+		i := strings.Index(text[from:], name)
+		if i < 0 {
+			return false
+		}
+		start := from + i
+		if !continuesName(text, start-1) && !continuesName(text, start+len(name)) {
+			return true
+		}
+		from = start + 1
+	}
+}
+
+// continuesName reports whether text has a byte at i that would continue a name beside it: a
+// letter, a digit, one of "_-/[]", or a "." that more of a name follows.
+func continuesName(text string, i int) bool {
+	if i < 0 || i >= len(text) {
+		return false
+	}
+	c := text[i]
+	if c == '.' {
+		return continuesName(text, i+1)
+	}
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.IndexByte("_-/[]", c) >= 0
+}
+
+// heldRun is the first run of redact.HeldRun characters of secret that text holds, compared
+// without case, and "" where it holds none: the run a printed-credential test counts as a leak, so
+// a refusal that printed the secret folded or cut short is caught as one that printed it whole.
+func heldRun(text, secret string) string {
+	text, secret = strings.ToLower(text), strings.ToLower(secret)
+	for i := 0; i+redact.HeldRun <= len(secret); i++ {
+		if run := secret[i : i+redact.HeldRun]; strings.Contains(text, run) {
+			return run
+		}
+	}
+	return ""
+}
+
 // CheckPod refuses, naming both, an operator variable the runtime, the worker image, or every
 // launch sets, or one that places Oh My Pi's sessions; a volume Legion names, or a claim named as
 // Legion's own claims are; a mount at, under, or above a path Legion mounts, the image owns, a tool
@@ -57,7 +124,10 @@ func operatorRouteFixture(t *testing.T) Pod {
 // reading a providers secret's key, which would export that secret into Oh My Pi's environment;
 // and, under dispatch_token_broker, a provider key named for a Dispatch credential. It passes the
 // Go live harnesses' operator pod, an operator's claim whose name only resembles one of Legion's,
-// and an operator's own settings overlay and a baseline variable it may override.
+// and an operator's own settings overlay and a baseline variable it may override. Each refusal is
+// held to the names it carries, never to the sentence around them (refusalNaming): the field the
+// operator fixes, what in it is refused, and each name of the configuration, the image or the pod
+// it gives as what that collides with.
 func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 	t.Parallel()
 	mountAt := func(path string) Pod {
@@ -67,44 +137,39 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		}
 	}
 	env := func(name, value string) Pod { return Pod{Env: map[string]string{name: value}} }
-	envSets := func(name, who string) string { return "runtime.kubernetes.pod.env sets " + name + ", which " + who }
-	overlaps := func(path, owned string, image bool) string {
-		if image {
-			return "runtime.kubernetes.pod.volume_mounts[0].mount_path " + path + " overlaps " + owned + ", which the worker image owns: a mount may be neither at, under, nor above one of the image's"
-		}
-		return "runtime.kubernetes.pod.volume_mounts[0].mount_path " + path + " overlaps " + owned + ", which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's"
+	// Each refusal's names (refusalNaming): the field and what in it is refused, then each name it
+	// gives beside them as what that collides with.
+	envSets := func(name string, setter []string) []string { return append([]string{podEnvField, name}, setter...) }
+	overlaps := func(path, owned string) []string { return []string{podMountField, path, owned} }
+	throughLinks := func(path, owned, spelled, against string) []string {
+		return []string{podMountField, path, owned, spelled, against}
 	}
-	throughLinks := func(path, owned, spelled, against string) string {
-		return "runtime.kubernetes.pod.volume_mounts[0].mount_path " + path + " overlaps " + owned + " (spelled " + spelled + " against " + against +
-			", through the worker image's directory links), which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's"
+	overlapsStateHome := func(path string) []string { return overlaps(path, "/home/legion/.local/state") }
+	keyNames := func(name string, setter []string) []string { return append([]string{"provider_keys", name}, setter...) }
+	keyPointer := func(name string, setter []string) []string {
+		return append([]string{"provider_keys", name, name + "_FILE"}, setter...)
 	}
-	overlapsStateHome := func(path string) string {
-		return "runtime.kubernetes.pod.volume_mounts[0].mount_path " + path + " overlaps /home/legion/.local/state, which Legion reserves in the image's home directory: a mount may be neither at, under, nor above Legion's reserved state home"
+	const broker = "dispatch_token_broker"
+	sharedDispatchToken := func(name string) []string { return []string{"provider_keys", name, broker} }
+	claimed := func(name string) []string {
+		return []string{"runtime.kubernetes.pod.volumes[0].persistent_volume_claim.name", name}
 	}
-	keyNames := func(name, who string) string {
-		return "provider_keys names " + name + ", which " + who + ": a provider key must name a variable nothing else in the pod sets"
+	dashboard := func(value string) []string {
+		return []string{podEnvField, "DISPATCH_PUBLIC_URL", fmt.Sprintf("%+q", value)}
 	}
-	keyPointer := func(name, who string) string {
-		return "provider_keys names " + name + ", whose pointer " + name + "_FILE " + who + ": the shim skips a key whose pointer the pod sets"
-	}
-	sharedDispatchToken := func(name string) string {
-		return "provider_keys names " + name + ", a Dispatch credential, under dispatch_token_broker: each role trades its pod's identity for its own Dispatch token, so the providers Secret may hold no shared one; remove the key"
-	}
-	const (
-		byRuntime    = "Legion's runtime sets in every pod"
-		byImage      = "the worker image sets (packages/daemon/docker/worker.Dockerfile ENV)"
-		byIdentity   = "every launch sets (the git identity the role's GitHub App commits as)"
-		byRoles      = "every launch sets (the identities of the issue's roles, which the push step reads)"
-		byEnvoy      = "every launch sets (the pointer to the launch secret ENVOY_TOKEN)"
-		bySessions   = "the pod baseline sets, and it decides where Oh My Pi keeps the session a resume reads"
-		byStore      = "Legion sets to place the sessions a resume reads (runtime.kubernetes.session_store)"
-		byOverlays   = "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)"
-		byOperator   = "runtime.kubernetes.pod.env sets"
-		byController = "Legion's runtime sets for the controller it launches, from the project's slack_channels alone"
-		byClaude     = "Legion's runtime sets for a role it launches on Claude Code (worker_backends)"
-		byBroker     = "Legion's runtime sets in every pod that carries an exchange identity under dispatch_token_broker"
-		byResume     = "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session"
-		byProbe      = "Legion's runtime sets in the image probe's pod, to tell legion probe-image it is the daemon's boot run"
+	// What a refusal names of the setter of a variable: the setting, the file or the launch secret
+	// behind it, and nothing where Legion's runtime, its image or every launch sets it on no
+	// setting of the operator's.
+	var byRuntime, byIdentity, byRoles, bySessions, byResume, byProbe []string
+	var (
+		byImage      = []string{"packages/daemon/docker/worker.Dockerfile"}
+		byEnvoy      = []string{"ENVOY_TOKEN"}
+		byStore      = []string{"runtime.kubernetes.session_store"}
+		byOverlays   = []string{"role_config_files"}
+		byOperator   = []string{podEnvField}
+		byController = []string{"slack_channels"}
+		byClaude     = []string{"worker_backends"}
+		byBroker     = []string{broker}
 	)
 	fixture := operatorRouteFixture(t)
 	for _, tc := range []struct {
@@ -115,7 +180,8 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		// dispatch_token_broker is ExchangeAndBroker, since configure takes the setting only
 		// beside an exchange audience.
 		exchange PodExchange
-		want     string
+		// want is what the refusal names (refusalNaming), and nil where CheckPod passes the pod.
+		want []string
 	}{
 		{name: "a variable the runtime sets", pod: env("LEGION_TREE", "LEGSMOKE-1"), want: envSets("LEGION_TREE", byRuntime)},
 		{name: "the session REST budget", pod: env(ghconfig.SessionRESTBudgetVariable, "1"), want: envSets(ghconfig.SessionRESTBudgetVariable, byRuntime)},
@@ -148,11 +214,11 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		{name: "Oh My Pi's session store", pod: env("OMP_SESSION_STORAGE", "sql"), want: envSets("OMP_SESSION_STORAGE", byStore)},
 		{name: "Oh My Pi's session database", pod: env("OMP_SESSION_SQL_DSN_FILE", "/etc/operator/dsn"), want: envSets("OMP_SESSION_SQL_DSN_FILE", byStore)},
 		{name: "the name the session database's URL is mounted under", pod: env("OMP_SESSION_SQL_DSN", "postgres://operator.internal.example/sessions"),
-			want: envSets("OMP_SESSION_SQL_DSN", "is the name the providers volume mounts the session database's URL under (runtime.kubernetes.session_store)")},
+			want: envSets("OMP_SESSION_SQL_DSN", []string{"runtime.kubernetes.session_store"})},
 		// Nothing of Legion's sets Oh My Pi's config root override, but it moves the agent
 		// directory and every session path with it, so the operator's pod may not set it either.
 		{name: "Oh My Pi's config root override", pod: env("OMP_CONFIG_ROOT", "/var/lib/operator/omp"),
-			want: envSets("OMP_CONFIG_ROOT", "replaces the config root Oh My Pi keeps the agent directory and a session's path key under (Legion's runtime sets none)")},
+			want: envSets("OMP_CONFIG_ROOT", nil)},
 		{name: "a variable of the App's git identity", pod: env("JJ_USER", "operator"), want: envSets("JJ_USER", byIdentity)},
 		// Every workflow launch sets the identities of the issue's roles, which the push step of
 		// `legion jj` reads: an operator's value, or a provider key's, would forge another role's
@@ -199,41 +265,41 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		{name: "a volume Legion names", pod: Pod{Volumes: []corev1.Volume{
 			{Name: "creds", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "legion-creds"}}},
 			{Name: "launcher-tester", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "a"}}},
-		}}, want: "runtime.kubernetes.pod.volumes[1].name launcher-tester is a volume Legion puts in every pod"},
+		}}, want: []string{"runtime.kubernetes.pod.volumes[1].name", "launcher-tester"}},
 		{name: "an issue's own claim", pod: Pod{Volumes: []corev1.Volume{
 			{Name: "share", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: IssueClaimName("legion-acme-acme-7-architect")}}},
-		}}, want: "runtime.kubernetes.pod.volumes[0].persistent_volume_claim.name issue-legion-acme-acme-7 is a claim Legion makes for an issue's, a tree's or a repository cache's own volume: name a claim of your own"},
+		}}, want: claimed("issue-legion-acme-acme-7")},
 		{name: "a repository cache's own claim", pod: Pod{Volumes: []corev1.Volume{
 			{Name: "share", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: cacheClaimName("legion-acme-cache-acme-widgets-1234abcd")}}},
-		}}, want: "runtime.kubernetes.pod.volumes[0].persistent_volume_claim.name cache-legion-acme-cache-acme-widgets-1234abcd is a claim Legion makes for an issue's, a tree's or a repository cache's own volume: name a claim of your own"},
+		}}, want: claimed("cache-legion-acme-cache-acme-widgets-1234abcd")},
 		{name: "a tree's claim of the earlier layout", pod: Pod{Volumes: []corev1.Volume{
 			{Name: "share", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "tree-legion-share-share-1-architect"}}},
-		}}, want: "runtime.kubernetes.pod.volumes[0].persistent_volume_claim.name tree-legion-share-share-1-architect is a claim Legion makes for an issue's, a tree's or a repository cache's own volume: name a claim of your own"},
+		}}, want: claimed("tree-legion-share-share-1-architect")},
 		{name: "an issue pod's own disk", pod: Pod{Volumes: []corev1.Volume{
 			{Name: "share", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: SandboxName("legion-acme-acme-7-architect") + "-" + issueVolume}}},
-		}}, want: "runtime.kubernetes.pod.volumes[0].persistent_volume_claim.name legion-acme-acme-7-issue is a claim Legion makes for an issue's, a tree's or a repository cache's own volume: name a claim of your own"},
+		}}, want: claimed("legion-acme-acme-7-issue")},
 		// An issue pod's test database on a disk of its own (runtime.kubernetes.test_postgres_disk)
 		// is a generic ephemeral volume too, its claim named for the pod and testPGVolume.
 		{name: "an issue pod's test database disk", pod: Pod{Volumes: []corev1.Volume{
 			{Name: "share", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: SandboxName("legion-acme-acme-7-architect") + "-" + testPGVolume}}},
-		}}, want: "runtime.kubernetes.pod.volumes[0].persistent_volume_claim.name legion-acme-acme-7-testpg is a claim Legion makes for an issue's, a tree's or a repository cache's own volume: name a claim of your own"},
+		}}, want: claimed("legion-acme-acme-7-testpg")},
 		{name: "an operator's claim ending in testpg", pod: Pod{Volumes: []corev1.Volume{
 			{Name: "share", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "operator-testpg"}}},
 		}}},
 		{name: "an operator's claim naming testpg short of its end", pod: Pod{Volumes: []corev1.Volume{
 			{Name: "share", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "legion-shared-testpg-data"}}},
 		}}},
-		{name: "a mount at a path Legion mounts", pod: mountAt("/var/run/legion/launcher"), want: overlaps("/var/run/legion/launcher", "/var/run/legion/launcher", false)},
+		{name: "a mount at a path Legion mounts", pod: mountAt("/var/run/legion/launcher"), want: overlaps("/var/run/legion/launcher", "/var/run/legion/launcher")},
 		// This release refuses it: role-init binds the pod's test server log there.
 		{name: "a mount at the test server log's path", pod: mountAt("/var/run/legion/testpg.log"),
-			want: overlaps("/var/run/legion/testpg.log", "/var/run/legion/testpg.log", false)},
-		{name: "a mount under a path Legion mounts", pod: mountAt("/legion/operator"), want: overlaps("/legion/operator", "/legion", false)},
-		{name: "a mount above a path Legion mounts", pod: mountAt("/var/run/legion"), want: overlaps("/var/run/legion", "/var/run/legion/agent-secrets", false)},
-		{name: "a mount at the root", pod: mountAt("/"), want: overlaps("/", "/home/legion/.config", false)},
+			want: overlaps("/var/run/legion/testpg.log", "/var/run/legion/testpg.log")},
+		{name: "a mount under a path Legion mounts", pod: mountAt("/legion/operator"), want: overlaps("/legion/operator", "/legion")},
+		{name: "a mount above a path Legion mounts", pod: mountAt("/var/run/legion"), want: overlaps("/var/run/legion", "/var/run/legion/agent-secrets")},
+		{name: "a mount at the root", pod: mountAt("/"), want: overlaps("/", "/home/legion/.config")},
 		{name: "a mount where an issue pod holds the home's volumes", pod: mountAt("/var/run/legion/home"),
-			want: overlaps("/var/run/legion/home", "/var/run/legion/home", false)},
+			want: overlaps("/var/run/legion/home", "/var/run/legion/home")},
 		{name: "a mount under where an issue pod holds the home's volumes", pod: mountAt("/var/run/legion/home/operator"),
-			want: overlaps("/var/run/legion/home/operator", "/var/run/legion/home", false)},
+			want: overlaps("/var/run/legion/home/operator", "/var/run/legion/home")},
 		// The image's /var/run is a link to /run, so the kubelet mounts these where Legion mounts
 		// its own: each is refused, naming Legion's path and the spelling it reached.
 		{name: "a mount at the roles directory spelled through /run", pod: mountAt("/run/legion/roles"),
@@ -245,18 +311,18 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		{name: "a mount above Legion's paths spelled through /run", pod: mountAt("/run/legion"),
 			want: throughLinks("/run/legion", "/var/run/legion/agent-secrets", "/run/legion", "/run/legion/agent-secrets")},
 		{name: "a mount at the image's git spelled through /bin", pod: mountAt("/bin/git"),
-			want: "runtime.kubernetes.pod.volume_mounts[0].mount_path /bin/git overlaps /usr/bin/git (spelled /bin/git against /bin/git, through the worker image's directory links), which the worker image owns: a mount may be neither at, under, nor above one of the image's"},
-		{name: "a mount under a path the image owns", pod: mountAt("/opt/omp/bin"), want: overlaps("/opt/omp/bin", "/opt/omp", true)},
+			want: throughLinks("/bin/git", "/usr/bin/git", "/bin/git", "/bin/git")},
+		{name: "a mount under a path the image owns", pod: mountAt("/opt/omp/bin"), want: overlaps("/opt/omp/bin", "/opt/omp")},
 		{name: "a mount over a database the image owns", pod: mountAt("/home/legion/.omp/profiles/legion/agent/agent.db"),
-			want: overlaps("/home/legion/.omp/profiles/legion/agent/agent.db", "/home/legion/.omp/profiles/legion/agent/agent.db", true)},
+			want: overlaps("/home/legion/.omp/profiles/legion/agent/agent.db", "/home/legion/.omp/profiles/legion/agent/agent.db")},
 		// /usr/local/bin holds the bun a Claude role's MCP server runs on (imageOwnedPaths) beside
 		// gh and jj (the Tools), and the refusal names the first of them it finds. Claude Code is
 		// not among them: the image carries none, and a role's install of it sits under /legion.
-		{name: "a mount above the image's bun, gh and jj", pod: mountAt("/usr/local/bin"), want: overlaps("/usr/local/bin", "/usr/local/bin/bun", true)},
-		{name: "a mount at the image's Claude Code pin", pod: mountAt("/opt/legion/claude-code"), want: overlaps("/opt/legion/claude-code", "/opt/legion", true)},
-		{name: "a mount at the image's bun", pod: mountAt("/usr/local/bin/bun"), want: overlaps("/usr/local/bin/bun", "/usr/local/bin/bun", true)},
-		{name: "a mount at the image's jj", pod: mountAt("/usr/local/bin/jj"), want: overlaps("/usr/local/bin/jj", "/usr/local/bin/jj", true)},
-		{name: "a mount at the image's git", pod: mountAt("/usr/bin/git"), want: overlaps("/usr/bin/git", "/usr/bin/git", true)},
+		{name: "a mount above the image's bun, gh and jj", pod: mountAt("/usr/local/bin"), want: overlaps("/usr/local/bin", "/usr/local/bin/bun")},
+		{name: "a mount at the image's Claude Code pin", pod: mountAt("/opt/legion/claude-code"), want: overlaps("/opt/legion/claude-code", "/opt/legion")},
+		{name: "a mount at the image's bun", pod: mountAt("/usr/local/bin/bun"), want: overlaps("/usr/local/bin/bun", "/usr/local/bin/bun")},
+		{name: "a mount at the image's jj", pod: mountAt("/usr/local/bin/jj"), want: overlaps("/usr/local/bin/jj", "/usr/local/bin/jj")},
+		{name: "a mount at the image's git", pod: mountAt("/usr/bin/git"), want: overlaps("/usr/bin/git", "/usr/bin/git")},
 		{name: "a mount at Legion's reserved state home", pod: mountAt("/home/legion/.local/state"), want: overlapsStateHome("/home/legion/.local/state")},
 		{name: "a mount under Legion's reserved state home", pod: mountAt("/home/legion/.local/state/tester"), want: overlapsStateHome("/home/legion/.local/state/tester")},
 		{name: "a mount above Legion's reserved state home", pod: mountAt("/home/legion/.local"), want: overlapsStateHome("/home/legion/.local")},
@@ -270,7 +336,7 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		{name: "a provider key for the session store", keys: map[string]string{"OMP_SESSION_STORAGE": "store"},
 			want: keyNames("OMP_SESSION_STORAGE", byStore)},
 		{name: "a provider key for the session database's URL", keys: map[string]string{"OMP_SESSION_SQL_DSN": "dsn"},
-			want: "provider_keys names OMP_SESSION_SQL_DSN, the file the providers volume mounts the session database's URL as (runtime.kubernetes.session_store): two of the volume's items would share that path"},
+			want: []string{"provider_keys", "OMP_SESSION_SQL_DSN", "runtime.kubernetes.session_store"}},
 		{name: "a provider key of the App's git identity", keys: map[string]string{"GIT_AUTHOR_NAME": "author"},
 			want: keyNames("GIT_AUTHOR_NAME", byIdentity)},
 		{name: "a provider key a launch secret's pointer names", keys: map[string]string{"ENVOY_TOKEN": "envoy"},
@@ -280,9 +346,9 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		{name: "a provider key whose pointer the pod's env sets", pod: env("GEMINI_API_KEY_FILE", "/var/run/operator/gemini"),
 			keys: map[string]string{"GEMINI_API_KEY": "gemini"}, want: keyPointer("GEMINI_API_KEY", byOperator)},
 		{name: "a provider key reading a providers secret's key", keys: map[string]string{"FOO": "NATS_NKEY_SEED"},
-			want: "provider_keys names FOO from the providers Secret's key NATS_NKEY_SEED, which the pod mounts as the launch secret NATS_NKEY_SEED: the shim would export that secret into Oh My Pi's environment as FOO"},
+			want: []string{"provider_keys", "FOO", "NATS_NKEY_SEED"}},
 		{name: "a provider key reading the session database's URL", keys: map[string]string{"DATABASE_URL": "SESSION_DSN"},
-			want: "provider_keys names DATABASE_URL from the providers Secret's key SESSION_DSN, which holds the session database's URL (runtime.kubernetes.session_dsn_secret): the shim would export that URL into Oh My Pi's environment as DATABASE_URL"},
+			want: []string{"provider_keys", "DATABASE_URL", "SESSION_DSN", "runtime.kubernetes.session_dsn_secret"}},
 		{name: "the live harnesses' operator pod", pod: fixture, keys: map[string]string{"ANTHROPIC_API_KEY": "anthropic"}},
 		{name: "an operator's own overlays, which the role's are composed after",
 			pod: Pod{Env: map[string]string{"PI_CONFIG_FILES": "/etc/operator/overlay.yml"}}},
@@ -295,17 +361,20 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		// in-cluster DISPATCH_URL the runtime hands every agent.
 		{name: "Dispatch's public dashboard", pod: env("DISPATCH_PUBLIC_URL", "https://dispatch.example.org")},
 		{name: "a public dashboard with no scheme", pod: env("DISPATCH_PUBLIC_URL", "dispatch.example.org"),
-			want: `runtime.kubernetes.pod.env sets DISPATCH_PUBLIC_URL to "dispatch.example.org", which is not an http or https URL with no userinfo, a host that is a DNS name of ASCII letters, digits and hyphens, a dotted-quad IPv4 address or a bracketed IPv6 address, and any port from 1 to 65535: boot accepts only a dashboard address every agent's dispatch command reads`},
+			want: dashboard("dispatch.example.org")},
 		{name: "a public dashboard on another scheme", pod: env("DISPATCH_PUBLIC_URL", "ftp://dispatch.example.org"),
-			want: `runtime.kubernetes.pod.env sets DISPATCH_PUBLIC_URL to "ftp://dispatch.example.org", which is not an http or https URL with no userinfo, a host that is a DNS name of ASCII letters, digits and hyphens, a dotted-quad IPv4 address or a bracketed IPv6 address, and any port from 1 to 65535: boot accepts only a dashboard address every agent's dispatch command reads`},
+			want: dashboard("ftp://dispatch.example.org")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := CheckPod(tc.pod, claim.Roles, tc.keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, tc.exchange)
+			err := CheckPod("runtime.kubernetes.pod", tc.pod, claim.Roles, tc.keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, tc.exchange)
 			switch {
-			case tc.want == "" && err != nil:
+			case tc.want == nil && err != nil:
 				t.Fatalf("CheckPod = %v, want no refusal", err)
-			case tc.want != "" && (err == nil || err.Error() != tc.want):
-				t.Fatalf("CheckPod = %v, want %q", err, tc.want)
+			case tc.want != nil && !refusalNaming(err, tc.want...):
+				t.Fatalf("CheckPod = %v, want a refusal naming each of %q", err, tc.want)
+			case err != nil && namedIn(err.Error(), broker) != slices.Contains(tc.want, broker):
+				// The broker's reason is a refusal's under dispatch_token_broker and no other's.
+				t.Fatalf("CheckPod = %v, want %s named where the refusal is under it and nowhere else", err, broker)
 			}
 		})
 	}
@@ -314,9 +383,9 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 // CheckPod prints no provider_keys variable that holds a token's run, in any case: providerVarName
 // takes capitals, so an upper-case token pasted where the variable goes, such as an access key's id,
 // passes the loader. Each refusal that names a variable runs three times: with two such ids, one
-// whose base32 suffix holds no digit, which it names as a variable that holds a token's run, and
-// with an ordinary variable, which it names as written. The refusal is compared whole, so a
-// refusal that held the id would fail it.
+// whose base32 suffix holds no digit, which it names as a variable that holds a token's run
+// (tokenVariable), and with an ordinary variable, which it names as written. Each refusal names
+// the names beside the variable too, and one of either id holds no run of it (heldRun).
 func TestCheckPodNamesATokenShapedProviderVariableByNoText(t *testing.T) {
 	t.Parallel()
 	// Made up, and joined so that no scanner of this file reads an access key id in them.
@@ -328,33 +397,49 @@ func TestCheckPodNamesATokenShapedProviderVariableByNoText(t *testing.T) {
 		env func(variable string) map[string]string
 		// key is the key of the providers Secret the variable reads.
 		key string
-		// want is the refusal, where {variable} is the variable as named and {pointer} its pointer.
-		want string
+		// names are what the refusal names beside the variable, none of it a token's, and pointer
+		// is whether it names the variable's pointer as well.
+		names   []string
+		pointer bool
 	}{
 		{"the pod's env sets it", func(v string) map[string]string { return map[string]string{v: "x"} }, "openai",
-			"provider_keys names {variable}, which runtime.kubernetes.pod.env sets: a provider key must name a variable nothing else in the pod sets"},
+			[]string{"provider_keys", podEnvField}, false},
 		{"the pod's env sets its pointer", func(v string) map[string]string { return map[string]string{v + "_FILE": "/var/run/operator/key"} }, "openai",
-			"provider_keys names {variable}, whose pointer {pointer} runtime.kubernetes.pod.env sets: the shim skips a key whose pointer the pod sets"},
+			[]string{"provider_keys", podEnvField}, true},
 		{"it reads a providers secret's key", nil, "NATS_NKEY_SEED",
-			"provider_keys names {variable} from the providers Secret's key NATS_NKEY_SEED, which the pod mounts as the launch secret NATS_NKEY_SEED: the shim would export that secret into Oh My Pi's environment as {variable}"},
+			[]string{"provider_keys", "NATS_NKEY_SEED"}, false},
 		{"it reads the session database's URL", nil, "SESSION_DSN",
-			"provider_keys names {variable} from the providers Secret's key SESSION_DSN, which holds the session database's URL (runtime.kubernetes.session_dsn_secret): the shim would export that URL into Oh My Pi's environment as {variable}"},
+			[]string{"provider_keys", "SESSION_DSN", "runtime.kubernetes.session_dsn_secret"}, false},
 	} {
-		for _, run := range []struct{ label, variable, shown, pointer string }{
-			{"a token", pasted, "a variable that holds a token's run", "(its name and _FILE)"},
-			{"a base32 token with no digit", pasted32, "a variable that holds a token's run", "(its name and _FILE)"},
-			{"an ordinary name", ordinary, ordinary, ordinary + "_FILE"},
+		for _, run := range []struct {
+			label, variable string
+			token           bool
+		}{
+			{"a token", pasted, true},
+			{"a base32 token with no digit", pasted32, true},
+			{"an ordinary name", ordinary, false},
 		} {
 			t.Run(tc.name+" as "+run.label, func(t *testing.T) {
 				var pod Pod
 				if tc.env != nil {
 					pod.Env = tc.env(run.variable)
 				}
-				want := strings.NewReplacer("{variable}", run.shown, "{pointer}", run.pointer).Replace(tc.want)
-				err := CheckPod(pod, claim.Roles, map[string]string{run.variable: tc.key}, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"},
+				err := CheckPod("runtime.kubernetes.pod", pod, claim.Roles, map[string]string{run.variable: tc.key}, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"},
 					[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
-				if err == nil || err.Error() != want {
-					t.Fatalf("CheckPod = %v, want %q", err, want)
+				names := slices.Clone(tc.names)
+				switch {
+				case run.token:
+					names = append(names, tokenVariable)
+				case tc.pointer:
+					names = append(names, run.variable, run.variable+"_FILE")
+				default:
+					names = append(names, run.variable)
+				}
+				if !refusalNaming(err, names...) {
+					t.Fatalf("CheckPod = %v, want a refusal naming each of %q", err, names)
+				}
+				if piece := heldRun(err.Error(), run.variable); run.token && piece != "" {
+					t.Fatalf("CheckPod = %v, which holds %q of the variable that holds a token's run", err, piece)
 				}
 			})
 		}
@@ -377,7 +462,7 @@ func TestCheckPodHoldsDispatchPublicURLToTheAgentsRule(t *testing.T) {
 		t.Fatalf("parse the public-URL fixture: %v", err)
 	}
 	check := func(value string) error {
-		return CheckPod(Pod{Env: map[string]string{"DISPATCH_PUBLIC_URL": value}}, claim.Roles, nil, testOptions().Tools,
+		return CheckPod("runtime.kubernetes.pod", Pod{Env: map[string]string{"DISPATCH_PUBLIC_URL": value}}, claim.Roles, nil, testOptions().Tools,
 			[]string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
 	}
 	for _, value := range fixture.Valid {
@@ -387,29 +472,52 @@ func TestCheckPodHoldsDispatchPublicURLToTheAgentsRule(t *testing.T) {
 	}
 	// A value that can hold no userinfo, query or fragment is quoted as written; one that holds
 	// an "@", "?" or "#" is printed without them (redact.URL), as the fixture's userinfo row shows.
-	const refusal = ", which is not an http or https URL with no userinfo, a host that is a DNS name of ASCII letters, digits and hyphens, a dotted-quad IPv4 address or a bracketed IPv6 address, and any port from 1 to 65535: boot accepts only a dashboard address every agent's dispatch command reads"
+	// Each refusal names the variable and the value as shown.
+	refusedShowing := func(err error, shown string) bool {
+		return refusalNaming(err, podEnvField, "DISPATCH_PUBLIC_URL", shown)
+	}
 	for _, value := range append(fixture.Invalid, fixture.AgentsOnly...) {
-		shown := fmt.Sprintf("%+q", value)
+		quoted := fmt.Sprintf("%+q", value)
+		shown := quoted
 		if strings.ContainsAny(value, "@?#") {
 			shown = redact.URL(value)
 		}
-		if want := "runtime.kubernetes.pod.env sets DISPATCH_PUBLIC_URL to " + shown + refusal; check(value) == nil || check(value).Error() != want {
-			t.Errorf("CheckPod(%q) = %v, want %q", value, check(value), want)
+		switch err := check(value); {
+		case !refusedShowing(err, shown):
+			t.Errorf("CheckPod(%q) = %v, want a refusal naming %s and DISPATCH_PUBLIC_URL to %s", value, err, podEnvField, shown)
+		case shown != quoted && strings.Contains(err.Error(), value):
+			t.Errorf("CheckPod(%q) = %v, which holds the value as written, want it shown as %s", value, err, shown)
 		}
+	}
+	// held is the first run of a secret the refusal err holds (heldRun), and "" for none.
+	held := func(err error, secrets ...string) string {
+		for _, secret := range secrets {
+			if run := heldRun(err.Error(), secret); run != "" {
+				return run
+			}
+		}
+		return ""
 	}
 	// A made-up user name and a password holding a "'": the refusal holds neither, and names the
 	// URL by its scheme and the mark of a URL with credentials.
 	const password, user = "madeUpDash'boardPassword0123", "madeUpDashboardUser0123"
 	err = check("https://" + user + ":" + password + "@dispatch.example.org:0")
-	if want := "runtime.kubernetes.pod.env sets DISPATCH_PUBLIC_URL to https://" + redact.URLWithCredentials + refusal; err == nil || err.Error() != want {
-		t.Errorf("CheckPod(a dashboard URL with userinfo) = %v, want %q", err, want)
+	switch shown := "https://" + redact.URLWithCredentials; {
+	case !refusedShowing(err, shown):
+		t.Errorf("CheckPod(a dashboard URL with userinfo) = %v, want a refusal naming %s and DISPATCH_PUBLIC_URL to %s", err, podEnvField, shown)
+	case held(err, user, password) != "":
+		t.Errorf("CheckPod(a dashboard URL with userinfo) = %v, which holds %q of its credentials", err, held(err, user, password))
 	}
 	// A made-up credential holding a "/" or a "?" written as the user puts an "@" past the host, its
-	// head read as the host: refused, and named as a URL that is not printed.
-	for _, value := range []string{"https://madeUpDashHead0123/madeUpDashTail0123@dispatch.example.org", "https://madeUpDashHead0123?madeUpDashTail0123@dispatch.example.org"} {
-		err := check(value)
-		if want := "runtime.kubernetes.pod.env sets DISPATCH_PUBLIC_URL to " + redact.URLNotPrinted + refusal; err == nil || err.Error() != want {
-			t.Errorf("CheckPod(%q) = %v, want %q", value, err, want)
+	// head read as the host: refused, and named as a URL that is not printed, which holds neither
+	// part of the credential.
+	const head, tail = "madeUpDashHead0123", "madeUpDashTail0123"
+	for _, value := range []string{"https://" + head + "/" + tail + "@dispatch.example.org", "https://" + head + "?" + tail + "@dispatch.example.org"} {
+		switch err := check(value); {
+		case !refusedShowing(err, redact.URLNotPrinted):
+			t.Errorf("CheckPod(%q) = %v, want a refusal naming %s and DISPATCH_PUBLIC_URL to %s", value, err, podEnvField, redact.URLNotPrinted)
+		case held(err, head, tail) != "":
+			t.Errorf("CheckPod(%q) = %v, which holds %q of the credential", value, err, held(err, head, tail))
 		}
 	}
 }

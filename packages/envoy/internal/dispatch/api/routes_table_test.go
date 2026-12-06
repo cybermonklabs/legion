@@ -796,7 +796,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	probe := func(t *testing.T, route apiRoute, credential string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(route.Method, routeProbePath(route.Pattern), bytes.NewReader([]byte(routeProbeBody(route))))
-		if accessAnswerPattern(route.Pattern) {
+		if route.Pattern == "/api/v1/access/person" || route.Pattern == "/api/v2/access/person" {
 			query := request.URL.Query()
 			query.Set("person", "alice")
 			request.URL.RawQuery = query.Encode()
@@ -883,7 +883,10 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 // accessAnswerPattern identifies the bearer rows that require an allowlisted service identity.
 func accessAnswerPattern(pattern string) bool {
 	switch pattern {
-	case "/api/v1/access/person", "/api/v1/access/projects/{key}", "/api/v2/access/person", "/api/v2/access-answers/{key}":
+	case "/api/v1/access/person", "/api/v1/access/projects/{key}",
+		"/api/v1/access/projects/{key}/repositories", "/api/v1/access/projects/{key}/held-issues",
+		"/api/v2/access/person", "/api/v2/access-answers/{key}",
+		"/api/v2/access-answers/{key}/repositories", "/api/v2/access-answers/{key}/held-issues":
 		return true
 	default:
 		return false

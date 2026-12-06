@@ -188,6 +188,14 @@ func ProjectsRefusal(setting, held string) error {
 // takes, and not the value, which is where a credential pasted into the wrong variable shows up;
 // device-login, which only the TypeScript client trades, is refused by name.
 func MachineIdentity(getenv func(string) string) (Source, error) {
+	return MachineIdentityWithHTTP(getenv, nil)
+}
+
+// MachineIdentityWithHTTP is MachineIdentity with an explicit client for identity exchanges.
+// A nil client retains HTTPClient's existing process-wide transport.
+// A privacy poller uses a plain client so its read can never synchronously log a TLS timeout
+// through a process-wide transport recorder into the stderr pipe that very read must release.
+func MachineIdentityWithHTTP(getenv func(string) string, client *http.Client) (Source, error) {
 	kind := strings.TrimSpace(getenv(IdentityVar))
 	switch kind {
 	case "":
@@ -221,9 +229,12 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 		if err != nil {
 			return nil, err
 		}
+		if client == nil {
+			client = HTTPClient()
+		}
 		return &PoolIdentity{
 			Subject: NewProjectedToken(path), Audience: pool, ServiceAccount: account,
-			TokenAudience: audience, HTTP: HTTPClient(),
+			TokenAudience: audience, HTTP: client,
 		}, nil
 	case IdentityGitHubActions:
 		// A job's run names its token by the runner's endpoint (ActionsIDTokenRequestURLVar); with no
@@ -245,7 +256,10 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &GitHubActionsIdentity{RequestURL: requestURL, RequestToken: requestToken, Audience: audience, HTTP: HTTPClient()}, nil
+		if client == nil {
+			client = HTTPClient()
+		}
+		return &GitHubActionsIdentity{RequestURL: requestURL, RequestToken: requestToken, Audience: audience, HTTP: client}, nil
 	case identityDeviceLogin:
 		return nil, fmt.Errorf("%s=%s is a device login, which only the TypeScript client of the Dispatch and Envoy plugins trades and no Go tool does; unset it for this command, or name %s, %s, %s or %s",
 			IdentityVar, identityDeviceLogin, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)

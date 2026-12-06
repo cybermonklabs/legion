@@ -27,7 +27,7 @@ const (
 func droppedSettlementLines(logged string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(logged, "\n") {
-		if strings.Contains(line, `msg="workflow: a checks settlement`) {
+		if strings.Contains(line, `msg="workflow: settlement dropped" log_message="workflow: a checks settlement`) {
 			lines = append(lines, line)
 		}
 	}
@@ -166,7 +166,7 @@ func TestADroppedSettlementLogsWhy(t *testing.T) {
 			if len(lines) != 1 {
 				t.Fatalf("logged %d drop lines %q, want one", len(lines), lines)
 			}
-			if !strings.Contains(lines[0], "level=INFO") || !strings.Contains(lines[0], `msg="`+tc.line+`"`) {
+			if !strings.Contains(lines[0], "level=INFO") || !strings.Contains(lines[0], `msg="workflow: settlement dropped" log_message="`+tc.line+`"`) {
 				t.Fatalf("the drop line is %q, want %q at INFO", lines[0], tc.line)
 			}
 			for _, name := range tc.names {

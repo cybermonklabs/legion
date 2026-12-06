@@ -453,10 +453,13 @@ func routes() []apiRoute {
 		// set, a restricted member's session is refused 403 GRANT_NOT_LIVE and the grant ended, and
 		// one whose person's kind cannot be read from Dispatch is refused 503
 		// MEMBER_KIND_UNCHECKABLE with nothing released; while Dispatch does not answer, a person it
-		// last answered a full member is read as one, from the kind the broker keeps. It works for
-		// at most 25 seconds (wire.ReleaseDeadline), less than the 30 its callers wait, so a store
-		// or an upstream that does not answer is the broker's failure, with its line, before they
-		// give up.
+		// last answered a full member is read as one, from the kind the broker keeps. A session
+		// preservation service (BROKER_SESSION_PRESERVE_SERVICES) is refused 403
+		// SESSION_PRESERVE_SCOPE for a release its limit does not allow, and 503
+		// PROJECT_ACCESS_UNAVAILABLE while Dispatch's admitted repositories of its project cannot
+		// be read; neither releases or ends anything. It works for at most 25 seconds
+		// (wire.ReleaseDeadline), less than the 30 its callers wait, so a store or an upstream that
+		// does not answer is the broker's failure, with its line, before they give up.
 		{http.MethodPost, "/v1/grants/{id}/values", bounded(wire.ReleaseDeadline, sessionAuth((*server).grantValues))},
 		// End a grant the calling session holds. Every other session is 403 NOT_YOURS, but one the
 		// grant's private project hides it from, as the read's rule says, is answered 404 NOT_FOUND,

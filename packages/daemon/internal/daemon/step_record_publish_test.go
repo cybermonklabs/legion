@@ -205,7 +205,7 @@ func (r *stepRecordRig) endedWithOneWarning(line, idKey, id string, refusal *dis
 	t.Helper()
 	logs := r.logs.String()
 	warned := loggedLines(t, logs, `"level":"WARN"`)
-	if len(warned) != 1 || warned[0]["msg"] != line {
+	if len(warned) != 1 || warned[0]["msg"] != "outbox record refused by Dispatch and dropped" || warned[0]["log_message"] != line {
 		t.Fatalf("warnings = %v, want the one %q: %s", warned, line, logs)
 	}
 	for key, want := range map[string]any{"issue": stepIssue, idKey: id, "code": refusal.Code, "status": float64(refusal.Status)} {

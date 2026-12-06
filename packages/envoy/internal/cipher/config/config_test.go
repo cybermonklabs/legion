@@ -327,6 +327,29 @@ func TestLoadRefusesDispatchVariables(t *testing.T) {
 	}
 }
 
+// TestLoadRefusesTheDeclaredPrivateProjectList pins the operator's list of private projects as
+// removed: the broker reads each project's state from Dispatch and decides by the state it read
+// last, so a deployment still setting the list refuses to start, naming the variable and why. The
+// variable is read back from its one removedVars entry, the one whose reason is
+// noDeclaredPrivateProjects, so the test spells no name the table does not hold.
+func TestLoadRefusesTheDeclaredPrivateProjectList(t *testing.T) {
+	var names []string
+	for _, removed := range removedVars {
+		if removed.reason == noDeclaredPrivateProjects {
+			names = append(names, removed.name)
+		}
+	}
+	if len(names) != 1 {
+		t.Fatalf("removedVars holds %q for the declared private-project list, want one entry", names)
+	}
+	e := validEnv()
+	e[names[0]] = "PRIV ACME"
+	_, err := Load(env(e))
+	if want := names[0] + " is removed; " + noDeclaredPrivateProjects; err == nil || err.Error() != want {
+		t.Fatalf("Load(%s set) = %v, want the refusal %q", names[0], err, want)
+	}
+}
+
 // TestLoadRefusesUIOrigin pins that BROKER_UI_ORIGIN, the WebAuthn origin approval by Dispatch
 // login removed, fails loudly rather than being silently ignored: a deployment still setting it
 // was built for the key-signature design and must be updated, not run half-migrated.
@@ -3099,50 +3122,6 @@ func TestLoadRefusesAJobSettingWithoutItsIssuer(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// TestAPrivateProjectOnlyInItsPodsParsesTheSetting pins BROKER_PRIVATE_PROJECTS at load:
-// whitespace-separated project keys land in Config.PrivateProjects sorted, none when unset, and a
-// key that is no project key or a key named twice refuses the configuration, naming the setting
-// and the key. exchange.ParsePrivateProjects's own test holds the rest of the reading.
-func TestAPrivateProjectOnlyInItsPodsParsesTheSetting(t *testing.T) {
-	cfg, err := Load(env(validEnv()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if keys := cfg.PrivateProjects.Keys(); keys != nil {
-		t.Fatalf("PrivateProjects.Keys() = %q, want nil when BROKER_PRIVATE_PROJECTS is unset", keys)
-	}
-	e := validEnv()
-	e["BROKER_PRIVATE_PROJECTS"] = " PRIV\n\tACME "
-	cfg, err = Load(env(e))
-	if err != nil {
-		t.Fatalf("BROKER_PRIVATE_PROJECTS naming two project keys: %v", err)
-	}
-	if got, want := cfg.PrivateProjects.Keys(), []string{"ACME", "PRIV"}; !slices.Equal(got, want) {
-		t.Fatalf("PrivateProjects.Keys() = %q, want %q", got, want)
-	}
-	if !cfg.PrivateProjects.Has("PRIV") || cfg.PrivateProjects.Has("OTHER") {
-		t.Fatalf("PrivateProjects.Has: PRIV %v, OTHER %v, want true and false", cfg.PrivateProjects.Has("PRIV"), cfg.PrivateProjects.Has("OTHER"))
-	}
-	// Each key a refusal must name is one BROKER_PRIVATE_PROJECTS does not hold, so the setting's
-	// name in the error cannot stand in for it: the repeated key is ACME, not PRIV.
-	for _, c := range []struct{ setting, key string }{
-		{"PRIV priv", strconv.Quote("priv")},
-		{"PRIV AC-ME", strconv.Quote("AC-ME")},
-		{"ACME PRIV ACME", "ACME"},
-	} {
-		e := validEnv()
-		e["BROKER_PRIVATE_PROJECTS"] = c.setting
-		cfg, err := Load(env(e))
-		if err == nil {
-			t.Errorf("BROKER_PRIVATE_PROJECTS = %q loaded PrivateProjects %q, want a refusal", c.setting, cfg.PrivateProjects.Keys())
-			continue
-		}
-		if !strings.Contains(err.Error(), "BROKER_PRIVATE_PROJECTS") || !strings.Contains(err.Error(), c.key) {
-			t.Errorf("BROKER_PRIVATE_PROJECTS = %q: err = %v, want a refusal naming the setting and %s", c.setting, err, c.key)
-		}
 	}
 }
 

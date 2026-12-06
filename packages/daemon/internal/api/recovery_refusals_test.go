@@ -1118,12 +1118,16 @@ func TestTheControllersFreshSessionLogsWhetherItStartedTheClaimAgain(t *testing.
 				if err := json.Unmarshal([]byte(line), &entry); err != nil {
 					t.Fatalf("the log line %q is not JSON: %v", line, err)
 				}
-				switch entry["msg"] {
+				switch entry["log_message"] {
 				case row.notWant:
 					t.Errorf("the log says %q, want no such line for this request: %s", row.notWant, line)
 				case row.want:
 					found++
-					if entry["level"] != "INFO" || entry["claim"] != string(token) || entry["issue"] != "LEGION-209" ||
+					wantMessage := "api: started an agent in a fresh session"
+					if row.want == stoppedLine {
+						wantMessage = "api: a fresh session stopped an agent and did not start it again"
+					}
+					if entry["msg"] != wantMessage || entry["level"] != "INFO" || entry["claim"] != string(token) || entry["issue"] != "LEGION-209" ||
 						entry["role"] != string(claim.RoleImplementer) || entry["phaseNotRestarted"] != note {
 						t.Errorf("the line %s does not name the claim %s, issue LEGION-209, role %s and the answer's sentence %q at INFO",
 							line, token, claim.RoleImplementer, note)

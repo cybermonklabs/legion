@@ -72,8 +72,8 @@ type tourStep struct {
 	// whose path names none. Never a {session_id}, the {id} of an agent mark or the
 	// app-installation read's {owner}/{repo}, which keep today's answer (ruling A).
 	Missing []tourMissing
-	// NoCredential is the 401 code the route answers a request with no credential, where it is
-	// not the identity layer's NO_IDENTITY; empty where it is.
+	// NoCredential is the refusal code the route answers a request with no credential; empty
+	// means NO_IDENTITY. A hidden project may be refused before the handler authenticates.
 	NoCredential apicode.Code
 	// ReplayMoves are the members a route whose Replay answers the resource afresh answers as they
 	// stand at the repeat rather than as its first answer gave them, which the replays subtest
@@ -332,8 +332,8 @@ func TestV2RouteTour(t *testing.T) {
 				request.As = tourCaller{}
 				response := tour.send(t, route, request, "")
 				want := cmp.Or(step.NoCredential, apicode.NoIdentity)
-				if code, _ := refusalOf(t, response); response.Code != http.StatusUnauthorized || code != want.Name() {
-					t.Fatalf("with no credential: answered %d %s, want 401 %s", response.Code, response.Body.String(), want.Name())
+				if code, _ := refusalOf(t, response); response.Code != want.Status() || code != want.Name() {
+					t.Fatalf("with no credential: answered %d %s, want %d %s", response.Code, response.Body.String(), want.Status(), want.Name())
 				}
 			})
 		}

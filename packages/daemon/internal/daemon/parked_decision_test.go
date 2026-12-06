@@ -1079,6 +1079,7 @@ func handedDecisionsLogged(t *testing.T, logged []byte) []string {
 		var entry struct {
 			Level string `json:"level"`
 			Msg   string `json:"msg"`
+			Text  string `json:"log_message"`
 			Ref   string `json:"ref"`
 			Root  string `json:"root"`
 			Issue string `json:"issue"`
@@ -1087,7 +1088,7 @@ func handedDecisionsLogged(t *testing.T, logged []byte) []string {
 		if err := json.Unmarshal(line, &entry); err != nil {
 			t.Fatalf("decode the log line %q: %v", line, err)
 		}
-		if !strings.Contains(entry.Msg, "goes to the architect of the child this close handed to Legion") {
+		if entry.Msg != "workflow: transaction committed" || !strings.Contains(entry.Text, "goes to the architect of the child this close handed to Legion") {
 			continue
 		}
 		lines = append(lines, fmt.Sprintf("%s %s root=%s issue=%s where=%s", entry.Level, entry.Ref, entry.Root, entry.Issue, entry.Where))
@@ -1168,6 +1169,7 @@ func owedDecisionsLogged(t *testing.T, logged []byte) []string {
 		var entry struct {
 			Level string `json:"level"`
 			Msg   string `json:"msg"`
+			Text  string `json:"log_message"`
 			Ref   string `json:"ref"`
 			Root  string `json:"root"`
 			Issue string `json:"issue"`
@@ -1176,10 +1178,10 @@ func owedDecisionsLogged(t *testing.T, logged []byte) []string {
 		if err := json.Unmarshal(line, &entry); err != nil {
 			t.Fatalf("decode the log line %q: %v", line, err)
 		}
-		if !strings.Contains(entry.Msg, "still owed a person's decision to an architect") {
+		if entry.Msg != "workflow: transaction committed with a warning" || !strings.Contains(entry.Text, "still owed a person's decision to an architect") {
 			continue
 		}
-		if !strings.Contains(entry.Msg, "the controller already has its parked-decision notice") {
+		if !strings.Contains(entry.Text, "the controller already has its parked-decision notice") {
 			t.Fatalf("the line %q does not say the controller already has the decision's notice", line)
 		}
 		lines = append(lines, fmt.Sprintf("%s %s root=%s issue=%s where=%s", entry.Level, entry.Ref, entry.Root, entry.Issue, entry.Where))

@@ -1518,7 +1518,7 @@ func logMessage(logger *slog.Logger, level slog.Level, message string, delivery 
 	} else {
 		attributes = append(attributes, "subject", delivery.Subject())
 	}
-	logger.Log(context.Background(), level, message, attributes...)
+	logger.Log(context.Background(), level, "intake: message handling", append(attributes, "log_message", message)...)
 }
 
 func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {

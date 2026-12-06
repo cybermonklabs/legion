@@ -1738,9 +1738,9 @@ func TestAGenerationWhoseSessionDatabaseRefusesIsNotStarted(t *testing.T) {
 // A generation whose session database never answers is refused while the daemon still waits: the
 // proof dial ends at half the launcher's stop grace, which the daemon's wait on a start always
 // outlasts, and the refusal names the generation, the instance and the bound, with nothing of the
-// generation left on disk or bound. The command loop is free again: the Stop the daemon sends after
-// a start it gave up on, already queued behind that start, is read and obeyed, and the next
-// generation, once the instance answers, starts and is served.
+// generation left on disk or bound. The command loop is free again: a subsequent Stop is read
+// and obeyed, and the next generation, once the instance answers, starts and is served.
+// TestAStartWhoseReturnWasCancelledOpensNoSessionStore separately stops a generation during its dial.
 //
 // The bound has two halves, as proofTimeout splits the grace. The proof dial's half is read from
 // the stalled dial itself, its context's deadline against the time it was entered, never from a
@@ -1771,7 +1771,6 @@ func TestAGenerationWhoseSessionDatabaseNeverAnswersIsRefusedWhileTheDaemonWaits
 	sent := time.Now()
 	g.send(g.childStart(1, marker, nil))
 	stop := shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: 1000}
-	g.send(stop)
 	got, ok := g.reply().(shimwire.LauncherStartResult)
 	answered := time.Now()
 	dialer.mu.Lock()
@@ -1802,8 +1801,9 @@ func TestAGenerationWhoseSessionDatabaseNeverAnswersIsRefusedWhileTheDaemonWaits
 		_ = conn.Close()
 		t.Fatal("something is still listening at the refused generation's session socket")
 	}
+	g.send(stop)
 	if stopped, ok := g.reply().(shimwire.LauncherStopResult); !ok || !stopped.OK || stopped.ID != stop.ID {
-		t.Fatalf("stop result = %#v, want the queued stop obeyed", stopped)
+		t.Fatalf("stop result = %#v, want the subsequent stop obeyed", stopped)
 	}
 
 	dialer.stallAt("")

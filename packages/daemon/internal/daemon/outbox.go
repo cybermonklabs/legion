@@ -421,7 +421,11 @@ func (r *outbox) publishTo(ctx context.Context, topic, message string, payload a
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
 		return "", err
 	}
-	return r.notices.Publish(ctx, topic, message, payload, dedupeKey)
+	holder, err := r.notices.Publish(ctx, topic, message, payload, dedupeKey)
+	if errors.Is(err, notify.ErrPublishHeld) {
+		return "", wait.Errorf("the outbox keeps its unpublished message: %w", err)
+	}
+	return holder, err
 }
 
 // publishKept is publish with keep (notify.Publisher.PublishKept), the publish phaseEnded and
@@ -431,12 +435,20 @@ func (r *outbox) publishKept(ctx context.Context, topic, message string, payload
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
 		return false, err
 	}
-	return r.notices.PublishKept(ctx, topic, message, payload, dedupeKey)
+	kept, err := r.notices.PublishKept(ctx, topic, message, payload, dedupeKey)
+	if errors.Is(err, notify.ErrPublishHeld) {
+		return false, wait.Errorf("the outbox keeps its unpublished message: %w", err)
+	}
+	return kept, err
 }
 
 // heldBack is the gate publish and publishKept share: nil when topic may be published to, and
 // otherwise why not.
 func (r *outbox) heldBack(ctx context.Context, topic, dedupeKey string) error {
+	// An unread state is a retryable hold, never ErrNoHolder, whose callers may finish a row.
+	if err := r.publicationHold(); err != nil {
+		return err
+	}
 	if token, held := r.heldTopic(topic); held && r.supervisor != nil {
 		if m, ok := r.supervisor.Machine(token); ok {
 			if err := m.HoldsItsSession(ctx); err != nil {
@@ -458,6 +470,16 @@ func (r *outbox) heldBack(ctx context.Context, topic, dedupeKey string) error {
 				return fmt.Errorf("%w: %s records a session it does not hold, so nothing is published to it: %w", notify.ErrNoHolder, token, err)
 			}
 			r.unheldWarned.Delete(token)
+		}
+	}
+	return nil
+}
+
+// publicationHold preserves publishers without a gate, including the existing test publishers.
+func (r *outbox) publicationHold() error {
+	if held, ok := r.notices.(interface{ PublicationHold() error }); ok {
+		if err := held.PublicationHold(); err != nil {
+			return wait.Errorf("the outbox keeps its unpublished message: %w", err)
 		}
 	}
 	return nil
@@ -727,12 +749,12 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		// permanentRefusal ended the run only on a coded *dispatch.Error, so refusal is set.
 		var refusal *dispatch.Error
 		errors.As(cause, &refusal)
-		log := r.log.Warn
+		level := slog.LevelWarn
 		if refusal.Status == http.StatusBadRequest {
-			log = r.log.Error
+			level = slog.LevelError
 		}
 		told = func() {
-			log("outbox role-holders publish refused by Dispatch and its run ended; the set Dispatch holds for the issue is the last one it took; a change of a claim on the issue queued during the run runs the row again, and the next ready or end of one queues it again",
+			r.log.Log(ctx, level, "outbox role-holders publish refused by Dispatch and its run ended; the set Dispatch holds for the issue is the last one it took; a change of a claim on the issue queued during the run runs the row again, and the next ready or end of one queues it again",
 				"row", row.ID, "issue", row.Issue, "status", refusal.Status, "code", refusal.Code, "error", kept)
 		}
 	case record.StateChange, record.StateAdmission, record.StateBoot:
@@ -842,7 +864,7 @@ func (r *outbox) recordDropped(row record.OutboxRow, kind, id string, cause erro
 	var refusal *dispatch.Error
 	errors.As(cause, &refusal)
 	return func() {
-		r.log.Warn("outbox "+kind+" record refused by Dispatch and dropped", "row", row.ID, "issue", row.Issue,
+		r.log.Warn("outbox record refused by Dispatch and dropped", "log_message", "outbox "+kind+" record refused by Dispatch and dropped", "row", row.ID, "issue", row.Issue,
 			kind, id, "status", refusal.Status, "code", refusal.Code, "error", cause)
 	}
 }
@@ -1154,6 +1176,17 @@ func (routineWaiting) Routine() bool { return true }
 // (claimHeldWait), so no reading of permanentRefusal can end the row on it. Every other answer,
 // and that answer for every other kind, is decided as its executor and permanentRefusal decide it.
 func (r *outbox) execute(ctx context.Context, row record.OutboxRow) error {
+	// Hold publication rows before their executor decodes, builds or expires a message. Stops
+	// and other lifecycle rows continue; the existing backoff retries on a later state read.
+	switch row.Kind {
+	case record.OutboxKindNotice, record.OutboxKindControllerNotice, record.OutboxKindRoleMessage,
+		record.OutboxKindPhaseEnded, record.OutboxKindHookPrompt, record.OutboxKindUpdateAsk,
+		record.OutboxKindMergeQueueRemoval, record.OutboxKindMergeForward,
+		record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot:
+		if err := r.publicationHold(); err != nil {
+			return err
+		}
+	}
 	err := r.run(ctx, row)
 	if waitsForTheRoute(row.Kind) && dispatch.NoRoute(err) {
 		return wait.Errorf("outbox row %d (%s) of %s waits for a Dispatch that serves the route: %v", row.ID, row.Kind, row.Issue, err)
@@ -4098,8 +4131,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// lane one row at a time, so none is in flight while this row runs. A left pod's close's
 		// suspend is also held by the turn fence below.
 		if last := held.LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {
-			r.log.Info("outbox "+string(payload.Op)+" superseded by a newer start; finished without acting",
-				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
+			r.log.Info("outbox operation superseded by a newer start; finished without acting",
+				"log_message", "outbox "+string(payload.Op)+" superseded by a newer start; finished without acting", "row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
 			return nil
 		}
 		// The suspend of a left pod's close is fenced on the turn start its workspace check read
@@ -5240,7 +5273,7 @@ func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.
 		Clone: located.Clone, Dir: dir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, Head: head,
 		Origin:    workspace.OriginWithToken(workspace.GitHubURL(repo), mint, r.stateDir),
 		StoreLock: store, CheckoutSlot: r.provisions.slot,
-		Log: func(line string) { r.log.Warn("review clone: "+line, "issue", key) },
+		Log: func(line string) { r.log.Warn("review clone", "line", line, "issue", key) },
 	}); err != nil {
 		return fmt.Errorf("provision the review clone of %s: %w", key, err)
 	}
@@ -5331,7 +5364,7 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	if _, err := r.provision(ctx, workspace.Request{
 		StateDir: r.stateDir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, CredentialHelper: workspace.GitHubCredentialHelper,
 		Source:       workspace.FromGitHub(mint, r.stateDir),
-		Log:          func(line string) { r.log.Warn("provisioning: "+line, "issue", key) },
+		Log:          func(line string) { r.log.Warn("provisioning", "line", line, "issue", key) },
 		StoreLock:    store,
 		CheckoutSlot: r.provisions.slot,
 	}); err != nil {

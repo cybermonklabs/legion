@@ -157,17 +157,16 @@ func TestIntakeHandlerLimitLineNamesBothNumbersAndClausesOnlyAboveTheCeiling(t *
 type intakeBootRecord struct {
 	Level string `json:"level"`
 	Msg   string `json:"msg"`
+	Text  string `json:"log_message"`
 }
 
 // logIntakeHandlerLimit writes that same sentence at every boot, whether the floor or the window
 // decided the limit, and raises it to Warn only above the ceiling. This row holds the level over
 // the same windows, that exactly one record goes out for each of them — the floor's windows
-// included, since a running daemon says its limit either way — and that the message is
-// IntakeHandlerLimitLine's own line with nothing prefixed to it. That last one is what keeps the
-// boot log and `legion config check` saying the same words, and it is the assertion that
-// fails if someone puts `daemon: ` in front of a sentence that already begins `intake: `. The
-// message is compared against IntakeHandlerLimitLine rather than written out, because the two
-// surfaces agreeing is the property, not the wording, which the cmd row asserts.
+// included, since a running daemon says its limit either way — and that its
+// constant message carries IntakeHandlerLimitLine's own sentence as log_message.
+// That attribute keeps the boot log and `legion config check` saying the same
+// words without putting configuration content in the message.
 //
 // The records come back from a JSON handler over a buffer, as this package's other log rows read
 // theirs (TestTheBootLogNamesTheDerivedProbeBudgetOnlyWhenItIsDerived): one JSON object per
@@ -202,9 +201,9 @@ func TestIntakeHandlerLimitBootLineWarnsOnlyAboveTheCeiling(t *testing.T) {
 				t.Errorf("logIntakeHandlerLimit(worker_rpc_timeout_seconds=%s) wrote at %s, want %s: %q",
 					row.window, records[0].Level, row.level, written)
 			}
-			if want, _ := IntakeHandlerLimitLine(cfg); records[0].Msg != want {
-				t.Errorf("logIntakeHandlerLimit(worker_rpc_timeout_seconds=%s) message = %q, want %q, IntakeHandlerLimitLine's line with nothing prefixed to it",
-					row.window, records[0].Msg, want)
+			if want, _ := IntakeHandlerLimitLine(cfg); records[0].Msg != "intake: fact handling limit configured" || records[0].Text != want {
+				t.Errorf("logIntakeHandlerLimit(worker_rpc_timeout_seconds=%s) message and text = %q, %q, want the constant event and %q",
+					row.window, records[0].Msg, records[0].Text, want)
 			}
 		})
 	}

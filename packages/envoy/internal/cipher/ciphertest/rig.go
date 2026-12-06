@@ -231,6 +231,9 @@ type rigConfig struct {
 	dispatch *rigDispatch
 	// projectDaemons are the projects WithProjectDaemon gives a daemon of their own, in order.
 	projectDaemons []string
+	// serviceExchangeAccounts are the BROKER_EXCHANGE_ACCOUNTS entries WithServiceExchangeAccount
+	// adds, in order.
+	serviceExchangeAccounts []string
 	// resultWorkflows is the optional real identity-boot results setting.
 	// Full workflow and issuer defaults remain unchanged.
 	resultWorkflows string
@@ -430,6 +433,17 @@ func WithPersonPod(account, service, person string) Option {
 	return func(c *rigConfig) { c.personPods = append(c.personPods, personPod{account, service, person}) }
 }
 
+// WithServiceExchangeAccount lists account in BROKER_EXCHANGE_ACCOUNTS as an entry that names no
+// project and no person and fixes session (<account>===<session>), as a deployment lists an
+// account whose tokens act as the account itself. Each token its pods exchange names account as
+// its service, no person and no project. Give the option once for each account; the identity
+// registry refuses an account listed twice, as the broker's boot does.
+func WithServiceExchangeAccount(account, session string) Option {
+	return func(c *rigConfig) {
+		c.serviceExchangeAccounts = append(c.serviceExchangeAccounts, account+"==="+session)
+	}
+}
+
 // WithSecretStore has the broker read store in place of its memory store, and its GET /v1/settings
 // answer store: name with fields, that store's own settings fields: a test of the CLI against a
 // store the CLI writes in its own way (the AWS store over its Secrets Manager fake) hands the CLI
@@ -564,6 +578,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		servicesByAccount[PrivateSessionsAccount(project)] = service
 		exchangeEntries = append(exchangeEntries, projectDaemonEntries(project, operator)...)
 	}
+	exchangeEntries = append(exchangeEntries, config.serviceExchangeAccounts...)
 	// Projects is set below only when the rig holds a Dispatch client: config.projectAccess is a
 	// *projectaccess.Client, and a nil one put in the interface field is a non-nil Access that
 	// panics at its first read, so a rig with no client would ask Dispatch on every enrollment.

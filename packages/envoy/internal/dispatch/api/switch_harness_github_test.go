@@ -8,10 +8,14 @@ import (
 	"encoding/pem"
 	"errors"
 	"hash/fnv"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -29,14 +33,29 @@ type switchHarnessRepository struct {
 }
 
 type switchHarnessGitHub struct {
-	mu           sync.Mutex
-	server       *httptest.Server
-	path         string
-	repositories map[string]switchHarnessRepository
+	mu              sync.Mutex
+	server          *httptest.Server
+	path            string
+	repositories    map[string]switchHarnessRepository
+	externalControl string
 }
 
 func newSwitchHarnessGitHub(t *testing.T, dir string) *switchHarnessGitHub {
 	t.Helper()
+	// Process proofs share the standalone HTTPS/git peer with the daemon. Its
+	// origin is still GitHub's production origin; only the run's CONNECT proxy
+	// and CA redirect the socket. The default in-process fixture is unchanged.
+	if control := os.Getenv("PRIVACY_GITHUB_CONTROL_URL"); control != "" {
+		u, err := url.Parse(control)
+		if err != nil {
+			t.Fatal("PRIVACY_GITHUB_CONTROL_URL is not a URL")
+		}
+		ip := net.ParseIP(u.Hostname())
+		if u.Scheme != "http" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || ip == nil || !ip.IsLoopback() {
+			t.Fatal("PRIVACY_GITHUB_CONTROL_URL must be the fixture's loopback HTTP origin")
+		}
+		return &switchHarnessGitHub{server: &httptest.Server{URL: "https://api.github.com"}, externalControl: control}
+	}
 	fake := &switchHarnessGitHub{path: filepath.Join(dir, "github-repositories.json"), repositories: map[string]switchHarnessRepository{}}
 	if body, err := os.ReadFile(fake.path); err == nil {
 		if err := json.Unmarshal(body, &fake.repositories); err != nil {
@@ -51,6 +70,17 @@ func newSwitchHarnessGitHub(t *testing.T, dir string) *switchHarnessGitHub {
 
 func (fake *switchHarnessGitHub) app(t *testing.T) *auth.AppConfig {
 	t.Helper()
+	if fake.externalControl != "" {
+		id := os.Getenv("PRIVACY_GITHUB_APP_ID")
+		if value, err := strconv.ParseInt(id, 10, 64); err != nil || value <= 0 {
+			t.Fatal("PRIVACY_GITHUB_APP_ID must name the fixture App")
+		}
+		key, err := os.ReadFile(os.Getenv("PRIVACY_GITHUB_APP_KEY_FILE"))
+		if err != nil {
+			t.Fatal("cannot read the fixture App key")
+		}
+		return &auth.AppConfig{ClientID: id, PEM: string(key)}
+	}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -105,6 +135,28 @@ func (fake *switchHarnessGitHub) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (fake *switchHarnessGitHub) control(w http.ResponseWriter, r *http.Request) {
+	if fake.externalControl != "" {
+		request, err := http.NewRequestWithContext(r.Context(), http.MethodPost, fake.externalControl+"/repositories", io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			http.Error(w, "cannot build fixture control", 500)
+			return
+		}
+		request.Header.Set("Content-Type", "application/json")
+		client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("fixture control redirects are refused")
+		}}
+		response, err := client.Do(request)
+		if err != nil {
+			http.Error(w, "cannot reach fixture control", 502)
+			return
+		}
+		defer response.Body.Close()
+		defer client.CloseIdleConnections()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(response.StatusCode)
+		_, _ = io.Copy(w, io.LimitReader(response.Body, 1<<20))
+		return
+	}
 	var input struct {
 		Repository   string  `json:"repository"`
 		RepositoryID *int64  `json:"repository_id"`

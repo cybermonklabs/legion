@@ -582,6 +582,11 @@ type IssuePodDriftReader interface {
 	IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (DriftReasons, error)
 }
 
+// PlacementDriftReader reads the project's required placement against the pod the caller names.
+type PlacementDriftReader interface {
+	PlacementDrift(issue, podUID string) DriftReasons
+}
+
 // IssuePodReplacer ends the pod of an update round that has no role process in it, asked by the
 // issue alone, and returns when the runtime no longer has that pod. It is ReplacePod for a round
 // with no claim left to name the pod through: every role of the pod is suspended or between
@@ -998,10 +1003,22 @@ type SpawnSpec struct {
 	ResumeByAgent     bool
 	Plugins           *PluginInstall
 	Variants          []Variant
-	IssueTrailer      string
-	Backend           Backend
-	ReviewHead        string
-	Model             string
+	// VariantPrivacy associates each overlay arm with its classification and instructions.
+	// The private runtime checks it again after placement selection, which can refresh privacy
+	// after the daemon resolved the arm. An overlay arm without a safe mark is unknown.
+	VariantPrivacy []VariantPrivacy
+	IssueTrailer   string
+	Backend        Backend
+	ReviewHead     string
+	Model          string
+}
+
+// VariantPrivacy is launch-local metadata, never a pod's deployment-wide variant inventory.
+// InstructionsPath is the daemon's copied instructions file for this arm, empty when it has none.
+// Fileless arms need no entry: their instructions are safe without an overlay classification.
+type VariantPrivacy struct {
+	Experiment, Name, InstructionsPath string
+	Safe                               bool
 }
 
 // OhMyPiDefaultModel is `@default`, Oh My Pi's own name for its `default` model role: the model an
@@ -1175,8 +1192,12 @@ const (
 // declares the experiments (SpawnSpec.Variants); empty for every launch whose variants name none
 // and for every launch in no experiment, whose prompt ends at the deployment's own.
 type PromptParts struct {
-	RolePromptPaths            []string
-	Addressing                 string
+	RolePromptPaths []string
+	Addressing      string
+	// PrivateAddressing omits public-only controller addressing. It is set only when
+	// the public prompt has such a fragment, so final private placement can select it
+	// even if the daemon resolved the prompt before its privacy read changed.
+	PrivateAddressing          string
 	DeploymentInstructionsPath string
 	VariantInstructionsPaths   []string
 }

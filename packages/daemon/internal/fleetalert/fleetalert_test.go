@@ -73,7 +73,8 @@ func TestALineIsOneErrorEntryOfTheDaemonsJSONLog(t *testing.T) {
 	}
 	for key, want := range map[string]any{
 		"level":    "ERROR",
-		"msg":      "LEGION FLEET ALERT: " + NoLiveSession.Sentence,
+		"msg":      Prefix + ": condition open",
+		"detail":   "LEGION FLEET ALERT: " + NoLiveSession.Sentence,
 		"case":     "envoy_no_live_session",
 		"project":  "ACME",
 		"sessions": float64(0),

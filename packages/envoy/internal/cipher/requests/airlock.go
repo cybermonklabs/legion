@@ -554,6 +554,12 @@ type AirlockConnection struct {
 	// pod's own, or a machine's own session. It costs nothing either: the read below joins the
 	// enrollment row already.
 	Operator string
+	// preserve is what BROKER_SESSION_PRESERVE_SERVICES says of the grant's enrollment, read from
+	// the enrollment row the connection's own read joins (preservationOf): the zero value for
+	// every grant but a session preservation service's, each of whose calls on a value the proxy
+	// holds AirlockUse authorizes first. It is unexported, so only this machine's own reads set it
+	// and no caller can give a connection one.
+	preserve preservation
 }
 
 // AirlockGrantName is one name a connection may carry: the placeholder of each of its slots, and
@@ -654,6 +660,7 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 	if len(conn.Names) == 0 {
 		return AirlockConnection{}, ErrAirlockNoNames
 	}
+	conn.preserve = m.preservationOf(enr)
 	return conn, nil
 }
 
@@ -786,9 +793,11 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 	if err != nil {
 		return nil, err
 	}
+	// One enrollment holds every grant read, so what the setting says of it is read once.
+	preserve := m.preservationOf(enr)
 	var answered []AirlockConnection
 	for _, g := range grants {
-		g.conn.Issue = record.IssueKeyInReason(g.reason)
+		g.conn.Issue, g.conn.preserve = record.IssueKeyInReason(g.reason), preserve
 		g.conn.Names, err = m.proxyNamesOf(ctx, g.conn.GrantID, g.decidedBy, g.held, withheld, enr)
 		if errors.Is(err, ErrGrantNotLive) {
 			continue

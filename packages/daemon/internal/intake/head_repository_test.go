@@ -110,7 +110,7 @@ func TestAConsumedPullRequestWhoseHeadIsInAnotherRepositoryLogsItsDrop(t *testin
 			if !consumeDropped(ctx, message, spec, nil, names, dropped) || acks.Load() != 1 {
 				t.Fatalf("the pull request was not acknowledged once (%d); the consumer's log:\n%s", acks.Load(), logs)
 			}
-			requireLogLine(t, logs, tc.level, `msg="`+droppedHeadLine+`"`, "event_id=dropped-head", "branch=legion/LEGION-208", tc.headRepo)
+			requireLogLine(t, logs, tc.level, `msg="intake: message handling"`, `log_message="`+droppedHeadLine+`"`, "event_id=dropped-head", "branch=legion/LEGION-208", tc.headRepo)
 		})
 	}
 	t.Run("a fork's pull request on a branch of no issue", func(t *testing.T) {

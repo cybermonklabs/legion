@@ -143,18 +143,22 @@ func projectedServiceSubject(actor model.Actor) (string, bool) {
 	return *actor.Service, true
 }
 
-func (s *server) privacyPool(r *http.Request, actor model.Actor) (*store.Pool, error) {
+// privacyPool keeps ordinary readers under row security. Declared projected confirmers and
+// verified mapped readers use the metadata pool; mapped keys remain pinned to the authorization.
+func (s *server) privacyPool(r *http.Request, actor model.Actor) (*store.Pool, string, error) {
+	key := r.PathValue("key")
+	if _, reader := privacyAuthorization(r); reader {
+		return s.projectMetadataPool(r, key)
+	}
 	if subject, ok := projectedServiceSubject(actor); ok {
 		for _, declared := range s.deps.ClosingConfirmers {
 			if subject == declared {
-				if s.deps.System == nil || s.deps.System.Pool == nil {
-					return nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
-				}
-				return s.deps.System.Pool, nil
+				return s.projectMetadataPool(r, key)
 			}
 		}
 	}
-	return s.readyPool()
+	pool, err := s.readyPool()
+	return pool, key, err
 }
 
 func (s *server) getProjectPrivacy(w http.ResponseWriter, r *http.Request) {
@@ -163,12 +167,12 @@ func (s *server) getProjectPrivacy(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	pool, err := s.privacyPool(r, actor)
+	pool, key, err := s.privacyPool(r, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer, err := s.readProjectPrivacy(r.Context(), pool, r.PathValue("key"))
+	answer, err := s.readProjectPrivacy(r.Context(), pool, key)
 	if err != nil {
 		s.writePrivacyError(w, r, err)
 		return

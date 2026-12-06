@@ -6960,7 +6960,8 @@ After its `Config OK: project=…` line it prints one line per deployment capabi
 — in boot's words (`capability <name> is open: <detail>; to record a decision,
 add to legion.yaml: capabilities.decided.<name>: "<reason>"`), and still exits 0:
 a report, not a refusal ([The deployment's capability report](#the-deployments-capability-report)).
-It prints each loader warning after that line too, and exits 0:
+The daemon logs that sentence in `description`, with `msg="capabilities: deployment has an open capability"`.
+The check prints each loader warning after that line too, and exits 0:
 `projects.<KEY>.deploys` is one, since the key is still accepted and read for nothing — no deploy run wakes a production check any more — and `legion start` logs the same warning as it boots.
 What it does not do is what boot writes or runs: the state directory, secretsd's provider keys, the plugin gate and the image probe.
 
@@ -7986,13 +7987,13 @@ For a process of a role, the watch also gives a report to that role's part of th
 A process of no role has its `ended` line and no report, whether the classifier protects it or not.
 The daemon chooses the note by the report's cause (`memoryGuardKill`, `packages/daemon/internal/workflow/engine.go`) and queues it to the role's topic with the sizes in binary units.
 
-For `cause: kernel` the note is `kernelKillNote`'s, and the daemon logs `workflow: the role whose process the pod's kernel stopped is told why` with the report's `cause`:
+For `cause: kernel` the note is `kernelKillNote`'s, and the daemon logs `msg="workflow: transaction committed"` with `log_message="workflow: the role whose process the pod's kernel stopped is told why"` and the report's `cause`:
 
 ```text
 The pod's kernel stopped one of your processes because the pod ran out of memory: `<name>` (pid <pid>) held <size> when the pod's memory read <counter> of its <limit> limit. The pod's other processes and your session go on. Heavy work — a build, a whole test suite, anything that needs much memory — runs where your deployment's instructions say, not in this pod: read skill://legion-worker/references/tools.md before you run it again.
 ```
 
-For `cause: kernel-protected` the note is `kernelProtectedKillNote`'s, and the daemon logs `workflow: the role whose session's own process the pod's kernel stopped is told why` with the report's `cause`:
+For `cause: kernel-protected` the note is `kernelProtectedKillNote`'s, and the daemon logs `msg="workflow: transaction committed"` with `log_message="workflow: the role whose session's own process the pod's kernel stopped is told why"` and the report's `cause`:
 
 ```text
 The pod's kernel stopped one of your processes because the pod ran out of memory: `<name>` (pid <pid>) held <size> when the pod's memory read <counter> of its <limit> limit. It was one of the processes that run your session, not a command you ran. If it was your agent, your turn ended with it, and so did every other process of your role. The daemon then starts the same session again and sends again any task that the turn was running. It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. Heavy work — a build, a whole test suite, anything that needs much memory — runs where your deployment's instructions say, not in this pod: read skill://legion-worker/references/tools.md before you run it again.
@@ -8225,6 +8226,8 @@ and one warning per open row at boot and again at the first controller tick afte
 — one registered, no tick pending — and the broker login reaching `issued` and a live session's report of a row its check failed are the changes a running daemon sees), as `capability <name> is open: <detail>; to record a decision, add to legion.yaml:
 capabilities.decided.<name>: "<reason>"` on a deployment row and `capability <name> is open: pod
 <sandbox>/<container> (<role>, <issue>): <fact>` — the row's rendered detail — on a live one.
+For each failed session row, `msg` is `capabilities: session reported an open capability`, and `detail` holds the quoted `capability <name> is open: <fact>` sentence.
+For boot and controller-tick warnings, `msg` is `capabilities: deployment has an open capability`, and `description` holds the quoted sentence.
 `legion state --json`: under `capabilities` every row as `{name, status, detail, decision?,
 configLine?, source?}`, `status` one of `present`, `unchecked`, `withheld`, `decided` or `open` (daemon API contract 16 added the list, contract 21 dropped `live` from it and contract 25 dropped `installed`, which nothing has emitted since LEGION-629;
 the image rows are `present` once the probe passed and `unchecked` before it or under tmux), `source` (`configuration` or `boot`, contract
@@ -10535,7 +10538,7 @@ The message names the process as the lines do, by its executable's base name or 
 The launcher's memory guard stopped one of your processes with SIGKILL because the pod was near its memory limit: `<name>` (pid <pid>) held <size> of anonymous memory while the pod's anonymous memory read <reading> of its <limit> limit. The pod's other processes and your session go on. Heavy work — a build, a whole test suite, anything that needs much memory — runs where your deployment's instructions say, not in this pod: read skill://legion-worker/references/tools.md before you run it again.
 ```
 
-For a report of the cause `guard-agent` the note is `guardAgentKillNote`'s, and the daemon logs `workflow: the role whose agent the memory guard stopped is told why`:
+For a report of the cause `guard-agent` the note is `guardAgentKillNote`'s, and the daemon logs `msg="workflow: transaction committed"` with `log_message="workflow: the role whose agent the memory guard stopped is told why"`:
 
 ```text
 The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: `<name>` (pid <pid>) held <size> of anonymous memory while the pod's anonymous memory read <reading> of its <limit> limit. Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. Your turn ended with your agent, and so did every other process of your role. The daemon then starts the same session again and sends again any task that the turn was running. It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. Heavy work — a build, a whole test suite, anything that needs much memory — runs where your deployment's instructions say, not in this pod: read skill://legion-worker/references/tools.md before you run it again.
@@ -10836,7 +10839,13 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
   Under the secrets broker, `BROKER_SESSION_ACCOUNT_PAIRS` has to be live on the broker before the change, pairing the old account with the new, or the broker refuses each live role's session name to its pod on the new account (`403 SESSION_HELD`) and the role's grants, pending requests and withheld secrets stay behind (the item on moving the daemon's pods in [Operator configuration](#operator-configuration));
 
 - **an update round replaces the pod**, over drift of a kind that breaks, once every role it asks has answered, no turn runs and each role's report since its last turn names no running background work, or at the round's bound, whatever the read of the issue's workspace finds (`roundKeeps`, below).
-  A live pod whose configuration has drifted is never replaced where it is found, because that would end every role's turn in it and delete the disk with everything unpushed on it, and a pod whose drift only drains is not replaced for it at all: it goes at one of the other ends here, its release above all;
+  A live pod whose configuration has drifted is never replaced where it is found, because that would end every role's turn in it and delete the disk with everything unpushed on it.
+  A pod whose drift only drains and that no start waits on goes at one of the other ends here, its release above all.
+  A placement transition is a draining round that also waits on starts (`placement`).
+  It deletes the old Sandbox only after the workspace read proves that origin holds its work.
+  A failed read or unpushed work keeps the pod, its credentials, its session-store connection and its transcript, with no time limit.
+  The next sweep opens the placement round again, even after a role declined an earlier round.
+  New tasks remain held in the old placement after a keep; the round's own request to push still reaches its roles.
 
 - **the issue is stopped**: its close as `done`, or a move to `backlog`, `icebox` or `triage`, runs the durable suspend effect, which sets the Sandbox `Suspended`, waits its pod out and deletes the Sandbox with the role Secrets it owns, one for each role its pod was built with (`SuspendIssue`, `internal/runtime/sandbox/issue_suspend.go`), logging `sandbox runtime: deleted the closed
   issue's Sandbox and the role Secrets it owned`.
@@ -11061,10 +11070,13 @@ The keep of the pod, the replacement's line and the architect's notice read each
 So a claim that answered while its machine was deciding is named on neither the line nor the notice.
 
 A read that finds nothing lets the replacement go on.
-A read that finds work, or that fails, keeps the pod where the round does not break it (`roundKeeps`): the round ends with no replacement, each claim that answered gets the task the round held, and the pod and its roles keep working on the old image and settings.
-The sweep opens a round only over a drift that breaks the pod, so the one round that keeps a pod is the one the controller's `replace_pod` opens (`requestPodUpdate`), and that round's own read before its replacement keeps the pod again where it still finds work or fails.
+A read that finds work, or that fails, keeps the pod where the round does not break it (`roundKeeps`).
+A placement transition keeps that work even when another facet also drifted.
+The round ends with no replacement and the pod keeps its credentials and its transcript.
+An ordinary draining round releases its held tasks; the placement gate continues to hold new tasks in a pod in the wrong placement.
+The next sweep reopens a placement round until a real workspace read permits deletion.
 The keep is recorded as an idle release's decline (`idle_release_declines`: the pod, the work, the moment), and the open phase's worker, where it runs in the pod and the read could be made, or else the issue's architect (`workspace-kept`) is told once.
-The sweep makes no read of a kept pod of its own: the idle release reads the same row as its own decline, and reads the workspace again before it takes the pod ([Idle release](#idle-release)).
+For other kinds, the idle release reads the same decline and reads the workspace again before taking the pod ([Idle release](#idle-release)).
 A round is over a drift that breaks the pod where its recorded reasons open on `[breaks the pod] ` (`runtime.Breaks`): the round sets that mark on the reason of each kind that breaks (`DriftReasons.String`), whatever the reason's text, and records its marked reasons first.
 The daemon decides one such kind itself: a repository correction (`repository`).
 The old pod has the old repository's workspace and credentials, so it cannot serve the corrected repository.
@@ -12767,6 +12779,9 @@ It has no pod create or delete and no PVC verb (LEGION-206 Requirement 8).
 boot's reads of the configuration, the caller's environment and the files they name (the loader that runs neither App's `private_key_command`, then `readBoot`), then the cluster check (Agent Sandbox installed, no Sandbox of an older layout) and the image probe a booting daemon runs, one value for both (`sandboxBootOf`).
 The probe Sandbox is built by the same code from the operator's pod
 — its ServiceAccount, volumes, mounts and environment — and judged the same way (`sandbox.NewProber`).
+With `dispatch_url`, it reads project privacy with the daemon's credential before creating a Sandbox.
+It refuses closing, private, an unreadable state and a public return whose current store fence has not confirmed.
+Without Dispatch it runs the unchanged public probe.
 It skips every boot stage that reads nothing of the worker pod:
 the store, its legacy-claims fence, the migration and the GitHub App mint, which a booting daemon runs before the probe, and the NATS connection and the Dispatch listing, which it runs after.
 On a pass it prints `probe-boot: OK project=<project> image=<image> model-fallback=<mark> capacity-waits=<n>` and exits 0;
@@ -13011,6 +13026,75 @@ each issue's pod (every role of it alike) and the image probe's.
   That pass runs at once unless one already owed covers the issue (one owed for it, or the pass over every recorded issue a boot asks for); otherwise, and after each pass GitHub still does not answer, it comes at the latest at the next run of one backoff all owed passes share, 30 s doubling to 10 min, which starts again at 30 s only once no pass is owed.
   Once GitHub answers, that pass applies the change or leaves it waiting as above, with no event of the issue and no boot.
   A resolution that names no repository at all is said on the issue as a refused change is, and leaves no change waiting.
+
+- **`runtime.kubernetes.private_placement`** has a `namespace` and a complete `pod` block.
+  The pod block accepts the same keys and checks as `runtime.kubernetes.pod`.
+  It inherits no public environment, volume, mount or account.
+  The loader refuses the public namespace, either public pod account, and the public repository cache account.
+  It requires `pod.service_account` and, under `controller: daemon`, `pod.controller_service_account`.
+  Under `controller: operator`, the controller account is refused because the daemon launches no controller pod.
+  Refusals identify the private key, including errors inside its pod block.
+  A file without this block loads as before.
+  Set these keys only after the daemon image supports them: an earlier image refuses an unknown configuration key.
+  The key table also describes this block in `legion config reference --json`, which generates the configuration reference page.
+  A Secret volume resolves in its pod's namespace, so a private pod's provider key comes from that namespace's `legion-<project>-providers` Secret.
+  `internal/runtime/placement` routes locators by namespace and finds issue-owned state in both runtimes.
+  The private runtime uses the entire private pod block and `SESSION_DSN` of that namespace's providers Secret, whatever the public session-store mode.
+  It carries no Cloud SQL proxy flags, shared repository-cache bucket or bucket account, transition token, shared Envoy bearer, NATS seed, Slack channels, deployment-wide experiment-variant inventory or daemon spend attributes.
+  Its repository cache keeps its volume and service but uses no shared bucket.
+  Spawn-spec secrets and provider-secret projections are filtered as well as runtime options.
+  A configuration block supplies placement, not a credential grant.
+
+- **Features that cannot run privately** stay off while the project's last read is closing or private.
+  A tmux daemon holds all launches in either state.
+  A private launch receives no Dispatch transition token, Slack channels in its environment or controller prompt, or daemon-added `OTEL_RESOURCE_ATTRIBUTES`.
+  Its complete private pod block replaces the public block, so the public block's telemetry endpoint and evals-token volumes do not carry over.
+
+- **Experiment arms that name a shared store** apply only to public work.
+  An arm is marked when any of its own `config_files` sets `memory.backend`, `hindsight.apiUrl`, `session.storage` or `session.sql.dsnFile`, whatever value the key sets.
+  Under Kubernetes the image probe reads these files in the worker pod's mounts and reports each file's classification to the daemon; the daemon does not open pod-only overlay paths.
+  An overlay with no reported classification is unknown, not safe for private work.
+  While closing or private, the daemon draws no new unit into a marked or unknown arm and applies none of that arm's overlays, instructions or `legion.arms` labels, including for a unit drawn before closing.
+  An instructions-only arm needs no overlay classification and continues to apply.
+  A private probe carries no deployment-wide arm inventory and cannot clear classifications learned from a public probe.
+  A later public read restores the usual draw and launch rules without changing any recorded assignment.
+  A stale or failed read whose last known state is public leaves draws unchanged; the launch freshness gate still holds work.
+  The private runtime enforces the exclusion again if placement changes after the daemon resolved the arm.
+  Before using selected safe overlays privately, it probes those files in the private pod block's existing mounts.
+  The pod records only its selected safe arm files, and private drift checks that record; the probe adds no mount or unselected arm.
+  A privacy transition cancels an in-flight selected-arm probe before the daemon confirms, and canceled results enter neither cache nor policy.
+
+- **A privacy handover** gates every issue, controller, cache and image-probe Sandbox create, and every issue or cache patch to `Running`, on a fresh state read.
+  No private pod starts during closing until the answer carries the store fence's confirmation for that exact `closing_since`.
+  No public pod starts during a return until the answer carries its store fence's confirmation for that exact `public_since`.
+  With no private placement, closing and private create no pod at all.
+  Active issue pods drain through their update rounds; controllers, caches and released clean Sandboxes drain in the placement sweep.
+  The daemon's confirmation takes the create lock exclusively and lists both Sandboxes and pods from the API server, not an informer.
+  Probe and terminating objects count until they disappear.
+  The daemon process holds no session-store URL and reads no providers Secret: those pod connections are every session-store connection it caused.
+  It confirms once per transition, reads again on a stale-state refusal and retries other refusals on later reads.
+  A file-token daemon has no authority to confirm.
+
+- **Launcher readiness** belongs to one transition.
+  Every private start carries `privateReadiness`, and every start after a return carries `publicReadiness`.
+  The daemon checks that epoch at the last start boundary and stops an in-flight generation whose readiness was cancelled by a new read.
+  A private launcher refuses missing private readiness before files, a store dial or a child.
+  Launchers advertise these guarantees through `holdsPrivateWorkForTheFence` and `discardsCancelledReadiness`; an older launcher waits for its pod's update round instead of receiving an unsupported start.
+  Each generation has its own context, cancelled by its stop even during the session connector's build or proof dial.
+  A refused start closes its partial resources and remembers the refusal under its request id.
+
+- **The daemon's project-state read** uses its own Dispatch credential, including under tmux.
+  The first read precedes the record database connection.
+  It polls every 10 seconds and reads again before a launch when the last read is older than 15 seconds.
+  A read's age counts from the moment its request began, so an answer that arrives more than 15 seconds after that holds work as a failed read does.
+  An unreadable state holds launches without charging an attempt, including the controller's launch and a role's brief.
+  Only the v2 router's `404 NO_ROUTE` means an older server that supports public projects alone.
+  Other errors, other 404s and malformed or unknown states hold work.
+  Tmux cannot run private work.
+  Without `dispatch_url`, the daemon makes no privacy read and adds no privacy hold.
+  A public project's image probe runs before the workflow records a boot.
+  A failed first state read defers the probe without blocking readiness, and launches wait under `probePending` until the image passes.
+  Other deferred probe failures retry after 30 seconds, doubling to at most 10 minutes.
 
 - **`runtime.kubernetes.pod`** has five keys.
   `env` is variables set in the agent's container.
@@ -13329,6 +13413,7 @@ each issue's pod (every role of it alike) and the image probe's.
   The launch follows the record, not the mode:
   a tree the daemon drew into the memory group keeps its overlays and its instructions while the block still names them, whatever the mode is now, so `mode: off` gives every new tree no arm and takes memory from no tree already running with it.
   Taking the files away is removing them from the block.
+  Closing or private work is the exception: an arm whose overlays name a shared store, or whose overlays have not been classified, supplies neither its overlays nor its instructions ("Experiment arms that name a shared store" above).
   The memory overlays take part in everything `role_config_files` takes part in:
   the mount check at load (a file under no `pod.volume_mounts` mount is refused, naming `projects.<KEY>.memory.config_files`), the image probe's per-role value (they are passed for every workflow role and never for the controller, and a file the probe cannot read refuses the boot), the pod drift, and what a kept pod's role is told.
 

@@ -142,8 +142,10 @@ type AppContextOptions struct {
 	// Admins are the administrator emails from DISPATCH_ADMINS. See api.Deps.
 	Admins []string
 	// AccessAccounts are the service-account subjects from DISPATCH_ACCESS_ACCOUNTS. See api.Deps.
-	AccessAccounts     []string
-	ClosingConfirmers  map[string]string
+	AccessAccounts    []string
+	ClosingConfirmers map[string]string
+	// PrivacyReaders is DISPATCH_PRIVACY_READERS parsed (api.ParsePrivacyReaders). See api.Deps.
+	PrivacyReaders     map[string]string
 	RepositoryStoppers []string
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
@@ -319,6 +321,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Admins:                 opts.Admins,
 		AccessAccounts:         opts.AccessAccounts,
 		ClosingConfirmers:      opts.ClosingConfirmers,
+		PrivacyReaders:         opts.PrivacyReaders,
 		RepositoryStoppers:     opts.RepositoryStoppers,
 		NewIssueLabel:          opts.NewIssueLabel,
 		NewIssueSession:        opts.NewIssueSession,
@@ -466,10 +469,13 @@ type router struct {
 func New(ctx *AppContext) (http.Handler, api.Background) {
 	mux := http.NewServeMux()
 	r, background := mount(ctx, mux)
+	// Guard before mux dispatch and canonicalization, including the fallback and auxiliary
+	// mounts. The version, origin, host and address guards stay outside.
+	served := api.WithPrivacyReaders(ctx.apiDeps, mux)
 	// The end of /api/v1 sits outside the cookie-origin guard, so once it has passed it answers
 	// every path under /api/v1, a cross-origin write's included, and until then each refusal the
 	// guard writes there carries the version's headers too.
-	handler := r.endAPIV1(mux, r.enforceCookieOrigin(mux))
+	handler := r.endAPIV1(mux, r.enforceCookieOrigin(served))
 	if ctx.devSignInHost != "" {
 		handler = requireHost(ctx.devSignInHost, handler)
 	}

@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Closing and private projects run no shared-store experiment arm, including an arm drawn
+  before closing. The worker image probe classifies each overlay by the presence of the
+  memory.backend, hindsight.apiUrl, session.storage and session.sql.dsnFile keys, and the
+  daemon uses those results for new draws and every launch without reading pod-only mounts.
+  An unclassified overlay is not safe for private work; instructions-only arms remain active.
+  Private launches retain their independent pod block and carry no Dispatch transition token,
+  Slack-channel environment or controller prompt, or daemon spend attributes. Public draws
+  and recorded assignments keep their existing behavior, and tmux stays held while nonpublic.
+  The private runtime checks arm exclusions again after placement selection. Selected safe
+  overlays are probed in the private block's existing mounts and recorded for private drift,
+  without adding mounts or unselected arms.
+time: 2026-12-06T14:44:57Z

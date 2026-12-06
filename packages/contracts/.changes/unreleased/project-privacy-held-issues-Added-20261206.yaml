@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch's v1 and v2 OpenAPI documents include the access-account-only held-issues answer, `{project, held_issues}`. Its issue keys belong only to the asked project, are sorted byte-wise and unique, and use `[]` for none. A database failure is `503 DATABASE_UNAVAILABLE` with no held-issues list.
+time: 2026-12-06T00:00:00Z
+custom:
+  Issue: project-privacy-held-issues

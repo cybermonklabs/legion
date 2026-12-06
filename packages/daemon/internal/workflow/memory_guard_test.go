@@ -328,19 +328,19 @@ func TestAKernelKillInTheControllersPodTellsTheControllerTheKernelStoppedIt(t *t
 		{shimwire.MemoryKillCauseKernel, "x`y", kernelLead +
 			"``x`y`` (pid 4242) held 812.40 MiB when the pod's memory read 3.26 GiB of its 4.00 GiB limit. " +
 			"Your session and the pod's other processes go on. " + runAgain,
-			`msg="workflow: the controller whose program the pod's kernel stopped is told why" role=legion-legion-controller pod=pod-controller guard=guard-7f3a sequence=1 pid=4242 cause=kernel`},
+			`msg="workflow: transaction committed" log_message="workflow: the controller whose program the pod's kernel stopped is told why" role=legion-legion-controller pod=pod-controller guard=guard-7f3a sequence=1 pid=4242 cause=kernel`},
 		{shimwire.MemoryKillCauseKernelProtected, "omp", kernelLead +
 			"`omp` (pid 4242) held 812.40 MiB when the pod's memory read 3.26 GiB of its 4.00 GiB limit. " +
 			"It was one of the processes that run your session, not a command you ran. " +
 			"If it was your agent, your turn ended with it, and so did every command it was running. " +
 			"The daemon then starts the same session again, as it does after any exit of your session's process. " +
 			"Bound the output of what you run (a page, a limit, a stream), and send heavy work where your deployment's instructions say.",
-			`msg="workflow: the controller is told why the pod's kernel stopped one of the processes that run its session" role=legion-legion-controller pod=pod-controller guard=guard-7f3a sequence=2 pid=4242 cause=kernel-protected`},
+			`msg="workflow: transaction committed" log_message="workflow: the controller is told why the pod's kernel stopped one of the processes that run its session" role=legion-legion-controller pod=pod-controller guard=guard-7f3a sequence=2 pid=4242 cause=kernel-protected`},
 		{shimwire.MemoryKillCauseGuard, "python3",
 			"The launcher's memory guard stopped one of your processes with SIGKILL because your pod was near its memory limit: " +
 				"`python3` (pid 4242) held 812.40 MiB of anonymous memory while the pod's anonymous memory read 3.13 GiB of its 4.00 GiB limit. " +
 				"Your session and the pod's other processes go on. " + runAgain,
-			`msg="workflow: the controller whose program the memory guard ended is told why" role=legion-legion-controller pod=pod-controller guard=guard-7f3a sequence=3 pid=4242 cause=""`},
+			`msg="workflow: transaction committed" log_message="workflow: the controller whose program the memory guard ended is told why" role=legion-legion-controller pod=pod-controller guard=guard-7f3a sequence=3 pid=4242 cause=""`},
 	} {
 		report := memoryGuardKillReport()
 		report.Sequence, report.Cause, report.Executable = uint64(i+1), tc.cause, tc.executable

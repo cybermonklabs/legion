@@ -95,7 +95,8 @@ func TestReportCapabilitiesLogsAtBootAndOnChangeAlone(t *testing.T) {
 		t.Fatalf("boot logged %d warnings, want one per open row (3):\n%s", warnings(), logged.String())
 	}
 	for _, want := range []string{
-		`msg="capability secrets is open: the tmux runtime enrolls no process with the secrets broker; to record a decision, add to legion.yaml: capabilities.decided.secrets: \"<reason>\""`,
+		`msg="capabilities: deployment has an open capability"`,
+		`description="capability secrets is open: the tmux runtime enrolls no process with the secrets broker; to record a decision, add to legion.yaml: capabilities.decided.secrets: \"<reason>\""`,
 		`configLine="capabilities.decided.model-fallback: \"<reason>\""`,
 	} {
 		if !strings.Contains(logged.String(), want) {

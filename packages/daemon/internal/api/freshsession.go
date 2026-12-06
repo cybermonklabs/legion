@@ -136,13 +136,13 @@ func (s *server) claimFreshSession(w http.ResponseWriter, r *http.Request) {
 	}
 	switch effect {
 	case freshStarted:
-		s.log.Info("api: "+callerName(target.by)+" started an agent in a fresh session",
+		s.log.Info("api: started an agent in a fresh session", "log_message", "api: "+callerName(target.by)+" started an agent in a fresh session",
 			"claim", target.token, "issue", target.issue, "role", target.role, "phaseNotRestarted", notRestarted)
 	case freshStopped:
-		s.log.Info("api: "+callerName(target.by)+"'s fresh session stopped an agent and did not start it again",
+		s.log.Info("api: a fresh session stopped an agent and did not start it again", "log_message", "api: "+callerName(target.by)+"'s fresh session stopped an agent and did not start it again",
 			"claim", target.token, "issue", target.issue, "role", target.role, "phaseNotRestarted", notRestarted)
 	default:
-		s.log.Info("api: "+callerName(target.by)+"'s fresh session did not start an agent that runs nothing",
+		s.log.Info("api: a fresh session did not start an agent that runs nothing", "log_message", "api: "+callerName(target.by)+"'s fresh session did not start an agent that runs nothing",
 			"claim", target.token, "issue", target.issue, "role", target.role, "phaseNotRestarted", notRestarted)
 	}
 	s.writeAnswer(w, r, AnswerFreshSession, http.StatusOK, FreshSessionResponse{PhaseNotRestarted: notRestarted})
@@ -974,7 +974,7 @@ var (
 // served down.
 func (s *server) refusedAfterTheStop(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
 	by supervise.SuspendSource, step refusedStep, err error, detail ...any) (status int, notRestarted string, effect freshOutcome, ok bool) {
-	s.log.Warn(step.warning, append(append([]any{"claim", token}, detail...), "error", err)...)
+	s.log.Warn("api: a fresh session step was refused after the stop", append(append([]any{"log_message", step.warning, "claim", token}, detail...), "error", err)...)
 	at, servedDown := s.readsTheStopAsAFailure(r)
 	if !servedDown {
 		return http.StatusOK, notStartedAgain(token, m.View().State, step.step, err), freshStopped, true

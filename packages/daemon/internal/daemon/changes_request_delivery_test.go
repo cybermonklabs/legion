@@ -553,7 +553,7 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 			if !reflect.DeepEqual(told, want) {
 				t.Fatalf("told %v, want %v; runner's log %s", told, want, logged.String())
 			}
-			finished := textLines(cleared.String(), `msg="workflow: a queued changes request `+
+			finished := textLines(cleared.String(), `msg="workflow: transaction committed" log_message="workflow: a queued changes request `+
 				`finished unpublished at its generation's clear: the person's approval followed it"`)
 			if !tc.approved {
 				if len(finished) != 0 {

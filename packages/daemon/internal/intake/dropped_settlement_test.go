@@ -236,7 +236,7 @@ func TestAConsumedSettlementTheDecoderRefusesLogsOneLine(t *testing.T) {
 	if got := strings.Count(logs.String(), refusedLine); got != 1 {
 		t.Fatalf("%d lines for the refused settlement delivered three times, want 1:\n%s", got, logs)
 	}
-	requireLogLine(t, logs, "level=WARN", `msg="`+refusedLine+`"`, "event_id=checks-refused", `reason="failed counts 2 checks and names 1"`,
+	requireLogLine(t, logs, "level=WARN", `msg="intake: message handling"`, `log_message="`+refusedLine+`"`, "event_id=checks-refused", `reason="failed counts 2 checks and names 1"`,
 		"sha="+statusesHead, "generation=3", "snapshot=snapshot-3", "subject="+statusesSubject)
 
 	// A settlement refused for its generation is named by the head and the snapshot it gives, and
@@ -295,7 +295,7 @@ func TestAConsumedSettlementOfAnUnrecordedPullRequestLogsOneLine(t *testing.T) {
 	if got := strings.Count(logs.String(), NoRecordedPullRequestLine); got != 1 {
 		t.Fatalf("%d lines for the settlement delivered three times, want 1:\n%s", got, logs)
 	}
-	requireLogLine(t, logs, "level=INFO", `msg="`+NoRecordedPullRequestLine+`"`, "repo=sjawhar/legion", "number=42", " head="+statusesHead,
+	requireLogLine(t, logs, "level=INFO", `msg="intake: message handling"`, `log_message="`+NoRecordedPullRequestLine+`"`, "repo=sjawhar/legion", "number=42", " head="+statusesHead,
 		"generation=3", "snapshot=snapshot-3", "subject="+statusesSubject)
 
 	next := settlementDelivery(t, "checks-unrecorded-next", settlement(4), &acks)

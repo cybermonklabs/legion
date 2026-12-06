@@ -257,9 +257,9 @@ func TestLingerHandsOver(t *testing.T) {
 		// The decisions parked on it go with it, and the close says so rather than warning that it
 		// left them behind; the one on a member it keeps is the warning.
 		want := []string{
-			`level=INFO msg="workflow: the tree closed owing a person's decision; it goes to the architect of the child this close handed to Legion" ` +
+			`level=INFO msg="workflow: transaction committed" log_message="workflow: the tree closed owing a person's decision; it goes to the architect of the child this close handed to Legion" ` +
 				`ref=` + handsOverMergeReadyRef + ` root=` + handsOverRoot + ` issue=` + handsOverMergeReady + ` where="kept for its issue's tree"`,
-			`level=WARN msg="workflow: the tree closed while it still owed a person's decision to an architect; the controller already has its parked-decision notice" ` +
+			`level=WARN msg="workflow: transaction committed with a warning" log_message="workflow: the tree closed while it still owed a person's decision to an architect; the controller already has its parked-decision notice" ` +
 				`ref=` + handsOverWorkingRef + ` root=` + handsOverRoot + ` issue=` + handsOverWorking + ` where="kept for its issue's tree"`,
 		}
 		if got := closeDecisionLines(t, logged); !slices.Equal(got, want) {
@@ -301,9 +301,9 @@ func TestLingerHandsOver(t *testing.T) {
 			t.Fatalf("hand-over fences = %v, want both members in the workflow, whatever phase each stands in", got)
 		}
 		want := []string{
-			`level=INFO msg="workflow: the tree closed owing a person's decision; it goes to the architect of the child this close handed to Legion" ` +
+			`level=INFO msg="workflow: transaction committed" log_message="workflow: the tree closed owing a person's decision; it goes to the architect of the child this close handed to Legion" ` +
 				`ref=` + handsOverMergeReadyRef + ` root=` + handsOverRoot + ` issue=` + handsOverMergeReady + ` where="kept for its issue's tree"`,
-			`level=INFO msg="workflow: the tree closed owing a person's decision; it goes to the architect of the child this close handed to Legion" ` +
+			`level=INFO msg="workflow: transaction committed" log_message="workflow: the tree closed owing a person's decision; it goes to the architect of the child this close handed to Legion" ` +
 				`ref=` + handsOverWorkingRef + ` root=` + handsOverRoot + ` issue=` + handsOverWorking + ` where="kept for its issue's tree"`,
 		}
 		if got := closeDecisionLines(t, logged); !slices.Equal(got, want) {

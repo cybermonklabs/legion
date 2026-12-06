@@ -563,7 +563,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 				if write.launched != nil {
 					message = "sandbox runtime: a launch wrote its slot's github credential"
 				}
-				r.log.Info(message, "sandbox", pod.Name, "slot", slot, "role", role, "app", written.App,
+				r.log.Info("sandbox runtime: github credential written", "log_message", message, "sandbox", pod.Name, "slot", slot, "role", role, "app", written.App,
 					"expiresAt", written.ExpiresAt, "dirs", changed, "renames", stalePairs)
 			}
 			return wrote, role, nil

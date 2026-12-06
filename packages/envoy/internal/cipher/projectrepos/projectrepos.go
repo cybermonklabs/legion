@@ -1,8 +1,11 @@
-// Package projectrepos is the broker's read of Dispatch's answer to "which repositories do a
-// project's issues resolve to" (GET /api/v1/access/projects/{key}/repositories), which the broker
-// relays to an edge listener (GET /v1/project-repositories, internal/cipher/api).
-// Dispatch serves the route from its own repository-resolution rule for public
-// projects, and from durable admissions and open joins for closing/private ones.
+// Package projectrepos is the broker's read of Dispatch's two answers about a project's
+// repositories. Repositories is the answer to "which repositories do a project's issues resolve
+// to" (GET /api/v1/access/projects/{key}/repositories), which the broker relays to an edge listener
+// (GET /v1/project-repositories, internal/cipher/api); it lists a repository an open join names,
+// for discovery. AdmittedRepositories (admitted.go) answers "which repositories has a project
+// admitted" (GET /api/v1/access/projects/{key}/admitted-repositories), which holds a session
+// preservation service's releases (internal/cipher/requests) and never lists a repository only an
+// open join names. Each has a reader of its own, so neither answer is ever read as the other.
 //
 // Nothing here is kept: every read asks Dispatch, so an answer is never older than the call that
 // relays it, and anything but a whole answer about the project asked is an error, never a list, a
@@ -42,7 +45,7 @@ const Timeout = 2 * time.Second
 // held, and never cut to a shorter list.
 const MaxAnswerBytes = 1 << 20
 
-// The route's path around the project key.
+// The repository route's path around the project key.
 const (
 	pathPrefix = "/api/v1/access/projects/"
 	pathSuffix = "/repositories"
@@ -52,11 +55,12 @@ const (
 // (Client.Commit).
 const program = "envoy-broker-project-repositories"
 
-// Client reads Dispatch's route at one base URL, presenting the broker's own account token.
+// Client reads Dispatch's repository routes at one base URL, presenting the broker's own account
+// token.
 type Client struct {
 	// Commit is the commit the broker was built from (cmd/cipherd's buildRelease), which every
 	// read names in its User-Agent, `envoy-broker-project-repositories/<commit>`
-	// (dispatchread.Reader.Get), so Dispatch's access log tells this route's reads from other
+	// (dispatchread.Reader.Get), so Dispatch's access log tells this client's reads from other
 	// callers'; empty names `(devel)`, a build that holds none. It is set before the first read and
 	// never after.
 	Commit string
@@ -95,8 +99,15 @@ type Answer struct {
 	RepositoryIDs []RepositoryIdentity `json:"repository_ids,omitempty"`
 }
 
-// Repositories preserves the names-only client interface. It still validates
-// the entire answer, including ids when present, before giving any name back.
+// Repositories is Dispatch's list for project, read now: each repository, as "owner/name", that
+// an issue of the project resolves to, sorted byte-wise and each once, and an empty list, never
+// nil, for a project none of whose issues resolves to one. Every other outcome is an error naming
+// what failed and never the token, with no list. An account token it cannot read (Dispatch is
+// then asked nothing) and Dispatch's 401 or 403 to it are dispatchread.ErrBrokerRefused; so are
+// they to projectaccess. A transport failure or Timeout passing, any other status but 200
+// (Dispatch's 503, a project it does not hold, a Dispatch that serves no such route), and a 200
+// whose body is past MaxAnswerBytes or is no whole answer about project (readAnswer) are errors.
+// It never reads the admitted answer, and its reader (readAnswer) is never that answer's.
 func (c *Client) Repositories(ctx context.Context, project string) ([]string, error) {
 	answer, err := c.Answer(ctx, project)
 	if err != nil {

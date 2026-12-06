@@ -787,7 +787,8 @@ func (r *pauseDaemonRig) lines(msg string) []map[string]any {
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
 			r.t.Fatalf("decode log line %q: %v", line, err)
 		}
-		if entry["msg"] == msg {
+		message, _ := entry["msg"].(string)
+		if daemonLogMessageIs(message, entry, msg) {
 			found = append(found, entry)
 		}
 	}
@@ -820,7 +821,8 @@ func (r *pauseDaemonRig) linesAfter(mark int, msg string) []map[string]any {
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
 			r.t.Fatalf("decode log line %q: %v", line, err)
 		}
-		if entry["msg"] == msg {
+		message, _ := entry["msg"].(string)
+		if daemonLogMessageIs(message, entry, msg) {
 			found = append(found, entry)
 		}
 	}

@@ -202,7 +202,7 @@ func (d Deployment) OpenFromConfiguration() []State {
 // records a decision; a live row's configLine is "".
 func (d Deployment) Log(log *slog.Logger) {
 	for _, state := range d.openStates() {
-		log.Warn(state.OpenLine(), "capability", string(state.Name), "detail", state.Detail, "configLine", state.ConfigLine, "source", string(state.Source))
+		log.Warn("capabilities: deployment has an open capability", "description", state.OpenLine(), "capability", string(state.Name), "detail", state.Detail, "configLine", state.ConfigLine, "source", string(state.Source))
 	}
 }
 

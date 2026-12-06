@@ -19,16 +19,20 @@ type projectRepositoriesAnswer struct {
 	RepositoryIDs *[]access.RepositoryIdentity `json:"repository_ids,omitempty"`
 }
 
-// One snapshot includes existence, state, every public issue's repository walk,
-// and the complete durable fenced set. An unresolved walk fails the answer whole.
-var projectRepositoriesQuery = `with recursive current_project as (
+// projectRepositoryWalk is the shared snapshot of existence, state and every public issue's
+// repository walk for R7 and R13. Each answer adds its own closed-project set.
+var projectRepositoryWalk = `with recursive current_project as (
 	select key, closing_since is not null or visibility='private' as closed from projects where key=$1
 ), subjects as (
 	select i.key from issues i join current_project p on i.project_key=p.key where not p.closed
 ), ` + refs.IssueRepoTerms + `,
 repository_rows(own,resolved,too_deep) as (
 	select ` + refs.IssueRepoColumns + ` from subjects s join issues i on i.key=s.key ` + refs.IssueRepoJoin + `
-), fenced as (
+)`
+
+// One snapshot includes the walk and the complete durable fenced set. An unresolved walk fails
+// the answer whole.
+var projectRepositoriesQuery = projectRepositoryWalk + `, fenced as (
 	select repository,repository_id from project_repository_admissions where project_key=$1
 	union select repository,repository_id from project_repository_joins where project_key=$1
 )

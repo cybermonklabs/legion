@@ -65,6 +65,15 @@ var tourRefusals = map[string][]tourRefusal{
 	"GET /api/v2/access-answers/{key}": {
 		{Name: "a bearer that is not a service account", Change: accessTourPersonalToken, Code: apicode.AccessAccountRequired},
 	},
+	"GET /api/v2/access-answers/{key}/repositories": {
+		{Name: "a bearer that is not a service account", Change: accessTourPersonalToken, Code: apicode.AccessAccountRequired},
+	},
+	"GET /api/v2/access-answers/{key}/admitted-repositories": {
+		{Name: "a bearer that is not a service account", Change: accessTourPersonalToken, Code: apicode.AccessAccountRequired},
+	},
+	"GET /api/v2/access-answers/{key}/held-issues": {
+		{Name: "a bearer that is not a service account", Change: accessTourPersonalToken, Code: apicode.AccessAccountRequired},
+	},
 	"GET /api/v2/members": {
 		{Name: "not an administrator", Change: accessTourOtherPerson, Code: apicode.AdminRequired},
 	},

@@ -51,13 +51,47 @@ func loggedLines(t *testing.T, logs, text string) []map[string]any {
 	return lines
 }
 
-// loggedMessages is every line of the daemon's JSON log whose message starts with msg, decoded.
+// loggedMessages matches either an unchanged message or a fixed event paired with its original text.
 func loggedMessages(t *testing.T, logs, msg string) []map[string]any {
 	t.Helper()
 	return slices.DeleteFunc(loggedLines(t, logs, msg), func(entry map[string]any) bool {
 		text, _ := entry["msg"].(string)
-		return !strings.HasPrefix(text, msg)
+		return !daemonLogMessageHasPrefix(text, entry, msg)
 	})
+}
+
+// A moved diagnostic must have both its constant event and the original text.
+// This keeps the behavior assertions below about the event they named before
+// the output gate required content to have an attribute key.
+func daemonLogMessageHasPrefix(message string, attrs map[string]any, prefix string) bool {
+	if strings.HasPrefix(message, prefix) {
+		return true
+	}
+	key := "log_message"
+	switch message {
+	case "workflow: transaction committed", "workflow: transaction committed with a warning", "workflow: settlement dropped",
+		"workflow: GitHub read rate-limited", "workflow: GitHub read failed",
+		"intake: fact handling limit configured", "controller: retry held",
+		"outbox: role message kept", "outbox: held message claim ended", "outbox: held message was told already", "outbox: held message delivered",
+		"supervise: the update round kept its pod", "supervise: decision failed", "supervise: a far-side operation failed",
+		"supervise: starting a fresh session", "supervise: session hold refused", "supervise: a provider error ended a turn",
+		"supervise: the provider error run ended", "supervise: recorded the agent's turn",
+		"wake: a released pod is already coming back", "wake: released pod backstop armed":
+	case "workflow: apply a session fact", "daemon: operator configuration warning", "daemon: the deployment's private-name rules are handed to every launch",
+		"supervise: pod replacement is not due", "supervise: pod replacement failed", "supervise: the pod left its update round":
+		key = "detail"
+	default:
+		return false
+	}
+	original, ok := attrs[key].(string)
+	return ok && strings.HasPrefix(original, prefix)
+}
+
+func daemonLogMessageIs(message string, attrs map[string]any, want string) bool {
+	if message == want {
+		return true
+	}
+	return daemonLogMessageHasPrefix(message, attrs, want) && (attrs["log_message"] == want || attrs["detail"] == want)
 }
 
 // envoyRoleRegistry answers the controller role lookup: session holds the role, seen now, when

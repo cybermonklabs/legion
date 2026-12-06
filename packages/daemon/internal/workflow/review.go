@@ -137,7 +137,7 @@ func (e *Engine) logDroppedSettlement(ctx context.Context, fact intake.PullReque
 	args = append(identity.Attributes(), args...)
 	store.OnCommit(ctx, func() {
 		if e.droppedSettlements.Add(identity) {
-			e.log.Info(msg, args...)
+			e.log.Info("workflow: settlement dropped", append([]any{"log_message", msg}, args...)...)
 		}
 	})
 }

@@ -206,6 +206,9 @@ type wake struct {
 	// launch of the stale-plugin lane keeps its refresh credit all the while, though no view shows
 	// its wake (laneLaunchOwed).
 	pause int64
+	// privacy is a project-state hold of a written try. It owns no timer or pacing place and
+	// preserves the pacing turn already paid for; PrivacyRead rechecks it before releasing it.
+	privacy string
 	// deathRelaunch is whether this wake is the relaunch of the death the claim holds decided, as
 	// relaunchDeath raised it (died, relaunchRecordedDeath), and no other launch: a stale-plugin
 	// refresh (refreshPlugin), a stale registration's relaunch (staleRegistration) or any launch
@@ -742,7 +745,7 @@ func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakep
 // too (dispatch://INFRA-5297). So every request decides that claim as the launch under way it is,
 // and the launch keeps its place in the pod's order.
 func (m *Machine) dropWakeFor(ev Event) *wake {
-	if m.wake == nil || m.wake.park != nil || m.claim.Locator != nil || !dropsWaitingWake(ev) {
+	if m.wake == nil || m.wake.park != nil || m.wake.privacy != "" || m.claim.Locator != nil || !dropsWaitingWake(ev) {
 		return nil
 	}
 	dropped := m.wake
@@ -870,7 +873,7 @@ func (m *Machine) dropOutlivedRelaunch() {
 // nothing but the controller launches while the project is paused (pauseGate), so the task is
 // queued and kept, and goes where every task held for a launch goes once the claim runs again.
 func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
-	if !operatorDelivery(ev) || !m.launchWaits() || m.wake.pause != 0 || m.claim.Locator == nil || m.held != nil {
+	if !operatorDelivery(ev) || !m.launchWaits() || m.wake.pause != 0 || m.wake.privacy != "" || m.claim.Locator == nil || m.held != nil {
 		return nil
 	}
 	if r, ok := table[key{m.claim.State, kindOf(ev)}]; !ok || r.act == nil {

@@ -865,13 +865,6 @@ type Config struct {
 	// reads it, which cipher-refgen reads as it reads this struct's. Load keeps only the checks
 	// that span kinds and asks the registry the rest.
 	Identity boot.Settings
-	// BROKER_PRIVATE_PROJECTS: the Dispatch projects the operator declares private,
-	// whitespace-separated project keys, such as PRIV ACME, each an uppercase letter, then 1 to 9
-	// uppercase letters or digits. A key that is not one, and a key named twice, refuse the
-	// start, naming the key. This build reads and checks the list and acts on none of it: every
-	// token exchange, enrollment and exchange entry is decided as with the setting unset. Unset
-	// or blank, no project is private.
-	PrivateProjects exchange.PrivateProjects
 	// BROKER_PRIVATE_PLACEMENT_NAMESPACES: the namespaces of every project's private placement,
 	// whitespace-separated namespace patterns, each holding {key} once, which stands for a
 	// project's key in lower case, such as legion-{key} legion-{key}-sessions, which makes
@@ -889,6 +882,24 @@ type Config struct {
 	// Unset or blank, no namespace is a private placement, and a project's daemon and its results
 	// workflow are its only own identities. A broker before this setting ignores it.
 	PrivatePlacementNamespaces exchange.PrivatePlacements
+	// BROKER_SESSION_PRESERVE_SERVICES: each project's session preservation service,
+	// whitespace-separated service-name patterns, each holding {key} once, which stands for a
+	// project's key in lower case, such as legion-{key}-session-preserve, which makes
+	// legion-acme-session-preserve the session preservation service of the project ACME. The
+	// broker releases such a service only a GitHub profile served from a github-app secret whose
+	// grant targets exactly one repository, and only while Dispatch's admitted repositories of the
+	// project (GET /api/v1/access/projects/{key}/admitted-repositories, read afresh at
+	// BROKER_PROJECT_ACCESS_URL for each release and each call the airlock proxy starts with a
+	// held token) list that repository, compared without regard to case. It refuses every other
+	// release to the service, 403 SESSION_PRESERVE_SCOPE (the proxy's 403 GRANT_REFUSED), and
+	// while that answer cannot be read it releases nothing, 503 PROJECT_ACCESS_UNAVAILABLE (the
+	// proxy's 503 GRANT_UNREADABLE), and ends no grant. A session is the service when the
+	// service it asks as, its launcher's service or the service BROKER_SERVICES binds its pod's
+	// account to is one a pattern makes; one that names no single project key that way is
+	// released nothing. A pattern with no {key} or with two, and one that makes no service name
+	// of some project key, refuse the start, naming the pattern. Unset or blank, no service is a
+	// session preservation service and every release is decided as before.
+	SessionPreserveServices record.ServicePatterns
 	// BROKER_ENVOY_URL: an Envoy listener the broker notifies, best effort, when a session's
 	// pending request expires undecided. Unset, the broker sends nothing. Needs
 	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the credential it calls the listener with.
@@ -1166,6 +1177,11 @@ const noGrantCap = "a request's --ttl chooses a shorter grant lifetime, otherwis
 // noMintTargets is why BROKER_MINT_TARGETS is gone: each secret's type tag names its minter.
 const noMintTargets = "the broker no longer reads one list of mint targets; each secret's type tag names the minter it is served by"
 
+// noDeclaredPrivateProjects is why the operator's list of private projects is gone: the broker
+// reads each project's state from Dispatch (BROKER_PROJECT_ACCESS_URL) and decides by the state it
+// read last, so no setting declares a project private.
+const noDeclaredPrivateProjects = "the broker reads each project's state from Dispatch (BROKER_PROJECT_ACCESS_URL) and decides by the state it read last, so no setting declares a project private"
+
 // removedVars are environment variables the broker no longer reads. A stale deployment still
 // setting one must fail loudly rather than silently running on configuration that means nothing
 // any more.
@@ -1189,6 +1205,7 @@ var removedVars = []struct{ name, reason string }{
 	{"BROKER_ENVOY_TOKEN_FILE", noSharedEnvoyBearer},
 	{"BROKER_AIRLOCK_RULES_FILE", "replaced by BROKER_PROFILES_FILE"},
 	{"BROKER_FAKE_SECRETS_FILE", "the memory store replaced the fake secrets file: set BROKER_SECRETS_STORE=memory and BROKER_MEMORY_SECRETS_FILE to the file, whose secrets drop kms_key_id"},
+	{"BROKER_PRIVATE_PROJECTS", noDeclaredPrivateProjects},
 }
 
 // NATSCallout is the NATS auth service's settings: Config.NATS documents each.
@@ -2899,9 +2916,6 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if cfg.PrivateProjects, err = exchange.ParsePrivateProjects(getenv("BROKER_PRIVATE_PROJECTS")); err != nil {
-		return Config{}, fmt.Errorf("BROKER_PRIVATE_PROJECTS: %w", err)
-	}
 	if cfg.EnvoyURL != "" {
 		if cfg.EnvoyAccountTokenFile = strings.TrimSpace(getenv("BROKER_ENVOY_ACCOUNT_TOKEN_FILE")); cfg.EnvoyAccountTokenFile == "" {
 			return Config{}, errors.New("BROKER_ENVOY_URL needs BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the broker's own projected ServiceAccount token, which it presents to the listener")
@@ -2966,6 +2980,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if err := privatePlacementRegistrarRefusal(&cfg); err != nil {
 		return Config{}, err
+	}
+	if cfg.SessionPreserveServices, err = record.ParseServicePatterns(getenv("BROKER_SESSION_PRESERVE_SERVICES")); err != nil {
+		return Config{}, fmt.Errorf("BROKER_SESSION_PRESERVE_SERVICES: %w", err)
 	}
 	// BROKER_POD_OPERATORS is read after every setting mappedAccountRefusal checks it against, so
 	// a refusal added there reads a setting this function has already read.

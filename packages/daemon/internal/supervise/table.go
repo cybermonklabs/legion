@@ -683,6 +683,10 @@ type ResumePause struct {
 	Pause int64
 }
 
+// PrivacyRead is the daemon's signal of a completed privacy read or a probe hold opening.
+// Every claim, the controller included, retries a privacy-held launch on this event.
+type PrivacyRead struct{ Claim claim.Token }
+
 // RequestRuleResume is the daemon's own resume, by rule: it relaunches a suspended claim's session
 // unless an operator or the controller suspended its agent (Claim.RuleMayResume): that suspension
 // holds until a resume lifts it. The daemon asks it of
@@ -1020,6 +1024,7 @@ func (RequestTurnOutcome) isEvent()   {}
 func (RequestCompact) isEvent()       {}
 func (CompactEnded) isEvent()         {}
 func (ResumePause) isEvent()          {}
+func (PrivacyRead) isEvent()          {}
 func (MessageMarked) isEvent()        {}
 
 // eventKind is what the table is keyed on beside the state: an event's type, with a Timer split
@@ -1091,6 +1096,7 @@ const (
 	onPodUpdateSignalled eventKind = "pod_update_signalled"
 
 	onResumePause eventKind = "resume_pause"
+	onPrivacyRead eventKind = "privacy_read"
 
 	onMessageMarked eventKind = "message_marked"
 
@@ -1179,6 +1185,8 @@ func kindOf(ev Event) eventKind {
 		return onCompactEnded
 	case ResumePause:
 		return onResumePause
+	case PrivacyRead:
+		return onPrivacyRead
 	case MessageMarked:
 		return onMessageMarked
 	}
@@ -1709,6 +1717,9 @@ func fillTable(t *builder) {
 	t.row(onResumePause, "the project's pause is over: drop that pause's held suspension, let out the launch its gate held, and send the task that waits", resumePause,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, slices.Concat(live, processless)...)
 
+	t.row(onPrivacyRead, "the privacy gate was read: retry a launch it holds without charging a failure", privacyRead,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, slices.Concat(live, processless)...)
+
 	// A wake for a waiting Envoy message reaching the claim (MessageMarked). A claim in any state
 	// may be marked, and the mark decides nothing but the queue a paced wake of the claim waits in
 	// (WakeQueue), so every state takes it and none moves: a wake that waits in the pacing's second
@@ -1865,7 +1876,7 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 		if m.unansweredAsks >= unansweredAsksWarn {
 			level = slog.LevelWarn
 		}
-		m.log.Log(ctx, level, unanswered, "unanswered", m.unansweredAsks)
+		m.log.Log(ctx, level, "supervise: the agent did not say whether its turn is over", "detail", unanswered, "unanswered", m.unansweredAsks)
 		return nil
 	}
 	m.unansweredAsks = 0
@@ -1877,9 +1888,9 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 		return nil
 	}
 	if m.awaitsResult() {
-		m.log.Info(over, "outstanding", m.outstanding)
+		m.log.Info("supervise: the observed turn is over", "detail", over, "outstanding", m.outstanding)
 	} else {
-		m.log.Info(over)
+		m.log.Info("supervise: the observed turn is over", "detail", over)
 	}
 	m.forgetOutstanding()
 	return turnEnded(m, ctx, ev)
@@ -2389,7 +2400,7 @@ func (m *Machine) recordAgentTurn(ctx context.Context, line string) error {
 	}
 	m.claim.State = StateWorking
 	m.busyTurn = true
-	m.log.Info(line, "delivery", pendingID(m.claim.Pending), "outstanding", m.outstanding)
+	m.log.Info("supervise: recorded the agent's turn", "log_message", line, "delivery", pendingID(m.claim.Pending), "outstanding", m.outstanding)
 	m.startTurn("")
 	if err := m.durableWrite(ctx, StateWorking, m.persist); err != nil {
 		return err
@@ -3173,7 +3184,7 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		if Charges(o) {
 			args = append(args, "launchFailure", m.claim.Budgets.LaunchFailures+1, "limit", m.deps.Limits.LaunchFailures)
 		}
-		m.log.Warn("supervise: the agent "+never+"; retired its process", args...)
+		m.log.Warn("supervise: retired the agent's process before it became ready", append(args, "log_message", "supervise: the agent "+never+"; retired its process")...)
 		// A launch retired at its deadline that the policy charges a launch failure is an end of
 		// the session's launch (SessionRun, dispatch://INFRA-2045 R1); an end it charges nothing
 		// (endOutcome) is not, as a death the policy charges nothing is not (died).

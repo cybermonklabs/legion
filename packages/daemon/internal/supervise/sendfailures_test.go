@@ -80,20 +80,20 @@ func TestDeliveryBudgets(t *testing.T) {
 	}{
 		{name: "the agent refuses the prompt",
 			fail:    func(h *harness) { h.conn.RefusePrompt("the model provider refused the request") },
-			logged:  `msg="supervise: the agent refused the prompt"`,
+			logged:  `log_message="supervise: the agent refused the prompt"`,
 			text:    "the model provider refused the request",
 			budgets: Budgets{PromptFailures: 1}},
 		{name: "the transport loses the prompt",
 			fail:   func(h *harness) { h.conn.FailPrompt(errBoom) },
-			logged: `msg="supervise: the prompt was lost to the transport; the delivery waits"`, text: errBoom.Error()},
+			logged: `log_message="supervise: the prompt was lost to the transport; the delivery waits"`, text: errBoom.Error()},
 		{name: "the shim refuses the adoption",
 			fail:    func(h *harness) { h.rt.FailAdoptWorkingCopy(adoptRefusal(staleLockRefusal)) },
-			logged:  `msg="supervise: the shim refused to adopt the working copy; the prompt was never sent"`,
+			logged:  `log_message="supervise: the shim refused to adopt the working copy; the prompt was never sent"`,
 			text:    staleLockRefusal,
 			budgets: Budgets{PromptFailures: 1}},
 		{name: "the transport loses the adoption",
 			fail:   func(h *harness) { h.rt.FailAdoptWorkingCopy(errBoom) },
-			logged: `msg="supervise: the prompt was lost to the transport; the delivery waits"`, text: errBoom.Error()},
+			logged: `log_message="supervise: the prompt was lost to the transport; the delivery waits"`, text: errBoom.Error()},
 		{name: "the role's App identity cannot be minted",
 			fail: func(h *harness) {
 				h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
@@ -102,7 +102,7 @@ func TestDeliveryBudgets(t *testing.T) {
 				h.restart()
 				h.reach(StateReady)
 			},
-			logged: `msg="supervise: the role's GitHub App identity could not be minted; the prompt was never sent and the delivery waits"`,
+			logged: `log_message="supervise: the role's GitHub App identity could not be minted; the prompt was never sent and the delivery waits"`,
 			text:   errBoom.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -115,7 +115,7 @@ func TestDeliveryBudgets(t *testing.T) {
 			if p := h.pending(); p.Task != "the task" || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 				t.Fatalf("pending %+v, want the task waiting unread for the next send", p)
 			}
-			if lines := h.logs.lines("level=WARN", tc.logged, tc.text); len(lines) != 1 {
+			if lines := h.logs.lines("level=WARN", `msg="supervise: a far-side operation failed"`, tc.logged, tc.text); len(lines) != 1 {
 				t.Fatalf("logged %v, want one warning naming %q and carrying %q", lines, tc.logged, tc.text)
 			}
 		})
@@ -148,7 +148,7 @@ func TestDeliveryBudgets(t *testing.T) {
 		h.wantCalls("AdoptWorkingCopy", 6)
 		h.wantPrompts(0)
 		if lines := h.logs.lines("level=WARN",
-			`msg="supervise: the shim refused to adopt the working copy; the prompt was never sent"`,
+			`msg="supervise: a far-side operation failed"`, `log_message="supervise: the shim refused to adopt the working copy; the prompt was never sent"`,
 			staleLockRefusal); len(lines) != 6 {
 			t.Fatalf("logged %d adoption refusals, want one per send naming the shim's own words:\n%s",
 				len(lines), strings.Join(lines, "\n"))
@@ -272,7 +272,7 @@ func TestDeliveryBudgets(t *testing.T) {
 					t.Fatalf("stored delivery's text = %.300q (held %t), want the recorded text persisted with it",
 						stored.LastSendError, ok)
 				}
-				records := h.records.of(adoptRefusedLine)
+				records := h.records.ofMessage("supervise: a far-side operation failed", adoptRefusedLine)
 				if len(records) != 1 || records[0].level != slog.LevelWarn {
 					t.Fatalf("logged %d records of %q, want the refusal's one warning, however long its text", len(records), adoptRefusedLine)
 				}

@@ -351,7 +351,12 @@ func (r *Runtime) ensureCacheSandbox(ctx context.Context, name string, repo ghre
 			if err != nil {
 				return nil, err
 			}
+			releasePlacement, err := r.podMakingGate(ctx)
+			if err != nil {
+				return nil, err
+			}
 			created, err := r.sandboxClient().Create(ctx, manifest, metav1.CreateOptions{})
+			releasePlacement()
 			if apierrors.IsAlreadyExists(err) && r.clock.Now().Before(deadline) {
 				continue
 			}
@@ -523,6 +528,11 @@ func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo
 	if _, err := r.awaitPodGone(ctx, s, true); err != nil {
 		return fmt.Errorf("wait out sandbox %s's pod: %w", s.Name, err)
 	}
+	releasePlacement, err := r.podMakingGate(ctx)
+	if err != nil {
+		return err
+	}
+	defer releasePlacement()
 	if _, err := r.patch(ctx, s,
 		jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: r.cachePodTemplate(s.Name, repo)},
 		jsonPatchOp{Op: "add", Path: "/spec/operatingMode", Value: modeRunning},
@@ -935,6 +945,12 @@ func (r *Runtime) refreshCacheTokens(ctx context.Context) {
 // ensures its own repository's cache and fails, naming why, when it cannot be made, so one
 // repository's cache never stops another's launches.
 func (r *Runtime) sweepCaches(ctx context.Context) {
+	if r.wrongPlacement() {
+		if err := r.DrainPlacement(ctx); err != nil && ctx.Err() == nil {
+			r.log.Warn("privacy: cache placement drain is pending", "project", r.project, "code", "DRAIN_PENDING")
+		}
+		return
+	}
 	cached := r.cacheRepositories()
 	for _, u := range r.storedCaches() {
 		if err := r.sweepCache(ctx, u, cached); err != nil && ctx.Err() == nil {

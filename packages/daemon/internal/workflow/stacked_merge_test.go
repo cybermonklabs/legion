@@ -771,7 +771,7 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 			}
 			check := productionCheck(t, pool, child)
 			if !tc.carrierMerged {
-				if !strings.Contains(journal, `msg="workflow: production check closes as not run because the new run's merge opens no check now" issue=`+child) ||
+				if !strings.Contains(journal, `msg="workflow: transaction committed" log_message="workflow: production check closes as not run because the new run's merge opens no check now" issue=`+child) ||
 					strings.Contains(closes[0], "replacedBy=") {
 					t.Fatalf("the journal of the close =\n%s\nwant the earlier check closed because the new run's merge opens no check now, "+
 						"naming no merge that replaced it", journal)
