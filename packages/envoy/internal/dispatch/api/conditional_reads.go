@@ -28,10 +28,10 @@ import (
 // that keep a validator of their own are the five lists that answer their own 304
 // (answerNotModified) and a file version. The comment lists of an issue and of a document and an
 // issue's event feed read theirs from metadata before they read their rows, so their 304 saves the
-// read as well. At a cut, in either version, they read no metadata: once they have read their rows
-// they hash the cut and the bytes they send (writePastListAnswer), so a 304 there saves no read.
-// An issue's references and reference-targets hash their own answer once they have read it, so
-// theirs saves no read. On /api/v2 a file version's bytes and a document's Markdown
+// read as well. At a cut, in either version, they build no validator from metadata: once they have
+// read their rows they hash the cut and the bytes they send (writePastListAnswer), so a 304 there
+// saves no read. An issue's references and reference-targets hash their own answer once they have
+// read it, so theirs saves no read. On /api/v2 a file version's bytes and a document's Markdown
 // download carry a quoted tag of the stored hash, or of the Markdown, and the file name, and
 // answer their own 304 (versionETag); on /api/v1 a file version keeps its bare stored hash and
 // answers no 304 (serveFileVersion). The layer passes each of these through with its own tag: no
