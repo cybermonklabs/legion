@@ -940,6 +940,45 @@ test("a withdrawal the mod committed before the deadline, whose note lands after
   }
 })
 
+test("a withdrawal whose note the mod could not append withdraws nothing and answers cannot_stop with the mod's reason", async () => {
+  const reason = "Claude Code did not append the withdrawal note"
+  const finishes: (readonly string[] | undefined)[] = []
+  const mark = () => ({
+    finish: (stopped: readonly string[] | undefined) => {
+      finishes.push(stopped)
+      return []
+    },
+  })
+  // At the turn's end: the mod committed the stop's token, but with the error that kept the note out.
+  const ended = terminalStop({ mark })
+  const stop = ended.stop.stopTurn(TURN)
+  await ended.keyed
+  const { token } = await ended.armed
+  ended.complete({ stopReason: "aborted", stop: { token, withdrawn: [], error: reason } })
+  expect(await stop).toEqual({ outcome: "cannot_stop", reason })
+  // On a cancel after the timer: the mod answers with the same failed withdrawal.
+  jest.useFakeTimers()
+  try {
+    const cancelled = Promise.withResolvers<void>()
+    const late = terminalStop({
+      mark,
+      cancel: async (cancelToken) => {
+        cancelled.resolve()
+        return { token: cancelToken, withdrawn: [], error: reason }
+      },
+    })
+    const lateStop = late.stop.stopTurn(TURN)
+    await late.keyed
+    jest.advanceTimersByTime(3_000)
+    await cancelled.promise
+    expect(await lateStop).toEqual({ outcome: "cannot_stop", reason })
+  } finally {
+    jest.useRealTimers()
+  }
+  // Neither stop withdrew a person's message: each gives its marks back.
+  expect(finishes).toEqual([undefined, undefined])
+})
+
 test("tmux counts the mod's unread rows after server reconnect, refuses 101 before accept, and holds the next Send until the note", async () => {
   const rows = Array.from({ length: 99 }, (_, index) => messageId(index + 1))
   const accepted: string[] = []
