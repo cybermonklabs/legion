@@ -1284,6 +1284,13 @@ func main() {
 		// board rank or issue link changes.
 		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
 	}
+	// The merge-group cancel's worker wakes on each event the delivery intake records, or opens
+	// again, for it (mergecancel.Channel), and at each due time its passes return; registered only
+	// where DISPATCH_MERGE_GROUP_CANCELS names an entry, the one case the worker runs.
+	var mergeGroupCancelWake <-chan struct{}
+	if len(boot.MergeGroupCancels) > 0 {
+		mergeGroupCancelWake = listenerHub.Wake(mergecancel.Channel)
+	}
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
 	// channel of its own with one buffered signal, which one reader takes, so the fill registers
@@ -1578,15 +1585,26 @@ func main() {
 
 	// The merge-group cancel's own App client (DISPATCH_MERGE_GROUP_CANCELS, DISPATCH_CANCEL_APP_*),
 	// built only when the list names an entry, on the GitHub rate limits every process shares and
-	// the process's one count of its calls to GitHub. No reader of the API's client is handed it.
-	// The cancel worker, its one reader, is not in this build yet, so nothing calls GitHub
-	// through it.
+	// the process's one count of its calls to GitHub. No reader of the API's client is handed it:
+	// the cancel worker is its one reader. The worker is a woken loop with no lease, whose durable
+	// claim on each event is the one exclusion between processes (mergecancel.Worker), so it
+	// reserves nothing of the lease pool.
 	mergeGroupCancel, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool), gitHubCalls)
 	if err != nil {
 		slog.Error("dispatch: build the merge-group cancel App client", "error", err)
 		os.Exit(1)
 	}
-	_ = mergeGroupCancel
+	mergeGroupCancels := make([]mergecancel.Entry, len(boot.MergeGroupCancels))
+	shownCancels := make([]string, len(boot.MergeGroupCancels))
+	for i, entry := range boot.MergeGroupCancels {
+		mergeGroupCancels[i] = mergecancel.Entry(entry)
+		shownCancels[i] = entry.Repo + "/" + entry.Workflow
+	}
+	if mergeGroupCancel != nil {
+		slog.Info("dispatch: merge group cancel on", "entries", shownCancels, "app_id", boot.CancelApp.ID,
+			"commit", buildCommit, "build", buildversion.String())
+		go (&mergecancel.Worker{DB: database.Pool, GitHub: mergeGroupCancel, Entries: mergeGroupCancels, Wake: mergeGroupCancelWake}).Run(ctx)
+	}
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
 	go architecture.Run(ctx, appCtx.Architecture(), architectureImportLeases, boot.ArchitectureImportAtStart)
@@ -1655,11 +1673,7 @@ func main() {
 		// The intake records each merge group event of a repository DISPATCH_MERGE_GROUP_CANCELS
 		// lists, apart from the merge window's list, before it acknowledges the message, for the
 		// merge-group cancel (mergecancel.RecordEvent).
-		cancels := make([]mergecancel.Entry, len(boot.MergeGroupCancels))
-		for i, entry := range boot.MergeGroupCancels {
-			cancels[i] = mergecancel.Entry(entry)
-		}
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, cancels)
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, mergeGroupCancels)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)
@@ -1933,9 +1947,9 @@ func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Cl
 // mergeGroupCancelClient is the merge-group cancel's own App client, built through
 // githubapp.NewCancelClient for boot.CancelApp only when boot.MergeGroupCancels names an entry, on
 // limits, the GitHub rate limits every process shares, and counted, the process's one count of its
-// calls to GitHub; nil otherwise, so a process with the cancel off holds no cancel client and makes
-// no call as the cancel App. It is apart from the API's client (appCtx.GitHub()), and building it
-// sends nothing.
+// calls to GitHub; nil otherwise, so a process with the cancel off holds no cancel client, starts
+// no cancel worker and makes no call as the cancel App. It is apart from the API's client
+// (appCtx.GitHub()), the cancel worker is its one reader, and building it sends nothing.
 func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted *githubrate.Counter) (*githubapp.CancelClient, error) {
 	if len(boot.MergeGroupCancels) == 0 {
 		return nil, nil
