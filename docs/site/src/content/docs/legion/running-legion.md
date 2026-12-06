@@ -1093,9 +1093,10 @@ What each part is for:
   the start or the claim retires, so a restart and a pause keep the merger in the first queue; the
   start a pause writes for the stopped launch keeps it only while the issue stands in `merging` on
   that start's work. A sign-off an earlier release made counts only where the store's records
-  prove it outstanding; where they prove neither that nor its use, the merger's start keeps the
-  second queue and the log names it at Warn (`workflow: the merger's start keeps the second queue:
-  ...`), and each boot logs how many such sign-offs stand, zero included. At each turn the pacing
+  prove it outstanding; where they prove neither that nor its use, the merger's start gets no
+  sign-off priority, though a waiting message or a charged death still puts it first, and the log
+  names it at Warn (`workflow: the merger's start has no proved sign-off priority: ...`); each boot
+  logs how many such sign-offs stand, zero included. At each turn the pacing
   lets out the head of the first queue, except that while both hold wakes the turn after three
   first-queue wakes in a row goes to the second, which so keeps one turn in four. No two wakes go
   out in one turn, so the queues change the order of a wave and never its rate. The daemon's line

@@ -25,11 +25,12 @@ body: |-
     `claims.sign_off_mark_row`, `claims.sign_off_mark_entry`, `step_starts.sign_off_generation` and
     `step_starts.sign_off_unproved`. It reads each sign-off an earlier release made from the store's
     records alone: a sign-off they prove outstanding is owed, and one they prove used is not. Where
-    they prove neither, the merger's start keeps the second queue, and the daemon names that start
-    once, at Warn, after its move into `merging` commits: `workflow: the merger's start keeps the
-    second queue: ...`, with the issue, its generation, the merger's claim, the reason and
-    `sinceBoot`, the count of such starts since the daemon booted. Each boot logs the count of such
-    sign-offs still standing, zero included. A new sign-off of the same run ends that state. A
+    they prove neither, the merger's start carries no sign-off mark, so it gets no sign-off
+    priority; a waiting message or a charged death still puts it first. The daemon names that start
+    once, at Warn, after its move into `merging` commits: `workflow: the merger's start has no
+    proved sign-off priority: ...`, with the issue, its generation, the merger's claim, the reason
+    and `sinceBoot`, the count of such starts since the daemon booted. Each boot logs the count of
+    such sign-offs still standing, zero included. A new sign-off of the same run ends that state. A
     rollback to a release before it runs the way back in that migration's header first, with every
     daemon of the database stopped; the roll forward runs the migration again.
 time: 2026-12-06T05:39:40Z

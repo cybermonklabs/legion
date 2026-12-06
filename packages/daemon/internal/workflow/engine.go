@@ -248,8 +248,8 @@ type Engine struct {
 	// fact's transaction commits, and facts commit on each consumer's goroutine and the API's, so
 	// the set takes its own lock (intake.RecentKeys).
 	droppedSettlements *intake.RecentKeys[intake.SettlementIdentity]
-	// unprovedStarts counts the merger's starts since this engine was built that kept the second
-	// queue because the backfill could not prove their sign-off (logUnprovedStart), each counted
+	// unprovedStarts counts the merger's starts since this engine was built that carry no sign-off
+	// mark because the backfill could not prove their sign-off (logUnprovedStart), each counted
 	// once its move has committed. The daemon builds one engine at each boot.
 	unprovedStarts atomic.Int64
 }
@@ -3599,12 +3599,14 @@ func (e *Engine) followsSignOff(ctx context.Context, tx pgx.Tx, s TaskScope, to 
 	return e.store.TakeSignOff(ctx, tx, s.issue.Key, place.StepPlace(s.walk.Task), s.issue.Generation)
 }
 
-// UnprovedStartLine is the line of a merger's start that keeps the second queue because the
+// UnprovedStartLine is the line of a merger's start that carries no sign-off mark because the
 // backfill could prove neither that an earlier release's sign-off was owed nor that it was used.
-const UnprovedStartLine = "workflow: the merger's start keeps the second queue: the records prove neither that an earlier release's sign-off is owed nor that a move into merging used it"
+// The line does not say which queue the launch waits in: a waiting message or a charged death
+// still puts it first (supervise's WakeQueue).
+const UnprovedStartLine = "workflow: the merger's start has no proved sign-off priority: the records prove neither that an earlier release's sign-off is owed nor that a move into merging used it"
 
-// logUnprovedStart names, once its move has committed, the merger's start of s that keeps the
-// second queue for an unproved sign-off (record.SignOffTaken.Unproved): the issue, its generation,
+// logUnprovedStart names, once its move has committed, the merger's start of s that carries no
+// sign-off mark for an unproved sign-off (record.SignOffTaken.Unproved): the issue, its generation,
 // the merger's claim, the reason and the count of such starts since this engine was built. The
 // take cleared the sign-off with the move, so no later move names it again.
 func (e *Engine) logUnprovedStart(ctx context.Context, s TaskScope, reason string) error {
@@ -3621,8 +3623,8 @@ func (e *Engine) logUnprovedStart(ctx context.Context, s TaskScope, reason strin
 }
 
 // UnprovedSignOffs is how many issues of the engine's project stand on a sign-off the backfill
-// could not prove (record.Store.UnprovedSignOffs): each merger's start such a sign-off owes will
-// keep the second queue unless a new sign-off of the same run comes first.
+// could not prove (record.Store.UnprovedSignOffs): the merger's start each such sign-off owes
+// carries no sign-off mark unless a new sign-off of the same run comes first.
 func (e *Engine) UnprovedSignOffs(ctx context.Context, tx pgx.Tx) (int64, error) {
 	return e.store.UnprovedSignOffs(ctx, tx, e.cfg.Project)
 }

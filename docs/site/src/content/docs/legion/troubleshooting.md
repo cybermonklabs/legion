@@ -1123,9 +1123,9 @@ marked launch fails, its issue leaves the start or the claim retires, so a resta
 keep it there, while a later start of the merger in `merging`, for a merge forward, a CI
 settlement or a held merge's retry, waits in the second queue.
 A merger whose sign-off an earlier release made, which the store's records could not prove owed,
-waits in the second queue too, and the daemon names its start at Warn with the reason
-(`workflow: the merger's start keeps the second queue: ...`); each boot logs how many such
-sign-offs still stand.
+gets no sign-off priority, though a waiting message or a charged death still puts it first, and
+the daemon names its start at Warn with the reason (`workflow: the merger's start has no proved
+sign-off priority: ...`); each boot logs how many such sign-offs still stand.
 A claim whose pod something outside it ended is on that list too: its record says that end was
 charged nothing, so it is relaunched charged nothing, in its own session, whichever of the boot's
 relaunch and the runtime's report of the ended pod reaches it first.

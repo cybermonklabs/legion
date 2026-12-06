@@ -3074,7 +3074,7 @@ func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
 // first. It queues nothing, and a boot that runs again opens nothing; it logs how many runs it
 // opened when it opened any, once its transaction has committed. It logs too, at every boot and
 // zero included, how many issues stand on a sign-off the backfill could not prove
-// (workflow.Engine.UnprovedSignOffs); the start each owes is named when it keeps the second queue.
+// (workflow.Engine.UnprovedSignOffs); the start each owes is named when it is written with no mark.
 func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
@@ -3100,8 +3100,9 @@ func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 }
 
 // unprovedSignOffsLine is the boot's count of the issues that stand on a sign-off an earlier
-// release made that the backfill could prove neither owed nor used.
-const unprovedSignOffsLine = "sign-offs an earlier release made that the records prove neither owed nor used; the merger's start each owes keeps the second queue"
+// release made that the backfill could prove neither owed nor used: the merger's start each owes
+// gets no sign-off mark, while a waiting message or a charged death still puts it first.
+const unprovedSignOffsLine = "sign-offs an earlier release made that the records prove neither owed nor used; the merger's start each owes receives no sign-off mark"
 
 // repairOpenChecks runs the boot's pass over the project's open production checks
 // (workflow.Engine.RepairOpenChecks) in one transaction of its own under the lock every fact
