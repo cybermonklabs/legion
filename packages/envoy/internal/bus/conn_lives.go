@@ -140,6 +140,15 @@ func (l *connLife) current() <-chan struct{} {
 	return l.life
 }
 
+// CurrentLife is the channel closed when conn's current life ends: when nats.go next reports conn
+// reconnecting, disconnected or closed (connLife). A caller that takes it before it subscribes on
+// conn holds a channel that a loss between the two closes too, as StartRequestStoredTo takes it
+// before its inbox's subscribe. It follows conn from now on when nothing follows it yet, and that
+// registration can wait for nats.go's connection lock (lifeOf).
+func CurrentLife(conn *nats.Conn) <-chan struct{} {
+	return lifeOf(conn).current()
+}
+
 // lifeCurrent reports whether life, a channel current returned, is still open: nats.go has
 // reported its connection neither reconnecting, disconnected nor closed since. It takes no lock
 // nats.go holds.

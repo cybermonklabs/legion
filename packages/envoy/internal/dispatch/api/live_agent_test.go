@@ -431,20 +431,17 @@ func TestAnAgentViewThatFallsPastItsBudgetEndsAsBehind(t *testing.T) {
 const agentViewLossBound = 2 * time.Second
 
 // endedAsBy answers the reason of the frame arrived sends (a socket's arrival), which must end sub,
-// or false where arrived has sent nothing by deadline, on the wall clock.
+// or false where arrived has sent nothing by deadline, on the wall clock (testwait.Within).
 func endedAsBy(t *testing.T, arrived <-chan socketArrival, sub string, deadline time.Time) (string, bool) {
 	t.Helper()
-	expired := time.NewTimer(time.Until(deadline))
-	defer expired.Stop()
-	select {
-	case arrival := <-arrived:
-		if arrival.ended {
-			t.Fatalf("the socket ended (%v) waiting for the end of %s", arrival.err, sub)
-		}
-		return endOf(t, decodeSocketFrame(t, arrival.data), sub), true
-	case <-expired.C:
+	arrival, came := testwait.Within(arrived, time.Until(deadline))
+	if !came {
 		return "", false
 	}
+	if arrival.ended {
+		t.Fatalf("the socket ended (%v) waiting for the end of %s", arrival.err, sub)
+	}
+	return endOf(t, decodeSocketFrame(t, arrival.data), sub), true
 }
 
 // Core NATS keeps nothing: a frame a session publishes while Dispatch's agent-stream connection is

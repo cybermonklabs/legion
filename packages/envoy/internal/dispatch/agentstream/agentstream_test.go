@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -119,9 +118,9 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 
 // Replay's two answers that are not a history, on its own reply subject: nobody on the control
 // subject is ErrNoResponder, the server's no-responders status, and not the deadline's empty
-// answer, and a session that keeps silent is no history and no error once the deadline passes,
-// as before.
-func TestAReplayNobodyAnswersIsNoResponderOrNothing(t *testing.T) {
+// answer; a session that keeps silent is the deadline's error once it passes, and no empty history,
+// which is an answer the session gave.
+func TestAReplayNobodyAnswersIsNoResponderOrNoAnswer(t *testing.T) {
 	uri, dispatch, seeds := agentstreamtest.Hub(t, "ses_silent")
 	silent, err := testnats.ConnectSeed(t, uri, seeds["ses_silent"])
 	if err != nil {
@@ -144,8 +143,8 @@ func TestAReplayNobodyAnswersIsNoResponderOrNothing(t *testing.T) {
 
 	silentCtx, silentCancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer silentCancel()
-	if replay, err := source.Replay(silentCtx, "ses_silent"); err != nil || replay != nil {
-		t.Fatalf("a replay a silent session holds answered %q, %v; want no history and no error", replay, err)
+	if replay, err := source.Replay(silentCtx, "ses_silent"); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, agentstream.ErrNoResponder) || replay != nil {
+		t.Fatalf("a replay a silent session holds answered %q, %v; want no history and the deadline's error", replay, err)
 	}
 }
 
@@ -280,28 +279,16 @@ func TestTheStopShapesAreTheContractsFixtures(t *testing.T) {
 	}
 }
 
-// connectionWatchers counts the goroutines that follow a NATS source's connection.
-func connectionWatchers() int {
-	count := 0
-	for _, trace := range goroutinetest.Traces() {
-		if strings.Contains(trace, "agentstream.(*NATS).watchConnection") {
-			count++
-		}
-	}
-	return count
-}
-
 // A NATS source closes the channel Disconnected handed out once its connection is lost: from then
 // until nats.go has subscribed again on a new connection, a frame a session publishes reaches no
-// subscription. A later call gets a fresh channel, which that loss leaves open. The goroutine that
-// follows the connection ends with the connection, and a source over a connection already closed
-// starts none, so none outlives its connection.
+// subscription. A later call gets a fresh channel, which that loss leaves open. A close is a loss
+// too, also one that comes straight from connected, as nats.go closes a connection for a server
+// error it does not know.
 //
 // The cut ends the connection's read, after which nats.go waits a whole ReconnectWait before it
 // redials (doReconnect, nats.go v1.55.0): an hour, so no failed redial reports a second loss while
-// the row reads the fresh channel. The other rows of this package run one at a time and close their
-// connections as they end, so the count of goroutines is this row's alone once theirs have ended.
-func TestANATSSourceSignalsEachLossOfItsConnectionAndEndsWithIt(t *testing.T) {
+// the row reads the fresh channel.
+func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url)
 	conn, err := natsgo.Connect(proxy.URL(), natsgo.ReconnectWait(time.Hour))
@@ -325,17 +312,9 @@ func TestANATSSourceSignalsEachLossOfItsConnectionAndEndsWithIt(t *testing.T) {
 		t.Fatal("the loss signal handed out after the loss is closed, want a fresh one the loss leaves open")
 	default:
 	}
-	if connectionWatchers() == 0 {
-		t.Fatal("no goroutine follows the connection after its first loss: a later loss would close nothing, and the end checked below would prove nothing")
-	}
 
-	conn.Close()
-	closed := agentstream.NewNATS(conn)
-	select {
-	case <-closed.Disconnected():
-		t.Fatal("the loss signal of a source over a closed connection is closed, want one that never closes")
-	default:
-	}
-	testwait.Eventually(t, "every goroutine following a NATS source's connection to end once the connection closed",
-		func() bool { return connectionWatchers() == 0 })
+	direct := testnats.Connect(t, url)
+	closing := agentstream.NewNATS(direct).Disconnected()
+	direct.Close()
+	testwait.Receive(t, "the loss signal to close once the connection closed while it was up", closing)
 }

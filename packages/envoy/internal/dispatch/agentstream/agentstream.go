@@ -18,8 +18,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
-	"sync"
 	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
@@ -53,7 +51,8 @@ type Source interface {
 	// returns a nil frame and no error: an empty history is an answer. A session with nobody
 	// listening on its control subject returns ErrNoResponder, which is a different statement
 	// and the only thing that tells a session that cannot stream from one that has not spoken
-	// yet - every plugin release that can stream answers, and none that cannot does.
+	// yet - every plugin release that can stream answers, and none that cannot does. A session
+	// that does not answer before ctx ends returns ctx's error, which is no answer at all.
 	Replay(ctx context.Context, sessionID string) (Frame, error)
 	// Interrupt asks the session to stop exactly turnID. It does not arm a viewer.
 	// send bounds starting publication; reply bounds receiving an answer once published.
@@ -156,79 +155,24 @@ func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 // NATS is the production Source: core NATS, never JetStream.
 type NATS struct {
 	conn *nats.Conn
-
-	// mu guards lost, the channel Disconnected hands out: closed at the connection's next loss and
-	// replaced by a fresh one (lose).
-	mu   sync.Mutex
-	lost chan struct{}
 }
 
 // NewNATS returns a Source over conn. conn should be a connection of the relay's own (bus.Dial),
-// so a viewer's subscription cannot be lost to another component replacing a shared one. A
-// goroutine follows conn's status until conn closes (watchConnection); over a connection already
-// closed it starts none.
+// so a viewer's subscription cannot be lost to another component replacing a shared one. It has
+// bus follow conn's lives from now on (bus.CurrentLife), so no view waits for that registration.
 func NewNATS(conn *nats.Conn) *NATS {
-	n := &NATS{conn: conn, lost: make(chan struct{})}
-	// Read before the listener exists, so every status change the listener hears comes after the
-	// read: a CONNECTED while the connection was up then says a loss came between the two.
-	up := conn.IsConnected()
-	statuses := conn.StatusChanged(nats.CONNECTED, nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
-	// A close after the listener exists reaches it as CLOSED; one before, this read sees.
-	if conn.IsClosed() {
-		conn.RemoveStatusListener(statuses)
-		return n
-	}
-	go n.watchConnection(statuses, up)
-	return n
+	bus.CurrentLife(conn)
+	return &NATS{conn: conn}
 }
 
-// watchConnection reads the connection's status changes until the connection closes, then stops
-// listening. Each loss closes the channel Disconnected handed out (lose): a RECONNECTING, a
-// DISCONNECTED, or a CONNECTED while the connection was up, which follows a loss whose own event
-// nats.go dropped. nats.go drops an event while the listener's buffer of ten is full, so the loop
-// does little between two reads. up is whether the last status said the connection was up, so an
-// outage logs one line however often nats.go says RECONNECTING during it: it says so again after
-// each reconnect attempt whose handshake fails (doReconnect, nats.go v1.55.0).
-func (n *NATS) watchConnection(statuses chan nats.Status, up bool) {
-	defer n.conn.RemoveStatusListener(statuses)
-	for status := range statuses {
-		switch status {
-		case nats.RECONNECTING, nats.DISCONNECTED:
-			n.lose(up, status)
-			up = false
-		case nats.CONNECTED:
-			if up {
-				n.lose(true, status)
-			}
-			up = true
-		}
-		// The connection's own read sees a close whose CLOSED a full buffer dropped.
-		if status == nats.CLOSED || n.conn.IsClosed() {
-			return
-		}
-	}
-}
-
-// lose closes the channel Disconnected handed out, so every view holding it ends, and puts a
-// fresh one in its place. It logs the loss once for each time the connection was up.
-func (n *NATS) lose(wasUp bool, status nats.Status) {
-	n.mu.Lock()
-	close(n.lost)
-	n.lost = make(chan struct{})
-	n.mu.Unlock()
-	if wasUp {
-		slog.Warn("dispatch: the agent stream lost its NATS connection: every open agent view ends behind, "+
-			"and its page subscribes again and rebuilds it from the session's replay", "status", status.String())
-	}
-}
-
-// Disconnected is closed at the next loss of n's connection (watchConnection). nats.go reports a
-// loss before it redials, so the channel closes before any frame of the new connection arrives
-// unless the goroutine that closes it is not run for that long; a view holding it ends either way.
+// Disconnected is the channel closed when the current life of n's connection ends
+// (bus.CurrentLife): nats.go reports the connection reconnecting, disconnected or closed, the last
+// also straight from connected, as it closes it for a server error it does not know. nats.go
+// reports a loss before it redials, so the channel closes before any frame of the new connection
+// arrives unless the goroutine that closes it is not run for that long; a view holding it ends
+// either way.
 func (n *NATS) Disconnected() <-chan struct{} {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.lost
+	return bus.CurrentLife(n.conn)
 }
 
 func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) {
@@ -254,7 +198,10 @@ func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) 
 // bus.Client.RequestCore takes the connection probe's.
 //
 // The connection lock can delay subscription or publication. The viewer waits on
-// its own context, not on those calls or on subscription cleanup.
+// its own context, not on those calls or on subscription cleanup. A session that does not answer
+// before that context ends, a slow one or one cut off from Dispatch, gives no history and no empty
+// one: Replay returns the context's error, so the viewer cannot read the silence as an empty
+// history.
 func (n *NATS) Replay(ctx context.Context, sessionID string) (Frame, error) {
 	type result struct {
 		frame Frame
@@ -272,10 +219,6 @@ func (n *NATS) Replay(ctx context.Context, sessionID string) (Frame, error) {
 		frame, err = answer.frame, answer.err
 	case <-ctx.Done():
 		err = ctx.Err()
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		// A slow session leaves the viewer with a live stream and no history.
-		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("request agent stream replay: %w", err)

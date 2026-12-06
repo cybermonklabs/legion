@@ -34,6 +34,7 @@ const (
 	// stops reading backs up next. A session publishes a message's snapshot at most every 100 ms
 	// and a view queues for up to agentStreamReplayTimeout before its first write, so 20 snapshots
 	// of 400 KiB fit; NATS's 1 MiB max_payload caps one frame, so a single frame always fits. A
+	// view whose session answered no replay in time queues until a re-arm's replay is answered. A
 	// view that fills it ends (behind) rather than losing a frame, and the page's subscribe
 	// rebuilds from the session's replay.
 	agentStreamBufferBytes = 8 << 20
@@ -120,24 +121,40 @@ func (q *agentStreamQueue) release(size int) {
 	q.size -= size
 }
 
+// replayAnswer is how a session met a request for its replay (replayAgentStream).
+type replayAnswer int
+
+const (
+	// replayAnswered: the session answered, with the history it can still replay or with an empty
+	// one.
+	replayAnswered replayAnswer = iota
+	// replayNoResponder: nobody listens on the session's control subject
+	// (agentstream.ErrNoResponder), as with a session whose plugin cannot stream.
+	replayNoResponder
+	// replayUnanswered: the request ended with no answer, at agentStreamReplayTimeout or on a
+	// failure of the relay's own; somebody may be there and slow, or cut off from Dispatch.
+	replayUnanswered
+)
+
 // replayAgentStream asks the session for its history, reporting separately whether anyone
 // answered at all. Only ErrNoResponder means nobody did: a timeout leaves the question open
 // (somebody may be there and slow), and the viewer is not told a live session cannot stream on
-// the strength of one slow answer. The wait for the answer is agentStreamReplayTimeout on the
-// server's clock, so a test that holds a replay decides when that wait ends.
+// the strength of one slow answer, nor given its silence as an empty history. The wait for the
+// answer is agentStreamReplayTimeout on the server's clock, so a test that holds a replay decides
+// when that wait ends.
 func (s *server) replayAgentStream(
 	ctx context.Context, source agentstream.Source, sessionID string,
-) (agentstream.Frame, bool) {
+) (agentstream.Frame, replayAnswer) {
 	replayCtx, cancel := s.clock().WithTimeout(ctx, agentStreamReplayTimeout)
 	defer cancel()
 	replay, err := source.Replay(replayCtx, sessionID)
-	if errors.Is(err, agentstream.ErrNoResponder) {
-		return nil, false
+	switch {
+	case errors.Is(err, agentstream.ErrNoResponder):
+		return nil, replayNoResponder
+	case err != nil:
+		return nil, replayUnanswered
 	}
-	if err != nil {
-		return nil, true
-	}
-	return replay, true
+	return replay, replayAnswered
 }
 
 // responderEvent is the stream's `responder` payload; see AgentStreamResponder in
@@ -191,9 +208,9 @@ func (s *server) publishAgentStreamFrame(w http.ResponseWriter, r *http.Request)
 	case "replay":
 		call.As, call.Frame = as, string(frame)
 	case "drop":
-		// Ends every agent view of this session as dropped, as a lost connection does. The page
-		// subscribes again, which asks the session for its replay again and rebuilds the whole
-		// transcript from whatever `as=replay` set by then.
+		// Ends every agent view of this session as dropped, as a connection lost on the way to the
+		// page does. The page subscribes again, which asks the session for its replay again and
+		// rebuilds the whole transcript from whatever `as=replay` set by then.
 		call.As = as
 	case "responder":
 		// Whether anyone is on the session's control subject, with no history behind it: a live
