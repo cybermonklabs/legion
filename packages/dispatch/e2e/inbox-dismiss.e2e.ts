@@ -224,8 +224,8 @@ test("a Reply thread and an Agent thread read in the pane stay in the list after
 // Dismiss, by the row's own control and by `e`.
 // ---------------------------------------------------------------------------
 
-// @pr: A write the server settles: Dismiss takes the thread out of the list, the counts and the Inbox number, and moves the selection on.
-test("the row's Dismiss takes a thread out of the list, the counts and the Inbox number, and the selection moves on @pr", async ({
+// @pr: A write the server settles: the open thread's Dismiss takes the thread out of the list, the counts and the Inbox number, and moves the selection on.
+test("the open thread's Dismiss takes a thread out of the list, the counts and the Inbox number, and the selection moves on @pr", async ({
   browser,
 }) => {
   const seeded = await seedInbox();
@@ -241,11 +241,13 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
     expect(await typeFilterCount(page, "Reply")).toBe(1);
     expect(await typeFilterCount(page, "Agent message")).toBe(1);
 
-    // The selected row draws its Dismiss twice - on the short row and in the column's head -
-    // and both name the thread.
+    // The selected row draws no Dismiss of its own (spec R15): the column's head draws it, and
+    // it names the thread.
     await selectRow(page, replyRowId(seeded.reply));
     const control = page.locator(`[data-inbox-dismiss="${replyRowId(seeded.reply)}"]`);
-    await expect(control).toHaveCount(2);
+    await expect(control).toHaveCount(1);
+    await expect(replyRow.locator("[data-inbox-dismiss]")).toHaveCount(0);
+    await expect(inboxPane(page).locator(`[data-inbox-dismiss]`)).toHaveCount(1);
     await expect(control.first()).toHaveAttribute("aria-label", `Dismiss: ${REPLY_SUBJECT}`);
     await expect(control.first()).toHaveText("Dismiss");
 
@@ -387,9 +389,10 @@ test("e dismisses the selected thread row, and does nothing on an Ask row, which
     await expect(rows).toHaveCount(2);
     expect(await dismissedThreads()).toBe(0);
 
-    // The Reply row of the open ask's thread dismisses like any Reply row.
+    // The Reply row of the open ask's thread dismisses like any Reply row, its Dismiss in the
+    // column's head alone.
     await selectRow(page, replyRowId(theirAsk.id));
-    await expect(page.locator(`[data-inbox-dismiss="${replyRowId(theirAsk.id)}"]`)).toHaveCount(2);
+    await expect(page.locator(`[data-inbox-dismiss="${replyRowId(theirAsk.id)}"]`)).toHaveCount(1);
     await page.keyboard.press("e");
     await expect(replyRow).toHaveCount(0);
     await expect(rows).toHaveCount(1);
@@ -633,7 +636,7 @@ test("Done lists the dismissed threads, survives a reload, and Move to Inbox bri
     await expect(rows).toHaveCount(3);
 
     for (const id of [replyId, agentId]) {
-      await page.locator(`[data-inbox-dismiss="${id}"]`).first().click();
+      await dismissFromHead(page, id);
       await expect(page.locator(`[data-inbox-row="${id}"]`)).toHaveCount(0);
     }
     await expect(rows).toHaveCount(1);
@@ -698,7 +701,7 @@ test("a reply somebody else writes brings a dismissed thread back into the Inbox
     const replyRow = page.locator(`[data-inbox-row="${replyId}"]`);
     await expect(rows).toHaveCount(3);
 
-    await page.locator(`[data-inbox-dismiss="${replyId}"]`).first().click();
+    await dismissFromHead(page, replyId);
     await expect(replyRow).toHaveCount(0);
     await expect.poll(async () => dismissedThreads()).toBe(1);
     // The dismiss marked it read, so it counts nowhere: the open ask and the unread Agent
@@ -730,7 +733,7 @@ test("a reply the reader sends from Done leaves the thread there", async ({ brow
     const rows = page.locator("[data-inbox-row]");
     const replyId = replyRowId(seeded.reply);
     await expect(rows).toHaveCount(3);
-    await page.locator(`[data-inbox-dismiss="${replyId}"]`).first().click();
+    await dismissFromHead(page, replyId);
     await expect(page.locator(`[data-inbox-row="${replyId}"]`)).toHaveCount(0);
     await expect.poll(async () => dismissedThreads()).toBe(1);
 
@@ -841,3 +844,10 @@ test("a refused dismiss puts the row back where it stood and says so", async ({ 
     await alice.close();
   }
 });
+
+/** Dismisses thread `id` from the head of the item open in the column, where its Dismiss stands
+ *  (spec R15): a row of the waiting list holds none of its own. */
+async function dismissFromHead(page: Page, id: string): Promise<void> {
+  await selectRow(page, id);
+  await inboxPane(page).locator(`[data-inbox-dismiss="${id}"]`).click();
+}

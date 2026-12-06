@@ -858,8 +858,7 @@ export async function seedR1Shapes(): Promise<R1Seeds> {
     listed,
     longDashboard,
     question,
-    // `seedThreadRows` answers the reader's comment as `THREAD_SESSION`, the one listed session.
-    reply: { name: THREAD_SESSION.title, rowId: threads.reply.rowId },
+    reply: { name: threads.reply.name, rowId: threads.reply.rowId },
     root,
   };
 }
@@ -2133,20 +2132,27 @@ interface ThreadRowsSeed {
    *  is the first message its conversation holds. */
   agent: { first: string; rowId: string };
   issueKey: string;
-  /** The reply thread: the `?item=` of its row, and the comment the reader wrote, which is the
-   *  first message its thread holds. */
-  reply: { first: string; rowId: string };
+  /** The reply thread: the `?item=` of its row, the comment the reader wrote, which is the first
+   *  message its thread holds, and the title of the session that answered it. */
+  reply: { first: string; name: string; rowId: string };
 }
 
+/** The title of the session that answers the reader's comment: too long for the phone row's
+ *  line one beside the issue's key at 390 px, so the row cuts it (`readCutAgentName`). The
+ *  compact row (spec R9) leaves a short title such as `THREAD_SESSION`'s whole. */
+const LONG_REPLIER_TITLE = "Release coordinator of the mirror's nightly window";
+
 export async function seedThreadRows(): Promise<ThreadRowsSeed> {
+  const replier = liveSession("hac-reply-long-title", LONG_REPLIER_TITLE);
+  await setLiveSessions([THREAD_SESSION, replier]);
   const issue = await newIssue("The mirror's nightly window over the ledger");
   const root = "The mirror's window moved an hour later last night, and nobody said why.";
   const threadId = await seedCommentThread(
     issue.key,
     root,
-    "The window moves back once the ledger's cap is read."
+    "The window moves back once the ledger's cap is read.",
+    replier
   );
-  await setLiveSessions([THREAD_SESSION]);
   const sent = "Take the mirror's window back to its old hour tonight.";
   const messageId = await seedAgentThread({
     body: sent,
@@ -2155,7 +2161,7 @@ export async function seedThreadRows(): Promise<ThreadRowsSeed> {
   return {
     agent: { first: sent, rowId: agentRowId(messageId) },
     issueKey: issue.key,
-    reply: { first: root, rowId: replyRowId(threadId) },
+    reply: { first: root, name: replier.title, rowId: replyRowId(threadId) },
   };
 }
 

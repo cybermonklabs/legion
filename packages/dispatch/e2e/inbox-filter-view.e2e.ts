@@ -440,10 +440,12 @@ test("c-nothing-lost: the census reaches Done's row, pane, drawer, keyboard, sel
   if ((page.viewportSize()?.width ?? 0) >= 1024) {
     const row = inboxRow(page, seed.thread);
     await row.hover();
+    // Copy reference left the row for the open item's head (spec R15), which the census reads
+    // below; the view of handled items keeps its Move to Inbox on the row.
     await expect(
       row.getByRole("button", { name: /^Copy reference/ }),
-      "census row Copy reference"
-    ).toBeVisible();
+      "census row: no Copy reference of its own"
+    ).toHaveCount(0);
     await expect(
       row.getByRole("button", { name: /^Move to Inbox:/ }),
       "census row Move to Inbox"

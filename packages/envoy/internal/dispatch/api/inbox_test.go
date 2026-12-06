@@ -186,12 +186,22 @@ func TestInboxCarriesAnchorDocumentForIssueAsk(t *testing.T) {
 	}
 }
 
+// inboxReadRoundTripsAtMergeBase is how many round trips alice's first Inbox read makes on
+// TestInboxCarriesTheIssueStatus's seed at the merge base of INFRA-6758 (`08971c64`), which carried
+// no issue status: the same seed and read, counted there with roundTrips.
+const inboxReadRoundTripsAtMergeBase = 6
+
 // The Inbox row carries its issue's lifecycle status, which the row and its ask card draw as one
-// icon beside the key (INFRA-6758 R2). The status is read with the row, so a change to it moves
-// the field: the row the page reads next says where the work stands now.
+// icon beside the key (INFRA-6758 R2), and a project document's ask, which is on no issue,
+// carries no issue at all. The status is read in the query the read already runs (spec R15), so
+// the read makes as many round trips as it did at the merge base, before the field. The status
+// is read with the row, so a change to it moves the field: the row the page reads next says where
+// the work stands now.
 func TestInboxCarriesTheIssueStatus(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	counter := &roundTrips{}
+	options, _ := tracedIssueReadOptions(t, counter)
+	handler, _, _ := newTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "TEST", "A status on its Inbox row", "A spec.")
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which approach?", "actor": sessionActor(),
@@ -200,10 +210,33 @@ func TestInboxCarriesTheIssueStatus(t *testing.T) {
 		t.Fatalf("create issue ask: status=%d body=%s", created.Code, created.Body.String())
 	}
 	ask := decodeBody[model.Ask](t, created)
+	document := createProjectDocument(t, handler, "TEST", "Design notes", "# Design notes\n")
+	onDocument := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+		"question": "Which notes stay?", "actor": sessionActor(),
+	})
+	if onDocument.Code != http.StatusCreated {
+		t.Fatalf("create document ask: status=%d body=%s", onDocument.Code, onDocument.Body.String())
+	}
+	documentAsk := decodeBody[model.Ask](t, onDocument)
 
-	// A new issue stands in triage, and its row says so.
-	if status := inboxRowIssueStatus(t, handler, ask.ID); status != model.IssueStatusTriage {
-		t.Fatalf("issue status on the row = %q, want %q", status, model.IssueStatusTriage)
+	// The first read, counted: a new issue stands in triage and its row says so, and the
+	// document's ask carries no issue.
+	counter.take()
+	inbox := countedGet(t, handler, "/api/v1/inbox")
+	counted := counter.take()
+	if inbox.Code != http.StatusOK {
+		t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
+	}
+	if len(counted) != inboxReadRoundTripsAtMergeBase {
+		t.Fatalf("the Inbox read made %d round trips, want the %d it made at the merge base:\n%s",
+			len(counted), inboxReadRoundTripsAtMergeBase, strings.Join(roundTripLines(counted), "\n"))
+	}
+	rows := decodeBody[[]inboxStatusAsk](t, inbox)
+	if row := inboxStatusRow(t, rows, ask.ID); row.Issue == nil || row.Issue.Status != model.IssueStatusTriage {
+		t.Fatalf("issue on the row = %#v, want status %q", row.Issue, model.IssueStatusTriage)
+	}
+	if row := inboxStatusRow(t, rows, documentAsk.ID); row.Issue != nil {
+		t.Fatalf("the document ask's row carries an issue: %#v", row.Issue)
 	}
 
 	// Moved to another open status, which keeps the ask open, the row carries the new one.
@@ -212,37 +245,35 @@ func TestInboxCarriesTheIssueStatus(t *testing.T) {
 	}, "alice"); moved.Code != http.StatusOK {
 		t.Fatalf("move the issue to in_progress: status=%d body=%s", moved.Code, moved.Body.String())
 	}
-	if status := inboxRowIssueStatus(t, handler, ask.ID); status != "in_progress" {
-		t.Fatalf("issue status after the move = %q, want in_progress", status)
-	}
-}
-
-// inboxRowIssueStatus is the status the issue of alice's Inbox row for askID carries.
-func inboxRowIssueStatus(t *testing.T, handler http.Handler, askID string) string {
-	t.Helper()
-	inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
+	inbox = dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
 	if inbox.Code != http.StatusOK {
 		t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
 	}
-	type inboxStatusAsk struct {
-		ID    string `json:"id"`
-		Issue *struct {
-			Key    string `json:"key"`
-			Status string `json:"status,omitempty"`
-		} `json:"issue,omitempty"`
+	if row := inboxStatusRow(t, decodeBody[[]inboxStatusAsk](t, inbox), ask.ID); row.Issue == nil || row.Issue.Status != "in_progress" {
+		t.Fatalf("issue after the move = %#v, want status in_progress", row.Issue)
 	}
-	rows := decodeBody[[]inboxStatusAsk](t, inbox)
+}
+
+// inboxStatusAsk is what TestInboxCarriesTheIssueStatus reads of an Inbox row: its ask, and the
+// key and status of its issue, which a project document's ask carries none of.
+type inboxStatusAsk struct {
+	ID    string `json:"id"`
+	Issue *struct {
+		Key    string `json:"key"`
+		Status string `json:"status,omitempty"`
+	} `json:"issue,omitempty"`
+}
+
+// inboxStatusRow is the row of rows for askID, failing the test when the read lists none.
+func inboxStatusRow(t *testing.T, rows []inboxStatusAsk, askID string) inboxStatusAsk {
+	t.Helper()
 	for _, row := range rows {
-		if row.ID != askID {
-			continue
+		if row.ID == askID {
+			return row
 		}
-		if row.Issue == nil {
-			t.Fatalf("inbox row for ask %s carries no issue: %#v", askID, row)
-		}
-		return row.Issue.Status
 	}
 	t.Fatalf("no inbox row for ask %s: %#v", askID, rows)
-	return ""
+	return inboxStatusAsk{}
 }
 
 // The inbox partitions by the person each question reaches, three steps resolved as the
