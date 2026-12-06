@@ -157,6 +157,7 @@
     "./dispatch-api-test-hooks": {
       "types": "./src/dispatch-api-test-hooks.ts",
       "bun": "./src/dispatch-api-test-hooks.ts",
+      "browser": "./src/dispatch-api-test-hooks.ts",
       "default": "./dist/dispatch-api-test-hooks.js"
     },
     "./dispatch-tools": {
