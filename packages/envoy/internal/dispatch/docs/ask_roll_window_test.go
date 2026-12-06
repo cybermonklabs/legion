@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -78,10 +79,16 @@ func TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister(t 
 						values (gen_random_uuid(), $1, now() + interval '1 hour')`, process.commit)
 				} else {
 					// The base release, this one and the one after register this build's owner
-					// lock protocol.
+					// lock protocol. This one and the one after keep R1's copied projects and name
+					// processes.RuleProjectWriter; the base release, a build before them, writes
+					// the column's default, 0, whose insert turns the copies off.
+					writer := processes.RuleProjectWriter
+					if process.commit == "the-release-before" {
+						writer = 0
+					}
 					_, err = database.Pool.Exec(ctx, `
-						insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol)
-						values (gen_random_uuid(), $1, $2, $2, now() + interval '1 hour', $3)`, process.commit, *process.version, store.OwnerLockProtocol)
+						insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol, rule_project_writer)
+						values (gen_random_uuid(), $1, $2, $2, now() + interval '1 hour', $3, $4)`, process.commit, *process.version, store.OwnerLockProtocol, writer)
 				}
 				if err != nil {
 					t.Fatalf("register a process of %s: %v", process.commit, err)

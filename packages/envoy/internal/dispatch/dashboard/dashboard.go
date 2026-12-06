@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -138,10 +139,13 @@ func Publish(ctx context.Context, pool *store.Pool, distDir, commit string) (Pub
 	}
 	// The row names this build's owner lock protocol, so the insert does not take the owner lock
 	// gate as an earlier build's publish, whose row reads the column's default 0, takes it
-	// (store.OwnerLockProtocol, migration 20261115200014_owner_lock_legacy_gate).
+	// (store.OwnerLockProtocol, migration 20261115200014_owner_lock_legacy_gate), and this build's
+	// rule project writer, so it does not take R1's gate and turn the copied projects off as an
+	// earlier build's publish does (processes.RuleProjectWriter, migration
+	// 20261206171403_rule_project_arrivals).
 	if _, err := tx.Exec(ctx, `
-		insert into dashboard_builds (build, entry, commit, owner_lock_protocol) values ($1, $2, $3, $4)
-		on conflict (build) do update set last_started_at = now()`, build, entry, commit, store.OwnerLockProtocol); err != nil {
+		insert into dashboard_builds (build, entry, commit, owner_lock_protocol, rule_project_writer) values ($1, $2, $3, $4, $5)
+		on conflict (build) do update set last_started_at = now()`, build, entry, commit, store.OwnerLockProtocol, processes.RuleProjectWriter); err != nil {
 		return Published{}, fmt.Errorf("record build %s: %w", build, err)
 	}
 	var missing []asset

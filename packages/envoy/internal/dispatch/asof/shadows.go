@@ -15,6 +15,10 @@ type shadow struct {
 // decision 2 for its table. No definition reads another shadow: each reads public.<table>, and
 // what it needs of another table at the cut it reads from public.events itself. It is an array,
 // so that Bind marks the tables a statement names in an array of its length, with no allocation.
+// A definition that names its columns answers each copied project INFRA-7591 adds to its table
+// (rule_project, target_rule_project) as null::text, so no read at a cut reads a copy and each
+// takes the base's branch, as the policies do while the copies are not read; a definition that
+// reads the row whole (select *) answers the row's own copies, which no statement names.
 var shadows = [...]shadow{
 	// An event exists at the cut when the transaction that wrote it began at or before the cut:
 	// created_at is that transaction's start. The index events_created_at (created_at, id) holds

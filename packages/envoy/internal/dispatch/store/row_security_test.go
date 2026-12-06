@@ -82,7 +82,7 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 		RowSecurityGraphNodes, RowSecurityGraphTuples, RowSecurityReferences, RowSecurityWorkflow, RowSecurityPriorities,
 		RowSecurityGoingRequests, RowSecurityCheckResults, RowSecurityEmbeddings, RowSecurityBroadcasts, RowSecuritySessions,
 		RowSecurityListenerAnswer, RowSecurityRepositories, RowSecurityProjectCounters, RowSecuritySearchRecords,
-		RowSecurityThroughSearchRecord, RowSecurityFastPath, RowSecurityNoPrivilege, RowSecurityNone,
+		RowSecurityThroughSearchRecord, RowSecurityFastPath, RowSecurityOwnerOnly, RowSecurityNoPrivilege, RowSecurityNone,
 	} {
 		known[class] = true
 	}
@@ -547,6 +547,52 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"issue_resolved_recompute":        definer("the deferred constraint triggers on issues (issues_issue_resolved_insert, issues_issue_resolved_update) and on issue_components (issue_components_issue_resolved, issue_components_issue_resolved_moved) reach it at the commit of each write, a request's among them, and as its invoker its walk down the subtree and its climb along issues.parent_key read issues, and its owners issue_components, under row security, so for a writer who does not see a parent in another project it stored a child's row without the priority and source that parent gives; it reads every issue and attachment as the owner (20261205103150), writes only issue_resolved and returns nothing"),
 	"issues_issue_resolved":           definer("the deferred constraint triggers on issues (issues_issue_resolved_insert, issues_issue_resolved_update), at the commit: it calls issue_resolved_recompute for the inserted or updated issue row's own key, a row the writer was allowed to write, and reads no table itself, so the recompute it calls runs as the owner whatever the writer sees; it returns nothing"),
 	"issue_components_issue_resolved": definer("the deferred constraint triggers on issue_components (issue_components_issue_resolved, issue_components_issue_resolved_moved), at the commit: it calls issue_resolved_recompute for the inserted, deleted or moved attachment row's own issue keys, a row the writer was allowed to write, and reads no table itself, so the recompute it calls runs as the owner whatever the writer sees; it returns nothing"),
+
+	// INFRA-7591's switch of R1's copied projects (20261206171403): the arrival triggers on
+	// dashboard_builds and server_processes and the trigger at the last graceful deregistration.
+	// Each writes rule_project_earlier_mark and rule_project_reading, the owner's alone (class OW,
+	// whose viewer passes no row to dispatch_app), and takes R1's gate; only the owner, the boot of a
+	// process on the system pool, writes either table, but the review keeps the switch the owner's
+	// whatever role fires them.
+	"rule_project_arrival":             definer("dashboard_builds' trigger for a publish of a build before R1's copies (rule_project_writer 0): it takes R1's gate exclusively and stamps rule_project_earlier_mark and rule_project_reading, rows the request role neither reads nor writes (class OW), and writes no other row; it returns the row unchanged"),
+	"rule_project_registration":        definer("server_processes' trigger for a registration of a build before R1's copies (rule_project_writer 0): it takes R1's gate exclusively under a 5 second lock_timeout and stamps rule_project_earlier_mark and rule_project_reading, rows the request role neither reads nor writes (class OW), and writes no other row; it returns the row unchanged"),
+	"rule_project_last_deregistration": definer("server_processes' trigger at a deletion of a row of this build (rule_project_writer 1): it counts the live rows at 1 and, where none is left, takes R1's gate exclusively and turns writing and reading off in rule_project_earlier_mark and rule_project_reading, rows the request role neither reads nor writes (class OW); it writes no other row"),
+
+	// INFRA-7591's readers of the switch and the viewer's projects (20261206171405). Each reads the
+	// owner-only switch tables or projects as the owner and answers no row: whether the copies are
+	// read or written, and the viewer's own set of projects.
+	"dispatch_rule_project_reading": definer("the lookups, dispatch_viewer_projects and the copy readers ask it, under the request role among others: it reads reading from rule_project_reading, a row the request role cannot read (class OW), and answers that boolean alone"),
+	"dispatch_rule_project_writing": definer("graphstore's repair and the ordered refs statements ask it, the second under the request role: it reads writing from rule_project_earlier_mark, a row the request role cannot read (class OW), tries R1's gate shared and locks the mark's row for key share or for share, and answers that boolean alone; it writes no table"),
+	"dispatch_viewer_project_keys":  definer("priority_members' policy and the copy readers ask it: it answers the keys dispatch_sees_project answers true for, the viewer's own keys and, for an open viewer, every public project, reading projects as the owner so no policy recurses through projects'"),
+	"dispatch_viewer_projects":      definer("each policy of R1's class asks it once for each scan: it answers dispatch_viewer_project_keys while dispatch_rule_project_reading answers true, and null otherwise"),
+	// dispatch_rule_project_refuse raises 40001 and reads nothing; dispatch_rule_project_columns
+	// answers a literal list of a table's columns of this change and reads nothing.
+	"dispatch_rule_project_refuse":  invoker,
+	"dispatch_rule_project_columns": invoker,
+	// The lookups of R1's copies (20261206171405), each run as its invoker: a lookup answers a
+	// project key, not a yes or no, so run by dispatch_app it reads under row security and answers
+	// nothing about a row the viewer cannot see; only this change's trigger functions and its fill
+	// call one, as the owner.
+	"dispatch_rule_project_of_artifact":            invoker,
+	"dispatch_rule_project_of_ask":                 invoker,
+	"dispatch_rule_project_of_block_node":          invoker,
+	"dispatch_rule_project_of_check_result":        invoker,
+	"dispatch_rule_project_of_comment":             invoker,
+	"dispatch_rule_project_of_document":            invoker,
+	"dispatch_rule_project_of_document_by_ref_key": invoker,
+	"dispatch_rule_project_of_embedding_window":    invoker,
+	"dispatch_rule_project_of_event":               invoker,
+	"dispatch_rule_project_of_event_row":           invoker,
+	"dispatch_rule_project_of_going_request":       invoker,
+	"dispatch_rule_project_of_issue":               invoker,
+	"dispatch_rule_project_of_issue_or_document":   invoker,
+	"dispatch_rule_project_of_message":             invoker,
+	"dispatch_rule_project_of_node":                invoker,
+	"dispatch_rule_project_of_project":             invoker,
+	"dispatch_rule_project_of_pull_request":        invoker,
+	"dispatch_rule_project_of_ref_end":             invoker,
+	"dispatch_rule_project_of_workflow_node":       invoker,
+	"dispatch_rule_project_of_workflow_tuple":      invoker,
 }
 
 // heldFunction is one function of schema public as the catalog holds it.
@@ -729,6 +775,13 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_embedding_window_visible":  readsOnly("whether the viewer passes an embedding window state's rule, from its owner"),
 	"dispatch_search_record_visible":     readsOnly("whether the viewer passes a search record's rule, from the projects its filters name and the projects of the deployment"),
 	"dispatch_search_record_id_visible":  readsOnly("whether the viewer passes the rule of the search record of an id"),
+
+	// INFRA-7591's viewer's projects and the switch's reading (20261206171405): each is stable and
+	// answers one value. The read login passes the first arm of the owner-only policy of
+	// rule_project_reading, so it reads that row itself.
+	"dispatch_viewer_project_keys":  readsOnly("the keys of the projects the viewer sees, from the viewer's settings and the projects' keys and visibility"),
+	"dispatch_viewer_projects":      readsOnly("dispatch_viewer_project_keys while R1's copies are read, from rule_project_reading, and null otherwise"),
+	"dispatch_rule_project_reading": readsOnly("whether R1's copies are read, from the one row of rule_project_reading"),
 
 	// Plan D6's candidate functions (form F3): each answers keys of rows its table's policy passes.
 	"dispatch_issue_matches":          readsOnly("the keys of the issues whose words match a query, of the projects the viewer sees"),

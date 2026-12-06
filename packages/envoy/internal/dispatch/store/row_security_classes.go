@@ -83,6 +83,11 @@ const (
 	// RowSecurityFastPath (FP): the fast path alone: an open viewer while no project is private;
 	// any other request role statement reads and writes no row.
 	RowSecurityFastPath RowSecurityClass = "FP"
+	// RowSecurityOwnerOnly (OW): machinery the request role never reads or writes: its viewer
+	// policy passes no row to dispatch_app (`not dispatch_request_role()` alone), and the owner,
+	// which bypasses row security that is not forced, reads and writes it (INFRA-7591, plan
+	// section 6 "Progress" and P13).
+	RowSecurityOwnerOnly RowSecurityClass = "OW"
 	// RowSecurityNoPrivilege (X): no policy, row security off, and no privilege for dispatch_app,
 	// which the role migration revokes: the old build's deployment-wide coverage counters, and the
 	// tables of every project's rows that only the system pool touches in this release.
@@ -123,6 +128,7 @@ const (
 	reasonMainCoverage = "main's deployment-wide search coverage counts, which only the release before this one reads and writes, " +
 		"as the owner, while both builds run: dispatch_app holds no privilege on it (the role migration revokes it), so no request " +
 		"reads a total of every project (plan departure 16)"
+	reasonOwnerOnly = "machinery the request role never reads or writes: its viewer policy passes no row to dispatch_app"
 )
 
 // RowSecurityClasses is plan D4's class list: every table of schema public, each in exactly one
@@ -359,6 +365,16 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 		"its readers, the issue listings' priority list (api's issueResolvedJoin, listingValuesResolved) and their component owners " +
 		"(issue_components.go's issueComponentsTermsResolved), which climb each row's chain until the fill is done (api's listingSource, issueResolvedFilled), " +
 		"read it only on the fast path, as one switch answers (api's readsPriorityMembers, model.Viewer.ReadsEveryRow), and walk each row's chain otherwise"},
+
+	// OW: owner-only machinery of R1's copied projects (INFRA-7591).
+	"rule_project_fill": {RowSecurityOwnerOnly, reasonOwnerOnly + ": the fill's record of how far it has come, whose cursor can hold a private " +
+		"issue's key, and the transaction id of the batch whose copy-only writes cascade to nothing (store.FillRuleProjects)"},
+	"rule_project_own_updates": {RowSecurityOwnerOnly, reasonOwnerOnly + ": the markers of the copy-only updates this change's trigger functions make, " +
+		"which a guarded base trigger reads to tell such an update from any other write"},
+	"rule_project_earlier_mark": {RowSecurityOwnerOnly, reasonOwnerOnly + ": when an earlier build last arrived, the switch's generation and whether " +
+		"the copies are written, which only the arrival triggers, the trigger at the last graceful deregistration and the fill change"},
+	"rule_project_reading": {RowSecurityOwnerOnly, reasonOwnerOnly + ": whether the policies and the owner reads read a copy, which only the fill " +
+		"turns on and whatever turns writing off turns off"},
 
 	// N: no policy.
 	"people":                          {RowSecurityNone, reasonMachinery},

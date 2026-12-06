@@ -12,6 +12,9 @@ package asof
 //   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
 //     project_key, ref_key or session_id; role is set from the slug, at the insert or at the
 //     first version a release with the column writes (api/artifacts.go).
+//   - rule_project, INFRA-7591's copy of the project the document's rule reads: null, so no read
+//     at a cut reads a copy (its spec's R4 lets no request statement name one), and a read at a
+//     cut takes the base's branch, as the policies do while the copies are not read.
 //
 // The versions of a document are artifact_versions' rows made at or before the cut
 // (createdByTheCut). A version's summary and renamed_by_delete are the present ones: a comment's
@@ -35,7 +38,8 @@ func artifactsShadow(cut string) string {
 		a.ref_key as ref_key,
 		coalesce((select l.seq from public.dispatch_artifact_last_seq_at(a.id, ` + cut + `) l), 0) as last_seq,
 		a.session_id as session_id,
-		a.role as role
+		a.role as role,
+		null::text as rule_project
 	from public.artifacts a
 	where a.created_at <= ` + cut
 }

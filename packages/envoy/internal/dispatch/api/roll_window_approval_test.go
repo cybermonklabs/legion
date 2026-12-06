@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -18,7 +19,9 @@ import (
 // serves them: one of the release before the one that took an ask's answer out of the markdown,
 // with the schema numbers a process of it registers (pmdoctest.ReleaseBeforeSchemaVersion,
 // pmdoctest.ReleaseBeforeSchemaCreatable), and one of this build, with its own; each at the owner
-// lock protocol both builds register (store.OwnerLockProtocol). The document service's fleet guard
+// lock protocol both builds register (store.OwnerLockProtocol). The release before keeps
+// rule_project_writer at its default, 0, as a build before the copied projects writes it, and
+// this build names processes.RuleProjectWriter. The document service's fleet guard
 // reads a process below the `decision` type's since (docs' answersLeftTheMarkdown) as a build
 // whose pages read an ask's state from its block (docs' anotherBuildServes), so it then keeps
 // every ask block in step with its asks row (docs'
@@ -29,10 +32,10 @@ import (
 func registerTwoBuilds(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), 'the-release-before', $1, $2, now() + interval '1 hour', $5),
-		       (gen_random_uuid(), 'this-release', $3, $4, now() + interval '1 hour', $5)
-	`, pmdoctest.ReleaseBeforeSchemaVersion, pmdoctest.ReleaseBeforeSchemaCreatable, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol); err != nil {
+		insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol, rule_project_writer)
+		values (gen_random_uuid(), 'the-release-before', $1, $2, now() + interval '1 hour', $5, default),
+		       (gen_random_uuid(), 'this-release', $3, $4, now() + interval '1 hour', $5, $6)
+	`, pmdoctest.ReleaseBeforeSchemaVersion, pmdoctest.ReleaseBeforeSchemaCreatable, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol, processes.RuleProjectWriter); err != nil {
 		t.Fatalf("register a process of each of two builds: %v", err)
 	}
 }

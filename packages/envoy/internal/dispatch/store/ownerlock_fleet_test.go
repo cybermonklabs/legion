@@ -69,26 +69,34 @@ func openFleetStore(t *testing.T) (*Store, fleetOwners) {
 }
 
 // registerFleetProcess writes a server_processes row as a process of the given owner lock
-// protocol leaves it, with a heartbeat age old, and returns its instance. A protocol of 0 is
-// written by leaving the column out, as a build before the column writes its row, so its insert
-// takes the owner lock gate and stamps the earlier build's mark (owner_lock_legacy_registration).
-func registerFleetProcess(t *testing.T, s *Store, protocol int, age time.Duration) string {
+// protocol and rule project writer leaves it, with a heartbeat age old, and returns its instance.
+// A protocol of 0 is written by leaving both columns out, as a build before the owner lock
+// protocol writes its row, so its insert takes the owner lock gate and stamps the earlier build's
+// mark (owner_lock_legacy_registration); such a build predates R1's copied projects too, so its
+// writer is 0. A row of a later protocol names ruleProjectWriter: 1 (processes.RuleProjectWriter,
+// spelled here since store's tests cannot import processes) for this build, as processes.admit
+// writes it, and 0 for a build before the copied projects, whose insert turns them off (migration
+// 20261206171403_rule_project_arrivals).
+func registerFleetProcess(t *testing.T, s *Store, protocol, ruleProjectWriter int, age time.Duration) string {
 	t.Helper()
 	var instance string
 	var err error
 	if protocol == 0 {
+		if ruleProjectWriter != 0 {
+			t.Fatalf("register a process of owner lock protocol 0 at rule project writer %d: a build before the owner lock protocol predates the copied projects, so its writer is 0", ruleProjectWriter)
+		}
 		err = s.Pool.QueryRow(context.Background(), `
 			insert into server_processes (instance, signing_keys, heartbeat_at)
 			values (gen_random_uuid(), '{fingerprint}', now() - make_interval(secs => $1))
 			returning instance::text`, age.Seconds()).Scan(&instance)
 	} else {
 		err = s.Pool.QueryRow(context.Background(), `
-			insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol)
-			values (gen_random_uuid(), '{fingerprint}', now() - make_interval(secs => $1), $2)
-			returning instance::text`, age.Seconds(), protocol).Scan(&instance)
+			insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol, rule_project_writer)
+			values (gen_random_uuid(), '{fingerprint}', now() - make_interval(secs => $1), $2, $3)
+			returning instance::text`, age.Seconds(), protocol, ruleProjectWriter).Scan(&instance)
 	}
 	if err != nil {
-		t.Fatalf("register a process of owner lock protocol %d: %v", protocol, err)
+		t.Fatalf("register a process of owner lock protocol %d and rule project writer %d: %v", protocol, ruleProjectWriter, err)
 	}
 	t.Cleanup(func() {
 		_, _ = s.Pool.Exec(context.Background(), `delete from server_processes where instance = $1::uuid`, instance)
@@ -202,16 +210,16 @@ type fleetState struct {
 // row's window and younger than its own still counts.
 var fleetStates = []fleetState{
 	{name: "no process registered", seed: func(*testing.T, *Store) {}},
-	{name: "a live process of this build", seed: func(t *testing.T, s *Store) { registerFleetProcess(t, s, OwnerLockProtocol, 0) }},
+	{name: "a live process of this build", seed: func(t *testing.T, s *Store) { registerFleetProcess(t, s, OwnerLockProtocol, 1, 0) }},
 	{name: "a process of an earlier build whose heartbeat stopped within the legacy window", legacy: true, seed: func(t *testing.T, s *Store) {
-		registerFleetProcess(t, s, 0, registryLiveWindow+time.Minute)
+		registerFleetProcess(t, s, 0, 0, registryLiveWindow+time.Minute)
 		ageLegacyMark(t, s, OwnerLockMarkWindow+time.Minute)
 	}},
 	{name: "a process of an earlier build whose heartbeat stopped before the legacy window", seed: func(t *testing.T, s *Store) {
-		registerFleetProcess(t, s, 0, OwnerLockLegacyWindow+time.Minute)
+		registerFleetProcess(t, s, 0, 0, OwnerLockLegacyWindow+time.Minute)
 		ageLegacyMark(t, s, OwnerLockMarkWindow+time.Minute)
 	}},
-	{name: "a live process of an earlier build", legacy: true, seed: func(t *testing.T, s *Store) { registerFleetProcess(t, s, 0, 0) }},
+	{name: "a live process of an earlier build", legacy: true, seed: func(t *testing.T, s *Store) { registerFleetProcess(t, s, 0, 0, 0) }},
 	{name: "an earlier build's dashboard publish just now", legacy: true, seed: publishAsAnEarlierBuild},
 	{name: "an earlier build's dashboard publish older than the legacy window, within the mark's", legacy: true, seed: func(t *testing.T, s *Store) {
 		publishAsAnEarlierBuild(t, s)

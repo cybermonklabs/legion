@@ -921,6 +921,13 @@ var indexDisposition = map[string]indexUse{
 	"pull_request_reads_owed_repo_number":  {group: "H", systemOnly: "no request read keys it: no statement of the request packages reads pull_request_reads_owed, whose rows the triggers of pull_request_heads write by its primary key; the boot's repository-rename pass (store/repo_rename_pass.go) reads the table by lower(repo) on the system store"},
 	"pull_request_texts_keys":              {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
 	"pull_request_texts_messages_not_read": {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
+	// INFRA-7591's indexes for the triggers and the repair that keep R1's copied projects
+	// (migration (1c) of its plan's section 10): each expression calls a function that is not
+	// leakproof (jsonb_object_field_text, split_part), and no request read keys any of them.
+	"workflow_nodes_issue":          {group: "H", systemOnly: "read only by the owner's trigger statement that sets again the copied project of the workflow nodes whose attributes name an issue, at an insert or a delete of that issue (INFRA-7591's P5 trigger on issues)"},
+	"priority_nodes_issue":          {group: "H", systemOnly: "read by no statement: workflowstore's TestTheTablesAreThePriorityShape requires priority_nodes to hold each index workflow_nodes holds, its whole definition with the table's prefix taken out, so it is workflow_nodes_issue's twin, and priority_nodes' copy is always empty"},
+	"graph_tuples_from_block_owner": {group: "H", systemOnly: "read only by graphstore's owner-run tuple repair after a write that fills a node's project (INFRA-7591's plan, section 5 rule 4), which finds the tuples from a block of the filled item by its owner address"},
+	"graph_tuples_to_block_owner":   {group: "H", systemOnly: "read only by graphstore's owner-run tuple repair after a write that fills a node's project (INFRA-7591's plan, section 5 rule 4), which finds the tuples to a block of the filled item by its owner address"},
 }
 
 // The fixture of group G: groupCRows stored pull request heads, each of a repository of its own

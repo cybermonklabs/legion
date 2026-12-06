@@ -193,6 +193,17 @@ const LegionStateIntake = 1
 // (ExcerptsOwedByRow).
 const ExcerptsOwedByDocument = true
 
+// RuleProjectWriter is what this build registers in server_processes (rule_project_writer,
+// migration 20261206171401_rule_project_writer; admit) and names in the dashboard_builds row it
+// publishes (dashboard.Publish): 1, a build that keeps R1's copied projects (INFRA-7591). A row at 0,
+// the column's default, is written by a build before this one: its insert fires migration
+// 20261206171403's arrival trigger, which takes R1's gate and turns the copies off, which a
+// registration or a publish of this build must never do, and store.EarlierRuleProjectWriter reads
+// it as an earlier build in the fleet. The deletion of the last live row at 1, this build's last
+// graceful stop, turns the copies off too; that trigger counts a row as live within LiveWindow,
+// spelled again in the migration.
+const RuleProjectWriter = 1
+
 // selectEarlierLegionIntake is the owner lock's fleet read of an earlier build
 // (public.owner_lock_fleet_read, migration 20261115200014) on legion_state_intake: a row at 0 whose
 // heartbeat is within $1 seconds of the database's now().
@@ -441,9 +452,11 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // and stamps the earlier build's mark (migration 20261115200014), which a registration of this
 // build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
-// (EarlierLegionIntake). And it names ExcerptsOwedByDocument, which no Instance carries either:
-// the column's default, null, is an earlier build's, which a version that owes its document reads
-// (ExcerptsOwedByRow).
+// (EarlierLegionIntake). It names ExcerptsOwedByDocument, which no Instance carries either: the
+// column's default, null, is an earlier build's, which a version that owes its document reads
+// (ExcerptsOwedByRow). And it names RuleProjectWriter: the column's default, 0, is an earlier
+// build's, whose insert, a fresh registration or the upsert that admits a lapsed row again, turns
+// R1's copied projects off (migration 20261206171403).
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -461,12 +474,12 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 	if _, err := tx.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-			legion_state_intake, excerpts_owed_by_document)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			legion_state_intake, excerpts_owed_by_document, rule_project_writer)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		on conflict (instance) do update set heartbeat_at = now()`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, ExcerptsOwedByDocument); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, ExcerptsOwedByDocument, RuleProjectWriter); err != nil {
 		return nil, err
 	}
 	return nil, nil

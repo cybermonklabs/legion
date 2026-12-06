@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -98,15 +99,18 @@ func count(t *testing.T, pool *store.Pool, query string, args ...any) int {
 	return n
 }
 
-// ageBuildsPastKeepNewest dates every stored build a day back and stores KeepNewest newer ones.
+// ageBuildsPastKeepNewest dates every stored build a day back and stores KeepNewest newer ones,
+// each a publish of this build, which names its rule project writer as Publish does
+// (processes.RuleProjectWriter): a row at the column's default, 0, is an earlier build's publish,
+// whose insert turns the copied projects off.
 func ageBuildsPastKeepNewest(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `update dashboard_builds set last_started_at = now() - interval '1 day'`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `
-		insert into dashboard_builds (build, entry, last_started_at)
-		select 'filler-' || n, '', now() - make_interval(mins => n) from generate_series(1, $1) n`, KeepNewest); err != nil {
+		insert into dashboard_builds (build, entry, last_started_at, rule_project_writer)
+		select 'filler-' || n, '', now() - make_interval(mins => n), $2 from generate_series(1, $1) n`, KeepNewest, processes.RuleProjectWriter); err != nil {
 		t.Fatal(err)
 	}
 }
