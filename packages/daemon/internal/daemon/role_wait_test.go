@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// roleWaitCase is one of the eight outbox kinds that waits for a role (record.OutboxKind.WaitsForRole),
+// roleWaitCase is one outbox kind that waits for a role (record.OutboxKind.WaitsForRole),
 // with the role it targets on LEGION-208, its payload, and how a role wait treats it:
 //   - endsNoClaim: the kind ends undelivered with no publish when its role has no claim at all
 //     (dispatch://INFRA-4131/spec#b-r-wait-ready).
@@ -28,7 +28,7 @@ import (
 //   - endsOnClaimEnd: the kind ends undelivered when its role's claim fails or retires (false for
 //     controller_notice under `controller: daemon`, whose failed or retired controller claim
 //     controllerKeeper retries).
-//   - endsAtHour: hook_prompt and phase_ended, whose kept-message hour bounds their wait.
+//   - endsAtHour: hook_prompt, phase_ended and cap_prompt, whose kept-message hour bounds their wait.
 //   - updateRound: non-empty for update_ask, whose claim must carry this round.
 //   - controllerLaunched: true for controller_notice under `controller: daemon`.
 type roleWaitCase struct {
@@ -42,7 +42,7 @@ type roleWaitCase struct {
 	controllerLaunched bool
 }
 
-// roleWaitCases is all eight kinds of record.OutboxKind.WaitsForRole, in one order, for every
+// roleWaitCases is every kind of record.OutboxKind.WaitsForRole, in one order, for every
 // per-kind test of the role-wait state table.
 var roleWaitCases = []roleWaitCase{
 	{kind: record.OutboxKindNotice, role: claim.RoleArchitect, endsNoClaim: true, wakesReleased: true, endsOnClaimEnd: true},
@@ -51,6 +51,7 @@ var roleWaitCases = []roleWaitCase{
 	{kind: record.OutboxKindMergeForward, role: claim.RoleMerger, wakesReleased: true, endsOnClaimEnd: true},
 	{kind: record.OutboxKindHookPrompt, role: claim.RoleImplementer, wakesReleased: true, endsOnClaimEnd: true, endsAtHour: true},
 	{kind: record.OutboxKindPhaseEnded, role: claim.RoleImplementer, wakesReleased: true, endsOnClaimEnd: true, endsAtHour: true},
+	{kind: record.OutboxKindCapPrompt, role: claim.RoleImplementer, wakesReleased: true, endsOnClaimEnd: true, endsAtHour: true},
 	{kind: record.OutboxKindRoleMessage, role: claim.RoleImplementer, endsNoClaim: true, endsOnClaimEnd: true},
 	{kind: record.OutboxKindUpdateAsk, role: claim.RoleImplementer, endsNoClaim: true, endsOnClaimEnd: true, updateRound: "pod:uid-1"},
 }
@@ -107,7 +108,7 @@ func (p *roleWaitPublisher) count() int { return len(p.publishes) }
 
 // roleWaitHarness is one isolated database, outbox runner, supervisor, publisher and fake clock
 // seeded for LEGION-208 in merging with an open pull request #86 at sha-1 holding a merger
-// merge-forward ask: a state where every one of the eight kinds is live and owed.
+// merge-forward ask: a state where every kind is live and owed.
 type roleWaitHarness struct {
 	t         *testing.T
 	tc        roleWaitCase
@@ -184,6 +185,8 @@ func (h *roleWaitHarness) payload() record.OutboxPayload {
 	case record.OutboxKindPhaseEnded:
 		return record.PhaseEnded{Role: claim.RoleImplementer, From: phase.Implementing, To: phase.AwaitingChildren,
 			Reason: "The parent moved to awaiting_children."}
+	case record.OutboxKindCapPrompt:
+		return record.CapPrompt{Role: claim.RoleImplementer, Claim: h.token, Body: "Address the review."}
 	case record.OutboxKindRoleMessage:
 		return record.RoleMessage{Role: string(h.token), Body: "CI settled at head sha-1"}
 	case record.OutboxKindUpdateAsk:
@@ -290,7 +293,7 @@ func TestRoleWaitNoClaimPublishesNothing(t *testing.T) {
 }
 
 // S3 (R1): a claim whose launch has not registered its session (queued, launch_uncertain,
-// launching, shim_connected) receives no publish from any of the eight kinds.
+// launching, shim_connected) receives no publish from any kind.
 func TestRoleWaitLaunchPublishesNothingBeforeItRegisters(t *testing.T) {
 	t.Parallel()
 	states := []supervise.ClaimState{
@@ -329,7 +332,7 @@ func TestRoleWaitLaunchPublishesAtMostOncePerLaunch(t *testing.T) {
 	for _, tc := range roleWaitCases {
 		t.Run(string(tc.kind), func(t *testing.T) {
 			t.Parallel()
-			// Unresponsive keeps every one of the eight kinds queued on a refusal (role_message and
+			// Unresponsive keeps every kind queued on a refusal (role_message and
 			// update_ask end on ErrNoHolder), so the test exercises the once-per-launch gate across
 			// all three launches for every kind.
 			h := newRoleWaitHarness(t, tc, refusalError("unresponsive"))
@@ -508,8 +511,8 @@ var roleWaitFirstTen = []time.Duration{
 // S9 (R2): a ready claim (with a turn started since its ready) whose every publish is refused on
 // every refusal that keeps its kind's row doubles from 1 s to 5 minutes: publish times 0, 1, 3, 7,
 // 15, 31, 63, 127, 255, 511 s then every 300 s (at most 12 in an hour once at the cap); never
-// ended while the claim stands, except hook_prompt and phase_ended, which end at their hour, as
-// today, and so are not driven to the claim's retirement; and every other kind ended once the
+// ended while the claim stands, except kept messages, which end at their hour as today,
+// and so are not driven to the claim's retirement; and every other kind ended once the
 // claim is retired, except controller_notice under `controller: daemon`, whose failed/retired
 // controller is retried by controllerKeeper. A notice its architect's session does not confirm
 // (receipt_timeout) is one of these: its row is kept, never copied and never given up
@@ -528,8 +531,9 @@ func TestRoleWaitCapDoublesToFiveMinutesForEveryRefusal(t *testing.T) {
 		{tc: roleWaitCases[3], refusals: []string{"unclaimed", "holder_lapsed_gone", "unresponsive", "receipt_timeout", "delivery_failed", "capability", "denied"}},
 		{tc: roleWaitCases[4], refusals: []string{"unclaimed", "holder_lapsed_gone", "unresponsive", "receipt_timeout", "delivery_failed", "capability", "denied"}},
 		{tc: roleWaitCases[5], refusals: []string{"unclaimed", "holder_lapsed_gone", "unresponsive", "receipt_timeout", "delivery_failed", "capability", "denied"}},
-		{tc: roleWaitCases[6], refusals: []string{"unresponsive", "receipt_timeout", "delivery_failed"}},
-		{tc: roleWaitCases[7], refusals: []string{"unresponsive", "receipt_timeout", "delivery_failed", "capability", "denied"}},
+		{tc: roleWaitCases[6], refusals: []string{"unclaimed", "holder_lapsed_gone", "unresponsive", "receipt_timeout", "delivery_failed", "capability", "denied"}},
+		{tc: roleWaitCases[7], refusals: []string{"unresponsive", "receipt_timeout", "delivery_failed"}},
+		{tc: roleWaitCases[8], refusals: []string{"unresponsive", "receipt_timeout", "delivery_failed", "capability", "denied"}},
 	}
 	for _, group := range cases {
 		t.Run(string(group.tc.kind), func(t *testing.T) {
@@ -542,7 +546,7 @@ func TestRoleWaitCapDoublesToFiveMinutesForEveryRefusal(t *testing.T) {
 					rig := h.queue()
 
 					if group.tc.endsAtHour {
-						// Kept messages (hook_prompt, phase_ended) run up to their hour: 10
+						// Kept messages run up to their hour: 10
 						// doubling publishes by 511 s, then 10 at the 300 s cap (811..3511 s),
 						// and end at the 21st run at 3811 s (>= 3600 s).
 						rig.runTo(20)

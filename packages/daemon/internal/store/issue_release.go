@@ -570,7 +570,7 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		var issuePhase, status, rootPhase, rootStatus string
 		var lingering, rootLingering, retroHolds bool
 		err = tx.QueryRow(ctx, `select i.generation, i.phase, i.status, i.linger_until is not null,
-			root.generation, root.phase, root.status, root.linger_until is not null, `+retroHoldsPod+`
+			root.tree_generation, root.phase, root.status, root.linger_until is not null, `+retroHoldsPod+`
 			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
 			release.Issue, release.Tree).Scan(&issueGeneration, &issuePhase, &status, &lingering,
 			&rootGeneration, &rootPhase, &rootStatus, &rootLingering, &retroHolds)
@@ -601,8 +601,9 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		// news alone nor a worker start that still waits for an admission slot its issue does not
 		// hold cancels the teardown: each wakes the claim this release suspended when it runs, as
 		// any start wakes one, and the role comes back with its news or its task in the pod that
-		// replaces this one. Nor does a start that waits because the pod was built before its role:
-		// it starts in that pod. The release reads every other queued start row where
+		// replaces this one. Nor does a start that waits for the pod, built before its role or unable
+		// to adopt its task's branch: it starts in that pod. The release reads every other queued
+		// start row where
 		// IssueSuspension reads only a production check's look and the retro after a close's
 		// starts, and needs no other narrowing: the read above has already returned a cancel for an
 		// issue that is not pods.InWorkflowNotLingering, so this predicate runs only for an issue

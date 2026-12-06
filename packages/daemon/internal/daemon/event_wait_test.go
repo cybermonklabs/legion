@@ -322,9 +322,9 @@ func (h *eventWaitHarness) suspended(key string, role claim.Role, by supervise.S
 // covering both waits of stopInLeftTree, and E19 to E19d covering a notice behind an earlier
 // notice's finish, refused finish and delete), and the waits main's reviewer rules added after the
 // plan (E21 and E22, reviewerAtRecordedHead; E23, deliverHeld's hold of a reviewer in a pod below
-// the contract floor), makes its row wait for that event's key on the capped backoff, and the event
-// makes the row due at once, at its first outbox run after it; each wait whose end the daemon does
-// not record (O1 to O7) keeps the outbox's backoff (record.RetryBackoff) or the moment it names
+// the contract floor; E24, a notice whose architect's start is queued), makes its row wait for
+// that event's key on the capped backoff, and the event makes the row due at once, at its first
+// outbox run after it. Each wait whose end the daemon does not record (O1 to O9) keeps its backoff
 // (dispatch://INFRA-4131/spec#b-r-wait-event).
 func TestEventWaitListed(t *testing.T) {
 	t.Parallel()
@@ -346,7 +346,9 @@ func TestEventWaitListed(t *testing.T) {
 		{"E15 a start waits for its tree's next epoch", eventWaitEpoch},
 		{"E15b a start after its tree's cleanup confirmed waits for the next epoch", eventWaitEpochAfterTheCleanup},
 		{"E15c a suspended claim's resume that meets its tree's reserved cleanup waits for the next epoch", eventWaitEpochAtTheResume},
+		{"E15d failed and retired claims retry after their tree's cleanup", eventWaitEpochAtTheRetry},
 		{"E16 a retirement waits for the task on its way to the agent", eventWaitTaskSending},
+		{"E16b a look retirement waits for the task on its way to the agent", eventWaitLookTaskSending},
 		{"E17 a start waits for the operator's hold to lift", eventWaitRuleHold},
 		{"E17b a start whose claim the operator holds by the time it records the start waits for the hold to lift", eventWaitRuleHoldAtTheStart},
 		{"E18 an update ask waits for its claim's machine lock", eventWaitMachineBusy},
@@ -359,6 +361,7 @@ func TestEventWaitListed(t *testing.T) {
 		{"E22 a held message to a reviewer waits for its machine's lock", eventWaitReviewerMachineBusy},
 		{"E23 a held message to a reviewer in a pod below the floor waits for its relaunch in the pod that replaces it", eventWaitReviewerBelowTheFloor},
 		{"E23b a held message to a released reviewer whose pod is below the floor waits for its relaunch in the pod that replaces it", eventWaitReleasedReviewerBelowTheFloor},
+		{"E24 a notice waits for its architect whose start is queued", eventWaitArchitectComing},
 		{"O1 a write waits for a Dispatch that serves its route", eventWaitNoRoute},
 		{"O2 a claim release waits for Dispatch to apply it", eventWaitClaimRelease},
 		{"O3 a fresh session waits for the Envoy listener to free its role", eventWaitForgetsForRole},
@@ -366,6 +369,8 @@ func TestEventWaitListed(t *testing.T) {
 		{"O5 a row waits out another row's GitHub rate limit", eventWaitRateLimit},
 		{"O6 a task's branch waits to join again the needs of a task a later version changed during its join", eventWaitTaskChangedInTheJoin},
 		{"O7 a start of a role its issue's live pod was built before waits for that pod to go", eventWaitPodLacksTheRole},
+		{"O8 a task-branch start waits for a pod that can adopt its branch", eventWaitPodLacksTaskBranch},
+		{"O9 a next-change start waits for its last merged head", eventWaitNoMergedHead},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -760,12 +765,73 @@ func eventWaitEpochAtTheResume(t *testing.T) {
 	r.opened(t)
 }
 
+// E15d: failed and retired claims wait for reserved cleanup. A retired claim can also meet
+// confirmed cleanup; a failed claim must first retire before cleanup can be confirmed.
+func eventWaitEpochAtTheRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		state     supervise.ClaimState
+		confirmed bool
+	}{
+		{"failed/reserved", supervise.StateFailed, false},
+		{"retired/reserved", supervise.StateRetired, false},
+		{"retired/confirmed", supervise.StateRetired, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var token claim.Token
+			r := reserveTree(t, func(h *eventWaitHarness, root record.Issue) {
+				token = mustClaimToken(t, root.Key, claim.RoleArchitect)
+				if _, _, err := h.sup.Create(h.ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key,
+					Issue: root.Key, Role: claim.RoleArchitect, Generation: 1, State: tc.state}, ""); err != nil {
+					t.Fatalf("create the %s architect: %v", tc.state, err)
+				}
+			})
+			if tc.confirmed {
+				r.confirm()
+			}
+			start := r.start()
+			start.waitsOnToTheCap(record.WaitForEpoch(r.root.Key))
+			start.dueAtItsEvent(func() {
+				if tc.state == supervise.StateFailed {
+					if err := r.h.machine(token).Handle(r.h.ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
+						t.Fatalf("retire the failed architect before cleanup: %v", err)
+					}
+				}
+				if !tc.confirmed {
+					r.confirm()
+				}
+				r.promote()
+			})
+			r.opened(t)
+		})
+	}
+}
+
 // E16: a retirement of a stopped phase's task waits while that task's prompt is on its way to the
 // agent (supervise.ErrTaskSending), for the claim's change; the send settling ends it.
 func eventWaitTaskSending(t *testing.T) {
+	eventWaitRetirementSending(t, false)
+}
+
+func eventWaitLookTaskSending(t *testing.T) {
+	eventWaitRetirementSending(t, true)
+}
+
+// eventWaitRetirementSending exercises both retirement paths while a real claim's send is blocked.
+func eventWaitRetirementSending(t *testing.T, lookTask bool) {
 	h := newEventWaitHarness(t, "LEGION-208")
 	h.sup.deps.Timeouts.RPC = time.Minute
 	h.issue("LEGION-208", phase.Implementing, "in_progress", nil)
+	var look supervise.CheckLook
+	var lookHolds atomic.Bool
+	lookHolds.Store(true)
+	if lookTask {
+		look = supervise.CheckLook{Look: 1, OpenedAt: h.clock.Now()}
+		h.sup.deps.LookHolds = func(context.Context, string, supervise.CheckLook, string) (bool, error) {
+			return lookHolds.Load(), nil
+		}
+	}
 	implementer := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	machine, _, err := h.sup.Create(h.ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
@@ -778,13 +844,22 @@ func eventWaitTaskSending(t *testing.T) {
 		t.Fatalf("spawn %s: %v", implementer, err)
 	}
 	readyClaimAs(t, h.sup, implementer, claim.RoleImplementer, "ses-implementer")
-	if err := machine.Handle(h.ctx, supervise.RequestDeliver{Claim: implementer, Task: "Implement the plan.", ID: "outbox:1",
-		Phase: phase.Implementing, Generation: 1, Entry: 1}); err != nil {
+	delivery := supervise.RequestDeliver{Claim: implementer, Task: "Implement the plan.", ID: "outbox:1",
+		Phase: phase.Implementing, Generation: 1, Entry: 1}
+	if lookTask {
+		delivery.Phase, delivery.CheckLook, delivery.LookID = "", look, "look-1"
+	}
+	if err := machine.Handle(h.ctx, delivery); err != nil {
 		t.Fatalf("deliver the implementing task: %v", err)
 	}
 	testwait.Receive(t, "the implementing task's prompt to leave", conn.entered)
-	retire := h.queue("LEGION-208", record.SuperviseRequest{Op: "retire_task", Tree: "LEGION-208", Role: claim.RoleImplementer,
-		Generation: 1, Phase: phase.Implementing, Entry: 1}, h.clock.Now())
+	retirement := record.SuperviseRequest{Op: "retire_task", Tree: "LEGION-208", Role: claim.RoleImplementer,
+		Generation: 1, Phase: phase.Implementing, Entry: 1}
+	if lookTask {
+		lookHolds.Store(false)
+		retirement.Op, retirement.Phase, retirement.CheckLook, retirement.CheckOpenedAt = "retire_look", "", look.Look, look.OpenedAt
+	}
+	retire := h.queue("LEGION-208", retirement, h.clock.Now())
 
 	retire.waitsOnToTheCap(record.WaitForClaim(implementer))
 	retire.dueAtItsEvent(func() {
@@ -793,6 +868,29 @@ func eventWaitTaskSending(t *testing.T) {
 	})
 	if pending := machine.Claim().Pending; pending != nil {
 		t.Fatalf("the retirement that ran once the send settled left %+v pending, want the task retired", pending)
+	}
+}
+
+// E24: a notice does not publish or finish while a queued start can still create its architect.
+// Creating the claim makes that notice due, before the queued start's original due moment.
+func eventWaitArchitectComing(t *testing.T) {
+	h := newEventWaitHarness(t, "LEGION-208")
+	issue := h.issue("LEGION-208", phase.Admitted, "in_progress", nil)
+	architect := mustClaimToken(t, issue.Key, claim.RoleArchitect)
+	h.queue(issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect,
+		Generation: issue.GenerationOf("start", claim.RoleArchitect), Task: "Open the tree."}, h.clock.Now().Add(24*time.Hour))
+	notice := h.queue(issue.Key, record.Notice{Kind: record.BranchRefusedNotice, Role: claim.RoleArchitect,
+		Reason: "GitHub refused the branch create."}, h.clock.Now())
+	publisher := h.runner.notices.(*outboxPublisher)
+
+	notice.waitsOnToTheCap(record.WaitForClaim(architect))
+	if published := len(publisher.publishes()); published != 0 {
+		t.Fatalf("the notice published %d times before its architect existed, want none", published)
+	}
+	notice.dueAtItsEvent(func() { readyOutboxClaim(t, h.sup, issue.Key, claim.RoleArchitect) })
+	if published := len(publisher.publishes()); notice.state().queued || published != 1 {
+		t.Fatalf("after its architect became ready the notice is queued %t and published %d times, want finished after one publish",
+			notice.state().queued, published)
 	}
 }
 
@@ -1506,6 +1604,36 @@ func eventWaitPodLacksTheRole(t *testing.T) {
 	row.keepsTheOutboxBackoff(eventWaitBackoffRuns, logs)
 	if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 0 {
 		t.Fatalf("the start's waits queued %d pod-wait-held notices, want none: the walk owns the pod", len(notices))
+	}
+}
+
+// O8: task-branch adoption waits for pod replacement, which the cluster reports, as O7 does.
+func eventWaitPodLacksTaskBranch(t *testing.T) {
+	runner, sup, rt, issue := podWaitRunner(t, nil)
+	sup.deps.Runtime = podFacts{lacksTaskBranch: "pod-1"}.over(rt)
+	clock := microClock()
+	logs := &syncBuffer{}
+	runner.now, runner.log = clock.Now, debugLogTo(logs)
+	id := queueRow(t, runner.pool, runner.records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
+		Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Task: "Implement it.",
+		Generation: issue.Generation, Phase: phase.Implementing, Branch: "legion/LEGION-208.b"}, clock.Now()))
+	row := &eventWaitRow{t: t, runner: runner, pool: runner.pool, clock: clock, id: id}
+	row.keepsTheOutboxBackoff(eventWaitBackoffRuns, logs)
+	if len(sup.supervised()) != 0 {
+		t.Fatal("the waiting task-branch start created a claim before its pod could adopt the branch")
+	}
+}
+
+// O9: the missing merged head may come from GitHub, so no daemon-owned event alone ends the wait.
+func eventWaitNoMergedHead(t *testing.T) {
+	h := newEventWaitHarness(t, "LEGION-208")
+	issue := h.issue("LEGION-208", phase.Implementing, "in_progress", nil)
+	start := h.queue(issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
+		Role: claim.RoleImplementer, Generation: issue.Generation, Phase: phase.Implementing,
+		Task: "Implement the next change.", StartAt: &record.StartAt{Bookmark: "legion/LEGION-208", Base: "main"}}, h.clock.Now())
+	start.keepsTheOutboxBackoff(eventWaitBackoffRuns, h.logs)
+	if len(h.sup.supervised()) != 0 {
+		t.Fatal("the next-change start created a claim without a merged head")
 	}
 }
 

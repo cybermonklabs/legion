@@ -342,7 +342,7 @@ func TestRoleWaitReadyLeavesAPacedCatchUpAtItsMoment(t *testing.T) {
 }
 
 // roleWaitNoHolderCases is every kind that keeps its row when no session holds its role
-// (notify.ErrNoHolder): all of the eight but a role_message no pause holds and an update_ask, which
+// (notify.ErrNoHolder): every kind but a role_message no pause holds and an update_ask, which
 // end there.
 func roleWaitNoHolderCases() []roleWaitCase {
 	return slices.DeleteFunc(slices.Clone(roleWaitCases), func(tc roleWaitCase) bool {
@@ -858,7 +858,7 @@ func TestRoleWaitReadyDuringARunMakesTheRowDueAtOnce(t *testing.T) {
 }
 
 // S6 and S7 (R1): a row of each kind that wakes its released role itself (notice, the two kinds
-// of deliverHeld, hook_prompt and phase_ended) then waits for the launch its wake asked
+// of deliverHeld, hook_prompt, phase_ended and cap_prompt) then waits for the launch its wake asked
 // (record.WaitForClaim), so that launch's ready makes it due at once: the run that woke the role
 // publishes nothing, the launch comes up and says it is ready, and the first run after the ready
 // publishes at the ready. The clock stands still from the wake on, so only the ready can make the
