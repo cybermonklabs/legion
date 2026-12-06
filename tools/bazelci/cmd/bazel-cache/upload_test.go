@@ -41,8 +41,8 @@ func TestUploadMergeGroupWritesEveryEntry(t *testing.T) {
 }
 
 // A pull request's run takes only the entries of test actions and the blobs they name: the
-// genrule's entry is refused and named, its blob not written, and an entry with a test's outputs
-// planted under the genrule's digest is refused too (dispatch://INFRA-7803 spec, R3).
+// genrule's entry is left out by that scope and named apart from a refusal, its blob not written,
+// and an entry with a test's outputs planted under the genrule's digest is left out too.
 func TestUploadPullRequestWritesOnlyTestEntries(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 102, event: "pull_request", branch: "legion/ACME-1", attempts: oneAttempt("success")})
@@ -74,7 +74,7 @@ func TestUploadPullRequestWritesOnlyTestEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.gh.addPair(103, planted, t0.Add(10*time.Minute))
-	h.upload(103, 1, "workflow_run").require(t, 0, "refused "+bucket.Shared.AC(gen)+" of //:gen (Genrule)")
+	h.upload(103, 1, "workflow_run").require(t, 0, "left out "+bucket.Shared.AC(gen)+" of //:gen (Genrule)", "1 entries the run's scope leaves out, 0 entries refused")
 	h.absent(bucket.Shared.AC(gen))
 }
 
@@ -86,15 +86,15 @@ func TestUploadDispatchOfABranchWritesOnlyTestEntries(t *testing.T) {
 	s := stage(t, uploads, "build", 104, 1)
 	h.gh.addPair(104, s, t0.Add(10*time.Minute))
 	gen := executedDigest(t, uploads, "build", "//:gen", "Genrule")
-	h.upload(104, 1, "workflow_run").require(t, 0, "namespace shared", "takes test entries only", "refused "+bucket.Shared.AC(gen)+" of //:gen (Genrule)")
+	h.upload(104, 1, "workflow_run").require(t, 0, "namespace shared", "takes test entries only", "left out "+bucket.Shared.AC(gen)+" of //:gen (Genrule)")
 	h.absent(bucket.Shared.AC(gen))
 	test := digestOf(t, uploads, "build", "//:pass_test")
 	h.requirePass(bucket.Shared.AC(test), cacheEntry(t, s.cache, "ac", test))
 }
 
 // A dispatched run of a scratch/ branch writes every first-attempt entry under scratch/, its
-// failure records too, and R5 holds there: the shared namespace gets nothing of it, and a pass
-// after the failure does not restore the digest.
+// failure records too, and the write rule holds there: the shared namespace gets nothing of it,
+// and a pass after the failure does not restore the digest.
 func TestUploadScratchNamespaceHoldsItsOwnFailures(t *testing.T) {
 	h := newHarness(t)
 	d := digestOf(t, uploads, "flip-pass", "//:flaky_test")
@@ -179,7 +179,7 @@ func TestUploadAssignsArtifactsToAttemptsByTime(t *testing.T) {
 	}
 }
 
-// A failure of attempt 2 counts, and so does one of attempt 1 (R3, R5).
+// A failure of attempt 2 counts, and so does one of attempt 1.
 func TestUploadRecordsFailuresFromEveryAttempt(t *testing.T) {
 	d := digestOf(t, uploads, "flip-fail", "//:flaky_test")
 	for _, attempt := range []int{1, 2} {
@@ -379,13 +379,14 @@ func TestUploadReadsAShardArtifact(t *testing.T) {
 	}
 }
 
-// A cache artifact with no results partner supplies no pass: the upload names it and fails.
+// A cache artifact with no results partner supplies no pass: the upload names it in a warning,
+// writes nothing of it, and succeeds, since no new try changes it.
 func TestUploadRejectsMissingResultsPair(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 241, event: "merge_group", branch: "gh-readonly-queue/main/pr-9-" + strings.Repeat("3", 40), attempts: oneAttempt("success")})
 	s := stage(t, artifacts, "executed", 241, 1)
 	h.gh.addArtifact(241, s.cacheName(), t0.Add(10*time.Minute), s.cache)
-	h.upload(241, 1, "workflow_run").require(t, 1, "the cache artifact "+s.cacheName(), "has no results artifact "+s.resultsName())
+	h.upload(241, 1, "workflow_run").require(t, 0, "::warning::upload of run 241 attempt 1: the cache artifact "+s.cacheName(), "has no results artifact "+s.resultsName(), "1 sources refused")
 	for _, name := range h.fake.Names() {
 		if o, _ := h.fake.Object(name); o.Metadata[bucket.MetaKind] == string(bucket.KindPass) || o.Metadata[bucket.MetaKind] == string(bucket.KindBlob) {
 			t.Errorf("the orphan cache artifact wrote %s", name)
@@ -393,8 +394,9 @@ func TestUploadRejectsMissingResultsPair(t *testing.T) {
 	}
 }
 
-// A cache artifact whose invocation-id.txt is not its results' Bazel UUID supplies no pass; the
-// results' facts are still written.
+// A cache artifact whose invocation-id.txt is not its results' Bazel UUID supplies no pass, and
+// the upload names it in a warning and succeeds; the results' facts are still written, since a
+// failure is always safe to record.
 func TestUploadRejectsMismatchedArtifactPair(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 251, event: "merge_group", branch: "gh-readonly-queue/main/pr-10-" + strings.Repeat("4", 40), attempts: oneAttempt("success")})
@@ -403,25 +405,30 @@ func TestUploadRejectsMismatchedArtifactPair(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.gh.addPair(251, s, t0.Add(10*time.Minute))
-	h.upload(251, 1, "workflow_run").require(t, 1, "the cache artifact "+s.cacheName()+" names the invocation 00000000-0000-4000-8000-000000000000")
+	h.upload(251, 1, "workflow_run").require(t, 0, "::warning::upload of run 251 attempt 1: the cache artifact "+s.cacheName()+" names the invocation 00000000-0000-4000-8000-000000000000")
 	pass := digestOf(t, artifacts, "executed", "//:pass_test")
 	h.absent(bucket.Shared.AC(pass))
 	if len(rowsOf(t, h, bucket.Shared, pass)) != 1 {
 		t.Errorf("the results' index row of %s was not written", pass)
 	}
-	h.absent(bucket.Shared.Marker(251, 1))
+	for _, w := range h.fake.Writes() {
+		if w.Kind == bucket.KindPass || w.Kind == bucket.KindBlob {
+			t.Errorf("the refused cache artifact gave %s (%s)", w.Name, w.Kind)
+		}
+	}
+	h.object(bucket.Shared.Marker(251, 1))
 }
 
 // Both members must belong to the selected attempt: a cache artifact named for attempt 1 that
-// GitHub made during attempt 2 is refused, its results' failure is still written, and no pass
-// comes from it.
+// GitHub made during attempt 2 is refused in a warning, its results' failure is still written, no
+// pass comes from it, and the upload succeeds.
 func TestUploadPairsOnlyArtifactsOfTheSelectedAttempt(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 261, event: "merge_group", branch: "gh-readonly-queue/main/pr-11-" + strings.Repeat("5", 40), attempts: twoAttempts("failure", "success")})
 	s := stage(t, uploads, "browser-retry", 261, 1)
 	h.gh.addArtifact(261, s.resultsName(), t0.Add(10*time.Minute), s.results)
 	h.gh.addArtifact(261, s.cacheName(), t0.Add(2*time.Hour+10*time.Minute), s.cache)
-	h.upload(261, 1, "workflow_run").require(t, 1, "artifact "+s.cacheName(), "outside that attempt's run")
+	h.upload(261, 1, "workflow_run").require(t, 0, "::warning::upload of run 261 attempt 1: artifact "+s.cacheName(), "outside that attempt's run")
 	browser := digestOf(t, uploads, "browser-retry", "//:browser_retry_test")
 	h.requireFailure(bucket.Shared.AC(browser))
 	h.absent(bucket.Shared.AC(xmlDigestOf(t, uploads, "browser-retry", "//:browser_retry_test")))
@@ -432,7 +439,8 @@ func TestUploadPairsOnlyArtifactsOfTheSelectedAttempt(t *testing.T) {
 
 // Known failures come from validated results before cache blobs are needed: with no cache
 // payload, a source attempt that failed ends the upload in success with the summary, and one that
-// succeeded fails it after its failure writes; neither writes a pass.
+// succeeded ends it in success with a warning that names the missing payload, after its failure
+// writes; neither writes a pass.
 func TestUploadWritesFailuresWhenCachePayloadIsMissing(t *testing.T) {
 	d := digestOf(t, uploads, "flip-fail", "//:flaky_test")
 	for _, conclusion := range []string{"failure", "cancelled", "timed_out", "success"} {
@@ -442,12 +450,11 @@ func TestUploadWritesFailuresWhenCachePayloadIsMissing(t *testing.T) {
 			s := stage(t, uploads, "flip-fail", 271, 1)
 			h.gh.addArtifact(271, s.resultsName(), t0.Add(10*time.Minute), s.results)
 			if conclusion == "success" {
-				h.upload(271, 1, "workflow_run").require(t, 1, "the results artifact "+s.resultsName()+" has no cache artifact")
-				h.absent(bucket.Shared.Marker(271, 1))
+				h.upload(271, 1, "workflow_run").require(t, 0, "::warning::upload of run 271 attempt 1: the results artifact "+s.resultsName()+" has no cache artifact")
 			} else {
 				h.upload(271, 1, "workflow_run").require(t, 0, "failure records complete; source cache payload missing; no pass entries uploaded")
-				h.object(bucket.Shared.Marker(271, 1))
 			}
+			h.object(bucket.Shared.Marker(271, 1))
 			h.requireFailure(bucket.Shared.AC(d))
 			if len(rowsOf(t, h, bucket.Shared, d)) != 1 {
 				t.Errorf("the failure's index row was not written")
@@ -461,7 +468,7 @@ func TestUploadWritesFailuresWhenCachePayloadIsMissing(t *testing.T) {
 	}
 }
 
-// The order of writes: every failure record before any blob, pass, row or marker (R20).
+// The order of writes: every failure record before any blob, pass, row or marker.
 func TestUploadWritesFailuresFirst(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 281, event: "merge_group", branch: "gh-readonly-queue/main/pr-13-" + strings.Repeat("7", 40), attempts: oneAttempt("failure")})
@@ -483,7 +490,7 @@ func TestUploadWritesFailuresFirst(t *testing.T) {
 }
 
 // A bucket that does not answer for a while costs a wait: each write is tried again until it
-// answers, and the upload completes (R20).
+// answers, and the upload completes.
 func TestUploadRetriesUntilTheBucketAnswers(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 291, event: "merge_group", branch: "gh-readonly-queue/main/pr-14-" + strings.Repeat("8", 40), attempts: oneAttempt("failure")})
@@ -496,7 +503,7 @@ func TestUploadRetriesUntilTheBucketAnswers(t *testing.T) {
 }
 
 // A bucket that answers no write before the deadline: the upload fails, names the run and the
-// attempt, and writes nothing (R20).
+// attempt, and writes nothing.
 func TestUploadUnreachableBucketFailsNamingTheRun(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 301, event: "merge_group", branch: "gh-readonly-queue/main/pr-15-" + strings.Repeat("9", 40), attempts: oneAttempt("failure")})
@@ -513,7 +520,7 @@ func TestUploadUnreachableBucketFailsNamingTheRun(t *testing.T) {
 
 // A blob that a pass entry names and that the bucket already holds is copied onto itself, with
 // its bytes, its own metadata and its tags: the copy is a new object, which the lifecycle rules
-// count from, so no entry outlives a blob it names (R5).
+// count from, so in the shared namespace the blob expires no earlier than the entry that names it.
 func TestUploadCopiesAnExistingBlobOntoItself(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 311, event: "merge_group", branch: "gh-readonly-queue/main/pr-16-" + strings.Repeat("a", 40), attempts: oneAttempt("success")})
@@ -674,7 +681,7 @@ func TestUploadRecordsARetriedRowAsAFailure(t *testing.T) {
 
 // End to end: a browser-style target exits 0, and its Playwright report holds a row that failed
 // and passed on its retry, so the upload records a failure for its digest and writes no pass for
-// it (R5).
+// it.
 func TestUploadRecordsARetriedBrowserRowAsAFailure(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 321, event: "merge_group", branch: "gh-readonly-queue/main/pr-17-" + strings.Repeat("b", 40), attempts: oneAttempt("success")})
@@ -698,7 +705,7 @@ func TestUploadRecordsARetriedBrowserRowAsAFailure(t *testing.T) {
 }
 
 // Under --flaky_test_attempts=2, a test that failed and then passed is a failure of its digest:
-// the passing try's entry in the cache artifact is not written (R5).
+// the passing try's entry in the cache artifact is not written.
 func TestPassOnALaterTryIsAFailure(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 331, event: "merge_group", branch: "gh-readonly-queue/main/pr-18-" + strings.Repeat("c", 40), attempts: oneAttempt("success")})
@@ -714,7 +721,7 @@ func TestPassOnALaterTryIsAFailure(t *testing.T) {
 
 // The audit mode's failure, whose spawn has no digest, takes its digest from the index by its
 // input key, so the pass the cache held for that digest becomes a failure; the audit run writes
-// no index row (R7).
+// no index row. The audit run is a scheduled run on main, whose head commit is one of main's.
 func TestUploadRecordsADailyFailureByKey(t *testing.T) {
 	h := newHarness(t)
 	d := digestOf(t, uploads, "flip-pass", "//:flaky_test")
@@ -724,7 +731,8 @@ func TestUploadRecordsADailyFailureByKey(t *testing.T) {
 	h.requirePass(bucket.Shared.AC(d), cacheEntry(t, testdata(uploads, "flip-pass", "cache"), "ac", d))
 	rows := len(rowsOf(t, h, bucket.Shared, d))
 
-	h.gh.addRun(runSpec{id: 342, event: "schedule", branch: "main", attempts: oneAttempt("failure")})
+	h.gh.addRun(runSpec{id: 342, event: "schedule", branch: "main", sha: strings.Repeat("3", 40), attempts: oneAttempt("failure")})
+	h.gh.addMainCommit(strings.Repeat("3", 40))
 	h.gh.addPair(342, stage(t, uploads, "daily-fail", 342, 1), t0.Add(10*time.Minute))
 	h.upload(342, 1, "workflow_run").require(t, 0, "failure "+bucket.Shared.AC(d))
 	h.requireFailure(bucket.Shared.AC(d))

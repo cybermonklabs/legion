@@ -159,7 +159,7 @@ func TestReplayDownloadsTheBuiltInputsOfAMissedTest(t *testing.T) {
 		t.Errorf("a missed test over a served build output: %+v, want %+v", got, want)
 	}
 	// A change to BUILD.bazel, which both targets read: //:datadir runs on the runner too, so
-	// nothing is downloaded. A merge-group build's upload writes every entry (R3): //:datadir's
+	// nothing is downloaded. A merge-group build's upload writes every entry: //:datadir's
 	// blob and ActionResult besides the test's; a pull-request run's, the test's alone.
 	tree := map[string]string{"BUILD.bazel": "y"}
 	if got, want := replay(t, "runs-merge_group.json", buildPR3729, tree),
@@ -260,8 +260,8 @@ func TestReplayCacheCostPerMergedChange(t *testing.T) {
 }
 
 func TestReplayForkRunsUseNoCache(t *testing.T) {
-	// A fork's pull-request run runs with no remote cache (the spec's Design, "Forks"): it reads
-	// nothing, so it executes every target it requests, and the upload job writes nothing of it.
+	// A fork's pull-request run gets no remote cache: it reads nothing, so it executes every
+	// target it requests, and the upload job writes nothing of it.
 	runs := capturedRuns(t, "runs-pull_request.json", []int64{prRun7674}, []map[string]string{{}})
 	runs[0].Fork = true
 	rp := &Replay{

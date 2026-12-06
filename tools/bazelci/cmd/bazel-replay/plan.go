@@ -124,10 +124,10 @@ func eachLine(path string, fn func(n int, fields []string) error) error {
 // The browser job that takes each target tagged exclusive, where no line names its job.
 const browserAlone = "browser-alone"
 
-// DefaultPlan is the plan's rule (dispatch://INFRA-7803 plan, "The run's jobs"): each target a
-// line of --required names a job for goes to that job; each target tagged exclusive goes to the
-// browser job alone; the other labels of each architecture, sorted, are split over its shards in
-// contiguous runs of equal count, the first ones one longer (bazel/bazel-select.sh's leg rule).
+// DefaultPlan is the shard plan's rule: each target a line of --required names a job for goes to
+// that job; each target tagged exclusive goes to the browser job alone; the other labels of each
+// architecture, sorted, are split over its shards in contiguous runs of equal count, the first
+// ones one longer.
 func DefaultPlan(required []requiredTarget, g *Graph, shardsX86, shardsArm int) ([]Job, error) {
 	named := map[string]*Job{}
 	var order []string

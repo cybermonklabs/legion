@@ -65,14 +65,18 @@ func NewS3(o S3Options) *S3 {
 // EnvironmentCredentials are the credentials aws-actions/configure-aws-credentials exports for the
 // job's role: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN. The program reads
 // those three alone, not the SDK's whole chain of profiles, files and instance metadata, so the
-// job's role is the only identity it can write as.
+// job's role is the only identity it can write as. It refuses keys with no session token: a job
+// gets a role's session, which expires within the hour, and keys with no token are long-lived.
 func EnvironmentCredentials() (aws.CredentialsProvider, error) {
 	c := aws.Credentials{
 		AccessKeyID: os.Getenv("AWS_ACCESS_KEY_ID"), SecretAccessKey: os.Getenv("AWS_SECRET_ACCESS_KEY"),
 		SessionToken: os.Getenv("AWS_SESSION_TOKEN"), Source: "environment",
 	}
-	if c.AccessKeyID == "" || c.SecretAccessKey == "" {
+	switch {
+	case c.AccessKeyID == "" || c.SecretAccessKey == "":
 		return nil, errors.New("no AWS credentials: AWS_ACCESS_KEY_ID or AWS_SECRET_ACCESS_KEY is empty")
+	case c.SessionToken == "":
+		return nil, errors.New("no AWS session: AWS_SESSION_TOKEN is empty, and the program takes a role's session alone, not long-lived keys")
 	}
 	return aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) { return c, nil }), nil
 }
@@ -82,7 +86,7 @@ func EnvironmentCredentials() (aws.CredentialsProvider, error) {
 // which net/http's HTTP/1.1 transport, reading the body once more after its Content-Length bytes,
 // takes as a failed write: it closes the connection while the answer is read, and an answered
 // write fails (aws/smithy-go#719). S3 answers over HTTP/1.1. packages/envoy/awsbody holds the
-// whole account and the test that fails once smithy-go carries a fix.
+// whole account and a test that reproduces it.
 type plainBodies struct {
 	client *http.Client
 }

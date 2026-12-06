@@ -20,25 +20,33 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/github"
 )
 
-// The sweep (dispatch://INFRA-7803 spec, R20; plan, "The sweep" and "R20's values"): every ten
-// minutes it brings to the bucket each upload of a ci.yaml run's attempt that did not succeed,
-// while that attempt keeps its results artifacts, by starting a new run of the upload workflow on
-// main with only the run and the attempt as inputs, and waits for it within its own limit. It
-// writes nothing itself: the upload workflow's one writer identity does every write.
+// The sweep: every ten minutes it brings to the bucket each upload of a ci.yaml run's attempt that
+// did not succeed, while that attempt keeps its results artifacts, by starting a new run of the
+// upload workflow on refs/heads/main with only the run and the attempt as inputs, and waits for it
+// within its own limit. It writes nothing itself: the upload workflow's one writer identity does
+// every write.
 //
 //  1. It lists the upload workflow's runs on main of the last 90 days that ended failure,
 //     cancelled, timed_out or startup_failure, and reads each one's source run and attempt from its
-//     title (the upload's run-name, "cache upload of run <id> attempt <n>").
+//     title (the upload's run-name, "cache upload of run <id> attempt <n>"). A failed run whose
+//     title names no run and attempt fails the sweep, named. GitHub records a startup failure of a
+//     run that workflow_run started under a workflow of its own, named by the file's path, which
+//     this listing never holds: the sweep cannot see that run, and sees only the upload runs that
+//     started.
 //  2. It leaves a source an upload run of which succeeded after its latest failure, or is queued
 //     or running. Such a success is a dispatched run: the upload workflow_run starts is each
 //     attempt's first upload run, so it never comes after one of the same source.
-//  3. It reads the source run's artifacts: a source is brought while its attempt keeps an
+//  3. It reads the source run and its attempt, and never dispatches an input the upload refuses
+//     whole: a run GitHub does not have, another workflow's run, a fork's run, an attempt the run
+//     does not have, each named once and left, and an attempt that has not ended, left for a later
+//     sweep.
+//  4. It reads the source run's artifacts: a source is brought while its attempt keeps an
 //     unexpired bazel-results-* artifact, since the failure records come from the results alone; the
 //     bazel-cache-* artifacts' state is read and printed apart, and decides nothing.
-//  4. It dispatches the upload of each source, then reads the upload workflow's dispatched runs
+//  5. It dispatches the upload of each source, then reads the upload workflow's dispatched runs
 //     once a poll until each dispatched run ends or its limit comes; it prints its start and each
 //     dispatched run's dispatch, start and end.
-//  5. It fails, naming each upload that did not succeed within its limit.
+//  6. It fails, naming each upload that did not succeed within its limit.
 //
 // Each list of runs is read in windows of creation time that GitHub's cap of 1,000 runs a query
 // leaves whole (github.Client.WorkflowRuns).
@@ -92,7 +100,7 @@ func newSweep(stdout io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "bazel-sweep",
 		Short: "Bring to the bucket each upload of a ci.yaml run that did not succeed, while its results artifacts last",
-		Long: "Start a new run of the upload workflow on main, with only the run and the attempt, for each upload of the last 90 days that did not succeed and has no later success or live retry, while its attempt keeps a bazel-results-* artifact; wait for each within --limit, and fail naming each that did not succeed.\n" +
+		Long: "Start a new run of the upload workflow on refs/heads/<--ref>, with only the run and the attempt, for each upload of the last 90 days that did not succeed and has no later success or live retry, while its attempt keeps a bazel-results-* artifact and is no input the upload refuses whole; wait for each within --limit, and fail naming each that did not succeed and each failed upload run whose title names no run and attempt.\n" +
 			"GITHUB_TOKEN reads the runs and their artifacts and dispatches the upload (actions: write).",
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -110,9 +118,9 @@ func newSweep(stdout io.Writer) *cobra.Command {
 	f.StringVar(&o.repository, "repository", os.Getenv("GITHUB_REPOSITORY"), "the repository (owner/name)")
 	f.StringVar(&o.githubAPI, "github-api", github.DefaultAPI(), "GitHub's REST API")
 	f.StringVar(&o.workflow, "workflow", "cache-upload.yaml", "the upload workflow's file")
-	f.StringVar(&o.ref, "ref", "main", "the branch whose upload runs the sweep reads and dispatches")
-	// 27 minutes: the sweep job's timeout-minutes is 30 (R20's values: the upload's 20 and a
-	// runner's wait), and the checkout and the build take the rest; the listings count against it.
+	f.StringVar(&o.ref, "ref", "main", "the branch whose upload runs the sweep reads, and whose ref, refs/heads/<branch>, it dispatches the upload on")
+	// 27 minutes: the sweep job's timeout-minutes is 30 (the upload's 20 and a runner's wait for
+	// it), and the checkout and the build take the rest; the listings count against it.
 	f.DurationVar(&o.limit, "limit", 27*time.Minute, "the sweep's own limit, from its start: it stops at it and names each upload that has not succeeded")
 	f.DurationVar(&o.poll, "poll", 15*time.Second, "the wait between two reads of the dispatched runs")
 	f.DurationVar(&o.since, "since", 90*24*time.Hour, "how far back the sweep lists failed uploads")
@@ -145,6 +153,7 @@ func (o sweepOptions) sweep(ctx context.Context, out io.Writer) error {
 	since := start.Add(-o.since)
 	latest := map[source]time.Time{}
 	seen := map[int64]bool{}
+	var unnamed []string
 	for _, conclusion := range failedConclusions {
 		runs, err := gh.WorkflowRuns(ctx, o.workflow, url.Values{"status": {conclusion}, "branch": {o.ref}}, since, time.Now())
 		if err != nil {
@@ -157,7 +166,7 @@ func (o sweepOptions) sweep(ctx context.Context, out io.Writer) error {
 			}
 			s, ok := parseTitle(r.DisplayTitle)
 			if !ok {
-				logf("upload run %d is titled %q, which names no run and attempt: left", r.ID, r.DisplayTitle)
+				unnamed = append(unnamed, fmt.Sprintf("upload run %d (%s) is titled %q, which names no run and attempt", r.ID, conclusion, r.DisplayTitle))
 				continue
 			}
 			if r.CreatedAt.After(latest[s]) {
@@ -165,9 +174,13 @@ func (o sweepOptions) sweep(ctx context.Context, out io.Writer) error {
 			}
 		}
 	}
+	slices.Sort(unnamed)
+	for _, u := range unnamed {
+		logf("%s: the sweep cannot bring it", u)
+	}
 	if len(latest) == 0 {
-		logf("no upload on %s failed since %s: nothing to bring", o.ref, github.Stamp(since))
-		return nil
+		logf("no upload on %s that names its source failed since %s: nothing to bring", o.ref, github.Stamp(since))
+		return failure(unnamed, nil)
 	}
 	earliest := start
 	for _, at := range latest {
@@ -195,6 +208,13 @@ func (o sweepOptions) sweep(ctx context.Context, out io.Writer) error {
 	var todo []source
 	for _, s := range slices.SortedFunc(maps.Keys(latest), compareSources) {
 		if o.recovered(logf, s, latest[s], later[s]) {
+			continue
+		}
+		dispatchable, err := o.dispatchable(ctx, gh, logf, s)
+		if err != nil {
+			return err
+		}
+		if !dispatchable {
 			continue
 		}
 		artifacts, err := gh.Artifacts(ctx, s.run)
@@ -225,13 +245,13 @@ func (o sweepOptions) sweep(ctx context.Context, out io.Writer) error {
 	}
 	if len(todo) == 0 {
 		logf("nothing to bring")
-		return nil
+		return failure(unnamed, nil)
 	}
 
 	var dispatched []*pending
 	for _, s := range todo {
 		p := &pending{source: s, dispatched: time.Now().UTC()}
-		p.err = gh.Dispatch(ctx, o.workflow, o.ref, map[string]string{"run_id": strconv.FormatInt(s.run, 10), "attempt": strconv.Itoa(s.attempt)})
+		p.err = gh.Dispatch(ctx, o.workflow, "refs/heads/"+o.ref, map[string]string{"run_id": strconv.FormatInt(s.run, 10), "attempt": strconv.Itoa(s.attempt)})
 		if p.err != nil {
 			logf("the dispatch of the upload of %s failed: %v", s, p.err)
 		} else {
@@ -254,11 +274,67 @@ func (o sweepOptions) sweep(ctx context.Context, out io.Writer) error {
 			failed = append(failed, fmt.Sprintf("%s (upload run %d: %s)", p.source.title(), p.run.ID, p.run.Conclusion))
 		}
 	}
-	if len(failed) > 0 {
-		return fmt.Errorf("the sweep could not bring %d upload(s) to the bucket:\n  %s", len(failed), strings.Join(failed, "\n  "))
+	if err := failure(unnamed, failed); err != nil {
+		return err
 	}
 	logf("the sweep brought %d uploads to the bucket", len(dispatched))
 	return nil
+}
+
+// failure is the sweep's failure that names each failed upload run whose title names no source
+// and each upload it could not bring, or nil where there is neither.
+func failure(unnamed, failed []string) error {
+	var parts []string
+	if len(unnamed) > 0 {
+		parts = append(parts, fmt.Sprintf("%d failed upload run(s) name no run and attempt, so the sweep cannot bring them:\n  %s", len(unnamed), strings.Join(unnamed, "\n  ")))
+	}
+	if len(failed) > 0 {
+		parts = append(parts, fmt.Sprintf("the sweep could not bring %d upload(s) to the bucket:\n  %s", len(failed), strings.Join(failed, "\n  ")))
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(parts, "\n"))
+}
+
+// dispatchable reads the source run and its attempt, and says whether the upload takes a dispatch
+// of it: it names once and leaves a run GitHub does not have, another workflow's run, a fork's run
+// and an attempt the run does not have, which the upload refuses whole, and leaves an attempt that
+// has not ended to a later sweep. It answers an error where GitHub did not answer.
+func (o sweepOptions) dispatchable(ctx context.Context, gh *github.Client, logf func(string, ...any), s source) (bool, error) {
+	run, err := gh.Run(ctx, s.run)
+	if errors.Is(err, github.ErrNotFound) {
+		logf("%s: GitHub has no run %d: never dispatched", s, s.run)
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case run.Path != github.CIWorkflow:
+		logf("%s: run %d is a run of %s, and the upload takes runs of %s alone: never dispatched", s, s.run, run.Path, github.CIWorkflow)
+		return false, nil
+	case run.Fork():
+		head := "none"
+		if run.HeadRepository != nil {
+			head = run.HeadRepository.FullName
+		}
+		logf("%s: run %d is a fork's run (head repository %s), of which the upload copies nothing: never dispatched", s, s.run, head)
+		return false, nil
+	}
+	att, err := gh.Attempt(ctx, s.run, s.attempt)
+	if errors.Is(err, github.ErrNotFound) {
+		logf("%s: run %d has no attempt %d: never dispatched", s, s.run, s.attempt)
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if att.Status != "completed" {
+		logf("%s: the attempt is %s, not completed: left for a later sweep", s, att.Status)
+		return false, nil
+	}
+	return true, nil
 }
 
 // recovered says a source needs no new upload: an upload run of it succeeded after its latest

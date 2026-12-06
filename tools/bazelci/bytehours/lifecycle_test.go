@@ -59,9 +59,9 @@ func TestExpiry(t *testing.T) {
 	}
 }
 
-// The spec's rules expire each object the upload writes by the name the bucket package gives it
-// (bucket.Namespace) and the tag it sets (bucket.ExpireTag): a pass entry 30 days after its
-// creation, a blob 31, the index row of a pass 45, and an object of the drills' scratch/ namespace
+// lifecycle.json's rules expire each object the upload writes by the name the bucket package
+// gives it (bucket.Namespace) and the tag it sets (bucket.ExpireTag): a pass entry 30 days after
+// its creation, a blob 31, the index row of a pass 45, and an object of the drills' scratch/ namespace
 // 7, whatever other tag it carries; an object without the tag (a failure entry, the row of a
 // failure) and the marker, whose prefix no rule names, never. TestExpiry holds the rules on keys
 // of its own; this holds them to the names the upload writes.
@@ -124,11 +124,11 @@ func TestParseLifecycleReadsWhatS3Answers(t *testing.T) {
 	}
 }
 
-// The bucket's applied rules, as get-bucket-lifecycle-configuration answers them: the spec's, with
-// "ObjectSizeGreaterThan": 0 inside each Filter.And, which the AWS provider of the owner's stack
-// adds. They read as the spec's rules with that size, so a tagged object of 0 bytes never expires
-// under them and one of a byte expires on the spec's day; the spec's own JSON, which the package
-// embeds as the spec prints it, names no size, so under it the empty object expires too. A size
+// The bucket's applied rules, as get-bucket-lifecycle-configuration answers them: lifecycle.json's,
+// with "ObjectSizeGreaterThan": 0 inside each Filter.And, which the AWS provider of the owner's
+// stack adds. They read as lifecycle.json's rules with that size, so a tagged object of 0 bytes
+// never expires under them and one of a byte expires on its rule's day; lifecycle.json itself,
+// which the package embeds, names no size, so under it the empty object expires too. A size
 // alone as a filter reads the same way.
 func TestParseLifecycleReadsTheAppliedSizeFilter(t *testing.T) {
 	applied, err := bytehours.ParseLifecycle([]byte(`{"TransitionDefaultMinimumObjectSize": "all_storage_classes_128K", "Rules": [
@@ -142,15 +142,15 @@ func TestParseLifecycleReadsTheAppliedSizeFilter(t *testing.T) {
 	}
 	spec := bytehours.SpecRules()
 	if len(applied) != len(spec) {
-		t.Fatalf("%d applied rules, want the spec's %d: %+v", len(applied), len(spec), applied)
+		t.Fatalf("%d applied rules, want lifecycle.json's %d: %+v", len(applied), len(spec), applied)
 	}
 	for i, r := range applied {
 		s := spec[i]
 		if r.ID != s.ID || r.Prefix != s.Prefix || r.Days != s.Days || !maps.Equal(r.Tags, s.Tags) || r.SizeGreaterThan == nil || *r.SizeGreaterThan != 0 {
-			t.Errorf("applied rule %+v, want the spec's %+v with a size above 0", r, s)
+			t.Errorf("applied rule %+v, want lifecycle.json's %+v with a size above 0", r, s)
 		}
 		if s.SizeGreaterThan != nil {
-			t.Errorf("the spec's rule %s reads with a size above %d, and the spec's JSON names none", s.ID, *s.SizeGreaterThan)
+			t.Errorf("lifecycle.json's rule %s reads with a size above %d, and lifecycle.json names none", s.ID, *s.SizeGreaterThan)
 		}
 	}
 	tagged := map[string]string{"legion-expire": "yes"}
@@ -162,7 +162,7 @@ func TestParseLifecycleReadsTheAppliedSizeFilter(t *testing.T) {
 		t.Errorf("a blob of a byte expires at %s (%v) under the applied rules, want %s", at, ok, want)
 	}
 	if at, ok := bytehours.Expiry(spec, "cas/ab/abcd", 0, tagged, created); !ok || !at.Equal(want) {
-		t.Errorf("an empty blob expires at %s (%v) under the spec's JSON, want %s", at, ok, want)
+		t.Errorf("an empty blob expires at %s (%v) under lifecycle.json, want %s", at, ok, want)
 	}
 	alone, err := bytehours.ParseLifecycle([]byte(`{"Rules": [{"ID": "big", "Filter": {"ObjectSizeGreaterThan": 10}, "Status": "Enabled", "Expiration": {"Days": 1}}]}`))
 	if err != nil {

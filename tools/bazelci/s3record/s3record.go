@@ -1,6 +1,6 @@
 // Package s3record records every request a job sends to S3, with its method and the bytes of
 // its answer, where the request leaves the job, so a read that the job's own cache answered
-// counts nothing (dispatch://INFRA-7803 spec, R10). bazel-remote's own log cannot give this: it
+// counts nothing in the cache's cost. bazel-remote's own log cannot give this: it
 // logs a request as `S3 <method> <bucket> <key> <status>`, with no byte count
 // (cache/s3proxy/s3proxy.go:150-156 at v2.6.4).
 //

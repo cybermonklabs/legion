@@ -1,5 +1,7 @@
 package main
 
+//ci:reads .github/workflows/cache-upload.yaml TestTheUploadsRunNameIsTheTitleTheSweepReads reads the upload's run-name under ../../../..
+
 import (
 	"bytes"
 	"context"
@@ -26,8 +28,8 @@ import (
 // REST API whose answers are GitHub's own (testdata/github) with the fields a case sets: the upload
 // workflow's runs, from GitHub's answer for a list of a workflow's runs
 // (workflow-runs-cancelled.json), their dispatch and the dispatched runs' lives, and the source
-// runs' artifacts (run-pull-request-artifacts.json). Like GitHub, it lists at most 1,000 runs for
-// one query, whatever total_count says.
+// runs, their attempts and their artifacts (run-pull-request.json, its attempts and its
+// artifacts). Like GitHub, it lists at most 1,000 runs for one query, whatever total_count says.
 
 const (
 	testRepo    = "cybermonklabs/legion"
@@ -68,10 +70,12 @@ func clone(t *testing.T, v map[string]any) map[string]any {
 }
 
 // uploadSpec is one run of the upload workflow, for the source run's attempt it names; its event
-// is workflow_run where none is set.
+// is workflow_run where none is set, and its title the upload's run-name of its source where none
+// is set.
 type uploadSpec struct {
 	source     int64
 	attempt    int
+	title      string
 	event      string
 	status     string
 	conclusion string
@@ -86,17 +90,27 @@ type uploadEnd struct {
 	conclusion string
 }
 
-// githubFake is a fake of the REST API of the upload workflow's runs and the source runs'
-// artifacts.
+// sourceRun is a ci.yaml run a failed upload names: its attempts, the last of them unfinished
+// where open, its workflow file, and whether a fork made it.
+type sourceRun struct {
+	attempts int
+	open     bool
+	path     string
+	fork     bool
+}
+
+// githubFake is a fake of the REST API of the upload workflow's runs and the source runs, their
+// attempts and their artifacts.
 type githubFake struct {
 	t   *testing.T
 	srv *httptest.Server
-	// run and artifact are GitHub's answers each fake run and artifact starts from.
+	// run and artifact are GitHub's answers each fake upload run and artifact starts from.
 	run, artifact map[string]any
 
 	mu         sync.Mutex
 	nextID     int64
 	uploads    []map[string]any
+	sources    map[int64]*sourceRun
 	artifacts  map[int64][]map[string]any
 	dispatches []string
 	outcome    func(run, attempt string) (polls int, conclusion string)
@@ -107,11 +121,11 @@ type githubFake struct {
 func newGitHub(t *testing.T) *githubFake {
 	t.Setenv("GITHUB_TOKEN", githubToken)
 	g := &githubFake{
-		t:         t,
-		run:       jsonFile(t, "github", "workflow-runs-cancelled.json")["workflow_runs"].([]any)[0].(map[string]any),
-		artifact:  jsonFile(t, "github", "run-pull-request-artifacts.json")["artifacts"].([]any)[0].(map[string]any),
-		nextID:    9000,
-		artifacts: map[int64][]map[string]any{}, polls: map[int64]int{}, ending: map[int64]uploadEnd{},
+		t:        t,
+		run:      jsonFile(t, "github", "workflow-runs-cancelled.json")["workflow_runs"].([]any)[0].(map[string]any),
+		artifact: jsonFile(t, "github", "run-pull-request-artifacts.json")["artifacts"].([]any)[0].(map[string]any),
+		nextID:   9000,
+		sources:  map[int64]*sourceRun{}, artifacts: map[int64][]map[string]any{}, polls: map[int64]int{}, ending: map[int64]uploadEnd{},
 	}
 	g.srv = httptest.NewServer(g)
 	t.Cleanup(g.srv.Close)
@@ -140,6 +154,9 @@ func (g *githubFake) addUploadLocked(spec uploadSpec) int64 {
 	run["name"] = "Cache upload"
 	run["path"] = ".github/workflows/cache-upload.yaml"
 	run["display_title"] = fmt.Sprintf("cache upload of run %d attempt %d", spec.source, spec.attempt)
+	if spec.title != "" {
+		run["display_title"] = spec.title
+	}
 	run["event"] = spec.event
 	run["head_branch"] = spec.branch
 	run["status"] = spec.status
@@ -171,7 +188,11 @@ func (g *githubFake) addMember(run int64, name string, created time.Time, expire
 	g.artifacts[run] = append(g.artifacts[run], a)
 }
 
-var artifactsPath = regexp.MustCompile(`^/repos/` + testRepo + `/actions/runs/([0-9]+)/artifacts$`)
+var (
+	artifactsPath  = regexp.MustCompile(`^/repos/` + testRepo + `/actions/runs/([0-9]+)/artifacts$`)
+	sourcePath     = regexp.MustCompile(`^/repos/` + testRepo + `/actions/runs/([0-9]+)$`)
+	sourceAttempts = regexp.MustCompile(`^/repos/` + testRepo + `/actions/runs/([0-9]+)/attempts/([0-9]+)$`)
+)
 
 func (g *githubFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
@@ -191,10 +212,51 @@ func (g *githubFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		all := g.artifacts[id]
 		from, to := g.page(r, len(all))
 		answer(w, map[string]any{"total_count": len(all), "artifacts": append([]map[string]any{}, all[from:to]...)})
+	case r.Method == http.MethodGet && sourcePath.MatchString(r.URL.Path):
+		id, _ := strconv.ParseInt(sourcePath.FindStringSubmatch(r.URL.Path)[1], 10, 64)
+		g.serveSource(w, id, 0)
+	case r.Method == http.MethodGet && sourceAttempts.MatchString(r.URL.Path):
+		m := sourceAttempts.FindStringSubmatch(r.URL.Path)
+		id, _ := strconv.ParseInt(m[1], 10, 64)
+		attempt, _ := strconv.Atoi(m[2])
+		g.serveSource(w, id, attempt)
 	default:
 		g.t.Errorf("unexpected GitHub request %s %s", r.Method, r.URL.RequestURI())
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+// serveSource answers the source run id, or its attempt where attempt is not 0, as GitHub answers
+// it, and GitHub's own 404 for a run or an attempt it does not have.
+func (g *githubFake) serveSource(w http.ResponseWriter, id int64, attempt int) {
+	s, ok := g.sources[id]
+	if !ok || attempt > s.attempts {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusNotFound)
+		data, _ := os.ReadFile(testdata("github", "run-pull-request-attempt-3.json"))
+		_, _ = w.Write(data)
+		return
+	}
+	file, n := "run-pull-request.json", s.attempts
+	if attempt > 0 {
+		file, n = "run-pull-request-attempt-1.json", attempt
+	}
+	run := clone(g.t, jsonFile(g.t, "github", file))
+	run["id"] = float64(id)
+	run["run_attempt"] = float64(n)
+	run["path"] = s.path
+	run["status"], run["conclusion"] = "completed", "failure"
+	if s.open && n == s.attempts {
+		run["status"], run["conclusion"] = "in_progress", nil
+	}
+	if s.fork {
+		head := clone(g.t, run["repository"].(map[string]any))
+		head["id"] = float64(1470000001)
+		head["full_name"] = "a-contributor/legion"
+		head["fork"] = true
+		run["head_repository"] = head
+	}
+	answer(w, run)
 }
 
 func answer(w http.ResponseWriter, v any) {
@@ -214,7 +276,7 @@ func (g *githubFake) page(r *http.Request, n int) (from, to int) {
 }
 
 // serveDispatch answers a dispatch of the upload workflow as GitHub does (204, no body) and starts
-// the run it asks for.
+// the run it asks for, on the branch its full ref names.
 func (g *githubFake) serveDispatch(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	g.dispatches = append(g.dispatches, string(body))
@@ -222,14 +284,18 @@ func (g *githubFake) serveDispatch(w http.ResponseWriter, r *http.Request) {
 		Ref    string            `json:"ref"`
 		Inputs map[string]string `json:"inputs"`
 	}
-	if err := json.Unmarshal(body, &d); err != nil || d.Ref == "" {
-		g.t.Errorf("the dispatch's body %s is no dispatch: %v", body, err)
+	branch, full := "", false
+	if err := json.Unmarshal(body, &d); err == nil {
+		branch, full = strings.CutPrefix(d.Ref, "refs/heads/")
+	}
+	if !full || branch == "" {
+		g.t.Errorf("the dispatch's body %s names no branch's full ref", body)
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		return
 	}
 	source, _ := strconv.ParseInt(d.Inputs["run_id"], 10, 64)
 	attempt, _ := strconv.Atoi(d.Inputs["attempt"])
-	id := g.addUploadLocked(uploadSpec{source: source, attempt: attempt, event: "workflow_dispatch", status: "queued", branch: d.Ref, created: time.Now()})
+	id := g.addUploadLocked(uploadSpec{source: source, attempt: attempt, event: "workflow_dispatch", status: "queued", branch: branch, created: time.Now()})
 	polls, conclusion := 1, "success"
 	if g.outcome != nil {
 		polls, conclusion = g.outcome(d.Inputs["run_id"], d.Inputs["attempt"])
@@ -346,9 +412,10 @@ func (g *githubFake) sweep(extra ...string) result {
 }
 
 // source adds the results and cache artifacts of a ci.yaml run's attempt that a failed upload
-// names: unexpired unless said.
+// names, unexpired unless said, and makes the run one of the repository's own with that attempt.
 func (g *githubFake) source(run int64, attempt int, results, cache string) {
 	g.t.Helper()
+	g.sourceRun(run, sourceRun{attempts: attempt})
 	created := time.Now().Add(-2 * time.Hour)
 	suffix := fmt.Sprintf("shard-x64-0-ci-0000-%d", attempt)
 	for _, m := range []struct{ prefix, state string }{{github.ResultsPrefix, results}, {github.CachePrefix, cache}} {
@@ -356,6 +423,20 @@ func (g *githubFake) source(run int64, attempt int, results, cache string) {
 			g.addMember(run, m.prefix+suffix, created, m.state == "expired")
 		}
 	}
+}
+
+// sourceRun makes run a run GitHub has, as spec says, a run of ci.yaml where spec names no file;
+// it keeps the most attempts any call gives.
+func (g *githubFake) sourceRun(run int64, spec sourceRun) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if spec.path == "" {
+		spec.path = github.CIWorkflow
+	}
+	if have, ok := g.sources[run]; ok && have.attempts > spec.attempts {
+		spec.attempts = have.attempts
+	}
+	g.sources[run] = &spec
 }
 
 // Every failed, cancelled, timed-out and startup-failed upload of the last 90 days whose source
@@ -450,7 +531,8 @@ func TestSweepDispatchesAndWaitsWithinItsLimit(t *testing.T) {
 	})
 }
 
-// The dispatch names main and the run and the attempt, and nothing else.
+// The dispatch names main's full ref, refs/heads/main, which no tag named main can stand for, and
+// the run and the attempt, and nothing else.
 func TestSweepDispatchesOnlyTheRunAndTheAttempt(t *testing.T) {
 	g := newGitHub(t)
 	g.source(631, 2, "unexpired", "unexpired")
@@ -464,7 +546,7 @@ func TestSweepDispatchesOnlyTheRunAndTheAttempt(t *testing.T) {
 	if err := json.Unmarshal([]byte(dispatches[0]), &got); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]any{"ref": "main", "inputs": map[string]any{"run_id": "631", "attempt": "2"}}
+	want := map[string]any{"ref": "refs/heads/main", "inputs": map[string]any{"run_id": "631", "attempt": "2"}}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("the dispatch is %v, want %v", got, want)
 	}
@@ -529,5 +611,98 @@ func TestSweepChecksBothArtifactRetentionStates(t *testing.T) {
 		"run 672 attempt 1: its results artifacts have expired")
 	if got := g.dispatched(t); !slices.Equal(got, []string{"671/1"}) {
 		t.Errorf("the sweep dispatched %v, want 671/1 alone", got)
+	}
+}
+
+// The sweep never dispatches an input the upload refuses whole, so a refusal costs no repeated
+// runs: a run GitHub does not have, another workflow's run, a fork's run and an attempt the run
+// does not have are each named once and left, and an attempt that has not ended is left for a
+// later sweep, though each keeps an unexpired results artifact. None is a failure of the sweep.
+func TestSweepNeverDispatchesAnInputTheUploadRefuses(t *testing.T) {
+	g := newGitHub(t)
+	ago := time.Now().Add(-time.Hour)
+	g.sourceRun(691, sourceRun{attempts: 1, fork: true})
+	g.sourceRun(692, sourceRun{attempts: 1})
+	g.sourceRun(694, sourceRun{attempts: 1, path: ".github/workflows/large-pr-label.yaml"})
+	g.sourceRun(695, sourceRun{attempts: 1, open: true})
+	g.source(696, 1, "unexpired", "unexpired")
+	for _, s := range []struct {
+		run     int64
+		attempt int
+	}{{691, 1}, {692, 3}, {693, 1}, {694, 1}, {695, 1}, {696, 1}} {
+		if s.run != 696 {
+			g.addMember(s.run, fmt.Sprintf("%sshard-x64-0-ci-0000-%d", github.ResultsPrefix, s.attempt), ago, false)
+		}
+		g.addUpload(uploadSpec{source: s.run, attempt: s.attempt, status: "completed", conclusion: "failure", created: ago})
+		g.addUpload(uploadSpec{source: s.run, attempt: s.attempt, status: "completed", conclusion: "failure", created: ago.Add(time.Minute)})
+	}
+	r := g.sweep()
+	r.require(t, 0, "brought 1 uploads to the bucket")
+	if got := g.dispatched(t); !slices.Equal(got, []string{"696/1"}) {
+		t.Errorf("the sweep dispatched %v, want 696/1 alone", got)
+	}
+	for _, line := range []string{
+		"run 691 attempt 1: run 691 is a fork's run (head repository a-contributor/legion), of which the upload copies nothing: never dispatched",
+		"run 692 attempt 3: run 692 has no attempt 3: never dispatched",
+		"run 693 attempt 1: GitHub has no run 693: never dispatched",
+		"run 694 attempt 1: run 694 is a run of .github/workflows/large-pr-label.yaml, and the upload takes runs of .github/workflows/ci.yaml alone: never dispatched",
+		"run 695 attempt 1: the attempt is in_progress, not completed: left for a later sweep",
+	} {
+		if n := strings.Count(r.out, line); n != 1 {
+			t.Errorf("the sweep's log names %q %d times, want once:\n%s", line, n, r.out)
+		}
+	}
+}
+
+// A failed upload run whose title names no run and attempt, as every one would after a change of
+// the upload's run-name the sweep does not read, fails the sweep, named, after the sweep brought
+// the uploads it can name.
+func TestSweepFailsOnAFailedUploadItCannotIdentify(t *testing.T) {
+	g := newGitHub(t)
+	ago := time.Now().Add(-time.Hour)
+	unnamed := g.addUpload(uploadSpec{title: "cache upload of run 7 attempt one", status: "completed", conclusion: "failure", created: ago})
+	r := g.sweep()
+	r.require(t, 1, fmt.Sprintf("upload run %d (failure) is titled %q, which names no run and attempt", unnamed, "cache upload of run 7 attempt one"))
+
+	g.source(701, 1, "unexpired", "unexpired")
+	g.addUpload(uploadSpec{source: 701, attempt: 1, status: "completed", conclusion: "timed_out", created: ago})
+	r = g.sweep()
+	r.require(t, 1, "1 failed upload run(s) name no run and attempt", fmt.Sprintf("upload run %d (failure)", unnamed))
+	if got := g.dispatched(t); !slices.Equal(got, []string{"701/1"}) {
+		t.Errorf("the sweep dispatched %v, want 701/1", got)
+	}
+}
+
+// The upload workflow's run-name is the title the sweep reads its source from: each expression of
+// it, the run's id and its attempt under either event, put in its place, gives source.title(),
+// which parseTitle reads back.
+func TestTheUploadsRunNameIsTheTitleTheSweepReads(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".github", "workflows", "cache-upload.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runName string
+	for _, line := range strings.Split(string(data), "\n") {
+		if v, ok := strings.CutPrefix(line, "run-name: "); ok {
+			runName = v
+		}
+	}
+	exprs := regexp.MustCompile(`\$\{\{([^}]*)\}\}`)
+	got := exprs.FindAllStringSubmatch(runName, -1)
+	if len(got) != 2 || strings.TrimSpace(got[0][1]) != "github.event.workflow_run.id || inputs.run_id" || strings.TrimSpace(got[1][1]) != "github.event.workflow_run.run_attempt || inputs.attempt" {
+		t.Fatalf("cache-upload.yaml's run-name is %q, want the run's id and then its attempt, each of either event", runName)
+	}
+	want := source{run: 47573041552, attempt: 3}
+	values := []string{strconv.FormatInt(want.run, 10), strconv.Itoa(want.attempt)}
+	i := 0
+	title := exprs.ReplaceAllStringFunc(runName, func(string) string {
+		i++
+		return values[i-1]
+	})
+	if title != want.title() {
+		t.Errorf("cache-upload.yaml's run-name gives %q, and the sweep reads %q", title, want.title())
+	}
+	if s, ok := parseTitle(title); !ok || s != want {
+		t.Errorf("parseTitle(%q) = %v, %v, want %v", title, s, ok, want)
 	}
 }

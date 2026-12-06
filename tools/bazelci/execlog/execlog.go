@@ -40,7 +40,7 @@
 //
 // # The input key
 //
-// InputKey is the key of dispatch://INFRA-7799/spec ("The input key"), encoded as
+// InputKey is a key of a spawn's inputs that runs of different kinds compute alike, encoded as
 // legion-input-key/v1. It is the lower-case hex SHA-256 of these bytes, where "a length" is an
 // unsigned 64-bit big-endian integer and "a string" is its length then its UTF-8 bytes:
 //

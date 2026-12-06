@@ -17,7 +17,7 @@ const (
 
 // row is one index row (bucket.Namespace.IndexRow): an executed test spawn of one attempt of a
 // run, the daily comparison's way from an input key to the action digests earlier runs computed
-// for it (dispatch://INFRA-7803 spec, "Failed digests and the index").
+// for it.
 type row struct {
 	Schema   int    `json:"schema_version"`
 	InputKey string `json:"input_key"`

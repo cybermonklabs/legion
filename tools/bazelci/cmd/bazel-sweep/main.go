@@ -3,7 +3,8 @@
 // reads and dispatches through GitHub's REST API alone and imports no client of the bucket, which
 // the sweep's job would otherwise build every ten minutes.
 //
-// Exit codes: 0 done, 1 a failure (an upload the sweep could not bring), 2 a usage error.
+// Exit codes: 0 done, 1 a failure (an upload the sweep could not bring, or a failed upload run
+// whose title names no source), 2 a usage error.
 package main
 
 import (

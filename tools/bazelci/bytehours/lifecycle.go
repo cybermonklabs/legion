@@ -11,8 +11,7 @@ import (
 	"time"
 )
 
-// SpecLifecycle is the bucket's lifecycle configuration as dispatch://INFRA-7803's spec gives it
-// ("The bucket in the owner's AWS account", step 2), the file the owner hands
+// SpecLifecycle is the bucket's lifecycle configuration, the file the bucket's owner hands
 // `aws s3api put-bucket-lifecycle-configuration --lifecycle-configuration file://lifecycle.json`.
 //
 //go:embed lifecycle.json
@@ -78,11 +77,10 @@ type lifecycleRule struct {
 
 // lifecycleFilter is a rule's Filter. Of its size keys, the reader models ObjectSizeGreaterThan
 // and refuses ObjectSizeLessThan: the bucket's applied rules carry "ObjectSizeGreaterThan": 0
-// inside each Filter.And, which the AWS provider of the owner's stack adds to the spec's rules
-// (dispatch://INFRA-7803 spec, "The bucket in the owner's AWS account"), and
-// get-bucket-lifecycle-configuration answers them so. That key keeps a rule from expiring an
-// object of 0 bytes, so refusing it would refuse the bucket's own configuration, and dropping it
-// would expire what S3 keeps; no rule here limits an object's largest size.
+// inside each Filter.And, which the AWS provider of the owner's stack adds to lifecycle.json's
+// rules, and get-bucket-lifecycle-configuration answers them so. That key keeps a rule from
+// expiring an object of 0 bytes, so refusing it would refuse the bucket's own configuration, and
+// dropping it would expire what S3 keeps; no rule here limits an object's largest size.
 type lifecycleFilter struct {
 	Prefix *string `json:"Prefix"`
 	Tag    *tag    `json:"Tag"`
@@ -214,8 +212,8 @@ func (r Rule) matches(key string, size int64, tags map[string]string) bool {
 // UTC, as S3 computes it (https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html,
 // "Days"); a time that is already midnight stays. Where several rules match, the earliest
 // expiration wins, since S3 applies the least costly action. It answers false where no rule
-// matches: an object with no tag, such as a failure entry, matches none of the spec's rules, and
-// an object of 0 bytes none of the applied rules, whose filters hold ObjectSizeGreaterThan 0.
+// matches: an object with no tag, such as a failure entry, matches none of lifecycle.json's rules,
+// and an object of 0 bytes none of the applied rules, whose filters hold ObjectSizeGreaterThan 0.
 func Expiry(rules []Rule, key string, size int64, tags map[string]string, created time.Time) (time.Time, bool) {
 	var at time.Time
 	found := false

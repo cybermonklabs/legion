@@ -5,11 +5,12 @@
 // until its expiration time, its creation plus the rule's days rounded up to the next midnight
 // UTC (Expiry), because S3 charges no storage after that time, however late it removes the object
 // (https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-expire-general-considerations.html).
-// The bucket keeps no versions (the spec's setup), so an overwrite ends the object it replaces.
+// The bucket keeps no versions (its versioning is off), so an overwrite ends the object it
+// replaces.
 //
-// It reads three things (dispatch://INFRA-7803 spec, R10): the objects the bucket held at the
-// window's start (a listing, each object with its tags), the writes of the window (the upload
-// jobs' request records, tools/bazelci/s3record), and the objects it held at the window's end. The
+// It reads three things: the objects the bucket held at the window's start (a listing, each
+// object with its tags), the writes of the window (the upload jobs' request records,
+// tools/bazelci/s3record), and the objects it held at the window's end. The
 // end listing fills what the records lack: an object it holds that no write gives was written by a
 // job whose record is gone (Unrecorded), and an object that is live at the end by the writes and
 // the rules but that it lacks was deleted by something no record holds (Unexplained), and counts

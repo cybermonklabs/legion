@@ -523,14 +523,14 @@ func TestExpandNestedInputSets(t *testing.T) {
 	}
 }
 
-// control is one pair of structured inputs from the plan's table of key controls.
+// control is one pair of structured inputs from the table of the key's controls.
 type control struct {
 	name          string
 	first, second execlog.KeyParts
-	// firstKey and secondKey are the SHA-256 values of the plan's table, except for an input with
-	// an environment entry: its value enters the key as its SHA-256
-	// (dispatch://INFRA-7803/comment/405ba473-35af-494e-b926-f83257a1a534), so (MODE, x) keys to
-	// envModeX in place of the plan's f1a809746ad8427863a567dd3a24f84d790b2be14ebb6cbced8b2940860276d1.
+	// firstKey and secondKey are the SHA-256 values of the table, except for an input with an
+	// environment entry: its value enters the key as its SHA-256, so the key's form holds no raw
+	// value, and (MODE, x) keys to envModeX in place of
+	// f1a809746ad8427863a567dd3a24f84d790b2be14ebb6cbced8b2940860276d1, the key of its raw value.
 	firstKey, secondKey string
 	equal               bool
 }
@@ -559,8 +559,8 @@ func TestInputKeyGolden(t *testing.T) {
 			first:    execlog.KeyParts{Args: []string{"runner"}, Platform: []execlog.Property{{Name: "k", Value: "v\x00" + empty}}},
 			second:   execlog.KeyParts{Args: []string{"runner"}, Inputs: []execlog.Input{{Kind: execlog.InputFile, Path: "k=v", Digest: &execlog.Digest{Hash: empty}}}},
 			firstKey: "713685a8827c379e498cc4a9952d85f83793d17b6fc40e3b0c21398fd2293b2a",
-			// The plan's 64e4b6f9212dcd584aa58c1cac17f1e1cff8943e0b5626175cfbe12fb97a6161 before an input
-			// record carried its kind.
+			// An input record without its kind keys this one to
+			// 64e4b6f9212dcd584aa58c1cac17f1e1cff8943e0b5626175cfbe12fb97a6161.
 			secondKey: "b18e0e70283bbb58d745d49756cde83272bfa35a0b2221fd31a13d60e59c0e61",
 		},
 		{
@@ -602,14 +602,14 @@ func TestInputKeyGolden(t *testing.T) {
 				t.Fatal(err)
 			}
 			if first != c.firstKey || second != c.secondKey {
-				t.Errorf("keys %s and %s, want the plan's %s and %s", first, second, c.firstKey, c.secondKey)
+				t.Errorf("keys %s and %s, want the table's %s and %s", first, second, c.firstKey, c.secondKey)
 			}
 		})
 	}
 	// The key of each test spawn of the real logs, which every other reader of the input key must
-	// compute from the same logs (dispatch://INFRA-7799/spec, "The input key"). A spawn's key is
-	// the same in each shape that runs it with the same inputs, served or not, with or without a
-	// cache; the two attempts of the flaky test have one key, and each shard its own.
+	// compute from the same logs. A spawn's key is the same in each shape that runs it with the
+	// same inputs, served or not, with or without a cache; the two attempts of the flaky test have
+	// one key, and each shard its own.
 	const (
 		pass    = "4c61ed773506cf981b7a22d2be97be76dafed1bd13c0e6fc747cc80df79f31ba"
 		reports = "5fafcbf5ab744863e60e6e0eb193f5d444aff5b1c4e37097ab5eed90a136d6ee"
@@ -695,8 +695,8 @@ func TestInputKeySameForColdAndAudit(t *testing.T) {
 		}
 	}
 	// The served run's spawn carries the same inputs, so a key computed from it would match too;
-	// the writer computes none for a served result (INFRA-7799's table), but the equality shows
-	// the cache flags leave the spawn's inputs alone.
+	// the upload computes none for a served result, which no index row records, but the equality
+	// shows the cache flags leave the spawn's inputs alone.
 	served := readFixture(t, "remote-hit")
 	if a, b := onlyKey(t, cold, "//:pass_test"), onlyKey(t, served, "//:pass_test"); a != b {
 		t.Errorf("//:pass_test: the cold run's key %s and the remote hit's %s differ", a, b)

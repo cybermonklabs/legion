@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -18,20 +17,19 @@ import (
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 	"github.com/sjawhar/legion/tools/bazelci/bucket"
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
-// The daily comparison (dispatch://INFRA-7803 spec, R7; plan, "The daily audit mode and the
-// comparison"). A run in the daily audit mode reads no cached result, so every test runs again,
-// and each of its jobs that runs Bazel (a shard, a browser job, the lint job) ends with
-// bazel-cache daily over its own invocations' build events and compact execution logs. For each
-// test spawn it computes the input key K (execlog's), lists the index rows of K, which are the
-// executed results of earlier runs on the same inputs, takes each action digest D they name, reads
-// the entry the cache holds for D, and compares that entry's status with the status the daily
-// run's build events give the same target and shard. The audit run's spawns record no digest
-// (Bazel records none for a spawn that may neither read nor write a cache), so D comes from the
-// index. It compares with the entry and not with the newest row: after D fails, the cache refuses
-// each later pass for D, so the newest row can be a pass the cache never took.
+// The daily comparison. A run in the daily audit mode reads no cached result, so every test runs
+// again; bazel-cache daily reads the build events and compact execution logs of a job's
+// invocations of such a run, through the one reader of an invocation directory
+// (bep.ReadInvocation) and the one failure rule (analyze) the upload reads a run's artifacts by.
+// For each test spawn it computes the input key K (execlog's), lists the index rows of K, which
+// are the executed results of earlier runs on the same inputs, takes each action digest D they
+// name, reads the entry the cache holds for D, and compares that entry's status with the status
+// the failure rule gives the daily run's spawn. The audit run's spawns record no digest (Bazel
+// records none for a spawn that may neither read nor write a cache), so D comes from the index. It
+// compares with the entry and not with the newest row: after D fails, the cache refuses each later
+// pass for D, so the newest row can be a pass the cache never took.
 //
 // It prints one line for each comparison, and fails on any line but the first kind:
 //
@@ -45,8 +43,8 @@ import (
 //
 // A row of the index is no cached pass: a D with no entry is a missing comparison. A build-only
 // target has no test spawn and no comparison. It names each object through bucket.Namespace, takes
-// D from each row's name, and writes nothing: the upload job reads the same run and records a
-// failure for D where the daily run failed and the cache held a pass (upload.go, step 1).
+// D from each row's name, and writes nothing: the upload reads the same run and records a failure
+// for D where the daily run failed and the cache held a pass (upload.go, step 1).
 
 // dailyOptions are the daily comparison's flags.
 type dailyOptions struct {
@@ -65,7 +63,7 @@ func newDaily(stdout io.Writer) *cobra.Command {
 		Use:   "daily",
 		Short: "Compare each test spawn of a daily audit-mode run with the entry the cache holds for its input key",
 		Long: "Compare each test spawn of the job's invocations with the entry the cache holds for each action digest the index gives its input key, and fail on a difference or a missing comparison.\n" +
-			"EVENTS holds one directory for each invocation of the job, each with its bep.json and execution-log.binpb.zst, or is one invocation's directory itself. " +
+			"EVENTS holds one directory for each invocation of the job, or is one invocation's directory itself: a results directory (bazel-cache bundle's), or the invocation's bep.json and execution-log.binpb.zst as Bazel left them on the runner. " +
 			"AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN, which aws-actions/configure-aws-credentials sets for the reader role, sign the reads, and each request to the bucket is recorded into --request-record, as for upload.",
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -79,7 +77,7 @@ func newDaily(stdout io.Writer) *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&o.events, "events", "", "the directory of the job's invocations, each holding its bep.json and execution-log.binpb.zst")
+	f.StringVar(&o.events, "events", "", "the directory of the job's invocations, each a results directory or an invocation's bep.json and execution-log.binpb.zst")
 	o.bucket.register(cmd, "bazel-cache-daily")
 	// The namespace follows the run as the upload's does (namespaceOf): the job's own event and
 	// branch, which GitHub sets in every job.
@@ -99,13 +97,13 @@ func newDaily(stdout io.Writer) *cobra.Command {
 }
 
 // dailyTest is one test spawn of the daily run (the tries of --flaky_test_attempts are one): its
-// target, Bazel's run and shard, its input key, and its status from the build events.
+// target, Bazel's run and shard, its input key, and its status by the failure rule.
 type dailyTest struct {
 	label      string
 	run, shard int32
 	key        string
 	keyErr     error
-	// status is pass or failure, or "" where the build events give it no result.
+	// status is pass or failure, or "" where a try matches no single TestResult.
 	status string
 }
 
@@ -120,30 +118,8 @@ type dailyInvocation struct {
 	problem string
 }
 
-// dailyStatus is the status a daily run's TestResults of one target, run and shard give it, over
-// its tries: PASSED is a pass; FAILED, TIMEOUT, FLAKY, INCOMPLETE and REMOTE_FAILURE on any try
-// are a failure, so a pass on a later try is a failure, as the upload takes it; NO_STATUS,
-// FAILED_TO_BUILD, TOOL_HALTED_BEFORE_TESTING, a status this reader does not know, and no
-// TestResult at all are no result ("").
-func dailyStatus(statuses []string) string {
-	pass := len(statuses) > 0
-	for _, s := range statuses {
-		switch s {
-		case "FAILED", "TIMEOUT", "FLAKY", "INCOMPLETE", "REMOTE_FAILURE":
-			return statusFailure
-		case "PASSED":
-		default:
-			pass = false
-		}
-	}
-	if pass {
-		return statusPass
-	}
-	return ""
-}
-
 // invocationDirs answers the events directory itself where it holds bep.json, and otherwise each
-// directory in it, one for each invocation of the job (bazel-shards run keeps them so).
+// directory in it, one for each invocation of the job.
 func invocationDirs(events string) ([]string, error) {
 	if _, err := os.Stat(filepath.Join(events, "bep.json")); err == nil {
 		return []string{events}, nil
@@ -164,76 +140,36 @@ func invocationDirs(events string) ([]string, error) {
 	return dirs, nil
 }
 
-// readDailyInvocation reads one invocation's build events and compact log. A log cut short, or
-// a pair of two invocations, is a problem: its tests would go uncompared, unsaid.
+// readDailyInvocation reads one invocation directory through the one reader, which refuses a log
+// cut short and a pair of two invocations, and judges each test spawn by the one failure rule, so
+// a test the upload records as a failure, a Playwright row that failed and passed on its retry
+// included, is a failure here too.
 func readDailyInvocation(dir string) *dailyInvocation {
 	inv := &dailyInvocation{name: filepath.Base(dir)}
-	stream, err := bep.ReadFile(filepath.Join(dir, "bep.json"))
-	if errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(dir, "bep.json")); errors.Is(err, os.ErrNotExist) {
 		inv.problem = "it holds no bep.json"
 		return inv
 	}
+	a, err := bep.ReadInvocation(dir)
 	if err != nil {
 		inv.problem = err.Error()
 		return inv
 	}
-	log, err := execlog.ReadFile(filepath.Join(dir, "execution-log.binpb.zst"))
-	switch {
-	case err != nil:
-		inv.problem = err.Error()
-		return inv
-	case log.Cut != nil:
-		inv.problem = fmt.Sprintf("its compact log is not whole (%v), so the tests after the cut have no comparison", log.Cut)
-		return inv
-	case stream.Started == nil || log.Invocation == nil || stream.Started.UUID != log.Invocation.ID:
-		started, logged := "none", "none"
-		if stream.Started != nil {
-			started = stream.Started.UUID
-		}
-		if log.Invocation != nil {
-			logged = log.Invocation.ID
-		}
-		inv.problem = fmt.Sprintf("its bep.json is the invocation %s, and its compact log %s", started, logged)
-		return inv
-	}
-	type at struct {
-		label      string
-		run, shard int32
-	}
-	statuses := map[at][]string{}
-	tested := map[string]bool{}
-	for _, r := range stream.TestResults {
-		k := at{r.ID.Label, r.ID.Run, r.ID.Shard}
-		statuses[k] = append(statuses[k], r.Status)
-		tested[r.ID.Label] = true
-	}
-	for _, s := range stream.TestSummaries {
-		tested[s.Label] = true
-	}
 	spawned := map[string]bool{}
-	tries := map[string]bool{}
-	for i := range log.Spawns {
-		s := &log.Spawns[i]
-		if s.Mnemonic != execlog.TestRunnerMnemonic || s.IsTestXMLGeneration() {
-			continue
-		}
-		spawned[s.TargetLabel] = true
-		dir := testDir(s)
-		// The tries of --flaky_test_attempts are the same spawn, on the same inputs.
-		where := s.TargetLabel + "\x00" + dir
-		if tries[where] {
-			continue
-		}
-		tries[where] = true
-		t := &dailyTest{label: s.TargetLabel}
-		t.run, t.shard = coordinates(dir)
-		t.key, t.keyErr = log.InputKey(s)
-		t.status = dailyStatus(statuses[at{t.label, t.run, t.shard}])
-		inv.tests = append(inv.tests, t)
+	for _, g := range analyze(a).tests {
+		spawned[g.label] = true
+		inv.tests = append(inv.tests, &dailyTest{label: g.label, run: g.bazelRun, shard: g.shard, key: g.key, keyErr: g.keyErr, status: g.result()})
 	}
 	slices.SortFunc(inv.tests, func(a, b *dailyTest) int {
 		return cmp.Or(cmp.Compare(a.label, b.label), cmp.Compare(a.shard, b.shard), cmp.Compare(a.run, b.run))
 	})
+	tested := map[string]bool{}
+	for _, r := range a.Stream.TestResults {
+		tested[r.ID.Label] = true
+	}
+	for _, s := range a.Stream.TestSummaries {
+		tested[s.Label] = true
+	}
 	for label := range tested {
 		if !spawned[label] {
 			inv.untested = append(inv.untested, label)

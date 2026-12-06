@@ -19,8 +19,8 @@ import (
 // printCredentials prints the issuer, audience and expiry of a GitHub ID token the upload requests
 // for its audience (the token aws-actions/configure-aws-credentials exchanged for the writer
 // role's session is the same kind, for the same audience), and when that session's credentials
-// expire, as the action gave it (--credential-expiry), so a reader of the job's log can check the
-// writer's credential (dispatch://INFRA-7803 spec, R3). It prints no token's or key's value, and a
+// expire, as the action gave it (--credential-expiry), so a reader of the job's log can check that
+// the writer's credential expires within the hour. It prints no token's or key's value, and a
 // failure to read either is printed, not fatal: the writes do not depend on it.
 func (u *uploader) printCredentials(ctx context.Context) {
 	requestURL, requestToken := os.Getenv("ACTIONS_ID_TOKEN_REQUEST_URL"), os.Getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN")

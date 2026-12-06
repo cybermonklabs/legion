@@ -503,7 +503,7 @@ func (s *sim) run(runs []*Run, targets int) PathResult {
 		}
 	}
 	// The bucket starts empty in the replay and keeps every object it writes, so the writes are
-	// the end listing too; the spec's rules expire what they would expire in the bucket.
+	// the end listing too; the lifecycle rules expire what they would expire in the bucket.
 	end := make([]bytehours.Object, len(s.records))
 	for i, w := range s.records {
 		end[i] = bytehours.Object{Key: w.Key, Size: w.Size, Created: w.Time, Tags: w.Tags}
@@ -656,7 +656,7 @@ func (s *sim) pick(e *event) {
 // adds no output to download under MINIMAL; shouldDownloadOutput is true only for the outputs of
 // --remote_download_regex, which CI sets to .*testlogs/.*, tools/bazelci/testdata/README.md). A
 // spawn that runs on the runner first fetches each input a served spawn made. A merge-group
-// build's upload writes every executed entry; a pull-request run's, its tests' alone (R3).
+// build's upload writes every executed entry; a pull-request run's, its tests' alone.
 func (s *sim) build(rs *runState, j *jobRun, t float64) {
 	keys := s.runKeys(rs)
 	jc, c := s.out.Jobs[j.job.Name], &s.out.Cost
@@ -794,13 +794,13 @@ func (s *sim) storeBuild(ck cacheKey, b int32, at float64) {
 	s.record(ck, actionResultBytes, blobBytes, at)
 }
 
-// passTags are the tags the upload sets on each object of a pass (the spec's lifecycle rules
+// passTags are the tags the upload sets on each object of a pass (the bucket's lifecycle rules
 // expire an object only where it carries them).
 var passTags = map[string]string{"legion-expire": "yes"}
 
 // record is one entry's write for the storage meter: the replay's simulated writes stand in for
 // the upload jobs' write records. An entry is two objects, its ActionResults under ac/ and its
-// blobs under cas/, each tagged as the upload tags a pass, so the spec's rules expire them as
+// blobs under cas/, each tagged as the upload tags a pass, so the bucket's rules expire them as
 // they would expire them in the bucket.
 func (s *sim) record(ck cacheKey, acBytes, blobBytes int64, at float64) {
 	when := fromSeconds(at)

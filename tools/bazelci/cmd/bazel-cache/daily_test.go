@@ -133,7 +133,7 @@ func TestDailyDifferenceAgainstCachedFailure(t *testing.T) {
 }
 
 // The cache holds a pass for D, and the daily run fails on D's inputs: a difference. The daily
-// comparison reads and writes nothing else: the upload records the failure (R7, R5).
+// comparison reads and writes nothing else: the upload records the failure.
 func TestDailyDifferenceAgainstCachedPass(t *testing.T) {
 	h := newHarness(t)
 	flipRun(t, h, 611, "flip-pass", 1).require(t, 0)
@@ -241,10 +241,11 @@ func TestDailyTwoDigestsForOneKey(t *testing.T) {
 	)
 }
 
-// A test the daily run gives no result to compare is a missing comparison: a spawn whose result
-// has no status (NO_STATUS, as a TestResult Bazel writes with none), and a target the build events
-// name as tested whose test never ran in the invocation (here Bazel's persistent action cache
-// served each one, a real capture: no test spawn, so no key).
+// A test the daily run fails by the one failure rule is a failure, though Bazel's own status of it
+// is no failure: a TestResult with no status (NO_STATUS, as a TestResult Bazel writes with none),
+// which the upload records as a failure too. A target the build events name as tested whose test
+// never ran in the invocation (here Bazel's persistent action cache served each one, a real
+// capture: no test spawn, so no key) has no daily result, a missing comparison.
 func TestDailyNoDailyResult(t *testing.T) {
 	t.Run("no status", func(t *testing.T) {
 		h := newHarness(t)
@@ -273,7 +274,7 @@ func TestDailyNoDailyResult(t *testing.T) {
 		r := h.daily(events)
 		r.require(t, 1)
 		r.requireComparisons(t,
-			"missing comparison //:pass_test: no daily result",
+			"difference //:pass_test shard 1: daily failure, cached pass for "+digestOf(t, artifacts, "executed", "//:pass_test"),
 			"same //:reports_test shard 1: daily pass, cached pass for "+digestOf(t, artifacts, "executed", "//:reports_test"),
 			"same @@ext+//:ext_test shard 1: daily pass, cached pass for "+digestOf(t, artifacts, "executed", "@@ext+//:ext_test"),
 		)
@@ -293,8 +294,54 @@ func TestDailyNoDailyResult(t *testing.T) {
 	})
 }
 
-// A build-only target has no test spawn and no comparison (R7 compares test spawns), though the
-// bucket holds its entry: uploads/build's genrule //:gen beside //:pass_test.
+// A browser row that failed and passed on its Playwright retry, inside one Bazel try that exited
+// 0 and that Bazel records as PASSED, is a failure in the daily comparison as in the upload, which
+// records a failure for its digest: the two agree.
+func TestDailyTakesAPlaywrightRetryAsAFailure(t *testing.T) {
+	h := newHarness(t)
+	uploadRun(t, h, 661, uploads, "browser-retry").require(t, 0)
+	d := digestOf(t, uploads, "browser-retry", "//:browser_retry_test")
+	h.requireFailure(bucket.Shared.AC(d))
+	r := h.daily(testdata(uploads, "browser-retry", "results"))
+	r.require(t, 0, "no difference")
+	r.requireComparisons(t, "same //:browser_retry_test shard 1: daily failure, cached failure for "+d)
+}
+
+// An invocation whose compact log is cut short, or whose two files are of two invocations, has no
+// comparison, named, and fails the run: its tests after the cut would go uncompared, unsaid.
+func TestDailyRefusesACutLogAndTwoInvocations(t *testing.T) {
+	h := newHarness(t)
+	events := t.TempDir()
+	nativePair(t, filepath.Join(events, "cut"), testdata("bazel", "cold", "bep.json"), testdata("bazel", "cut", "execution-log.binpb.zst"))
+	nativePair(t, filepath.Join(events, "two"), testdata("bazel", "cold", "bep.json"), testdata("bazel", "remote-hit", "execution-log.binpb.zst"))
+	r := h.daily(events)
+	r.require(t, 1, "differences: 0, missing comparisons: 2",
+		"missing comparison of the invocation cut: ", "so the pair misses each spawn after it",
+		"missing comparison of the invocation two: ", "they are two invocations")
+	if reqs := h.fake.Requests(); len(reqs) != 0 {
+		t.Errorf("the bucket got %d requests for invocations it cannot read", len(reqs))
+	}
+}
+
+// nativePair puts an invocation's two native files, copies of bep and log, in dir.
+func nativePair(t *testing.T, dir, bep, log string) {
+	t.Helper()
+	for src, name := range map[string]string{bep: "bep.json", log: "execution-log.binpb.zst"} {
+		data, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A build-only target has no test spawn and no comparison, though the bucket holds its entry:
+// uploads/build's genrule //:gen beside //:pass_test.
 func TestDailyComparesNoBuildOnlyTarget(t *testing.T) {
 	h := newHarness(t)
 	uploadRun(t, h, 681, uploads, "build").require(t, 0)
@@ -308,7 +355,7 @@ func TestDailyComparesNoBuildOnlyTarget(t *testing.T) {
 }
 
 // A drill's dispatched audit run of a scratch/ branch compares within the scratch/ namespace, which
-// only dispatched runs of scratch/ branches write; a run on main reads the shared one (R3, R7).
+// only dispatched runs of scratch/ branches write; a run on main reads the shared one.
 func TestDailyReadsTheScratchNamespaceOfAScratchDispatch(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 691, event: "workflow_dispatch", branch: "scratch/cache-flaky", attempts: oneAttempt("success")})

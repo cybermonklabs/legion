@@ -72,8 +72,10 @@ func (l *Logs) Add(log *execlog.Log) {
 			rec := spawnRec{id: id, label: s.TargetLabel, test: s.Mnemonic == execlog.TestRunnerMnemonic, shard: 1}
 			for _, o := range s.Outputs {
 				if m := shardPath.FindStringSubmatch(o); m != nil {
-					n, _ := strconv.Atoi(m[1])
-					rec.shard = int32(n)
+					// Parsed to 32 bits, so a number past an int32 is refused rather than cut short.
+					if n, err := strconv.ParseInt(m[1], 10, 32); err == nil {
+						rec.shard = int32(n)
+					}
 				}
 			}
 			seen := map[string]bool{}

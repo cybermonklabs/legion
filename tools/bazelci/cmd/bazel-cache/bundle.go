@@ -12,15 +12,19 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
-// bundle exposes bep.Bundle, the collector each CI job runs after each invocation: it writes the
-// invocation's results/ and cache/ directories, which the job uploads as
+// bundle exposes bep.Bundle, the collector of one invocation after it ended: it reads the
+// invocation's build events, its compact log, the reports its TestResults reference and the
+// job's disk cache, and writes its results/ and cache/ directories, which a job uploads as
 // bazel-results-<job>-<invocation>-<attempt> and bazel-cache-<job>-<invocation>-<attempt>.
 // The origin's GitHub fields default to the job's own variables.
 func newBundle(stdout io.Writer) *cobra.Command {
 	var in bep.BundleInput
-	envInt := func(name string) int64 {
-		n, _ := strconv.ParseInt(os.Getenv(name), 10, 64)
-		return n
+	// The job's run id and attempt, each 0 where its variable holds no whole number of its type:
+	// the attempt is parsed to an int's own size, so no value is cut short.
+	runID, _ := strconv.ParseInt(os.Getenv("GITHUB_RUN_ID"), 10, 64)
+	attempt, err := strconv.Atoi(os.Getenv("GITHUB_RUN_ATTEMPT"))
+	if err != nil {
+		attempt = 0
 	}
 	// The flags a bundle needs, in the order cobra names missing flags.
 	required := []string{"architecture", "bep", "cache", "command", "exec-log", "invocation", "job", "results"}
@@ -62,8 +66,8 @@ func newBundle(stdout io.Writer) *cobra.Command {
 	f.StringVar(&in.Origin.Repository, "repository", os.Getenv("GITHUB_REPOSITORY"), "the repository (owner/name)")
 	f.StringVar(&in.Origin.HeadSHA, "head-sha", os.Getenv("GITHUB_SHA"), "the commit the job tested")
 	f.StringVar(&in.Origin.Event, "event", os.Getenv("GITHUB_EVENT_NAME"), "the run's event")
-	f.Int64Var(&in.Origin.RunID, "run-id", envInt("GITHUB_RUN_ID"), "the run's id")
-	f.IntVar(&in.Origin.Attempt, "attempt", int(envInt("GITHUB_RUN_ATTEMPT")), "the run's attempt")
+	f.Int64Var(&in.Origin.RunID, "run-id", runID, "the run's id")
+	f.IntVar(&in.Origin.Attempt, "attempt", attempt, "the run's attempt")
 	f.StringVar(&in.Origin.Job, "job", "", "the job token: the job and its matrix identity (shard-x64-0)")
 	f.StringVar(&in.Origin.Invocation, "invocation", "", "the invocation token: the configuration group and the command's ordinal (ci-0000)")
 	f.StringVar(&in.Origin.Architecture, "architecture", "", "the runner's architecture (x64, arm64)")

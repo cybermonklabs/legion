@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// quantile is union_reach.py's q: the element at index min(n-1, int(p*n)) of the sorted values.
+// quantile is the element at index min(n-1, int(p*n)) of the sorted values.
 func quantile(values []float64, p float64) float64 {
 	if len(values) == 0 {
 		return 0
@@ -91,7 +91,7 @@ func (r *Result) Print(w io.Writer, g *Graph) {
 	fmt.Fprintf(w, "requested targets %d, %d of them with no time in the build events (build-only targets and tests no stream ran)\n", len(r.Targets), r.Untimed)
 	fmt.Fprintln(w)
 
-	fmt.Fprintf(w, "R10 runner-minutes per merged change (over %d merged changes):\n", r.Merged)
+	fmt.Fprintf(w, "runner-minutes per merged change (over %d merged changes):\n", r.Merged)
 	for _, p := range []writePath{pathCold, pathUpload, pathPerTest} {
 		fmt.Fprintf(w, "  %-34s %8.1f\n", pathLabel(p), r.RunnerMinutesPerMerged(p))
 	}
@@ -101,27 +101,27 @@ func (r *Result) Print(w io.Writer, g *Graph) {
 	fmt.Fprintln(w)
 
 	up, pt := r.Paths[pathUpload].RanAgainShares(), r.Paths[pathPerTest].RanAgainShares()
-	fmt.Fprintf(w, "R10 share of a merge-group build's test seconds run again although a build ahead ran the same target with the same inputs (%d builds that ran to their end):\n", len(up))
+	fmt.Fprintf(w, "share of a merge-group build's test seconds run again although a build ahead ran the same target with the same inputs (%d builds that ran to their end):\n", len(up))
 	fmt.Fprintf(w, "  %-34s %6s %6s\n", "", "p50", "p90")
 	fmt.Fprintf(w, "  %-34s %6.3f %6.3f\n", pathUpload.String(), quantile(up, .5), quantile(up, .9))
 	fmt.Fprintf(w, "  %-34s %6.3f %6.3f\n", pathPerTest.String(), quantile(pt, .5), quantile(pt, .9))
 	d50, d90 := 100*(quantile(up, .5)-quantile(pt, .5)), 100*(quantile(up, .9)-quantile(pt, .9))
 	fmt.Fprintf(w, "  %-34s %6.1f %6.1f\n", "difference, percentage points", d50, d90)
 	if d50 >= 10 || d90 >= 10 {
-		fmt.Fprintln(w, "  a difference is 10 points or more: the architect puts the write path to the owner (R10)")
+		fmt.Fprintln(w, "  a difference is 10 points or more")
 	} else {
 		fmt.Fprintln(w, "  both differences are under 10 points")
 	}
 	fmt.Fprintln(w)
 
-	fmt.Fprintln(w, "R11 predicted wall time in minutes under the upload job (changes, then the longest shard or browser job), runs that ran to their end:")
+	fmt.Fprintln(w, "predicted wall time in minutes under the upload job (changes, then the longest shard or browser job), runs that ran to their end:")
 	fmt.Fprintf(w, "  %-14s %6s %8s %8s %14s %14s\n", "", "runs", "p50", "p90", "recorded p50", "recorded p90")
 	for _, ev := range []string{eventMergeGroup, eventPullRequest} {
 		walls, rec := r.WallMinutes(pathUpload, ev), r.recordedMinutes(ev)
 		name := strings.ReplaceAll(ev, "_", " ")
 		fmt.Fprintf(w, "  %-14s %6d %8.1f %8.1f %14.1f %14.1f\n", name, len(walls), quantile(walls, .5), quantile(walls, .9), quantile(rec, .5), quantile(rec, .9))
 		if q50, q90 := quantile(walls, .5), quantile(walls, .9); q50 > 10 || q90 > 20 {
-			fmt.Fprintf(w, "  %s exceeds R11 (10 minutes at the median, 20 at the 90th percentile)\n", name)
+			fmt.Fprintf(w, "  %s exceeds 10 minutes at the median or 20 at the 90th percentile\n", name)
 		}
 	}
 	longest := map[string]int{}
@@ -170,19 +170,19 @@ func pathLabel(p writePath) string {
 // printCost writes the cache's own cost per merged change, and the requests and bytes behind it.
 func (r *Result) printCost(w io.Writer) {
 	paths := []writePath{pathCold, pathUpload, pathPerTest}
-	fmt.Fprintf(w, "R10 the cache's own cost per merged change (over %d merged changes): storage in byte-hours, S3 requests by price class and downloaded bytes, each priced:\n", r.Merged)
+	fmt.Fprintf(w, "the cache's own cost per merged change (over %d merged changes): storage in byte-hours, S3 requests by price class and downloaded bytes, each priced:\n", r.Merged)
 	rows := make([]costRow, 0, len(paths))
 	for _, p := range paths {
 		rows = append(rows, costRow{pathLabel(p), r.CostPerMerged(p)})
 	}
 	printCostRows(w, rows)
 	printPrices(w)
-	fmt.Fprintln(w, "  storage: each entry's ActionResults (ac/) and blobs (cas/) from the upload's write, tagged as a pass, under the spec's lifecycle rules; the replay's bucket starts empty")
+	fmt.Fprintln(w, "  storage: each entry's ActionResults (ac/) and blobs (cas/) from the upload's write, tagged as a pass, under the bucket's lifecycle rules; the replay's bucket starts empty")
 	for _, p := range paths {
 		s := r.Paths[p].Storage
 		fmt.Fprintf(w, "  %s: %d objects held, %d of them expired by a rule inside the window\n", pathLabel(p), s.Objects, s.Expired)
 	}
-	fmt.Fprintln(w, "  cold: no lookup hits, and the upload job writes every executed entry; a merge-group build's upload writes every entry, a pull-request run's its tests' alone (R3); a fork's run has no remote cache and writes nothing")
+	fmt.Fprintln(w, "  cold: no lookup hits, and the upload job writes every executed entry; a merge-group build's upload writes every entry, a pull-request run's its tests' alone; a fork's run has no remote cache and writes nothing")
 	fmt.Fprintf(w, "the cache's S3 requests and downloaded bytes over the window (sizes from the compact execution logs, from a manifest where a test has no log; each ActionResult %d bytes):\n", actionResultBytes)
 	for _, js := range r.Sizes {
 		fmt.Fprintf(w, "  job %s: %d test targets sized from execution logs (%d files from manifests), %d from a manifest alone (no execution log), %d with no size; %d build spawns from the logs\n",

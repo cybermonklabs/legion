@@ -1,12 +1,11 @@
-// Command bazel-s3proxy is the local forward proxy a CI job's bazel-remote reaches the cache's S3
-// bucket through, so the job records every request it sends S3, with its method and the bytes of
-// its answer, where the request leaves the job, and a read that bazel-remote's local cache
-// answered counts nothing (dispatch://INFRA-7803 spec, R10). tools/bazelci/s3record holds the
-// proxy and the record.
+// Command bazel-s3proxy is a local forward proxy for bazel-remote's requests to the cache's S3
+// bucket: it records every request bazel-remote sends S3, with its method and the bytes of its
+// answer, where the request leaves the runner, so a read that bazel-remote's local cache answered
+// counts nothing in the reading of the cache's cost (bazel-replay costs). tools/bazelci/s3record
+// holds the proxy and the record.
 //
-// A job starts it before bazel-remote, and starts bazel-remote with HTTP_PROXY set to the
-// address it prints and with --s3.disable_ssl, so bazel-remote's requests reach it as plain HTTP
-// on the runner and leave the runner over HTTPS:
+// It takes bazel-remote's requests as plain HTTP on the runner, with HTTP_PROXY set to the address
+// it prints and bazel-remote started with --s3.disable_ssl, and sends each on over HTTPS:
 //
 //	bazel-s3proxy --endpoint s3.us-east-1.amazonaws.com --bucket "$LEGION_CACHE_BUCKET" --records <results>/s3-requests
 //

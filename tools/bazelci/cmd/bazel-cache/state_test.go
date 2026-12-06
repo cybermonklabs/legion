@@ -16,10 +16,9 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/bytehours"
 )
 
-// The state of D's entry (dispatch://INFRA-7803 plan, "The state of D's entry"): each row of the
-// table is a test here, on //:flaky_test's one digest D, whose real runs pass (flip-pass) and fail
-// (flip-fail) for D, and fail in the daily audit mode (daily-fail) with no digest and the same
-// input key.
+// The state of D's entry, a test for each sequence of writes that reaches it, on //:flaky_test's
+// one digest D, whose real runs pass (flip-pass) and fail (flip-fail) for D, and fail in the daily
+// audit mode (daily-fail) with no digest and the same input key.
 
 // flipRun uploads one fixture of //:flaky_test as attempt of a new merge-group run.
 func flipRun(t *testing.T, h *harness, id int64, name string, attempt int) result {
@@ -114,7 +113,7 @@ func rowObjects(h *harness, ns bucket.Namespace, digest string) []bucketfake.Obj
 }
 
 // pass, the lifecycle rule deletes it at 30 days: absent, and its index row stays until 45. The
-// rules are the spec's lifecycle JSON (bytehours.SpecRules), which count days from an object's
+// rules are lifecycle.json's (bytehours.SpecRules), which count days from an object's
 // creation for an object that carries legion-expire=yes.
 func TestStateLifecycleLeavesTheRow(t *testing.T) {
 	h := newHarness(t)

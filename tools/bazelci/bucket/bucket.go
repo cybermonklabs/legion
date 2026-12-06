@@ -1,15 +1,14 @@
 // Package bucket is the Bazel remote cache's bucket as the upload job writes it and the daily
 // comparison reads it: the layout of its objects, the interface the upload writes through, the
-// retries of R20 around each call, and Amazon S3's implementation of that interface (s3.go). The
+// tries around each call (retry.go), and Amazon S3's implementation of that interface (s3.go). The
 // bucket's lifecycle rules, and the one reading of when they expire an object, are
 // tools/bazelci/bytehours'. bucketfake is the stand-in every test of the upload runs against.
 //
 // # The layout
 //
-// The bucket holds two namespaces (dispatch://INFRA-7803 spec, R3): the shared one, at the root,
-// which every run but the drills' reads and writes, and the drills' own, under the prefix
-// scratch/, which only dispatched runs of scratch/ branches read and write. Each holds, under its
-// prefix:
+// The bucket holds two namespaces: the shared one, at the root, which every run but the drills'
+// reads and writes, and the drills' own, under the prefix scratch/, which only dispatched runs of
+// scratch/ branches read and write. Each holds, under its prefix:
 //
 //   - ac/<h2>/<hash>, where <h2> is the first two characters of <hash>: the action-cache entry of
 //     the action digest <hash>, an ActionResult (actionresult.go), as bazel-remote's S3 proxy
@@ -18,9 +17,9 @@
 //     wrote);
 //   - cas/<h2>/<hash>: the blob whose SHA-256 is <hash>;
 //   - index/v1/<input key>/<hash>/<run>-<attempt>-<invocation>-<shard>.json: one index row of an
-//     executed test spawn (dispatch://INFRA-7799's input key, its action digest, the status, the
-//     target and shard, the run, the attempt, the job, the invocation and the head commit), which
-//     the daily comparison lists by input key;
+//     executed test spawn (the input key execlog.InputKey computes, its action digest, the status,
+//     the target and shard, the run, the attempt, the job, the invocation and the head commit),
+//     which the daily comparison lists by input key;
 //   - uploads/<run>-<attempt>: the marker the upload of a run's attempt writes last.
 //
 // Each object the upload writes carries the metadata legion-kind (pass, failure, blob, row or
@@ -34,8 +33,10 @@
 // A failure is written over any object (Put); a pass and a blob only where no object is (Create,
 // S3's If-None-Match: *), so a pass never replaces a failure, in either order of the two writes. A
 // blob a new pass entry names that the bucket already holds is copied onto itself
-// (CopyOntoItself): the rules count days from an object's creation, and the copy is a new object,
-// so the blob outlives the entry.
+// (CopyOntoItself): the rules count days from an object's creation, and the copy is a new object.
+// In the shared namespace the blob then expires no earlier than the entry (31 days against 30);
+// under scratch/ both fall under the one 7-day rule, so a blob copied just before a midnight UTC
+// can expire a day before an entry created just after it.
 package bucket
 
 import (
@@ -76,7 +77,7 @@ const (
 )
 
 // ExpireTag is the tag key the bucket's lifecycle rules match, with the value "yes"
-// (dispatch://INFRA-7803 spec, "The bucket in the owner's AWS account").
+// (bytehours/lifecycle.json).
 const ExpireTag = "legion-expire"
 
 // Meta is what a write sets beside an object's bytes.
@@ -131,7 +132,7 @@ func File(path string) Body {
 }
 
 // Bucket is the bucket's calls that the upload and the daily comparison make. Each is one try:
-// WithRetry adds R20's tries.
+// WithRetry adds the tries.
 type Bucket interface {
 	// Attrs answers the object's attributes, or ErrNotExist.
 	Attrs(ctx context.Context, name string) (Attrs, error)

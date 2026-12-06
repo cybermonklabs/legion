@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
 func runRan(t *testing.T, args ...string) result {
@@ -26,13 +28,54 @@ func lines(out string) map[string]bool {
 	return set
 }
 
+// onRunner puts the captured shape's two native files and its testlogs where a runner holds them
+// after the invocation: the testlogs copy in a directory of the test's own and bep.json with each
+// file:// reference into Bazel's testlogs directory pointed there, so a report it names is read.
+func onRunner(t *testing.T, shape string) string {
+	t.Helper()
+	dir := t.TempDir()
+	copyDir(t, testdata("bazel", shape, "testlogs"), filepath.Join(dir, "testlogs"))
+	stream, err := bep.ReadFile(testdata("bazel", shape, "bep.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := ""
+	for _, r := range stream.TestResults {
+		for _, o := range r.Outputs {
+			if before, _, ok := strings.Cut(o.URI, "/testlogs/"); ok && root == "" {
+				root = before + "/testlogs/"
+			}
+		}
+	}
+	if root == "" {
+		t.Fatalf("bazel/%s/bep.json names no file under a testlogs directory", shape)
+	}
+	data, err := os.ReadFile(testdata("bazel", shape, "bep.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = bytes.ReplaceAll(data, []byte(root), []byte("file://"+filepath.Join(dir, "testlogs")+"/"))
+	if err := os.WriteFile(filepath.Join(dir, "bep.json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(testdata("bazel", shape, "execution-log.binpb.zst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "execution-log.binpb.zst"), log, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // The reader prints, for each target an invocation requested, ran, served or local: a test target
 // served by a remote cache (cachedRemotely) is served, one Bazel's persistent action cache served
 // (cachedLocally) is local, and any other ran; a build-only target (//:gen) ran where a spawn of it
-// executed.
+// executed. It reads a results directory, and the two native files as a runner holds them, whose
+// executed test's Playwright report it reads where the build events name it.
 func TestRanReadsServedAndRan(t *testing.T) {
 	targets := []string{"//:gen", "//:pass_test", "//:reports_test", "@@ext+//:ext_test"}
-	cold := runRan(t, testdata("bazel", "cold"))
+	cold := runRan(t, onRunner(t, "cold"))
 	cold.require(t, 0)
 	hit := runRan(t, testdata("bazel", "remote-hit"))
 	hit.require(t, 0)
@@ -62,6 +105,37 @@ func TestRanReadsServedAndRan(t *testing.T) {
 		}
 	}
 	runRan(t, t.TempDir()).require(t, 1, "bep.json")
+}
+
+// A browser row that failed and passed on its Playwright retry, inside one Bazel try that exited
+// 0 and that Bazel records as PASSED, is a failure to ran, as to the upload and the daily
+// comparison: failed, which outranks ran and is no served target.
+func TestRanTakesAPlaywrightRetryAsAFailure(t *testing.T) {
+	r := runRan(t, testdata("uploads", "browser-retry", "results"))
+	r.require(t, 0)
+	if !lines(r.out)["//:browser_retry_test failed"] {
+		t.Errorf("the browser retry's output holds no %q", "//:browser_retry_test failed")
+	}
+	list := filepath.Join(t.TempDir(), "list.txt")
+	if err := os.WriteFile(list, []byte("//:browser_retry_test\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runRan(t, "--compare", list, testdata("uploads", "browser-retry", "results")).require(t, 0, "the targets that ran are the list's 1")
+}
+
+// An invocation whose compact log is cut short, or whose two files are of two invocations, is
+// refused, named: the build-only targets after a cut would read as served.
+func TestRanRefusesACutLogAndTwoInvocations(t *testing.T) {
+	dir := t.TempDir()
+	cut, two := filepath.Join(dir, "cut"), filepath.Join(dir, "two")
+	nativePair(t, cut, testdata("bazel", "cold", "bep.json"), testdata("bazel", "cut", "execution-log.binpb.zst"))
+	nativePair(t, two, testdata("bazel", "cold", "bep.json"), testdata("bazel", "remote-hit", "execution-log.binpb.zst"))
+	r := runRan(t, cut)
+	r.require(t, 1, cut, "so the pair misses each spawn after it")
+	if strings.Contains(r.out, " served") || strings.Contains(r.out, " ran") {
+		t.Errorf("ran printed a status of a cut log's invocation")
+	}
+	runRan(t, two).require(t, 1, two, "they are two invocations")
 }
 
 // The comparison with a drill's list names each listed target that was served (or not requested)

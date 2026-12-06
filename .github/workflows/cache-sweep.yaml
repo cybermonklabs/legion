@@ -15,6 +15,9 @@ permissions: {}
 
 jobs:
   sweep:
+    # A dispatch on another ref would check out and run that ref's code with actions: write.
+    # why: .github/ci-notes/cache-sweep.md#what-the-sweep-holds-and-reads
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     # The upload's own 20 minutes and a runner's wait for it; the sweep's --limit, which its
     # listings count against, leaves this job three minutes for its checkout and its build.

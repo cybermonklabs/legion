@@ -6,41 +6,44 @@ import (
 	"io"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
-// ran is the drills' reader of a run's build events and compact execution logs (dispatch://INFRA-7803
-// spec, "The six input drills"): for each target an invocation requested it prints ran, served or
-// local. A test target was served when its TestResult has cachedRemotely, as the spec reads a
-// served target; it is local when Bazel's persistent action cache served it (cachedLocally), which
-// a CI job's caches, empty at its start, never should, so the reader names it apart and the
-// comparison counts it as no served target; and it ran otherwise. A build-only target ran when a
-// spawn of it in the compact log executed (cache_hit false), and was served otherwise. In a run of
-// several invocations a target ran where it ran in one, else is local where it was local in one.
+// ran is the drills' reader of a run's invocation directories: for each target an invocation
+// requested it prints failed, ran, served or local. It reads each directory through the one reader
+// of an invocation directory (bep.ReadInvocation), which refuses a compact log cut short and a pair
+// of two invocations, and judges each executed test spawn by the one failure rule (analyze), the
+// upload's and the daily comparison's. A test target failed where a test spawn of it failed by that
+// rule, a Playwright row that failed and passed on its retry included; it was served when its
+// TestResult has cachedRemotely, as a drill reads a served target; it is local when Bazel's
+// persistent action cache served it (cachedLocally), which a CI job's caches, empty at its start,
+// never should, so the reader names it apart and the comparison counts it as no served target; and
+// it ran otherwise. A build-only target ran when a spawn of it in the compact log executed
+// (cache_hit false), and was served otherwise. In a run of several invocations each target takes
+// the status that ranks highest across them: failed, then ran, then local, then served.
 
 // The statuses ran prints, in the order one invocation's outranks another's.
 const (
 	statusServed = "served"
 	statusLocal  = "local"
 	statusRan    = "ran"
+	statusFailed = "failed"
 )
 
-var rank = map[string]int{statusServed: 0, statusLocal: 1, statusRan: 2}
+var rank = map[string]int{statusServed: 0, statusLocal: 1, statusRan: 2, statusFailed: 3}
 
 func newRan(stdout io.Writer) *cobra.Command {
 	var compare string
 	cmd := &cobra.Command{
 		Use:   "ran [--compare LIST] DIR...",
-		Short: "Print, for each target the invocations requested, whether it ran, was served or was a local cache hit; compare the targets that were not served with a list",
-		Long: "Each DIR holds one invocation's bep.json and execution-log.binpb.zst: a bazel-results-* artifact.\n" +
-			"With --compare, LIST holds one label a line (# starts a comment): each listed target that was served or not requested is printed as missing, each target that was not served (ran or local) and is not listed as unexpected, and either fails.",
+		Short: "Print, for each target the invocations requested, whether it failed, ran, was served or was a local cache hit; compare the targets that were not served with a list",
+		Long: "Each DIR is one invocation's directory: a bazel-results-* artifact, or the invocation's bep.json and execution-log.binpb.zst as Bazel left them on the runner.\n" +
+			"With --compare, LIST holds one label a line (# starts a comment): each listed target that was served or not requested is printed as missing, each target that was not served (failed, ran or local) and is not listed as unexpected, and either fails.",
 		Args: usageArgs(cobra.MinimumNArgs(1)),
 		RunE: func(_ *cobra.Command, dirs []string) error {
 			status, err := readRan(dirs)
@@ -48,7 +51,7 @@ func newRan(stdout io.Writer) *cobra.Command {
 				return err
 			}
 			for _, label := range slices.Sorted(maps.Keys(status)) {
-				fmt.Fprintf(stdout, "%s %s\n", label, status[label])
+				fmt.Fprintf(stdout, "%s %s\n", plain(label), status[label])
 			}
 			if compare == "" {
 				return nil
@@ -69,18 +72,20 @@ func readRan(dirs []string) (map[string]string, error) {
 		}
 	}
 	for _, dir := range dirs {
-		stream, err := bep.ReadFile(filepath.Join(dir, "bep.json"))
+		a, err := bep.ReadInvocation(dir)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s: %w", dir, err)
 		}
-		log, err := execlog.ReadFile(filepath.Join(dir, "execution-log.binpb.zst"))
-		if err != nil {
-			return nil, err
+		failed := map[string]bool{}
+		for _, g := range analyze(a).tests {
+			failed[g.label] = failed[g.label] || g.failed
 		}
 		tests := map[string]bool{}
-		for _, r := range stream.TestResults {
+		for _, r := range a.Stream.TestResults {
 			tests[r.ID.Label] = true
 			switch {
+			case failed[r.ID.Label]:
+				note(r.ID.Label, statusFailed)
 			case r.ExecutionInfo.CachedRemotely:
 				note(r.ID.Label, statusServed)
 			case r.CachedLocally:
@@ -90,12 +95,12 @@ func readRan(dirs []string) (map[string]string, error) {
 			}
 		}
 		executed := map[string]bool{}
-		for i := range log.Spawns {
-			if !log.Spawns[i].CacheHit {
-				executed[log.Spawns[i].TargetLabel] = true
+		for i := range a.Log.Spawns {
+			if !a.Log.Spawns[i].CacheHit {
+				executed[a.Log.Spawns[i].TargetLabel] = true
 			}
 		}
-		for _, c := range stream.Completed {
+		for _, c := range a.Stream.Completed {
 			if c.Aspect != "" || tests[c.Label] {
 				continue
 			}
@@ -141,10 +146,10 @@ func compareRan(out io.Writer, status map[string]string, list string) error {
 	slices.Sort(missing)
 	slices.Sort(unexpected)
 	for _, label := range missing {
-		fmt.Fprintf(out, "missing %s\n", label)
+		fmt.Fprintf(out, "missing %s\n", plain(label))
 	}
 	for _, label := range unexpected {
-		fmt.Fprintf(out, "unexpected %s\n", label)
+		fmt.Fprintf(out, "unexpected %s\n", plain(label))
 	}
 	if len(missing)+len(unexpected) > 0 {
 		return fmt.Errorf("the targets that ran differ from the list's %d: %d missing, %d unexpected", len(listed), len(missing), len(unexpected))

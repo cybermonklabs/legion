@@ -1,13 +1,15 @@
-// Command bazel-cache is the remote cache's program in CI (dispatch://INFRA-7803):
+// Command bazel-cache is the remote cache's program in CI:
 //
 //   - upload writes one ci.yaml run's attempt into the bucket after the run, from the run's
-//     paired invocation artifacts, as .github/workflows/cache-upload.yaml runs it from main's
-//     checkout (upload.go says what it writes and in which order);
-//   - ran prints, for each target an invocation requested, whether it ran or a cache served it,
-//     and compares the targets that ran with a list (ran.go);
-//   - bundle collects one invocation into its two artifacts with bep.Bundle (bundle.go);
-//   - daily compares each test spawn of a daily audit-mode run with the entry the cache holds for
-//     its inputs, as the last step of each of the run's jobs that runs Bazel (daily.go).
+//     paired invocation artifacts, which it reads from GitHub's API as data (upload.go says what
+//     it writes and in which order);
+//   - ran reads a run's invocation directories and prints, for each target an invocation
+//     requested, whether it failed, ran or a cache served it, and compares the targets that were
+//     not served with a list (ran.go);
+//   - bundle collects one invocation's build events, compact log, reports and disk cache into
+//     its two artifact directories with bep.Bundle (bundle.go);
+//   - daily reads the invocation directories of a daily audit-mode run and compares each test
+//     spawn with the entry the cache holds for its inputs (daily.go).
 //
 // Exit codes: 0 done, 1 a failure (for ran --compare, a difference; for daily, a difference or a
 // missing comparison), 2 a usage error.
@@ -45,7 +47,7 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err == nil {
 		return 0
 	}
-	fmt.Fprintf(stderr, "bazel-cache: %v\n", err)
+	fmt.Fprintf(stderr, "bazel-cache: %s\n", plain(err.Error()))
 	var usage usageError
 	if errors.As(err, &usage) {
 		return 2

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -151,7 +152,7 @@ func TestLayoutMatchesBazelRemoteFixture(t *testing.T) {
 // expireTags are the tags of an object the lifecycle rules delete.
 var expireTags = map[string]string{bucket.ExpireTag: "yes"}
 
-// TestConditionalCreateRefusesAPassOverAFailure is R5's write rule through the S3 client: a
+// TestConditionalCreateRefusesAPassOverAFailure is the write rule through the S3 client: a
 // failure written over an entry stays when a pass is then created for the same digest, and the
 // create answers ErrExists (S3's 412 to If-None-Match: *) and writes nothing. The pass carries the
 // expire tag and the failure, which replaced it, none.
@@ -305,7 +306,8 @@ func TestListReadsEveryPage(t *testing.T) {
 }
 
 // The client signs each request with the credentials aws-actions/configure-aws-credentials leaves
-// in the environment, its session token among them, and refuses to start without them.
+// in the environment, its session token among them, and refuses to start without them, and
+// without a session token: keys with no token are long-lived, and a job gets a role's session.
 func TestEnvironmentCredentialsSignEachRequest(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
@@ -315,6 +317,9 @@ func TestEnvironmentCredentialsSignEachRequest(t *testing.T) {
 	}
 	t.Setenv("AWS_ACCESS_KEY_ID", testAccessKey)
 	t.Setenv("AWS_SECRET_ACCESS_KEY", testSecretKey)
+	if _, err := bucket.EnvironmentCredentials(); err == nil || !strings.Contains(err.Error(), "AWS_SESSION_TOKEN") {
+		t.Errorf("EnvironmentCredentials with keys and no session token answered %v, want a refusal that names AWS_SESSION_TOKEN", err)
+	}
 	t.Setenv("AWS_SESSION_TOKEN", testSessionToken)
 	creds, err := bucket.EnvironmentCredentials()
 	if err != nil {
@@ -334,5 +339,87 @@ func TestEnvironmentCredentialsSignEachRequest(t *testing.T) {
 	scope := "Credential=" + testAccessKey + "/" + time.Now().UTC().Format("20060102") + "/" + testRegion + "/s3/aws4_request"
 	if len(signed) != 1 || !strings.HasPrefix(signed[0], "AWS4-HMAC-SHA256 ") || !strings.Contains(signed[0], scope) || !strings.HasSuffix(signed[0], " token="+testSessionToken) {
 		t.Errorf("the requests carried %q, want a SigV4 signature of %s and the session token", signed, scope)
+	}
+}
+
+// S3 answers a request whose body stopped arriving for a while with 400 and the code
+// RequestTimeout (https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html). Another try
+// can succeed, so the write is tried again within the caller's deadline and succeeds; another
+// 400, InvalidArgument, ends the write at once.
+func TestARequestTimeoutIsTriedAgain(t *testing.T) {
+	fake := bucketfake.New(testBucket)
+	var puts []string
+	answer := func(code string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPut {
+				puts = append(puts, r.URL.Path)
+				if len(puts) == 1 {
+					_, _ = io.Copy(io.Discard, r.Body)
+					w.Header().Set("Content-Type", "application/xml")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>`+"\n"+`<Error><Code>%s</Code><Message>the answer of the case's first write</Message><RequestId>CASE</RequestId></Error>`, code)
+					return
+				}
+			}
+			fake.ServeHTTP(w, r)
+		})
+	}
+	retry := bucket.Retry{Initial: 10 * time.Millisecond, Max: 10 * time.Millisecond, TryTimeout: 10 * time.Second}
+	name := bucket.Shared.AC(strings.Repeat("12", 32))
+
+	srv := httptest.NewServer(answer("RequestTimeout"))
+	t.Cleanup(srv.Close)
+	b := bucket.WithRetry(bucket.NewS3(bucket.S3Options{Bucket: testBucket, Region: testRegion, Endpoint: srv.URL, Credentials: testCredentials(), HTTPClient: srv.Client()}), retry)
+	if err := b.Put(context.Background(), name, bucket.Bytes(bucket.FailureEntry(1)), bucket.Meta{Kind: bucket.KindFailure, Run: 1, Attempt: 1}); err != nil {
+		t.Fatalf("the write after a RequestTimeout answered %v, want a second try that succeeds", err)
+	}
+	if _, ok := fake.Object(name); !ok || len(puts) != 2 {
+		t.Errorf("the write took %d tries and the stand-in holds the object: %v, want 2 tries and the object", len(puts), ok)
+	}
+
+	puts = nil
+	other := httptest.NewServer(answer("InvalidArgument"))
+	t.Cleanup(other.Close)
+	b = bucket.WithRetry(bucket.NewS3(bucket.S3Options{Bucket: testBucket, Region: testRegion, Endpoint: other.URL, Credentials: testCredentials(), HTTPClient: other.Client()}), retry)
+	var status *bucket.HTTPError
+	if err := b.Put(context.Background(), name, bucket.Bytes(bucket.FailureEntry(1)), bucket.Meta{Kind: bucket.KindFailure, Run: 1, Attempt: 1}); !errors.As(err, &status) || status.Code != http.StatusBadRequest || len(puts) != 1 {
+		t.Errorf("a write answered 400 InvalidArgument returned %v after %d tries, want that answer after one", err, len(puts))
+	}
+}
+
+// slowBucket is a bucket whose writes take wait to answer, or answer the try's end where that
+// comes first; it counts the tries.
+type slowBucket struct {
+	bucket.Bucket
+	wait  time.Duration
+	tries int
+}
+
+func (s *slowBucket) Put(ctx context.Context, _ string, _ bucket.Body, _ bucket.Meta) error {
+	s.tries++
+	select {
+	case <-time.After(s.wait):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// A write's try waits its time limit plus its bytes at the slowest rate a write may go, so a large
+// blob that is only slow is not cut and started again: here a write of 2,000 bytes at 1,000 bytes a
+// second gets 2 s more than the 100 ms a try with no bytes gets, and its first try, of 300 ms, is
+// answered, where a write of no bytes is cut at 100 ms each try until its deadline.
+func TestATrysTimeLimitGrowsWithTheWritesBytes(t *testing.T) {
+	retry := bucket.Retry{Initial: 10 * time.Millisecond, Max: 10 * time.Millisecond, TryTimeout: 100 * time.Millisecond, Rate: 1000}
+	slow := &slowBucket{wait: 300 * time.Millisecond}
+	b := bucket.WithRetry(slow, retry)
+	if err := b.Put(context.Background(), "cas/ab/large", bucket.Bytes(make([]byte, 2000)), bucket.Meta{}); err != nil || slow.tries != 1 {
+		t.Errorf("a write of 2,000 bytes answered %v after %d tries, want success on its first", err, slow.tries)
+	}
+	slow.tries = 0
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := b.Put(ctx, "ac/ab/small", bucket.Bytes(nil), bucket.Meta{}); err == nil || slow.tries < 2 {
+		t.Errorf("a write of no bytes answered %v after %d tries, want each try cut at 100 ms until the deadline", err, slow.tries)
 	}
 }

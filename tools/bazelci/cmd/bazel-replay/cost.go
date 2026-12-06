@@ -10,9 +10,9 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/bytehours"
 )
 
-// The cache's own cost (dispatch://INFRA-7803 spec, R10): the bucket's storage, its requests and
-// the bytes the runners download from it, at AWS's list prices for S3 Standard in the bucket's
-// region, us-east-1, as the spec gives them (AWS Price List API, read 2026-12-06).
+// The cache's own cost: the bucket's storage, its requests and the bytes the runners download
+// from it, at AWS's list prices for S3 Standard in the bucket's region, us-east-1 (AWS Price List
+// API, read 2026-12-06).
 const (
 	// storagePerGBMonth is Standard storage, the first 50 TB a month; a GB is 2^30 bytes and a
 	// month the hours of its calendar month (bytehours).
@@ -24,8 +24,8 @@ const (
 	putPerThousand = 0.005
 	getPerThousand = 0.0004
 	// egressPerGB is data transfer out to the internet after the first freeEgressGBPerMonth GB a
-	// month: GitHub-hosted runners reach the bucket over the internet (the spec's Research,
-	// "Bytes and requests are measured per job").
+	// month: GitHub-hosted runners reach the bucket over the internet, so each byte a job
+	// downloads from it is billed as egress.
 	egressPerGB          = 0.09
 	freeEgressGBPerMonth = 100
 )

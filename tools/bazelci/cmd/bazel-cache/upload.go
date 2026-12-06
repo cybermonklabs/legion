@@ -26,31 +26,42 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/s3record"
 )
 
-// ciYAML is the one workflow whose runs the upload takes.
-const ciYAML = ".github/workflows/ci.yaml"
-
-// The upload of one attempt of a run of ci.yaml (dispatch://INFRA-7803 spec, R3, R4, R5, R7 and
-// R20; plan, "The upload job"). It reads the run, the attempt and the artifacts from GitHub's API,
-// never from its inputs beyond the run and the attempt, and writes in this order:
+// The upload of one attempt of a run of ci.yaml. It reads the run, the attempt and the artifacts
+// from GitHub's API, never from its inputs beyond the run and the attempt, and writes in this
+// order:
 //
 //  1. a failure entry (bucket.FailureEntry) at ac/<D>, over any object, for each digest D of a test
-//     spawn that ended with a status other than a pass on any try of any attempt, a timeout, a pass
-//     on a later try and a Playwright row that failed on a try included; a failure in the daily
-//     audit mode, whose spawn records no digest, takes each D the index holds for its input key;
+//     spawn that failed by the one failure rule (analyze) on any try of any attempt, a timeout, a
+//     pass on a later try and a Playwright row that failed on a try included; a failure in the
+//     daily audit mode, whose spawn records no digest, takes each D the index holds for its input
+//     key;
 //  2. attempt 1 only: each blob a pass entry of step 3 names, created where the bucket holds none,
 //     after its bytes were checked against its name, and each one the bucket holds copied onto
 //     itself, so the lifecycle rules count its days from now;
 //  3. attempt 1 only: each pass entry of a spawn the invocation's compact log records as executed
 //     with that digest, as a conditional create (a 412 where any entry is: the expected answer);
 //     a run of a branch's own code (a pull request's, a dispatch of another branch than main or a
-//     scratch/ one) takes the entries of test actions alone;
+//     scratch/ one) takes the entries of test actions alone, and the log names each entry its
+//     scope leaves out apart from each entry refused;
 //  4. one index row for each executed test spawn with a digest (none of the audit mode);
-//  5. the marker uploads/<run>-<attempt>, when nothing was refused.
+//  5. the marker uploads/<run>-<attempt>, last, once every write before it succeeded.
+//
+// What it cannot trust it refuses, names in one ::warning:: line for each refused source, and goes
+// on with the rest: an artifact of another run, of another attempt or outside its attempt's window,
+// an expired one, a cache artifact with no results partner or whose invocation is not its results'
+// one, a results artifact that does not validate or passes its bound, and a run's cache artifacts
+// over theirs. A refused results artifact gives nothing; a refused cache artifact gives no blob and
+// no pass, and its results' failure records and rows are still written, since a failure is always
+// safe to record. No new try changes a refusal, so none fails the upload: it fails only where the
+// bucket or GitHub did not answer within its deadline, and where its input names a run it refuses
+// whole under workflow_dispatch (another workflow's, a fork's, an attempt the run does not have or
+// that has not ended).
 //
 // Each pass entry, blob and row of a pass carries the tag legion-expire=yes, which the bucket's
 // lifecycle rules match; a failure entry, its row and the marker carry none. A dispatched run of a
 // scratch/ branch writes into the scratch/ namespace; every other run into the shared one. A
-// fork's run writes nothing.
+// fork's run writes nothing, and neither does a run named for main whose head commit is no commit
+// of refs/heads/main, such as a run of a tag named main.
 
 // uploadOptions are the upload's flags.
 type uploadOptions struct {
@@ -95,15 +106,15 @@ func newUpload(stdout io.Writer) *cobra.Command {
 	// --trigger is the upload workflow's own event (github.event_name), not a fact of the run it
 	// uploads, which the program reads from GitHub's API alone: it decides only what a fork's run
 	// gives, success with no write under workflow_run (every fork pull request's run starts an
-	// upload) and a refusal under workflow_dispatch (a dispatch names a run, and a fork's is no run
-	// the sweep would name), as the plan's "The upload job" gives the two routes.
+	// upload) and a refusal under workflow_dispatch (a dispatch names a run, and the sweep never
+	// dispatches a fork's).
 	f.StringVar(&o.trigger, "trigger", "", "the upload workflow's event: workflow_run (a fork's run is skipped) or workflow_dispatch (a fork's run is refused)")
 	o.bucket.register(cmd, "bazel-cache-upload")
 	f.DurationVar(&o.deadline, "deadline", 15*time.Minute, "the upload's own time limit: at it the upload fails and names the run")
 	f.StringVar(&o.repository, "repository", os.Getenv("GITHUB_REPOSITORY"), "the repository of the run (owner/name)")
 	f.StringVar(&o.githubAPI, "github-api", github.DefaultAPI(), "GitHub's REST API")
 	// sts.amazonaws.com is the audience configure-aws-credentials asks for and the one the writer
-	// role's trust admits (dispatch://INFRA-7803 spec, "The bucket in the owner's AWS account").
+	// role's trust admits.
 	f.StringVar(&o.audience, "id-token-audience", "sts.amazonaws.com", "the audience of the GitHub ID token whose claims the upload prints")
 	f.StringVar(&o.credentialExpiry, "credential-expiry", "", "when the AWS credentials expire (configure-aws-credentials' aws-expiration output), which the upload prints")
 	f.DurationVar(&o.retry.Initial, "retry-initial", o.retry.Initial, "the wait before a write's second try")
@@ -126,23 +137,29 @@ type scope struct {
 	namespace bucket.Namespace
 	// every says it takes every first-attempt entry; otherwise the entries of test actions alone.
 	every bool
-	what  string
+	// main says every rests on the run being main's: its head commit must be one of refs/heads/main.
+	main bool
+	what string
 }
 
-// classify reads a run's scope from GitHub's record of it (R3).
+// classify reads a run's scope from GitHub's record of it: a merge group's run and a run on main
+// take every entry, a drill's dispatched run of a scratch/ branch every entry under scratch/, and
+// any other run, a run of a branch's own code, the entries of test actions alone. GitHub names a
+// run of a tag by the tag's name, so a run whose branch reads main is main's only once its head
+// commit is shown to be one of refs/heads/main (upload).
 func classify(run *github.Run) scope {
 	switch {
 	case run.Event == "merge_group":
-		return scope{bucket.Shared, true, "a merge group's run"}
+		return scope{namespace: bucket.Shared, every: true, what: "a merge group's run"}
 	case run.HeadBranch == "main" && (run.Event == "schedule" || run.Event == "workflow_dispatch" || run.Event == "push"):
-		return scope{bucket.Shared, true, "a run on main"}
+		return scope{namespace: bucket.Shared, every: true, main: true, what: "a run on main"}
 	case namespaceOf(run.Event, run.HeadBranch) == bucket.Scratch:
-		return scope{bucket.Scratch, true, "a drill's dispatched run of a scratch/ branch"}
+		return scope{namespace: bucket.Scratch, every: true, what: "a drill's dispatched run of a scratch/ branch"}
 	}
-	return scope{bucket.Shared, false, "a run of a branch's own code"}
+	return scope{namespace: bucket.Shared, what: "a run of a branch's own code"}
 }
 
-// namespaceOf is the namespace a run of the event on the branch reads and writes (R3): a drill's
+// namespaceOf is the namespace a run of the event on the branch reads and writes: a drill's
 // dispatched run of a scratch/ branch has the scratch/ one, every other run the shared one. The
 // upload reads the two from GitHub's record of the run, the daily comparison from its own job.
 func namespaceOf(event, branch string) bucket.Namespace {
@@ -152,21 +169,18 @@ func namespaceOf(event, branch string) bucket.Namespace {
 	return bucket.Shared
 }
 
-// fork says the run's head repository is another than the repository's own.
-func fork(run *github.Run) bool {
-	return run.HeadRepository == nil || run.HeadRepository.ID != run.Repository.ID || run.HeadRepository.FullName != run.Repository.FullName
-}
-
-// lineLog writes whole lines to out, one writer at a time.
+// lineLog writes whole lines to out, one writer at a time, each on one line: a control character
+// in what it prints, which may be text a run controls, is written as its escape (plain).
 type lineLog struct {
 	mu  sync.Mutex
 	out io.Writer
 }
 
 func (l *lineLog) logf(format string, args ...any) {
+	line := plain(fmt.Sprintf(format, args...))
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	fmt.Fprintf(l.out, format+"\n", args...)
+	fmt.Fprintln(l.out, line)
 }
 
 // uploader is one upload's state.
@@ -183,12 +197,14 @@ type uploader struct {
 	now   time.Time
 	work  string
 
+	// problems are the sources the upload refused, each printed as one ::warning:: line at its end.
 	problems []string
 	missing  []string
 
-	failures, blobsWritten, blobsFound, passes, existed, refused, rows atomic.Int64
+	failures, blobsWritten, blobsFound, passes, existed, leftOut, refused, rows atomic.Int64
 }
 
+// problem records one refused source and why.
 func (u *uploader) problem(format string, args ...any) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -231,9 +247,9 @@ func (b *bucketFlags) missing() bool {
 // aws-actions/configure-aws-credentials leaves in the environment for the job's role (the
 // writer's for the upload, the reader's for the daily comparison), and the close of its request
 // record. The client sends each request through s3record's Transport, which records it where it
-// leaves the job, with its method and the bytes of its answer, for the cost reading
-// (dispatch://INFRA-7803 spec, R10). It is the one place that builds the bucket's client: the
-// upload and the daily comparison reach the bucket through the bucket.Bucket it answers alone.
+// leaves the job, with its method and the bytes of its answer, for the reading of the cache's
+// cost (bazel-replay costs). It is the one place that builds the bucket's client: the upload and
+// the daily comparison reach the bucket through the bucket.Bucket it answers alone.
 func openBucket(b bucketFlags) (bucket.Bucket, func() error, error) {
 	creds, err := bucket.EnvironmentCredentials()
 	if err != nil {
@@ -269,10 +285,10 @@ func (o uploadOptions) upload(ctx context.Context, out io.Writer) error {
 		return refuse("%v", err)
 	}
 	u.run = run
-	if run.Path != ciYAML {
-		return refuse("run %d is a run of %s, and the upload takes runs of %s alone", run.ID, run.Path, ciYAML)
+	if run.Path != github.CIWorkflow {
+		return refuse("run %d is a run of %s, and the upload takes runs of %s alone", run.ID, run.Path, github.CIWorkflow)
 	}
-	if fork(run) {
+	if run.Fork() {
 		head := "none"
 		if run.HeadRepository != nil {
 			head = run.HeadRepository.FullName
@@ -304,6 +320,18 @@ func (o uploadOptions) upload(ctx context.Context, out io.Writer) error {
 		takes = "takes test entries only"
 	}
 	u.logf("upload of run %d attempt %d: %s on %s at %s, ended %s (%s); namespace %s; %s", run.ID, o.attempt, run.Event, run.HeadBranch, run.HeadSHA, att.Conclusion, u.scope.what, u.scope.namespace, takes)
+	if u.scope.main {
+		// GitHub names a run of a tag by the tag's name, so a run of a tag named main reads as a
+		// run on main: its head commit must be one of main's for it to take every entry.
+		status, err := u.gh.Compare(ctx, "refs/heads/main", run.HeadSHA)
+		if err != nil {
+			return refuse("%v", err)
+		}
+		if status != "identical" && status != "behind" {
+			u.warn(fmt.Sprintf("run %d is a %s run named for main, and its head commit %s is no commit of refs/heads/main (GitHub compares it as %s with main): nothing written", run.ID, run.Event, run.HeadSHA, status))
+			return nil
+		}
+	}
 
 	list, err := u.gh.Artifacts(ctx, o.run)
 	if err != nil {
@@ -327,12 +355,18 @@ func (o uploadOptions) upload(ctx context.Context, out io.Writer) error {
 	}
 	retry := o.retry
 	retry.Log = u.logf
+	retry.Rate = uploadBandwidth / int64(o.writers)
 	u.b = bucket.WithRetry(b, retry)
 	if u.work, err = os.MkdirTemp("", "bazel-cache-upload-"); err != nil {
 		return errors.Join(err, closeRecord())
 	}
 	err = u.write(ctx, sel.pairs)
 	err = errors.Join(err, os.RemoveAll(u.work), closeRecord())
+	// The artifacts are read several at once, so the refusals come in no set order.
+	slices.Sort(u.problems)
+	for _, p := range u.problems {
+		u.warn(p)
+	}
 	var unanswered bucketError
 	if errors.As(err, &unanswered) {
 		return fmt.Errorf("upload of run %d attempt %d did not reach the bucket: %w", o.run, o.attempt, err)
@@ -340,14 +374,22 @@ func (o uploadOptions) upload(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("upload of run %d attempt %d: %w", o.run, o.attempt, err)
 	}
-	u.logf("upload of run %d attempt %d: %d failure records, %d blobs written and %d found, %d pass entries written, %d entries that existed, %d refused, %d index rows",
-		o.run, o.attempt, u.failures.Load(), u.blobsWritten.Load(), u.blobsFound.Load(), u.passes.Load(), u.existed.Load(), u.refused.Load(), u.rows.Load())
-	if len(u.problems) > 0 {
-		// The artifacts are downloaded and read at once, so the problems come in no set order.
-		slices.Sort(u.problems)
-		return fmt.Errorf("upload of run %d attempt %d refused what it cannot trust, and wrote no marker:\n  %s", o.run, o.attempt, strings.Join(u.problems, "\n  "))
-	}
+	u.logf("upload of run %d attempt %d: %d failure records, %d blobs written and %d found, %d pass entries written, %d entries that existed, %d entries the run's scope leaves out, %d entries refused, %d index rows; %d sources refused",
+		o.run, o.attempt, u.failures.Load(), u.blobsWritten.Load(), u.blobsFound.Load(), u.passes.Load(), u.existed.Load(), u.leftOut.Load(), u.refused.Load(), u.rows.Load(), len(u.problems))
 	return nil
+}
+
+// uploadBandwidth is the least bandwidth to S3, in bytes a second, that the upload takes a runner
+// to have for its writers to share: 50 MB/s, a fraction of a GitHub-hosted runner's. Each write's
+// try waits its time limit plus its bytes at its writer's share of it (bucket.Retry's Rate), so
+// with 16 writers a 2 GiB blob's try waits 2 minutes and about 11 more, and a try that is only
+// slow is not cut and started again from its first byte.
+const uploadBandwidth = 50_000_000
+
+// warn prints one refusal as a workflow command, so the run's page shows it: one line, with the
+// command's data escaped.
+func (u *uploader) warn(what string) {
+	u.logf("::warning::upload of run %d attempt %d: %s", u.o.run, u.o.attempt, strings.ReplaceAll(what, "%", "%25"))
 }
 
 // invocationFacts is one pair whose results artifact validated.
@@ -365,7 +407,7 @@ func (u *uploader) write(ctx context.Context, pairs []pair) error {
 	for i, p := range pairs {
 		read[i] = &invocationFacts{pair: p}
 	}
-	err := parallel(ctx, u.o.writers, read, func(ctx context.Context, inv *invocationFacts) error {
+	err := parallel(ctx, min(u.o.writers, resultsAtOnce), read, func(ctx context.Context, inv *invocationFacts) error {
 		var err error
 		inv.facts, err = u.readResults(ctx, inv.pair)
 		return err
@@ -408,9 +450,6 @@ func (u *uploader) write(ctx context.Context, pairs []pair) error {
 			u.logf("failure records complete; source cache payload missing for %s; no pass entries of them uploaded", strings.Join(u.missing, ", "))
 		}
 	}
-	if len(u.problems) > 0 {
-		return nil
-	}
 	marker, err := json.Marshal(map[string]any{
 		"schema_version": 1, "run": u.o.run, "attempt": u.o.attempt, "namespace": u.scope.namespace.String(),
 		"failures": u.failures.Load(), "passes": u.passes.Load(), "blobs_written": u.blobsWritten.Load(), "rows": u.rows.Load(),
@@ -433,30 +472,36 @@ func (u *uploader) meta(kind bucket.Kind, expire bool) bucket.Meta {
 	return bucket.Meta{Kind: kind, Run: u.o.run, Attempt: u.o.attempt, Expire: expire}
 }
 
-// readResults downloads and validates a pair's results artifact, whose origin must be the
-// selected run and attempt as GitHub's API names them. It answers nil, with a problem, for one
-// it cannot trust.
+// readResults downloads, validates and judges a pair's results artifact, whose origin must be the
+// selected run and attempt as GitHub's API names them, and removes it from the disk once judged.
+// It answers nil, with a problem, for one it cannot trust: one whose archive or files pass
+// maxResultsBytes, or that holds more than maxResultsFiles files, it refuses before it writes them.
 func (u *uploader) readResults(ctx context.Context, p pair) (*facts, error) {
+	if p.results.SizeInBytes > maxResultsBytes {
+		u.problem("the results artifact %s (%d) is an archive of %d bytes, over the %d a results artifact may hold: nothing of it is uploaded", p.results.Name, p.results.ID, p.results.SizeInBytes, int64(maxResultsBytes))
+		return nil, nil
+	}
 	dir := filepath.Join(u.work, p.results.Name)
 	archive := dir + ".zip"
 	if err := u.gh.Download(ctx, p.results.Artifact, archive); err != nil {
 		return nil, err
 	}
-	_, err := extract(archive, dir, extraction{})
+	_, err := extract(archive, dir, extraction{maxBytes: maxResultsBytes, maxFiles: maxResultsFiles})
 	if rerr := os.Remove(archive); rerr != nil {
 		return nil, rerr
 	}
+	defer os.RemoveAll(dir)
 	if err != nil {
-		u.problem("the results artifact %s (%d): %v", p.results.Name, p.results.ID, err)
+		u.problem("the results artifact %s (%d): %v: nothing of it is uploaded", p.results.Name, p.results.ID, err)
 		return nil, nil
 	}
 	a, err := bep.ReadArtifact(dir)
 	if err != nil {
-		u.problem("the results artifact %s (%d) does not validate: %v", p.results.Name, p.results.ID, err)
+		u.problem("the results artifact %s (%d) does not validate: %v: nothing of it is uploaded", p.results.Name, p.results.ID, err)
 		return nil, nil
 	}
 	if o := a.Manifest.Origin; o.RunID != u.run.ID || o.Attempt != u.o.attempt || o.Repository != u.run.Repository.FullName {
-		u.problem("the results artifact %s (%d) names run %d attempt %d of %s, and GitHub lists it for run %d attempt %d of %s", p.results.Name, p.results.ID, o.RunID, o.Attempt, o.Repository, u.run.ID, u.o.attempt, u.run.Repository.FullName)
+		u.problem("the results artifact %s (%d) names run %d attempt %d of %s, and GitHub lists it for run %d attempt %d of %s: nothing of it is uploaded", p.results.Name, p.results.ID, o.RunID, o.Attempt, o.Repository, u.run.ID, u.o.attempt, u.run.Repository.FullName)
 		return nil, nil
 	}
 	return analyze(a), nil
@@ -495,7 +540,7 @@ func (u *uploader) writeFailures(ctx context.Context, invocations []*invocationF
 				}
 				digests := map[string]bool{}
 				for _, a := range list {
-					if d, _, ok := strings.Cut(strings.TrimPrefix(a.Name, ns.IndexKey(g.key)), "/"); ok {
+					if d, _, ok := strings.Cut(strings.TrimPrefix(a.Name, ns.IndexKey(g.key)), "/"); ok && execlog.IsSHA256Hex(d) {
 						digests[d] = true
 					}
 				}
@@ -523,19 +568,16 @@ func (u *uploader) writeFailures(ctx context.Context, invocations []*invocationF
 	return failed, nil
 }
 
-// readPayloads downloads and extracts the cache artifact of each pair whose results validated,
-// after checking its invocation-id.txt against the results' Bazel UUID, and refuses every blob of
-// a run whose blobs pass maxRunBlobBytes. Each archive is removed once it is extracted, so the
-// runner's disk holds no archive beside its payload.
+// readPayloads downloads, checks and extracts the cache artifact of each pair whose results
+// validated, one at a time: each archive is removed once it is extracted, and one whose
+// invocation-id.txt is not its results' Bazel UUID is removed whole, so the runner's disk holds
+// the payloads taken so far and one archive. It refuses every blob and pass of the run where its
+// cache archives, as GitHub lists them, pass maxRunBlobBytes, before it downloads any, and where
+// the entries and blobs their headers give pass it, as soon as they do.
 func (u *uploader) readPayloads(ctx context.Context, invocations []*invocationFacts) error {
 	terminal := u.att.Conclusion == "failure" || u.att.Conclusion == "cancelled" || u.att.Conclusion == "timed_out"
-	// download is one cache artifact's archive and the bytes of blobs its headers give.
-	type download struct {
-		inv     *invocationFacts
-		archive string
-		blobs   uint64
-	}
-	var downloads []*download
+	var cached []*invocationFacts
+	var listed int64
 	for _, inv := range invocations {
 		if inv.pair.cache == nil {
 			name := github.CachePrefix + inv.pair.results.Suffix
@@ -546,41 +588,40 @@ func (u *uploader) readPayloads(ctx context.Context, invocations []*invocationFa
 			}
 			continue
 		}
-		downloads = append(downloads, &download{inv: inv})
+		cached = append(cached, inv)
+		listed += inv.pair.cache.SizeInBytes
 	}
-	err := parallel(ctx, u.o.writers, downloads, func(ctx context.Context, d *download) error {
-		c := d.inv.pair.cache
+	if listed > maxRunBlobBytes {
+		u.problem("the run's %d cache artifacts are archives of %d bytes, over the %d a run's blobs may hold: no blob or pass of the run is uploaded", len(cached), listed, int64(maxRunBlobBytes))
+		return nil
+	}
+	var total uint64
+	for i, inv := range cached {
+		c := inv.pair.cache
 		archive := filepath.Join(u.work, c.Name+".zip")
 		if err := u.gh.Download(ctx, c.Artifact, archive); err != nil {
 			return err
 		}
-		n, err := casBytes(archive)
+		n, err := payloadBytes(archive)
 		if err != nil {
-			u.problem("the cache artifact %s (%d): %v", c.Name, c.ID, err)
-			return os.Remove(archive)
-		}
-		d.archive, d.blobs = archive, n
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	var total uint64
-	for _, d := range downloads {
-		total += d.blobs
-	}
-	if total > maxRunBlobBytes {
-		u.logf("refused every blob and pass entry of the run: its cache artifacts hold %d bytes of blobs, over the %d a run may bring", total, uint64(maxRunBlobBytes))
-		u.refused.Add(1)
-		return nil
-	}
-	for _, d := range downloads {
-		if d.archive == "" {
+			u.problem("the cache artifact %s (%d): %v: no pass of it is uploaded", c.Name, c.ID, err)
+			if err := os.Remove(archive); err != nil {
+				return err
+			}
 			continue
 		}
-		inv, c := d.inv, d.inv.pair.cache
+		if total += n; total > maxRunBlobBytes {
+			u.problem("the run's cache artifacts hold more than the %d bytes of entries and blobs a run may bring, %s reaching %d: no blob or pass of the run is uploaded", uint64(maxRunBlobBytes), c.Name, total)
+			for _, taken := range cached[:i] {
+				if err := os.RemoveAll(taken.payload.dir); err != nil {
+					return err
+				}
+				taken.payload = payload{}
+			}
+			return os.Remove(archive)
+		}
 		dir := filepath.Join(u.work, c.Name)
-		skipped, err := extract(d.archive, dir, extraction{skip: func(name string, size uint64) string {
+		skipped, err := extract(archive, dir, extraction{skip: func(name string, size uint64) string {
 			switch {
 			case !strings.HasPrefix(name, "bazel-new/ac/") && !strings.HasPrefix(name, "bazel-new/cas/") && name != "invocation-id.txt":
 				return "ignored " + name
@@ -589,11 +630,14 @@ func (u *uploader) readPayloads(ctx context.Context, invocations []*invocationFa
 			}
 			return ""
 		}})
-		if rerr := os.Remove(d.archive); rerr != nil {
+		if rerr := os.Remove(archive); rerr != nil {
 			return rerr
 		}
 		if err != nil {
-			u.problem("the cache artifact %s (%d): %v", c.Name, c.ID, err)
+			u.problem("the cache artifact %s (%d): %v: no pass of it is uploaded", c.Name, c.ID, err)
+			if err := os.RemoveAll(dir); err != nil {
+				return err
+			}
 			continue
 		}
 		for _, why := range skipped {
@@ -605,6 +649,9 @@ func (u *uploader) readPayloads(ctx context.Context, invocations []*invocationFa
 		want := inv.facts.artifact.Manifest.Origin.BazelUUID
 		if err != nil || string(id) != want+"\n" {
 			u.problem("the cache artifact %s names the invocation %s, and its results artifact %s is the invocation %s: no pass of it is uploaded", c.Name, strings.TrimSpace(string(id)), inv.pair.results.Name, want)
+			if err := os.RemoveAll(dir); err != nil {
+				return err
+			}
 			continue
 		}
 		inv.payload = payload{dir: dir}
@@ -629,29 +676,35 @@ type entry struct {
 	label    string
 	mnemonic string
 	blobs    []*blob
-	refusal  string
+	// dropped says why the upload does not write it: a refusal, or the run's scope.
+	dropped string
 }
 
-func (e *entry) refuse(u *uploader, why string) {
-	if e.refusal != "" {
+// refuse drops an entry the upload cannot trust, and names it.
+func (e *entry) refuse(u *uploader, why string) { e.drop(u, &u.refused, "refused", why) }
+
+// leaveOut drops an entry the run's scope does not take, and names it apart from a refusal.
+func (e *entry) leaveOut(u *uploader, why string) { e.drop(u, &u.leftOut, "left out", why) }
+
+func (e *entry) drop(u *uploader, count *atomic.Int64, verb, why string) {
+	if e.dropped != "" {
 		return
 	}
-	e.refusal = why
-	u.refused.Add(1)
-	u.logf("refused %s of %s (%s): %s", u.scope.namespace.AC(e.digest), e.label, e.mnemonic, why)
+	e.dropped = why
+	count.Add(1)
+	u.logf("%s %s of %s (%s): %s", verb, u.scope.namespace.AC(e.digest), e.label, e.mnemonic, why)
 }
 
-// testEntry says why an entry is no test action's (R3's rule for a run of a branch's own code):
-// its spawn must be a TestRunner spawn and each output it names one of that spawn's outputs under
-// a testlogs directory (test.xml, the undeclared outputs and their manifest; test.log is the
+// testEntry says why an entry is no test action's, the only entries a run of a branch's own code
+// takes: its spawn must be a TestRunner spawn and each output it names one of that spawn's outputs
+// under a testlogs directory (test.xml, the undeclared outputs and their manifest; test.log is the
 // entry's standard output).
 //
-// Why both, where the spec's words ("action results whose output files are a test action's
-// outputs") name the outputs alone: the outputs' shape is what Bazel itself checks (it refuses an
-// entry that lacks the action's declared outputs, so a test-shaped entry cannot stand in for a
-// link), and the spawn's mnemonic, from the same invocation's compact log, also keeps out a
-// test-shaped entry planted under a build action's digest, which Bazel would refuse but which the
-// upload need not carry at all.
+// Why both, where the outputs alone would name a test action's entry: the outputs' shape is what
+// Bazel itself checks (it refuses an entry that lacks the action's declared outputs, so a
+// test-shaped entry cannot stand in for a link), and the spawn's mnemonic, from the same
+// invocation's compact log, also keeps out a test-shaped entry planted under a build action's
+// digest, which Bazel would refuse but which the upload need not carry at all.
 func testEntry(s *execlog.Spawn, a *bucket.ActionResult) string {
 	if s.Mnemonic != execlog.TestRunnerMnemonic {
 		return fmt.Sprintf("a run of a branch's own code uploads the entries of test actions alone, and this is a %s action's", s.Mnemonic)
@@ -713,7 +766,7 @@ func (u *uploader) prepare(ctx context.Context, invocations []*invocationFacts, 
 			entries = append(entries, e)
 			if !u.scope.every {
 				if why := testEntry(s, a); why != "" {
-					e.refuse(u, why)
+					e.leaveOut(u, why)
 					continue
 				}
 			}
@@ -824,12 +877,12 @@ func parallel[T any](ctx context.Context, n int, items []T, fn func(context.Cont
 	return g.Wait()
 }
 
-// writeBlobs writes step 2: each blob of an entry not refused, once.
+// writeBlobs writes step 2: each blob of an entry not dropped, once.
 func (u *uploader) writeBlobs(ctx context.Context, entries []*entry) error {
 	byHash := map[string]*blob{}
 	var blobs []*blob
 	for _, e := range entries {
-		if e.refusal != "" {
+		if e.dropped != "" {
 			continue
 		}
 		for i, b := range e.blobs {
@@ -884,7 +937,7 @@ func (u *uploader) writeBlobs(ctx context.Context, entries []*entry) error {
 	}
 	for _, e := range entries {
 		for _, b := range e.blobs {
-			if !b.ok && e.refusal == "" {
+			if !b.ok && e.dropped == "" {
 				e.refuse(u, b.why)
 			}
 		}
@@ -893,9 +946,12 @@ func (u *uploader) writeBlobs(ctx context.Context, entries []*entry) error {
 }
 
 // refresh copies a blob the bucket holds onto itself, whose attributes a are as the upload read
-// them, so the lifecycle rules count its days from now and it outlives the pass entry that names
-// it: the rules count from an object's creation, and the copy is a new object. A blob written
-// since the upload began needs no copy.
+// them, so the lifecycle rules count its days from now: they count from an object's creation, and
+// the copy is a new object. In the shared namespace the blob then expires no earlier than the pass
+// entry written after it (31 days against 30); under scratch/ both fall under the one 7-day rule,
+// which rounds each up to the next midnight UTC, so a blob copied just before a midnight can
+// expire a day before an entry written just after it. A blob written since the upload began needs
+// no copy.
 func (u *uploader) refresh(ctx context.Context, a bucket.Attrs) error {
 	if !a.Modified.Before(u.now) {
 		return nil
@@ -903,12 +959,12 @@ func (u *uploader) refresh(ctx context.Context, a bucket.Attrs) error {
 	return u.b.CopyOntoItself(ctx, a)
 }
 
-// writePasses writes step 3: each entry not refused, as a conditional create that the bucket
+// writePasses writes step 3: each entry not dropped, as a conditional create that the bucket
 // refuses (412) where it holds an entry of the digest.
 func (u *uploader) writePasses(ctx context.Context, entries []*entry) error {
 	var todo []*entry
 	for _, e := range entries {
-		if e.refusal == "" {
+		if e.dropped == "" {
 			todo = append(todo, e)
 		}
 	}

@@ -15,19 +15,22 @@ import (
 // bazel-remote's S3 proxy, sends each write over plain HTTP with a streaming signature, one
 // signature a chunk, and a client may send unsigned chunks with a trailing checksum
 // (https://docs.aws.amazon.com/AmazonS3/latest/API/sigv4-streaming.html). A body whose encoding
-// does not parse is refused with S3's IncompleteBody, and nothing is written.
+// does not parse, or that names a chunk over the 16 MiB the stand-in reads, is refused with S3's
+// IncompleteBody, and nothing is written.
 func TestAnAWSChunkedBodyIsStoredDecoded(t *testing.T) {
 	fake := bucketfake.New("legion-cache-test")
 	srv := httptest.NewServer(fake)
 	t.Cleanup(srv.Close)
-	for _, c := range []struct {
+	cases := []struct {
 		key, payload, body string
 		status             int
 	}{
 		{"signed", "STREAMING-AWS4-HMAC-SHA256-PAYLOAD", "6;chunk-signature=ab12\r\nhello \r\n5;chunk-signature=cd34\r\nworld\r\n0;chunk-signature=ef56\r\n\r\n", http.StatusOK},
 		{"trailer", "STREAMING-UNSIGNED-PAYLOAD-TRAILER", "b\r\nhello world\r\n0\r\nx-amz-checksum-crc32:DUoRhQ==\r\n\r\n", http.StatusOK},
 		{"cut", "STREAMING-AWS4-HMAC-SHA256-PAYLOAD", "6;chunk-signature=ab12\r\nhello \r\nzz;chunk-signature=cd34\r\n", http.StatusBadRequest},
-	} {
+		{"oversize", "STREAMING-AWS4-HMAC-SHA256-PAYLOAD", "2000000;chunk-signature=ab12\r\nhello world\r\n0;chunk-signature=ef56\r\n\r\n", http.StatusBadRequest},
+	}
+	for _, c := range cases {
 		req, err := http.NewRequest(http.MethodPut, srv.URL+"/legion-cache-test/"+c.key, strings.NewReader(c.body))
 		if err != nil {
 			t.Fatal(err)
@@ -49,8 +52,14 @@ func TestAnAWSChunkedBodyIsStoredDecoded(t *testing.T) {
 			t.Errorf("%s: a malformed body was stored as %q", c.key, o.Data)
 		}
 	}
-	if r := fake.Requests(); len(r) != 3 || r[2].ErrorCode != "IncompleteBody" {
-		t.Errorf("the requests are %+v, want the third refused with IncompleteBody", r)
+	r := fake.Requests()
+	if len(r) != len(cases) {
+		t.Fatalf("the stand-in recorded %d requests, want %d", len(r), len(cases))
+	}
+	for i, c := range cases {
+		if c.status != http.StatusOK && r[i].ErrorCode != "IncompleteBody" {
+			t.Errorf("%s: the write's error code is %q, want IncompleteBody", c.key, r[i].ErrorCode)
+		}
 	}
 }
 

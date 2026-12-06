@@ -1,6 +1,7 @@
 // Package github is GitHub's REST API as the remote cache's two CI programs use it:
-// bazel-cache upload reads a ci.yaml run, one of its attempts and its artifacts, and bazel-sweep
-// lists the upload workflow's runs, reads a run's artifacts and dispatches the upload.
+// bazel-cache upload reads a ci.yaml run, one of its attempts, its artifacts and whether its head
+// commit is a commit of main, and bazel-sweep lists the upload workflow's runs, reads a source
+// run, its attempts and its artifacts, and dispatches the upload.
 // tools/bazelci/testdata/github holds GitHub's own answers.
 package github
 
@@ -32,6 +33,9 @@ func DefaultAPI() string {
 // to the second.
 func Stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
+// CIWorkflow is the path of the one workflow whose runs the upload takes.
+const CIWorkflow = ".github/workflows/ci.yaml"
+
 // Repository is a run's repository or its head repository.
 type Repository struct {
 	ID       int64  `json:"id"`
@@ -58,10 +62,18 @@ type Run struct {
 	HeadRepository *Repository `json:"head_repository"`
 }
 
+// Fork says the run's head repository is another than the repository's own, by id and by name,
+// or GitHub names none.
+func (r *Run) Fork() bool {
+	return r.HeadRepository == nil || r.HeadRepository.ID != r.Repository.ID || r.HeadRepository.FullName != r.Repository.FullName
+}
+
 // Artifact is one artifact of a run (…/runs/{run_id}/artifacts).
 type Artifact struct {
-	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	// SizeInBytes is the size of the artifact's zip archive, the bytes its download sends.
+	SizeInBytes int64     `json:"size_in_bytes"`
 	Expired     bool      `json:"expired"`
 	CreatedAt   time.Time `json:"created_at"`
 	WorkflowRun struct {
@@ -173,6 +185,23 @@ func (c *Client) Artifacts(ctx context.Context, id int64) ([]Artifact, error) {
 	}
 }
 
+// Compare reads GitHub's comparison of the commit head with base (…/compare/{base}...{head}) and
+// answers its status: identical, behind (head is an ancestor of base), ahead or diverged. It asks
+// for one listed commit a page, since the status is all it reads.
+func (c *Client) Compare(ctx context.Context, base, head string) (string, error) {
+	var cmp struct {
+		Status string `json:"status"`
+	}
+	path := "/compare/" + base + "..." + url.PathEscape(head) + "?per_page=1"
+	if err := c.getJSON(ctx, path, &cmp); err != nil {
+		return "", err
+	}
+	if cmp.Status == "" {
+		return "", fmt.Errorf("GET /repos/%s%s: the answer has no status", c.repo, path)
+	}
+	return cmp.Status, nil
+}
+
 // listCap is the most runs GitHub lists for one query that filters a workflow's runs by status,
 // event, branch or created (https://docs.github.com/en/rest/actions/workflow-runs): past it the
 // pages are empty, although total_count counts every run.
@@ -243,7 +272,8 @@ func (c *Client) Dispatch(ctx context.Context, workflow, ref string, inputs map[
 	return nil
 }
 
-// Download writes the artifact's zip archive into the file dst.
+// Download writes the artifact's zip archive into the file dst. It writes no more than the
+// SizeInBytes the listing gave: an archive longer than that fails, named.
 func (c *Client) Download(ctx context.Context, a Artifact, dst string) error {
 	resp, err := c.get(ctx, fmt.Sprintf("/actions/artifacts/%d/zip", a.ID))
 	if err != nil {
@@ -254,7 +284,11 @@ func (c *Client) Download(ctx context.Context, a Artifact, dst string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	n, err := io.Copy(f, io.LimitReader(resp.Body, a.SizeInBytes+1))
+	if err == nil && n > a.SizeInBytes {
+		err = fmt.Errorf("its archive holds more than the %d bytes its listing gives", a.SizeInBytes)
+	}
+	if err != nil {
 		f.Close()
 		return fmt.Errorf("download of artifact %s (%d): %w", a.Name, a.ID, err)
 	}

@@ -21,9 +21,8 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
-// The invocation artifact (dispatch://INFRA-7803 plan, "The invocation artifact and its
-// reports"). One invocation, one bazel build, test or run command, makes two directories that
-// a job uploads as two artifacts paired by job, invocation and workflow attempt:
+// The invocation artifact. One invocation, one bazel build, test or run command, makes two
+// directories that a job uploads as two artifacts paired by job, invocation and workflow attempt:
 //
 //   - results/ (bazel-results-<job>-<invocation>-<attempt>): manifest.json; bep.json and
 //     execution-log.binpb.zst, the invocation's two native files unchanged; and
@@ -122,19 +121,24 @@ type Report struct {
 	Members       []Member `json:"members,omitempty"`
 }
 
-// Artifact is a results directory that ReadArtifact validated.
+// Artifact is an invocation directory that ReadArtifact or ReadInvocation validated: a results
+// directory, or, from ReadInvocation alone, the invocation's two native files as Bazel left them
+// on the runner, whose Manifest is empty.
 type Artifact struct {
 	Dir      string
 	Manifest Manifest
 	Stream   *Stream
 	Log      *execlog.Log
+	// results says Dir is a results directory, whose manifest names the copy of each report.
+	results bool
 }
 
 // ReadArtifact reads the results directory dir and validates it: the schema and origin; a compact
-// log that is whole; one Bazel UUID across bep.json's BuildStarted, the compact log's Invocation
-// and the manifest; one association per reference of each TestResult, each naming that exact
-// event, result identity, reference ordinal and reference; and each copy inside the artifact, with
-// the digest and length the manifest records, every file of a copied directory listed.
+// log that is whole and whose every action digest is a lower-case hex SHA-256; one Bazel UUID
+// across bep.json's BuildStarted, the compact log's Invocation and the manifest; one association
+// per reference of each TestResult, each naming that exact event, result identity, reference
+// ordinal and reference; and each copy inside the artifact, with the digest and length the
+// manifest records, every file of a copied directory listed.
 func ReadArtifact(dir string) (*Artifact, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
@@ -144,7 +148,7 @@ func ReadArtifact(dir string) (*Artifact, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &Artifact{Dir: root}
+	a := &Artifact{Dir: root, results: true}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&a.Manifest); err != nil {
@@ -157,13 +161,7 @@ func ReadArtifact(dir string) (*Artifact, error) {
 	if err := m.Origin.validate(); err != nil {
 		return nil, fmt.Errorf("manifest.json: %w", err)
 	}
-	if a.Stream, err = ReadFile(filepath.Join(root, "bep.json")); err != nil {
-		return nil, err
-	}
-	if a.Log, err = readWholeLog(filepath.Join(root, "execution-log.binpb.zst")); err != nil {
-		return nil, err
-	}
-	if err := sameInvocation(a.Stream, a.Log, m.Origin.BazelUUID); err != nil {
+	if a.Stream, a.Log, err = readPair(root, m.Origin.BazelUUID); err != nil {
 		return nil, err
 	}
 	realRoot, err := filepath.EvalSymlinks(root)
@@ -182,8 +180,85 @@ func ReadArtifact(dir string) (*Artifact, error) {
 	return a, nil
 }
 
-// readWholeLog reads the compact log at path and refuses one cut short: a pair whose log misses
-// the spawns after its cut would let a failed test after the cut go unrecorded, unsaid.
+// ReadInvocation reads the invocation directory dir: a results directory, which ReadArtifact
+// validates, where dir holds manifest.json, and otherwise the invocation's two native files alone,
+// bep.json and execution-log.binpb.zst, as Bazel left them on the runner. Either way the compact
+// log must be whole, its action digests lower-case hex SHA-256, and its invocation the one the
+// build events start. A program that reads a run's artifacts with a credential reads them with
+// ReadArtifact alone: a directory of the native files alone names its reports by their paths on
+// the runner that made them.
+func ReadInvocation(dir string) (*Artifact, error) {
+	if _, err := os.Lstat(filepath.Join(dir, "manifest.json")); err == nil {
+		return ReadArtifact(dir)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	a := &Artifact{Dir: root}
+	if a.Stream, a.Log, err = readPair(root, ""); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// readPair reads the two native files of the invocation directory root and holds them to one
+// invocation, and to the manifest's UUID where one is given.
+func readPair(root, manifestUUID string) (*Stream, *execlog.Log, error) {
+	stream, err := ReadFile(filepath.Join(root, "bep.json"))
+	if err != nil {
+		return nil, nil, err
+	}
+	log, err := readWholeLog(filepath.Join(root, "execution-log.binpb.zst"))
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := sameInvocation(stream, log, manifestUUID); err != nil {
+		return nil, nil, err
+	}
+	return stream, log, nil
+}
+
+// ReadReport reads the reference output of the TestResult r: in a results directory the copy the
+// manifest associates with it, and otherwise the file its file:// URI names, or its inline
+// contents. A symlink reference names no bytes to read.
+func (a *Artifact) ReadReport(r TestResult, output int) ([]byte, error) {
+	if output < 0 || output >= len(r.Outputs) {
+		return nil, fmt.Errorf("%s has no reference %d", describe(r), output)
+	}
+	ref := r.Outputs[output]
+	if a.results {
+		for _, rr := range a.Manifest.Results {
+			if rr.Event != r.Event {
+				continue
+			}
+			rep := rr.Reports[output]
+			if rep.SymlinkTarget != "" || len(rep.Members) > 0 {
+				return nil, fmt.Errorf("%s: the copy of %s is no file", describe(r), ref.Name)
+			}
+			return os.ReadFile(filepath.Join(a.Dir, filepath.FromSlash(rep.Path)))
+		}
+		return nil, fmt.Errorf("%s: the manifest associates no report with it", describe(r))
+	}
+	switch ref.Kind {
+	case FileContents:
+		return ref.Contents, nil
+	case FileURI:
+		source, err := sourcePath(ref.URI)
+		if err != nil {
+			return nil, err
+		}
+		return os.ReadFile(source)
+	}
+	return nil, fmt.Errorf("%s: the reference %s names no file", describe(r), ref.Name)
+}
+
+// readWholeLog reads the compact log at path and refuses one cut short, and one whose spawn names
+// an action digest that is not a lower-case hex SHA-256: a pair whose log misses the spawns after
+// its cut would let a failed test after the cut go unrecorded, unsaid, and a reader takes each
+// digest as a name, of a file and of an object.
 func readWholeLog(path string) (*execlog.Log, error) {
 	log, err := execlog.ReadFile(path)
 	if err != nil {
@@ -191,6 +266,11 @@ func readWholeLog(path string) (*execlog.Log, error) {
 	}
 	if log.Cut != nil {
 		return nil, fmt.Errorf("%s: %w, so the pair misses each spawn after it", path, log.Cut)
+	}
+	for i := range log.Spawns {
+		if d := log.Spawns[i].Digest; d != nil && !execlog.IsSHA256Hex(d.Hash) {
+			return nil, fmt.Errorf("%s: the spawn of %q names the action digest %q, which is no lower-case hex SHA-256", path, log.Spawns[i].TargetLabel, d.Hash)
+		}
 	}
 	return log, nil
 }

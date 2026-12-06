@@ -1,9 +1,9 @@
 // Command bazel-replay replays the recorded ci.yaml runs of a window through a simulated Bazel
-// cache, as dispatch://INFRA-7803's R10 asks before the cut-over, and predicts R11's wall times.
+// cache, to read what each way of writing it would save and cost before it is cut over, and
+// predicts the runs' wall times under it.
 //
-// It takes the method of the issue's static estimate (union_reach.py: each change reaches the
-// targets that read its files; a merge-group build's tree holds main, the builds ahead and its
-// own change) and adds what the estimate lacked:
+// Its model of a change: each change reaches the targets that read its files, and a merge-group
+// build's tree holds main, the builds ahead and its own change. It reads:
 //
 //   - the recorded pull-request runs and merge-group builds of the window (gh api, by event and
 //     day, or saved pages of the same shape), each started at its recorded start, a cancelled
@@ -19,7 +19,7 @@
 // readable when the run and its upload end), and warm under writes as each test ends, and prints
 // the runner-minutes per merged change, the cache's own cost per merged change (cost.go), the
 // share of each merge-group build's test seconds that run again although a build ahead ran the
-// same target with the same inputs, R11's predicted wall times, and the 20 targets with the most
+// same target with the same inputs, the predicted wall times, and the 20 targets with the most
 // executed minutes.
 //
 // The model. A run starts at its recorded start (run_started_at). Its changes job takes the
@@ -39,9 +39,9 @@
 // a served test adds one request and its bytes for each blob under testlogs, and a spawn that runs
 // on the runner fetches each input a served spawn made (--remote_download_minimal). Sizes come
 // from the logs, from a test's manifest.json where its log has none. A merge-group build's upload
-// writes every executed entry, a pull-request run's its tests' alone (R3); a later write of an
+// writes every executed entry, a pull-request run's its tests' alone; a later write of an
 // entry writes its index row alone. Storage is in byte-hours, as S3 meters it
-// (tools/bazelci/bytehours): each entry from its write, under the spec's lifecycle rules.
+// (tools/bazelci/bytehours): each entry from its write, under the bucket's lifecycle rules.
 //
 // Inputs of the full replay (each a file the change's own full run gives):
 //
@@ -139,7 +139,7 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	o := &options{}
 	root := &cobra.Command{
 		Use:           "bazel-replay",
-		Short:         "Replay the recorded ci.yaml runs of a window through a simulated Bazel cache (INFRA-7803 R10, R11)",
+		Short:         "Replay the recorded ci.yaml runs of a window through a simulated Bazel cache, and print what each way of writing it saves and costs",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          noArgs,

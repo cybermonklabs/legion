@@ -5,10 +5,10 @@ import (
 	"strings"
 )
 
-// The two artifacts of one invocation (dispatch://INFRA-7803 plan, "The invocation artifact and
-// its reports"), paired by their complete name suffix <job>-<invocation>-<attempt>: the results
-// artifact (manifest.json, bep.json, the compact log and the reports) and the cache artifact
-// (invocation-id.txt and bazel-new/). bazel-input-fill-* is another family, which no pairing reads.
+// The two artifacts of one invocation, paired by their complete name suffix
+// <job>-<invocation>-<attempt>: the results artifact (manifest.json, bep.json, the compact log and
+// the reports) and the cache artifact (invocation-id.txt and bazel-new/). An artifact of any other
+// name is no member, and no pairing reads it.
 const (
 	ResultsPrefix = "bazel-results-"
 	CachePrefix   = "bazel-cache-"

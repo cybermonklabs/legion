@@ -26,14 +26,16 @@
 //   - ListObjectsV2 (GET /<bucket>?list-type=2) by prefix, 1,000 keys a page at most, with
 //     continuation tokens.
 //
-// Its switches are for the tests of R5 and R20: HoldNext stops one write after its bytes arrived
-// and before its condition is read, until the test releases it, and StopAnswering holds every
-// request without an answer for a span, then drops it. Writes is the bucket's write log, Requests
-// its own record of every request, and Lifecycle applies lifecycle rules as of a time.
+// Its switches are for the tests of the write rule and of the tries: HoldNext stops one write
+// after its bytes arrived and before its condition is read, until the test releases it, and
+// StopAnswering holds every request without an answer for a span, then drops it. Writes is the
+// bucket's write log, Requests its own record of every request, and Lifecycle applies lifecycle
+// rules as of a time.
 package bucketfake
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/md5"
 	"encoding/base64"
 	"encoding/hex"
@@ -251,7 +253,13 @@ func (w *recorder) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
+// Write writes the answer's body with a Content-Type, the object's own or S3's default for an
+// object, so no client takes the bytes of an object a test wrote for a page (every answer also
+// carries nosniff, ServeHTTP).
 func (w *recorder) Write(p []byte) (int, error) {
+	if h := w.ResponseWriter.Header(); h.Get("Content-Type") == "" {
+		h.Set("Content-Type", "application/octet-stream")
+	}
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
@@ -298,6 +306,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		panic(http.ErrAbortHandler)
 	}
 	rec.Header().Set("x-amz-request-id", "BUCKETFAKE")
+	rec.Header().Set("X-Content-Type-Options", "nosniff")
 	s.serve(rec, r)
 }
 
@@ -615,12 +624,17 @@ func readBody(r *http.Request) ([]byte, error) {
 	return decodeChunks(bufio.NewReader(r.Body))
 }
 
+// maxChunkBytes is the largest aws-chunked chunk the stand-in reads, far above the chunks the
+// clients of the tests send (minio-go's are 64 KiB): a larger chunk header is refused with S3's
+// IncompleteBody before the stand-in reads a byte of it.
+const maxChunkBytes = 16 << 20
+
 // decodeChunks reads aws-chunked encoding
 // (https://docs.aws.amazon.com/AmazonS3/latest/API/sigv4-streaming.html): chunks each of a hex
 // size, a chunk-signature where the payload is signed, CRLF, the bytes and CRLF, up to one of size
 // 0, then any trailing headers up to an empty line.
 func decodeChunks(br *bufio.Reader) ([]byte, error) {
-	var data []byte
+	var data bytes.Buffer
 	for {
 		line, err := br.ReadString('\n')
 		if err != nil {
@@ -631,6 +645,9 @@ func decodeChunks(br *bufio.Reader) ([]byte, error) {
 		if err != nil || n < 0 || !strings.HasSuffix(line, "\r\n") {
 			return nil, malformed{fmt.Errorf("the aws-chunked header %q is no hex size", line)}
 		}
+		if n > maxChunkBytes {
+			return nil, malformed{fmt.Errorf("the aws-chunked chunk of %d bytes is over the %d the stand-in reads", n, maxChunkBytes)}
+		}
 		if n == 0 {
 			for {
 				line, err := br.ReadString('\n')
@@ -638,13 +655,11 @@ func decodeChunks(br *bufio.Reader) ([]byte, error) {
 					return nil, malformed{fmt.Errorf("the aws-chunked body ends before the empty line after its last chunk: %w", err)}
 				}
 				if line == "\r\n" {
-					return data, nil
+					return data.Bytes(), nil
 				}
 			}
 		}
-		start := len(data)
-		data = append(data, make([]byte, n)...)
-		if _, err := io.ReadFull(br, data[start:]); err != nil {
+		if _, err := io.CopyN(&data, br, n); err != nil {
 			return nil, err
 		}
 		if end, err := br.ReadString('\n'); err != nil || end != "\r\n" {

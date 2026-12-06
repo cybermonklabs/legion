@@ -1,7 +1,6 @@
 package main
 
-// The cost reading after the cut-over (dispatch://INFRA-7803 spec, R10; verification, c-times):
-// what the cache cost over the 7 days after the merge, from what the jobs recorded, printed per
+// The cost reading: what the cache cost over a window, from what the jobs recorded, printed per
 // merged change beside the replay's estimate.
 //
 //	bazel-replay costs --since <start> --until <end> --merged <n> --jobs <file> \
@@ -19,8 +18,8 @@ package main
 // PutObject, CopyObject and DeleteObject the bucket answered with success), the bucket's object
 // listings saved at the window's start and read at its end with the check role (each as
 // `aws s3api list-objects-v2` prints it, with each object's TagSet beside it), and the bucket's
-// lifecycle configuration (--lifecycle, as get-bucket-lifecycle-configuration answers it; the
-// spec's by default).
+// lifecycle configuration (--lifecycle, as get-bucket-lifecycle-configuration answers it;
+// tools/bazelci/bytehours/lifecycle.json by default).
 
 import (
 	"bufio"
@@ -55,7 +54,7 @@ func newCosts(stdout io.Writer) *cobra.Command {
 	o := &costsOptions{}
 	cmd := &cobra.Command{
 		Use:   "costs",
-		Short: "Read what the cache cost over a window from the jobs' S3 request records and the bucket's listings, beside the replay's estimate (INFRA-7803 R10, c-times)",
+		Short: "Read what the cache cost over a window from the jobs' S3 request records and the bucket's listings, beside the replay's estimate",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return o.run(stdout)
@@ -68,7 +67,7 @@ func newCosts(stdout io.Writer) *cobra.Command {
 	f.StringVar(&o.jobs, "jobs", "", "the window's jobs, one a line: <job id> <directory of its request records>, the directory relative to this file's")
 	f.StringVar(&o.startListing, "start-listing", "", "the bucket's object listing at the window's start, each object with its TagSet")
 	f.StringVar(&o.endListing, "end-listing", "", "the bucket's object listing at the window's end, each object with its TagSet")
-	f.StringVar(&o.lifecycle, "lifecycle", "", "the bucket's lifecycle configuration, as get-bucket-lifecycle-configuration answers it (default: the spec's)")
+	f.StringVar(&o.lifecycle, "lifecycle", "", "the bucket's lifecycle configuration, as get-bucket-lifecycle-configuration answers it (default: tools/bazelci/bytehours/lifecycle.json)")
 	f.StringVar(&o.estimate, "estimate", "", "the replay's cost per merged change, the file its --cost-out wrote, printed beside the reading")
 	return cmd
 }

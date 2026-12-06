@@ -13,15 +13,23 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/tools/bazelci/execlog"
 	"github.com/sjawhar/legion/tools/bazelci/github"
 )
 
-// The upload's bounds on what a run's cache artifacts bring (dispatch://INFRA-7803 plan, "The
-// upload job"): a blob over maxBlobBytes is refused, and so is every blob and pass of a run whose
-// blobs pass maxRunBlobBytes.
+// The upload's bounds on what a run's artifacts bring, each refused and named at its bound: a
+// blob over maxBlobBytes; every blob and pass of a run whose cache archives (as GitHub lists them)
+// or whose entries and blobs (as the archives' headers give them) pass maxRunBlobBytes; and a
+// results artifact whose archive, or whose files, pass maxResultsBytes, or that holds more than
+// maxResultsFiles files. The upload reads resultsAtOnce results artifacts at once and removes each
+// once judged, so the results take at most resultsAtOnce times twice maxResultsBytes of the
+// runner's disk, and the cache payloads at most maxRunBlobBytes beside one archive.
 const (
 	maxBlobBytes    = 2 << 30
 	maxRunBlobBytes = 20 << 30
+	maxResultsBytes = 2 << 30
+	maxResultsFiles = 50_000
+	resultsAtOnce   = 4
 )
 
 // pair is one invocation's two artifacts of the selected attempt (github.ResultsPrefix and
@@ -95,12 +103,16 @@ func selectAttempt(artifacts []github.Artifact, run int64, attempt int, start, e
 type extraction struct {
 	// skip says a member is not written, and why; nil writes every member.
 	skip func(name string, size uint64) string
+	// maxBytes and maxFiles bound the bytes and the count of the files the archive writes, by its
+	// headers, before it writes any; 0 bounds nothing.
+	maxBytes uint64
+	maxFiles int
 }
 
 // extract writes the regular files of the zip archive src under dst, each with mode 0644, so no
 // file of an artifact is executable, and answers the members it skipped. It refuses a member whose
-// name leaves dst, a symlink and a member longer than its header says: an artifact is data that a
-// run's own code made.
+// name leaves dst, a symlink, a member longer than its header says, and an archive whose headers
+// pass the extraction's bounds: an artifact is data that a run's own code made.
 func extract(src, dst string, x extraction) ([]string, error) {
 	r, err := zip.OpenReader(src)
 	if err != nil {
@@ -108,16 +120,24 @@ func extract(src, dst string, x extraction) ([]string, error) {
 	}
 	defer r.Close()
 	var skipped []string
+	// member is one regular file to write, and its path under dst.
+	type member struct {
+		f   *zip.File
+		rel string
+	}
+	var write []member
+	var total uint64
 	for _, f := range r.File {
 		name := f.Name
 		clean := path.Clean(name)
-		if path.IsAbs(name) || strings.Contains(name, `\`) || clean == ".." || strings.HasPrefix(clean, "../") {
+		rel := filepath.FromSlash(clean)
+		if path.IsAbs(name) || strings.Contains(name, `\`) || clean == ".." || strings.HasPrefix(clean, "../") || !filepath.IsLocal(rel) {
 			return nil, fmt.Errorf("the archive's member %q leaves the artifact", name)
 		}
 		mode := f.Mode()
 		switch {
 		case mode.IsDir() || strings.HasSuffix(name, "/"):
-			if err := os.MkdirAll(filepath.Join(dst, filepath.FromSlash(clean)), 0o755); err != nil {
+			if err := os.MkdirAll(filepath.Join(dst, rel), 0o755); err != nil {
 				return nil, err
 			}
 			continue
@@ -130,7 +150,20 @@ func extract(src, dst string, x extraction) ([]string, error) {
 				continue
 			}
 		}
-		if err := extractFile(f, filepath.Join(dst, filepath.FromSlash(clean))); err != nil {
+		write = append(write, member{f, rel})
+		total += f.UncompressedSize64
+		switch {
+		case x.maxFiles > 0 && len(write) > x.maxFiles:
+			return nil, fmt.Errorf("the archive holds more than the %d files an artifact may hold", x.maxFiles)
+		case x.maxBytes > 0 && total > x.maxBytes:
+			return nil, fmt.Errorf("the archive's files hold more than the %d bytes an artifact may hold", x.maxBytes)
+		}
+	}
+	for _, m := range write {
+		if !filepath.IsLocal(m.rel) {
+			return nil, fmt.Errorf("the archive's member %q leaves the artifact", m.f.Name)
+		}
+		if err := extractFile(m.f, filepath.Join(dst, m.rel)); err != nil {
 			return nil, err
 		}
 	}
@@ -163,8 +196,9 @@ func extractFile(f *zip.File, dst string) error {
 	return nil
 }
 
-// casBytes is the sum of the sizes the zip archive's headers give its blobs (bazel-new/cas/).
-func casBytes(src string) (uint64, error) {
+// payloadBytes is the sum of the sizes the zip archive's headers give the action-cache entries and
+// the blobs a cache artifact holds (bazel-new/ac/ and bazel-new/cas/).
+func payloadBytes(src string) (uint64, error) {
 	r, err := zip.OpenReader(src)
 	if err != nil {
 		return 0, err
@@ -172,7 +206,7 @@ func casBytes(src string) (uint64, error) {
 	defer r.Close()
 	var total uint64
 	for _, f := range r.File {
-		if strings.HasPrefix(path.Clean(f.Name), "bazel-new/cas/") && f.Mode().IsRegular() {
+		if name := path.Clean(f.Name); (strings.HasPrefix(name, "bazel-new/ac/") || strings.HasPrefix(name, "bazel-new/cas/")) && f.Mode().IsRegular() {
 			total += f.UncompressedSize64
 		}
 	}
@@ -187,8 +221,10 @@ type payload struct {
 	dir string
 }
 
+// path is the file of the entry or blob hash, which must be a lower-case hex SHA-256, so a name
+// a run gave reaches no path outside the payload.
 func (p payload) path(kind, hash string) (string, error) {
-	if len(hash) < 2 {
+	if !execlog.IsSHA256Hex(hash) {
 		return "", errNoEntry
 	}
 	file := filepath.Join(p.dir, "bazel-new", kind, hash[:2], hash)

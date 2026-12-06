@@ -33,7 +33,7 @@ go -C tools run ./bazelci/cmd/bazel-capture artifact --head-sha=d679cfeb6efb6d31
 go -C tools run ./bazelci/cmd/bazel-capture uploads --head-sha=d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd --scratch=/legion/scratch/tmp/infra-7803/capture --bazel=/legion/scratch/tmp/infra-7803/bin/bazelisk --bazelisk-home=/legion/scratch/tmp/infra-7803/bazelisk --output-user-root=/legion/scratch/tmp/infra-7803/bazel-root --bazel-remote=/legion/scratch/tmp/infra-7803/bin/bazel-remote
 ```
 
-The GitHub API answers are each one read-only request, saved whole (`gh api <path> > <file>`):
+The GitHub API answers are each one read-only request, saved whole (`gh api <path> > <file>`), but the compare, saved without the commits it lists (`base_commit`, `merge_base_commit`, `commits` and `files`), which hold people's names and the program reads none of:
 
 ```sh
 gh api repos/cybermonklabs/legion/actions/runs/47573041552 > github/run-pull-request.json
@@ -45,6 +45,7 @@ gh api repos/cybermonklabs/legion/actions/runs/47579031385 > github/run-merge-gr
 gh api repos/cybermonklabs/legion/actions/runs/47447270607 > github/run-schedule.json
 gh api repos/cybermonklabs/legion/actions/runs/47569279272 > github/run-dispatch.json
 gh api 'repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?status=cancelled&per_page=5' > github/workflow-runs-cancelled.json
+gh api repos/cybermonklabs/legion/compare/refs/heads/main...9d1aabcf25c5a5a043e67941ccbccdbbfd6d53fb | jq -c 'del(.base_commit, .merge_base_commit, .commits, .files)' > github/compare-main-behind.json
 ```
 
 The exact line of every command each capture ran, in order, is in `playwright/command.txt`, `bazel/command.txt`, `artifacts/command.txt` and `uploads/command.txt`, and each fixture directory's own `command.txt` holds the lines that made it.

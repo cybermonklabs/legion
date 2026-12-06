@@ -86,11 +86,13 @@ type attemptSpec struct {
 	conclusion string
 }
 
-// runSpec is a fake run of ci.yaml (or of path, where set).
+// runSpec is a fake run of ci.yaml (or of path, where set), at the head commit sha (the captured
+// run's where empty).
 type runSpec struct {
 	id         int64
 	event      string
 	branch     string
+	sha        string
 	path       string
 	fork       bool
 	attempts   []attemptSpec
@@ -113,7 +115,8 @@ func twoAttempts(first, second string) []attemptSpec {
 	}
 }
 
-// githubFake is a fake of the REST API of one repository's runs and artifacts.
+// githubFake is a fake of the REST API of one repository's runs and artifacts, and of its compare
+// of a commit with main.
 type githubFake struct {
 	t   *testing.T
 	srv *httptest.Server
@@ -123,19 +126,28 @@ type githubFake struct {
 	attempts  map[string]map[string]any
 	artifacts map[int64][]map[string]any
 	archives  map[int64][]byte
-	requests  []string
-	downloads []string
-	nextID    int64
+	// mainCommits are the commits of refs/heads/main: the compare of one with main is behind.
+	mainCommits map[string]bool
+	requests    []string
+	downloads   []string
+	nextID      int64
 }
 
 func newGitHub(t *testing.T) *githubFake {
 	g := &githubFake{
 		t: t, runs: map[int64]map[string]any{}, attempts: map[string]map[string]any{},
-		artifacts: map[int64][]map[string]any{}, archives: map[int64][]byte{}, nextID: 9000,
+		artifacts: map[int64][]map[string]any{}, archives: map[int64][]byte{}, mainCommits: map[string]bool{}, nextID: 9000,
 	}
 	g.srv = httptest.NewServer(g)
 	t.Cleanup(g.srv.Close)
 	return g
+}
+
+// addMainCommit makes sha a commit of refs/heads/main.
+func (g *githubFake) addMainCommit(sha string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.mainCommits[sha] = true
 }
 
 // addRun adds a run, from GitHub's answer for a pull request's run (testdata/github), with the
@@ -161,6 +173,9 @@ func (g *githubFake) addRun(spec runSpec) {
 		m["id"] = float64(spec.id)
 		m["event"] = spec.event
 		m["head_branch"] = spec.branch
+		if spec.sha != "" {
+			m["head_sha"] = spec.sha
+		}
 		m["path"] = path
 		m["head_repository"] = head
 		m["run_attempt"] = float64(n)
@@ -186,9 +201,15 @@ func (g *githubFake) addRun(spec runSpec) {
 
 // addArtifact adds an artifact of the run made at created, whose archive holds dir's files.
 func (g *githubFake) addArtifact(run int64, name string, created time.Time, dir string) {
+	g.t.Helper()
+	g.addArchive(run, name, created, zipDir(g.t, dir))
+}
+
+// addArchive adds an artifact of the run made at created, whose archive is the bytes given and
+// whose listing gives their length as its size.
+func (g *githubFake) addArchive(run int64, name string, created time.Time, archive []byte) {
 	t := g.t
 	t.Helper()
-	archive := zipDir(t, dir)
 	list := jsonFile(t, "github", "run-pull-request-artifacts.json")["artifacts"].([]any)
 	a := clone(t, list[0].(map[string]any))
 	g.mu.Lock()
@@ -207,6 +228,22 @@ func (g *githubFake) addArtifact(run int64, name string, created time.Time, dir 
 	workflowRun["id"] = float64(run)
 	g.artifacts[run] = append(g.artifacts[run], a)
 	g.archives[id] = archive
+}
+
+// listSize makes the listing give the artifact of that name the size given, whatever its archive
+// holds.
+func (g *githubFake) listSize(name string, size int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, list := range g.artifacts {
+		for _, a := range list {
+			if a["name"] == name {
+				a["size_in_bytes"] = float64(size)
+				return
+			}
+		}
+	}
+	g.t.Fatalf("the run has no artifact %s", name)
 }
 
 // Downloads answers the name of each artifact downloaded, in order.
@@ -229,6 +266,7 @@ var (
 	listPath     = regexp.MustCompile(`^/repos/` + testRepo + `/actions/runs/([0-9]+)/artifacts$`)
 	archivePath  = regexp.MustCompile(`^/repos/` + testRepo + `/actions/artifacts/([0-9]+)/zip$`)
 	downloadPath = regexp.MustCompile(`^/download/([0-9]+)$`)
+	comparePath  = regexp.MustCompile(`^/repos/` + testRepo + `/compare/refs/heads/main\.\.\.([0-9a-f]{40})$`)
 )
 
 func (g *githubFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -289,6 +327,14 @@ func (g *githubFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(map[string]any{"total_count": len(all), "artifacts": append([]map[string]any{}, all[from:to]...)})
 	case archivePath.MatchString(r.URL.Path):
 		http.Redirect(w, r, "/download/"+archivePath.FindStringSubmatch(r.URL.Path)[1], http.StatusFound)
+	case comparePath.MatchString(r.URL.Path):
+		// GitHub's own answer of a compare of an older commit of main with main (behind), its
+		// status set where the commit is no commit of main.
+		cmp := jsonFile(g.t, "github", "compare-main-behind.json")
+		if !g.mainCommits[comparePath.FindStringSubmatch(r.URL.Path)[1]] {
+			cmp["status"], cmp["ahead_by"] = "diverged", float64(1)
+		}
+		answer(cmp)
 	default:
 		g.t.Errorf("unexpected GitHub request %s %s", r.Method, r.URL.RequestURI())
 		notFound()
