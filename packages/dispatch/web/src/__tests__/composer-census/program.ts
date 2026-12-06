@@ -230,8 +230,8 @@ export function readProgram(root: string): Program {
 const LAZY_CALLS = new Set(["heldLazy", "lazy"]);
 
 /** A `lazy(() => import("./x").then((module) => ({ default: module.Name })))` constant, or the
- *  same import handed to `heldLazy` (`lib/held-lazy.tsx`), which `app.tsx` loads its route pages
- *  and `MarginColumn.tsx` the margin by. */
+ *  same import handed to `heldLazy` (`lib/held-lazy.tsx`), which `app-lazy-pages.tsx` loads the
+ *  route pages of a cold landing and `MarginColumn.tsx` the margin by. */
 function lazyTarget(program: Program, mod: Mod, decl: ts.Node): string | undefined {
   if (!ts.isVariableDeclaration(decl) || decl.initializer === undefined) return undefined;
   const init = decl.initializer;

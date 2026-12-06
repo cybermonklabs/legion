@@ -11,6 +11,8 @@ import {
   installChunkFailureRecovery,
 } from "./features/shell/DeploymentResilience";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
+import { observeBrowserTimings } from "./lib/browser-timings";
+import { loadRum, readRumConfig } from "./lib/rum";
 import "./styles.css";
 
 // Never two requests in flight for one read: an invalidation during a fetch fetches again once it
@@ -30,6 +32,12 @@ installChunkFailureRecovery();
 // answer instead of waiting on a chunk as well (`app.tsx`, `preloadRouteChunk`). It is started
 // after the recovery above, so a chunk that fails to come down is reported as any other is.
 preloadRouteChunk(window.location.pathname);
+
+const rumConfig = readRumConfig(document.getElementById("dispatch-rum-config"));
+if (rumConfig !== undefined) {
+  observeBrowserTimings();
+  loadRum(rumConfig);
+}
 
 createRoot(root).render(
   <StrictMode>

@@ -694,6 +694,7 @@ function DrawnText({
         <WordedLinksMarked.Provider value={false}>
           <HeldReferenceNames.Provider value={held}>
             <MarkdownBody
+              elementTiming="issue-page-row"
               markdown={markdown}
               onRendered={link}
               referenceText=""
