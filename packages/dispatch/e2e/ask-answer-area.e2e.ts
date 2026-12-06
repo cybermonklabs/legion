@@ -113,6 +113,14 @@ const ASKED_BEFORE_MS = 45 * 60_000;
  *  time's drawn words are checked here as one reported check each: they are `relativeTimeLabel`
  *  of that instant in the form the place draws, at the page's own clock. */
 async function headerFacts(place: Locator): Promise<Record<string, string | undefined>> {
+  // A session that asks in these rows is a live one the agent registry titles (Planner), and its
+  // name is that title, which the registry's read brings (`useAgentRegistry`): a page starts the
+  // read when it first draws a session's name, so a place drawn before the read is in - the Inbox
+  // drawer's card on an issue page that drew no session name before the drawer opened - names the
+  // asker by its short id (`session:<8>…`) until it is. The place is read once no header in it
+  // names a session that way, as the reader sees it from then on.
+  await place.waitFor({ state: "attached" });
+  await expect(place.locator('[data-ask-asker^="session:"]')).toHaveCount(0);
   // One read is enough: each row holds the page's clock, so a drawn time's words do not move
   // once the header is drawn, and the read returns that clock beside them.
   const { held, now, times } = await place.evaluate((node) => {

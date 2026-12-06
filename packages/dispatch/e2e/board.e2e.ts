@@ -717,10 +717,14 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
 
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
+  // The board's writes: a card's move or a badge's pick, each `PATCH /api/v2/issues/{key}`. The
+  // issue the tap below opens writes the reader's mark of its document as it is read (`PATCH
+  // /api/v2/me/marks/document/{id}`), which is no write of the board's.
   const patches: string[] = [];
   page.on("request", (request) => {
-    if (request.method() === "PATCH") {
-      patches.push(new URL(request.url()).pathname);
+    const path = new URL(request.url()).pathname;
+    if (request.method() === "PATCH" && path.startsWith("/api/v2/issues/")) {
+      patches.push(path);
     }
   });
   try {

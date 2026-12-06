@@ -2955,6 +2955,20 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(bar, "the Escape key that clears the marks").toHaveCount(0);
   await expect(peek).toBeVisible();
 
+  // The walk below scrolls reply rows into the drawer, and a thread whose newest reply stands
+  // three-quarters on screen for a second is marked read (`useMarkThreadRead`, `PATCH
+  // /api/v2/me/marks/thread/{id}`). On a slow machine those marks landed before the Mark all read
+  // press further down, which then found nothing unread and no Mark all read in More (nightly run
+  // 47614600826: the marks went out a second after the walk's `j`, between More's press and the
+  // item's). They are held here until that press has landed, so it acts on the threads the seed
+  // left unread; each is let through after it, onto threads already read.
+  const heldMarks: Route[] = [];
+  const holdMark = (route: Route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    heldMarks.push(route);
+  };
+  await page.route("**/api/v2/me/marks/thread/*", holdMark);
+
   // `Shift+J` carries the range from the row marked last to the next row, `Shift+K` back again,
   // and `Shift+X` takes every row from the row marked last to the row in hand.
   await walkRowRange(page, rowOf, order, bar);
@@ -2985,6 +2999,8 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
       { message: "Mark all read" }
     )
     .toBe(0);
+  await page.unroute("**/api/v2/me/marks/thread/*", holdMark);
+  for (const route of heldMarks) await route.continue();
 
   // The selection bar: two marks, Select all, Clear selection.
   const clock = seeded((row) => row.type === "question" && row.priority === "P3");

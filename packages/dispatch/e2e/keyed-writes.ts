@@ -244,15 +244,17 @@ export interface KeyedAnswer {
   readonly replayed?: string;
 }
 
-/** Every answer the page gets from here on to a `method` request to `path`, in order. An attempt
- *  the page cut off itself has none, so this lists only what reached the page. An answer is listed
- *  once its body has been read, after the response event, so a row that has just awaited the
- *  response (`waitForResponse`, `replayed`) polls the list (`expect.poll`) rather than reading it
- *  once. */
-export function watchAnswers(page: Page, method: string, path: string): KeyedAnswer[] {
+/** Every answer the page gets from here on to a `method` request to `path` (a pathname, or a
+ *  pattern a pathname matches, as `watchWrites` takes it), in order. An attempt the page cut off
+ *  itself has none, so this lists only what reached the page. An answer is listed once its body
+ *  has been read, after the response event, so a row that has just awaited the response
+ *  (`waitForResponse`, `replayed`) polls the list (`expect.poll`) rather than reading it once. */
+export function watchAnswers(page: Page, method: string, path: string | RegExp): KeyedAnswer[] {
   const answers: KeyedAnswer[] = [];
   page.on("response", async (response) => {
-    if (response.request().method() !== method || new URL(response.url()).pathname !== path) {
+    const pathname = new URL(response.url()).pathname;
+    const matches = typeof path === "string" ? pathname === path : path.test(pathname);
+    if (response.request().method() !== method || !matches) {
       return;
     }
     const body: unknown = await response.json().catch(() => null);

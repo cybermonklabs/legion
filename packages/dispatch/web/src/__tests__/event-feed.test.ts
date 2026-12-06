@@ -1752,16 +1752,18 @@ test.each([
     const queryClient = new QueryClient();
     const stopped = agentMessagesQuery("planner").queryKey;
     const reviewer = agentMessagesQuery("reviewer").queryKey;
+    // Each conversation holds its messages as `/api/v2/agents/{session_id}/messages` answers
+    // them: a root's own fields, with its replies under it.
     const root = { id: "message-1", target: "session:reviewer" };
     const withdrawn = { id: "message-2", target };
     const matching = isReply
-      ? [{ message: root, replies: [{ ...withdrawn, in_reply_to: root.id }] }]
-      : [{ message: withdrawn }];
+      ? [{ ...root, replies: [{ ...withdrawn, in_reply_to: root.id }] }]
+      : [withdrawn];
     const reads = [
       { data: [], key: stopped, stale: true },
       { data: matching, key: reviewer, stale: true },
       {
-        data: [{ message: { id: "unrelated", target: "session:other" } }],
+        data: [{ id: "unrelated", target: "session:other" }],
         key: agentMessagesQuery("other").queryKey,
         stale: false,
       },

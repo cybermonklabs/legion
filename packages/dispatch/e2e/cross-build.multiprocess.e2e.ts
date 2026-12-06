@@ -985,6 +985,20 @@ test("this build's page reads a list of more than one page across the servers of
   }
 });
 
+/** Whether a page's reads went to /api/v1: the page is of a release before /api/v2, as the
+ *  previous release's page is while this tree's /api/v2 page is unreleased. */
+function speaksV1(reads: readonly { readonly path: string }[]): boolean {
+  return reads.some((request) => request.path.startsWith("/api/v1/"));
+}
+
+/** The write a page answers ask `askId` with: `PUT /api/v2/asks/{id}/state` on a page of this
+ *  tree, `POST /api/v1/asks/{id}/answer` on a page of a release before /api/v2 (`speaksV1`). */
+function answerWrite(askId: string, v1: boolean): { method: "POST" | "PUT"; path: string } {
+  return v1
+    ? { method: "POST", path: `/api/v1/asks/${askId}/answer` }
+    : { method: "PUT", path: `/api/v2/asks/${askId}/state` };
+}
+
 // R1: a write a page of one build keeps in its tab while Dispatch is unreachable lands once from a
 // page of the other build, which a reload in the same tab brings while a rolling release serves
 // both. One context takes its page from X and its API from Y. The answer to an ask is pressed
@@ -1011,15 +1025,12 @@ for (const pageProcess of ["b", "a"] as const) {
       { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
       { ...on, actor: seedAgent, as: "agent" }
     );
-    const path = `/api/v2/asks/${ask.id}/state`;
     const issueApi = `/issues/${issue.key}`;
 
     const context = await splitContext(browser, pageProcess, other);
     try {
       const page = await context.newPage();
       const entry = page.locator('head > script[type="module"][src^="/assets/"]');
-      const posts = watchWrites(page, "PUT", path);
-      const answers = watchAnswers(page, "PUT", path);
       const prompts: string[] = [];
       page.on("dialog", (dialog) => {
         prompts.push(dialog.type());
@@ -1034,11 +1045,6 @@ for (const pageProcess of ["b", "a"] as const) {
         if (reloading && request.isNavigationRequest() && request.frame() === page.mainFrame()) {
           down = false;
         }
-      });
-      await page.route(`**${path}`, (route) => {
-        if (!down || route.request().method() !== "PUT") return route.fallback();
-        failed += 1;
-        return route.abort("internetdisconnected");
       });
 
       // X's page, whose reads go to Y's server.
@@ -1061,6 +1067,19 @@ for (const pageProcess of ["b", "a"] as const) {
         `every read of the issue went to ${builds[other]}'s server`
       ).toEqual([]);
 
+      // The answer write of X's page, which the tab keeps and Y's page makes as kept: this tree's
+      // page answers with `PUT /api/v2/asks/{id}/state`, and a page of a release before /api/v2 -
+      // one whose reads go to /api/v1, as the previous release's do - with `POST
+      // /api/v1/asks/{id}/answer`. Every attempt of it fails at the connection while down.
+      const { method, path } = answerWrite(ask.id, speaksV1(firstReads));
+      const posts = watchWrites(page, method, path);
+      const answers = watchAnswers(page, method, path);
+      await page.route(`**${path}`, (route) => {
+        if (!down || route.request().method() !== method) return route.fallback();
+        failed += 1;
+        return route.abort("internetdisconnected");
+      });
+
       // The press, while Dispatch is unreachable: the tab keeps the answer, and no attempt of it
       // reaches either server.
       await card.getByRole("radio", { name: "Ship" }).check();
@@ -1078,7 +1097,7 @@ for (const pageProcess of ["b", "a"] as const) {
       expect(await keptEntry(page, keptName)).toMatchObject({
         key,
         login: "alice",
-        request: { body: expect.objectContaining({ selected: ["Ship"] }), method: "PUT", path },
+        request: { body: expect.objectContaining({ selected: ["Ship"] }), method, path },
       });
       expect((await proxiedRequests()).filter((request) => request.path === path)).toEqual([]);
       for (const reader of dispatchProcesses) {
@@ -1098,18 +1117,36 @@ for (const pageProcess of ["b", "a"] as const) {
       await page.reload();
       expect(prompts, "the page asked before the tab left it").toEqual(["beforeunload"]);
 
-      // Y's page made the kept write under its key, with its body, against X's server, and that
-      // attempt is the one Dispatch made the answer on: its answer is no replay of an earlier one.
+      // Y's page made the kept write with its body against X's server, and that attempt is the
+      // one Dispatch made the answer on: its answer is no replay of an earlier one. It went under
+      // the kept key where Y's build keys a write of that method: this tree's keys every write,
+      // and a release before /api/v2 keys a POST and a PATCH and never a PUT (its client's
+      // `goesUnderKey`), so its page makes a kept PUT with no key. That keyless PUT still lands
+      // once: on /api/v2 a PUT whose body equals the ask's present state, from the caller who set
+      // it, answers 200 and writes nothing (dispatch://INFRA-2946/spec#b-r11), which the one-event
+      // assertion below holds.
       await expect.poll(() => answers.length, { timeout: 30_000 }).toBeGreaterThan(0);
-      expect(answers).toEqual([expect.objectContaining({ key, status: 200 })]);
+      const afterReload = (await proxiedRequests()).slice(mark);
+      const reloadedReads = afterReload.filter(
+        (request) =>
+          request.method === "GET" &&
+          request.path.startsWith("/api/") &&
+          request.path.includes(issueApi)
+      );
+      expect(reloadedReads.length, "the reloaded page read the issue").toBeGreaterThan(0);
+      const resumedKey = !speaksV1(reloadedReads) || method !== "PUT" ? key : undefined;
+      expect(answers).toEqual([expect.objectContaining({ key: resumedKey, status: 200 })]);
       expect(answers[0]?.replayed, "the answer Dispatch made, not a replay").toBeUndefined();
       expect(posts, "each failed attempt, then the reloaded page's").toHaveLength(failed + 1);
-      for (const post of posts) expect(post).toEqual(posts[0]);
+      for (const post of posts.slice(0, failed)) expect(post).toEqual(posts[0]);
+      expect(posts[failed], "the reloaded page's attempt").toEqual({
+        ...posts[0],
+        key: resumedKey,
+      });
       await expect(entry, `the reloaded page is ${builds[other]}'s`).toHaveAttribute(
         "src",
         entryChunkOf(webDistOf(other))
       );
-      const afterReload = (await proxiedRequests()).slice(mark);
       expect(
         afterReload
           .filter(
@@ -1119,13 +1156,6 @@ for (const pageProcess of ["b", "a"] as const) {
           .map((request) => request.upstream),
         `the reloaded page came from ${builds[other]}`
       ).toEqual([other]);
-      const reloadedReads = afterReload.filter(
-        (request) =>
-          request.method === "GET" &&
-          request.path.startsWith("/api/") &&
-          request.path.includes(issueApi)
-      );
-      expect(reloadedReads.length, "the reloaded page read the issue").toBeGreaterThan(0);
       expect(
         reloadedReads.filter((request) => request.upstream !== pageProcess),
         `every read of the issue went to ${builds[pageProcess]}'s server`

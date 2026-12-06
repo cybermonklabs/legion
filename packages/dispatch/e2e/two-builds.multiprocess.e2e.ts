@@ -770,22 +770,30 @@ test("every route renders with its page from Dispatch B and every asset from Dis
   await walk(browser, "b", "a");
 });
 
+/** The route a tab's build asks which builds are live by (`deploymentChanged`), and the API it is
+ *  of: `/api/v2/dashboard-builds` on a page of this tree, `/api/v1/dashboard/builds` on a page of a
+ *  release before /api/v2, as the previous release's page of B is. */
+const BUILDS_ROUTES: Readonly<Record<string, "v1" | "v2">> = {
+  "/api/v1/dashboard/builds": "v1",
+  "/api/v2/dashboard-builds": "v2",
+};
+
 /** Opens the inbox in a signed-in tab whose page, API calls and sockets are all `process`'s (the
- *  pin cookie), so the tab runs that process's build, and focuses it, which makes it ask
- *  GET /api/v2/dashboard-builds (`deploymentChanged`). Returns the tab and that answer once the page
- *  has read it and had three frames to show what it decided. The wait for the answer starts before
- *  the page loads: a browser that focuses the new page itself has the check run then, and the
- *  focus sent here, within the minute, asks nothing more. */
+ *  pin cookie), so the tab runs that process's build, and focuses it, which makes it ask which
+ *  builds are live (`BUILDS_ROUTES`). Returns the tab, that answer and the API it came on once the
+ *  page has read it and had three frames to show what it decided. The wait for the answer starts
+ *  before the page loads: a browser that focuses the new page itself has the check run then, and
+ *  the focus sent here, within the minute, asks nothing more. */
 async function focusedTab(
   browser: Browser,
   process: DispatchProcess
-): Promise<{ readonly page: Page; readonly builds: unknown }> {
+): Promise<{ readonly api: "v1" | "v2"; readonly page: Page; readonly builds: unknown }> {
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: process }]);
   await signIn(context, "alice");
   const page = await context.newPage();
   const answered = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === "/api/v2/dashboard-builds"
+    (response) => BUILDS_ROUTES[new URL(response.url()).pathname] !== undefined
   );
   await page.goto("/");
   await expect(page.locator("#root")).not.toBeEmpty();
@@ -801,7 +809,9 @@ async function focusedTab(
       await promise;
     }
   });
-  return { builds, page };
+  const api = BUILDS_ROUTES[new URL(response.url()).pathname];
+  if (api === undefined) throw new Error(`no builds route answered at ${response.url()}`);
+  return { api, builds, page };
 }
 
 // While a release overlaps two builds, a reload could land on either, so no tab is told to reload:
@@ -810,8 +820,9 @@ async function focusedTab(
 test("a tab of build A focused while A and B are both live shows no new-version notice", async ({
   browser,
 }) => {
-  const { builds: answer, page } = await focusedTab(browser, "a");
+  const { api, builds: answer, page } = await focusedTab(browser, "a");
   try {
+    expect(api, "A's page is this tree's, which reads /api/v2").toBe("v2");
     const entries = [...new Set([given.dists.a.entry, given.dists.b.entry])].sort();
     expect(answer).toMatchObject({
       items: entries.map((entry) => ({ entry, serving: entry === given.dists.a.entry })),
@@ -855,10 +866,16 @@ test("a tab of build B focused once only build A is live shows the new-version n
     expect(moved, "B's registry row").not.toEqual([]);
     const tab = await focusedTab(browser, "b");
     page = tab.page;
-    expect(tab.builds).toMatchObject({
-      items: [{ entry: a.entry, serving: a.entry === b.entry }],
-      total: 1,
-    });
+    if (tab.api === "v2") {
+      expect(tab.builds).toMatchObject({
+        items: [{ entry: a.entry, serving: a.entry === b.entry }],
+        total: 1,
+      });
+    } else {
+      // A page of a release before /api/v2 reads /api/v1's answer: the live entries, and the
+      // entry of the process that answered.
+      expect(tab.builds).toEqual({ live: [a.entry], serving: b.entry });
+    }
     const notice = page.getByRole("status", { name: "A new version is available" });
     if (given.verdict.verdict === "one build") {
       // The absence is read once the signed-in page has drawn and has read the builds answer.
