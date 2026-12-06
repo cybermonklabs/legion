@@ -138,15 +138,14 @@ func TestTheCreatedIssueAndItsDocumentAreClassesOfTheirOwn(t *testing.T) {
 
 // A take of a created class never waits, so it adds no edge into the class: an upload that holds
 // an issue's lock when it takes the room of a document it creates, and a create that holds the
-// room of its new spec when it takes the rank lock, close no cycle with the board PATCH, since no
-// transaction can wait for a room another one created. The same records with the room's created
-// class taken off close one through the listed cycle's exempt edge.
+// room of its new spec when it takes the rank lock, close no cycle with a planted rank-to-issue
+// write. The same records with the room's created class taken off close one.
 func TestATakeOfACreatedClassClosesNoCycle(t *testing.T) {
 	room := DocumentRoom.Name + createdSuffix
 	records := []Record{
 		took("api/artifacts.go storeArtifact", []string{OwnerIssue.Name}, room),
 		took("api/issue_create.go createIssueFrom", []string{room}, IssueRank.Name),
-		took("api/issue_patch.go writeIssue", []string{IssueRank.Name}, OwnerIssue.Name),
+		took("api/planted.go:30 rankToIssue", []string{IssueRank.Name}, OwnerIssue.Name),
 	}
 	if cycles := NewGraph(records).Cycles(exemptEdges()); len(cycles) != 0 {
 		t.Fatalf("takes of a created room close a cycle: %v", cycles)
@@ -164,22 +163,21 @@ func TestATakeOfACreatedClassClosesNoCycle(t *testing.T) {
 	}
 }
 
-// A cycle that KnownCycles does not hold fails; the listed one does not.
+// An acyclic graph passes, but adding an unlisted cycle fails.
 func TestAnUnlistedCycleFails(t *testing.T) {
-	listed := []Record{
-		took("api/issue_create.go createIssueFrom", []string{OwnerProject.Name}, IssueRank.Name),
-		took("api/issue_patch.go writeIssue", []string{IssueRank.Name}, OwnerIssue.Name),
-		took("api/replies.go moveThreadReadIn", []string{OwnerIssue.Name}, OwnerProject.Name),
+	ordered := []Record{
+		took("api/planted.go:30 issueToProject", []string{OwnerIssue.Name}, OwnerProject.Name),
+		took("api/planted.go:40 projectToRank", []string{OwnerProject.Name}, IssueRank.Name),
 	}
-	if cycles := NewGraph(listed).Cycles(exemptEdges()); len(cycles) != 0 {
-		t.Fatalf("the cycle KnownCycles lists fails the check: %v", cycles)
+	if cycles := NewGraph(ordered).Cycles(exemptEdges()); len(cycles) != 0 {
+		t.Fatalf("the acyclic graph fails the check: %v", cycles)
 	}
-	unlisted := append(slices.Clone(listed),
+	unlisted := append(slices.Clone(ordered),
 		took("api/planted.go:10 writeA", []string{PersonMarks.Name}, SpecTerms.Name),
 		took("api/planted.go:20 writeB", []string{SpecTerms.Name}, PersonMarks.Name))
 	cycles := NewGraph(unlisted).Cycles(exemptEdges())
 	if len(cycles) != 1 || !slices.Equal(cycles[0].Classes, []string{PersonMarks.Name, SpecTerms.Name}) {
-		t.Fatalf("an unlisted cycle beside the listed one gives %v, want the one cycle %s -> %s", cycles, PersonMarks.Name, SpecTerms.Name)
+		t.Fatalf("an unlisted cycle beside the acyclic graph gives %v, want the one cycle %s -> %s", cycles, PersonMarks.Name, SpecTerms.Name)
 	}
 }
 

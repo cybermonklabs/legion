@@ -5,26 +5,20 @@ import (
 	"testing"
 )
 
-// A cycle that runs through a listed cycle's exempt edge is not the listed cycle: KnownCycles does
-// not hold it, so the check fails on it. Here two planted
-// writes close spec-terms -> issue-rank -> owner-lock/issue -> spec-terms, which shares only the
-// board PATCH's issue-rank -> owner-lock/issue with the listed cycle. The recorded graph of CI's
-// dispatch-lock-order job holds such a cycle today: a create holds its seed document's
-// document-room when it takes issue-rank, and lockArtifactOwner holds owner-lock/issue when it
-// takes document-room.
+// An exempt edge stays out of the topological sort, but must not hide an unlisted cycle.
+// Two planted writes and a planted exempt bridge close
+// spec-terms -> issue-rank -> owner-lock/issue -> spec-terms. The fixture supplies its own
+// exemption, independent of production KnownCycles.
 func TestACycleThroughAListedCyclesExemptEdgeFails(t *testing.T) {
 	records := []Record{
-		took("api/issue_create.go createIssueFrom", []string{OwnerProject.Name}, IssueRank.Name),
-		took("api/issue_patch.go writeIssue", []string{IssueRank.Name}, OwnerIssue.Name),
-		took("api/replies.go moveThreadReadIn", []string{OwnerIssue.Name}, OwnerProject.Name),
 		took("api/planted.go:10 writeA", []string{SpecTerms.Name}, IssueRank.Name),
 		took("api/planted.go:20 writeB", []string{OwnerIssue.Name}, SpecTerms.Name),
+		took("api/planted.go:30 bridge", []string{IssueRank.Name}, OwnerIssue.Name),
 	}
-	for _, c := range NewGraph(records).Cycles(exemptEdges()) {
-		if slices.Contains(c.Classes, SpecTerms.Name) {
-			return
-		}
+	skip := map[Edge]bool{{IssueRank.Name, OwnerIssue.Name}: true}
+	cycles := NewGraph(records).Cycles(skip)
+	if len(cycles) != 1 || !slices.Equal(cycles[0].Classes, []string{IssueRank.Name, OwnerIssue.Name, SpecTerms.Name}) {
+		t.Fatalf("the planted cycle through the exempt edge %s -> %s gives %v, want the one cycle %s -> %s -> %s -> %s",
+			IssueRank.Name, OwnerIssue.Name, cycles, SpecTerms.Name, IssueRank.Name, OwnerIssue.Name, SpecTerms.Name)
 	}
-	t.Fatalf("the cycle %s -> %s -> %s -> %s, which KnownCycles does not hold, passes the check because it shares the exempt edge %s -> %s",
-		SpecTerms.Name, IssueRank.Name, OwnerIssue.Name, SpecTerms.Name, IssueRank.Name, OwnerIssue.Name)
 }

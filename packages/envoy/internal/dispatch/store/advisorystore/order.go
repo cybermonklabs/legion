@@ -34,10 +34,10 @@ type Graph map[Edge][]EdgeSite
 // maxSites bounds the writes a graph keeps for one edge.
 const maxSites = 8
 
-// NewGraph is the graph of records. An edge from a class to itself is not judged: one statement
-// takes the keys of one row in the order of their hashes, and the dependency locks of several
-// projects are taken in hash order on purpose (api/issue_parent.go). A statement that takes
-// several classes takes their keys in the order of their hashes, so it adds edges both ways
+// NewGraph is the graph of records. An edge from a class to itself is not judged:
+// one statement's multi-key take uses its row's fixed order (hashes, or session logins),
+// and the dependency locks of several projects are taken in hash order on purpose
+// (api/issue_parent.go). A statement taking several classes adds edges both ways
 // between them. A try never waits, so it adds no edge into what it took, as lockdep's trylock
 // does not; a class it took orders the takes after it as any held class does. Nor does a take of a
 // created class (CreatedOwner, CreatedRoom): no other transaction can hold the key of something
@@ -313,17 +313,7 @@ type KnownCycle struct {
 }
 
 // KnownCycles is every cycle of the order that a later change removes.
-var KnownCycles = []KnownCycle{{
-	Classes: []string{OwnerProject.Name, IssueRank.Name, OwnerIssue.Name},
-	Writes: []string{
-		"a create (api.createIssueFrom) takes owner-lock/project, then issue-rank",
-		"a board PATCH that moves an issue (api.writeIssue) takes issue-rank, then owner-lock/issue",
-		"an /api/v1 read mark (api.moveThreadReadIn) takes owner-lock/issue, then owner-lock/project",
-	},
-	KeysMeet:  "yes: one project and one issue of it meet all three writes",
-	Exempt:    []Edge{{IssueRank.Name, OwnerIssue.Name}},
-	RemovedBy: "dispatch://INFRA-7306, at the board PATCH",
-}}
+var KnownCycles []KnownCycle
 
 // exemptEdges is the edges of KnownCycles that Order and the checks take out.
 func exemptEdges() map[Edge]bool {
