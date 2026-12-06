@@ -101,6 +101,12 @@ func init() {
 	read("/projects", "/projects?include=default_assignee", `\bfrom\s+projects\b`)
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	copyRead("/repositories/{owner}/{repo}/app-installation", "/github/app-installation/{owner}/{repo}", "/repositories/acme/widgets/app-installation")
+	// A deployment reads the map from dashboard_assets through the router's asset store; the
+	// drive's store is a fake that holds its map in memory.
+	readRowDrives["GET /api/v2/source-maps/{file}"] = rowDrive{
+		target:     "/api/v2/source-maps/" + driveSourceMap,
+		fromMemory: "the drive's store of the dashboard builds' files is a fake that holds its one map in memory",
+	}
 
 	for _, pattern := range []string{"/delivery/timeline", "/delivery/measures", "/delivery/pipeline"} {
 		drive := getWriteDrives["GET /api/v1"+pattern]

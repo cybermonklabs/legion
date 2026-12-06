@@ -212,6 +212,15 @@ func threadsTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"session_id": interruptTestSession},
+					Body: map[string]any{"turn_id": "turn-already-ended"}, As: alice,
+				}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/broadcasts", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				tour.broadcast(t)
