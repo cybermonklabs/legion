@@ -42,8 +42,9 @@ type PeopleStore interface {
 	// SignInSubject records a sign-in for a Workspace domain, confirmed now: subject is the Google
 	// account's `sub`. When email already holds another subject, the sign-in ends every session
 	// of email (SessionStore.RevokeSessions) before it records subject, so a revoke that fails
-	// leaves the old subject for the next sign-in to revoke again. When email already holds a
-	// refresh token stored in plain text, the sign-in retires it first.
+	// leaves the old subject for the next sign-in to revoke again. A refresh token stored in plain
+	// text that the sign-in replaces is revoked once, after the sign-in commits; a sign-in that does
+	// not commit leaves the token and its confirmation for the next boot to retire.
 	SignInSubject(ctx context.Context, email, subject, refreshToken string) error
 	// Membership reads email's membership; found is false for a person who never signed in.
 	Membership(ctx context.Context, email string) (membership PersonMembership, found bool, err error)
