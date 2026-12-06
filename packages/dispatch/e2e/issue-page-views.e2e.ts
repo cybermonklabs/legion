@@ -113,9 +113,11 @@
  *   page's control height and its words' own line boxes, and each of those line boxes clear of
  *   the other targets of its row, its kind tag among them (`heightFailures`, `LinkWords`). A22
  *   reads the squares of the seven other parents of one step (no two overlap, at most two lines
- *   at 390 px) and of the one other parent of a decision that cites two questions, which has no
- *   number (`WEIGHED_DECISION`), and, in Steps by touch, the link of the seed's step whose
- *   statement's first line wraps past two lines (`WRAPPING_WORDS`).
+ *   at 390 px) and, on the seed's check of four statements drawn under its first, the link that
+ *   names its second statement by its number, the statement's first words in its accessible
+ *   name, its square clear of the row's other targets; no decision under two questions, which
+ *   `main`'s model cannot hold since `e8ab7618` (design part 2); and, in Steps by touch, the link
+ *   of the seed's step whose statement's first line wraps past two lines (`WRAPPING_WORDS`).
  * - Conversation: every level drawn at every width, a child's words at least 16 px right of its
  *   parent's (24 px in a column of 480 px or more), and `button` "Fold" or "Unfold"
  *   (`CONTROL_LABELS.fold`, `unfold`) on every row that holds rows (part 5.1).
@@ -136,6 +138,15 @@
  *   a part of Decisions' fixed `#part-<part>` (B4), Verification's `#no-statement` (B5) - so Back
  *   keeps the reader on the view at the place of before the press, and Forward brings the group
  *   to the column's top by an address that names it, which a cold load of it lands on too (A17).
+ * - Where Back leaves the reader once something changed (B10 to B13, check `c-contents-back`,
+ *   the design's part 3.3 at version 98): the row the focus is in, by its node and the group
+ *   `[data-group]` it is drawn in, a check drawn under two statements being two drawings, and its
+ *   top on the screen, against the reader's row at the press; another session's writes through
+ *   the API while the reader is at the entry (`e2e/issue-page-back.ts`); the pane's Hide, a
+ *   row's `button` "Fold", Contents' `button` "Focus branch" and its `aria-pressed`, Decisions'
+ *   foot `[data-decisions-foot] button` and its `aria-expanded`, a check's own facts
+ *   `[data-node-body]` and its row's `aria-expanded`, `?q=` and `?state=`; and, with the Outline
+ *   sheet open at Back, each focus a row takes while the sheet stands open.
  *
  * What these rows read that the base draws, which the build keeps: `[data-issue-page]`,
  * `[data-filter-row]`, `[data-node-row]` with `data-node-id`, `data-node-type`, `aria-level` and
@@ -214,7 +225,12 @@ import {
 } from "./api";
 import { expectTimeout } from "./expect-timeout";
 import { asPlanner } from "./issue-layout-seed-support";
-import { planTaskBlockId, requirementBlockId, specBlockRef } from "./issue-layout-seed-text";
+import {
+  checkBlockId,
+  planTaskBlockId,
+  requirementBlockId,
+  specBlockRef,
+} from "./issue-layout-seed-text";
 import {
   closeDetails,
   contentsPane,
@@ -226,6 +242,37 @@ import {
   presetChooser,
   presetMenu,
 } from "./issue-page";
+import {
+  answerAsOther,
+  askQuestions,
+  type BlockPlace,
+  commentAsOther,
+  commentWithBody,
+  type Drawing,
+  deleteDecisions,
+  drawingName,
+  drawnCount,
+  firstDrawing,
+  landingFailure,
+  type OwnRows,
+  offScreen,
+  ownRows,
+  type Placed,
+  pitchOf,
+  pressRow,
+  questionNode,
+  type RowsReading,
+  readRows,
+  recordPass,
+  rowsOfGroup,
+  sameDrawing,
+  scrollPast,
+  type Written,
+  watchFocusBehindSheet,
+  writeChecks,
+  writeDecisions,
+  writeStatements,
+} from "./issue-page-back";
 import { focusedNodeId, pickPreset } from "./issue-page-i";
 import { threadsView } from "./issue-page-threads";
 import { TYPEFACE, typefaceStatuses } from "./issue-page-typeface";
@@ -291,6 +338,7 @@ import {
   rowsWithoutFold,
   SECTIONS,
   SEED_ROWS_MS,
+  STANDALONE_LINKS,
   STATE_WORDS,
   type StatedLineReading,
   type StateInventory,
@@ -345,6 +393,7 @@ import {
   LONG_LAST_WORD,
   OTHER_PERSON,
   SECOND_READER,
+  statementWords,
   VIEWS_PROJECT,
   VIEWS_READER,
   VIEWS_SIZES,
@@ -353,6 +402,7 @@ import {
   WORD_ENDS_OPENING,
   WRAPPING_WORDS,
   writeFocusIssue,
+  writeViewsCopy,
 } from "./issue-page-views-seed";
 import { settledState, settledValue } from "./settled";
 import { touchDrag } from "./touch";
@@ -3628,6 +3678,81 @@ test("A27 a line that says a state keeps its number and its state words whole be
   }
 });
 
+/** The row of node `id` in Conversation at 390 px, a level down under the row of `under`, named
+ *  `named` in a failure. Where the page draws that level it is read as drawn; where it draws one
+ *  level alone (the base's `NARROW_LEVELS` below 1024 px), the reader reaches it as the base lets
+ *  them, by zooming into `under` with `.`, so the row is read on either page. Answers the row and
+ *  whether the zoom was taken, which leaves the page zoomed into `under`. */
+async function rowUnder(
+  page: Page,
+  id: string,
+  under: string,
+  what: string,
+  named: string
+): Promise<{ readonly row: Locator; readonly zoomed: boolean }> {
+  const row = rowOf(page, id).first();
+  const parent = rowOf(page, under).first();
+  const reached = await settledState(`${what} under ${named}`, [
+    ["drawn", row],
+    ["under its statement", parent],
+  ]);
+  if (reached === "under its statement") {
+    await parent.focus();
+    await settleAfter(page, () => page.keyboard.press("."));
+    await expect(row, `the zoom into ${named} draws no row of ${what}`).toHaveCount(1);
+  }
+  return { row, zoomed: reached === "under its statement" };
+}
+
+/** What a row's controls and links that stand on their own are found by, for A22. */
+const ROW_TARGETS = `button, [role="button"], [role="switch"], [role="checkbox"], [role="tab"], ${Object.values(STANDALONE_LINKS).join(", ")}`;
+
+/** The other targets of `row` that the 44 px square of the link of its other parents that
+ *  draws `words` overlaps (A22, part 4's last row): each control and link that stands on its
+ *  own in the row (`ROW_TARGETS`) by its own 44 px square, and the row's kind tag by its drawn
+ *  box, each named with the overlap. A square is a box grown to at least 44 px each way about
+ *  its middle, as `otherParentLinks` reads it. Null where the row draws no such link. */
+function squareOverlapsInRow(row: Locator, words: string): Promise<readonly string[] | null> {
+  return settledValue(`what the square of the other parent "${words}" overlaps`, () =>
+    row.evaluateAll(
+      (elements, { tag, targets, wanted }) => {
+        const element = elements.find((one) => one.checkVisibility());
+        const text = (one: Element) => (one.textContent ?? "").replace(/\s+/g, " ").trim();
+        const links = element?.querySelectorAll<HTMLElement>("[data-other-parents] a") ?? [];
+        const link = [...links].find((one) => text(one) === wanted);
+        if (element === undefined || link === undefined) return null;
+        const square = (box: DOMRect) => {
+          const across = Math.max(box.width, 44) / 2;
+          const down = Math.max(box.height, 44) / 2;
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          return { bottom: y + down, left: x - across, right: x + across, top: y - down };
+        };
+        const own = square(link.getBoundingClientRect());
+        const others = element.querySelectorAll<HTMLElement>(`${targets}, ${tag}`);
+        return [...others].flatMap((other) => {
+          if (other === link || other.contains(link) || link.contains(other)) return [];
+          if (other.closest("[data-node-row]") !== element || !other.checkVisibility()) return [];
+          const box = other.getBoundingClientRect();
+          if (box.width === 0 || box.height === 0) return [];
+          const tagged = other.matches(tag);
+          const area = tagged ? box : square(box);
+          const wide = Math.min(own.right, area.right) - Math.max(own.left, area.left);
+          const tall = Math.min(own.bottom, area.bottom) - Math.max(own.top, area.top);
+          // Areas that meet along an edge overlap by nothing; 0.5 px is the layout's rounding.
+          if (wide <= 0.5 || tall <= 0.5) return [];
+          const name = (other.getAttribute("aria-label") ?? text(other)).slice(0, 40);
+          const role = other.getAttribute("role") ?? other.localName;
+          return [
+            `${tagged ? "kind tag" : role} "${name}", by ${Math.round(wide)} by ${Math.round(tall)} px`,
+          ];
+        });
+      },
+      { tag: "[data-node-tag]", targets: ROW_TARGETS, wanted: words }
+    )
+  );
+}
+
 // SLOW(>=2s): the views seed, then at 390 px Conversation, Plan, Verification and Spec loaded,
 // a chart row pressed, a check's facts opened and In short folded.
 test("A22 at 390 px other parents stand in two lines, a focused step draws its own needs, facts break no word, In short folds @views", async ({
@@ -3637,21 +3762,14 @@ test("A22 at 390 px other parents stand in two lines, a focused step draws its o
   const seed = seeded();
   await withViews(browser, seed, PHONE, async (page) => {
     await openView(page, seed, "conversation");
-    // The step stands a level down, under statement 20. Where the page draws that level it is
-    // read as drawn; where it draws one level alone (the base's `NARROW_LEVELS` below 1024 px),
-    // the reader reaches it as the base lets them, by zooming into the statement with `.`, so
-    // the row's other parents are read on either page.
-    const step = rowOf(page, seed.sevenParents).first();
-    const statement = rowOf(page, seed.statements[19] ?? "").first();
-    const reached = await settledState("the seven-parents step under statement 20", [
-      ["drawn", step],
-      ["under its statement", statement],
-    ]);
-    if (reached === "under its statement") {
-      await statement.focus();
-      await settleAfter(page, () => page.keyboard.press("."));
-      await expect(step, "the zoom into statement 20 draws no row of the step").toHaveCount(1);
-    }
+    // The step stands a level down, under statement 20 (`rowUnder`).
+    const { row: step, zoomed } = await rowUnder(
+      page,
+      seed.sevenParents,
+      seed.statements[19] ?? "",
+      "the seven-parents step",
+      "statement 20"
+    );
     const parents = await otherParentsLines(step);
     expect
       .soft(parents, "the row of the step with seven other parents draws no line of them (C6)")
@@ -3687,32 +3805,44 @@ test("A22 at 390 px other parents stand in two lines, a focused step draws its o
         "an other parent's link names its number and no first words (part 5.1)"
       )
       .toEqual([]);
-    // A node whose one other parent has no number: a decision that cites two questions. The
-    // question is named by its chip name, a link of its own with a square that nothing overlaps.
-    const weighed = rowOf(page, seed.weighed).first();
-    await expect(
-      weighed,
-      "Conversation draws no row of the decision that cites two questions"
-    ).toHaveCount(1);
-    const question = await otherParentLinks(weighed);
+    // A check under a second statement it serves (design part 2, row A22): the seed's check of
+    // four statements, drawn under the first, names the second among its other parents by the
+    // statement's number alone, the statement's first words in the link's accessible name, and
+    // by touch the link's 44 px square overlaps no other target of its row (part 4's last row,
+    // part 5.1). A22 holds no decision under two questions, which `main`'s model cannot hold
+    // since `e8ab7618` (dispatch://INFRA-6968/comment/942b1961-5ac0-41a4-b216-f7d83d6fc736).
+    const [under, second] = seed.fourServed.statements;
+    const number = seed.statements.indexOf(second ?? "") + 1;
+    if (zoomed) await openView(page, seed, "conversation");
+    const { row: fourServedRow } = await rowUnder(
+      page,
+      seed.fourServed.check,
+      under ?? "",
+      "the check of four statements",
+      `statement ${seed.statements.indexOf(under ?? "") + 1}`
+    );
+    const named = (await otherParentLinks(fourServedRow))?.links.find(
+      (link) => link.words === String(number)
+    );
     expect
       .soft(
-        question?.links.length,
-        "the decision that cites two questions has not one other parent (part 5.1)"
+        named,
+        `the check of four statements does not name its second statement by its number, ${number}, among its other parents (part 5.1)`
       )
-      .toBe(1);
+      .toBeDefined();
+    const opening = statementWords(number).split(" ").slice(0, 5).join(" ");
     expect
       .soft(
-        question?.links.filter(
-          (link) => link.words === "" || /^\d+$/u.test(link.words) || link.name !== link.words
-        ),
-        "an other parent with no number is not named by its chip name alone (part 5.1)"
+        named?.name.startsWith(`${number} ${opening}`),
+        `the link to the check's second statement is named "${named?.name}", not its number and its first words, "${number} ${opening}" (part 5.1)`
       )
-      .toEqual([]);
+      .toBe(true);
     expect
       .soft(
-        question?.overlaps ?? ["the row draws no line of other parents"],
-        "the square of the only other parent overlaps another's"
+        (await squareOverlapsInRow(fourServedRow, String(number))) ?? [
+          "the row draws no such link",
+        ],
+        "by touch the 44 px square of the link to the check's second statement overlaps another target of its row (part 4's last row)"
       )
       .toEqual([]);
 
@@ -5409,6 +5539,1291 @@ test("B9 in Spec, Verification, Decisions and Conversation, by touch from the sh
     });
   }
   expect(failures, "a Back gave the reader's row back off the place it stood:").toEqual([]);
+});
+
+// Rows B10 to B13 (the design's part 8 at version 98; plan version 102's Task 3; check
+// `c-contents-back`; the architect's ruling,
+// dispatch://INFRA-6968/comment/34642418-8cf1-488a-82f7-5cb18f5e8f18): B9's steps - the
+// reader's row R focused near the column's middle and its top read, a press of a line of the
+// index or of a Contents entry in the sheet by touch or in the pane with a mouse, then Back -
+// with what changes while the reader is at the entry the press wrote (B10), the place the reader
+// leaves last after a Back (B11), R gone at Back (B12) and the Outline sheet open at Back (B13).
+// Each case is read on its own and named in its row's failures with its view, its size and what
+// it changed, R, the drawing the focus took and the tops read; a change that changes nothing
+// above R fails its own setup, so each landing a row reads follows a change. The readers and the
+// writes are `e2e/issue-page-back.ts`'s, which says what a row writes and where: on the seed,
+// only blocks a row adds and takes back; what cannot be taken back, on a copy of the seed's
+// parent the row writes for itself. Their negative control is `7614b4ed`'s page, the head before
+// the fix, over this head's server and these fixtures (the architect's record,
+// dispatch://INFRA-6968/comment/8426ba83-6d7e-47e2-9339-cae210c715e1): its Back gives R the
+// offset the browser restores, or the column's top where that leaves R's top off the screen,
+// lands on a check's first drawing, focuses R again after the reader moved on, focuses the row
+// the press landed on where R is gone, and focuses R behind an open sheet.
+
+/** One view's place for a row of B10 to B13: `reach` puts the page where the reader presses a
+ *  row's words, the view loaded, and answers the rows the press may take (undefined: any), and
+ *  `line` is the line of the sheet or the pane the reader presses. */
+interface BackPlace {
+  readonly view: "conversation" | "decisions" | "spec" | "verification";
+  readonly reach: (page: Page, seed: ViewsSeed) => Promise<readonly string[] | undefined>;
+  readonly line: (scope: Locator, seed: ViewsSeed) => Locator;
+}
+
+/** B9's place in `view` (`BACK_PLACES`). */
+function b9Place(view: BackPlace["view"]): BackPlace {
+  const place = BACK_PLACES.find((one) => one.view === view);
+  if (place === undefined) throw new Error(`B9 holds no place in ${view}`);
+  return {
+    line: place.line,
+    reach: async (page, seed) => {
+      await place.put(page, seed);
+      return place.rows(seed);
+    },
+    view,
+  };
+}
+
+/** Verification's place for B10's writes: R among the checks that serve no statement, 200 px
+ *  under the view row, and the index's first line, the covered statement's group, so every
+ *  statement's group but the reader's stands above R. B9's R stands in the covered statement's
+ *  group, which draws 50 checks, where 2,000 px of checks above R would take it off the group's
+ *  first page. */
+const LOOSE_CHECKS: BackPlace = {
+  line: (scope) => scope.locator("[data-index-entry]").first(),
+  reach: async (page, seed) => {
+    await scrollRowToTop(page, seed.checks[69]?.id ?? "");
+    await page.evaluate(() => window.scrollBy(0, -200));
+    return seed.checks.slice(60, 145).map((one) => one.id);
+  },
+  view: "verification",
+};
+
+/** Decisions' place for B10's writes: R the middle entry of the reader's decisions, 200 px under
+ *  the view row, and the open questions' index line, so the open questions and the decisions that
+ *  wait for review stand above R. B9's R stands at the view's middle, among the open questions. */
+const YOURS: BackPlace = {
+  line: (scope) => indexEntry(scope, "open_questions"),
+  reach: async (page) => {
+    const yours = await rowsOfGroup(page, "yours");
+    const had = yours[Math.floor(yours.length / 2)] ?? "";
+    await scrollRowToTop(page, had);
+    await page.evaluate(() => window.scrollBy(0, -200));
+    return [had];
+  },
+  view: "decisions",
+};
+
+/** How many entries the reader's history holds. */
+function historyLength(page: Page): Promise<number> {
+  return page.evaluate(() => window.history.length);
+}
+
+/** Loads `place`'s view of `seed`, puts the page where the place says and presses a row's words
+ *  as B9 does (`pressRowWords`), and answers R, the row the press focused, where it stands. */
+async function reachRow(
+  page: Page,
+  seed: ViewsSeed,
+  size: ViewSize,
+  place: BackPlace,
+  where: string
+): Promise<Placed> {
+  await openView(page, seed, place.view, { key: seed.key });
+  await turnWheel(page);
+  const pressed = await pressRowWords(page, size, await place.reach(page, seed));
+  expect(pressed, `${where}: no row stands on the screen for the reader to press`).not.toBeNull();
+  await expect
+    .poll(() => focusedNodeId(page), {
+      message: `${where}: the reader's press on the row put no focus on it`,
+    })
+    .toBe(pressed);
+  const { focused } = await readRows(page, null);
+  expect(focused, `${where}: the focus is in no row of the view`).not.toBeNull();
+  return focused as Placed;
+}
+
+/** The reader's press of `line` in the sheet by touch or in the pane with a mouse, which writes
+ *  the entry the reader goes Back from; answers the row the press put the focus on, the other
+ *  entry's row, where it put it on one. */
+async function pressAway(
+  page: Page,
+  seed: ViewsSeed,
+  size: ViewSize,
+  line: BackPlace["line"]
+): Promise<Placed | null> {
+  const scope = size.touch ? await openSheet(page)() : contentsPane(page);
+  await settleAfter(page, async () => {
+    if (size.touch) await line(scope, seed).tap();
+    else await line(scope, seed).click();
+  });
+  return (await readRows(page, null)).focused;
+}
+
+/** Back, then Forward and Back twice more, as B9 goes, each Back read for R (`had`) with the
+ *  focus at the top it stood at the press, within B9's 4 px (`BACK_PLACE_PX`); answers each Back
+ *  that does not land it so, named with `where`. */
+async function threeBacks(page: Page, had: Placed, where: string): Promise<string[]> {
+  const failures: string[] = [];
+  for (let back = 1; back <= 3; back += 1) {
+    if (back > 1) {
+      await settleAfter(page, async () => {
+        await page.goForward();
+      });
+    }
+    await settleAfter(page, async () => {
+      await page.goBack();
+    });
+    const { focused } = await readRows(page, had);
+    const failure = landingFailure(focused, had, had.top, BACK_PLACE_PX);
+    if (failure !== undefined) failures.push(`${where}, after Back ${back}: ${failure}`);
+  }
+  return failures;
+}
+
+/** Where a change of B10 is made: at the entry the press wrote, with R (`had`) as it stood at the
+ *  press and the view's rows around R as they stand at the entry before the change (`there`). */
+interface AwayAt {
+  readonly page: Page;
+  readonly seed: ViewsSeed;
+  readonly size: ViewSize;
+  readonly had: Placed;
+  readonly there: RowsReading;
+  readonly where: string;
+}
+
+/** A change made while the reader is at the entry (B10): `prepare` writes, before the view loads,
+ *  what the change then takes away; `apply` makes the change and fails the case's setup, naming
+ *  it, unless it changed what stands above R; `undo` takes back what it wrote on the seed. */
+interface AwayChange {
+  readonly name: string;
+  readonly prepare?: () => Promise<void>;
+  readonly apply: (at: AwayAt) => Promise<void>;
+  readonly undo?: () => Promise<void>;
+}
+
+/** R's row as the page draws it after a change, and how far the change moved R's top in the
+ *  document; fails the case's setup where the page no longer draws R. */
+async function movedBy(at: AwayAt): Promise<{ readonly moved: number; readonly now: RowsReading }> {
+  const now = await readRows(at.page, at.had);
+  expect(now.drawing, `${at.where}: the change took R off the page`).not.toBeNull();
+  return { moved: Math.round((now.drawing?.docTop ?? 0) - (at.there.drawing?.docTop ?? 0)), now };
+}
+
+/** Another session's write of about `target` px of rows above R: `pitch` reads the room one row
+ *  of the write's kind takes in the view, and `write` writes as many rows as `target` px takes,
+ *  so the growth is the page's own measure and no count of lines. */
+function grown(
+  name: string,
+  target: number,
+  pitch: (page: Page) => Promise<number>,
+  write: (count: number) => Promise<Written>
+): AwayChange {
+  let written: Written | undefined;
+  return {
+    apply: async (at) => {
+      const room = await pitch(at.page);
+      expect(room, `${at.where}: one row of the write takes ${room} px`).toBeGreaterThan(0);
+      const count = Math.ceil(target / room);
+      await settleAfter(at.page, async () => {
+        written = await write(count);
+        const nodes = written.nodes;
+        await expect
+          .poll(() => drawnCount(at.page, nodes), {
+            message: `${at.where}: the page does not draw the ${count} rows another session wrote`,
+            timeout: SEED_ROWS_MS,
+          })
+          .toBe(count);
+      });
+      const { moved, now } = await movedBy(at);
+      expect(
+        now.above - at.there.above,
+        `${at.where}: the ${count} rows another session wrote do not stand above R`
+      ).toBe(count);
+      expect(
+        moved >= target * 0.75 && moved <= target * 2,
+        `${at.where}: ${count} rows of ${room} px moved R ${moved} px down the document, not about ${target} px`
+      ).toBe(true);
+    },
+    name,
+    undo: async () => {
+      await written?.remove?.();
+    },
+  };
+}
+
+/** Another session's delete of rows above R, which `write` writes before the view loads. */
+function deletedAbove(name: string, write: () => Promise<Written>): AwayChange {
+  const rows = ownRows(write);
+  return {
+    apply: async (at) => {
+      const nodes = rows.nodes();
+      await expect
+        .poll(() => drawnCount(at.page, nodes), {
+          message: `${at.where}: the page does not draw the rows another session deletes`,
+        })
+        .toBe(nodes.length);
+      await settleAfter(at.page, async () => {
+        await rows.takeBack();
+        await expect
+          .poll(() => drawnCount(at.page, nodes), {
+            message: `${at.where}: the page still draws the rows another session deleted`,
+            timeout: SEED_ROWS_MS,
+          })
+          .toBe(0);
+      });
+      const { moved, now } = await movedBy(at);
+      expect(
+        at.there.above - now.above,
+        `${at.where}: the rows another session deleted did not stand above R`
+      ).toBe(nodes.length);
+      expect(moved, `${at.where}: the delete did not move R up the document`).toBeLessThan(
+        -2 * BACK_PLACE_PX
+      );
+    },
+    name,
+    prepare: rows.prepare,
+    undo: rows.takeBack,
+  };
+}
+
+/** The reader's Hide of the pane at the entry, at 1440×900: the column widens, and In short
+ *  stands above the view's first row (the design's part 3.3). */
+const PANE_HIDDEN: AwayChange = {
+  apply: async (at) => {
+    await expect(hideControl(at.page), `${at.where}: the pane draws no Hide`).toBeVisible();
+    await settleAfter(at.page, () => hideControl(at.page).click());
+    await expect(contentsPane(at.page), `${at.where}: Hide left the pane standing`).toHaveCount(0);
+    const { moved, now } = await movedBy(at);
+    const brief = await settledTop(inShort(at.page));
+    expect(
+      brief !== null && brief < (now.drawing?.top ?? Number.NEGATIVE_INFINITY),
+      `${at.where}: In short stands nowhere above R once the pane is hidden (${brief} px)`
+    ).toBe(true);
+    expect(
+      Math.abs(moved),
+      `${at.where}: hiding the pane did not move R in the document`
+    ).toBeGreaterThan(2 * BACK_PLACE_PX);
+  },
+  name: "the pane hidden by its Hide",
+};
+
+/** The reader's fold, at the entry, of the entry's thread, which stands above R. */
+const THREAD_FOLDED: AwayChange = {
+  apply: async (at) => {
+    const fold = rowOf(at.page, at.seed.comments.nested)
+      .first()
+      .getByRole("button", { exact: true, name: CONTROL_LABELS.fold })
+      .first();
+    await expect(fold, `${at.where}: the entry's thread draws no Fold`).toBeVisible();
+    await settleAfter(at.page, async () => {
+      if (at.size.touch) await fold.tap();
+      else await fold.click();
+    });
+    const { moved, now } = await movedBy(at);
+    expect(now.above, `${at.where}: the fold took no row above R away`).toBeLessThan(
+      at.there.above
+    );
+    expect(moved, `${at.where}: the fold did not move R up the document`).toBeLessThan(
+      -2 * BACK_PLACE_PX
+    );
+  },
+  name: "the entry's thread folded by its Fold",
+};
+
+/** The reader's Focus branch, at the entry, in the sheet by touch or the pane with a mouse, which
+ *  draws the entry's branch alone, and R outside it; the sheet is closed again before Back. */
+const BRANCH_FOCUSED: AwayChange = {
+  apply: async (at) => {
+    const scope = at.size.touch ? await openSheet(at.page)() : contentsPane(at.page);
+    const branch = scope.getByRole("button", { exact: true, name: CONTROL_LABELS.focus_branch });
+    await settleAfter(at.page, async () => {
+      if (at.size.touch) await branch.tap();
+      else await branch.click();
+    });
+    await expect(branch, `${at.where}: Focus branch is not on`).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    if (at.size.touch) {
+      await settleAfter(at.page, () => at.page.keyboard.press("Escape"));
+      await expect(outlineSheet(at.page), `${at.where}: Escape left the sheet open`).toBeHidden();
+    }
+    const { drawing } = await readRows(at.page, at.had);
+    expect(drawing, `${at.where}: the branch Focus branch draws holds R`).toBeNull();
+  },
+  name: "Focus branch on at the entry, R outside the branch",
+};
+
+/** B10's case of `change` in `place`'s view of `seed` at `size`: R pressed, the place's line
+ *  pressed, the change made at the entry, then three Backs; answers each Back that does not give
+ *  R back at its top with the focus on it. */
+async function awayFailures(
+  page: Page,
+  seed: ViewsSeed,
+  size: ViewSize,
+  place: BackPlace,
+  change: AwayChange
+): Promise<string[]> {
+  const where = `${place.view} at ${sizeName(size)}, ${change.name}`;
+  try {
+    await change.prepare?.();
+    const had = await reachRow(page, seed, size, place, where);
+    await pressAway(page, seed, size, place.line);
+    const there = await readRows(page, had);
+    expect(there.drawing, `${where}: the page draws no R at the entry`).not.toBeNull();
+    const entries = await historyLength(page);
+    await change.apply({ had, page, seed, size, there, where });
+    expect(await historyLength(page), `${where}: the change wrote an entry of the history`).toBe(
+      entries
+    );
+    return await threeBacks(page, had, `${where}, R ${drawingName(had)} at ${had.top} px`);
+  } finally {
+    await change.undo?.();
+  }
+}
+
+/** B10's writes of another session on the seed's own Spec and Verification, each taken back
+ *  where its case ends: about 200 px and about 2,000 px of statements, and of checks, above R,
+ *  and a delete of statements, and of checks, above R. Statements go before statement 5, above
+ *  B9's R and the statement whose index line the reader presses; checks go to the groups of
+ *  statements 2, 4, 5 and 6 in turn, which hold one check each, so none of them reaches a group's
+ *  second page. */
+function seedWrites(seed: ViewsSeed): readonly (readonly [BackPlace, AwayChange])[] {
+  const statements = (count: number) =>
+    writeStatements(
+      seed,
+      { before: `block:${requirementBlockId(5)}` },
+      Array.from(
+        { length: count },
+        (_unused, at) => `Statement ${at + 1} of another session stands on a row of its own.`
+      )
+    );
+  const checks = (count: number) =>
+    writeChecks(
+      seed,
+      { before: `block:${checkBlockId(146)}` },
+      Array.from({ length: count }, (_unused, at) => ({
+        serves: [2, 4, 5, 6][at % 4] ?? 2,
+        words: `Check ${at + 1} of another session holds its own state.`,
+      }))
+    );
+  // The room a plain statement of the seed takes, and a check of the seed's with no result, as
+  // the write's own do: a check with results draws its latest one under its words.
+  const statementPitch = (page: Page) =>
+    pitchOf(page, seed.statements[34] ?? "", seed.statements[35] ?? "");
+  const checkPitch = (page: Page) =>
+    pitchOf(page, seed.checks[76]?.id ?? "", seed.checks[77]?.id ?? "");
+  const spec = b9Place("spec");
+  return [
+    [
+      spec,
+      grown("another session's 200 px of statements above R", 200, statementPitch, statements),
+    ],
+    [
+      spec,
+      grown("another session's 2,000 px of statements above R", 2_000, statementPitch, statements),
+    ],
+    [spec, deletedAbove("another session's delete of statements above R", () => statements(3))],
+    [LOOSE_CHECKS, grown("another session's 200 px of checks above R", 200, checkPitch, checks)],
+    [
+      LOOSE_CHECKS,
+      grown("another session's 2,000 px of checks above R", 2_000, checkPitch, checks),
+    ],
+    [LOOSE_CHECKS, deletedAbove("another session's delete of checks above R", () => checks(3))],
+  ];
+}
+
+/** B10's writes of another session on the copy of the seed's parent (`writeViewsCopy`), which
+ *  cannot be taken back: about 200 px and about 2,000 px of open questions above R in Decisions
+ *  and of replies in an earlier thread above R in Conversation; and a delete of decisions that
+ *  wait for review above R in Decisions, and of statements above R in Conversation. Each size
+ *  replies in threads of its own, which stand above B9's R, thread 10. */
+async function copyWrites(
+  copy: ViewsSeed,
+  size: ViewSize
+): Promise<readonly (readonly [BackPlace, AwayChange])[]> {
+  const token = `back${crypto.randomUUID().slice(0, 8)}`;
+  const [near, far] = await Promise.all(
+    (size.touch ? [7, 8] : [9, 2]).map((thread) =>
+      commentWithBody(copy, `Thread ${thread} of the reader opens here.`)
+    )
+  );
+  const asks = (count: number) =>
+    askQuestions(
+      copy,
+      Array.from(
+        { length: count },
+        (_unused, at) => `Which way does part ${at + 1} of ${token} go?`
+      )
+    );
+  const replies = (to: string) => async (count: number) => {
+    const bodies = Array.from(
+      { length: count },
+      (_unused, at) => `Reply ${at + 1} of the other person in the thread.`
+    );
+    return { nodes: (await commentAsOther(copy, bodies, to)).nodes };
+  };
+  const askPitch = async (page: Page) => {
+    const open = await rowsOfGroup(page, "open_questions");
+    return pitchOf(page, open[10] ?? "", open[11] ?? "");
+  };
+  const replyPitch = (page: Page) =>
+    pitchOf(page, copy.comments.deep[2] ?? "", copy.comments.deep[3] ?? "");
+  const decisions = () =>
+    writeDecisions(copy, [`Decision 1 of ${token}`, `Decision 2 of ${token}`], 20);
+  const statements = () =>
+    writeStatements(
+      copy,
+      { before: `block:${requirementBlockId(11)}` },
+      [1, 2, 3].map((at) => `Statement ${at} of another session stands on a row of its own.`)
+    );
+  const conversation = b9Place("conversation");
+  return [
+    [YOURS, grown("another session's 200 px of open questions above R", 200, askPitch, asks)],
+    [YOURS, grown("another session's 2,000 px of open questions above R", 2_000, askPitch, asks)],
+    [YOURS, deletedAbove("another session's delete of decisions above R", decisions)],
+    [
+      conversation,
+      grown(
+        "another person's 200 px of replies in a thread above R",
+        200,
+        replyPitch,
+        replies(near ?? "")
+      ),
+    ],
+    [
+      conversation,
+      grown(
+        "another person's 2,000 px of replies in a thread above R",
+        2_000,
+        replyPitch,
+        replies(far ?? "")
+      ),
+    ],
+    [conversation, deletedAbove("another session's delete of statements above R", statements)],
+  ];
+}
+
+// SLOW(>=2s): the views seed, then at 390 px and at 1440 px Spec and Verification each loaded six
+// times, a row pressed near the column's middle, a line of the index pressed in the sheet or the
+// pane, another session's write or delete through the API waited on until the page drew it, and
+// Back, Forward, Back, Forward and Back, each waited on until the page's reads went quiet.
+test("B10 in Spec and Verification, another session's write of about 200 px and about 2,000 px above R, or its delete above R, while the reader is at the entry: after each of three Backs R has the focus within 4 px of its top at the press @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_800_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const [place, change] of seedWrites(seed)) {
+        failures.push(...(await awayFailures(page, seed, size, place, change)));
+      }
+    });
+  }
+  expect(failures, "a Back gave R back off its place after a change above it:").toEqual([]);
+});
+
+// SLOW(>=2s): a copy of the seed's parent written, then at 390 px and at 1440 px Decisions and
+// Conversation each loaded three times, a row pressed near the column's middle, a line of the
+// index or a Contents entry pressed, another session's write or delete through the API waited on
+// until the page drew it, and Back, Forward, Back, Forward and Back.
+test("B10 in Decisions and Conversation, another session's open questions or replies of about 200 px and about 2,000 px above R, or its delete above R, while the reader is at the entry: after each of three Backs R has the focus within 4 px of its top at the press @views", async ({
+  browser,
+}) => {
+  test.setTimeout(2_400_000);
+  const seed = seeded();
+  const copy = await writeViewsCopy("B10: the views copy another session writes on");
+  const failures: string[] = [];
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const [place, change] of await copyWrites(copy, size)) {
+        failures.push(...(await awayFailures(page, copy, size, place, change)));
+      }
+    });
+  }
+  expect(failures, "a Back gave R back off its place after a change above it:").toEqual([]);
+});
+
+// SLOW(>=2s): the views seed, then at 1440 px each of the four views loaded, a row pressed, a
+// line of the index or a Contents entry pressed and the pane hidden; and at 390 px and at 1440 px
+// Conversation loaded twice, a row pressed, a Contents entry pressed, and the entry's thread
+// folded or Focus branch turned on; then Back, Forward, Back, Forward and Back.
+test("B10 the reader's own change at the entry - the pane hidden at 1440 px in each view, and in Conversation a fold above R or Focus branch with R outside it: after each of three Backs R has the focus within 4 px of its top at the press @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const view of ["spec", "verification", "decisions", "conversation"] as const) {
+    // A context of its own each, since the page keeps the pane hidden for the reader.
+    await withViews(browser, seed, DESKTOP, async (page) => {
+      failures.push(...(await awayFailures(page, seed, DESKTOP, b9Place(view), PANE_HIDDEN)));
+    });
+  }
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const change of [THREAD_FOLDED, BRANCH_FOCUSED]) {
+        failures.push(...(await awayFailures(page, seed, size, b9Place("conversation"), change)));
+      }
+    });
+  }
+  expect(failures, "a Back gave R back off its place after the reader's change:").toEqual([]);
+});
+
+/** How far above the column's top a tall R's top stands at the press (case 7e of the
+ *  implementer's list, which B10 names). */
+const TALL_ABOVE = 300;
+
+/** A check's own facts, which its focus draws, under its row: a press there keeps them drawn,
+ *  where a press on the check's words or its results shuts them. */
+const CHECK_FACTS = ":scope > [data-node-body]";
+
+/** Puts R, the drawing of node `id` the view draws first, with its top `TALL_ABOVE` px above the
+ *  column's top, presses its words where they stand on the screen, within `within` where given,
+ *  and answers R, failing the case's setup unless its top still stands about so far above. */
+async function tallRow(
+  page: Page,
+  size: ViewSize,
+  id: string,
+  within: string | undefined,
+  where: string
+): Promise<Placed> {
+  const drawing = await firstDrawing(page, id);
+  expect(drawing, `${where}: the view draws no row of ${id}`).not.toBeNull();
+  const r = drawing as Drawing;
+  await scrollRowToTop(page, id);
+  await page.evaluate((by) => window.scrollBy(0, by), TALL_ABOVE);
+  const pressed = await pressRow(page, size, r, within === undefined ? {} : { within });
+  expect(pressed, `${where}: R draws no words on the screen to press`).not.toBeNull();
+  const reading = await readRows(page, r);
+  expect(sameDrawing(reading.focused, r), `${where}: the press put no focus on R`).toBe(true);
+  const top = reading.focused?.top ?? Number.NaN;
+  expect(
+    Math.abs(reading.edge - TALL_ABOVE - top),
+    `${where}: R's top stands at ${top} px at the press, not about ${TALL_ABOVE} px above the column's top at ${reading.edge} px`
+  ).toBeLessThanOrEqual(60);
+  return reading.focused as Placed;
+}
+
+/** Puts the drawing of the seed's check of four statements under its second statement, R, on the
+ *  screen with its drawing under its first statement above it, presses R's words and answers R,
+ *  failing the case's setup unless both drawings' tops stand on the screen. */
+async function laterDrawing(
+  page: Page,
+  seed: ViewsSeed,
+  size: ViewSize,
+  where: string
+): Promise<Placed> {
+  const check = seed.checks[149]?.id ?? "";
+  const first = seed.statements[6] ?? "";
+  const earlier: Drawing = { group: first, id: check };
+  const later: Drawing = { group: seed.statements[7] ?? "", id: check };
+  await scrollRowToTop(page, first);
+  await page.evaluate(() => window.scrollBy(0, -200));
+  expect(
+    await pressRow(page, size, later),
+    `${where}: the later drawing draws no words on the screen to press`
+  ).not.toBeNull();
+  const reading = await readRows(page, earlier);
+  expect(
+    sameDrawing(reading.focused, later),
+    `${where}: the press put the focus on ${drawingName(reading.focused)}, not on the later drawing`
+  ).toBe(true);
+  const top = reading.drawing?.top ?? Number.NaN;
+  expect(
+    top >= reading.edge && top < reading.height,
+    `${where}: the earlier drawing's top stands off the screen at the press, at ${top} px`
+  ).toBe(true);
+  return reading.focused as Placed;
+}
+
+/** B10's case of R's own drawing in `view` at `size`: `hold` puts the page and presses R as the
+ *  case says, its setup asserted, and answers R; then B9's line of the view and three Backs. */
+async function drawingFailures(
+  page: Page,
+  seed: ViewsSeed,
+  size: ViewSize,
+  view: BackPlace["view"],
+  name: string,
+  hold: (where: string) => Promise<Placed>
+): Promise<string[]> {
+  const where = `${view} at ${sizeName(size)}, ${name}`;
+  await openView(page, seed, view);
+  await turnWheel(page);
+  const had = await hold(where);
+  await pressAway(page, seed, size, b9Place(view).line);
+  return threeBacks(page, had, `${where}, R ${drawingName(had)} at ${had.top} px`);
+}
+
+/** The seed's check with the long command, its facts opened by a press of its words, then held
+ *  as a tall R (`tallRow`), pressed in its facts, which keeps them drawn. */
+async function openedCommand(
+  page: Page,
+  seed: ViewsSeed,
+  size: ViewSize,
+  where: string
+): Promise<Placed> {
+  const words = rowOf(page, seed.command).locator("[data-verification-check-words]").first();
+  await settleAfter(page, async () => {
+    if (size.touch) await words.tap();
+    else await words.click();
+  });
+  await expect(rowOf(page, seed.command), `${where}: R's facts are shut`).toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
+  return tallRow(page, size, seed.command, CHECK_FACTS, where);
+}
+
+// SLOW(>=2s): the views seed, then at 390 px and at 1440 px Verification loaded at the check of
+// four statements, and each view loaded at its tallest row, put 300 px above the column's top, a
+// row pressed, a line of the index or a Contents entry pressed, then Back, Forward, Back, Forward
+// and Back.
+test("B10 R's own drawing: in Verification the later of a check's two drawings, the earlier on the screen, and in each view a tall R whose top stands 300 px above the column's top: after each of three Backs that drawing has the focus within 4 px of its top at the press @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  const tall: readonly (readonly [BackPlace["view"], string, string])[] = [
+    ["spec", seed.long, "R the statement of 12,000 words, 300 px above"],
+    ["conversation", seed.comments.long, "R the agent's long comment, 300 px above"],
+    ["decisions", seed.decisions.kept, "R the decision of 600 words, 300 px above"],
+  ];
+  const twoDrawings = "R the later of a check's two drawings, the earlier on the screen";
+  const command = "R the check with the long command, its facts open, 300 px above";
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      const later = (where: string) => laterDrawing(page, seed, size, where);
+      failures.push(
+        ...(await drawingFailures(page, seed, size, "verification", twoDrawings, later))
+      );
+      for (const [view, id, name] of tall) {
+        const hold = (where: string) => tallRow(page, size, id, undefined, where);
+        failures.push(...(await drawingFailures(page, seed, size, view, name, hold)));
+      }
+      const opened = (where: string) => openedCommand(page, seed, size, where);
+      failures.push(...(await drawingFailures(page, seed, size, "verification", command, opened)));
+    });
+  }
+  expect(failures, "a Back did not give R's own drawing back at its place:").toEqual([]);
+});
+
+/** B11's case in `place`'s view of `seed` at `size`: R pressed, the line pressed and Back; then
+ *  the reader's scroll that takes R off the screen (`scrolled`), or a press on another row X; then
+ *  Forward and Back. Answers what is wrong with where the second Back left the focus: the place
+ *  the reader left last - X, or the row at the column's top - with its top where it stood, and not
+ *  R. */
+async function lastPlaceFailures(
+  page: Page,
+  seed: ViewsSeed,
+  size: ViewSize,
+  place: BackPlace,
+  scrolled: boolean
+): Promise<string[]> {
+  const moved = scrolled ? "R scrolled off the screen" : "the focus moved to another row";
+  const where = `${place.view} at ${sizeName(size)}, ${moved} after Back`;
+  const had = await reachRow(page, seed, size, place, where);
+  await pressAway(page, seed, size, place.line);
+  await settleAfter(page, async () => {
+    await page.goBack();
+  });
+  let left: Placed | null;
+  if (scrolled) {
+    await scrollPast(page, size, had);
+    const reading = await readRows(page, had);
+    expect(sameDrawing(reading.focused, had), `${where}: the scroll moved the focus off R`).toBe(
+      true
+    );
+    left = reading.atTop;
+  } else {
+    const other = await pressRow(page, size, had, { another: true });
+    expect(other, `${where}: no other row stands on the screen to press`).not.toBeNull();
+    const reading = await readRows(page, other);
+    expect(
+      sameDrawing(reading.focused, other),
+      `${where}: the press put no focus on ${drawingName(other)}`
+    ).toBe(true);
+    left = reading.focused;
+  }
+  expect(left, `${where}: no row stands at the column's top`).not.toBeNull();
+  const last = left as Placed;
+  await settleAfter(page, async () => {
+    await page.goForward();
+  });
+  await settleAfter(page, async () => {
+    await page.goBack();
+  });
+  const back = await readRows(page, had);
+  const named = `${where}, R ${drawingName(had)}, the place left ${drawingName(last)} at ${last.top} px`;
+  const failures: string[] = [];
+  const failure = landingFailure(back.focused, last, last.top, BACK_PLACE_PX);
+  if (failure !== undefined) failures.push(`${named}, after Forward and Back: ${failure}`);
+  if (sameDrawing(back.focused, had)) {
+    failures.push(`${named}, after Forward and Back: the focus is on R again`);
+  }
+  if (scrolled && back.drawing !== null && !offScreen(back.drawing, back)) {
+    failures.push(
+      `${named}, after Forward and Back: R is back on the screen, at ${back.drawing.top} px`
+    );
+  }
+  return failures;
+}
+
+// SLOW(>=2s): the views seed, then at 390 px and at 1440 px each of the four views loaded twice, a
+// row pressed, a line of the index or a Contents entry pressed, Back, a scroll or a press on
+// another row, then Forward and Back.
+test("B11 in Spec, Verification, Decisions and Conversation, by touch and with a mouse: after a Back, the reader's scroll that takes R off the screen or press on another row X, then Forward and Back give back the place the reader left last - X, or the row at the column's top - with the focus at its top, and do not pull R back @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_800_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const view of ["spec", "verification", "decisions", "conversation"] as const) {
+        for (const scrolled of [true, false]) {
+          failures.push(...(await lastPlaceFailures(page, seed, size, b9Place(view), scrolled)));
+        }
+      }
+    });
+  }
+  expect(failures, "a second Back did not give back the place the reader left last:").toEqual([]);
+});
+
+/** One case of B12: R, a row the case reaches, taken out of the view by another session's or
+ *  another person's write while the reader is at the entry. */
+interface GoneCase {
+  readonly name: string;
+  readonly view: BackPlace["view"];
+  /** What follows the view's path: the words filter or the state filter the case reads under, or
+   *  nothing. */
+  readonly search: string;
+  /** Where Back lands once R is gone: the row after R in the view's order, the one before it, or,
+   *  with no row of the view left, the column's top and the view's opening focus. */
+  readonly lands: "after" | "before" | "none";
+  /** What the case writes before the view loads. */
+  readonly prepare?: () => Promise<void>;
+  /** Puts the page where the reader presses R, the view loaded, and answers R's node. */
+  readonly reach: (page: Page, size: ViewSize) => Promise<string>;
+  /** The line of the sheet or the pane the reader presses. */
+  readonly line: (scope: Locator) => Locator;
+  /** The write that takes R out of the view. */
+  readonly remove: () => Promise<void>;
+  /** Takes back what the case wrote where the case did not. */
+  readonly undo?: () => Promise<void>;
+}
+
+/** Puts the row of `id` 200 px under the view row, as B9 puts its rows, and answers `id`. */
+async function underTheRow(page: Page, id: string): Promise<string> {
+  await scrollRowToTop(page, id);
+  await page.evaluate(() => window.scrollBy(0, -200));
+  return id;
+}
+
+/** Scrolls the page to its end, and answers `id`. */
+async function atTheEnd(page: Page, id: string): Promise<string> {
+  await scrollDocumentTo(page, await scrollRoom(page));
+  return id;
+}
+
+/** The node of the one row `rows` wrote. */
+function ownNode(rows: OwnRows): string {
+  return rows.nodes()[0] ?? "";
+}
+
+/** B12's case `gone` in `seed` at `size`: R pressed, the line pressed, R taken out of the view,
+ *  then Back. Answers what is wrong with where Back left the focus: the row after R, else the one
+ *  before it, focused with its top at R's top at the press; with no row of the view left, the
+ *  column's top and the focus where a load of the address puts it; and never the other entry's
+ *  row. */
+async function goneFailures(
+  page: Page,
+  seed: ViewsSeed,
+  size: ViewSize,
+  gone: GoneCase
+): Promise<string[]> {
+  const where = `${gone.view} at ${sizeName(size)}, ${gone.name}`;
+  try {
+    await gone.prepare?.();
+    await openView(page, seed, gone.view, { key: seed.key, search: gone.search });
+    if ((await scrollRoom(page)) > 1) await turnWheel(page);
+    const drawing = await firstDrawing(page, await gone.reach(page, size));
+    expect(drawing, `${where}: the view draws no R`).not.toBeNull();
+    const r = drawing as Drawing;
+    expect(
+      await pressRow(page, size, r),
+      `${where}: R draws no words on the screen`
+    ).not.toBeNull();
+    const reading = await readRows(page, r);
+    expect(sameDrawing(reading.focused, r), `${where}: the press put no focus on R`).toBe(true);
+    const had = reading.focused as Placed;
+    const expected =
+      gone.lands === "after" ? reading.after : gone.lands === "before" ? reading.before : null;
+    if (gone.lands !== "none") {
+      expect(expected, `${where}: the view draws no row ${gone.lands} R`).not.toBeNull();
+    }
+    const entry = await pressAway(page, seed, size, (scope) => gone.line(scope));
+    if (gone.lands === "before" && expected !== null) {
+      // R is the view's last row, so the page ends under it: the row before it reaches R's top once
+      // R is gone only where it is no shorter than R, as R stands at the entry.
+      const previous = (await readRows(page, expected)).drawing;
+      const leaving = (await readRows(page, r)).drawing;
+      const before = Math.round((previous?.bottom ?? 0) - (previous?.top ?? 0));
+      const own = Math.round((leaving?.bottom ?? 0) - (leaving?.top ?? 0));
+      expect(
+        before + BACK_PLACE_PX,
+        `${where}: the row before R, ${before} px tall, is shorter than R, ${own} px, so the page holds no room to put it at R's top`
+      ).toBeGreaterThanOrEqual(own);
+    }
+    await settleAfter(page, async () => {
+      await gone.remove();
+      await expect
+        .poll(() => drawnCount(page, [had.id]), {
+          message: `${where}: the page still draws R after it was taken out`,
+          timeout: SEED_ROWS_MS,
+        })
+        .toBe(0);
+    });
+    await settleAfter(page, async () => {
+      await page.goBack();
+    });
+    const named = `${where}, R ${drawingName(had)} at ${had.top} px, after Back`;
+    if (expected !== null) {
+      const back = await readRows(page, expected);
+      const failure = landingFailure(back.focused, expected, had.top, BACK_PLACE_PX);
+      const other = sameDrawing(back.focused, entry) ? ", the other entry's row" : "";
+      return failure === undefined ? [] : [`${named}: ${failure}${other}`];
+    }
+    const back = await focusNow(page);
+    const { focused } = await readRows(page, null);
+    await openView(page, seed, gone.view, { key: seed.key, search: gone.search });
+    const opening = await focusNow(page);
+    const failures: string[] = [];
+    if (back.scroll > 1) {
+      failures.push(
+        `${named} with no row of the view left: the page stands ${back.scroll} px down`
+      );
+    }
+    if (back.at !== opening.at) {
+      failures.push(
+        `${named} with no row of the view left: the focus is on ${back.at}, not on ${opening.at}, where a load of the address puts it`
+      );
+    }
+    if (sameDrawing(focused, entry)) {
+      failures.push(`${named}: the focus is on the other entry's row, ${drawingName(entry)}`);
+    }
+    return failures;
+  } finally {
+    await gone.undo?.();
+  }
+}
+
+/** A word no row of the seed holds, for the words filter of one case. */
+function ownWord(): string {
+  return `back${crypto.randomUUID().slice(0, 8)}`;
+}
+
+/** B12's cases in Spec on the seed: R a statement another session wrote and deletes - among the
+ *  statements, the last of them, and the one the words filter leaves. R's words are short, so R
+ *  stands no taller than the statement before it, which takes R's top where R was last. */
+function specGone(seed: ViewsSeed): readonly GoneCase[] {
+  const statement = (at: BlockPlace, word: string) =>
+    ownRows(() => writeStatements(seed, at, [`Statement ${word} holds.`]));
+  const next = statement({ before: `block:${requirementBlockId(11)}` }, ownWord());
+  const last = statement({ after: `block:${requirementBlockId(44)}` }, ownWord());
+  const word = ownWord();
+  const alone = statement({ before: `block:${requirementBlockId(11)}` }, word);
+  const line = (scope: Locator) => indexEntry(scope, seed.statements[5] ?? "");
+  return [
+    {
+      lands: "after",
+      line,
+      name: "R, a statement, deleted by another session",
+      prepare: next.prepare,
+      reach: (page) => underTheRow(page, ownNode(next)),
+      remove: next.takeBack,
+      search: "",
+      undo: next.takeBack,
+      view: "spec",
+    },
+    {
+      lands: "before",
+      line,
+      name: "R, the last statement, deleted by another session",
+      prepare: last.prepare,
+      reach: (page) => atTheEnd(page, ownNode(last)),
+      remove: last.takeBack,
+      search: "",
+      undo: last.takeBack,
+      view: "spec",
+    },
+    {
+      lands: "none",
+      line: (scope) => indexEntry(scope, ownNode(alone)),
+      name: "R, the one statement the words filter leaves, deleted by another session",
+      prepare: alone.prepare,
+      reach: async () => ownNode(alone),
+      remove: alone.takeBack,
+      search: `?q=${word}`,
+      undo: alone.takeBack,
+      view: "spec",
+    },
+  ];
+}
+
+/** B12's cases in Verification on the seed: R a check another session wrote, deleted, or put out
+ *  of the No result filter by a pass another session records - among the covered statement's
+ *  checks, the last check the filter leaves, and the one the words filter leaves. */
+function verificationGone(seed: ViewsSeed): readonly GoneCase[] {
+  const check = (at: BlockPlace, serves: number | null, words: string) =>
+    ownRows(() => writeChecks(seed, at, [{ serves, words }]));
+  const short = () => `Check ${ownWord()} of another session holds its state.`;
+  const noResult = "?state=no-result";
+  const end = { after: "end" } as const;
+  // Where R is the last check the filter leaves, another session's check stands before it, which
+  // the filter leaves too: R's facts stay drawn once the reader's press opened them, so the check
+  // before it holds words enough to stand taller than R, and so to take R's top once R is gone.
+  const lastOfTwo = () => {
+    const filler = Array.from({ length: 300 }, (_unused, at) => `word${at}`).join(" ");
+    const before = check(end, null, `${short()} ${filler}`);
+    const rows = check(end, null, short());
+    return {
+      prepare: async () => {
+        await before.prepare();
+        await rows.prepare();
+      },
+      rows,
+      undo: async () => {
+        await rows.takeBack();
+        await before.takeBack();
+      },
+    };
+  };
+  const deletedNext = check({ before: `block:${checkBlockId(26)}` }, 1, short());
+  const deletedLast = lastOfTwo();
+  const deletedWord = ownWord();
+  const deletedAlone = check(
+    { before: `block:${checkBlockId(146)}` },
+    2,
+    `Check ${deletedWord} of another session holds its state.`
+  );
+  const passedNext = check({ before: `block:${checkBlockId(21)}` }, 1, short());
+  const passedLast = lastOfTwo();
+  const passedWord = ownWord();
+  const passedAlone = check(
+    { before: `block:${checkBlockId(146)}` },
+    2,
+    `Check ${passedWord} of another session holds its state.`
+  );
+  const first = (scope: Locator) => scope.locator("[data-index-entry]").first();
+  const last = (scope: Locator) => scope.locator("[data-index-entry]").last();
+  const deleted = (rows: OwnRows) => ({
+    prepare: rows.prepare,
+    remove: rows.takeBack,
+    undo: rows.takeBack,
+    view: "verification" as const,
+  });
+  const passed = (rows: OwnRows) => ({
+    prepare: rows.prepare,
+    remove: () => recordPass(seed, ownNode(rows)),
+    undo: rows.takeBack,
+    view: "verification" as const,
+  });
+  return [
+    {
+      ...deleted(deletedNext),
+      lands: "after",
+      line: last,
+      name: "R, a check, deleted by another session",
+      reach: (page) => underTheRow(page, ownNode(deletedNext)),
+      search: "",
+    },
+    {
+      lands: "before",
+      line: first,
+      name: "R, the last check the No result filter leaves, deleted by another session",
+      prepare: deletedLast.prepare,
+      reach: (page) => atTheEnd(page, ownNode(deletedLast.rows)),
+      remove: deletedLast.rows.takeBack,
+      search: noResult,
+      undo: deletedLast.undo,
+      view: "verification",
+    },
+    {
+      ...deleted(deletedAlone),
+      lands: "none",
+      line: first,
+      name: "R, the one check the words filter leaves, deleted by another session",
+      reach: async () => ownNode(deletedAlone),
+      search: `?q=${deletedWord}`,
+    },
+    {
+      ...passed(passedNext),
+      lands: "after",
+      line: last,
+      name: "R, a check, put out of the No result filter by another session's pass",
+      reach: (page) => underTheRow(page, ownNode(passedNext)),
+      search: noResult,
+    },
+    {
+      lands: "before",
+      line: first,
+      name: "R, the last check the No result filter leaves, put out of it by another session's pass",
+      prepare: passedLast.prepare,
+      reach: (page) => atTheEnd(page, ownNode(passedLast.rows)),
+      remove: () => recordPass(seed, ownNode(passedLast.rows)),
+      search: noResult,
+      undo: passedLast.undo,
+      view: "verification",
+    },
+    {
+      ...passed(passedAlone),
+      lands: "none",
+      line: first,
+      name: "R, the one check the No result and words filters leave, put out by another session's pass",
+      reach: async () => ownNode(passedAlone),
+      search: `${noResult}&q=${passedWord}`,
+    },
+  ];
+}
+
+/** B12's cases in Decisions on the copy of the seed's parent: R a decision another session wrote
+ *  or one of the copy's own, deleted - the first that waits for review, the last the unfolded foot
+ *  draws, and the one the words filter leaves - and R an open question another person answers
+ *  under the open questions' filter - among them, the last of them, and the one the words filter
+ *  leaves. Each size answers questions of its own. */
+async function decisionsGone(copy: ViewsSeed, size: ViewSize): Promise<readonly GoneCase[]> {
+  const decision = (word: string) =>
+    ownRows(() => writeDecisions(copy, [`Decision ${word} of another session`], 20));
+  const next = decision(ownWord());
+  const word = ownWord();
+  const alone = decision(word);
+  const [among, only] = size.touch ? [90, 100] : [91, 101];
+  const question = (part: number) => `Which way does part ${part} of the views go?`;
+  const answered = await questionNode(copy, question(among));
+  const unique = await questionNode(copy, question(only));
+  const yours = (scope: Locator) => indexEntry(scope, "yours");
+  const open = (scope: Locator) => indexEntry(scope, "open_questions");
+  const openOnly = "?state=open_questions";
+  let footLast = "";
+  let openLast = "";
+  return [
+    {
+      lands: "after",
+      line: yours,
+      name: "R, a decision waiting for review, deleted by another session",
+      prepare: next.prepare,
+      reach: (page) => underTheRow(page, ownNode(next)),
+      remove: next.takeBack,
+      search: "",
+      undo: next.takeBack,
+      view: "decisions",
+    },
+    {
+      lands: "before",
+      line: yours,
+      name: "R, the last decision the unfolded foot draws, deleted by another session",
+      reach: async (page, at) => {
+        const foot = page.locator("[data-issue-page] [data-decisions-foot] button");
+        await settleAfter(page, async () => {
+          if (at.touch) await foot.tap();
+          else await foot.click();
+        });
+        await expect(foot, "the foot's control did not unfold it").toHaveAttribute(
+          "aria-expanded",
+          "true"
+        );
+        footLast = (await rowsOfGroup(page, "agents")).at(-1) ?? "";
+        return atTheEnd(page, footLast);
+      },
+      remove: () => deleteDecisions(copy, [footLast]),
+      search: "",
+      view: "decisions",
+    },
+    {
+      lands: "none",
+      line: (scope) => indexEntry(scope, "review"),
+      name: "R, the one decision the words filter leaves, deleted by another session",
+      prepare: alone.prepare,
+      reach: async () => ownNode(alone),
+      remove: alone.takeBack,
+      search: `?q=${word}`,
+      undo: alone.takeBack,
+      view: "decisions",
+    },
+    {
+      lands: "after",
+      line: open,
+      name: "R, an open question, answered by another person under the open questions' filter",
+      reach: (page) => underTheRow(page, answered),
+      remove: () => answerAsOther(copy, answered),
+      search: openOnly,
+      view: "decisions",
+    },
+    {
+      lands: "before",
+      line: open,
+      name: "R, the last open question, answered by another person under the open questions' filter",
+      reach: async (page) => {
+        openLast = (await rowsOfGroup(page, "open_questions")).at(-1) ?? "";
+        return atTheEnd(page, openLast);
+      },
+      remove: () => answerAsOther(copy, openLast),
+      search: openOnly,
+      view: "decisions",
+    },
+    {
+      lands: "none",
+      line: open,
+      name: "R, the one open question the words filter leaves, answered by another person",
+      reach: async () => unique,
+      remove: () => answerAsOther(copy, unique),
+      search: `${openOnly}&q=${encodeURIComponent(`part ${only} of`)}`,
+      view: "decisions",
+    },
+  ];
+}
+
+/** The words each of the reader's plain threads holds ("Thread 4 of the reader opens here."), by
+ *  which the words filter leaves those threads and the other person's note that holds them too. */
+const READERS_THREADS = "of the reader opens here";
+
+/** B12's cases in Conversation on the copy of the seed's parent: R a statement another session
+ *  wrote and deletes; R the other person's note, the last row the words filter leaves, which they
+ *  delete; and R the other person's reply under the entry's thread, the one row the words filter
+ *  leaves, which they delete. A deleted comment keeps its row as its deleted line, which holds
+ *  none of its words, so it is out of a view the words filter narrows. The note is one short
+ *  line, as the reader's thread before it is, which takes R's top once R is gone. */
+function conversationGone(copy: ViewsSeed): readonly GoneCase[] {
+  const statement = ownRows(() =>
+    writeStatements(copy, { before: `block:${requirementBlockId(11)}` }, [
+      `Statement ${ownWord()} of another session stands on a row of its own.`,
+    ])
+  );
+  const note = ownRows(() => commentAsOther(copy, [`${ownWord()} ${READERS_THREADS}.`]));
+  const word = ownWord();
+  const reply = ownRows(() =>
+    commentAsOther(copy, [`The other person's reply ${word}.`], copy.comments.nested)
+  );
+  const line = (scope: Locator) => contentsEntry(scope, copy.comments.nested);
+  return [
+    {
+      lands: "after",
+      line,
+      name: "R, a statement, deleted by another session",
+      prepare: statement.prepare,
+      reach: (page) => underTheRow(page, ownNode(statement)),
+      remove: statement.takeBack,
+      search: "",
+      undo: statement.takeBack,
+      view: "conversation",
+    },
+    {
+      lands: "before",
+      line,
+      name: "R, the last row the words filter leaves, deleted by another person",
+      prepare: note.prepare,
+      reach: (page) => atTheEnd(page, ownNode(note)),
+      remove: note.takeBack,
+      search: `?q=${encodeURIComponent(READERS_THREADS)}`,
+      undo: note.takeBack,
+      view: "conversation",
+    },
+    {
+      lands: "none",
+      line,
+      name: "R, the one reply the words filter leaves, deleted by another person",
+      prepare: reply.prepare,
+      reach: async () => ownNode(reply),
+      remove: reply.takeBack,
+      search: `?q=${word}`,
+      undo: reply.takeBack,
+      view: "conversation",
+    },
+  ];
+}
+
+// SLOW(>=2s): the views seed, then at 390 px and at 1440 px Spec loaded three times and
+// Verification six, each after another session's write through the API, a row pressed, a line of
+// the index pressed, the row deleted or a result recorded through the API and waited on until the
+// page drew it, Back, and where no row is left a load of the address.
+test("B12 in Spec and Verification, R deleted by another session, or in Verification put out of the state filter by another session's result, while the reader is at the entry: Back focuses the next row at R's top, else the row before it, else the column's top and the view's opening focus, and never the other entry's row @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_800_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const gone of [...specGone(seed), ...verificationGone(seed)]) {
+        failures.push(...(await goneFailures(page, seed, size, gone)));
+      }
+    });
+  }
+  expect(failures, "Back did not land where R stood once R was gone:").toEqual([]);
+});
+
+// SLOW(>=2s): a copy of the seed's parent written, then at 390 px and at 1440 px Decisions loaded
+// six times and Conversation three, a row pressed, a line of the index or a Contents entry
+// pressed, the row deleted or the question answered through the API and waited on until the page
+// drew it, Back, and where no row is left a load of the address.
+test("B12 in Decisions and Conversation, R deleted by another session or another person, or in Decisions put out of the state filter by another person's answer, while the reader is at the entry: Back focuses the next row at R's top, else the row before it, else the column's top and the view's opening focus, and never the other entry's row @views", async ({
+  browser,
+}) => {
+  test.setTimeout(2_400_000);
+  const seed = seeded();
+  const copy = await writeViewsCopy("B12: the views copy another session writes on");
+  const failures: string[] = [];
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const gone of [...(await decisionsGone(copy, size)), ...conversationGone(copy)]) {
+        failures.push(...(await goneFailures(page, copy, size, gone)));
+      }
+    });
+  }
+  expect(failures, "Back did not land where R stood once R was gone:").toEqual([]);
+});
+
+// SLOW(>=2s): the views seed, then at 390 px each of the four views loaded, a row pressed, a line
+// of the index or a Contents entry tapped in the sheet, the sheet opened again, and Back.
+test("B13 by touch, the Outline sheet opened again at the entry: its opening writes no history entry, and Back closes it before R has the focus at its top, with no row focused behind the open sheet @views", async ({
+  browser,
+}) => {
+  test.setTimeout(600_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  await withViews(browser, seed, PHONE, async (page) => {
+    for (const view of ["spec", "verification", "decisions", "conversation"] as const) {
+      const place = b9Place(view);
+      const where = `${view} at ${sizeName(PHONE)}, the sheet open at Back`;
+      const had = await reachRow(page, seed, PHONE, place, where);
+      await pressAway(page, seed, PHONE, place.line);
+      const entries = await historyLength(page);
+      await openSheet(page)();
+      const opened = await historyLength(page);
+      const behindTheSheet = await watchFocusBehindSheet(page);
+      await settleAfter(page, async () => {
+        await page.goBack();
+      });
+      const sheet = await settledValue("whether the Outline sheet stands open", () =>
+        outlineSheet(page).isVisible()
+      );
+      const back = await readRows(page, had);
+      const behind = await behindTheSheet();
+      const named = `${where}, R ${drawingName(had)} at ${had.top} px`;
+      if (opened !== entries) {
+        failures.push(`${named}: opening the sheet at the entry wrote ${opened - entries} entries`);
+      }
+      if (sheet) failures.push(`${named}: Back left the Outline sheet open`);
+      if (behind.length > 0) {
+        failures.push(`${named}: Back focused ${behind.join(", ")} behind the open sheet`);
+      }
+      const failure = landingFailure(back.focused, had, had.top, BACK_PLACE_PX);
+      if (failure !== undefined) failures.push(`${named}, after Back: ${failure}`);
+    }
+  });
+  expect(failures, "Back with the Outline sheet open did not close it and land R:").toEqual([]);
 });
 
 // SLOW(>=2s): the views seed, then Decisions loaded at 390 px, scrolled to its middle, the Outline

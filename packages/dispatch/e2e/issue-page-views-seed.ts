@@ -38,6 +38,9 @@
  *   (`WORD_ENDS_OPENING`), for the two cuts of an entry's one line (design part 3.2, row A3).
  * - **The landing issue** (`LANDING_TITLE`): 40 notes of the reader's and, as its last thread, an
  *   open question that waits on the reader, so the page lands at its end (rows A14 and A17).
+ * - **A copy of the parent** (`writeViewsCopy`), which a row of B10 to B12 writes for itself
+ *   under a title of its own where another session's write cannot be taken back, by the same
+ *   writes and at the same counts, so the parent every other row reads stays as written.
  *
  * **Why in a `beforeAll`.** `e2e/seed.ts` empties the database before every row, as the automatic
  * fixture of `e2e/test.ts` runs it, and the suite pays for a costly seed inside the one row
@@ -51,8 +54,8 @@
  * **What both trees hold.** The seed and the rows run at this part's base on `main` and, carried
  * by a patch, at part N's head (`legion/INFRA-3940`), so this module imports only what both trees
  * hold alike: `e2e/api.ts`, `e2e/seed.ts`, the issue-layout seed's text and support modules, the
- * fake GitHub's seed, `e2e/editor.ts`'s `blockId`, `e2e/issue-page-g.ts`'s `longWords` and
- * `web/`'s `statement-rules.ts`.
+ * fake GitHub's seed, `e2e/editor.ts`'s `blockId`, `e2e/issue-page-g.ts`'s `longWords`, and
+ * `web/`'s `statement-rules.ts` and the `IssueSummary` type of `api/types.ts`.
  *
  * **The order of the results.** The states stand on the order of the writes, as
  * `issue-layout-seed-support.ts`'s `recordSeededResults` says: every result but the Cannot tell
@@ -66,6 +69,7 @@
 
 import { expect } from "@playwright/test";
 
+import type { IssueSummary } from "../web/src/api/types";
 import { blockNodeId, checkStanding } from "../web/src/features/issue-page/statement-rules";
 import {
   answerAsk,
@@ -177,6 +181,10 @@ const FOUR_SERVED = [7, 8, 9, 10] as const;
 const MOST_RESULTS_CHECK = 2;
 const UNREADABLE_CHECK = 5;
 const COMMAND_CHECK = SINGLE_SERVED.length + VIEWS_SIZES.coveredOwnChecks + VIEWS_SIZES.looseChecks;
+
+/** The check that serves the four statements of `FOUR_SERVED` together, the last check
+ *  (`checkPlans`): drawn under the first, it names the second among its other parents (A22). */
+const FOUR_SERVED_CHECK = COMMAND_CHECK + 1;
 
 /** The step that serves eight statements, the one that serves none, and a step inside the chain
  *  of 13, which needs one step and is needed by the next, whose focus draws its own lines alone
@@ -384,14 +392,6 @@ export const DECISIONS = {
   },
 } as const;
 
-/** A decision block that cites two of the issue's questions and shapes no statement (A22).
- *  The two are the questions of `DECISIONS.answered` and `DECISIONS.chose`, which the page draws
- *  as the person's own decisions. The current schema cannot place a decision under both:
- *  `from_ask` names one ask, so the two citations stay in its words without a placement tie. */
-export const WEIGHED_DECISION = {
-  heading: "Weigh each count against the two questions asked",
-} as const;
-
 /** The statement whose words change after the decision that waits for review named it, so its
  *  line says "Changed since". */
 const CHANGED_SINCE_STATEMENT = 13;
@@ -462,9 +462,10 @@ export interface ViewsSeed {
   };
   /** Each decision's drawn node: an answered ask's spec block, or a `decision` block. */
   readonly decisions: Readonly<Record<keyof typeof DECISIONS, string>>;
-  /** The node id of the decision that cites both of those questions and shapes no statement
-   *  (`WEIGHED_DECISION`); A22 still requires the two parents the schema cannot write. */
-  readonly weighed: string;
+  /** The check that serves the four statements of `FOUR_SERVED` together, and those statements'
+   *  node ids in order: A22 reads the second among the other parents of its drawing under the
+   *  first. */
+  readonly fourServed: { readonly check: string; readonly statements: readonly string[] };
   /** The statement whose words changed after its decision named it. */
   readonly changedSince: string;
   /** The day the seed was written, as the page's short form draws it. */
@@ -598,7 +599,7 @@ function planDocument(key: string): string {
   return `How the views get built.\n\n${blocks.join("\n\n")}\n`;
 }
 
-function decisionsPart(key: string, asks: { answered: string; chose: string }): string {
+function decisionsPart(key: string): string {
   const decision = (
     one: { readonly heading: string; readonly statements: readonly number[] },
     words: string,
@@ -626,10 +627,6 @@ function decisionsPart(key: string, asks: { answered: string; chose: string }): 
       ' uncertainty="high"'
     ),
     decision(d.untied, "Every word the page draws stands in one table."),
-    decision(
-      { ...WEIGHED_DECISION, statements: [] },
-      `Decided in dispatch://${key}/ask/${asks.answered} and dispatch://${key}/ask/${asks.chose}.`
-    ),
     decision(d.replaced, "Replaced by the tree above.", ' replaced="true"'),
   ].join("\n\n")}\n`;
 }
@@ -758,10 +755,7 @@ async function seedResults(key: string, verificationId: string): Promise<void> {
 /** The 135 asks, 47 of them answered, and every open one handed to bob, so none waits on the
  *  reader. The two tied decisions are spec ask blocks: their `shaped` attributes belong to the
  *  ask nodes, and their answers are the person's decisions rather than agent restatements. */
-async function seedAsks(
-  key: string,
-  specId: string
-): Promise<{ answered: string; chose: string; open: string }> {
+async function seedAsks(key: string, specId: string): Promise<{ open: string }> {
   const d = DECISIONS;
   const answeredShapes = d.answered.statements
     .map((index) => specBlockRef(key, requirementBlockId(index)))
@@ -831,19 +825,15 @@ async function seedAsks(
     );
     await pause(100);
   }
-  return { answered, chose, open: open[0] ?? "" };
+  return { open: open[0] ?? "" };
 }
 
 /** The spec's decision blocks, their Keep, and the statement rewritten after its tie.
  *  The shared agent token proves no author, preserving A21's unknown-author lines. */
-async function seedDecisions(
-  key: string,
-  specId: string,
-  asks: { answered: string; chose: string }
-): Promise<void> {
+async function seedDecisions(key: string, specId: string): Promise<void> {
   await editArtifact(
     specId,
-    { ops: [{ after: "end", markdown: decisionsPart(key, asks), op: "insert" }] },
+    { ops: [{ after: "end", markdown: decisionsPart(key), op: "insert" }] },
     asPlanner
   );
   const kept = ((await getIssueDecisions(key)).entries ?? []).find(
@@ -936,18 +926,15 @@ async function seedLanding(parent: string): Promise<void> {
   await handAskOn(question.id, VIEWS_READER);
 }
 
-/** Writes the whole seed into an emptied database. */
-async function writeViewsSeed(): Promise<void> {
-  await createProject({ key: VIEWS_PROJECT, name: "Views" });
+/** Writes the seed's parent, titled `title`, with its children, its documents, asks, decisions,
+ *  results and comments (the file's head), and answers its key. */
+async function writeParent(title: string): Promise<string> {
   // The spec is the planner's, so its statements - the one of 12,000 words among them - are an
   // agent's words, which `main` cuts at six lines (A25).
   const parent = await createIssue(
-    { force: true, project: VIEWS_PROJECT, spec: specDocument(), title: PARENT_TITLE },
+    { force: true, project: VIEWS_PROJECT, spec: specDocument(), title },
     asPlanner
   );
-  // The second reader signs in once, so a row can open the page as a person none of the seed's
-  // questions waits on (A23).
-  await userHeaders(SECOND_READER);
   const key = parent.key;
   // A repository of this seed's own, read afresh while the App is installed: the server keeps
   // what it last read of a repository across rows (`seedIssueWithDocuments` says why).
@@ -983,17 +970,35 @@ async function writeViewsSeed(): Promise<void> {
   await createIssueArtifact(key, { content: planDocument(key), name: "plan.md" });
   const specId = parent.primary_artifact_id ?? "";
   const asks = await seedAsks(key, specId);
-  await seedDecisions(key, specId, asks);
+  await seedDecisions(key, specId);
   await seedResults(key, verification.artifact.id);
   await seedComments(key, asks.open);
+  return key;
+}
+
+/** Writes the whole seed into an emptied database. */
+async function writeViewsSeed(): Promise<void> {
+  await createProject({ key: VIEWS_PROJECT, name: "Views" });
+  const key = await writeParent(PARENT_TITLE);
+  // The second reader signs in once, so a row can open the page as a person none of the seed's
+  // questions waits on (A23).
+  await userHeaders(SECOND_READER);
   await seedLanding(key);
 }
 
 /** Reads the seed back from the stack's database and fails, naming the count, unless it is whole:
  *  the design's part 2 sizes, asserted once for every row that reads them. */
-export async function readViewsSeed(): Promise<ViewsSeed> {
+export function readViewsSeed(): Promise<ViewsSeed> {
+  return readParent((issues) => issues.find((issue) => issue.title === PARENT_TITLE));
+}
+
+/** Reads back the parent `pick` finds among the project's issues, with the seed's landing issue
+ *  beside it, and fails, naming the count, unless the parent holds the design's part 2 sizes. */
+async function readParent(
+  pick: (issues: readonly IssueSummary[]) => IssueSummary | undefined
+): Promise<ViewsSeed> {
   const issues = await listIssues(VIEWS_PROJECT);
-  const parent = issues.find((issue) => issue.title === PARENT_TITLE);
+  const parent = pick(issues);
   const landing = issues.find((issue) => issue.title === LANDING_TITLE);
   held(
     parent !== undefined && landing !== undefined,
@@ -1132,7 +1137,6 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
       return [kind, decisionOf(decision.heading)];
     })
   ) as Record<keyof typeof DECISIONS, string>;
-  const weighed = decisionOf(WEIGHED_DECISION.heading);
 
   const landingQuestion = landingAsks.find((ask) => ask.waiting_on_person === VIEWS_READER);
   held(landingQuestion !== undefined, "the landing issue's question waits on nobody");
@@ -1170,6 +1174,10 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
     },
     covered: statement(COVERED_STATEMENT),
     decisions,
+    fourServed: {
+      check: blockNodeId(slugs.verification, checkBlockId(FOUR_SERVED_CHECK)),
+      statements: FOUR_SERVED.map(statement),
+    },
     key,
     landing: { key: landing?.key ?? "", question: landingQuestion?.id ?? "" },
     long: statement(LONG_STATEMENT),
@@ -1186,7 +1194,6 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
       id: blockNodeId(slugs.verification, checkBlockId(UNREADABLE_CHECK)),
     },
     unserving: step(UNSERVING_STEP),
-    weighed,
     writtenAt: parent?.created_at ?? "",
     wrapping: step(WRAPPING_STEP),
   };
@@ -1209,6 +1216,19 @@ export async function viewsSeedOnce(): Promise<ViewsSeed> {
   await resetDatabase();
   await writeViewsSeed();
   return readViewsSeed();
+}
+
+/**
+ * A copy of the seed's parent, titled `title`, for a row of B10 to B12 whose write of another
+ * session cannot be taken back - an ask, which stays once asked, a reply, and a deleted comment,
+ * which keeps its row as its deleted line - and so would change the seed every later row reads.
+ * It is written by the writes that write the seed's parent, at the same counts, and read back as
+ * `readViewsSeed` reads the seed, failing on the first count it does not hold, with the seed's
+ * landing issue beside it.
+ */
+export async function writeViewsCopy(title: string): Promise<ViewsSeed> {
+  const key = await writeParent(title);
+  return readParent((issues) => issues.find((issue) => issue.key === key));
 }
 
 /** Fails the row unless the seed it reads is the one this file asserts. */
