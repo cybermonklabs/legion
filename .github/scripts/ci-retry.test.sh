@@ -12,12 +12,12 @@
 # it, so a leaked failure would kill this script at its first failed attempt and no summary would
 # be printed at all.
 #
-# It costs about 410 s, almost all of it in two cases that each pay the helper's 150 s of
-# sleeps: the five attempts against a command that hangs for ever, which the 120 s floor is
-# measured from, and the five against a command that writes an error body and fails, which is how
-# the cases below see that none of those bytes reach a caller capturing the value, that the last
-# attempt's own body is printed on standard error, and that a body larger than the report prints
-# is cut. Those three readings share that one case's sleeps rather than paying them again.
+# Two cases each use the helper's real waits: five attempts against a command that hangs
+# measure the floor, and five against a command that writes an error body and fails prove that
+# none of its bytes reach a caller capturing the value, that the last attempt's body reaches
+# standard error, and that a body larger than the report prints is cut. Those readings share
+# one case's waits. The measured run and wait arithmetic are in
+# .github/ci-notes/ci-job-test.md#the-download-retry-helpers-test.
 #
 # Its later cases are the answer no retry changes (dispatch://INFRA-1545, R1), with `sleep`
 # stubbed: every captured answer of .github/scripts/testdata/permanent-answers/ through the
@@ -289,8 +289,7 @@ echo "case: a hostile body stays inside the stop block, under each caller's own 
 # the helper under both: `bash --noprofile --norc -eo pipefail`, GitHub's `shell: bash` for every
 # composite action, and `dash -eu`, which scripts/go-third-party-notices.sh uses. dash sets no
 # BASH_SOURCE, so its caller sources ci-log-guard.sh before the helper, as that script does.
-# `sleep` is stubbed on PATH, so five attempts cost no seconds and this case adds nothing to the
-# suite's 362 s.
+# `sleep` is stubbed on PATH, so this case adds no real retry waits.
 mkdir -p "$work/stub"
 cat > "$work/stub/sleep" <<'STUB'
 #!/usr/bin/env bash

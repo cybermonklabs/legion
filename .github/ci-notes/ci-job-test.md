@@ -7,12 +7,13 @@ on its line in the workflow file.
 ## The test job's budget
 
 `test` keeps `main`'s 30-minute limit (R7 of `dispatch://INFRA-4858/spec`;
-`.github/ci-budgets.md#the-budgets-note`). Beside the tests themselves, the retry helper's test
-(362 s measured), the fault proxy's test (15 s measured, job 130805958692), and
-`release-push.test.sh`'s two 504 npm reads that wait out `retry_fetch`'s real sleeps (10 s and
-151 s) all run inside the 30-minute job (its longest measured run is 939 s). Each retried step in
-`.github/workflows/ci-job-test.yaml` carries its own retry arithmetic where it fits inside
-30 minutes less the job's other measured work, or is cut to the most that fits.
+`.github/ci-budgets.md#the-budgets-note`).
+The retry helper and fault proxy tests, and the release-push cases that use real waits, run
+inside that limit.
+The helper's measured run is recorded in [its test section](#the-download-retry-helpers-test).
+Each retried step in `.github/workflows/ci-job-test.yaml` carries its own retry arithmetic where
+it fits inside 30 minutes less the job's other measured work, or is cut to the most that fits.
+
 ## The test job's Go module download
 
 The modules this job's Go steps build are downloaded once and retried before the first of them
