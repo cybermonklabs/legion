@@ -231,7 +231,12 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Ro
 	if found.n != 1 {
 		return runtime.WorkspaceWork{}, fmt.Errorf("placement: workspace read found %d Sandboxes of the issue", found.n)
 	}
-	return found.runtimes[0].WorkspaceWork(ctx, issue, role)
+	work, err := found.runtimes[0].WorkspaceWork(ctx, issue, role)
+	if err != nil {
+		pod, _ := found.runtimes[0].IssuePod(issue)
+		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace in pod %s: %w", issue, pod, err)
+	}
+	return work, nil
 }
 func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool) (runtime.WorkspaceWork, error) {
 	ctx, release, err := r.take(ctx, issue)
