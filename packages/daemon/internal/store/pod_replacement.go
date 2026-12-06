@@ -65,30 +65,28 @@ func (r PodReplacement) Targets() []runtime.RecordedAct {
 // a hold that ended after this read keeps the end it has, and a hold opened after it, which this
 // record never named, is not ended for this act.
 //
-// Before it writes, it reads the stops of the project's pauses in its own transaction (fence,
-// PauseStopFence, whose Pod must be r's PodUID, the pod the act takes): where a stop covers that
-// pod and the act was not decided over the clean read of every head of its disk, it writes nothing
-// and answers ErrPauseStopCovers, so the act that waits on this record takes nothing (R7 of
+// Before it writes, it reads the stops of the project's pauses in its own transaction
+// (PauseStopFence of r's PodUID, the pod the act takes): where a stop covers that pod and the act
+// was not decided over the clean read of every head of its disk (allHeadsClean), it writes nothing
+// and answers runtime.ErrPauseStopCovers, so the act that waits on this record takes nothing (R7 of
 // dispatch://INFRA-6576). The record is the daemon's last write before the runtime acts on a
 // round's replacement and on a launch's own, so a stop whose record committed after the daemon's
 // last read of the stops and before this write is still read. The transaction takes the issue's
 // pause lock (LockIssueForPause) before that read and holds no other lock before it, so it orders
 // against a stop, which takes that lock before it writes its row, and waits on no lock a stop
 // holds while the stop waits on it. A fence with nothing to read takes no lock (refusesTx).
-func (s *Store) RecordPodReplacement(ctx context.Context, project string, r PodReplacement, fence PauseStopFence) error {
+func (s *Store) RecordPodReplacement(ctx context.Context, project string, r PodReplacement, allHeadsClean bool) error {
 	if project == "" || r.Operation == "" || r.Issue == "" || r.Act.Takes == "" || r.Act.Target == "" || len(r.Record) == 0 {
 		return errors.New("the record of a pod's replacement needs its project, its operation, its issue, what it takes, its target and the record")
 	}
-	if fence.Pod != r.PodUID {
-		return fmt.Errorf("the record of the replacement %s of %s's pod %s is fenced on the stops of pod %s, not on the pod its act takes", r.Operation, r.Issue, r.PodUID, fence.Pod)
-	}
+	fence := PauseStopFence{Pod: r.PodUID, AllHeadsClean: allHeadsClean}
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		stopped, err := fence.refusesTx(ctx, tx, project, r.Issue)
 		if err != nil {
 			return err
 		}
 		if stopped {
-			return ErrPauseStopCovers
+			return runtime.ErrPauseStopCovers
 		}
 		_, err = tx.Exec(ctx, `insert into pod_replacements (project, operation, issue, pod_uid, takes, target_uid, with_pod, record, written_at, pause_hold_id)
 			values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, now(),

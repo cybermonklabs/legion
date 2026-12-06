@@ -353,12 +353,14 @@ func (t TakenPod) Tells() bool { return t.Err != nil || t.Work.HoldsWork() }
 // its update round, charging nothing, as it does where its own reading of the stops finds one.
 type LaunchTakes func(ctx context.Context, taken TakenPod) error
 
-// ErrPauseStopCovers is the daemon's refusal of a launch's own replacement at the replacement's
-// record (LaunchTakes): a stop of a project's pause whose record committed after the launch's last
-// reading of the stops (PauseStopCovers) and before the daemon's record covers the pod, and the
-// launch's read of the pod's disk was not the clean read of every head (R7 and decision 2 of
-// dispatch://INFRA-6576). The daemon wrote no record, and the launch takes nothing.
-var ErrPauseStopCovers = errors.New("a stop of a project's pause covers the pod the launch would replace, and its read of the pod's disk was not the clean read of every head")
+// ErrPauseStopCovers is the daemon's refusal of a replacement of an issue pod at the replacement's
+// record (internal/store's RecordPodReplacement): an update round's replacement, or a launch's own
+// (LaunchTakes). A stop of a project's pause whose record committed after the last reading of the
+// stops before the act (for a launch's own, its PauseStopCovers) and before the record covers the
+// pod the act takes, and the act was not decided over the clean read of every head of that pod's
+// disk (R7 and decision 2 of dispatch://INFRA-6576). The daemon wrote no record, and the act takes
+// nothing.
+var ErrPauseStopCovers = errors.New("a stop of a project's pause covers the pod the act would take, and the act was not decided over the clean read of every head of its disk")
 
 // LaunchTook is the daemon's word of a launch's own replacement of an issue pod, which the runtime
 // hands it once the act is made and confirmed (internal/daemon's tellLaunchTook): the pod gone,

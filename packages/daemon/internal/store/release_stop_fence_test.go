@@ -34,8 +34,8 @@ const fencedPod, fencedOtherPod = "pod-a", "pod-b"
 var fencedTester = PauseStopClaim{Claim: "legion-legion-legion-208-tester", Tree: rootIssue, Issue: rootIssue, Role: claim.RoleTester}
 
 // committableRelease is a release of the root's pod whose two role stops have run, so its
-// teardown's commit acts unless something cancels it, as TestACommittedReleaseIsNeverCancelled's
-// release is. It answers the release as the teardown names it.
+// teardown's commit acts unless something cancels it. It answers the release as the teardown names
+// it.
 func committableRelease(t *testing.T, st *Store) IssueReleased {
 	t.Helper()
 	openRunningTree(t, st)
@@ -69,7 +69,8 @@ func releaseCommitted(t *testing.T, st *Store) bool {
 }
 
 // fenceCase is one stop the store holds before the act's write, and the fence the write carries:
-// stop records it, and refused is whether the write refuses its act.
+// stop records it, and refused is whether the write refuses its act. A replacement's record
+// carries the fence's AllHeadsClean alone, since its fence's Pod is the pod its act takes.
 type fenceCase struct {
 	name    string
 	stop    func(t *testing.T, st *Store)
@@ -157,9 +158,8 @@ func TestTheCommitOfAReleaseReadsEveryStopThatCommittedBeforeIt(t *testing.T) {
 
 // A replacement's record (RecordPodReplacement) reads the stops in its own transaction: a stop
 // that committed before it and covers the pod the act takes, over any read but the clean read of
-// every head, refuses the record with ErrPauseStopCovers and writes nothing; any other stop lets
-// the record be written. A fence that names another pod than the act takes is refused before
-// anything is read.
+// every head, refuses the record with runtime.ErrPauseStopCovers and writes nothing; any other stop
+// lets the record be written.
 func TestAReplacementsRecordReadsEveryStopThatCommittedBeforeIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range fenceCases {
@@ -171,7 +171,7 @@ func TestAReplacementsRecordReadsEveryStopThatCommittedBeforeIt(t *testing.T) {
 			tc.stop(t, st)
 			r := PodReplacement{Operation: "round", Issue: rootIssue, PodUID: fencedPod, Act: runtime.PodAct(fencedPod), Record: []byte(`{}`)}
 
-			err := st.RecordPodReplacement(ctx, "legion", r, tc.fence)
+			err := st.RecordPodReplacement(ctx, "legion", r, tc.fence.AllHeadsClean)
 			standing := operationsStanding(t, st)
 			if !tc.refused {
 				if err != nil || len(standing) != 1 {
@@ -179,23 +179,11 @@ func TestAReplacementsRecordReadsEveryStopThatCommittedBeforeIt(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, ErrPauseStopCovers) || len(standing) != 0 {
-				t.Fatalf("the record = %v, standing %v; want ErrPauseStopCovers and no record", err, standing)
+			if !errors.Is(err, runtime.ErrPauseStopCovers) || len(standing) != 0 {
+				t.Fatalf("the record = %v, standing %v; want runtime.ErrPauseStopCovers and no record", err, standing)
 			}
 		})
 	}
-	t.Run("a fence of another pod", func(t *testing.T) {
-		t.Parallel()
-		st := migratedStore(t)
-		openRunningTree(t, st)
-		r := PodReplacement{Operation: "round", Issue: rootIssue, PodUID: fencedPod, Act: runtime.PodAct(fencedPod), Record: []byte(`{}`)}
-		if err := st.RecordPodReplacement(context.Background(), "legion", r, PauseStopFence{Pod: fencedOtherPod}); err == nil || errors.Is(err, ErrPauseStopCovers) {
-			t.Fatalf("the record fenced on %s of an act on %s = %v, want it refused as a fence of another pod", fencedOtherPod, fencedPod, err)
-		}
-		if standing := operationsStanding(t, st); len(standing) != 0 {
-			t.Errorf("records standing after the refused write = %v, want none", standing)
-		}
-	})
 }
 
 // stopTx is a pause's stop transaction of the tester on a connection of its own, which the test
@@ -337,7 +325,8 @@ func TestAStopThatComesAfterTheCommitFindsTheReleaseCommitted(t *testing.T) {
 		decision, err := st.CommitIssueRelease(ctx, "legion", release, PauseStopFence{Pod: fencedPod}, record.OutOfWorkflow)
 		committed <- commitResult{decision, err}
 	}()
-	awaitLockWaiters(t, st, 1, "the commit, holding the release mark, on the issue's pause lock the ready holds")
+	// The commit, holding the release mark, waits on the issue's pause lock the ready holds.
+	awaitLockWait(t, st)
 	stop, records := beginStop(t, st), podRecords(t, st)
 	stopped := make(chan error, 1)
 	go func() {
@@ -378,8 +367,8 @@ func TestAStopThatComesAfterTheCommitFindsTheReleaseCommitted(t *testing.T) {
 
 // A stop transaction that holds the issue's pause lock, with its row written and not yet committed,
 // when a replacement's record begins is waited for by the record, which takes that lock before it
-// reads the stops, and then read: the record refuses the act with ErrPauseStopCovers and writes
-// nothing. The stop and the record run on connections of their own.
+// reads the stops, and then read: the record refuses the act with runtime.ErrPauseStopCovers and
+// writes nothing. The stop and the record run on connections of their own.
 func TestAStopThatHoldsTheIssuesPauseLockIsReadByTheRecordThatWaitsForIt(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -396,19 +385,17 @@ func TestAStopThatHoldsTheIssuesPauseLockIsReadByTheRecordThatWaitsForIt(t *test
 	if _, err := RecordPauseStopTx(ctx, stop.tx, PauseStopRecord{Pause: pause, Stop: fencedTester, At: pausedAt.Add(30 * time.Second), PodUID: fencedPod}); err != nil {
 		t.Fatalf("the stop's record: %v", err)
 	}
-	recorded, ended := make(chan error, 1), make(chan error, 1)
+	recorded := make(chan error, 1)
 	go func() {
-		err := st.RecordPodReplacement(ctx, "legion", r, PauseStopFence{Pod: fencedPod})
-		ended <- err
-		recorded <- err
+		recorded <- st.RecordPodReplacement(ctx, "legion", r, false)
 	}()
-	awaitLockWaitUnless(t, st, ended, "the record ended while a stop held the issue's pause lock, want it to wait for the stop")
+	awaitLockWaitUnless(t, st, recorded, "the record ended while a stop held the issue's pause lock, want it to wait for the stop")
 	if err := stop.tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the stop: %v", err)
 	}
 
-	if err := testwait.Receive(t, "the record's answer once the stop committed", recorded); !errors.Is(err, ErrPauseStopCovers) {
-		t.Fatalf("the record after the stop = %v, want ErrPauseStopCovers", err)
+	if err := testwait.Receive(t, "the record's answer once the stop committed", recorded); !errors.Is(err, runtime.ErrPauseStopCovers) {
+		t.Fatalf("the record after the stop = %v, want runtime.ErrPauseStopCovers", err)
 	}
 	if standing := operationsStanding(t, st); len(standing) != 0 {
 		t.Fatalf("records standing after the refused record = %v, want none", standing)

@@ -258,10 +258,7 @@ func TestTheRecordOfALaunchsOwnReplacementRefusesAPodAPauseStopCovers(t *testing
 			t.Parallel()
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 			if tc.stop {
-				at := time.Now().UTC().Truncate(time.Microsecond)
-				pause := openLegionPause(t, rig.pool, at.Add(-time.Minute))
-				recordPauseStopped(t, rig.pool, pause, mustClaimToken(t, podUpdateIssue, claim.RoleReviewer), podUpdateIssue, claim.RoleReviewer, tc.pod, at)
-				endLegionPause(t, rig.pool, pause, at.Add(time.Second))
+				rig.stoppedInPod(claim.RoleImplementer, tc.pod)
 			}
 			err := rig.s.recordLaunchTakes(rig.ctx, movedFacetTaken(rig, "launch-op", roundUnpushed, nil))
 			records := rig.replacementRecords()
@@ -300,15 +297,7 @@ func TestALaunchWhilePausedKeepsThePodForASiblingInADecision(t *testing.T) {
 			t.Parallel()
 			const launched, parked = claim.RoleTester, claim.RoleReviewer
 			flag := &orderPause{}
-			entered, gate := make(chan struct{}, 1), make(chan struct{})
-			held := func(context.Context, supervise.Claim, supervise.PauseStop) error {
-				select {
-				case entered <- struct{}{}:
-				default:
-				}
-				<-gate
-				return brokenConnection()
-			}
+			held, entered, gate := gatedBrokenStop()
 			rig := newPodUpdateRigWith(t, podUpdateRigOptions{wakePace: pacedUntil(podUpdateStart.Add(4 * time.Hour)), paused: flag.Paused, pauseStopped: held},
 				answeredThenSuspended(launched), podUpdateRole{role: parked, state: supervise.StateQueued})
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)

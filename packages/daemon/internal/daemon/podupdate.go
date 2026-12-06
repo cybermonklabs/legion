@@ -771,11 +771,7 @@ const owedStopHoldsLine = "supervise: a project's pause stopped a role of this i
 // no pause is in force counts nothing, and forgets each logged stop whose machine no longer owes it
 // (forgetRepairedOwedStops).
 func (s *supervision) owedStopHolds(claims []supervise.Claim, owedBy map[claim.Token][]supervise.PauseStop, now time.Time) map[string]podHolds {
-	inForce := false
-	if paused := s.supervisor.deps.Paused; paused != nil {
-		_, inForce = paused()
-	}
-	if !inForce {
+	if !s.pauseInForce() {
 		s.forgetRepairedOwedStops()
 		return nil
 	}
@@ -2128,12 +2124,10 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 	// not take a pod that holds the stopped role's work (projectPause.stopped). The flag is the one
 	// every machine reads (supervise.Deps.Paused), nil for a daemon that never pauses. The cost is
 	// one sweep, as a deciding claim's wait before the bound costs (replaceForRound).
-	if paused := s.supervisor.deps.Paused; paused != nil && len(deciding) > 0 {
-		if _, open := paused(); open {
-			s.log.Info("supervise: a claim of this issue was in a decision of its machine while the project is paused, which can be the pause's stop with the pod's hold not written yet, now the sweep has reached this update round's replacement; nothing was replaced and the round stays open",
-				"issue", issue, "round", round, "pod", pod, "deciding", namesOf(deciding))
-			return
-		}
+	if len(deciding) > 0 && s.pauseInForce() {
+		s.log.Info("supervise: a claim of this issue was in a decision of its machine while the project is paused, which can be the pause's stop with the pod's hold not written yet, now the sweep has reached this update round's replacement; nothing was replaced and the round stays open",
+			"issue", issue, "round", round, "pod", pod, "deciding", namesOf(deciding))
+		return
 	}
 	// The decision (readReplacement, replacementDue) reads the claims masked (live), because what
 	// it lets through deletes the pod's disk (masked). The keep (keepPodForRound), the line (named,
@@ -2252,7 +2246,7 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	// that refuses takes it away again (recordedDue), and a failed call leaves it for the next sweep
 	// to finish or forget (finishReplacements). A record that reads a stop of a project's pause over
 	// the pod, committed since the round's last reading of the stops, is not written, and nothing
-	// is asked of the runtime (store.ErrPauseStopCovers).
+	// is asked of the runtime (runtime.ErrPauseStopCovers).
 	recorded, err := s.recordRoundReplacement(ctx, issue, round, pod, reasons, read)
 	if err != nil {
 		return
@@ -3061,10 +3055,8 @@ func roundPodEnds(group []supervise.Claim, round string, clock roundClock) (bool
 // too: the round is then an ordinary round, replaced through that claim once it is over. Last
 // comes what holds the pod of a round with no process in it (roundPodEnds).
 func (s *supervision) issuePodKept(group []supervise.Claim, round string, clock roundClock) error {
-	for _, c := range group {
-		if m, ok := s.supervisor.Machine(c.Token); ok && m.Deciding() != nil {
-			return fmt.Errorf("%w: the machine of the %s is in a decision", errReplacementNotDue, c.Role)
-		}
+	if c, deciding := s.decidingClaim(group, ""); deciding {
+		return fmt.Errorf("%w: the machine of the %s is in a decision", errReplacementNotDue, c.Role)
 	}
 	if through, reached := podProcess(group, round); reached {
 		return fmt.Errorf("%w: the claim %s records a process in the pod or its launch waits on it", errReplacementNotDue, through.Token)
@@ -3073,6 +3065,21 @@ func (s *supervision) issuePodKept(group []supervise.Claim, round string, clock 
 		return fmt.Errorf("%w: %s", errReplacementNotDue, held)
 	}
 	return nil
+}
+
+// decidingClaim is the first claim of group other than the claim of except whose machine is in a
+// decision (supervise.Machine.Deciding, which waits on nothing), in group's order, and false where
+// none is. except "" names no claim, so every claim of group is read.
+func (s *supervision) decidingClaim(group []supervise.Claim, except claim.Token) (supervise.Claim, bool) {
+	for _, c := range group {
+		if c.Token == except {
+			continue
+		}
+		if m, ok := s.supervisor.Machine(c.Token); ok && m.Deciding() != nil {
+			return c, true
+		}
+	}
+	return supervise.Claim{}, false
 }
 
 // replaceIssuePodForRound makes one replacement by issue that the sweep's walk decided on, after
@@ -3389,10 +3396,10 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	// (recordRoundReplacement). The record reads the stops in its own transaction, and a stop that
 	// covers the pod and committed after launchReadAgain's reading refuses it over any read but the
 	// clean read of every head, so the record is this launch's last word before the suspension; a
-	// refused record keeps the pod for the next reading, which reads every head (roundFence).
+	// refused record keeps the pod for the next reading, which reads every head (allHeadsClean).
 	recorded, err := s.recordRoundReplacement(ctx, issue, round, podUID, reasons, read)
 	switch {
-	case errors.Is(err, store.ErrPauseStopCovers):
+	case errors.Is(err, runtime.ErrPauseStopCovers):
 		return s.keepAtLaunch(issue, round, token, launchRecordFencedReason)
 	case err != nil:
 		return s.keepAtLaunch(issue, round, token, "the record of the replacement cannot be written")
@@ -3423,9 +3430,7 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 // A launch's own replacement over a read that found work or could not be made has the daemon record
 // it after this reading (recordLaunchTakes), and that record reads the store's stopped rows again
 // in its own transaction, so a stop that commits after this reading and before the record still
-// keeps the pod. A release's teardown reads no stops through this: it reads the owed stops on the
-// claims' views (issueStopViews) and the store's rows in the transaction that commits the release
-// (outbox.releaseIssue, store.Store.CommitIssueRelease).
+// keeps the pod.
 func (s *supervision) pauseStopCovers(ctx context.Context, issue, podUID string) (bool, error) {
 	owed := map[string]pods.PauseStopPods{issue: s.issueOwedStops(issue)}
 	stops, err := s.pauseStopPods(ctx, []string{issue}, owed)
@@ -3517,22 +3522,21 @@ func (s *supervision) launchReadAgain(ctx context.Context, issue, round string, 
 // launch waits for this launch turn and reads this hook itself (launchSiblingKeeps says why it
 // must not keep the pod).
 func (s *supervision) decidingSiblingWhilePaused(token claim.Token, group []supervise.Claim) (supervise.Claim, bool) {
+	if !s.pauseInForce() {
+		return supervise.Claim{}, false
+	}
+	return s.decidingClaim(group, token)
+}
+
+// pauseInForce is whether a pause of the project is in force, as every machine reads it
+// (supervise.Deps.Paused), and false for a daemon that never pauses (nil).
+func (s *supervision) pauseInForce() bool {
 	paused := s.supervisor.deps.Paused
 	if paused == nil {
-		return supervise.Claim{}, false
+		return false
 	}
-	if _, inForce := paused(); !inForce {
-		return supervise.Claim{}, false
-	}
-	for _, c := range group {
-		if c.Token == token {
-			continue
-		}
-		if m, ok := s.supervisor.Machine(c.Token); ok && m.Deciding() != nil {
-			return c, true
-		}
-	}
-	return supervise.Claim{}, false
+	_, inForce := paused()
+	return inForce
 }
 
 // launchRoundPodEnds is the reading of roundPodEndsAtLaunch that the claims and the clock alone

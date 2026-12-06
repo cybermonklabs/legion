@@ -437,6 +437,22 @@ func (r *idleRig) stopEveryClaim(t *testing.T) {
 	}
 }
 
+// launchedTesterWith launches the tester's machine of the rig's issue in P beside the implementer,
+// reading the project's pause flag through paused and writing a pause's stop of the tester through
+// stopped, and answers the machine and the tester's token. The machine writes its claim to a store
+// of its own (outboxClaimStore), so the rig's store holds no row of the tester; the rig's other
+// machines keep the rig's deps.
+func launchedTesterWith(t *testing.T, rig *idleRig, paused func() (int64, bool),
+	stopped func(context.Context, supervise.Claim, supervise.PauseStop) error) (*supervise.Machine, claim.Token) {
+	t.Helper()
+	deps := rig.sup.deps
+	rig.sup.deps.Paused, rig.sup.deps.PauseStopped, rig.sup.deps.Store = paused, stopped, &outboxClaimStore{}
+	tester := mustClaimToken(t, rig.issue.Key, claim.RoleTester)
+	machine := launchedClaimAs(t, rig.sup, rig.issue.Tree, rig.issue.Key, claim.RoleTester, "ses-tester", tester)
+	rig.sup.deps = deps
+	return machine, tester
+}
+
 // owedStopDuringCheck stages a stop the tester's machine owes: the tester runs in P beside the
 // implementer, and the stop of a pause of LEGION fails with a connection failure (owedPauseStop),
 // so the machine owes the stop, naming P, and the store holds no row of it; the pause then ends.
@@ -448,11 +464,7 @@ func owedStopDuringCheck(t *testing.T, rig *idleRig) func() {
 	t.Helper()
 	flag, stop := &orderPause{}, &owedPauseStop{}
 	stop.armed.Store(true)
-	deps := rig.sup.deps
-	rig.sup.deps.Paused, rig.sup.deps.PauseStopped, rig.sup.deps.Store = flag.Paused, stop.stopped, &outboxClaimStore{}
-	tester := mustClaimToken(t, rig.issue.Key, claim.RoleTester)
-	machine := launchedClaimAs(t, rig.sup, rig.issue.Tree, rig.issue.Key, claim.RoleTester, "ses-tester", tester)
-	rig.sup.deps = deps
+	machine, tester := launchedTesterWith(t, rig, flag.Paused, stop.stopped)
 	return func() {
 		pause := openLegionPause(t, rig.pool, time.Now().UTC())
 		flag.id.Store(pause)

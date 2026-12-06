@@ -347,11 +347,6 @@ type PauseStopFence struct {
 	AllHeadsClean bool
 }
 
-// ErrPauseStopCovers is a fence's refusal of a replacement's record (PauseStopFence,
-// RecordPodReplacement): a stop of a project's pause covers the pod the act takes, and the act was
-// not decided over the clean read of every head of that pod's disk. The write wrote nothing.
-var ErrPauseStopCovers = errors.New("a stop of a project's pause covers the pod, and the act was not decided over the clean read of every head of its disk")
-
 // refusesTx is whether f refuses its act, read through tx: it takes issue's pause lock
 // (LockIssueForPause) and reads whether a stop of project's pauses that stopped a role of issue
 // covers f.Pod (issuePauseStopPodsTx). It takes no lock and reads nothing where f has nothing to

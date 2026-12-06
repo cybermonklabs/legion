@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -172,6 +171,24 @@ func TestAPauseStopAfterTheCommitFindsTheReleaseCommitted(t *testing.T) {
 	}
 }
 
+// gatedBrokenStop is a project pause's stop transaction (supervise.Deps.PauseStopped) that holds
+// the machine that runs it in its decision: it signals entered, without waiting, as it begins,
+// waits until gate is closed, and then fails with a connection failure (brokenConnection), as the
+// store failed the stop in the reproduction, so the machine owes the stop.
+func gatedBrokenStop() (stop func(context.Context, supervise.Claim, supervise.PauseStop) error, entered <-chan struct{}, gate chan struct{}) {
+	began := make(chan struct{}, 1)
+	gate = make(chan struct{})
+	stop = func(context.Context, supervise.Claim, supervise.PauseStop) error {
+		select {
+		case began <- struct{}{}:
+		default:
+		}
+		<-gate
+		return brokenConnection()
+	}
+	return stop, began, gate
+}
+
 // decidingStop stages the tester's machine running in P beside the implementer, whose pause stop
 // is held inside the machine's decision: the stop's transaction waits until it is let go, and then
 // fails with a connection failure (brokenConnection), as the store failed it in the reproduction,
@@ -184,20 +201,8 @@ func TestAPauseStopAfterTheCommitFindsTheReleaseCommitted(t *testing.T) {
 func decidingStop(t *testing.T, rig *idleRig) (start, finish func()) {
 	t.Helper()
 	flag := &orderPause{}
-	entered, gate := make(chan struct{}, 1), make(chan struct{})
-	held := func(context.Context, supervise.Claim, supervise.PauseStop) error {
-		select {
-		case entered <- struct{}{}:
-		default:
-		}
-		<-gate
-		return brokenConnection()
-	}
-	deps := rig.sup.deps
-	rig.sup.deps.Paused, rig.sup.deps.PauseStopped, rig.sup.deps.Store = flag.Paused, held, &outboxClaimStore{}
-	tester := mustClaimToken(t, rig.issue.Key, claim.RoleTester)
-	machine := launchedClaimAs(t, rig.sup, rig.issue.Tree, rig.issue.Key, claim.RoleTester, "ses-tester", tester)
-	rig.sup.deps = deps
+	held, entered, gate := gatedBrokenStop()
+	machine, tester := launchedTesterWith(t, rig, flag.Paused, held)
 	stopped := make(chan error, 1)
 	start = func() {
 		t.Helper()

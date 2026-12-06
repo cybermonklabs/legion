@@ -14,12 +14,11 @@ package daemon
 // covers the act's pod and committed after the daemon's last reading of the stops refuses the
 // record over any read but the clean read of every head of the pod's disk, and the act is not
 // made (recordRoundReplacement, recordLaunchTakes). Once the act is made the record goes, in the
-// transaction that
-// queues the issue's architect's workspace-taken notice where the read found work or failed
-// (finishReplacement), so the notice is queued exactly once whatever fails or stops between, and
-// the finish takes every record of a target the act took with it (store.PodReplacement.Targets),
-// so one act is told once. A record still standing at a sweep is one whose call failed, whose
-// daemon stopped, or whose notice the store refused: the sweep has
+// transaction that queues the issue's architect's workspace-taken notice where the read found
+// work or failed (finishReplacement), so the notice is queued exactly once whatever fails or
+// stops between, and the finish takes every record of a target the act took with it
+// (store.PodReplacement.Targets), so one act is told once. A record still standing at a sweep is
+// one whose call failed, whose daemon stopped, or whose notice the store refused: the sweep has
 // the runtime read whether the act was made, under the pod's launch turn and from the cluster's API
 // (runtime.ActReader), and finishes a replacement whose suspension landed from the read made
 // before it, never from a new read, and never as a keep, or forgets one whose target is still in
@@ -259,21 +258,21 @@ func launchMessage(taken runtime.TakenPod) func(recordedRead) string {
 // written.
 //
 // The write reads the stops of the project's pauses in its own transaction, fenced on the pod and
-// on whether read is the clean read of every head of its disk (roundFence): a stop that covers the
-// pod and committed after the round's last reading of the stops, the reading after its workspace
-// read, refuses the record over any other read (store.ErrPauseStopCovers). That is no failure of
-// the store's: it is logged as a keep for now (replacementFencedLine), nothing is replaced, and the
-// round stays open for the next sweep, whose reading of the stops finds the stop and reads every
-// head of the pod's disk (roundClock.needsAllHeads).
+// on whether read is the clean read of every head of its disk (allHeadsClean): a stop that covers
+// the pod and committed after the round's last reading of the stops, the reading after its
+// workspace read, refuses the record over any other read (runtime.ErrPauseStopCovers). That is
+// no failure of the store's: it is logged as a keep for now (replacementFencedLine), nothing is
+// replaced, and the round stays open for the next sweep, whose reading of the stops finds the stop
+// and reads every head of the pod's disk (roundClock.needsAllHeads).
 func (s *supervision) recordRoundReplacement(ctx context.Context, issue, round, pod, reasons string, read workspaceRead) (store.PodReplacement, error) {
 	recorded, err := roundRecordOf(issue, pod, read, reasons)
 	if err == nil {
-		err = s.supervisor.store.RecordPodReplacement(ctx, s.plan.project, recorded, roundFence(pod, read))
+		err = s.supervisor.store.RecordPodReplacement(ctx, s.plan.project, recorded, allHeadsClean(read))
 	}
 	switch {
 	case err == nil:
 		return recorded, nil
-	case errors.Is(err, store.ErrPauseStopCovers):
+	case errors.Is(err, runtime.ErrPauseStopCovers):
 		s.log.Info(replacementFencedLine, append([]any{"issue", issue, "round", round, "pod", pod, "replacer", read.by.String()}, read.attrs()...)...)
 	case ctx.Err() == nil:
 		s.log.Error("supervise: write the record of this update round's replacement; nothing is replaced, and the round stays open",
@@ -284,21 +283,21 @@ func (s *supervision) recordRoundReplacement(ctx context.Context, issue, round, 
 
 // replacementFencedLine is the line the daemon writes where the record of an update round's
 // replacement read a stop of a project's pause that covers the round's pod (recordRoundReplacement,
-// store.ErrPauseStopCovers), with the issue, the round, the pod, who would have replaced it and the
-// read the replacement was decided over.
+// runtime.ErrPauseStopCovers), with the issue, the round, the pod, who would have replaced it and
+// the read the replacement was decided over.
 const replacementFencedLine = "supervise: a project's pause stopped a role in the pod of this update round after the round's last reading of the stops, and the record of the replacement read the stop; the replacement was decided over no clean read of every head of the pod's disk, so nothing is replaced and the round stays open"
 
 // launchRecordFencedReason is why a launch into an update round's pod keeps the pod where the
 // record of the round's replacement read a stop of a project's pause that covers it
-// (roundPodEndsAtLaunch, store.ErrPauseStopCovers).
+// (roundPodEndsAtLaunch, runtime.ErrPauseStopCovers).
 const launchRecordFencedReason = "the record of the replacement read a stop of a project's pause that covers the pod, committed after the launch's last reading of the stops, over no clean read of every head of the pod's disk"
 
-// roundFence is the stop fence of the record of a round's replacement of pod over read
-// (store.PauseStopFence): the pod, and whether read is the launcher's read of every head of its
-// disk that found nothing origin lacks, the one read over which a stop lets the pod go
-// (allHeadsRefusal).
-func roundFence(pod string, read workspaceRead) store.PauseStopFence {
-	return store.PauseStopFence{Pod: pod, AllHeadsClean: read.allHeads && read.clean()}
+// allHeadsClean is whether read, the read a round's replacement is decided over, is the launcher's
+// read of every head of the pod's disk that found nothing origin lacks: the one read over which a
+// stop lets the pod go (allHeadsRefusal), so the record of the replacement reads no stop over it
+// (store.Store.RecordPodReplacement).
+func allHeadsClean(read workspaceRead) bool {
+	return read.allHeads && read.clean()
 }
 
 // recordedDue is due, a replacement's last word, for the replacement whose record, recorded, the
@@ -405,8 +404,8 @@ func (s *supervision) finishReplacement(ctx context.Context, operation, issue, p
 // replacement takes (store.PauseStopFence): a record is written only over a read that found work
 // or failed, never the clean read of every head, so a stop that covers the pod refuses it. Such a
 // stop committed after the launch's last reading of the stops (runtime.PauseStopCovers, under the
-// pod's launch turn), and the refusal is answered as runtime.ErrPauseStopCovers, which keeps the
-// pod and has the launch wait for the pod's update round rather than charge its claim a failure
+// pod's launch turn), and the refusal, runtime.ErrPauseStopCovers, keeps the pod and has the
+// launch wait for the pod's update round rather than charge its claim a failure
 // (internal/runtime/sandbox's pauseStopAtRecord).
 func (s *supervision) recordLaunchTakes(ctx context.Context, taken runtime.TakenPod) error {
 	if !taken.Tells() {
@@ -416,11 +415,7 @@ func (s *supervision) recordLaunchTakes(ctx context.Context, taken runtime.Taken
 	if err != nil {
 		return fmt.Errorf("encode the record of the replacement of %s's pod %s: %w", taken.Issue, taken.PodUID, err)
 	}
-	err = s.supervisor.store.RecordPodReplacement(ctx, s.plan.project, recorded, store.PauseStopFence{Pod: taken.PodUID})
-	if errors.Is(err, store.ErrPauseStopCovers) {
-		return fmt.Errorf("%w: %w", runtime.ErrPauseStopCovers, err)
-	}
-	return err
+	return s.supervisor.store.RecordPodReplacement(ctx, s.plan.project, recorded, false)
 }
 
 // tellLaunchTook is the daemon's runtime.LaunchTook, its word of a launch's own replacement of an

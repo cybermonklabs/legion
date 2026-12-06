@@ -1114,17 +1114,12 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		view.PauseRolesOnly = claimRoles(pauseRolesOnly)
 	}
 	// What the stops of the project's pauses that stopped a role of the issue say of its pods
-	// (pods.IdleView.PauseStops): the rows PauseStopPodsOf reads, by the view's project token, which
-	// lowercases the pause's Dispatch key each stop row carries.
-	stops, err := tx.Query(ctx, pauseStopPodsSelect+`lower(s.project) = $1 and s.issue = $2`, project, issue)
+	// (pods.IdleView.PauseStops, issuePauseStopPodsTx).
+	stops, err := issuePauseStopPodsTx(ctx, tx, project, issue)
 	if err != nil {
-		return pods.IdleView{}, fmt.Errorf("read the pods the pause stops of %s name: %w", issue, err)
+		return pods.IdleView{}, err
 	}
-	stopped, err := collectPauseStopPods(stops)
-	if err != nil {
-		return pods.IdleView{}, fmt.Errorf("read the pods the pause stops of %s name: %w", issue, err)
-	}
-	view.PauseStops = stopped[issue]
+	view.PauseStops = stops
 	holding, err := openPodHold(ctx, tx, project, issue)
 	if err != nil {
 		return pods.IdleView{}, err
