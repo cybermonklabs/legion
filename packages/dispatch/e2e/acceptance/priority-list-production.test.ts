@@ -16,7 +16,9 @@
  *  its waits. The three-hour wait and the two-hour window are read against the host's own clock,
  *  from the time of the announcement and the FLEET_SINCE and PROBE_AT a row gives. DISPATCH_URL
  *  names a host no row reaches. What this file shares with `priorities-production.test.ts`, the
- *  stand-in `gh` among it, is `production-look-fixture.ts`'s.
+ *  stand-in `gh` among it, is `production-look-fixture.ts`'s. The probe's steps are `lib.sh`'s,
+ *  which `priorities-production.sh` runs too: this file holds the rows that test those steps, and
+ *  `priorities-production.test.ts` the rows of what the summary's look adds.
  *
  *  A row that replays an earlier probe (PROBE_ID, PROBE_AT and PROBE_STOPPED given) has a `curl`
  *  that fails and is recorded where it runs, so the row holds that the look sent nothing.
@@ -29,13 +31,14 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { rowGuard, runBounded } from "./bounds";
 import {
   type Announcement,
-  accessLogRead,
   announcedMsgEscaped,
   announcementAnswer,
   announcementEntry,
   announcementRead,
   anotherSha,
   curlArguments,
+  curlRecord,
+  curlRequests,
   dispatchUrl,
   distinct,
   entryTime,
@@ -49,8 +52,13 @@ import {
   lookDirectory,
   lookEnv,
   mergeSha,
+  nonce,
   type Printed,
   printed,
+  probeLine,
+  probeLogAnswer,
+  probeLogRead,
+  probeOf,
   recorded,
   requestLine,
   requiredInputs,
@@ -63,15 +71,6 @@ import {
 
 type Form = "page" | "open" | "whole";
 const forms: readonly Form[] = ["page", "open", "whole"];
-
-/** The 16 hex digits of a probe id a replay row makes up. */
-const nonce = "0123456789abcdef";
-
-/** The inputs every look requires: both looks' own, and the bearer, which is made up. */
-const required: Readonly<Record<string, string>> = {
-  ...requiredInputs,
-  DISPATCH_TOKEN: "not-a-real-bearer",
-};
 
 /** GET /api/v1/priorities as the stand-in answers it: the second priority holds the most open
  *  issues, 609, counted over every status of `work.by_status`. */
@@ -126,7 +125,7 @@ function standIns(dir: string, production: Production): Record<string, string> {
   const shells = join(dir, "shells");
   const curl = [
     ...curlArguments,
-    `printf '%s %s\\n' "$agent" "$url" >>'${join(dir, "curl-calls")}'`,
+    curlRecord(dir),
     `printf 'curl %s %s\\n' "$BASHPID" "$BASH_SUBSHELL" >>'${shells}'`,
     ...(production.sendsNothing
       ? ["echo 'curl: this look was to send nothing' >&2", "return 7"]
@@ -140,30 +139,11 @@ function standIns(dir: string, production: Production): Record<string, string> {
     `  *) echo "curl: no answer for $url" >&2; return 6 ;;`,
     "esac",
   ];
-  // The probe id the filter names, a commit's 40 hex digits, a slash and 16 hex digits, is read
-  // with a glob and not a regular expression, which would set the script's own BASH_REMATCH. The
-  // log is read whole and written back with the probe id in it, its last newline or the lack of one
-  // kept, the bytes `sed` wrote.
-  const agent = "user_agent=priority-list-production/";
-  const probeId = `${"[0-9a-f]".repeat(40)}/${"[0-9a-f]".repeat(16)}`;
   const gcloud = [
-    `local dir='${dir}' calls=0 probe='' argument='' text=''`,
     gcloudRecord(dir),
     `printf 'gcloud %s %s\\n' "$BASHPID" "$BASH_SUBSHELL" >>'${shells}'`,
     ...announcementAnswer(production.announcement),
-    'read -r calls 2>/dev/null <"$dir/gcloud-count" || calls=0',
-    "calls=$((calls + 1))",
-    `printf '%s\\n' "$calls" >"$dir/gcloud-count"`,
-    `((calls > ${production.lateReads ?? 0})) || return 0`,
-    'for argument in "$@"; do',
-    `  if [[ $argument == *${agent}${probeId}/* ]]; then`,
-    `    probe=\${argument#*${agent}}`,
-    `    probe=\${probe:0:57}`,
-    "  fi",
-    "done",
-    "[[ -n $probe ]] || return 0",
-    `IFS= read -r -d '' text <"$dir/log" || true`,
-    `printf '%s' "\${text//@PROBE@/"$probe"}"`,
+    ...probeLogAnswer(dir, "priority-list-production", production.lateReads),
   ];
   const sleep = [
     `printf '%s\\n' "$*" >>'${join(dir, "sleeps")}'`,
@@ -193,7 +173,7 @@ interface Look extends Printed {
   readonly sleeps: readonly string[];
 }
 
-/** One look: the script run from the package root with the stand-ins of `production` in its
+/** One look: the script run from this directory with the stand-ins of `production` in its
  *  environment, the required inputs with `inputs` over them (an undefined one taken away), and
  *  `label` as DISPATCH_E2E_CASE. */
 async function look(
@@ -207,15 +187,12 @@ async function look(
     argv: ["bash", join(lookDirectory, "priority-list-production.sh")],
     bound: "short",
     cwd: lookDirectory,
-    env: lookEnv(label, functions, { ...required, ...inputs }),
+    env: lookEnv(label, functions, { ...requiredInputs, ...inputs }),
     from: import.meta.url,
   });
   return {
     ...printed(run),
-    requests: recorded(dir, "curl-calls").map((line) => {
-      const space = line.indexOf(" ");
-      return { agent: line.slice(0, space), url: line.slice(space + 1) };
-    }),
+    requests: curlRequests(dir),
     gh: recorded(dir, "gh-calls"),
     gcloud: gcloudCalls(dir),
     sleeps: recorded(dir, "sleeps"),
@@ -277,14 +254,6 @@ const passingLines = [
   /^the whole list: p90 [0-9]+ ms over 200 reads, at most 200 ms$/,
   /^the page of 50: p90 [0-9]+ ms over 200 reads, at most 200 ms$/,
 ];
-
-/** The line that ends a probe, and the values it names. */
-const probeLine = /^PROBE_ID=([0-9a-f]{40}\/[0-9a-f]{16}) PROBE_AT=(\S+) PROBE_STOPPED=(\S+)$/;
-function probeOf(run: Look): { id: string; at: string; stopped: string } {
-  const match = run.lines.map((line) => probeLine.exec(line)).find((found) => found !== null);
-  if (match === undefined) throw new Error(`no PROBE_ID line.${said(run)}`);
-  return { id: match[1] ?? "", at: match[2] ?? "", stopped: match[3] ?? "" };
-}
 
 /** The lines of the verdict a look reads from the log, one or two for each form. */
 function verdict(run: Look): string[] {
@@ -352,6 +321,16 @@ for (const [label, inputs, reason] of [
     "a FLEET_SINCE this script does not print",
     { FLEET_SINCE: "yesterday", FLEET_COMMIT: fleetSha },
     "FLEET_SINCE is yesterday",
+  ],
+  [
+    "a PROBE_STOPPED of another look's form",
+    replaying(900, "summary:21"),
+    "PROBE_STOPPED is summary:21, not none or a form and the reads sent of it, as page:21",
+  ],
+  [
+    "a PROBE_STOPPED before the 21st read",
+    replaying(900, "page:20"),
+    "PROBE_STOPPED is page:20: a probe stops after 21 to 200 reads of a form",
   ],
 ] as const) {
   test(
@@ -672,14 +651,7 @@ test(
           times(200, { agent: `priority-list-production/${probe.id}/${form}`, url: urls[form] })
         ),
       ],
-      logReads: [
-        announcementRead,
-        accessLogRead(
-          `textPayload:"user_agent=priority-list-production/${probe.id}/"`,
-          `timestamp>="${probe.at}"`,
-          `timestamp<="${stamp(at + 7200)}"`
-        ),
-      ],
+      logReads: [announcementRead, probeLogRead("priority-list-production", probe.id, probe.at)],
       sleeps: [],
     });
 
@@ -1009,14 +981,17 @@ test(
 );
 
 test(
-  "a log that lacks lines within two hours of PROBE_AT is read every 30 s for 10 minutes, then the look waits naming the probe",
+  "a log that lacks lines within two hours of PROBE_AT, of the form the probe stopped at and of one it read through, is read every 30 s for 10 minutes, then the look waits naming the probe",
   async () => {
-    const inputs = replaying(1800, "page:21");
+    const inputs = replaying(1800, "open:21");
     const time = clock();
     const run = await look(
       directories(),
       "lines-missing",
-      { sendsNothing: true, log: formLines("page", times(20, 1500)) },
+      {
+        sendsNothing: true,
+        log: [...formLines("page", times(20, 90)), ...formLines("open", times(20, 1500))],
+      },
       inputs
     );
     const to = time.to();
@@ -1038,11 +1013,11 @@ test(
     ).toEqual({
       code: 3,
       verdict: [
-        "the page of 50: 20 of the 21 reads sent are in the log",
-        "the open list: not read",
+        "the page of 50: 20 of the 200 reads sent are in the log",
+        "the open list: 20 of the 21 reads sent are in the log",
         "the whole list: not read",
       ],
-      named: [inputs.PROBE_ID, inputs.PROBE_AT, "page:21"],
+      named: [inputs.PROBE_ID, inputs.PROBE_AT, "open:21"],
       tenMinutesOn: true,
       logReads: 21,
       sleeps: times(20, "30"),
@@ -1068,7 +1043,7 @@ test(
       {
         code: run.code,
         lost: run.lines.includes(
-          `the lines of probe ${fleetSha}/${nonce} the log lacks are lost: two hours have passed since PROBE_AT`
+          `the lines of probe ${fleetSha}/${nonce} the log lacks are lost: 120 minutes have passed since PROBE_AT`
         ),
         anHourOn: again >= time.from + 3600 && again <= to + 3600,
       },
