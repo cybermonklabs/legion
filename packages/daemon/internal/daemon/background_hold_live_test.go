@@ -8,7 +8,7 @@
 // (rigModelStandin):
 //
 //   - hold-named, TestBackgroundHoldIsNamedLive: the held claim's pendingTask names the hold, its
-//     holder's role, its kinds and the time of the report that opened it, as the plugin's own
+//     holder's agent name, its kinds and the time of the report that opened it, as the plugin's own
 //     daemon client reads read_state and read_record; the hold leaves it once the holder's report
 //     says nothing runs, though another claim's turn still holds the task; and a client of the
 //     contract before the hold's entry is served the task without it, and parses it.
@@ -356,8 +356,8 @@ func (h *holdLive) olderClientReads(issue string, subagent *heldRequest) {
 }
 
 // holdNamed holds that pending, the held claim's pendingTask as the client's parser returned it
-// from read, names a hold of holder's role and kinds, since the time of one of reports, and fails
-// the step at assertion otherwise. It answers the hold.
+// from read, names a hold of holder (its `role`, the holder's agent name) and kinds, since the
+// time of one of reports, and fails the step at assertion otherwise. It answers the hold.
 func (h *holdLive) holdNamed(assertion, read string, pending json.RawMessage, holder claim.Role, kinds []string, reports []activityRow) wireHold {
 	h.t.Helper()
 	if absent(pending) {
@@ -1245,8 +1245,8 @@ func absent(pending json.RawMessage) bool {
 	return len(pending) == 0 || string(pending) == "null"
 }
 
-// wireHold is a pendingTask's `backgroundHold` as the wire carries it: the holder's role, the kinds
-// and the time of the report that opened it.
+// wireHold is a pendingTask's `backgroundHold` as the wire carries it: `role`, the holder's
+// agent name, the kinds and the time of the report that opened it.
 type wireHold struct {
 	Role  string   `json:"role"`
 	Kinds []string `json:"kinds"`

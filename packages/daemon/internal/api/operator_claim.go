@@ -196,9 +196,9 @@ type DeliveryView struct {
 }
 
 // DeliveryBackgroundHoldView is a pending task's background hold as the operator routes serve
-// it: the holder's role, the kinds its report named and the time of the report that opened the
-// hold, as the claim view shows them (BackgroundHoldView), and Episode, the identity of this
-// episode of the hold, under which the holder's notice is queued once
+// it: the holder's agent name, the kinds its report named and the time of the report that opened
+// the hold, as the claim view shows them (BackgroundHoldView), and Episode, the identity of
+// this episode of the hold, under which the holder's notice is queued once
 // (`supervise.BackgroundHold.Episode`). An operator reading two answers tells a hold that stood
 // between them from one that ended and came again by it, which the report time alone does not
 // say: a refresh of the same work keeps both.

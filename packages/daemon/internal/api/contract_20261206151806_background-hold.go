@@ -5,9 +5,10 @@ package api
 // `backgroundHold`, `{role?, kinds?, since}` (`api.BackgroundHoldView`, read from
 // supervise.Delivery.BackgroundHold): the running background work a claim of the issue reported,
 // the held claim's own work among them, which holds the task's send until that work finishes or
-// stops and the holder's turn ends. `role` is the holder's role, the name its claim token ends in
-// (claim.Token.Cut), since an agent surface names a claim by its role under the issue and never by
-// its token; `kinds` is the sorted set of the known kinds the holder's report named, absent where
+// stops and the holder's turn ends. `role` is the holder's agent name, the name its claim
+// token ends in (claim.Token.Cut), such as `implementer-2`, not the role of the step that agent
+// runs now, since an agent surface names a claim by that name under the issue and never by its
+// token; `kinds` is the sorted set of the known kinds the holder's report named, absent where
 // it named none; and `since` is the time of the report that opened the hold. The key is absent
 // for a task no such work holds, so it leaves the task when the hold ends, though the task stays
 // pending for another reason; the short wait for a turn's missing activity report records no hold

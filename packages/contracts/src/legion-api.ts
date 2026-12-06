@@ -285,8 +285,9 @@ const LEGION_BACKGROUND_WORK_KINDS = ["async-job", "claude-background-task", "su
 
 /** `api.BackgroundHoldView` — the running background work a claim of the issue reported, the held
  * claim's own work among them, which holds a pending task's send until that work finishes or stops
- * and the holder's turn ends: `role`, the holder's role (the name its claim token ends in; an agent
- * surface never names the token), `kinds`, the known kinds its report named, and `since`, the time
+ * and the holder's turn ends: `role`, the holder's agent name (the name its claim token ends
+ * in, such as `implementer-2`, not the role of the step that agent runs now; an agent surface
+ * never names the token), `kinds`, the known kinds its report named, and `since`, the time
  * of the report that opened the hold. The daemon leaves `role` and `kinds` off where it holds
  * none, and each member is optional to the reader. A caller below the background-hold contract
  * entry is served the task without the key (the daemon's `withoutBackgroundHold`). */

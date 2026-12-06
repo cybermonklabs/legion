@@ -393,7 +393,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			// The pending task reduced to the facts a reader decides on, and never its text: that
 			// one is held, which the key's presence says, its phase, when it was queued, how many
 			// sends failed, the last send error, and the background hold that keeps it from being
-			// sent, with the holder's role, the kinds its report named and since when.
+			// sent, with the holder's agent name, the kinds its report named and since when.
 			"pendingTask": map[string]any{
 				"phase":         current.Pending.Phase,
 				"queuedAt":      current.Pending.QueuedAt,

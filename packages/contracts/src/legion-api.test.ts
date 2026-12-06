@@ -2335,7 +2335,7 @@ test("a claim and an issue carry the fields the record decides they serve", () =
 
 // The background-hold entry (`fixtures/daemon-api/contracts/20261206151806_background-hold.json`):
 // a claim's pending task that reported running background work holds, another claim's or its own,
-// names the hold — the holder's role, never its token, the kinds its report named and the time of
+// names the hold — the holder's agent name (no token), the kinds its report named and the time of
 // the report that opened the hold — and the state and the issue record both keep it through the
 // parse, since `read_state` and `read_record` hand on what they parse. The state golden's
 // LEGION-208 implementer holds such a task, which its architect's subagent and async job hold,

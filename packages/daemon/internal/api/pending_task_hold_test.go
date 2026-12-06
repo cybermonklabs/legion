@@ -15,11 +15,11 @@ import (
 )
 
 // A held task's claim view names the hold its delivery records (supervise.Delivery.BackgroundHold):
-// the holder's role, read from the name its token ends in, the kinds its report named and the time
+// the holder's agent name, the name its token ends in, the kinds its report named and the time
 // of the report that opened the hold, on the view both agent surfaces carry (ClaimViewOf), beside
 // every other fact of the task. The operator's view of the same claim names those three and the
 // hold's episode (operatorView). An agent surface names no token, no holder generation, no episode
-// and no notice mark. The hold of the held claim's own work names that claim's own role; a hold
+// and no notice mark. The hold of the held claim's own work names that claim's own agent; a hold
 // whose report named no kinds carries no `kinds`; a holder whose token names no agent of an issue
 // is served with no role rather than with its token; and a task no hold holds carries no key.
 func TestAPendingTaskViewCarriesItsBackgroundHold(t *testing.T) {

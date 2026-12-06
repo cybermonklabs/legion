@@ -1516,8 +1516,9 @@ func PendingTaskViewOf(d *supervise.Delivery) *PendingTaskView {
 // BackgroundHoldView is the background hold of a pending task as an agent surface shows it
 // (supervise.Delivery.BackgroundHold): the running background work a claim of the issue
 // reported, the held claim's own work among them, which keeps the task from being sent until
-// that work finishes or stops and the holder's turn ends. Role is the holder's role, the name its
-// token ends in (claim.Token.Cut): an agent surface names a claim by its role under the issue and
+// that work finishes or stops and the holder's turn ends. Role is the holder's agent name,
+// the name its token ends in (claim.Token.Cut), such as `implementer-2`, not the role of the
+// step that agent runs now: an agent surface names a claim by that name under the issue and
 // never by its token (recordfields.go, Token). Kinds is the sorted set of the known kinds the
 // holder's report named, absent where it named none, and Since is the time of the report that
 // opened the hold, so a reader sees how long the task has waited on it.
