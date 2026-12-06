@@ -4,12 +4,13 @@ import { type ManifestChunk, routeChunkRule } from "../../web/scripts/today-chun
 import type { RouteEntry } from "../../web/src/route-data";
 
 // Rule (5) of web/scripts/today-chunks.ts, which CI's step "Check Dispatch chunk rules" runs on
-// the build: each route of ROUTES loads as its entry says. A lazy route's module is a dynamic
-// entry of the Vite manifest, so its page comes in a chunk of its own; an eager route's module is
-// no dynamic entry and is in a chunk that the entry chunks import statically, so its page is there
-// at the first load. The rows hand the rule small manifests of the shape `readManifest` parses and
-// source lists of the shape `mapSources` reads, written by hand, so each break is held without a
-// build. The sources are written below the repository's root, which `repoPath` leaves as they are.
+// the build: each route of ROUTES loads as its entry says. A lazy route's module is in a chunk
+// that the entry chunks reach only through a dynamic import, a chunk of its own or one it shares,
+// so the first load does not download its page; an eager route's module is no dynamic entry and
+// is in a chunk that the entry chunks import statically, so its page is there at the first load.
+// The rows hand the rule small manifests of the shape `readManifest` parses and source lists of
+// the shape `mapSources` reads, written by hand, so each break is held without a build. The
+// sources are written below the repository's root, which `repoPath` leaves as they are.
 
 /** A chunk of the parsed manifest: no import, and no entry, unless `fields` gives one. */
 function chunk(file: string, fields: Partial<ManifestChunk> = {}): ManifestChunk {
@@ -61,12 +62,21 @@ const INBOX: RouteEntry = {
   component: "InboxPage",
   load: "eager",
 };
+const ISSUE: RouteEntry = {
+  id: "issue",
+  paths: ["/issues/:key/*"],
+  module: "features/issue-page/IssuePage.tsx",
+  component: "IssuePage",
+  load: "lazy",
+};
 
 const ANSWERS_SRC = "src/features/answers/AnswersPage.tsx";
 const INBOX_SRC = "src/inbox-page.tsx";
+const ISSUE_SRC = "src/features/issue-page/IssuePage.tsx";
 const MAIN_SOURCE = "packages/dispatch/web/src/main.tsx";
 const ANSWERS_SOURCE = "packages/dispatch/web/src/features/answers/AnswersPage.tsx";
 const INBOX_SOURCE = "packages/dispatch/web/src/inbox-page.tsx";
+const ISSUE_SOURCE = "packages/dispatch/web/src/features/issue-page/IssuePage.tsx";
 
 const ANSWERS_LINE =
   "rule (5): route answers lazy src/features/answers/AnswersPage.tsx in assets/AnswersPage-c3.js";
@@ -104,7 +114,7 @@ test("C1: every lazy route a dynamic entry and every eager route in the entry's 
   ]);
 });
 
-test("C2: a lazy route whose module is no dynamic entry breaks, naming the route", () => {
+test("C2: a lazy route whose module is in a chunk the entry imports statically breaks, naming the route", () => {
   // The Answers page bundled into the entry chunk, as a static import of it makes it.
   const manifest = new Map([
     ["index.html", chunk("assets/index-a1.js", { isEntry: true, src: "index.html" })],
@@ -199,4 +209,60 @@ test("C6: an empty route list breaks: a rule that reads no route fails", () => {
     0
   );
   expect(result.lines).toEqual([]);
+});
+
+test("C7: a lazy route whose module is in a shared chunk the entry imports dynamically, with no dynamic entry of its own, gives no break", () => {
+  // The Issue page's code in a chunk with no src, as the build makes it when another chunk
+  // imports the page's modules too: the entry chunk reaches it through a dynamic import.
+  const manifest = new Map([
+    [
+      "index.html",
+      chunk("assets/index-a1.js", {
+        dynamicImports: [ANSWERS_SRC, "_IssuePage-f6.js"],
+        isEntry: true,
+        src: "index.html",
+      }),
+    ],
+    [ANSWERS_SRC, answersChunk()],
+    ["_IssuePage-f6.js", chunk("assets/IssuePage-f6.js", { isDynamicEntry: false, src: null })],
+  ]);
+  const result = routeChunkRule(
+    manifest,
+    [ANSWERS, INBOX, ISSUE],
+    sourcesFrom({
+      "assets/AnswersPage-c3.js": [ANSWERS_SOURCE],
+      "assets/IssuePage-f6.js": [ISSUE_SOURCE],
+      "assets/index-a1.js": [MAIN_SOURCE, INBOX_SOURCE],
+    })
+  );
+  expect(result.breaks).toEqual([]);
+  expect([...result.lines].sort()).toEqual([
+    ANSWERS_LINE,
+    "rule (5): route inbox eager src/inbox-page.tsx in assets/index-a1.js",
+    "rule (5): route issue lazy src/features/issue-page/IssuePage.tsx in assets/IssuePage-f6.js",
+  ]);
+});
+
+test("C8: a lazy route whose module is in no chunk the entry reaches breaks, naming the route", () => {
+  // The Issue page's own chunk is a dynamic entry of the manifest, but no chunk the entry chunk
+  // reaches imports it, so no load of the app downloads the page.
+  const manifest = new Map([
+    ["index.html", entryChunk()],
+    [ANSWERS_SRC, answersChunk()],
+    [ISSUE_SRC, chunk("assets/IssuePage-f6.js", { isDynamicEntry: true, src: ISSUE_SRC })],
+  ]);
+  const result = routeChunkRule(
+    manifest,
+    [ANSWERS, INBOX, ISSUE],
+    sourcesFrom({
+      "assets/AnswersPage-c3.js": [ANSWERS_SOURCE],
+      "assets/IssuePage-f6.js": [ISSUE_SOURCE],
+      "assets/index-a1.js": [MAIN_SOURCE, INBOX_SOURCE],
+    })
+  );
+  expectBreaksOf(result, "issue");
+  expect(result.lines).toEqual([
+    ANSWERS_LINE,
+    "rule (5): route inbox eager src/inbox-page.tsx in assets/index-a1.js",
+  ]);
 });
