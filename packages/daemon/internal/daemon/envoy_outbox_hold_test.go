@@ -23,6 +23,7 @@ import (
 )
 
 func TestTheOutboxKeepsAListenerPublicationUntilAStateReadPermitsIt(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	registerProjectControllerAs(t, pool.Config().ConnString(), "priv", envoyCaptureSession)
@@ -88,6 +89,7 @@ func TestTheOutboxKeepsAListenerPublicationUntilAStateReadPermitsIt(t *testing.T
 // A held row must not reach an executor that would expire or finish an old message. An invalid
 // payload also proves the state hold precedes payload decoding, not merely the final HTTP call.
 func TestTheUnreadListenerHoldPrecedesEveryPublicationExecutor(t *testing.T) {
+	t.Parallel()
 	gate := privacy.New("PRIV", privacyStateReader(func(context.Context, string) (dispatch.Privacy, error) {
 		return dispatch.Privacy{}, errors.New("unavailable")
 	}), privacy.Options{})

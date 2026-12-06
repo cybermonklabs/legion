@@ -49,6 +49,7 @@ const envoyCaptureRole = "legion-priv-controller"
 const envoyCaptureStopMillis int64 = 2000000000000
 
 func TestTheDaemonsEnvoyCredentialFollowsTheStateItReadLast(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"lastReadPublic", "lastReadClosingOrPrivate", "noReadSinceStart", "privatePod", "noDispatch"} {
 		t.Run(scenario, func(t *testing.T) {
 			var mu sync.Mutex

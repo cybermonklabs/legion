@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -64,7 +65,8 @@ func TestAnUnrecoveredPanicsReportPassesTheOutputGate(t *testing.T) {
 			var answer atomic.Pointer[privacyCapturedAnswer]
 			answer.Store(&initial)
 			var reads atomic.Int64
-			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			host := nonLoopbackIPv4(t)
+			peer := serverOn(t, host, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer "+outputPanicDispatchToken {
 					t.Errorf("privacy peer received the wrong credential class")
 					w.WriteHeader(http.StatusUnauthorized)
@@ -99,9 +101,9 @@ func TestAnUnrecoveredPanicsReportPassesTheOutputGate(t *testing.T) {
 			}))
 			t.Cleanup(cluster.Close)
 			home := t.TempDir()
-			apiSocket, port := heldSocket(t)
-			_, workerPort := heldSocket(t)
-			config := outputPanicConfig(t, dsn, initial.project(t), peer.URL, cluster.URL, port, workerPort)
+			apiSocket, port := heldSocketOn(t, host)
+			_, workerPort := heldSocketOn(t, host)
+			config := outputPanicConfig(t, host, dsn, initial.project(t), peer.URL, cluster.URL, port, workerPort)
 			sentinel := "unrecovered-child-panic-sentinel-" + tc.name
 			crashed := startOutputProcess(t, binary, config, home, apiSocket, tc.trigger, sentinel)
 			if err := crashed.wait(t); err == nil {
@@ -145,7 +147,11 @@ func TestAnUnrecoveredPanicsReportPassesTheOutputGate(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer queue.Close()
-			outputStats(t, queue, 0, 0)
+			// outputStats's wait, which only the restarted child's replay can end.
+			restarted.eventually(t, "held output contains 0 lines and 0 bytes", func() bool {
+				n, b, err := queue.Stats(testwait.Context(t))
+				return err == nil && n == 0 && b == 0
+			})
 			if tc.release == "public" {
 				requireProcessRowsInOrder(t, restarted.stderr.String(), held)
 				if count := strings.Count(restarted.stderr.String(), "panic: "+sentinel+"\n"); count != 1 {
@@ -263,22 +269,29 @@ func buildOutputPanicLegion(t *testing.T, stopAfter time.Duration) string {
 	return binary
 }
 
-func outputPanicConfig(t *testing.T, dsn, project, peer, cluster string, port, workerPort int) string {
+// outputPanicConfig is the fixture's legion.yaml under runtime kubernetes, whose loader refuses a
+// loopback bind and a loopback daemon_url, envoy_url, dispatch_url or nats_urls entry
+// (config.checkPodReachable) and requires daemon_url (config.checkKubernetesKeys). So every one
+// names host, this machine's own address (nonLoopbackIPv4), where the caller holds port and
+// workerPort and serves peer; envoy_url and nats_urls name ports there that nothing reaches. The
+// kubeconfig's server, cluster, is not checked, so it may stay on loopback.
+func outputPanicConfig(t *testing.T, host, dsn, project, peer, cluster string, port, workerPort int) string {
 	t.Helper()
 	dir := t.TempDir()
 	kubeconfig := writeKubeconfig(t, cluster, "test")
 	body := fmt.Sprintf(`project: %s
-bind: 127.0.0.1
+bind: %s
 port: %d
 worker_stream_port: %d
+daemon_url: %s
 postgres_dsn: %q
 state_dir: %q
 operator_token_file: ./operator-token
-envoy_url: http://127.0.0.1:9020
+envoy_url: %s
 envoy_token_file: ./envoy-token
 dispatch_url: %q
 dispatch_token_file: ./dispatch-token
-nats_urls: [nats://127.0.0.1:4222]
+nats_urls: [%s]
 projects:
   %s: {}
 github_apps:
@@ -292,7 +305,8 @@ runtime:
     session_store: postgres
     session_dsn_secret: SESSION_DSN
     kubeconfig: %q
-`, project, port, workerPort, dsn, filepath.Join(dir, "state"), peer, project, kubeconfig)
+`, project, host, port, workerPort, "http://"+net.JoinHostPort(host, strconv.Itoa(port)), dsn, filepath.Join(dir, "state"),
+		"http://"+net.JoinHostPort(host, "9020"), peer, "nats://"+net.JoinHostPort(host, "4222"), project, kubeconfig)
 	for name, contents := range map[string]string{
 		"legion.yaml": body, "operator-token": "output-panic-operator-token\n",
 		"envoy-token": "output-panic-envoy-token\n", "dispatch-token": outputPanicDispatchToken + "\n",
@@ -302,6 +316,61 @@ runtime:
 		}
 	}
 	return filepath.Join(dir, "legion.yaml")
+}
+
+// nonLoopbackIPv4 is an IPv4 address of this machine that is not loopback, which the fixture's
+// daemon binds and names (outputPanicConfig). A machine with no such address fails the test naming
+// the problem, since a skip would leave the output gate's process path untested.
+func nonLoopbackIPv4(t *testing.T) string {
+	t.Helper()
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatalf("list this machine's interface addresses: %v", err)
+	}
+	examined := 0
+	for _, addr := range addrs {
+		ipnet, ok := addr.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip := ipnet.IP.To4()
+		if ip == nil {
+			continue
+		}
+		examined++
+		if !ip.IsLoopback() {
+			return ip.String()
+		}
+	}
+	t.Fatalf("none of the %d IPv4 interface addresses of this machine is off loopback, and runtime kubernetes refuses a loopback bind: %v", examined, addrs)
+	return ""
+}
+
+// heldSocketOn is heldSocket on host rather than loopback: a port the kernel chooses there
+// (takeSocket), its descriptor closed when t ends, if its caller has not closed it first.
+func heldSocketOn(t *testing.T, host string) (*os.File, int) {
+	t.Helper()
+	file, port, err := takeSocket(net.JoinHostPort(host, "0"))
+	if err != nil {
+		t.Fatalf("hold a port on %s: %v", host, err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	return file, port
+}
+
+// serverOn is httptest.NewServer listening on host rather than loopback, for a peer the fixture
+// names as dispatch_url (outputPanicConfig). The caller closes it.
+func serverOn(t *testing.T, host string, handler http.Handler) *httptest.Server {
+	t.Helper()
+	listener, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	if err != nil {
+		t.Fatalf("listen on %s: %v", host, err)
+	}
+	server := httptest.NewUnstartedServer(handler)
+	_ = server.Listener.Close()
+	server.Listener = listener
+	server.Start()
+	return server
 }
 
 type outputProcess struct {
@@ -343,6 +412,65 @@ func (p *outputProcess) wait(t *testing.T) error {
 	testwait.Receive(t, "the actual output parent drains and preserves its child's exit status", p.done)
 	return p.err
 }
+
+// exited reports whether the process has exited; once it has, p.err and its output are final.
+func (p *outputProcess) exited() bool {
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// eventually is testwait.Eventually for a fact only the running process brings about: once the
+// process has exited without it, the wait fails at once rather than at the binary's deadline.
+func (p *outputProcess) eventually(t *testing.T, what string, holds func() bool) {
+	t.Helper()
+	testwait.Eventually(t, what, func() bool {
+		// The exit is read first, so a fact the process brought about before it exited holds.
+		exited := p.exited()
+		if holds() {
+			return true
+		}
+		if exited {
+			p.exitedBefore(t, what)
+		}
+		return false
+	})
+}
+
+// receive is testwait.Receive of signal, which the test closes on something only the running
+// process brings about: once the process has exited without it, the wait fails at once.
+func (p *outputProcess) receive(t *testing.T, what string, signal <-chan struct{}) {
+	t.Helper()
+	came := make(chan bool, 1)
+	go func() {
+		select {
+		case <-signal:
+			came <- true
+		case <-p.done:
+			// A signal closed beside the exit still came.
+			select {
+			case <-signal:
+				came <- true
+			default:
+				came <- false
+			}
+		}
+	}()
+	if !testwait.Receive(t, what, came) {
+		p.exitedBefore(t, what)
+	}
+}
+
+// exitedBefore fails t with the process's exit and stderr: it exited before what, which only it
+// could bring about, so what can no longer come.
+func (p *outputProcess) exitedBefore(t *testing.T, what string) {
+	t.Helper()
+	t.Fatalf("the output process exited before %s: %v; stderr:\n%s", what, p.err, p.stderr.String())
+}
+
 func requireProcessRowsInOrder(t *testing.T, output string, rows [][]byte) {
 	t.Helper()
 	for i, line := range rows {
@@ -367,7 +495,8 @@ func testOutputFirstBootKeyCommandStderr(t *testing.T, binary string) {
 			requested := make(chan struct{})
 			allowRead := make(chan struct{})
 			var requestedOnce, allowOnce sync.Once
-			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			host := nonLoopbackIPv4(t)
+			peer := serverOn(t, host, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer "+outputPanicDispatchToken {
 					t.Error("first-boot privacy request did not use the daemon credential")
 					w.WriteHeader(http.StatusUnauthorized)
@@ -394,9 +523,9 @@ func testOutputFirstBootKeyCommandStderr(t *testing.T, binary string) {
 				<-r.Context().Done()
 			}))
 			t.Cleanup(cluster.Close)
-			apiSocket, port := heldSocket(t)
-			_, workerPort := heldSocket(t)
-			config := outputPanicConfig(t, dsn, answer.project(t), peer.URL, cluster.URL, port, workerPort)
+			apiSocket, port := heldSocketOn(t, host)
+			_, workerPort := heldSocketOn(t, host)
+			config := outputPanicConfig(t, host, dsn, answer.project(t), peer.URL, cluster.URL, port, workerPort)
 			home := t.TempDir()
 			ready, release := filepath.Join(home, "key-ready"), filepath.Join(home, "key-go")
 			const sentinel = "key output early secret words"
@@ -417,17 +546,17 @@ func testOutputFirstBootKeyCommandStderr(t *testing.T, binary string) {
 				t.Fatal(err)
 			}
 			process := startOutputProcess(t, binary, config, home, apiSocket, "", "")
-			testwait.Eventually(t, "the actual first-boot key command writes stderr before its key", func() bool {
+			process.eventually(t, "the actual first-boot key command writes stderr before its key", func() bool {
 				_, err := os.Stat(ready)
 				if err != nil && !os.IsNotExist(err) {
 					t.Fatal(err)
 				}
 				return err == nil
 			})
-			testwait.Eventually(t, "the output parent tries to persist the key command's line before migration", func() bool {
+			process.eventually(t, "the output parent tries to persist the key command's line before migration", func() bool {
 				return strings.Contains(process.stderr.String(), "held output store refuses writes")
 			})
-			testwait.Receive(t, "the privacy read runs while config.Load's actual key command is blocked", requested)
+			process.receive(t, "the privacy read runs while config.Load's actual key command is blocked", requested)
 			queue, err := store.OpenHeldOutput(dsn)
 			if err != nil {
 				t.Fatal(err)
@@ -447,14 +576,14 @@ func testOutputFirstBootKeyCommandStderr(t *testing.T, binary string) {
 			}
 			allowOnce.Do(func() { close(allowRead) })
 			if state == "public" {
-				testwait.Eventually(t, "the first public read writes the key command's exact stderr line", func() bool {
+				process.eventually(t, "the first public read writes the key command's exact stderr line", func() bool {
 					return strings.Contains(process.stderr.String(), sentinel+"\n")
 				})
 				if strings.Count(process.stderr.String(), sentinel+"\n") != 1 {
 					t.Fatal("the public first read duplicated key-command stderr")
 				}
 			} else {
-				testwait.Eventually(t, "the first private read writes only the key command line's original byte length", func() bool {
+				process.eventually(t, "the first private read writes only the key command line's original byte length", func() bool {
 					for line := range strings.Lines(process.stderr.String()) {
 						var fields map[string]json.RawMessage
 						if json.Unmarshal([]byte(line), &fields) == nil && string(fields["msg"]) == `"daemon output withheld"` && string(fields["length"]) == strconv.Itoa(len(sentinel)+1) {
@@ -473,7 +602,7 @@ func testOutputFirstBootKeyCommandStderr(t *testing.T, binary string) {
 			if err := os.WriteFile(release, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			testwait.Receive(t, "the first boot continues beyond the actual key command", clusterReached)
+			process.receive(t, "the first boot continues beyond the actual key command", clusterReached)
 			assertUnmigrated()
 			if process.stdout.Len() != 0 {
 				t.Fatalf("key-command output bypassed the parent's gate: %s", process.stdout.String())
@@ -505,14 +634,15 @@ func testOutputNaturalExitDuringStoreOutage(t *testing.T) {
 	fault.Refuse(true)
 	binary := buildOutputPanicLegion(t, 100*time.Millisecond)
 	public := privacyFixture(t, "public")
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	host := nonLoopbackIPv4(t)
+	peer := serverOn(t, host, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("before-read panic unexpectedly contacted %s", r.URL.Path)
 		public.serve(w)
 	}))
 	defer peer.Close()
-	apiSocket, port := heldSocket(t)
-	_, workerPort := heldSocket(t)
-	config := outputPanicConfig(t, through, public.project(t), peer.URL, peer.URL, port, workerPort)
+	apiSocket, port := heldSocketOn(t, host)
+	_, workerPort := heldSocketOn(t, host)
+	config := outputPanicConfig(t, host, through, public.project(t), peer.URL, peer.URL, port, workerPort)
 	const sentinel = "natural-exit-store-refused-panic-sentinel"
 	process := startOutputProcess(t, binary, config, t.TempDir(), apiSocket, "before-read-with-lines", sentinel)
 	// No SIGTERM or other signal is sent: waitid's independent child-exit observation, not
