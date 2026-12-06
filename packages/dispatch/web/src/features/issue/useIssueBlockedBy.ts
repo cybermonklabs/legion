@@ -1,5 +1,6 @@
 import { MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 
 import { ApiError, issuePatchRequest } from "../../api/client";
 import { landIssueWrite } from "../../api/issue-cache";
@@ -63,7 +64,7 @@ export function blockedByRefusal(
 }
 
 /**
- * The one way the panel writes the issues an issue waits on (`blocked_by`).
+ * The one way the sidebar writes the issues an issue waits on (`blocked_by`).
  *
  * A refused list is refused for a reason the reader can mend - "CORE-9 not found", "CORE-1
  * cannot be blocked by itself" - so the write says what Dispatch refused and leaves the editor
@@ -124,4 +125,25 @@ export function useIssueBlockedBy(issueKey: string, onSaved: () => void): Blocke
         ? `Could not save what ${issueKey} waits on.`
         : undefined,
   };
+}
+
+/** The Blocked by row's editor, held by the page that draws the sidebar: the list typed into
+ *  it, whether it is open, and the write that saves it (`useIssueBlockedBy`). The row's own
+ *  control opens it (root R13, "nothing becomes read-only"; the design's 11.3). */
+export interface SidebarBlockedBy {
+  readonly draft: string;
+  readonly editing: boolean;
+  readonly onDraft: (draft: string) => void;
+  readonly onEditing: (editing: boolean) => void;
+  readonly write: BlockedByWrite;
+}
+
+/** The Blocked by row's editor as each issue page holds it (today's `IssueHeader`, the new
+ *  page's `SidebarSlot`): above the sidebar's rows, so a fold of the sidebar keeps the list the
+ *  reader typed and the refusal that landed while it was away. A landing closes the editor. */
+export function useSidebarBlockedBy(issueKey: string): SidebarBlockedBy {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const write = useIssueBlockedBy(issueKey, () => setEditing(false));
+  return { draft, editing, onDraft: setDraft, onEditing: setEditing, write };
 }

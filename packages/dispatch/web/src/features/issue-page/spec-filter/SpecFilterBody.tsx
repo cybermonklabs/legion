@@ -38,7 +38,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
-import { moveTheScroll, placingPort } from "../../doc/readers-place";
+import { moveTheScroll } from "../../doc/readers-place";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
@@ -50,7 +50,6 @@ import {
   parseNodeReference,
 } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
-import { overlaps } from "../../shell/ViewportAnchor";
 import { agentRoleWord } from "../agent-role";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { useDocumentAdmissions } from "../document-admission";
@@ -63,7 +62,7 @@ import { presetPath } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import { NodeGlyph } from "../NodeGlyph";
-import { NodeEdges, useRowOnScreen } from "../NodeRow";
+import { NodeEdges, stillInView, useRowOnScreen } from "../NodeRow";
 import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
 import type { OutlineReads } from "../outline-reads";
@@ -983,14 +982,11 @@ function useOnScreenUnderHeads(
     place();
     if (typeof ResizeObserver === "undefined") return;
     // As in `useRowOnScreen`, a later change of the item's height moves nothing while the
-    // reader can no longer see the item: a landing of the page's own, or a scroll of theirs,
-    // took them elsewhere, and clearing the heads would pull the page back to the item.
+    // reader can no longer see the item (`stillInView`): a landing of the page's own, or a
+    // scroll of theirs, took them elsewhere, and clearing the heads would pull the page back to
+    // the item.
     const grown = new ResizeObserver(() => {
-      const box = element.getBoundingClientRect();
-      const port = placingPort(null);
-      // An item with no height of its own, and a page whose band has no height to be outside
-      // of, are measured by nothing, and the item is placed as it was.
-      if (box.height === 0 || port.bottom <= port.top || overlaps(box, port)) place();
+      if (stillInView(element)) place();
     });
     grown.observe(element);
     return () => grown.disconnect();

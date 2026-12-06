@@ -15,7 +15,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { IssueReferencedBy } from "../issue/IssueReferencedBy";
-import { SIDEBAR_GROUPS, SidebarFold } from "../issue/IssueSidebar";
+import { SIDEBAR_GROUPS, SidebarFold, useRowRefusals } from "../issue/IssueSidebar";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
@@ -81,6 +81,11 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   const besideTheBody = useMediaQuery(SIDEBAR_BESIDE_BODY_QUERY);
   const afterTheBody = useMediaQuery(HEADER_SCROLLS_QUERY);
   const folded = !besideTheBody && !afterTheBody;
+  // What the sidebar's rows hold refused: the header says them under its state line while the
+  // groups are folded to their one line and shut, out of sight (the design's 11.6), as today's
+  // page does.
+  const sidebarRefusals = useRowRefusals();
+  const sidebarFolded = folded && !sidebarOpen;
   useKeymap("issue", [
     {
       // The groups open and close where they stand, above the body: no focus moves with them,
@@ -149,7 +154,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   const props: SlotProps = { issue: issue.data, route };
   return (
     <ProvidersSlot {...props}>
-      <HeaderSlot {...props} />
+      <HeaderSlot {...props} sidebarFolded={sidebarFolded} sidebarRefusals={sidebarRefusals.rows} />
       <ViewRowSlot {...props} />
       {folded ? (
         <div className={PAGE_INSET}>
@@ -193,7 +198,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
         </div>
         {folded ? null : (
           <aside
-            aria-label="Issue properties"
+            aria-label={CONTROL_LABELS.issue_properties}
             className={`order-last min-w-0 border-t pt-4 ${PAGE_INSET} ${pageLineBorder} xl:w-[22rem] xl:shrink-0 xl:border-t-0 xl:border-l xl:pt-2.5`}
             data-issue-sidebar-slot=""
             ref={setSidebarBox}
@@ -207,7 +212,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
           </div>
         )}
       </div>
-      <SidebarSlot {...props} place={{ box: sidebarBox, folded: folded && !sidebarOpen }} />
+      <SidebarSlot {...props} place={{ box: sidebarBox, report: sidebarRefusals.report }} />
     </ProvidersSlot>
   );
 }

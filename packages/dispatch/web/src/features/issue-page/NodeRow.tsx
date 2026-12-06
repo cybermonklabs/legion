@@ -548,6 +548,17 @@ export const NODE_ROW_LAYOUT = {
     "inline-flex flex-wrap items-center justify-start gap-x-1.5 leading-4 font-semibold",
 } as const;
 
+/** Whether a row whose height changed still stands where the reader can see it, so placing it
+ *  again pulls the page nowhere they are not looking (`useRowOnScreen`, and the spec view's own
+ *  placing under its heads): part of it stands in the band the page places content in
+ *  (`overlaps`). A row with no height of its own, and a page whose band has no height to be
+ *  outside of, are measured by nothing, and the row is placed as it always was. */
+export function stillInView(element: Element): boolean {
+  const box = element.getBoundingClientRect();
+  const port = placingPort(null);
+  return box.height === 0 || port.bottom <= port.top || overlaps(box, port);
+}
+
 /**
  * Brings the focused row inside the viewport and clear of the sticky identity block after every
  * move, by the one rule the whole page places a target with (R9, `identity-block.ts`), then below
@@ -614,12 +625,7 @@ export function useRowOnScreen(
     place();
     if (typeof ResizeObserver === "undefined") return;
     const grown = new ResizeObserver(() => {
-      const box = element.getBoundingClientRect();
-      const port = placingPort(null);
-      // A row with no height of its own, and a page whose band has no height to be outside of,
-      // are nothing the reader can be looking elsewhere than: nothing is measured, so the row
-      // is placed as it always was.
-      if (box.height === 0 || port.bottom <= port.top || overlaps(box, port)) place();
+      if (stillInView(element)) place();
     });
     grown.observe(element);
     return () => grown.disconnect();
@@ -965,8 +971,7 @@ export function NodeOptions({
   useOutOfTabOrder(list, !tabStops);
   const chosen = new Set(node.answer?.selected ?? []);
   const answering = writer !== undefined && takesAnswer(node);
-  const picks =
-    writer?.answer !== undefined && writer.answer.nodeId === node.id ? writer.answer.selected : [];
+  const picks = answerOf(writer, node.id)?.selected ?? [];
   return (
     <ul className="my-0.5 text-sm leading-[21px]" data-node-options="" ref={list}>
       {(node.options ?? []).map((option) => {

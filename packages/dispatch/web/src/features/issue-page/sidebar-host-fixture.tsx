@@ -74,7 +74,7 @@ export function SidebarBeside({
   return (
     <>
       <aside aria-label="Issue properties" ref={setBox} />
-      <SidebarSlot issue={issue} place={{ box, folded: false }} route={route} />
+      <SidebarSlot issue={issue} place={{ box, report: null }} route={route} />
     </>
   );
 }

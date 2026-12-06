@@ -10,7 +10,7 @@ import {
   placingPort,
   whereTheReaderIs,
 } from "../doc/readers-place";
-import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
+import { ISSUE_SIDEBAR_SELECTOR, sidebarRowSelector } from "../issue/IssueSidebar";
 import { stateForIssue } from "../issue/pins";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
@@ -30,6 +30,7 @@ import { type IssueAddress, issueAddress } from "./issue-address";
 import { LegionBlock, LegionRunsFollower } from "./LegionBlock";
 import { useMarginDrawer } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
+import { PROPERTY_LABELS } from "./page-structure";
 import { CONTROL_LABELS, issueStatusWord } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
 import { openSidebarFold } from "./sidebar-reach";
@@ -50,17 +51,19 @@ const HISTORY = '[data-testid="issue-history"]';
  *  up on reaching it, as the view row's chords wait (`useIssueKeymap.ts`). */
 const DRAWING_FRAMES = 20;
 
-/** How many frames past the two the opener takes to focus the row's control (`useOpenDetailsAt`)
- *  the hold of the landed place waits for that focus before it holds nothing. */
+/** How many frames past the two `t o` and its address take to focus the row's control
+ *  (`reachControlInSidebar`) the hold of the landed place waits for that focus before it holds
+ *  nothing. */
 const FOCUS_FRAMES = 4;
 
-/** The collaborators' row inside Details, which `t o` and its address open Details at. */
-const COLLABORATORS_ROW = `[${ISSUE_SIDEBAR_ATTRIBUTE}] [data-sidebar-row="Collaborators"]`;
-/** The same row, as `onceInDetails` names it: that helper looks inside the sidebar already. */
-const COLLABORATORS_ROW_IN_SIDEBAR = '[data-sidebar-row="Collaborators"]';
+/** The collaborators' row of the sidebar, as `onceInDetails` names it: that helper looks inside
+ *  the sidebar already. */
+const COLLABORATORS_ROW_IN_SIDEBAR = sidebarRowSelector(PROPERTY_LABELS.collaborators);
+/** The same row on the page, which `t o` and its address reach. */
+const COLLABORATORS_ROW = `${ISSUE_SIDEBAR_SELECTOR} ${COLLABORATORS_ROW_IN_SIDEBAR}`;
 
-/** The history inside Details, which `t v` puts the focus on. */
-const HISTORY_IN_DETAILS = `[${ISSUE_SIDEBAR_ATTRIBUTE}] ${HISTORY}`;
+/** The history inside the sidebar, which `t v` puts the focus on. */
+const HISTORY_IN_DETAILS = `${ISSUE_SIDEBAR_SELECTOR} ${HISTORY}`;
 
 /**
  * The facts of the row the reader's focus is on, between Details' sections and Pinned, with the
@@ -88,32 +91,31 @@ export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNod
 }
 
 /**
- * The issue's history, under Pinned, and the addresses and keys that open Details at it.
+ * The issue's history, the sidebar's History group, and the addresses and keys that reach it.
  *
- * `/issues/<key>/activity`, and the address of a turn of a thread the history holds, open
- * Details at the history - its heading brought into view, or that turn marked, drawn and brought
- * into view; a handoff's page address, `/issues/<key>/handoffs/<id>`, opens it at the entry that
+ * `/issues/<key>/activity`, and the address of a turn of a thread the history holds, draw the
+ * whole history - its heading brought into view, or that turn marked, drawn and brought into
+ * view; a handoff's page address, `/issues/<key>/handoffs/<id>`, draws it at the entry that
  * holds that handoff, marked, with the handoff open (`useHandoffFold`), and `/issues/<key>/steps`
- * at the newest run (`IssueHistory`'s `addressed`); `/issues/<key>/collaborators` opens Details
- * at the collaborators' row of the People section (`useOpenDetailsAt`), whose list
- * `DetailsPeople` opens. Each address opens Details once per following of it (`useFollowing`),
- * and the reader's own Close is the later word for as long as they stay there. This place is
- * drawn outside every section Details can collapse, so it is mounted for the life of the panel
- * and keeps the following it last opened for, the reader's read mark for the visit, which the
- * history is handed, and the handoffs they folded. `t v` and `t o` open `/activity` and
- * `/collaborators` and put the focus in what they open.
+ * at the newest run (`IssueHistory`'s `addressed`); `/issues/<key>/collaborators` reaches the
+ * collaborators' row of the People group, which opens its own list at that address
+ * (`IssueSidebarGroups`' `CollaboratorsValue`). Each address acts once per following of it
+ * (`useFollowing`). The group is drawn for the life of the page, so it keeps the following it
+ * last acted for, the reader's read mark for the visit, which the history is handed, and the
+ * handoffs they folded. `t v` and `t o` open `/activity` and `/collaborators` and put the focus
+ * in what they reach.
  *
- * The history's log is read only while Details is open or an address opens it, so a load that
- * leaves Details shut costs no request for it. Whether an item's address names a turn of a
- * thread the history holds is the outline's own landing's answer (`AddressedHistoryTurn`), so
- * Details opens at that turn exactly when the outline lands on the turn's nearest drawn ancestor
- * and says there that the thread is in the history.
+ * Until the reader asks for the whole history, or an address draws it, the group draws the
+ * three newest events (`HistoryNewest`), so a load that asks for neither costs no read of the
+ * history's log. Whether an item's address names a turn of a thread the history holds is the
+ * outline's own landing's answer (`AddressedHistoryTurn`), so the history draws at that turn
+ * exactly when the outline lands on the turn's nearest drawn ancestor and says there that the
+ * thread is in the history.
  *
- * Directly above the history, outside the three sections and with no fold control of its own,
- * stands the Legion block (`LegionBlock`), drawn only while Details is open, beside the one part
- * that reads the issue's runs again as their revision moves (`LegionRunsFollower`): the two
- * observe one live view of the issue's Legion state, so Details open holds one subscription of
- * it and Details shut holds none.
+ * Directly above the whole history stands the Legion block (`LegionBlock`), drawn with it,
+ * beside the one part that reads the issue's runs again as their revision moves
+ * (`LegionRunsFollower`): the two observe one live view of the issue's Legion state, so the
+ * whole history drawn holds one subscription of it and the three newest events hold none.
  */
 export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const { hash, pathname, search } = useLocation();
@@ -204,9 +206,6 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   useEffect(() => {
     if (opensHistory) setShowAll(true);
   }, [opensHistory]);
-  // The whole list is drawn: its reads - the log, the threads, the runs, the handoffs' bodies -
-  // are made only then, so the group costs one read of three events until the press.
-  const open = drawsHistory;
   // The reader's read mark for this visit, where the history draws the line that says what is
   // new: where it stood when the history first drew for this issue, and lower once it has
   // been moved back elsewhere, never higher. It is held here and not in the history, which is
@@ -272,7 +271,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
             fold={fold}
             issue={issue}
             item={item}
-            open={open}
+            open
             state={state}
             visitMark={visitMark.current?.issue === issue.key ? visitMark.current.seq : lastReadSeq}
           />
@@ -341,7 +340,7 @@ function onceInDetails(
   then: (found: HTMLElement) => void,
   left = DRAWING_FRAMES
 ): void {
-  const found = document.querySelector<HTMLElement>(`[${ISSUE_SIDEBAR_ATTRIBUTE}] ${selector}`);
+  const found = document.querySelector<HTMLElement>(`${ISSUE_SIDEBAR_SELECTOR} ${selector}`);
   if (found === null || found.closest("[hidden]") !== null) {
     if (left > 0) requestAnimationFrame(() => onceInDetails(selector, then, left - 1));
     return;
@@ -367,6 +366,7 @@ function reachControlInSidebar(selector: string): void {
     firstUsableIn(found)?.focus({ preventScroll: true });
   });
 }
+
 /**
  * What starts the hold of the place a key or an address lands the focus at in the sidebar
  * (`holdLandedPlace`), called right after the sidebar is reached there. A hold already running
@@ -389,9 +389,9 @@ function useLandedPlaceHold(drawsSidebar: boolean): (target: string, frames: num
 /**
  * Keeps the focus a key or an address put in Details where it landed in Details' view: the
  * Collaborators control, which `t o` and its address focus two frames after they bring its row
- * into view (`useOpenDetailsAt`), and the history, which `t v` focuses once Details draws it. A
- * row above it that reads what it shows once Details opens - Blocked by, which reads the titles
- * of the issues it names - grows when that read lands, after the focus, and would push the
+ * into view (`reachControlInSidebar`), and the history, which `t v` focuses once Details draws
+ * it. A row above it that reads what it shows - Blocked by, which reads each issue it names
+ * (`IssueKeyList`) - grows when that read lands, after the focus, and would push the
  * focused element down, out of the view where the reader sees the focus; a focused element
  * keeps its own place, as the CSS scroll-anchoring spec takes the focused element first.
  * So once the focus is inside `target` - up to `frames` frames are waited for it, and nothing is

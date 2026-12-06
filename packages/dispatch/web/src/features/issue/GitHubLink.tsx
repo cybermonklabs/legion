@@ -108,9 +108,10 @@ export function isPullRequestLink(link: ExternalLink): boolean {
 
 /** The page's own word for a pull request's state, inside `NoTooltips` (the design's 11.1 row
  *  5): "Open", "Merged" or "Closed". GitHub may answer with a state the page has no word for,
- *  which reads as GitHub gives it. */
+ *  which reads as GitHub gives it - a state named as a property every object inherits
+ *  (`toString`, `constructor`) among them, which the table's own words alone answer. */
 function pullRequestStateWord(state: string): string {
-  return state in PULL_REQUEST_STATE_WORDS
+  return Object.hasOwn(PULL_REQUEST_STATE_WORDS, state)
     ? PULL_REQUEST_STATE_WORDS[state as keyof typeof PULL_REQUEST_STATE_WORDS]
     : state;
 }

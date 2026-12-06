@@ -8,7 +8,7 @@ import {
 } from "../../components/design-controls";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
-import { usePageWords } from "../../components/tooltips";
+import { type PageWords, usePageWords } from "../../components/tooltips";
 import {
   badgeLow,
   dsOrangeText,
@@ -139,7 +139,6 @@ export function PriorityEditor({
   write: IssuePriorityWrite;
 }): ReactNode {
   const page = usePageWords();
-  const [colour] = usePrototypeChoice("colour");
   const [open, setOpen] = useState(false);
   const { from, level: priority, own } = write.shown;
   const waitsForAnswer = write.pending && own === null;
@@ -206,38 +205,7 @@ export function PriorityEditor({
           value={value}
         >
           {variant === "design" ? (
-            <span
-              className={`inline-flex min-w-0 items-center gap-1 text-sm font-semibold whitespace-nowrap ${
-                priority === null
-                  ? pageMutedText
-                  : colour === "coloured" && priority === 0
-                    ? dsRedText
-                    : colour === "coloured" && priority === 1
-                      ? dsOrangeText
-                      : pageInkText
-              }`}
-            >
-              {priority === 0 ? <UrgentSquare /> : <PriorityBars priority={priority} />}
-              {/* In a head of one 36 px line an unset priority is its bars alone below 768 px:
-                  "No priority" takes room that line has not got (`compact`; c-fixes row 1 at
-                  390 px, `inbox-phone.e2e.ts`). A priority that is set is two characters and
-                  stays. Inside `NoTooltips` "No priority" is the page's own word and a priority
-                  that is set is the issue's value, so each carries its own mark (R21). */}
-              {priority === null ? (
-                <span className={compact ? "max-md:hidden" : undefined} {...page?.pageChrome}>
-                  No priority
-                </span>
-              ) : (
-                <span {...page?.authorText}>{label}</span>
-              )}
-              {/* The chevron says the control opens a list. Below 768 px the card's head is
-                  one 36 px line, which this chevron took past its room: the head stood on two
-                  rows and the strip's issue lost its width (row 69). So the card keeps it from
-                  768 px up, and the header's own priority draws it at every width, which is
-                  where the round read it missing (the design's Part 5, 22.8 fault 7, left open
-                  for the card at 390 px; the triage's item 56). */}
-              <ChevronDownIcon className="max-md:hidden" />
-            </span>
+            <DesignPriorityFace compact={compact} label={label} page={page} priority={priority} />
           ) : variant === "header" ? (
             <span
               className={`inline-flex min-w-0 max-w-full items-center gap-1 text-sm leading-5 font-semibold [overflow-wrap:anywhere] ${
@@ -282,6 +250,60 @@ export function PriorityEditor({
         />
       ) : null}
     </>
+  );
+}
+
+/** The design variant's ink for `priority`: the muted grey while it has none, and P0 in the red
+ *  and P1 in the orange where the reader chose the prototype's colours (`prototype-choices.ts`),
+ *  else the ink. */
+function designInk(priority: IssuePriority | null, colour: string): string {
+  if (priority === null) return pageMutedText;
+  if (colour !== "coloured") return pageInkText;
+  if (priority === 0) return dsRedText;
+  if (priority === 1) return dsOrangeText;
+  return pageInkText;
+}
+
+/** What the design variant's trigger draws: P0's mark the exclamation square and P1 to P3 the
+ *  bars, the priority or "No priority", and the chevron. It reads the colour the reader chose for
+ *  the prototype itself, so only a control of the design variant follows that choice. */
+function DesignPriorityFace({
+  compact,
+  label,
+  page,
+  priority,
+}: {
+  compact: boolean;
+  label: string;
+  page: PageWords | null;
+  priority: IssuePriority | null;
+}): ReactNode {
+  const [colour] = usePrototypeChoice("colour");
+  return (
+    <span
+      className={`inline-flex min-w-0 items-center gap-1 text-sm font-semibold whitespace-nowrap ${designInk(priority, colour)}`}
+    >
+      {priority === 0 ? <UrgentSquare /> : <PriorityBars priority={priority} />}
+      {/* In a head of one 36 px line an unset priority is its bars alone below 768 px:
+          "No priority" takes room that line has not got (`compact`; c-fixes row 1 at
+          390 px, `inbox-phone.e2e.ts`). A priority that is set is two characters and
+          stays. Inside `NoTooltips` "No priority" is the page's own word and a priority
+          that is set is the issue's value, so each carries its own mark (R21). */}
+      {priority === null ? (
+        <span className={compact ? "max-md:hidden" : undefined} {...page?.pageChrome}>
+          No priority
+        </span>
+      ) : (
+        <span {...page?.authorText}>{label}</span>
+      )}
+      {/* The chevron says the control opens a list. Below 768 px the card's head is
+          one 36 px line, which this chevron took past its room: the head stood on two
+          rows and the strip's issue lost its width (row 69). So the card keeps it from
+          768 px up, and the header's own priority draws it at every width, which is
+          where the round read it missing (the design's Part 5, 22.8 fault 7, left open
+          for the card at 390 px; the triage's item 56). */}
+      <ChevronDownIcon className="max-md:hidden" />
+    </span>
   );
 }
 

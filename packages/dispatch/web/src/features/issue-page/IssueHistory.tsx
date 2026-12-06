@@ -14,8 +14,8 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
 import { nearestScroll, placingPort } from "../doc/readers-place";
-import { writePin } from "../issue/pin-write";
-import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
+import { toggleEventPin } from "../issue/pin-write";
+import { isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
@@ -466,11 +466,7 @@ export function IssueHistory({
   useEffect(() => {
     if (readsOn) readOlderPage();
   });
-  const togglePin = (eventId: number) =>
-    writePin(queryClient, issueKey, (dismissed) => ({
-      id: eventItemId({ id: eventId }),
-      op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
-    }));
+  const togglePin = (eventId: number) => toggleEventPin(queryClient, issueKey, eventId);
   // The history's anchor, which keeps the reader's place in Details (`ViewportAnchor` below).
   const anchor = useRef<ViewportAnchor>(null);
   const heading = useRef<HTMLHeadingElement>(null);

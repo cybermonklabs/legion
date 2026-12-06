@@ -326,6 +326,9 @@ export function ApprovalSteps({
 }): ReactNode {
   const page = usePageWords();
   const contents = layout === "contents";
+  // Whether an entry's chip and its actions stand inline beside its label, or in a box of their
+  // own on the label column's grid.
+  const inline = contents || size === "compact";
   return (
     // The list takes the header row's full width and wraps within itself: three steps, their
     // chips and the two actions never fit a phone's line, and a row that cannot wrap scrolls
@@ -347,55 +350,50 @@ export function ApprovalSteps({
         }
         data-testid={testId}
       >
-        {entries.map((entry) => (
-          <li
-            className={
-              contents
-                ? "contents"
-                : size === "compact"
-                  ? "flex min-w-0 flex-wrap items-center gap-2"
-                  : "grid min-w-0 grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-2 gap-y-1"
-            }
-            data-approval-step={entry.step}
-            key={entry.step}
-          >
-            <span
-              // On its own line the label's line box is the chip's own height, so the two read
-              // as one line and the label's room is no padding off the spacing scale (the
-              // design's Part 5, 21.2 rules 2 and 6).
-              className={`text-xs font-medium ${contents || size === "compact" ? "" : "leading-7 max-md:leading-9 "}${page === null ? textMutedOnSurface : pageMutedText}`}
+        {entries.map((entry) => {
+          const state = (
+            <StepState
+              actions={actions}
+              actionsOn={actionsOn}
+              actionsTogether={contents}
+              entry={entry}
+              primaryArtifactId={primaryArtifactId}
+              size={size}
+              versions={versions}
+            />
+          );
+          return (
+            <li
+              className={
+                contents
+                  ? "contents"
+                  : size === "compact"
+                    ? "flex min-w-0 flex-wrap items-center gap-2"
+                    : "grid min-w-0 grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-2 gap-y-1"
+              }
+              data-approval-step={entry.step}
+              key={entry.step}
             >
-              {entry.label}
-            </span>
-            {contents || size === "compact" ? (
-              <StepState
-                actions={actions}
-                actionsOn={actionsOn}
-                actionsTogether={contents}
-                entry={entry}
-                primaryArtifactId={primaryArtifactId}
-                size={size}
-                versions={versions}
-              />
-            ) : (
-              // The chip, the version it speaks for and the two actions stand in the value's
-              // own box, which begins on the one column the label column sets and wraps within
-              // itself, so the actions fall under the chip where the column is too narrow for
-              // both. Each action is its own item there, as on `main`.
-              <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                <StepState
-                  actions={actions}
-                  actionsOn={actionsOn}
-                  actionsTogether={contents}
-                  entry={entry}
-                  primaryArtifactId={primaryArtifactId}
-                  size={size}
-                  versions={versions}
-                />
+              <span
+                // On its own line the label's line box is the chip's own height, so the two read
+                // as one line and the label's room is no padding off the spacing scale (the
+                // design's Part 5, 21.2 rules 2 and 6).
+                className={`text-xs font-medium ${inline ? "" : "leading-7 max-md:leading-9 "}${page === null ? textMutedOnSurface : pageMutedText}`}
+              >
+                {entry.label}
               </span>
-            )}
-          </li>
-        ))}
+              {inline ? (
+                state
+              ) : (
+                // The chip, the version it speaks for and the two actions stand in the value's
+                // own box, which begins on the one column the label column sets and wraps within
+                // itself, so the actions fall under the chip where the column is too narrow for
+                // both. Each action is its own item there, as on `main`.
+                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">{state}</span>
+              )}
+            </li>
+          );
+        })}
       </ul>
       {reasons ? entries.map((entry) => <StepReason entry={entry} key={entry.step} />) : null}
       {/* What the tree waits on, under the steps, where the list has room for its lines: the

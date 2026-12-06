@@ -4,13 +4,6 @@ import { useMarginDrawsSlot } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { authorText } from "./page-structure";
 
-/** The id of the Parent row's line that says why Dispatch refused a parent. */
-export const PARENT_ERROR_ID = "issue-parent-error";
-
-/** What a row of Details says where a names read of the issues it lists failed, as it draws those
- *  issues by their keys alone: Blocked by's and Blocks' alike. */
-export const TITLES_READ_FAILED = "Could not read the titles of these issues.";
-
 /**
  * The margin's own cards on the issue page: the threads anchored in an open document and its
  * composer, in the wrapper the page draws them in.

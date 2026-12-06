@@ -190,7 +190,10 @@ export function DecisionsRow({
   // Until the ask's read answers the row stands as it was, so nothing it drew goes while the
   // read runs (`useRowAsk`).
   const cardAsk = useRowAsk(askId);
-  const cuttable = cardAsk === undefined && entry.kind === "decision" && !review;
+  // Whether the row draws the question as the one ask card, which holds its own options, answer
+  // and acts, so the row draws none of them itself.
+  const cardOpen = cardAsk !== undefined;
+  const cuttable = !cardOpen && entry.kind === "decision" && !review;
   const clamp = useClamp(words, cuttable);
   const [opened, setOpened] = useState(false);
   const clamped = clamp !== undefined && !opened && !body;
@@ -269,13 +272,13 @@ export function DecisionsRow({
               tabStops={false}
             />
           )}
-          {node.options === undefined || cardAsk !== undefined ? null : (
+          {node.options === undefined || cardOpen ? null : (
             <NodeOptions node={node} writer={writer} />
           )}
-          {node.answer === undefined || cardAsk !== undefined ? null : (
+          {node.answer === undefined || cardOpen ? null : (
             <AskAnswer answerer={agentText.author(node.answer.by)} node={node} own={ownAnswer} />
           )}
-          {entry.kind !== "ask" || entry.declined === undefined || cardAsk !== undefined ? null : (
+          {entry.kind !== "ask" || entry.declined === undefined || cardOpen ? null : (
             <Declined by={person(entry.declined.by)} declined={entry.declined} focused={focused} />
           )}
           {entry.kind !== "decision" || entry.change === undefined ? null : (
@@ -379,11 +382,11 @@ export function DecisionsRow({
               data-node-body=""
               data-pinned={pinned ? "" : undefined}
             >
-              {cardAsk === undefined ? <BodyAuthor author={author} /> : null}
+              {cardOpen ? null : <BodyAuthor author={author} />}
               <KeepOpen onPin={onPin} pinned={pinned} tabStops={false} />
             </div>
           ) : null}
-          {focused && writer !== undefined && cardAsk === undefined ? (
+          {focused && writer !== undefined && !cardOpen ? (
             <RowActs node={node} ownAnswer={ownAnswer} writer={writer} />
           ) : null}
           {report === undefined ? null : (
@@ -421,7 +424,7 @@ export function DecisionsRow({
           // width made each card as wide as that row's rail left it - one card about 20 px
           // narrower than its neighbours (`decisions-2947-1440x900-whole-7.png`; the triage's
           // item 21; the design's Part 5, 21.2 rules 1 and 2).
-          under={cardAsk !== undefined}
+          under={cardOpen}
         />
         {threadRead === undefined ? null : <ThreadReadMark mark={threadRead} />}
       </div>

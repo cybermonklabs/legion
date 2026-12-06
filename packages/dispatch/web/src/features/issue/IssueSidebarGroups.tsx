@@ -16,13 +16,18 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
+  pageSegmentDoneBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "../issue-page/details-error";
+import {
+  DetailsErrorLine,
+  type RetryHandOff,
+  useRetryHandOff,
+  useSaidFailure,
+} from "../issue-page/details-error";
 import { IssueCollaboratorList } from "../issue-page/IssueCollaboratorList";
-import { PARENT_ERROR_ID } from "../issue-page/IssueMargin";
 import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
 import { PROPERTY_LABELS } from "../issue-page/page-structure";
 import { PROGRESS_NOUNS } from "../issue-page/page-words";
@@ -46,15 +51,23 @@ import { gatedStepEntries, isProjectRoot } from "./gated-steps";
 import { IssueComponentsLine } from "./IssueComponentsLine";
 import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
 import { IssueLabels } from "./IssueLabels";
-import { EmptyValue, ISSUE_SIDEBAR_ATTRIBUTE, SidebarGroup, SidebarRow } from "./IssueSidebar";
+import {
+  CODE_GROUP_ID,
+  EmptyValue,
+  ISSUE_SIDEBAR_ATTRIBUTE,
+  ISSUE_SIDEBAR_SELECTOR,
+  SidebarGroup,
+  SidebarRow,
+  sidebarRowSelector,
+} from "./IssueSidebar";
 import { RepoControl, type RepoControlFailure } from "./RepoControl";
-import type { BlockedByWrite } from "./useIssueBlockedBy";
+import type { SidebarBlockedBy } from "./useIssueBlockedBy";
 import type { IssueDrafts } from "./useIssueDrafts";
 
-/** The People group's Collaborators lives here, and not in `IssueSidebar.tsx` beside the
- *  group and the row, because it draws `IssueCollaboratorList` of the new page's own
- *  modules: a browser row that reads the sidebar's group names imports `IssueSidebar.tsx`,
- *  and that module must pull in no page module of its own. */
+/** The id of the Parent row's line that says why Dispatch refused a parent, which today's header
+ *  carries on the line it says that refusal in (`IssueHeader.tsx`). */
+export const PARENT_ERROR_ID = "issue-parent-error";
+
 /**
  * The People group's Collaborators (the design's Part 2, 11.2): one control that reads who
  * worked the issue only when it is pressed, through today's Collaborators route, so the page
@@ -71,6 +84,11 @@ import type { IssueDrafts } from "./useIssueDrafts";
  * The issue's `/collaborators` address reads the count and opens the list itself, as it opened
  * the panel's list before: a reader who followed a link to it finds the people, not a control
  * they have to press (the design's 11.3).
+ *
+ * It lives here, and not in `IssueSidebar.tsx` beside the group and the row, because it draws
+ * `IssueCollaboratorList` of the new page's own modules: a browser row that reads the sidebar's
+ * group names imports `IssueSidebar.tsx`, and that module must pull in no page module of its
+ * own.
  */
 export function CollaboratorsValue({ issueKey }: { issueKey: string }): ReactNode {
   const [asked, setAsked] = useState(false);
@@ -78,7 +96,7 @@ export function CollaboratorsValue({ issueKey }: { issueKey: string }): ReactNod
   const listId = useId();
   const countControl = useRef<HTMLButtonElement>(null);
   const { pathname } = useLocation();
-  const atTheAddress = pathname === `/issues/${issueKey}/collaborators`;
+  const atTheAddress = pathname === buildIssuePath({ key: issueKey, kind: "collaborators" });
   useEffect(() => {
     if (!atTheAddress) return;
     setAsked(true);
@@ -147,17 +165,6 @@ export function CollaboratorsValue({ issueKey }: { issueKey: string }): ReactNod
 export interface SidebarClaim {
   readonly releasing: boolean;
   readonly release: () => void;
-}
-
-/** The Blocked by row's editor, held by the page that draws the sidebar: the list typed into
- *  it, whether it is open, and the write that saves it (`useIssueBlockedBy`). The row's own
- *  control opens it (root R13, "nothing becomes read-only"; the design's 11.3). */
-export interface SidebarBlockedBy {
-  readonly draft: string;
-  readonly editing: boolean;
-  readonly onDraft: (draft: string) => void;
-  readonly onEditing: (editing: boolean) => void;
-  readonly write: BlockedByWrite;
 }
 
 /** The issue's labels, saved as one set when the popover closes, as each page writes them. */
@@ -276,7 +283,7 @@ function ProgressValue({
         className={`h-1.5 w-16 shrink-0 overflow-hidden rounded-full ${pageSegmentBg}`}
       >
         <span
-          className="block h-full rounded-full bg-page-passed"
+          className={`block h-full rounded-full ${pageSegmentDoneBg}`}
           style={{ width: `${total === 0 ? 0 : (100 * done) / total}%` }}
         />
       </span>
@@ -317,9 +324,9 @@ const SETTLED_QUIET_MS = 200;
 const FIRST_SCREEN_LIMIT_MS = 2_200;
 const AFTER_THE_BODY_LIMIT_MS = 30_000;
 
-/** The group's own `#`, so a reader jumps to it from anywhere on the page - Details' link to
- *  the review, an address that names it - and finds the group where it stands, as the Code
- *  group's `#` does for a pull request's link (`HeaderPullRequest.tsx`). */
+/** The group's own `#`, so a reader jumps to it from anywhere on the page - an address that
+ *  names it - and finds the group where it stands, as the Code group's `#` does for a pull
+ *  request's link (`HeaderPullRequest.tsx`). */
 const REVIEW_GROUP_ID = "issue-sidebar-review";
 
 /** What the group says while it waits for the place of its controls (`useSettledAboveIt`,
@@ -335,13 +342,19 @@ const REVIEW_LOADING = "Loading…";
  *  Review group, where the chip takes the focus of the approval it answers
  *  (`doc/ApprovalChip.tsx`). */
 const ANSWERS_ITS_OWN_LOSS = [
-  '[data-sidebar-row="Parent"]',
-  '[data-sidebar-row="Messages go to"]',
-  '[data-sidebar-row="Blocked by"]',
-  '[data-sidebar-row="Repository"]',
-  '[data-sidebar-row="Due date"]',
+  sidebarRowSelector(PROPERTY_LABELS.parent),
+  sidebarRowSelector(PROPERTY_LABELS.route),
+  sidebarRowSelector(PROPERTY_LABELS.blocked_by),
+  sidebarRowSelector(PROPERTY_LABELS.repository),
+  sidebarRowSelector(PROPERTY_LABELS.due_date),
   '[data-testid="issue-review"]',
 ].join(", ");
+
+/** The first control of the sidebar's row `label` that takes a press, where a Retry of that
+ *  row hands its focus once its line goes (`useRetryHandOff`). */
+function rowControl(label: string): () => HTMLElement | null {
+  return () => firstUsableIn(document.querySelector(sidebarRowSelector(label))) ?? null;
+}
 
 /** How long a wait of the group may run from now, where it stands `afterTheBody` or on the
  *  first screen.
@@ -387,6 +400,16 @@ function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | n
   const [settled, setSettled] = useState(false);
   useEffect(() => {
     let quiet: number | undefined;
+    let bound: number | undefined;
+    // A place read as landed is the place the group keeps: the controls are drawn there and
+    // whatever lands later moves nothing of theirs, so the answer never goes back, and nothing
+    // is watched or timed once it is given.
+    const done = () => {
+      setSettled(true);
+      window.clearTimeout(quiet);
+      window.clearTimeout(bound);
+      watching.disconnect();
+    };
     // The end of the window: nothing that can move the group changed over it, so it lets go -
     // unless the body is what stands above it and a read is still out, which is a body that can
     // still grow; then the window runs again.
@@ -395,7 +418,7 @@ function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | n
         quiet = window.setTimeout(landed, SETTLED_QUIET_MS);
         return;
       }
-      setSettled(true);
+      done();
     };
     const restart = () => {
       window.clearTimeout(quiet);
@@ -407,7 +430,7 @@ function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | n
     if (afterTheBody) {
       watching.observe(document.body);
     } else {
-      const column = box.current?.closest(`[${ISSUE_SIDEBAR_ATTRIBUTE}]`);
+      const column = box.current?.closest(ISSUE_SIDEBAR_SELECTOR);
       if (column != null) watching.observe(column);
       // The header the column hangs under, where the page draws one above it: the new page's
       // own header stands over the row that holds the body and the sidebar, so its growing
@@ -418,9 +441,7 @@ function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | n
         watching.observe(header);
       }
     }
-    // A place read as landed is the place the group keeps: the controls are drawn there and
-    // whatever lands later moves nothing of theirs, so the answer never goes back.
-    const bound = window.setTimeout(() => setSettled(true), boundLeft(afterTheBody));
+    bound = window.setTimeout(done, boundLeft(afterTheBody));
     return () => {
       window.clearTimeout(quiet);
       window.clearTimeout(bound);
@@ -582,9 +603,7 @@ export function IssueSidebarGroups({
     fieldFailure !== null &&
     fieldFailure.variables?.input.route !== undefined &&
     drafts.route !== (issue.route ?? "");
-  const routeRetry = useRetryHandOff(
-    () => firstUsableIn(document.querySelector('[data-sidebar-row="Messages go to"]')) ?? null
-  );
+  const routeRetry = useRetryHandOff(rowControl(PROPERTY_LABELS.route));
   // The box an editor of a row holds the focus in goes with the editor, so leaving it - by a
   // save, by Cancel or by Escape - gives the focus back to the row's own control, not to the
   // page; only where the focus fell to the document, the one focus the page takes back for the
@@ -602,57 +621,40 @@ export function IssueSidebarGroups({
     leftEditor.current = null;
     if (!focusOnDocument()) return;
     const row = document.querySelector(
-      `[data-sidebar-row="${left === "parent" ? "Parent" : "Messages go to"}"]`
+      sidebarRowSelector(left === "parent" ? PROPERTY_LABELS.parent : PROPERTY_LABELS.route)
     );
     (firstUsableControlIn(row) ?? firstUsableIn(row))?.focus();
   }, [parentEditing, routeEditing]);
-  // A repository Dispatch refused is said at its row in the page's own line, with a Retry that
-  // sends the pick again, as the parent's and the route's refusals are (root R22). On a closed
-  // issue there is no Retry - Dispatch saves no repository of a closed issue - and the line
-  // says so. The focus the Retry held goes on to the row's control once the line goes.
-  const repoRetry = useRetryHandOff(
-    () => firstUsableIn(document.querySelector('[data-sidebar-row="Repository"]')) ?? null
-  );
-  const sayRepoFailure = (failure: RepoControlFailure): ReactNode => (
-    <DetailsErrorLine
-      message={
-        closedStoppedNote(
-          { isClosed, stopped: failure.stopped },
-          `the repository of ${issue.key}`,
-          "repository"
-        ) ?? failure.message
-      }
-      onRetry={isClosed ? undefined : failure.retry}
-      {...repoRetry}
-    />
-  );
-  // The Due date row's control hands its refused or stopped write to the row to say
-  // (`sayFailure`), as the Repository row's does, with Retry's focus handed on in the same way,
-  // to the row's own first control: the box while one is drawn, else the text the row draws in
-  // its place. A day Dispatch takes for no day of the calendar (`DUE_DATE_INPUT`) it says in the
-  // sentence both issue pages say it in, which the control hands on as its message
-  // (`issue/due-date-words.ts`; the new page's own list takes the same table in, and this file,
-  // which today's pages draw too, reads none of that list), with no Retry, which would send the
-  // same day to the same refusal; every other refusal in Dispatch's words, with the control's
-  // Retry. On a closed issue the line has no Retry, since Dispatch refuses every due date of a
-  // closed issue (`ISSUE_CLOSED`), and a pick the reader stopped says the issue is closed
-  // instead.
-  const dueDateRetry = useRetryHandOff(
-    () => firstUsableIn(document.querySelector('[data-sidebar-row="Due date"]')) ?? null
-  );
-  const sayDueDateFailure = (failure: DueDateControlFailure): ReactNode => (
-    <DetailsErrorLine
-      message={
-        closedStoppedNote(
-          { isClosed, stopped: failure.stopped },
-          `the due date of ${issue.key}`,
-          "due date"
-        ) ?? failure.message
-      }
-      onRetry={isClosed ? undefined : failure.retry}
-      {...dueDateRetry}
-    />
-  );
+  // A repository or a due date Dispatch refused is said at its row in the page's own line, with
+  // a Retry that sends the pick again, as the parent's and the route's refusals are (root R22),
+  // and the focus the Retry held goes on to the row's own first control once the line goes: the
+  // box while one is drawn, else the text the row draws in its place. A day Dispatch takes for
+  // no day of the calendar (`DUE_DATE_INPUT`) the Due date row says in the sentence both issue
+  // pages say it in, which its control hands on as its message (`issue/due-date-words.ts`),
+  // with no Retry, which would send the same day to the same refusal; every other refusal in
+  // Dispatch's words, with the control's Retry. On a closed issue there is no Retry - Dispatch
+  // saves no repository and no due date of a closed issue (`ISSUE_CLOSED`) - and a pick the
+  // reader stopped says the issue is closed instead.
+  const repoRetry = useRetryHandOff(rowControl(PROPERTY_LABELS.repository));
+  const dueDateRetry = useRetryHandOff(rowControl(PROPERTY_LABELS.due_date));
+  const sayFieldFailure =
+    (field: string, retry: RetryHandOff) =>
+    (failure: DueDateControlFailure | RepoControlFailure): ReactNode => (
+      <DetailsErrorLine
+        message={
+          closedStoppedNote(
+            { isClosed, stopped: failure.stopped },
+            `the ${field} of ${issue.key}`,
+            field
+          ) ?? failure.message
+        }
+        onRetry={isClosed ? undefined : failure.retry}
+        {...retry}
+      />
+    );
+  const sayRepoFailure = sayFieldFailure("repository", repoRetry);
+  const sayDueDateFailure = sayFieldFailure("due date", dueDateRetry);
+  // The one shared read of the projects, under the key the shell's sidebar and the search
   // palette already hold, so the daemon's `project.updated` publish refreshes these steps with
   // no reload and the sidebar makes no second, per-issue read. While that read is pending or
   // failed there is no row, so the steps are empty and the group draws its one chip rather than
@@ -757,13 +759,13 @@ export function IssueSidebarGroups({
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the sidebar took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside it (`armOnPress`), so the box needs no role of its own.
     <div
       className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(18rem,100%),1fr))] gap-x-8 gap-y-4"
-      data-issue-sidebar=""
+      {...{ [ISSUE_SIDEBAR_ATTRIBUTE]: "" }}
       {...ARM_ON_PRESS}
       onFocus={noteSidebarFocus}
       ref={sidebarBox}
     >
       <SidebarGroup title="People">
-        <SidebarRow label="Assignee">
+        <SidebarRow label={PROPERTY_LABELS.assignee}>
           {/* The person as the design draws one - a round avatar with their initial, then their
               name - rather than a filled chip with neither (the design's Part 3, 15.2, Person,
               and Part 5, 21.2 rules 5 and 7; the triage's item 31). */}
@@ -774,7 +776,7 @@ export function IssueSidebarGroups({
             variant="header"
           />
         </SidebarRow>
-        <SidebarRow label="Claimed by">
+        <SidebarRow label={PROPERTY_LABELS.claim}>
           {issue.claim === null ? (
             <EmptyValue>No one</EmptyValue>
           ) : (
@@ -808,7 +810,7 @@ export function IssueSidebarGroups({
             </>
           )}
         </SidebarRow>
-        <SidebarRow label="Messages go to">
+        <SidebarRow label={PROPERTY_LABELS.route}>
           <IssueRouteDetails
             drafts={drafts}
             editing={routeEditing}
@@ -862,7 +864,7 @@ export function IssueSidebarGroups({
             />
           ) : null}
         </SidebarRow>
-        <SidebarRow label="Collaborators">
+        <SidebarRow label={PROPERTY_LABELS.collaborators}>
           <CollaboratorsValue issueKey={issue.key} />
         </SidebarRow>
       </SidebarGroup>
@@ -886,13 +888,13 @@ export function IssueSidebarGroups({
         </div>
       </SidebarGroup>
       <SidebarGroup title="Where it sits">
-        <SidebarRow label="Advances">
+        <SidebarRow label={PROPERTY_LABELS.advances}>
           {/* The row draws the label, so the line draws none of its own, wraps rather than
               cutting a title, and says "Add a priority" on its trigger while the issue advances
               none: the sidebar raises no tooltip that could say what a bare "+" does. */}
           <IssuePriorityLine disabled={isClosed} inRow issue={issue} />
         </SidebarRow>
-        <SidebarRow label="Parent">
+        <SidebarRow label={PROPERTY_LABELS.parent}>
           <IssueParentDetails
             drafts={drafts}
             editing={parentEditing}
@@ -948,7 +950,7 @@ export function IssueSidebarGroups({
         {/* The day the issue is due, beside the children's progress: the row draws the day, or
             None, as text whose press opens the date box, and on a closed issue the text alone
             (the design's 11.2; `main`'s row of Details, which this sidebar stands in place of). */}
-        <SidebarRow label="Due date">
+        <SidebarRow label={PROPERTY_LABELS.due_date}>
           <DueDateControl
             disabled={isClosed}
             dueDate={issue.due_date}
@@ -958,14 +960,14 @@ export function IssueSidebarGroups({
           />
         </SidebarRow>
         {/* The checklist of the issue's spec, its Markdown task list, where it has one. */}
-        <SidebarRow label="Checklist">
+        <SidebarRow label={PROPERTY_LABELS.tasks}>
           {tasks === null ? (
             <EmptyValue>None</EmptyValue>
           ) : (
             <span data-sidebar-tasks="">{`${tasks.done} of ${tasks.total} ${PROGRESS_NOUNS.tasks}`}</span>
           )}
         </SidebarRow>
-        <SidebarRow label="Blocked by">
+        <SidebarRow label={PROPERTY_LABELS.blocked_by}>
           {blockedBy === undefined ? (
             keyList(blockers, "blocked-by", "blockers")
           ) : (
@@ -980,7 +982,9 @@ export function IssueSidebarGroups({
             />
           )}
         </SidebarRow>
-        <SidebarRow label="Blocks">{keyList(blocked, "blocks", "blocked issues")}</SidebarRow>
+        <SidebarRow label={PROPERTY_LABELS.blocks}>
+          {keyList(blocked, "blocks", "blocked issues")}
+        </SidebarRow>
       </SidebarGroup>
       <SidebarGroup id={REVIEW_GROUP_ID} title="Review">
         <div
@@ -998,7 +1002,7 @@ export function IssueSidebarGroups({
               faces it draws in have loaded (`useTypeLanded`): the state chip, Approve and
               Request changes are drawn in the place and at the width they will keep, and never
               in a place they leave (row 26). A reader who jumps to the group before then - by
-              `#${REVIEW_GROUP_ID}`, or Details' link to it - finds that line in its place rather
+              `#${REVIEW_GROUP_ID}` - finds that line in its place rather
               than an empty box (INFRA-1196's architect, 2026-12-02,
               dispatch://INFRA-6758/comment/6255de3e-7a3b-473e-908f-f54ee1fb7557), and the line
               stands one control tall, so what the sidebar draws below it does not move when the
@@ -1034,21 +1038,21 @@ export function IssueSidebarGroups({
               {/* "Not requested" where no approval has been asked for: the chip draws nothing
                   for a document with no approval or one still in draft (the design's 11.2,
                   Review). */}
-              {(documentArtifact?.approval === undefined ||
-                documentArtifact.approval.state === "draft") &&
-              entries.length === 0 ? (
+              {(approval === undefined || approval.state === "draft") && entries.length === 0 ? (
                 <EmptyValue>Not requested</EmptyValue>
               ) : null}
             </>
           )}
         </div>
       </SidebarGroup>
-      <SidebarGroup id="issue-sidebar-code" title="Code">
+      <SidebarGroup id={CODE_GROUP_ID} title="Code">
         <SidebarRow label="Pull requests">
           {linkList("pull-requests", "pull requests", pullRequests)}
         </SidebarRow>
-        <SidebarRow label="Links">{linkList("links", "links", otherLinks)}</SidebarRow>
-        <SidebarRow label="Repository">
+        <SidebarRow label={PROPERTY_LABELS.external_links}>
+          {linkList("links", "links", otherLinks)}
+        </SidebarRow>
+        <SidebarRow label={PROPERTY_LABELS.repository}>
           {/* The row draws the label, so each of these draws its value alone (`inRow`): the
               repository as a control that says what it holds, and the components as chips. */}
           <RepoControl
@@ -1063,14 +1067,14 @@ export function IssueSidebarGroups({
             sayFailure={fieldSave === undefined ? undefined : sayRepoFailure}
           />
         </SidebarRow>
-        <SidebarRow label="Components">
+        <SidebarRow label={PROPERTY_LABELS.components}>
           <IssueComponentsLine inRow issue={issue} max={listMax} />
         </SidebarRow>
         {/* The count, as the control that opens the issue's documents and files (the design's
             11.2, Code; step 9's review, fix 29): the row drew a capped list with a "+676" after
             it, which filled the sidebar with names nobody asked for. Every document stays one
             press from the count. */}
-        <SidebarRow label="Files and documents">
+        <SidebarRow label={PROPERTY_LABELS.files}>
           {documents.length === 0 ? (
             <EmptyValue>None</EmptyValue>
           ) : (
@@ -1081,7 +1085,7 @@ export function IssueSidebarGroups({
       <SidebarGroup title="About">
         {/* Who opened the issue and when, both (the design's 11.2, About; step 9's review, fix
             19): the row said who alone, and the reader had to read the history for the day. */}
-        <SidebarRow label="Opened by">
+        <SidebarRow label={PROPERTY_LABELS.opened_by}>
           {issue.created_by == null ? (
             <EmptyValue>Unknown</EmptyValue>
           ) : tooltips ? (

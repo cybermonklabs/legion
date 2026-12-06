@@ -42,13 +42,12 @@ export function addPriorityControlName(issueKey: string): string {
 }
 
 /** The name of the picker's trigger on `issueKey`'s line: the add name (`addPriorityControlName`)
- *  where the trigger `adds` - in a row of the new issue page's Details while the issue advances
+ *  where the trigger `adds` - in a row of the new issue page's sidebar while the issue advances
  *  none, where it draws "Add a priority" - and "Edit priorities" everywhere else, since there it
  *  adds and takes off alike, as the labels' trigger is named "Edit labels". That is the page's
  *  word `edit_priorities` (`shared-writes.test.ts` holds the two equal), written out here for the
  *  same reason. Inside `NoTooltips`, while a write of the line and the reads after it are out,
- *  the trigger is named for its save instead (`savingPriorityTriggerName`). The hand-offs of
- *  Details find the trigger by this name (`usePriorityHandOffs`). */
+ *  the trigger is named for its save instead (`savingPriorityTriggerName`). */
 export function priorityTriggerName(issueKey: string, adds: boolean): string {
   return adds ? addPriorityControlName(issueKey) : "Edit priorities";
 }

@@ -90,19 +90,6 @@ export function componentsControlName(
   return `${drawn} ${words.CONTROL_LABELS.control_name_of} ${issueKey}`;
 }
 
-/** The ids of the chips the components line draws, in its order: an explicit set's components
- *  and then its retired ones, as one list, and none for any other attachment. */
-export function componentChipIds(
-  components: Pick<IssueComponents, "ids" | "mode" | "unknown">
-): readonly string[] {
-  return components.mode === "explicit"
-    ? [...(components.ids ?? []), ...(components.unknown ?? [])]
-    : [];
-}
-
-/** Each chip the line draws with a `limit`, by the mark it then carries, in the line's order. */
-export const COMPONENT_CHIP = "[data-component-chip]";
-
 /**
  * The issue's components: its effective attachment as chips. An explicit set lists its live
  * component ids and marks each id a re-import retired; `none` shows the reason; an issue no
@@ -116,7 +103,7 @@ export const COMPONENT_CHIP = "[data-component-chip]";
  * the picker is open. Each state of the sources read is drawn: loading, unavailable with Retry,
  * no source with a link to where one is added, and only then the picker.
  *
- * Outside `NoTooltips` it is the value of the Components row of today's issue header's Details,
+ * Outside `NoTooltips` it is the value of the sidebar's Components row on today's issue page,
  * which names it: no `Components:` of its own, a line that wraps inside its row, and at most 10
  * components before a "+N" that shows the rest (`CappedGroup`). Its groups, in this order: the
  * components with their "+N" (or the inherited set, or the reason there is none); the ancestor
@@ -134,7 +121,6 @@ export const COMPONENT_CHIP = "[data-component-chip]";
 export function IssueComponentsLine({
   inRow = false,
   issue,
-  limit,
   max = LAYOUT_GROUP_MAX,
 }: {
   /** Whether the line is the value of a row of the new issue page's sidebar. It acts inside
@@ -144,22 +130,14 @@ export function IssueComponentsLine({
     IssueDetails,
     "components" | "components_reason_tree" | "key" | "project" | "status" | "title"
   >;
-  /** How many chips the line draws, the first of its components and then of its retired ones
-   *  as one list, for a host that draws the control that shows the next ones: each chip past
-   *  them is hidden, and each chip carries `data-component-chip`, by which that host finds it
-   *  in the list's order. With none, the line caps them itself (`max`) and draws the "+N". */
-  limit?: number;
-  /** The cap the line draws its own "+N" at, where no host gives a `limit`: the layout rule's
-   *  10, and the 3 a phone's sidebar asks for. */
+  /** The cap the line draws its own "+N" at: the layout rule's 10, and the 3 a phone's sidebar
+   *  asks for. */
   max?: number;
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
   const inDetails = page !== null && inRow;
   const { components } = issue;
-  // With `limit`, the ids whose chips are drawn: the first `limit` of `componentChipIds`.
-  const drawnChips =
-    limit === undefined ? undefined : new Set(componentChipIds(components).slice(0, limit));
   const sources = useQuery(projectArchitectureSourcesQuery(issue.project));
   const [pickerOpen, setPickerOpen] = useState(false);
   const namesComponents = components.mode === "explicit" && (components.ids ?? []).length > 0;
@@ -211,8 +189,6 @@ export function IssueComponentsLine({
     ...(components.ids ?? []).map((id) => (
       <span
         className={`inline-flex ${part} items-center rounded-full px-2 py-0.5 text-xs font-medium ${page === null ? `${badgePrimary.bg} ${badgePrimary.text}` : pageLabelChip}`}
-        data-component-chip={limit === undefined ? undefined : ""}
-        hidden={drawnChips?.has(id) === false}
         key={id}
         {...page?.authorText}
       >
@@ -222,8 +198,6 @@ export function IssueComponentsLine({
     ...(components.unknown ?? []).map((id) => (
       <span
         className={`inline-flex ${part} items-center rounded-full px-2 py-0.5 text-xs font-medium ${page === null ? `${badgeHigh.bg} ${badgeHigh.text}` : pageWaitingChip}`}
-        data-component-chip={limit === undefined ? undefined : ""}
-        hidden={drawnChips?.has(id) === false}
         key={`retired-${id}`}
         title={tooltips ? `${id} is no longer in the project's architecture model` : undefined}
         {...page?.pageChrome}
@@ -274,9 +248,6 @@ export function IssueComponentsLine({
             </span>
           )}
         </span>
-      ) : limit !== undefined ? (
-        // A host that gives a `limit` draws the control that shows the rest itself.
-        chips
       ) : (
         <CappedGroup className="contents" label="components" max={max} name="components">
           {chips}

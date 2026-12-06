@@ -12,6 +12,7 @@ import {
   pageRowBorder,
 } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
+import type { RefusedRow } from "../issue/IssueSidebar";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { useMediaQuery } from "../shell/useDialog";
@@ -19,7 +20,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote } from "../writes/useKeyedWrite";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
 import { HeaderFollowing } from "./HeaderFollowing";
-import type { IssueAction } from "./IssueActionsMenu";
+import { ISSUE_ACTIONS_BUTTON, type IssueAction } from "./IssueActionsMenu";
 import { IssueIdentityRow } from "./IssueIdentityRow";
 import { IssuePropertiesRow } from "./IssuePropertiesRow";
 import { EDIT_TITLE_BUTTON, IssueTitleRow } from "./IssueTitleRow";
@@ -44,8 +45,7 @@ import { useIssueSubscribers } from "./useIssueSubscribers";
  * (`slots/sidebar.tsx`).
  */
 const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
-  ({ root }) =>
-    root.querySelector<HTMLElement>(`button[aria-label="${CONTROL_LABELS.issue_actions}"]`),
+  ({ root }) => root.querySelector<HTMLElement>(ISSUE_ACTIONS_BUTTON),
   ({ root }) => root.querySelector<HTMLElement>(EDIT_TITLE_BUTTON),
 ];
 
@@ -53,18 +53,18 @@ const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
  * The header: what tells a reader to act, and nothing else, drawn as the prototype's
  * `#hdr-sticky` and `#hdr-props` draw it.
  *
- * 1. The breadcrumb, the key, the control that copies it and the one overflow menu, with
- *    Details at the right (`IssueIdentityRow.tsx`).
+ * 1. The breadcrumb, the key, the control that copies it, Pin, Close issue and the one overflow
+ *    menu (`IssueIdentityRow.tsx`).
  * 2. The title, which is its own editor (`IssueTitleRow.tsx`).
- * 3. One properties line: the status, the priority, the assignee, the children's progress, the
- *    count of what waits on the reader, the approval control, the one marker where the route
- *    reaches nobody, and the labels that fit (`IssuePropertiesRow.tsx`).
+ * 3. One line of state: the status, the priority, the pull request, the count of what waits on
+ *    the reader or whose turn it is, and the one marker where the route reaches nobody
+ *    (`IssuePropertiesRow.tsx`). Under it, while the page has folded the sidebar away, what a
+ *    row of the sidebar holds refused (`sidebarRefusals`).
  *
- * Every other property, and every control of one, is in Details (`IssueMargin.tsx`), which the
- * control at the right of row one opens. The header and Details each call `useIssueHeaderWrites`
- * and keep their own drafts; every write either makes goes in the issue's one line of the keyed
- * store (`issue:<key>`), so the two keep their order, and both read one pending status
- * (`pickStatus`).
+ * Every other property, and every control of one, stands in the sidebar (`slots/sidebar.tsx`,
+ * the design's 11.2). The header and the sidebar each call `useIssueHeaderWrites` and keep their
+ * own drafts; every write either makes goes in the issue's one line of the keyed store
+ * (`issue:<key>`), so the two keep their order, and both read one pending status (`pickStatus`).
  *
  * Rows one and two are the identity block, which stays at the top of the screen from 761 px up
  * while the properties line scrolls away under it, and which scrolls away with the rest of the
@@ -82,6 +82,8 @@ export function IssueHeader({
   isClosed,
   issue,
   priorityWrite,
+  sidebarFolded = false,
+  sidebarRefusals = [],
   state,
   writes,
 }: {
@@ -90,6 +92,12 @@ export function IssueHeader({
   /** The page's one priority write, shared with the keyboard's `0`–`3` and the palette's Set
    *  priority rows, so a refusal of any of them is reported once and by this header. */
   priorityWrite: IssuePriorityWrite;
+  /** Whether the page has folded the sidebar away (`IssueOutlinePage`, `SidebarFold`, closed):
+   *  what its rows hold refused is then said under the state line, each named by its row. */
+  sidebarFolded?: boolean;
+  /** What the sidebar's rows hold refused (`useRowRefusals`), said while the sidebar is folded;
+   *  while it is in sight each row says its own. */
+  sidebarRefusals?: readonly RefusedRow[];
   state: UserIssueState;
   writes: IssueHeaderWrites;
 }): ReactNode {
@@ -297,6 +305,25 @@ export function IssueHeader({
       {/* What the page says in answer to a write of the reader's, under the line it came from:
           drawn only while there is one, so the header is its three lines otherwise. */}
       <div className="flex min-w-0 flex-col gap-1 px-4 empty:hidden min-[761px]:px-8">
+        {/* A refusal a sidebar row holds, while the page has folded that sidebar away (from 761
+            to 1279 px, `SidebarFold`): its words under the state line, named by its row
+            ("Repository: …"), with no Retry, which nothing here can press, as today's header
+            says it (the design's Part 2, 11.6). Opened again, the row says it itself. The row's
+            label is marked as the page's word; the refusal is not marked, since some rows say
+            Dispatch's words in it and some the page's. */}
+        {!sidebarFolded || sidebarRefusals.length === 0 ? null : (
+          <div className="min-w-0 space-y-1" data-testid="issue-sidebar-refusals">
+            {sidebarRefusals.map(([label, refusal]) => (
+              <p
+                className={`text-sm [overflow-wrap:anywhere] ${pageFailedText}`}
+                key={label}
+                role="alert"
+              >
+                <span {...pageChrome}>{label}:</span> {refusal}
+              </p>
+            ))}
+          </div>
+        )}
         {writes.statusSaving ? (
           <span className={`block text-xs ${pageMutedText}`} role="status" {...pageChrome}>
             {pendingStatus === "done"

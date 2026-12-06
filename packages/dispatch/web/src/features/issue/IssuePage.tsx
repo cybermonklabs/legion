@@ -54,7 +54,7 @@ import { CollaboratorsTab } from "./CollaboratorsTab";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueReferencedBy } from "./IssueReferencedBy";
-import { SidebarFold } from "./IssueSidebar";
+import { ISSUE_SIDEBAR_SELECTOR, SidebarFold } from "./IssueSidebar";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
 import { issuePriority } from "./issue-priority";
@@ -133,7 +133,6 @@ function ItemLandingFailure({
  * outside `[data-issue-header]` (`useHeaderKeys.ts` reads the two the same way).
  */
 const HEADER = "[data-issue-header]";
-const SIDEBAR = "[data-issue-sidebar]";
 const LABELS_TRIGGER = 'button[aria-label="Edit labels"]';
 const PIN_TOGGLE = 'button[aria-label="Pin issue"], button[aria-label="Unpin issue"]';
 const TITLE_BUTTON = 'button[aria-label="Edit title"]';
@@ -146,7 +145,7 @@ const TITLE_BUTTON = 'button[aria-label="Edit title"]';
 function usableControl(selector: string): HTMLElement | null {
   const node =
     document.querySelector(HEADER)?.querySelector<HTMLElement>(selector) ??
-    document.querySelector(SIDEBAR)?.querySelector<HTMLElement>(selector);
+    document.querySelector(ISSUE_SIDEBAR_SELECTOR)?.querySelector<HTMLElement>(selector);
   if (node == null) {
     return null;
   }
@@ -335,16 +334,13 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const marginSidebarComing = useMarginSidebarComing();
   const desktopLayout = useMediaQuery(SIDEBAR_BESIDE_BODY_QUERY);
   const phoneLayout = useMediaQuery(HEADER_SCROLLS_QUERY);
-  // Whether the sidebar's groups are folded out of sight: the page folds them to one line under
-  // the header from 761 to 1279 px (`SidebarFold`), and the header says a refusal one of their
-  // rows holds while they are. A sidebar the page has not drawn yet is folded nowhere, and
-  // holds no refusal to say.
-  const sidebarFolded =
-    !marginSidebarComing &&
-    marginSidebar === null &&
-    !desktopLayout &&
-    !phoneLayout &&
-    !sidebarOpen;
+  // Whether the page folds the sidebar's groups to one line under the header, from 761 to 1279
+  // px (`SidebarFold`), and whether they are folded out of sight there: the header says a
+  // refusal one of their rows holds while they are. A sidebar the page has not drawn yet is
+  // folded nowhere, and holds no refusal to say.
+  const foldsSidebar =
+    !marginSidebarComing && marginSidebar === null && !desktopLayout && !phoneLayout;
+  const sidebarFolded = foldsSidebar && !sidebarOpen;
   const handleSpecToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
     setSpecToolbar(next);
     if (next === undefined) {
@@ -624,9 +620,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             : "flex flex-col gap-4"
         }
       >
-        {marginSidebarComing || marginSidebar !== null ? null : !desktopLayout && !phoneLayout ? (
+        {foldsSidebar ? (
           <SidebarFold onOpenChange={setSidebarOpen} open={sidebarOpen} slot={setSidebar} />
-        ) : (
+        ) : marginSidebarComing || marginSidebar !== null ? null : (
           <aside
             aria-label="Issue properties"
             className={

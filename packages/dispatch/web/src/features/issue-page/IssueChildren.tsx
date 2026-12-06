@@ -30,7 +30,7 @@ import { issueStatusWord } from "./page-words";
 /** The key of a child issue, which stands before its title in `ChildIssueLead`
  *  (`[data-child-lead]`): the child's own page, in the child kind's colour (the prototype's
  *  `tagH`). */
-export function ChildIssueTag({
+function ChildIssueTag({
   child,
   tabStops = false,
 }: {

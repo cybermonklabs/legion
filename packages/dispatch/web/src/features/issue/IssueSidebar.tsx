@@ -1,4 +1,13 @@
-import { createContext, type ReactNode, useContext, useEffect, useId, useMemo } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+} from "react";
 import { ChevronDownIcon } from "../../components/design-controls";
 import { dsGhostHoverOnHead, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -11,6 +20,18 @@ import {
 /** The attribute the box of the sidebar's groups carries, which the page's other parts find it
  *  by (`dashboard/WaitingList.tsx`, the keys of the new page's labels). */
 export const ISSUE_SIDEBAR_ATTRIBUTE = "data-issue-sidebar";
+
+/** The box of the sidebar's groups (`ISSUE_SIDEBAR_ATTRIBUTE`). */
+export const ISSUE_SIDEBAR_SELECTOR = `[${ISSUE_SIDEBAR_ATTRIBUTE}]`;
+
+/** A row of the sidebar, by the label it stands under (`SidebarRow`, which writes the mark). */
+export function sidebarRowSelector(label: string): string {
+  return `[data-sidebar-row="${label}"]`;
+}
+
+/** The id of the Code group, which the header's "+N more" pull requests link to
+ *  (`HeaderPullRequest.tsx`), as the Review group has its own (`IssueSidebarGroups`). */
+export const CODE_GROUP_ID = "issue-sidebar-code";
 
 /** The sidebar's groups, in the order it draws them (the design's Part 2, 11.2). History is
  *  the new page's: on today's page the Activity tab keeps it. */
@@ -69,11 +90,36 @@ type ReportRefusal = (refusal: string | null) => void;
 /** The reporter of the row a control is drawn in, which each row below gives its value. */
 const RowRefusal = createContext<ReportRefusal | null>(null);
 
-/** Takes a row's refusal, named by that row's label: the header holds them all and says them
- *  under its state line while the sidebar is folded away (`IssueHeader`, `SidebarFold`). */
-export const SidebarRefusals = createContext<
-  ((label: string, refusal: string | null) => void) | null
->(null);
+/** Takes the refusal a row holds, named by that row's label, or null once it holds none. */
+export type ReportRowRefusal = (label: string, refusal: string | null) => void;
+
+/** Takes a row's refusal, named by that row's label: the page holds them all and its header
+ *  says them under its state line while the sidebar is folded away (`useRowRefusals`,
+ *  `SidebarFold`). */
+export const SidebarRefusals = createContext<ReportRowRefusal | null>(null);
+
+/** A refusal a row of the sidebar holds: the row's label, then the refusal's words. */
+export type RefusedRow = readonly [label: string, refusal: string];
+
+/** What the sidebar's rows hold refused, kept by the page that draws the sidebar, so its header
+ *  says them under its state line while the sidebar is folded out of sight, where a write refused
+ *  in a row would otherwise roll back with no word anywhere (the design's Part 2, 11.6):
+ *  `report`, which the rows report through (`SidebarRefusals`), and `rows`, in the order the rows
+ *  reported them, which is the order the sidebar draws them. */
+export function useRowRefusals(): {
+  readonly report: ReportRowRefusal;
+  readonly rows: readonly RefusedRow[];
+} {
+  const [refusals, setRefusals] = useState<Readonly<Record<string, string>>>({});
+  const report = useCallback<ReportRowRefusal>((label, refusal) => {
+    setRefusals((current) => {
+      if ((current[label] ?? null) === refusal) return current;
+      const { [label]: _gone, ...rest } = current;
+      return refusal === null ? rest : { ...rest, [label]: refusal };
+    });
+  }, []);
+  return { report, rows: Object.entries(refusals) };
+}
 
 /** Says, from a control drawn in a row of the sidebar, the words of a write of it that Dispatch
  *  refused, or of a value the control itself refused while that value stands in its row, and null

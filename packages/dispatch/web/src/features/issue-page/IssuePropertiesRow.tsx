@@ -10,13 +10,12 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
-import { useWaitingItems } from "../dashboard/useWaitingItems";
-import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { HeaderPullRequest } from "../issue/HeaderPullRequest";
 import { PriorityEditor } from "../issue/PriorityControl";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
-import { type IssueStatus, openIssueStatuses, statusLabel } from "../project/board-model";
+import { useWhoseTurn } from "../issue/useWhoseTurn";
+import { openIssueStatuses, statusText } from "../project/board-model";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 import { useWaitingPress } from "./waiting";
@@ -52,10 +51,6 @@ export function IssuePropertiesRow({
   priorityWrite: IssuePriorityWrite;
   writes: IssueHeaderWrites;
 }): ReactNode {
-  // The count's press (dispatch://INFRA-3940 R5, the plan's ST-3): the focus goes to the next
-  // item of Dashboard's list, and Dashboard opens first where another control of the row or a
-  // document is drawn (`waiting.ts`).
-  const pressCount = useWaitingPress(issue.key);
   // A status picked while a write of the issue is in flight - the title saved by the blur that
   // the press on this control caused, or an earlier pick of the status still being saved - is
   // held by the header's writes (`pickStatus`: a keyed write in the issue's line, sent after the
@@ -66,17 +61,6 @@ export function IssuePropertiesRow({
   // select at all (below), so the choices are the open statuses.
   const status = writes.pendingStatus ?? issue.status;
   const [statusOpen, setStatusOpen] = useState(false);
-  const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
-  // What waits on the reader: Dashboard's items, from the one rule and the reads Dashboard reads
-  // (`features/dashboard/useWaitingItems.ts`), so the count is the number of Dashboard's items on
-  // every view (dispatch://INFRA-5702/spec#b-r-header-count), one item for each approval
-  // request however many documents it covers (root R13).
-  const waiting = useWaitingItems(issue.key).items;
-  // The detail carries waiting_on on every open ask; a response without it cannot say whose
-  // turn it is, so the indicator stays off rather than shown wrong.
-  const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
-  const agentsTurn = openAsks.length - waitingOnHuman(openAsks).length;
-
   // The pull request alone stands under the title at 760 px and below; every other member of
   // the line stands above it there, and all of them on one line from 761 px up.
   const drawsState = part !== "pull";
@@ -125,9 +109,7 @@ export function IssuePropertiesRow({
             {isClosed ? (
               <span className={dsGhostTrigger}>
                 <StatusGlyph set="chosen" status={status} />
-                <span className="sr-only">
-                  {`${PROPERTY_LABELS.status} ${statusLabel(status as IssueStatus)}`}
-                </span>
+                <span className="sr-only">{`${PROPERTY_LABELS.status} ${statusText(status)}`}</span>
               </span>
             ) : (
               <MultiSelect
@@ -138,7 +120,7 @@ export function IssuePropertiesRow({
                 onOpenChange={setStatusOpen}
                 onPick={(choice) => writes.pickStatus(choice)}
                 open={statusOpen}
-                optionLabel={(choice) => statusLabel(choice as IssueStatus)}
+                optionLabel={statusText}
                 options={openIssueStatuses}
                 searchLabel="Search statuses"
                 triggerClassName={dsGhostTrigger}
@@ -169,45 +151,7 @@ export function IssuePropertiesRow({
       {drawsPull ? <HeaderPullRequest issue={issue} /> : null}
       {drawsState ? (
         <>
-          {waiting.length > 0 ? (
-            // What waits on the reader is an orange dot and orange words, not a filled, ringed
-            // pill: the page's one orange says what waits and nothing else wears it (the
-            // design's Part 5, 22.4 fault 9, which revises 15.2's "The only orange fill", and
-            // 21.2 rules 7 and 8; the triage's item 55). It is a control, because the reader
-            // acts on what it counts (the prototype's `.waitchip`).
-            <button
-              className={`ds-control inline-flex h-7 shrink-0 items-center gap-2 text-xs font-semibold max-md:h-9 ${dsOrangeText} ${focusVisibleRing}`}
-              data-testid="issue-whose-turn"
-              onClick={pressCount}
-              type="button"
-              {...pageChrome}
-            >
-              <span
-                aria-hidden="true"
-                className={`size-2 shrink-0 rounded-full ${pageWaitingBg}`}
-              />
-              {/* The words are one item, so the flex gap is the dot's alone: as items of their
-              own, the middle dot and the number each took the gap and the count drew
-              "Waiting on you ·  2". The count stands after a middle dot, as the design's 11.1
-              row 6 draws it ("Waiting on you · N"), where brackets stood before. */}
-              <span>
-                {PROPERTY_LABELS.waiting_on_you} · <span {...authorText}>{waiting.length}</span>
-              </span>
-            </button>
-          ) : agentsTurn > 0 && knowsWhoseTurn ? (
-            <span
-              className={`inline-flex h-7 shrink-0 items-center text-xs font-semibold max-md:h-9 ${pageQuietText}`}
-              data-testid="issue-whose-turn"
-              {...pageChrome}
-            >
-              {/* One item, as the count's words are above, so they are laid out as a line of
-              words and not as flex items side by side, and the count stands after a middle dot
-              as the design's 11.1 row 6 draws it ("Waiting on agents · N"). */}
-              <span>
-                {PROPERTY_LABELS.waiting_on_agents} · <span {...authorText}>{agentsTurn}</span>
-              </span>
-            </span>
-          ) : null}
+          <WhoseTurnCount issue={issue} />
           {/* One marker, where the route reaches nobody; whether it reaches anyone otherwise, and
           the route itself, are the sidebar's. It speaks for the saved route only. The approval
           and the labels stand in the sidebar's Review and Labels groups. */}
@@ -218,4 +162,53 @@ export function IssuePropertiesRow({
       ) : null}
     </div>
   );
+}
+
+/**
+ * What waits on the reader - or, while nothing does, whose turn the issue is - in the state
+ * line (`useWhoseTurn`). A component of its own, drawn only in the part of the line that shows
+ * it, so the pull request's own line at 760 px and below makes none of its reads.
+ */
+function WhoseTurnCount({ issue }: { issue: IssueDetails }): ReactNode {
+  // The count's press (dispatch://INFRA-3940 R5, the plan's ST-3): the focus goes to the next
+  // item of Dashboard's list, and Dashboard opens first where another control of the row or a
+  // document is drawn (`waiting.ts`).
+  const pressCount = useWaitingPress(issue.key);
+  const { agentsTurn, waitingOnYou } = useWhoseTurn(issue);
+  return waitingOnYou > 0 ? (
+    // What waits on the reader is an orange dot and orange words, not a filled, ringed
+    // pill: the page's one orange says what waits and nothing else wears it (the
+    // design's Part 5, 22.4 fault 9, which revises 15.2's "The only orange fill", and
+    // 21.2 rules 7 and 8; the triage's item 55). It is a control, because the reader
+    // acts on what it counts (the prototype's `.waitchip`).
+    <button
+      className={`ds-control inline-flex h-7 shrink-0 items-center gap-2 text-xs font-semibold max-md:h-9 ${dsOrangeText} ${focusVisibleRing}`}
+      data-testid="issue-whose-turn"
+      onClick={pressCount}
+      type="button"
+      {...pageChrome}
+    >
+      <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${pageWaitingBg}`} />
+      {/* The words are one item, so the flex gap is the dot's alone: as items of their
+          own, the middle dot and the number each took the gap and the count drew
+          "Waiting on you ·  2". The count stands after a middle dot, as the design's 11.1
+          row 6 draws it ("Waiting on you · N"), where brackets stood before. */}
+      <span>
+        {PROPERTY_LABELS.waiting_on_you} · <span {...authorText}>{waitingOnYou}</span>
+      </span>
+    </button>
+  ) : agentsTurn > 0 ? (
+    <span
+      className={`inline-flex h-7 shrink-0 items-center text-xs font-semibold max-md:h-9 ${pageQuietText}`}
+      data-testid="issue-whose-turn"
+      {...pageChrome}
+    >
+      {/* One item, as the count's words are above, so they are laid out as a line of
+          words and not as flex items side by side, and the count stands after a middle dot
+          as the design's 11.1 row 6 draws it ("Waiting on agents · N"). */}
+      <span>
+        {PROPERTY_LABELS.waiting_on_agents} · <span {...authorText}>{agentsTurn}</span>
+      </span>
+    </span>
+  ) : null;
 }

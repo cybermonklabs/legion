@@ -3,7 +3,7 @@ import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-ap
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -20,35 +20,14 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { claimIsTakeable } from "./ClaimChip";
-import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
-import { IssueHeader } from "./IssueHeader";
-import { stateForIssue } from "./pins";
+import { mockHeaderReads } from "./header-fixture";
+import { HeaderWithSidebar } from "./header-host-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
-
-/** Today's header with the box its sidebar's groups are drawn into, as the page hands it one
- *  (`IssuePage`): the claim, like every other property, stands in the sidebar now (the design's
- *  Part 2, 11.2), so a header drawn with no slot draws none of them. */
-function HeaderWithSidebar({ issue }: { issue: IssueDetails }): ReactNode {
-  const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
-  return (
-    <>
-      <IssueHeader
-        documentArtifact={undefined}
-        isClosed={false}
-        issue={issue}
-        priorityWrite={idlePriorityWrite}
-        sidebar={sidebar}
-        state={stateForIssue(undefined, issue.key)}
-      />
-      <aside aria-label="Issue properties" data-issue-sidebar-slot="" ref={setSidebar} />
-    </>
-  );
-}
 
 function header(
   issue: Issue,

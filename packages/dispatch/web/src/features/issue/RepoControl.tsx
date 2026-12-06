@@ -172,6 +172,19 @@ export type RepoControlFailure = {
   readonly stopped: boolean;
 };
 
+/** Where an issue's inherited repository comes from, in the words the design gives: the
+ *  project's default, or the issue above it by its key (11.2, Code; step 9's review, fix 29).
+ *  The line said "inherited or the project's default", which names neither. */
+function repositoryOrigin(
+  defaultRepo: string | undefined,
+  resolvedRepo: string | null,
+  parentKey: string | undefined
+): string {
+  return (defaultRepo !== undefined && resolvedRepo === defaultRepo) || parentKey === undefined
+    ? CONTROL_LABELS.repository_inherited
+    : `${CONTROL_LABELS.repository_from} ${parentKey}`;
+}
+
 /**
  * The issue's repository. It has two shapes, one per surface: the shared list
  * (`RepositoryList`) on every page today, and `main`'s box (`RepositoryBox`) inside `NoTooltips`,
@@ -321,15 +334,7 @@ function RepositoryList({
   const value = repo ?? INHERIT;
   const tone = repo === null ? badgeLow : badgePrimary;
   const shown = resolvedRepo ?? "No repository";
-  // Where the repository comes from, in the words the design gives: the project's default, or
-  // the issue above it by its key (11.2, Code; step 9's review, fix 29). The line said
-  // "inherited or the project's default", which names neither.
-  const inheritedFrom =
-    defaultRepo !== undefined && resolvedRepo === defaultRepo
-      ? CONTROL_LABELS.repository_inherited
-      : parentKey === undefined
-        ? CONTROL_LABELS.repository_inherited
-        : `${CONTROL_LABELS.repository_from} ${parentKey}`;
+  const inheritedFrom = repositoryOrigin(defaultRepo, resolvedRepo, parentKey);
   const description = resolvedRepo !== null && repo === null ? `${shown}, ${inheritedFrom}` : shown;
   // The badge's tooltip says what the badge means, which the picked row's text does not: an
   // issue with no repository of its own has Inherit picked. "No repository" says all there is,
@@ -586,15 +591,7 @@ function RepositoryBox({
   // Inside `NoTooltips` the clear control's description, named after the box's own so that the
   // control asks React for no id `main` does not.
   const clearDescriptionId = `${descriptionId}clear`;
-  // Where the repository comes from, in the words the design gives: the project's default, or
-  // the issue above it by its key (11.2, Code; step 9's review, fix 29). The line said
-  // "inherited or the project's default", which names neither.
-  const inheritedFrom =
-    defaultRepo !== undefined && resolvedRepo === defaultRepo
-      ? CONTROL_LABELS.repository_inherited
-      : parentKey === undefined
-        ? CONTROL_LABELS.repository_inherited
-        : `${CONTROL_LABELS.repository_from} ${parentKey}`;
+  const inheritedFrom = repositoryOrigin(defaultRepo, resolvedRepo, parentKey);
   const description =
     resolvedRepo === null
       ? "No repository"

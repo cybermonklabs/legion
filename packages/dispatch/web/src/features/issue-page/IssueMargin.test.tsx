@@ -1,5 +1,5 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
-import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
+import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts";
 import {
   type InfiniteData,
   QueryClient,
@@ -15,8 +15,11 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { pressAsInputMethod } from "../../__tests__/input-method-keys";
+import { sidebarRow } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -48,10 +51,16 @@ import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateCont
 import { componentsControlName } from "../issue/IssueComponentsLine";
 import { labelsControlName } from "../issue/IssueLabels";
 import { IssueReferencedBy } from "../issue/IssueReferencedBy";
-import { ISSUE_SIDEBAR_ATTRIBUTE, SidebarFold, SidebarGroup } from "../issue/IssueSidebar";
-import { IssueSidebarGroups } from "../issue/IssueSidebarGroups";
+import {
+  ISSUE_SIDEBAR_ATTRIBUTE,
+  ISSUE_SIDEBAR_SELECTOR,
+  SidebarFold,
+  SidebarGroup,
+} from "../issue/IssueSidebar";
+import { IssueSidebarGroups, PARENT_ERROR_ID } from "../issue/IssueSidebarGroups";
 import { conversationItemId, eventItemId, pinnedItemMarker, stateForIssue } from "../issue/pins";
 import { repoControlName, repoTextControlName } from "../issue/RepoControl";
+import { blockedByRefusal, useSidebarBlockedBy } from "../issue/useIssueBlockedBy";
 import { type DocumentBridge, MarginProvider, useMargin } from "../margin/margin-context";
 import { issue as marginIssue, specArtifact } from "../margin/margin-fixture";
 import { addPriorityControlName, priorityTriggerName } from "../priorities/IssuePriorityLine";
@@ -65,10 +74,9 @@ import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { DetailsHistory } from "./details-more";
-import { referencedByControlName } from "./details-names";
+import { blockedByControlName, referencedByControlName } from "./details-names";
 import { emptyDetailsReads } from "./details-reads-fixture";
 import type { DetailsRow } from "./details-rows";
-import { PARENT_ERROR_ID } from "./IssueMargin";
 import { IssuePins } from "./IssuePins";
 import { narrowIssue, patchAnswer, sessionClaim, settleFocus } from "./issue-fixtures";
 import {
@@ -170,11 +178,13 @@ function detailsQueryClient(): QueryClient {
  *  publishes to unless `beside` does. `drawer` is the Details drawer it is drawn in; with none,
  *  Details makes none of the reads it makes only while open. `redraw` draws the same Details in
  *  the drawer it is handed, as a drawer that opens or closes does. `queryClient` is the client
- *  every read goes through, by default a new `detailsQueryClient()`. */
+ *  every read goes through, by default a new `detailsQueryClient()`. `editsBlockedBy` draws the
+ *  Blocked by row's editor, which the page's own sidebar holds (`useSidebarBlockedBy`). */
 function renderDetails(
   beside?: (issue: IssueDetails) => ReactNode,
   drawer?: MarginDrawer,
-  queryClient = detailsQueryClient()
+  queryClient = detailsQueryClient(),
+  editsBlockedBy = false
 ) {
   const tree = (inDrawer: MarginDrawer | undefined) => (
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
@@ -187,7 +197,7 @@ function renderDetails(
                   {(details, state) => (
                     <>
                       {beside?.(details)}
-                      <Details issue={details} state={state} />
+                      <Details editsBlockedBy={editsBlockedBy} issue={details} state={state} />
                     </>
                   )}
                 </CachedIssue>
@@ -216,10 +226,19 @@ function CachedIssue({
   return details === undefined ? null : children(details, state);
 }
 
-function Details({ issue, state }: { issue: IssueDetails; state: UserState | undefined }) {
+function Details({
+  editsBlockedBy,
+  issue,
+  state,
+}: {
+  editsBlockedBy: boolean;
+  issue: IssueDetails;
+  state: UserState | undefined;
+}) {
   const writes = useIssueHeaderWrites(issue, stateForIssue(state, issue.key));
   const [parentEditing, setParentEditing] = useState(false);
   const [routeEditing, setRouteEditing] = useState(false);
+  const blockedBy = useSidebarBlockedBy(issue.key);
   return (
     // The box the page's slot draws the groups into, by the mark its other parts find it by
     // (`issue/IssueSidebar.tsx`'s `ISSUE_SIDEBAR_ATTRIBUTE`): `t o` and `t v` reach the
@@ -244,6 +263,7 @@ function Details({ issue, state }: { issue: IssueDetails; state: UserState | und
             </SidebarGroup>
           </>
         }
+        blockedBy={editsBlockedBy ? blockedBy : undefined}
         claim={{
           release: () => writes.releaseClaim.mutate(issue.key),
           releasing: writes.releaseClaim.isPending,
@@ -304,19 +324,17 @@ function drawIssue(
   });
 }
 
-/** One row of the sidebar, by the label it stands under (`SidebarRow`). */
+/** One row of the sidebar, by the label it stands under (`sidebarRow`). */
 function detailsRow(name: string): HTMLElement {
-  const row = document.querySelector(`[data-sidebar-row="${name}"]`);
-  if (!(row instanceof HTMLElement)) throw new Error(`the sidebar draws no ${name} row`);
-  return row;
+  return sidebarRow(document.body, name);
 }
 
 /** The box the sidebar's slot draws its groups into, mounted for the life of the page: the
  *  page's own `aside` (`IssueOutlinePage`), which a test stands in for. */
-function sidebarPlace(): { box: HTMLElement; folded: boolean } {
+function sidebarPlace(): { box: HTMLElement; report: null } {
   const box = document.createElement("div");
   document.body.append(box);
-  return { box, folded: false };
+  return { box, report: null };
 }
 
 /** Where in the sidebar each row a control elsewhere on the page opens Details at now stands
@@ -361,82 +379,33 @@ function waitingEdge(key: string, excerpt: string): GraphEdge {
   };
 }
 
-/** Every Escape that reaches the window from now on, by whether a control marked it taken: the
- *  page's keys pass over a taken press (`shell/keymap.ts`), and the phone's Details sheet closes
- *  on an Escape no control took (`shell/useDialog.ts`). */
-function watchEscapes(): { readonly stop: () => void; readonly taken: boolean[] } {
+/** Records each Escape before the editor handles it, so its final `defaultPrevented` value can
+ *  be checked even when the editor stops propagation. `taken` records only presses that reach
+ *  the window's bubble listener, where the page's keys and phone sheets would hear them. */
+function watchEscapes(): {
+  readonly pressed: KeyboardEvent[];
+  readonly stop: () => void;
+  readonly taken: boolean[];
+} {
+  const pressed: KeyboardEvent[] = [];
   const taken: boolean[] = [];
+  const capture = (event: KeyboardEvent) => {
+    if (event.key === "Escape") pressed.push(event);
+  };
   const record = (event: KeyboardEvent) => {
     if (event.key === "Escape") taken.push(event.defaultPrevented);
   };
+  window.addEventListener("keydown", capture, true);
   window.addEventListener("keydown", record);
-  return { stop: () => window.removeEventListener("keydown", record), taken };
+  return {
+    pressed,
+    stop: () => {
+      window.removeEventListener("keydown", capture, true);
+      window.removeEventListener("keydown", record);
+    },
+    taken,
+  };
 }
-
-// The cases this file no longer holds, each reading something the design removes. 11.2: "Every
-// group shows even when a value is empty, as GitHub's does" - so no group opens or closes, and
-// nothing is left to add. 11.7: "R14 holds the properties in one Details panel that opens over
-// the page. Here they stand in a sidebar that is always shown" - so there is no panel to close
-// and no section heading to hand a focus to.
-//
-// A section's open or closed state: "closing Development keeps the blocked-by editor, its typed
-// list and a refusal that lands after the close"; "closing Development hides its rows and keeps
-// the repository box's refused draft for its next open"; "Details open with Development closed
-// reads no GitHub link, title or Blocks, and opening Development reads each"; "closing
-// References or Details takes an open Referenced by list, and its read, off the page"; "a
-// request for the Labels row opens a closed Development in the drawer that holds the panel";
-// "with Details closed, l is on for the labels control, and off while its row inside Details is
-// hidden or inert"; "with Development closed, l is off, and on again once Development opens".
-//
-// A section's heading as a place to put the focus: "in Details, Referenced by's Retry pressed at
-// a count of 0 hands its focus to References' heading"; "on a closed issue, leaving the parent's
-// or the route's editor hands the focus to Development's heading".
-//
-// The Add menu, which no page draws now (`IssueAddMenu.tsx` is rendered nowhere): "the add menu
-// opens the control the panel draws, under the name exported for it"; "the add menu opened by
-// the keyboard takes the focus, walks by the arrows and gives it back on Escape"; "the add
-// control is not drawn on a closed issue, nor when every property has a value"; "removing the
-// last label draws Add, whose Labels the row's control now answers"; "Add lists no entry whose
-// control is disabled, and lists it again once it is enabled"; "Add lists no entry whose control
-// is %s, and lists it again once it is not"; "with no checkVisibility, Add still lists a control
-// that takes a press"; "Add lists no entry while the box between the panel and Details' aside is
-// hidden, and lists it again once it is shown"; "Add lists the same entries while Details is
-// closed as once it is open again"; "Add lists Assignee once a header drawn after it draws the
-// assignee's control"; "Add's Assignee closes an open Details, then puts the focus on the
-// header's assignee select"; "Add lists Repository on an empty repository row and presses None,
-// which opens the box"; "Add lists Repository on a row that inherits its repository and presses
-// its text, which opens the box".
-//
-// The Blocked by row's editor, and every read the panel's Blocked by and Blocks made, which the
-// sidebar does not make: it draws the issues this one waits on and the issues it blocks as the
-// keys the issue's own read holds, with no editor and "no read of its own" (11.2, "Where it
-// sits"). Removed with them: "the blocked-by editor stays open on a refusal and says what
-// Dispatch refused"; "a blocked-by save the reader stopped says it may have been saved, and Save
-// sends it anew"; "a blocked-by save that fails without Dispatch's answer says the page's line in
-// the page's words"; "a blocked-by that is set can be changed and cleared from the panel"; "the
-// blocked-by editor refuses Cancel and Escape while the save is out"; "the blocked-by editor
-// opened again draws no refusal from the attempt before"; "Escape in the blocked-by box closes
-// its editor and goes no further"; "an Escape that ends an IME composition leaves the blocked-by
-// editor open with its list"; "Escape on the blocked-by Save or Cancel closes its editor alone,
-// with the focus back on its Add"; "leaving the blocked-by editor gives the focus back to its Add
-// or Edit"; "on a closed issue, leaving the blocked-by editor hands the focus to the first issue
-// it waits on, else to Development's heading"; "Blocked by draws every issue this one waits on
-// whole, with no Show more"; "Details' Blocks is read again when another issue starts waiting on
-// this one"; "Details' Blocks draws the new title of an issue that waits on this one once it is
-// renamed"; "Details' Blocks keeps the titles it drew while the names read of a changed set is
-// out, until that read fails"; "Blocked by keeps the titles it drew while the names read of a
-// changed list is out"; "Details' Blocks says nothing while its read is out, and None once it
-// answers with none"; "a refresh that fails over an answer a row of Details holds keeps that
-// answer drawn and says no failure"; "a read that fails again in the same words is said again,
-// while Retry keeps the focus"; "a read that failed on its first load keeps its Retry, with the
-// focus, while the read is out, and hands the focus on in its row once it answers"; "Blocks
-// hands the focus of its Retry to its None when the read answers with none"; "Blocks says the
-// titles it could not read, and its Retry draws them and hands the focus to the first issue";
-// "Blocks says a read that fails again in the same words again, while its Retry keeps the
-// focus"; "Blocks read again on an event, not by its Retry, leaves the focus its Retry held on
-// the page's body"; "a failed refresh of what waits on the issue keeps Blocks' list, and the
-// titles' Retry with its focus"; and the sixteen cases of the titles' Retry and of Blocks'
-// titles Retry, which read a line and a Retry no row of the sidebar draws.
 
 /** Opens an editor of a row by the row's control named `control`, then presses Escape on the
  *  editor's Save (named `save`) and, the editor opened again, on its Cancel. Each press is the
@@ -455,7 +424,7 @@ async function expectEscapeLeavesEditor(
       await waitFor(() => expect(screen.getByLabelText(box)).toHaveFocus());
       const pressed = screen.getByRole("button", { name: button });
       act(() => pressed.focus());
-      const before = escapes.taken.length;
+      const before = escapes.pressed.length;
       await user.keyboard("{Escape}");
       expect(
         screen.queryByLabelText(box),
@@ -466,9 +435,9 @@ async function expectEscapeLeavesEditor(
         `Escape on the editor's ${button} did not give the focus back to the row's control`
       ).toBe(screen.getByRole("button", { name: control }));
       expect(
-        escapes.taken.slice(before).every(Boolean),
-        `Escape on the editor's ${button} went on to the page's keys, which close Details`
-      ).toBe(true);
+        escapes.pressed.slice(before).map((event) => event.defaultPrevented),
+        `Escape on the editor's ${button} was not marked taken`
+      ).toEqual([true]);
     }
   } finally {
     escapes.stop();
@@ -512,12 +481,610 @@ test("Escape on the route's Save or Cancel closes its editor alone, with the foc
   }
 });
 
-// The sentences of a refused blocked-by list went with the editor that drew them
-// (`BlockedByControl`, deleted with `useIssueBlockedBy`: the sidebar draws the issues this one
-// waits on as keys alone, the design's 11.2). Removed with it: "each refusal of a blocked-by
-// list is the page's sentence about the key it names"; "a blocked-by list that would make a
-// loop is the page's sentence about the issue it names".
+/** Details with the Blocked by row's editor, as the page's sidebar draws it. */
+function renderBlockedByEditor() {
+  return renderDetails(undefined, undefined, detailsQueryClient(), true);
+}
 
+/** The link of the issue `key` in the Blocked by row, once the row draws it. */
+function blockerLink(key: string): HTMLElement | null {
+  return detailsRow(PROPERTY_LABELS.blocked_by).querySelector(`[data-sidebar-issue="${key}"]`);
+}
+
+test("the blocked-by editor stays open on a refusal and says what Dispatch refused", async () => {
+  const user = userEvent.setup();
+  const { patchIssue, restore } = stubIssueApi();
+  patchIssue.mockImplementationOnce(() =>
+    Promise.reject(
+      new ApiError(400, { code: "BLOCKED_BY_INPUT", error: "blocked_by issue CORE-9 not found" })
+    )
+  );
+  const { unmount } = renderBlockedByEditor();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    const keys = (await screen.findByLabelText("Issues CORE-1 waits on")) as HTMLInputElement;
+    await user.click(keys);
+    await user.paste("CORE-9");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
+
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenLastCalledWith(
+        "CORE-1",
+        { blocked_by: ["CORE-9"] },
+        keyedAttempt
+      )
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("There is no issue CORE-9.");
+    expect(alert).not.toHaveTextContent("blocked_by");
+    // The key is the reader's own text inside the page's sentence (c-plain-words).
+    expect(within(alert).getByText("CORE-9")).toHaveAttribute("data-author-text");
+    expect(
+      (screen.getByLabelText("Issues CORE-1 waits on") as HTMLInputElement).value,
+      "the refused list is no longer in the box for the reader to mend"
+    ).toBe("CORE-9");
+    expect(screen.queryByText("Could not update this issue.")).not.toBeInTheDocument();
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+// A blocked-by save the reader stopped may have been saved: the editor says so, in the page's
+// words and not as Dispatch's, and stays open with the list in it, rather than say the save
+// failed. Its Save is a press of its own, so the sentence says Save sends what the box holds then
+// as a new write, and Save does: under a key of its own, not the stopped save's.
+test("a blocked-by save the reader stopped says it may have been saved, and Save sends it anew", async () => {
+  const user = userEvent.setup();
+  const { patchIssue, restore } = stubIssueApi();
+  patchIssue.mockRejectedValue(
+    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+  );
+  const { queryClient, unmount } = renderBlockedByEditor();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.paste("CORE-9");
+    jest.useFakeTimers();
+    const held = userOnFakeClock();
+    await held.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
+    await stopTheLateWrite(queryClient);
+    const stoppedLine = screen.getByRole("alert");
+    expect(stoppedLine.textContent).toBe(
+      stoppedWriteNote("what CORE-1 waits on", "saved", {
+        anew: "Saving again sends what the box holds now as a new write.",
+      })
+    );
+    expect(stoppedLine, "the stopped sentence is not marked as the page's words").toHaveAttribute(
+      "data-page-chrome"
+    );
+    expect(stoppedLine, "the stopped sentence is marked as Dispatch's words").not.toHaveAttribute(
+      "data-author-text"
+    );
+    expect(
+      (screen.getByLabelText("Issues CORE-1 waits on") as HTMLInputElement).value,
+      "the stopped list is no longer in the box"
+    ).toBe("CORE-9");
+
+    const stoppedKey = patchIssue.mock.calls[0]?.[2].key;
+    const made = patchIssue.mock.calls.length;
+    const saved = Promise.withResolvers<Issue>();
+    patchIssue.mockImplementation(() => saved.promise);
+    await held.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(made + 1));
+    expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { blocked_by: ["CORE-9"] }, keyedAttempt);
+    expect(
+      patchIssue.mock.calls.at(-1)?.[2].key,
+      "Save asked the stopped save again under its key"
+    ).not.toBe(stoppedKey);
+    // The new save lands, which closes the editor.
+    await act(async () => saved.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-9"] })));
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
+    );
+  } finally {
+    realClock();
+    unmount();
+    restore();
+  }
+});
+
+// A blocked-by save that ends without Dispatch's answer - an error of the page's own, which ends
+// the write at once (`writeUnderKey`) - says the page's own line, marked as the page's words and
+// not as Dispatch's. A refusal the page has no sentence for is what Dispatch said, marked so.
+test("a blocked-by save that fails without Dispatch's answer says the page's line in the page's words", async () => {
+  const user = userEvent.setup();
+  const { patchIssue, restore } = stubIssueApi();
+  patchIssue.mockRejectedValueOnce(new Error("the page could not build the request"));
+  const { unmount } = renderBlockedByEditor();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.paste("CORE-9");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
+    const failedLine = await screen.findByRole("alert");
+    expect(failedLine.textContent).toBe("Could not save what CORE-1 waits on.");
+    expect(failedLine, "the page's line is not marked as the page's words").toHaveAttribute(
+      "data-page-chrome"
+    );
+    expect(failedLine, "the page's line is marked as Dispatch's words").not.toHaveAttribute(
+      "data-author-text"
+    );
+
+    const said = "blocked_by must list issue keys";
+    patchIssue.mockRejectedValueOnce(new ApiError(400, { code: "INVALID_INPUT", error: said }));
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(said));
+    expect(
+      screen.getByRole("alert"),
+      "Dispatch's own words are not marked as Dispatch's"
+    ).toHaveAttribute("data-author-text");
+    expect(
+      screen.getByRole("alert"),
+      "Dispatch's own words are marked as the page's"
+    ).not.toHaveAttribute("data-page-chrome");
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+// Each issue of the row is drawn by its key, its status and its title (`IssueKeyLine`), so the
+// row's issues are found by the key each line carries (`data-sidebar-issue`).
+test("a blocked-by that is set can be changed and cleared from its row", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-2"] });
+  const { unmount } = renderBlockedByEditor();
+
+  try {
+    await waitFor(() => expect(blockerLink("CORE-2")).toBeInTheDocument());
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 1) })
+    );
+    const keys = (await screen.findByLabelText("Issues CORE-1 waits on")) as HTMLInputElement;
+    expect(keys.value).toBe("CORE-2");
+
+    await user.clear(keys);
+    await user.paste("core-3");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenLastCalledWith(
+        "CORE-1",
+        { blocked_by: ["CORE-3"] },
+        keyedAttempt
+      )
+    );
+    // The editor closes on a landing, and the written list is what the row draws.
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
+    );
+    await waitFor(() => expect(blockerLink("CORE-3")).toBeInTheDocument());
+
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 1) })
+    );
+    await user.clear(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { blocked_by: [] }, keyedAttempt)
+    );
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+// The refusal is drawn in the editor and nowhere else, so a reader who closed the editor while
+// the save was out was shown no refusal at all. Cancel and Escape wait for the answer, and
+// Cancel says so: it is drawn and announced as held for as long as the save is out, rather than
+// as a control whose press does nothing. An Escape held so is still the editor's, in the box or
+// on Cancel, and goes no further: the editor stops it where it takes it (`closesOnEscape`), so
+// no Escape it held reaches the window, where `main`'s editor let it through marked taken.
+test("the blocked-by editor refuses Cancel and Escape while the save is out", async () => {
+  const user = userEvent.setup();
+  const { patchIssue, restore } = stubIssueApi();
+  const saving = Promise.withResolvers<Issue>();
+  patchIssue.mockImplementationOnce(() => saving.promise);
+  const escapes = watchEscapes();
+  const { unmount } = renderBlockedByEditor();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    const keys = (await screen.findByLabelText("Issues CORE-1 waits on")) as HTMLInputElement;
+    await user.click(keys);
+    await user.paste("CORE-9");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+
+    const cancel = screen.getByRole("button", { name: CONTROL_LABELS.cancel });
+    expect(
+      cancel,
+      "Cancel is drawn as a control while the save it would leave is out"
+    ).toHaveAttribute("aria-disabled", "true");
+    await user.click(cancel);
+    expect(
+      screen.getByLabelText("Issues CORE-1 waits on"),
+      "Cancel closed the editor over a save whose refusal it would have drawn"
+    ).toBeInTheDocument();
+    await user.click(keys);
+    await user.keyboard("{Escape}");
+    expect(
+      screen.getByLabelText("Issues CORE-1 waits on"),
+      "Escape closed the editor over a save whose refusal it would have drawn"
+    ).toBeInTheDocument();
+    act(() => cancel.focus());
+    await user.keyboard("{Escape}");
+    expect(
+      screen.getByLabelText("Issues CORE-1 waits on"),
+      "Escape on Cancel closed the editor over a save whose refusal it would have drawn"
+    ).toBeInTheDocument();
+    expect(
+      escapes.pressed.map((event) => event.defaultPrevented),
+      "an Escape the editor held while its save is out was not marked taken"
+    ).toEqual([true, true]);
+    expect(
+      escapes.taken,
+      "an Escape the editor held while its save is out reached the page's keys"
+    ).toEqual([]);
+
+    // The answer closes it, which is the one thing that may.
+    saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-9"] }));
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
+    );
+  } finally {
+    escapes.stop();
+    unmount();
+    restore();
+  }
+});
+
+// A refusal belongs to the attempt that earned it. The editor held the last one until the next
+// save started, so opening it again drew a refusal of a list the reader had already dropped.
+test("the blocked-by editor opened again draws no refusal from the attempt before", async () => {
+  const user = userEvent.setup();
+  const { patchIssue, restore } = stubIssueApi();
+  patchIssue.mockImplementationOnce(() =>
+    Promise.reject(
+      new ApiError(400, { code: "BLOCKED_BY_INPUT", error: "blocked_by issue CORE-9 not found" })
+    )
+  );
+  const { unmount } = renderBlockedByEditor();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.paste("CORE-9");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("There is no issue CORE-9.");
+    // The answer gives Cancel back: the editor is the reader's to leave again. A refused Cancel
+    // is `aria-disabled` rather than `disabled`, so both are read.
+    expect(screen.getByRole("button", { name: CONTROL_LABELS.cancel })).toBeEnabled();
+    expect(screen.getByRole("button", { name: CONTROL_LABELS.cancel })).not.toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.cancel }));
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
+    );
+    await user.click(screen.getByRole("button", { name: blockedByControlName("CORE-1", 0) }));
+    expect(await screen.findByLabelText("Issues CORE-1 waits on")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("alert"),
+      "the editor draws the refusal of a save this reader never made"
+    ).not.toBeInTheDocument();
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+// Escape in the blocked-by box is the editor's: it closes it and is taken there, so the phone's
+// sheet, which closes on an Escape no control took (`useDialog.ts`), stays open. The editor stops
+// the press where it takes it (`closesOnEscape`), so none reaches the window unmarked.
+test("Escape in the blocked-by box closes its editor and goes no further", async () => {
+  const user = userEvent.setup();
+  const { restore } = stubIssueApi();
+  const escapes = watchEscapes();
+  const { unmount } = renderBlockedByEditor();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    const keys = await screen.findByLabelText("Issues CORE-1 waits on");
+    await waitFor(() => expect(keys).toHaveFocus());
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByLabelText("Issues CORE-1 waits on"),
+      "Escape left the blocked-by editor open"
+    ).not.toBeInTheDocument();
+    expect(
+      escapes.pressed.map((event) => event.defaultPrevented),
+      "Escape in the blocked-by box was not marked taken"
+    ).toEqual([true]);
+    expect(
+      escapes.taken,
+      "Escape in the blocked-by box reached the page's keys, which close a phone's sheet"
+    ).toEqual([]);
+  } finally {
+    escapes.stop();
+    unmount();
+    restore();
+  }
+});
+
+// An Escape that ends an IME composition - marked `isComposing`, or sent unmarked with keyCode 229
+// after the composition's end, as Safari sends it (WebKit bug 165004) - gives up what the reader
+// was composing, and the blocked-by editor closed on it, with the list typed into it. The editor
+// leaves the marked press alone, unmarked, as the page's other editors do, and marks Safari's
+// taken, so no enclosing Escape takes it either (`closesOnEscape`); a plain Escape still closes
+// it. The editor stops the plain press where it takes it, so of the three only the input
+// method's two reach the window.
+test("an Escape that ends an IME composition leaves the blocked-by editor open with its list", async () => {
+  const user = userEvent.setup();
+  const { restore } = stubIssueApi();
+  const escapes = watchEscapes();
+  const { unmount } = renderBlockedByEditor();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    const keys = await screen.findByLabelText<HTMLInputElement>("Issues CORE-1 waits on");
+    await user.click(keys);
+    await user.paste("CORE-2");
+    pressAsInputMethod(keys, "Escape", {
+      beforePlain: () => {
+        expect(
+          screen.queryByLabelText("Issues CORE-1 waits on"),
+          "an Escape that ended an IME composition closed the blocked-by editor"
+        ).toBe(keys);
+        expect(
+          keys.value,
+          "an Escape that ended an IME composition threw the typed list away"
+        ).toBe("CORE-2");
+      },
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByLabelText("Issues CORE-1 waits on"),
+        "Escape left the blocked-by editor open"
+      ).not.toBeInTheDocument()
+    );
+    expect(
+      escapes.pressed.map((event) => event.defaultPrevented),
+      "the editor marked an Escape pressed in a composition taken, or left Safari's or a plain one unmarked"
+    ).toEqual([false, true, true]);
+    expect(
+      escapes.taken,
+      "the editor let the plain Escape it took reach the page's keys, or stopped an input method's"
+    ).toEqual([false, true]);
+  } finally {
+    escapes.stop();
+    unmount();
+    restore();
+  }
+});
+
+test("Escape on the blocked-by Save or Cancel closes its editor alone, with the focus back on its Add", async () => {
+  const user = userEvent.setup();
+  const { restore } = stubIssueApi();
+  const { unmount } = renderBlockedByEditor();
+
+  try {
+    await expectEscapeLeavesEditor(user, {
+      box: "Issues CORE-1 waits on",
+      control: blockedByControlName("CORE-1", 0),
+      save: CONTROL_LABELS.save_blocked_by,
+    });
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+// The box goes with the editor, so leaving it - by Cancel or by a save that lands - gives the
+// focus back to the control that opened it, not to the page.
+test("leaving the blocked-by editor gives the focus back to its Add or Edit", async () => {
+  const user = userEvent.setup();
+  const { restore } = stubIssueApi();
+  const { unmount } = renderBlockedByEditor();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.cancel }));
+    expect(
+      document.activeElement,
+      "Cancel in the blocked-by editor left the focus on the page"
+    ).toBe(screen.getByRole("button", { name: blockedByControlName("CORE-1", 0) }));
+
+    await user.click(screen.getByRole("button", { name: blockedByControlName("CORE-1", 0) }));
+    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.paste("CORE-2");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(
+        document.activeElement,
+        "a save of the blocked-by list that landed left the focus on the page"
+      ).toBe(screen.queryByRole("button", { name: blockedByControlName("CORE-1", 1) }))
+    );
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+// On a closed issue the Blocked by row draws no control. Closing its editor gives the focus
+// to the first issue the row waits on. Where it waits on none, the focus stays on the page:
+// the sidebar's group headings take no focus (the design's 11.2).
+test("on a closed issue, leaving the blocked-by editor focuses its first issue, or leaves the focus on the page if there is none", async () => {
+  const user = userEvent.setup();
+  const { getIssue, restore } = stubIssueApi();
+  const { queryClient, unmount } = renderBlockedByEditor();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    await screen.findByLabelText("Issues CORE-1 waits on");
+    drawIssue(getIssue, queryClient, closedIssue);
+    await user.keyboard("{Escape}");
+    expect(
+      document.activeElement,
+      "Escape on a closed issue with no blocker moved the focus away from the page"
+    ).toBe(document.body);
+
+    drawIssue(getIssue, queryClient, { ...issue, blocked_by: ["CORE-3"] });
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 1) })
+    );
+    await screen.findByLabelText("Issues CORE-1 waits on");
+    drawIssue(getIssue, queryClient, { ...closedIssue, blocked_by: ["CORE-3"] });
+    await user.keyboard("{Escape}");
+    expect(
+      document.activeElement,
+      "Escape in the blocked-by editor of a closed issue did not give the focus to the first issue it waits on"
+    ).toBe(blockerLink("CORE-3"));
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+// Each refusal of a blocked-by list is a sentence in the page's words, with the key the refusal
+// is about inside it as the reader's own text: a key Dispatch knows no issue for, the issue
+// itself, and a list longer than an issue waits on.
+test("each refusal of a blocked-by list is the page's sentence about the key it names", () => {
+  const refused = (code: string, error: string) => new ApiError(400, { code, error });
+  expect(
+    blockedByRefusal(refused("BLOCKED_BY_INPUT", "blocked_by issue CORE-9 not found"), "CORE-1", [
+      "CORE-2",
+      "CORE-9",
+    ])
+  ).toEqual({ key: "CORE-9", words: "not_found" });
+  expect(
+    blockedByRefusal(refused("BLOCKED_BY_INPUT", "CORE-1 cannot be blocked by itself"), "CORE-1", [
+      "CORE-1",
+    ])
+  ).toEqual({ key: "CORE-1", words: "itself" });
+  const many = keysFrom2(MAX_ISSUE_BLOCKERS + 1);
+  expect(
+    blockedByRefusal(
+      refused("BLOCKED_BY_INPUT", "blocked_by is 1 over the 20-item limit (21/20)"),
+      "CORE-1",
+      many
+    )
+  ).toEqual({ words: "too_many" });
+  // Any other answer is none of these refusals, and is said as it was before: the server's own
+  // words, or the page's line for a save that never reached it.
+  expect(
+    blockedByRefusal(new ApiError(500, { code: "INTERNAL", error: "boom" }), "CORE-1", ["CORE-2"])
+  ).toBeUndefined();
+});
+
+// A list that would make the issue wait on itself through the issues it waits on, its parent or
+// its children is refused as `DEPENDENCY_CYCLE`, whose message names the field by its wire token
+// (`CORE-1 would wait on itself through blocked_by and parent links`). It is said in the page's
+// words as the other refusals are, with the issue the server names as the reader's own text; a
+// chain too long for the server to follow names none.
+test("a blocked-by list that would make a loop is the page's sentence about the issue it names", () => {
+  const refused = (error: string) => new ApiError(409, { code: "DEPENDENCY_CYCLE", error });
+  expect(
+    blockedByRefusal(
+      refused("CORE-1 would wait on itself through blocked_by and parent links"),
+      "CORE-1",
+      ["CORE-7"]
+    )
+  ).toEqual({ key: "CORE-1", words: "cycle" });
+  expect(
+    blockedByRefusal(refused("the dependency graph is deeper than 64 links"), "CORE-1", ["CORE-7"])
+  ).toEqual({ words: "too_deep" });
+});
+
+// A control busy with its own write refuses a press (`aria-disabled`) but keeps the focus, and a
+// close made elsewhere takes nothing from it: the blocked-by editor stays open on a closed issue
+// while its save is out, and the focus a reader had on its Save stays there.
+test("a close made elsewhere leaves the focus on the blocked-by editor's Save while its save is out", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  // The save is held out for the whole case.
+  patchIssue.mockImplementationOnce(() => new Promise(() => undefined));
+  const { queryClient, unmount } = renderBlockedByEditor();
+  const stopBlurring = emulateChromiumFocusFixup();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.paste("CORE-3");
+    const save = screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by });
+    await user.click(save);
+    await waitFor(() =>
+      expect(save, "Save takes a press while its save is out").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      )
+    );
+    expect(document.activeElement, "the save moved the focus off Save").toBe(save);
+    drawIssue(getIssue, queryClient, closedIssue);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Messages default to no route" }),
+        "the close left the route's control enabled"
+      ).toBeDisabled()
+    );
+    expect(document.activeElement, "the close moved the focus off the busy Save").toBe(save);
+  } finally {
+    stopBlurring();
+    unmount();
+    restore();
+  }
+});
+
+// The Review group draws its controls once what stands above it has landed
+// (`IssueSidebarGroups`'s `useSettledAboveIt`), and that answer never goes back: once it is
+// given, the group watches the sidebar's column no longer. The observer it kept there restarted
+// a timer at every resize for the life of the page, to give the same answer again.
+test("the Review group stops watching the sidebar's column once its controls are drawn", async () => {
+  const sizes = installResizeObserver();
+  const { restore } = stubIssueApi();
+  const { unmount } = renderDetails();
+
+  try {
+    const review = await screen.findByTestId("issue-review");
+    const column = review.closest(ISSUE_SIDEBAR_SELECTOR);
+    expect(column, "the Review group stands in no column of the sidebar").not.toBeNull();
+    await waitFor(() => expect(review.querySelector("[data-approval-loading]")).toBeNull());
+    expect(
+      sizes.observed().includes(column as Element),
+      "the settled Review group still watches the sidebar's column"
+    ).toBe(false);
+  } finally {
+    unmount();
+    restore();
+    sizes.restore();
+  }
+});
 /** How many entries each list of `MANY_ENTRIES` holds: two pages of 20 and five entries more. */
 const MANY = 2 * PAGE_SIZE + 5;
 
@@ -1099,9 +1666,7 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
 // top-level issue's approvals name and whose default repository the Repository row suggests, are
 // each read again by the events that change them (`api/event-refresh.ts`), so a window focus
 // past the app's 30 s staleness reads neither again. The reader's state keeps the app's
-// defaults, so its second read shows the focus was handled. (The titles of the issues this one
-// waits on, and what waits on it, are read no more: the sidebar draws both as the keys the
-// issue's own read holds, with no read of its own - the design's 11.2.)
+// defaults, so its second read shows the focus was handled.
 test("a window focus past 30 s reads neither Referenced by nor the projects again", async () => {
   const user = userEvent.setup();
   const { getIssue, getMyState, restore } = stubIssueApi();
@@ -1173,11 +1738,6 @@ const oneLivePriority: Priorities = {
   priority_work_parked: { by_priority: {}, count: 0, issues: [] },
   work_under_no_priority: { by_project: {}, count: 0, issues: [] },
 };
-
-// Two more of the Add menu's own cases, gone with it (11.2: "Every group shows even when a
-// value is empty, as GitHub's does", so nothing is left to add): "a close made elsewhere shuts
-// Add's open menu, so a reopen draws Add with its menu closed"; "a value set elsewhere for
-// Add's last entry shuts its open menu, so Add comes back with its menu closed".
 
 // On an issue that advances no priority, the Advances row draws the control that adds one
 // ("Add a priority to CORE-1"), as the Add menu's Advances used to press. It opens the
@@ -1256,35 +1816,6 @@ const advancesOnly: IssueDetails = {
   resolved_repo: "acme/widgets",
   route: "role:legion-controller-core",
 };
-
-// The hand-offs of the priority's line between its two places, gone with those places. The panel
-// drew the line beside Add while the issue advanced none and in the Advances row once it
-// advanced one, so the first priority added and the last one removed took the line out of the
-// place that held the focus, and the panel handed that focus on. The sidebar draws one Advances
-// row that always shows, with one trigger in it ("Add a priority to CORE-1" while the issue
-// advances none, "Edit priorities" once it advances one): no press and no change elsewhere takes
-// a control away, so nothing is handed on and nothing moves a focus the reader did not move (the
-// design's 11.2, "Every group shows even when a value is empty, as GitHub's does"; 11.7, "R14
-// holds the properties in one Details panel that opens over the page. Here they stand in a
-// sidebar that is always shown"). `usePriorityHandOffs`, which the panel read, is drawn nowhere.
-//
-// Removed with them: "the first priority added hands the focus from the add control beside Add
-// to %s"; "removing the last priority hands the focus from its picker's trigger to %s"; "the
-// last priority removed hands the focus from its picker's trigger to the add control beside Add
-// when the row leaves after the write settled"; "the last priority removed with no answer hands
-// the focus from its picker's trigger to the add control beside Add when the row leaves after
-// the write settled"; "the last priority taken away elsewhere after the reader's own removal
-// landed leaves the focus on the page's body"; "the line moved into the Advances row by a
-// priority an issue above gains after the reader's own removal landed leaves the focus on the
-// page's body"; "the line moved into the Advances row elsewhere after the reader's own add to
-// another issue landed leaves the focus on the page's body"; "a refused first priority whose
-// read draws another session's priority leaves the focus on the page's body"; "an event's read
-// of another session's first priority while the reader's is out leaves the focus on the page's
-// body"; "a refused first priority whose set an event's read draws after the write ended leaves
-// the focus on the page's body"; "on a closed issue, the last priority taken away elsewhere
-// leaves the focus of its link on the page's body"; and the first half of "the line moved by a
-// write elsewhere into an Advances row at the cap leaves the focus of the add control beside Add
-// on the page's body", whose second half is the case below.
 
 // The Advances row's picker at the cap refuses one priority more: it ticks none past it, says
 // why, and closing it writes nothing. The trigger is drawn at the cap too, since it takes a
@@ -1766,12 +2297,6 @@ test("a stopped repository pick offers its Retry while the issue is open, and sa
   }
 });
 
-// Two cases of Details' Status row, gone with it: the status stands in the header now (the
-// design's 11.1 row 3) and the sidebar draws no Status row, so neither the row nor a second
-// caller's write of it is read here; `IssueHeader.test.tsx` reads the header's own pill.
-// Removed: "Details' Status reads the status another caller of the writes is saving";
-// "Details' Status reads a status picked behind another write".
-
 /** The margin's own content, drawn through the fill the details slot put in its slot, as the
  *  shell's Details drawer draws it (`MarginSheet.tsx`'s `SheetBody`). */
 function MarginBody(): ReactNode {
@@ -2045,7 +2570,7 @@ function FoldedSidebar({ details }: { details: IssueDetails }): ReactNode {
       <SidebarFold onOpenChange={setOpen} open={open} slot={setBox} />
       <SidebarSlot
         issue={details}
-        place={{ box, folded: !open }}
+        place={{ box, report: null }}
         route={{ key: "CORE-1", kind: "issue" }}
       />
     </>
@@ -2123,7 +2648,7 @@ test("moving the sidebar into its fold keeps the opened history and its unread l
   client.setQueryData(userStateQuery().queryKey, readTo(1));
   const column = sidebarPlace().box;
   const fold = sidebarPlace().box;
-  const draw = (box: HTMLElement, folded = false) => (
+  const draw = (box: HTMLElement) => (
     <MemoryRouter initialEntries={[`/issues/${issue.key}`]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
@@ -2131,7 +2656,7 @@ test("moving the sidebar into its fold keeps the opened history and its unread l
             <MarginSlotProvider drawsSlot>
               <SidebarSlot
                 issue={issue}
-                place={{ box, folded }}
+                place={{ box, report: null }}
                 route={{ key: issue.key, kind: "issue" }}
               />
             </MarginSlotProvider>
@@ -2146,7 +2671,7 @@ test("moving the sidebar into its fold keeps the opened history and its unread l
     const history = await screen.findByTestId("issue-history");
     await within(history).findByLabelText(CONTROL_LABELS.history_unread);
     act(() => client.setQueryData(userStateQuery().queryKey, readTo(3)));
-    view.rerender(draw(fold, true));
+    view.rerender(draw(fold));
     fold.hidden = true;
     view.rerender(draw(fold));
     fold.hidden = false;
@@ -2158,6 +2683,82 @@ test("moving the sidebar into its fold keeps the opened history and its unread l
     column.remove();
     fold.remove();
     getIssueEvents.mockRestore();
+    restore();
+  }
+});
+
+// A folded sidebar keeps its groups on the page, in a box it hides (`SidebarFold`), and the
+// blocked-by editor's state is the page's (`useSidebarBlockedBy`, held by `SidebarSlot`), which
+// stays drawn for the life of the page: a reader who folds the sidebar while the save is out
+// finds the editor, the list they typed and the refusal that landed meanwhile when they open it
+// again. (`main`'s case closed the panel's Development section, which the sidebar's groups,
+// always shown, do not have: the design's 11.2.)
+test("folding the sidebar keeps the blocked-by editor, its typed list and a refusal that lands while it is folded", async () => {
+  const user = userEvent.setup();
+  const { patchIssue, restore } = stubIssueApi();
+  const saving = Promise.withResolvers<Issue>();
+  patchIssue.mockImplementationOnce(() => saving.promise);
+  const queryClient = detailsQueryClient();
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <IssueKeys />
+          <MarginProvider>
+            <MarginSlotProvider drawsSlot>
+              <FoldedSidebar details={issue} />
+              <MarginBody />
+            </MarginSlotProvider>
+          </MarginProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    const fold = await screen.findByRole("button", { name: /Labels/u });
+    await user.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "true");
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.paste("CORE-2 CORE-9");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith(
+        "CORE-1",
+        { blocked_by: ["CORE-2", "CORE-9"] },
+        keyedAttempt
+      )
+    );
+
+    await user.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByRole("textbox", { name: "Issues CORE-1 waits on" }),
+      "a folded sidebar still shows the blocked-by editor"
+    ).toBeNull();
+    saving.reject(
+      new ApiError(400, { code: "BLOCKED_BY_INPUT", error: "blocked_by issue CORE-9 not found" })
+    );
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    await user.click(fold);
+    expect(
+      screen.queryAllByLabelText("Issues CORE-1 waits on"),
+      "folding the sidebar threw away the open blocked-by editor"
+    ).toHaveLength(1);
+    expect(
+      screen.getByLabelText<HTMLInputElement>("Issues CORE-1 waits on").value,
+      "folding the sidebar threw away the list typed into the editor"
+    ).toBe("CORE-2 CORE-9");
+    expect(
+      within(detailsRow(PROPERTY_LABELS.blocked_by)).queryByRole("alert")?.textContent,
+      "the refusal that landed while the sidebar was folded is drawn nowhere"
+    ).toBe("There is no issue CORE-9.");
+  } finally {
+    view.unmount();
     restore();
   }
 });
@@ -2306,18 +2907,6 @@ test("the Parent row's own control is the one that opens its editor, after the p
     restore();
   }
 });
-
-// Two cases of the panel's own opener, gone with it: a press at a row (`useOpenDetailsAt`,
-// which looks for `data-details-row` inside `aside[data-details]`) reached rows the panel drew.
-// The header's "⋯" reaches a row of the sidebar by its label instead (`openSidebarRow`,
-// `sidebar-reach.ts`), since "R14 holds the properties in one Details panel that opens over the
-// page. Here they stand in a sidebar that is always shown" (the design's 11.7). Removed: "a
-// press at the Parent or route row with its editor open puts the focus in the editor's box and
-// presses nothing"; "a press at the Parent or route row with its editor shut opens the editor,
-// with the focus in its box".
-
-// A third of the panel's opener goes with them: "a press at a closed issue's Parent row, which
-// draws no opener, presses nothing".
 
 // The parent is set, changed and cleared in its own row, from the control that row draws
 // first, where the old page opened its editor from the overflow menu.
@@ -4089,15 +4678,3 @@ test.each(TAKEN_AWAY)(
     }
   }
 );
-
-// Removed with the panel: "a stale approval moves no approval control". It read the move of
-// Approve and Request changes between the header and Details that dispatch://INFRA-5702/spec
-// #b-r-header-count (R10) set, by the approval-request items of what waits on the reader
-// (`useWaitingRequests`). The header keeps no approval control now - "the approval chip and its
-// two actions stand in the sidebar" (`IssueHeader.tsx`, the design's 11.2) - so there is no
-// second place to move them to, and "R14 holds the properties in one Details panel that opens
-// over the page. Here they stand in a sidebar that is always shown" (11.7). The sidebar draws
-// the two controls from the document's own approval, with no read of its own: while a request
-// waits ("Approve and Request changes while a request waits on the reader", 11.2, Review) and
-// while the approval is stale, since "Approve vM" is then the one way to approve the version
-// written since (9.5) - `IssueSidebarGroups`'s `showApprovalActions`.
