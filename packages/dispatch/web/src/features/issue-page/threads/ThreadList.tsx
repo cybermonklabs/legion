@@ -52,9 +52,14 @@ import { type ThreadRecord, type ThreadSource, threadRecords } from "./thread-re
 import { type RowNames, threadRow } from "./thread-row";
 
 /**
- * How a row of Threads names an author (R7, root R9), as the outline's row does (`NodeRow.tsx`): a
- * person by the page's name of them, and an agent by its role's word, out of the title the page
- * names its session by (`agentRoleWord`). `threadRow` names the Legion daemon itself.
+ * The names `threadRow` takes from the page (R7, root R9): a person by the page's name of them,
+ * and an agent by its role's word, out of the title the page names its session by
+ * (`agentRoleWord`), as the outline's row does (`NodeRow.tsx`). `threadRow` names the Legion
+ * daemon itself. A reader sees these names in one place: the opened record's head, where a
+ * message to a session reads "Message to" and that agent's role word (`ThreadRecord.tsx`, through
+ * `KindWords`). The list also hands each `ThreadRow` a `threadRow` of these names, but the row
+ * reads only its activity from it: the row names its authors and its target again, by
+ * `useAgentText`'s whole titles.
  */
 export function useRowNames(project: string): RowNames {
   const text = useAgentText();

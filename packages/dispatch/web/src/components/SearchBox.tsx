@@ -13,8 +13,9 @@ export interface SearchBoxProps {
   readonly className?: string;
   /** The list this box drives. In the command bar, focus stays in the box while the arrows
    *  move the highlight named by `aria-activedescendant`. A box without `combobox` claims no
-   *  list. New thread's chooser draws `MultiSelect`, whose own option search drives its list, and
-   *  no box of this kind (dispatch://INFRA-6935, content O14). */
+   *  list. New thread's chooser draws this box with `combobox` too: `AgentRecipientList` passes
+   *  `formFilter` to `MultiSelect`, which draws the box as the filter of the chooser's list
+   *  (dispatch://INFRA-6935, spec R4). */
   readonly combobox?: {
     /** The highlighted row's id, or undefined while no row is highlighted. */
     readonly activeId?: string;

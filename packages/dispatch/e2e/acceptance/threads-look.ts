@@ -5,9 +5,11 @@
  *  It is one of a pair. This file is the thin runner: it drives a preview in Chromium, presses
  *  what the look presses and reads the page into plain data (`LookState`). `threads-look-judge.ts`
  *  holds every assertion: it judges what this file read and gives the lines the run prints
- *  (`judge`). `threads-look.test.ts` runs the judge against stand-in states with no browser, in the
- *  step of envoy-go-checks that runs the kept acceptance tests; no lane runs this runner, and it is
- *  no Playwright row (dispatch://INFRA-6935/comment/bcf36ec9-94ee-40df-b33a-28e87ea92854,
+ *  (`judge`). `threads-look.test.ts` runs the judge against stand-in states with no browser:
+ *  envoy-go-checks runs it from the repository root in its own step, "Test the Threads preview
+ *  judge against stand-ins (no browser)" (`.github/workflows/ci-job-envoy-go-checks.yaml`). No
+ *  lane runs this runner, and it is no Playwright row
+ *  (dispatch://INFRA-6935/comment/bcf36ec9-94ee-40df-b33a-28e87ea92854,
  *  dispatch://INFRA-6935/comment/0299758b-85d7-4751-9d67-d64b3c093f43).
  *
  *  It looks at a preview of the merge commit, which the preview recipe serves with the check's

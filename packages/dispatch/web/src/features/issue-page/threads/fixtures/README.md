@@ -129,33 +129,125 @@ public. Do not edit one by hand: read it again with its command, then apply the 
 
 ### How they were captured
 
-Each read was piped to its `jq` filter and written to a scratch directory under `$TMPDIR`, and
-the rule was applied there. A filter with `-e` exits non-zero, and so writes no file, when
-production no longer holds the shape. This file names no production key, so two issues are
-variables here, and the plan's fixture table names both: `$DECISIONS_ISSUE`, the issue whose asks
-and comment threads hold the decisions in blocks, the orphaned anchors and the resolved thread,
-and `$AGENTS_ISSUE`, the issue whose messages hold threads between agents.
+Each file is one `dispatch api` read held to a `jq` filter in a scratch directory under
+`$TMPDIR`. The rule is applied there, and only its output is written here.
+This file names no production key, so two issues are variables here, and the plan's fixture
+table names both: `$DECISIONS_ISSUE`, the issue whose asks and comment threads hold the decisions
+in blocks, the orphaned anchors and the resolved thread, and `$AGENTS_ISSUE`, the issue whose
+messages hold threads between agents.
 
-```sh
-dispatch api --path '/api/v1/agents' |
-  jq '[.[0:40][] | {session_id, title, roles, state, last_seen, capabilities}]' > agents-registry.json
-dispatch api --path "/api/v1/issues/$DECISIONS_ISSUE/asks?thread=1&order=activity&limit=100" |
-  jq '[.threads[] | select(.block_id != null)][0:2]' > asks-decision-block.json
-dispatch api --path '/api/v1/asks/783e0fd1-a8c4-438e-b751-accfab60004b' |
-  jq -e 'if .ask.kind == "approval" and (.replies | length) >= 2 then . else error("not an approval with replies") end' > asks-approval.json
-dispatch api --path "/api/v1/issues/$DECISIONS_ISSUE/comments?person=in&order=activity&limit=100" > comments.json
-jq -e '[.threads[] | select(.comment.id == "81f708c9-7e83-4fbe-a56d-3261f06ed805" and .comment.anchor.orphaned == true)] | if length == 1 then .[0] else error("absent") end' comments.json |
-  jq '{block_status: 404, thread: .}' > comments-orphaned-deleted.json
-jq -e '[.threads[] | select(.comment.id == "dd54e478-d7bd-452c-851f-07fe87235d6b" and .comment.anchor.orphaned == true)] | if length == 1 then .[0] else error("absent") end' comments.json |
-  jq '{block_status: 200, thread: .}' > comments-orphaned-changed.json
-jq '[.threads[] | select(.comment.resolved == true)][0:1]' comments.json > comments-resolved.json
-dispatch api --path '/api/v1/messages/3dd1d2eb-c975-43d1-ac37-cfa77bca1e42' |
-  jq -e 'if .message.target == null and (.replies | length) >= 5 then .replies = .replies[0:5] else error("not an untargeted note with replies") end' > messages-note.json
-dispatch api --path "/api/v1/issues/$AGENTS_ISSUE/messages?person=none&order=activity&limit=2" > messages-between-agents.json
+To read the files again, set both variables and define `capture_production` (below) in bash.
+Then make a new scratch directory and run the function on it:
+
+```bash
+raw=$(mktemp -d "$TMPDIR/threads-production.XXXXXX")
+capture_production "$raw"
 ```
 
+The function reads each answer into a stage directory inside `$raw`, and `jq -e` holds the
+answer to its filter.
+A filter stops with an error, and `jq -e` exits non-zero, when the answer lacks the shape that
+the table below names or that the unit tests read from the file.
+`set -o pipefail` makes a failed `dispatch api` fail its read, whatever `jq` did with what it
+printed.
+No read writes straight to an accepted file, because a redirection empties its file before the
+command runs.
+The function moves the eight files from the stage into `$raw` (one `mv` each, a rename in one
+file system) only after every read and every filter succeeded.
+After a failure, `$raw` stays as it was, with a good capture made earlier unchanged.
+The function then deletes the stage and exits non-zero.
+
+```bash
+# capture_production <dir>: the eight reads, each held to its filter in a stage directory inside
+# <dir>, and moved into <dir> only when every read and every filter succeeded.
+capture_production() (
+  set -o pipefail
+  raw=$1
+  stage=$(mktemp -d "$raw/stage.XXXXXX") || exit
+  trap 'rm -rf "$stage"' EXIT
+
+  dispatch api --path '/api/v1/agents' | jq -e '
+    if type == "array" and length >= 40 then
+      [.[0:40][] | {session_id, title, roles, state, last_seen, capabilities}]
+    else error("fewer than 40 sessions") end
+    | if all(.[]; (.session_id | type) == "string")
+        and any(.[]; ((.title // "") | startswith("Legion "))
+          and any((.roles // [])[]; startswith("legion-")))
+        and any(.[]; (.roles // []) == [] and (.title // "") != "")
+      then . else error("no Legion session that holds its role, or no titled session with no role") end
+  ' > "$stage/agents-registry.json" || exit
+
+  dispatch api --path "/api/v1/issues/$DECISIONS_ISSUE/asks?thread=1&order=activity&limit=100" | jq -e '
+    [.threads[] | select(.block_id != null and .block_artifact != null and .kind != "approval"
+      and .state == "answered" and (.thread.replies | length) > 0)][0:2]
+    | if length == 2 and any(.[]; .block_artifact.slug == "spec")
+        and any(.[]; .block_artifact.slug != "spec")
+      then . else error("not two answered decisions with replies, in the spec and in another document") end
+  ' > "$stage/asks-decision-block.json" || exit
+
+  dispatch api --path '/api/v1/asks/783e0fd1-a8c4-438e-b751-accfab60004b' | jq -e '
+    if .ask.kind == "approval" and .ask.state == "answered"
+      and any(.ask.answer.selected[]?; . == "Request changes")
+      and (.ask.approval.documents | length) >= 2
+      and (.replies | length) >= 2 and any(.replies[]; .author.kind == "user")
+    then . else error("not an approval of two documents, answered Request changes, with a reply by a person") end
+  ' > "$stage/asks-approval.json" || exit
+
+  dispatch api --path "/api/v1/issues/$DECISIONS_ISSUE/comments?person=in&order=activity&limit=100" \
+    > "$stage/comments-page.json" || exit
+  orphaned='
+    [.threads[] | select(.comment.id == $id)]
+    | if length == 1 and (.[0] | .comment.anchor.orphaned == true
+          and .comment.anchor.artifact_id == $artifact and .comment.anchor.block_id == $block
+          and (.comment.anchor.quote // "") != ""
+          and (.replies | length) > 0 and all(.replies[]; .reply_to == $id))
+      then {block_status: $status, thread: .[0]}
+      else error("comment \($id): no thread with replies on its orphaned block") end'
+  jq -e --arg id 81f708c9-7e83-4fbe-a56d-3261f06ed805 --argjson status 404 \
+    --arg artifact 428cac13-82f8-4f8f-ba40-f3e816a33dd5 --arg block 58c17e2a-fd8b-4875-a271-5e67200fbde8 \
+    "$orphaned" "$stage/comments-page.json" > "$stage/comments-orphaned-deleted.json" || exit
+  jq -e --arg id dd54e478-d7bd-452c-851f-07fe87235d6b --argjson status 200 \
+    --arg artifact 1efbd9f6-477c-4412-a019-ff674539e6ae --arg block 04695ef5-5e55-4b6f-954d-cf5d277482c5 \
+    "$orphaned" "$stage/comments-page.json" > "$stage/comments-orphaned-changed.json" || exit
+  jq -e '
+    [.threads[] | select(.comment.resolved == true and .comment.anchor != null
+      and .comment.resolved_by.kind == "session" and (.replies | length) > 0)][0:1]
+    | if length == 1 and (.[0] | .comment.id as $head | all(.replies[]; .reply_to == $head))
+      then . else error("no resolved thread on text, resolved by an agent, with replies to its head") end
+  ' "$stage/comments-page.json" > "$stage/comments-resolved.json" || exit
+
+  dispatch api --path '/api/v1/messages/3dd1d2eb-c975-43d1-ac37-cfa77bca1e42' | jq -e '
+    .message.id as $root
+    | if .message.target == null and .message.author.kind == "session" and .message.in_reply_to == null
+        and (.replies | length) >= 5 and all(.replies[0:5][]; .in_reply_to == $root)
+        and any(.replies[]; .author.kind == "user")
+      then .replies = .replies[0:5]
+      else error("not an untargeted note of an agent, with 5 direct replies and a reply by a person") end
+  ' > "$stage/messages-note.json" || exit
+
+  dispatch api --path "/api/v1/issues/$AGENTS_ISSUE/messages?person=none&order=activity&limit=2" | jq -e '
+    if (.threads | length) == 2 and .before != null
+      and all(.threads[]; .message.id as $root
+        | .message.author.kind == "session" and .message.in_reply_to == null
+        and ((.message.target // "") | startswith("role:legion-"))
+        and (.replies | length) > 0 and all(.replies[]; .in_reply_to == $root)
+        and all(.message, .replies[]; .author.kind != "user"))
+    then . else error("not 2 threads between agents, each a root to a Legion role with replies") end
+  ' > "$stage/messages-between-agents.json" || exit
+
+  for file in agents-registry asks-decision-block asks-approval comments-orphaned-deleted \
+    comments-orphaned-changed comments-resolved messages-note messages-between-agents; do
+    mv -f "$stage/$file.json" "$raw/$file.json" || exit
+  done
+)
+```
+
+The rule (below) reads the eight files in `$raw` and writes its output here.
+No other file of `$raw` enters this repository. Delete `$raw` once the rule's output is written.
+
 `block_status` is the status of each orphaned anchor's block, read once before the files were
-written. `dispatch api` prints no status: it exits 0 and prints the block for a `200`, and exits
+written. The filter of each orphaned thread checks that its anchor names the block read here.
+`dispatch api` prints no status: it exits 0 and prints the block for a `200`, and exits
 1 with the code `TARGET_NOT_FOUND`, which Dispatch sends with `404`
 (`packages/envoy/internal/dispatch/api/apicode/codes.go`), for a block that is gone:
 
@@ -165,6 +257,11 @@ dispatch api --path '/api/v1/artifacts/428cac13-82f8-4f8f-ba40-f3e816a33dd5/bloc
 dispatch api --path '/api/v1/artifacts/1efbd9f6-477c-4412-a019-ff674539e6ae/blocks/04695ef5-5e55-4b6f-954d-cf5d277482c5'
 # exit 0, the block: 200 (changed text)
 ```
+
+The counts in the table are what the reads of 2026-12-05 held, and a new read may hold others.
+A filter checks the number of entries its file keeps (40 sessions, 2 asks, 1 resolved thread,
+5 replies of the note, 2 threads between agents), at least 2 documents and 2 replies of the
+approval, and the kinds, states, anchors and replies that its row names or its tests read.
 
 | File | Shape |
 | --- | --- |

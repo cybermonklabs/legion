@@ -8,9 +8,11 @@
  * Each entry holds its width, its number at that width, the plan's words for the fault, its
  * content lines (content v12 sections 15.1 to 15.6; empty where the plan writes "—"), and either
  * the titles of the rows that prove it answered (`rows`) or the plan's reason no layout of this
- * part can fix it (`reason`). The row "every fault of R1 has its row" of `threads-design.e2e.ts`
- * reads this file: it fails for an entry with neither, for a row title no test of the suite has,
- * and for a count at a width other than `R1_FAULT_COUNTS`.
+ * part can fix it (`reason`). The row "every fault of R1 has its row" reads this file. That row
+ * needs no browser, so it stands in `e2e/__tests__/threads-faults.test.ts`, not among the browser
+ * rows of `threads-design.e2e.ts`. It fails for an entry with neither, for a row title no test of
+ * the suite has, for a count at a width other than `R1_FAULT_COUNTS`, and for a total other than
+ * `R1_FAULT_TOTAL`.
  */
 
 /** R1's widths, in the record's order. */

@@ -826,12 +826,15 @@ matches no file (its rule 9).
 
 ## envoy_go_checks: envoy's script tests (envoy-go-checks) and the scripts they drive
 
-envoy's script tests (envoy-go-checks): each step runs a bash harness under packages/envoy
-(scripts/, loadtest/ and deploy/scripts/) over fakes, and the harness runs, sources and reads
-the scripts, fixtures and compose files beside it, so the filter names that tree whole, with the
-workspace install the job's Bun step reads and .github/actions/install-helm, the helm the
-cluster suite's render of nats.yaml runs. No step's `run:` starts a go command, so the
-workspace's module files are not on it.
+envoy's script tests (envoy-go-checks): each step but the Threads preview judge's runs a harness
+under packages/envoy (scripts/, loadtest/ and deploy/scripts/) over fakes, and the harness runs,
+sources and reads the scripts, fixtures and compose files beside it, so the filter names that tree
+whole, with the workspace install the job's Bun step reads and .github/actions/install-helm, the
+helm the cluster suite's render of nats.yaml runs. The judge's step runs
+packages/dispatch/e2e/acceptance/threads-look.test.ts from the repository root, and of
+packages/dispatch the filter names only that test and threads-look-judge.ts, the one file of the
+repository the test loads (#envoy-go-checks-envoys-script-tests-in-the-merge-queue-only). No
+step's `run:` starts a go command, so the workspace's module files are not on it.
 
 ## text_checks: The text checks of the three Go modules, the Dispatch
 
@@ -3501,8 +3504,9 @@ of this repository compares the spec files with the approved spec.
 
 ## envoy-go-checks: envoy's script tests, in the merge queue only
 
-envoy's script tests: each step runs one bash harness of packages/envoy (scripts/, loadtest/
-and deploy/scripts/) over fakes. They shared a job with envoy-go-build's steps, and took 15.8
+envoy's script tests: each step but one runs one harness of packages/envoy (scripts/, loadtest/
+and deploy/scripts/) over fakes, and that one runs the Threads preview judge's test (below).
+The harnesses shared a job with envoy-go-build's steps, and took 15.8
 minutes of its 21.5 at the median over the 695 pull-request runs of 2026-11-22; split out, they
 are a slow suite the merge queue runs, and the build and checks beside them stay on the pull request.
 The job keeps the setup they ran under there (Bun, the workspace install, Go and the go-envoy
@@ -3513,6 +3517,27 @@ report is their verdict. The minter check's harness
 its row files, all queued by one step from the harness's own list of them (`--parts`). Each part
 runs under OPERATOR_MINTERS_TEST_SLOTS=1, one row file and one item at a time, so it keeps about
 one core busy (rows (cy) and (cz) pin their overlapping review calls to one CPU).
+
+The Threads preview judge's step, "Test the Threads preview judge against stand-ins (no
+browser)", runs `bun test --randomize --timeout 60000
+packages/dispatch/e2e/acceptance/threads-look.test.ts` from the repository root, under
+.github/scripts/bun_test_run.py, queued in the pool with a bound of 2 minutes (`--minutes 2`).
+It runs wherever the job runs. The test holds 11 cases of `threads-look-judge.ts`, the judge of
+the browser look of Threads (dispatch://INFRA-6935). In one case the stand-in of the design
+passes all 25 assertions. In one, that stand-in judges the same after a trip through JSON. In
+each of the other 9, a stand-in breaks one thing the design asks for and fails on the assertion
+that reads it. No browser runs: each case gives the judge plain data, the `LookState` that the
+runner, `threads-look.ts`, reads of a preview in Chromium, and no lane runs that runner. So no
+step of the job installs or starts a browser.
+
+The gate is narrow. .github/ci-gates/envoy-go-checks.py names the test and the judge, and no
+other file of packages/dispatch: the judge imports only types of @legion/contracts, which Bun
+erases. `.github/scripts/ci_ts_programs.py#BUNDLES` registers the test as an entry, so the lint
+job's check-ts-filters.sh builds it with `bun build` and refuses each module it loads that this
+filter does not name. An import the judge gains fails lint until the gate names that module. The
+gate declares `bun_test_run` once, for the scan tests' step, and that one declaration covers the
+judge's step too: each bun test step of a job runs the same wrapper and record files, and the
+job's one upload keeps the reports of all of them.
 
 ## What the envoy-go job runs
 

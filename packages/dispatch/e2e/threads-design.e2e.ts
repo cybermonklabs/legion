@@ -268,7 +268,7 @@ function allList(key: string, query: AddressQuery = {}): string {
   return threadsPath(key, undefined, { choice: "all", ...query });
 }
 
-/** The ids of `threads` of `kind`. */
+/** The ids of the `threads` that `keep` keeps. */
 function idsOf(
   threads: readonly SeededThread[],
   keep: (thread: SeededThread) => boolean
