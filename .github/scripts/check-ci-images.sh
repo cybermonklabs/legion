@@ -168,9 +168,13 @@
 #
 # CHECKS 9 AND 10 AND THE NETWORK. The package mode's read of the package is one anonymous token
 # request (`GET https://ghcr.io/token?scope=repository:cybermonklabs/legion/ci:pull&service=ghcr.io`)
-# and one `HEAD https://ghcr.io/v2/cybermonklabs/legion/ci/manifests/<digest>` per row, with an
-# `Accept` naming the four index and manifest media types. Rule 10 adds, for each `built` row
-# the package holds, one `crane config --platform linux/amd64
+# and a `HEAD https://ghcr.io/v2/cybermonklabs/legion/ci/manifests/<digest>` per row, with an
+# `Accept` naming the four index and manifest media types. A timeout, connection error, HTTP
+# 429 or HTTP 5xx gets at most three attempts, with 1 s then 2 s backoff; other answers,
+# including 404, end that row's HEAD at once. A final transient refusal names every attempt.
+# Each attempt takes at most 30 s and, where JOB_TIMEOUT_MINUTES is set, no more than the job
+# has left less gh-read.sh's 30 s margin, using that helper's reading of the job's start.
+# Rule 10 adds, for each `built` row the package holds, one `crane config --platform linux/amd64
 # ghcr.io/cybermonklabs/legion/ci@<digest>`, which answers the image config a label is written
 # in. That is the read .github/scripts/mirror-ci-images.sh already makes for a row's Go
 # version, with the crane .github/actions/install-crane puts on PATH in ci.yaml's ci-images
@@ -181,9 +185,9 @@
 # any reason — no crane on PATH, a refusal from the registry, an image carrying no label — is a
 # refusal naming what failed, never a pass.
 # CI_IMAGES_MANIFEST_HEAD is the seam both reads hang on: when it is set, this check runs
-# `"$CI_IMAGES_MANIFEST_HEAD" <digest>` once per row instead of reaching ghcr.io or running
-# crane, and reads what the command prints on stdout — the HTTP status code of the HEAD (200 =
-# the package holds the digest, 404 = it does not), and after it the image's
+# `"$CI_IMAGES_MANIFEST_HEAD" <digest>` instead of reaching ghcr.io or running crane, under the
+# same HEAD retry policy, and reads what the command prints on stdout — the HTTP status code
+# of the HEAD (200 = the package holds the digest, 404 = it does not), and after it the image's
 # legion.browser-image.source-sha256 label. A stand-in that prints a status alone answers for
 # the manifest and not for a label, and rule 10 refuses a `built` row answered that way rather
 # than passing it over: a seam that could turn a rule off is a seam that hides what the rule
@@ -211,15 +215,30 @@ case "$#:${1:-}" in
 esac
 export CI_IMAGES_MODE="$1"
 
+# Use the same job/step clock as the GitHub readers, not a fresh budget from this step's start.
+unset CI_IMAGES_HEAD_DEADLINE
+if [ "$1" = package ] && [ -n "${JOB_TIMEOUT_MINUTES:-}${STEP_TIMEOUT_MINUTES:-}" ]; then
+  # shellcheck source=.github/scripts/gh-read.sh
+  source .github/scripts/gh-read.sh
+  if ! deadline=$(_gh_read_deadline); then
+    echo "::error file=.github/scripts/check-ci-images.sh::cannot bound manifest HEAD retries: $deadline" >&2
+    exit 1
+  fi
+  export CI_IMAGES_HEAD_DEADLINE="$((${deadline%% *} - GH_WAIT_MARGIN))"
+fi
+
 # The sweep's walk is workflow_paths.py's and the reference grammar is ci_images.py's, both
 # beside this script in the repository it checks, which PYTHONPATH names.
 # PYTHONDONTWRITEBYTECODE keeps the imports from leaving a __pycache__ in the tree.
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 <<'PY'
+import errno
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -672,43 +691,86 @@ def source_label(digest: str) -> tuple[str, str]:
     return one_line(carried), ""
 
 
+def manifest_head(digest: str, token: str, command: str, deadline: float) -> PackageRead:
+    """Read one HEAD, retrying only a transient failure and retaining each failed attempt."""
+    request = urllib.request.Request(
+        f"https://ghcr.io/v2/{REPOSITORY}/manifests/{digest}", method="HEAD"
+    )
+    request.add_header("Authorization", f"Bearer {token}")
+    request.add_header("Accept", ACCEPT)
+    errors = []
+    for attempt in range(1, 4):
+        timeout = min(30, deadline - time.time())
+        if timeout <= 0:
+            return PackageRead(
+                "; ".join([*errors, "the job/step limit leaves no time for another manifest HEAD"]),
+                "",
+                "",
+            )
+        try:
+            label, trouble = "", ""
+            if command:
+                done = subprocess.run(
+                    [command, digest], capture_output=True, text=True, check=False, timeout=timeout
+                )
+                words = done.stdout.split()
+                status = words[0] if words else "no status"
+                label = words[1] if len(words) > 1 else ""
+                if not label:
+                    trouble = (
+                        f"the CI_IMAGES_MANIFEST_HEAD stand-in {one_line(command)} printed a "
+                        f"status and no {SOURCE_LABEL} label after it, so it answered for the "
+                        f"manifest and not for the image's label. Have it print that label after "
+                        f"the status, or unset CI_IMAGES_MANIFEST_HEAD and let this check read the "
+                        f"package itself"
+                    )
+            else:
+                with urllib.request.urlopen(request, timeout=timeout) as answer:
+                    status = str(answer.status)
+            transient = status == "429" or (status.isdigit() and 500 <= int(status) <= 599)
+        except urllib.error.HTTPError as error:
+            status = str(error.code)
+            label, trouble = "", ""
+            transient = error.code == 429 or 500 <= error.code <= 599
+            error.close()
+        except Exception as error:  # noqa: BLE001 - every failed read is a refusal
+            status = f"{type(error).__name__}: {one_line(error)}"
+            label, trouble = "", ""
+            reason = error.reason if isinstance(error, urllib.error.URLError) else error
+            transient = isinstance(
+                reason, (TimeoutError, ConnectionError, socket.gaierror, subprocess.TimeoutExpired)
+            ) or (
+                isinstance(reason, OSError)
+                and reason.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ETIMEDOUT)
+            )
+        if not transient:
+            if errors and status != "200":
+                status = "; ".join([*errors, f"attempt {attempt}: {status}"])
+            return PackageRead(status, label, trouble)
+        errors.append(f"attempt {attempt}: {status}")
+        if attempt == 3:
+            break
+        delay = 2 ** (attempt - 1)
+        if time.time() + delay >= deadline:
+            errors.append("the job/step limit leaves no time for another manifest HEAD")
+            break
+        time.sleep(delay)
+    return PackageRead("; ".join(errors), "", "")
+
+
 def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
     """What the package says about each row, by digest. CI_IMAGES_MANIFEST_HEAD stands in for
     both reads, so a test drives this mode without the network."""
     command = os.environ.get("CI_IMAGES_MANIFEST_HEAD", "")
-    if command:
-        out = {}
-        for row in rows:
-            done = subprocess.run(
-                [command, row.digest], capture_output=True, text=True, check=False
-            )
-            # The stand-in prints the status, and after it the label the image at that digest
-            # carries. A stand-in that prints a status alone has answered for the manifest and
-            # not for the label, and that is trouble rather than silence: this seam stands in
-            # for the whole of the package read, so a half-answer it passed over would turn
-            # rule 10 off and no run would say so.
-            words = done.stdout.split()
-            label = words[1] if len(words) > 1 else ""
-            out[row.digest] = PackageRead(
-                words[0] if words else "no status",
-                label,
-                ""
-                if label
-                else (
-                    f"the CI_IMAGES_MANIFEST_HEAD stand-in {one_line(command)} printed a "
-                    f"status and no {SOURCE_LABEL} label after it, so it answered for the "
-                    f"manifest and not for the image's label. Have it print that label after "
-                    f"the status, or unset CI_IMAGES_MANIFEST_HEAD and let this check read the "
-                    f"package itself"
-                ),
-            )
-        return out
+    deadline = float(os.environ.get("CI_IMAGES_HEAD_DEADLINE", "inf"))
+    token = ""
     try:
-        with urllib.request.urlopen(
-            f"https://ghcr.io/token?scope=repository:{REPOSITORY}:pull&service=ghcr.io",
-            timeout=30,
-        ) as answer:
-            token = json.load(answer)["token"]
+        if not command:
+            with urllib.request.urlopen(
+                f"https://ghcr.io/token?scope=repository:{REPOSITORY}:pull&service=ghcr.io",
+                timeout=30,
+            ) as answer:
+                token = json.load(answer)["token"]
     except Exception as error:  # noqa: BLE001 - every failure to read the package is a refusal
         problems.append(
             f"{CI_IMAGES}:1: ghcr.io would not issue a pull token for {REPOSITORY} "
@@ -718,23 +780,12 @@ def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
         return {}
     out = {}
     for row in rows:
-        request = urllib.request.Request(
-            f"https://ghcr.io/v2/{REPOSITORY}/manifests/{row.digest}", method="HEAD"
-        )
-        request.add_header("Authorization", f"Bearer {token}")
-        request.add_header("Accept", ACCEPT)
-        try:
-            with urllib.request.urlopen(request, timeout=30) as answer:
-                status = str(answer.status)
-        except urllib.error.HTTPError as error:
-            status = str(error.code)
-        except Exception as error:  # noqa: BLE001
-            status = f"{type(error).__name__}: {one_line(error)}"
+        read = manifest_head(row.digest, token, command, deadline)
+        status, label, trouble = read
         # The label is read for a `built` row alone, and only where the package holds the
         # digest: rule 9 already names a digest the package lacks, and an image that is not
         # there has no config to read.
-        label, trouble = "", ""
-        if row.kind == BUILT and status == "200":
+        if not command and row.kind == BUILT and status == "200":
             label, trouble = source_label(row.digest)
         out[row.digest] = PackageRead(status, label, trouble)
     return out
