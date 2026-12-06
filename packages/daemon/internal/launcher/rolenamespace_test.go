@@ -197,14 +197,15 @@ func layOutRoles(rolesDir, fixed string, tokens map[string]string) error {
 // A binary built with -race sleeps atexit_sleep_ms (1 s by default) before it exits, so a role-init
 // re-entered from a race build would end its namespace a second after its shim, which `legion
 // launcher role-init` never does, and every stop a test times would carry that second. The helper
-// turns the sleep off, keeping whatever else GORACE asks for (reentryEnv).
+// turns the sleep off, keeping whatever else GORACE asks for.
 func roleInitHelperLaunch(t *testing.T, self string, extra ...string) func(RoleInitConfig) ([]string, []string, error) {
 	return func(cfg RoleInitConfig) ([]string, []string, error) {
 		body, err := json.Marshal(cfg)
 		if err != nil {
 			return nil, nil, err
 		}
-		env := reentryEnv(nil, append([]string{roleInitEnv + "=" + string(body)}, extra...)...)
+		gorace := strings.TrimSpace(os.Getenv("GORACE") + " atexit_sleep_ms=0")
+		env := append([]string{roleInitEnv + "=" + string(body), "GORACE=" + gorace}, extra...)
 		return append([]string{self}, reentry(t, "TestRoleInitHelper")...), env, nil
 	}
 }

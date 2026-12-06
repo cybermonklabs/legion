@@ -37,7 +37,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start whose context ends first", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_implement", "implement")
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan shimwire.LauncherStartResult, 1)
@@ -54,7 +54,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start whose credential never comes", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_implement", "implement")
 		// The container lives on, so only the start's own bound can end its wait.
 		done := make(chan shimwire.LauncherStartResult, 1)
@@ -70,7 +70,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start whose hosts.yml is a named pipe", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(root, "sjawhar"), 0o700); err != nil {
 			t.Fatal(err)
@@ -93,7 +93,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start past its bound when its files hold the credential", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_review", "review")
 		// The reader read the start an hour ago, and its bound is a minute: what came before the
 		// wait (the session's setup, a resume's lookup) spent it.
@@ -106,7 +106,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start stopped when its files hold the credential", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_review", "review")
 		// A stop of the start's generation was read after the start and before its wait began.
 		stopped := make(chan struct{})
@@ -120,7 +120,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start stopped after its files held the credential and before its child", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_review", "review")
 		// The stop is read once the wait has found the token and the generation's command is
 		// built, at the last moment before the check start makes immediately before the child:
@@ -136,7 +136,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start whose stop and connection's end both stand", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_review", "review")
 		// A stop of the start's generation and then the end of its connection were both read
 		// before the start's first check: the stop decides, every time.
@@ -160,7 +160,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start stopped between the asks of its stop and of its connection's end", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_review", "review")
 		// The connection's end stands, and the stop is read once the first ask of the stop found
 		// none, as a reader that reads a stop just before the connection's end closes both
@@ -185,7 +185,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("the files come to hold the credential", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_implement", "implement")
 		// The read the case waits for before it writes the start's token: the wait's first, which
 		// finds the implement App's.
@@ -215,7 +215,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start that names no credential", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_implement", "implement")
 		if got := c.start(context.Background(), 1, root, nil, startMark{received: time.Now()}); !got.OK {
 			t.Fatalf("the start with no credential = %+v, want it started at once", got)
@@ -227,7 +227,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 		// The files under the start's LEGION_GH_OWNERS_DIR hold the implement App's token and the
 		// configured directory's hold the review App's, so only a read of the configured one starts
 		// the child before the start's bound of an hour.
-		c := newCredentialCase(t, Config{GHDir: credentialFiles(t, "ghs_review", "review")})
+		c := newCredentialCase(t, launcherFor(t, Config{GHDir: credentialFiles(t, "ghs_review", "review")}))
 		root := credentialFiles(t, "ghs_implement", "implement")
 		done := make(chan shimwire.LauncherStartResult, 1)
 		go func() {
@@ -563,7 +563,7 @@ type credentialCase struct {
 
 func newCredentialCase(t *testing.T, cfg Config) *credentialCase {
 	t.Helper()
-	m := &manager{cfg: launcherFor(t, cfg), role: "controller", private: t.TempDir(), requests: map[string]request{}}
+	m := &manager{cfg: cfg, role: "controller", private: t.TempDir(), requests: map[string]request{}}
 	t.Cleanup(m.stopActive)
 	return &credentialCase{m: m, marker: filepath.Join(t.TempDir(), "started")}
 }
