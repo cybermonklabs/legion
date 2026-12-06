@@ -1541,7 +1541,7 @@ function InboxBody({
   const agent = filter.agent;
   // The agent chip names the agent live, even when none of that agent's asks are in the
   // list while the narrowing is on.
-  useAgentRegistry(agent !== undefined);
+  useAgentRegistry({ sessions: [agent] });
   // An agent filter and `?section=needs-you` both narrow the list to asks, so neither lists a
   // thread: one is about what an agent asked, the other about what waits on the reader now. The
   // Dismissed view is the other way round - an ask is never dismissed, so it holds threads alone.

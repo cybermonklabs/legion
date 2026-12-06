@@ -266,6 +266,7 @@ export function useMarginSheet(): MarginSheetModel {
     decisionsDocumentId,
     documentShown: placementsPublished,
     held: heldReplyKeys,
+    issueClosed: issue.data === undefined ? undefined : issue.data.closed_at !== null,
   });
   const onEdit = useCallback(
     async (id: string, body: string, carried: CarriedBlockIds | undefined, bounds: WriteBounds) => {

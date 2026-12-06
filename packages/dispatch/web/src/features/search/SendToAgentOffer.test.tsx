@@ -112,7 +112,7 @@ interface Stubs {
 function openBar(claim: IssueClaim | null, holderState: IssueClaimHolderState | null): Stubs {
   const search = spyOn(api, "search").mockResolvedValue(oneHit());
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueDetails(claim, holderState));
-  const listAgents = spyOn(api, "listAgents").mockRejectedValue(new Error("no registry"));
+  const listAgents = spyOn(api, "listAgentStates").mockRejectedValue(new Error("no registry"));
   const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue({
     deliveries: [{ delivery: "aside", state: "sent" }],
   } as Message);

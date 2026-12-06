@@ -89,6 +89,10 @@ const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body
 
 var projectControllerReadStatement = statementOf(`\bfrom\s+projects\s+p\s+left\s+join\s+project_controllers\b`)
 
+// inboxCountsStatement is the one statement of the count reads, readInboxCountRows' read of the
+// asks the Inbox lists.
+var inboxCountsStatement = statementOf(`\bselect\s+a\.id::text,\s*coalesce\(a\.author->>'kind',\s*''\)`)
+
 // readRowDrives is the drive of every read row of the table (readWritesNothing), keyed
 // "GET <pattern>", as a route names itself: the request that shows the row writes nothing a read may
 // not write and answers a read-only token as it answers that token's writer.
@@ -195,7 +199,11 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/messages/{id}/blocks":      {target: "/api/v1/messages/$message/blocks", statement: statementOf(`\bfrom\s+messages\s+m\s+left\s+join\s+message_bl`)},
 	"GET /api/v1/messages/{id}/history":     {target: "/api/v1/messages/$correctedMessage/history", statement: statementOf(postHistoryStatement)},
 	"GET /api/v1/inbox":                     {target: "/api/v1/inbox", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`)},
+	"GET /api/v1/me/asks/waiting-count":     {target: "/api/v1/me/asks/waiting-count", statement: inboxCountsStatement},
+	"GET /api/v1/me/asks/by-session":        {target: "/api/v1/me/asks/by-session", statement: inboxCountsStatement},
 	"GET /api/v1/me/answers":                {target: "/api/v1/me/answers", statement: statementOf(`\bwith\s+answered\s+as\b`)},
+	"GET /api/v1/projects/{key}/asks/waiting-count": {target: "/api/v1/projects/$project/asks/waiting-count",
+		statement: inboxCountsStatement},
 	"GET /api/v1/me/replies": {target: "/api/v1/me/replies?state=inbox", statement: statementOf(`\bfrom\s+user_threads\s+u\b`),
 		volatile: []volatileMember{{"as_of", readTime}}},
 	"GET /api/v1/search": {target: "/api/v1/search?q=drive", statement: statementOf(`\bselect\s+numnode\(websearch_to_tsquery\b`),
@@ -216,6 +224,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/going/capability":                     {target: "/api/v1/going/capability", fromMemory: "it answers whether the deployment configured a model"},
 	"GET /api/v1/agents":                               {target: "/api/v1/agents", statement: statementOf(`\ba\.author->>'kind'\s*=\s*'session'`)},
 	"GET /api/v1/agents/known":                         {target: "/api/v1/agents/known?id=$session", statement: statementOf(`\bfrom\s+unnest\(\$1::text\[\]\)\s+with\s+ordinality\s+as\s+asked\b`)},
+	"GET /api/v1/agents/states":                        {target: "/api/v1/agents/states?id=$session", statement: statementOf(`\bleft\s+join\s+route_roster\s+r\s+on\s+true\b`)},
 	"GET /api/v1/agents/{session_id}/answers":          {target: "/api/v1/agents/$session/answers?since=$answersSince", statement: statementOf(`\bwith\s+reached_by_destination\s+as\b`)},
 	"GET /api/v1/agents/{session_id}/messages":         {target: "/api/v1/agents/$session/messages", statement: statementOf(`\bwith\s+recursive\s+direct_roots\s+as\b`)},
 	"GET /api/v1/agents/{session_id}/artifacts":        {target: "/api/v1/agents/$session/artifacts", statement: statementOf(`\bfrom\s+artifacts\s+where\s+session_id\s*=\s*\$1\b`)},

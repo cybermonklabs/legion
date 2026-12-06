@@ -162,7 +162,10 @@ export function ClaimChip({
   liveness?: ClaimHolderLiveness;
   wraps?: boolean;
 }): ReactNode {
-  const registry = useAgentRegistry(claim?.actor.kind === "session");
+  // The holder's own state, from the read the page's states come from.
+  const registry = useAgentRegistry({
+    sessions: claim?.actor.kind === "session" ? [claim.actor.id] : [],
+  });
   const tooltips = useTooltips();
   const page = usePageWords();
   const text = useAgentText();

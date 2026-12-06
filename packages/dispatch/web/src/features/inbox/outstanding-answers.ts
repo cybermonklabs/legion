@@ -12,7 +12,7 @@ import {
 } from "react";
 
 import type { WriteBounds, WriteMethod } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
+import { inboxQuery, myAsksKey } from "../../api/queries";
 import type { InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { SendStoppedError } from "../writes/keyed-write";
@@ -71,9 +71,12 @@ export interface OutstandingAnswerWrite<TVariables> {
  * `ask.resolved` event, and at most `SEND_DEADLINE_MS`): one asked before could be answered with
  * the row still in it. The Inbox lists the asks other people open, so the hold ends on the event
  * rather than wait out an answer that is late. A write that leaves the row alone - a change to a
- * recorded answer, a question back, a reply - takes nothing out and holds no read. The write is
- * inline: the surface shows a refusal itself, over what the reader wrote, so the shell's
- * indicator carries the write only while it is out.
+ * recorded answer, a question back, a reply - takes nothing out and holds no read. Every write
+ * of these reads the reader's ask counts again once it settles (`myAsksKey`): an answer, a
+ * decline or a question back moves whose turn the ask is, which the Inbox number counts, and the
+ * counts hold no row to take out at once. The write is inline: the surface shows a refusal
+ * itself, over what the reader wrote, so the shell's indicator carries the write only while it
+ * is out.
  */
 function outstandingAnswerWrite<TData, TVariables extends AskPress>(
   queryClient: QueryClient,
@@ -105,7 +108,10 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
       }
       surfaceOf(press).onError?.(error, press, before);
     },
-    onSettled: (_data, _error, press) => surfaceOf(press).onSettled?.(),
+    onSettled: (_data, _error, press) => {
+      void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      surfaceOf(press).onSettled?.();
+    },
     onSuccess: (data, press) => surfaceOf(press).onSuccess?.(data, press),
   };
 }

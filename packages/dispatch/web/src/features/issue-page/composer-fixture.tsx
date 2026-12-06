@@ -5,6 +5,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { stateRow, statesOf } from "../../__tests__/agent-states";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -17,6 +18,7 @@ import {
 import { api } from "../../api/client";
 import type { Actor, CommentWithTrees, IssueAskRow } from "../../api/types";
 import { MarginProvider } from "../margin/margin-context";
+import { agentStatesQuery } from "../refs/agent-registry";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { KEY_HOURS } from "../writes/write-words";
@@ -351,7 +353,10 @@ export function drawBoxPage(
   client.setQueryData(["asks", KEY], reads.asks);
   client.setQueryData(["comments", KEY], reads.comments);
   client.setQueryData(["issue-messages", KEY], []);
-  client.setQueryData(["agents"], [plannerAgent()]);
+  // The planner's state, as the page's states read of it answered before the page mounted.
+  client.setQueryData(agentStatesQuery([`session:${plannerAgent().session_id}`]).queryKey, [
+    stateRow(plannerAgent()),
+  ]);
   const held: { writer?: OutlineWriter } = {};
   const draw = (at: Place, drawn = root) => (
     <MemoryRouter>
@@ -398,6 +403,7 @@ export function answerBoxReads(reads: BoxReads) {
     spyOn(api, "listIssueAsks").mockImplementation(async () => reads.asks),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf([plannerAgent()])),
     spyOn(api, "getIssueCollaborators").mockResolvedValue(issueCollaborators()),
     spyOn(api, "listUsers").mockResolvedValue([]),
     spyOn(api, "getArchitecture").mockResolvedValue(architectureTree()),

@@ -14,9 +14,12 @@ import (
 
 // Every /api/v2 read whose answer is JSON is a conditional GET (RFC 9110 §13.1.2): its answer
 // carries a strong ETag, and a read whose If-None-Match still names that tag is answered
-// 304 Not Modified with no body (§15.4.5). tagAnswers does this for every such route in one place,
-// mounted by routeHandler around each route apiRoute.tagsItsAnswers names, so a handler takes part
-// without computing a validator of its own.
+// 304 Not Modified with no body (§15.4.5). So is each /api/v1 read whose row names why its
+// /api/v1 mount is one too (routeShape.TaggedAtV1): a list a page reads again and again while it
+// is unchanged, GET /api/v1/agents, /api/v1/inbox and /api/v1/credential-requests among them,
+// whose bytes stay what each /api/v1 reader has always read. tagAnswers does this for every such
+// route in one place, mounted by routeHandler around each route apiRoute.tagsItsAnswers names, so
+// a handler takes part without computing a validator of its own.
 //
 // The tag is the SHA-256 of the bytes the answer sends. A collision-resistant hash of a
 // representation's bytes is a strong validator (§8.8.1), and one layer that hashes what each route
@@ -62,11 +65,14 @@ const taggedAnswerCacheControl = "private, no-cache"
 
 // tagsItsAnswers reports whether the conditional-read layer serves route (tagAnswers): every
 // /api/v2 GET whose row states no reason for its answer to carry no ETag (routeShape.NoETag), the
-// test hooks' /api/v2/_test mounts and the OfINFRA979 rows' /api/v2 mounts among them. It never
-// serves a /api/v1 mount, whose answers keep their own bytes and headers. The OpenAPI emitter reads
-// the same method to declare each such operation's 304 (responses).
+// test hooks' /api/v2/_test mounts and the OfINFRA979 rows' /api/v2 mounts among them, and the
+// /api/v1 mount of each GET whose row states why that mount is a conditional read too
+// (routeShape.TaggedAtV1) and no reason for it to carry no ETag. Every other /api/v1 mount's
+// answer keeps its own headers. The OpenAPI emitter reads the same method to declare each such
+// operation's 304 (responses).
 func (route apiRoute) tagsItsAnswers() bool {
-	return route.Version == apiV2 && route.Method == http.MethodGet && route.Shape.NoETag == ""
+	return route.Method == http.MethodGet && route.Shape.NoETag == "" &&
+		(route.Version == apiV2 || route.Shape.TaggedAtV1 != "")
 }
 
 // ifNoneMatchMatches reports whether an If-None-Match field names tag, as RFC 9110 §13.1.2 reads
@@ -79,11 +85,11 @@ func (route apiRoute) tagsItsAnswers() bool {
 // it - an unquoted token, a `*` inside a list, an unterminated quote - matches nothing, and so does
 // an empty or absent field, and an empty tag.
 //
-// It is the one reading of the field for every /api/v2 route: the layer's tags
-// (taggingWriter.finish), a file version's and a document's Markdown download's
-// (versionNotModified), and the validators the five lists read for themselves (answerNotModified).
-// On /api/v1 those five lists keep the exact match against the first field line
-// (answerNotModified), and no other /api/v1 route reads the field.
+// It is the one reading of the field for every /api/v2 route and for each /api/v1 read the layer
+// serves: the layer's tags (taggingWriter.finish), a file version's and a document's Markdown
+// download's (versionNotModified), and the validators the five lists read for themselves
+// (answerNotModified). On /api/v1 those five lists keep the exact match against the first field
+// line (answerNotModified), and no other /api/v1 route reads the field but those the layer serves.
 func ifNoneMatchMatches(values []string, tag string) bool {
 	if tag == "" {
 		return false

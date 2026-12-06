@@ -3,7 +3,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { api, type WriteBounds } from "../../api/client";
-import { inboxQuery, userStateQuery } from "../../api/queries";
+import { userStateQuery } from "../../api/queries";
 import type {
   Actor,
   Anchor,
@@ -321,6 +321,38 @@ function byPlacementThenNewest(left: Placed, right: Placed): number {
   return compareTimestamps(right.at, left.at) || left.id.localeCompare(right.id);
 }
 
+/** An ask of an owner's own list, which on an issue's list carries its thread's newest reply. */
+type OwnerAsk = Ask & { readonly last_reply?: { readonly created_at: string } | null };
+
+/** One owner's open asks in the Inbox's order (`listInbox`'s `order by`, the server's
+ *  `api/inbox.go`): the priority their issue resolves to, which every ask of one owner shares and
+ *  so orders nothing here; then the person's turn before the agent's; then the newest activity
+ *  first, its thread's newest reply or else when it was asked; then the greater id. An issue's
+ *  list carries each ask's newest reply (`last_reply`); a document's carries none, so it is taken
+ *  from `comments`, the owner's whole comment list, which holds the replies to its asks (each
+ *  naming its ask in `ask_id`): the newest by `created_at` and then by id, as the server picks
+ *  `last_reply` (`newestReply`, the server's `api/ask_rows.go`). */
+function inInboxOrder(asks: readonly OwnerAsk[], comments: readonly Comment[]): OwnerAsk[] {
+  const newest = new Map<string, Comment>();
+  for (const comment of comments) {
+    if (comment.ask_id === null) continue;
+    const held = newest.get(comment.ask_id);
+    const later = held === undefined ? 1 : compareTimestamps(comment.created_at, held.created_at);
+    if (later > 0 || (later === 0 && held !== undefined && comment.id > held.id)) {
+      newest.set(comment.ask_id, comment);
+    }
+  }
+  const activity = (ask: OwnerAsk) =>
+    ask.last_reply?.created_at ?? newest.get(ask.id)?.created_at ?? ask.created_at;
+  return [...asks].sort((left, right) => {
+    const turn = Number(left.waiting_on !== "human") - Number(right.waiting_on !== "human");
+    if (turn !== 0) return turn;
+    const moved = compareTimestamps(activity(right), activity(left));
+    if (moved !== 0) return moved;
+    return left.id === right.id ? 0 : left.id < right.id ? 1 : -1;
+  });
+}
+
 const NO_THREADS: ReadonlySet<string> = new Set();
 const NO_PLACEMENTS: ReadonlyMap<string, boolean> = new Map();
 
@@ -335,6 +367,7 @@ export function useMarginItems(
     decisionsDocumentId,
     documentShown = false,
     held = NO_THREADS,
+    issueClosed,
   }: {
     /** The artifact id of the issue's `decisions.md`, from the issue read the margin already
      *  holds: the record each decision card's text is drawn as. */
@@ -347,6 +380,10 @@ export function useMarginItems(
      *  in the list it was in, open or resolved, whoever resolves or reopens it meanwhile: moving
      *  it between them would remount its card, and the composer and what it holds with it. */
     readonly held?: ReadonlySet<string>;
+    /** Whether the margin's issue is closed, from the issue read the margin already holds:
+     *  undefined for a document, and while that read has not answered, when only the open asks
+     *  anchored to the visible document are the issue's for certain. */
+    readonly issueClosed?: boolean;
   } = {}
 ) {
   const queryClient = useQueryClient();
@@ -357,20 +394,6 @@ export function useMarginItems(
       : owner?.kind === "document"
         ? ["artifact", owner.artifactId, "comments"]
         : ["comments", undefined];
-  const asks = useQuery(inboxQuery());
-  const inboxOpenAsks = useMemo(
-    () =>
-      (asks.data ?? []).filter(
-        (ask) =>
-          ask.state === "open" &&
-          (owner?.kind === "issue"
-            ? ask.issue_key === owner.key
-            : owner?.kind === "document"
-              ? ask.artifact_id === owner.artifactId
-              : false)
-      ),
-    [asks.data, owner]
-  );
   const freshness = useNewIssuePageFreshness();
   const comments = useQuery({
     enabled: owner !== undefined,
@@ -446,15 +469,18 @@ export function useMarginItems(
       ];
     });
   }, [answeredAsks.all, comments.data, pinnedMarkers, pinnedMessages.data]);
-  const needsYou = useMemo(() => {
-    const openAsks = new Map<string, Ask>(inboxOpenAsks.map((ask) => [ask.id, ask]));
-    for (const ask of answeredAsks.asks) {
-      if (ask.state === "open") {
-        openAsks.set(ask.id, ask);
-      }
-    }
-    return [...openAsks.values()].filter((ask) => isInBlock(ask.anchor, blockFilterId));
-  }, [answeredAsks.asks, blockFilterId, inboxOpenAsks]);
+  // The open asks, from the owner's own list (`useAnsweredAsks`), which the margin reads already:
+  // every open ask of a document, and of an open issue, in the Inbox's order (`inInboxOrder`), as
+  // the Inbox listed them here before; and of a closed issue, of which the Inbox lists none, only
+  // the open asks anchored to the visible document, in the list's own order. The "Needs you"
+  // cards are drawn in this order (`CommentsTab.tsx`), not by where their anchors stand.
+  const everyOpenAsk = owner?.kind === "document" || issueClosed === false;
+  const needsYou = useMemo<Ask[]>(() => {
+    const shown = (ask: Ask) => ask.state === "open" && isInBlock(ask.anchor, blockFilterId);
+    return everyOpenAsk
+      ? inInboxOrder(answeredAsks.all.filter(shown), comments.data ?? [])
+      : answeredAsks.asks.filter(shown);
+  }, [answeredAsks.all, answeredAsks.asks, blockFilterId, comments.data, everyOpenAsk]);
   const openAskCount = needsYou.length;
   const anchoredAsks = useMemo(
     () =>
@@ -636,7 +662,7 @@ export function useMarginItems(
   return {
     actionFailure,
     answeredAsksPending: answeredAsks.pending,
-    asksPending: asks.isPending,
+    asksPending: answeredAsks.pending,
     commentsError: comments.isError,
     commentsPending: comments.isPending,
     commentRecords: comments.data ?? [],

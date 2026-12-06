@@ -3,12 +3,7 @@ import { type ReactNode, useContext, useState, useSyncExternalStore } from "reac
 import { Link, useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
-import {
-  inboxQuery,
-  prioritySummaryQuery,
-  projectsQuery,
-  userAgentStateQuery,
-} from "../../api/queries";
+import { prioritySummaryQuery, projectsQuery, userAgentStateQuery } from "../../api/queries";
 import type { AuthenticatedUser } from "../../api/types";
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { PinButton } from "../../components/PinButton";
@@ -183,7 +178,9 @@ export function Sidebar({
   user: AuthenticatedUser;
 }): ReactNode {
   const location = useLocation();
-  const inbox = useQuery(inboxQuery());
+  // The navigation waits on its own two lists alone. The Inbox number is a count read
+  // (`useInboxCount`), drawn once it answers, and no gate below waits on it: a count read that
+  // fails, as one from a server built before it answers 404, hides no navigation.
   const pinned = useQuery({
     queryKey: ["issues", "pinned"],
     queryFn: () => api.listIssues({ pinned: true }),
@@ -236,7 +233,7 @@ export function Sidebar({
       </button>
     );
 
-  if (inbox.isPending || pinned.isPending || projects.isPending) {
+  if (pinned.isPending || projects.isPending) {
     return (
       <>
         {hideControl}
@@ -244,7 +241,7 @@ export function Sidebar({
       </>
     );
   }
-  if (inbox.isError || pinned.isError || projects.isError) {
+  if (pinned.isError || projects.isError) {
     return (
       <>
         {hideControl}

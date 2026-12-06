@@ -29,7 +29,7 @@ import {
   isCapExceeded,
   isDecisionBlockInBody,
 } from "../../api/client";
-import type { Agent, AskUrgency } from "../../api/types";
+import type { AskUrgency } from "../../api/types";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -62,6 +62,7 @@ import {
 } from "../artifacts/ArtifactUpload";
 import { useComposerRegistry } from "../margin/margin-context";
 import { type AgentText, useAgentText } from "../refs/AgentName";
+import { type AgentRow, addressNames, useAgentRows, useAgentStates } from "../refs/agent-registry";
 import { type MentionOption, mentionOptions } from "../refs/party-options";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
@@ -90,6 +91,7 @@ import {
 import { ComposerReplyRow } from "./ComposerReplyRow";
 import { ComposerOutlineUploadStatus, ComposerSendState } from "./ComposerSendState";
 import {
+  effectiveTargetsOf,
   oneOrMany,
   resolveOutbound,
   resolveOutboundDelivery,
@@ -166,7 +168,6 @@ import {
   unedited,
 } from "./send-request";
 import { useUnsentDrafts } from "./unsent-drafts";
-import { useAgents } from "./useAgents";
 import { useComposerEscape } from "./useComposerEscape";
 import { useComposerFocus } from "./useComposerFocus";
 import { createDiscard, useComposerMoves } from "./useComposerMoves";
@@ -623,7 +624,10 @@ export interface HostDraft {
 }
 
 interface MentionComposerProps {
-  readonly agents?: readonly Agent[];
+  /** The registry rows the delivery-mode check reads, where the host already holds them; else the
+   *  composer reads them itself (`composerReadsAgents`): the state rows of the parties the draft
+   *  names or the thread delivers to, and the full list while its picker is open. */
+  readonly agents?: readonly AgentRow[];
   /** How the quote of the post a reply answers names its author: `live`, as everywhere, or
    *  `cache`, from the registry the cache already holds, which starts no agents read when the
    *  composer draws (`ReplyQuote`). */
@@ -925,12 +929,7 @@ export function MentionComposer({
   // and a refusal about the old mark says nothing about the new one. A quote anchor (a closed
   // issue's document) has no mark.
   const [kindRefusal, setKindRefusal] = useState<KindRefusal>();
-  const live = useAgents(composerReadsAgents(suppliedAgents, owner), pickerOpen);
-  const agents = suppliedAgents ?? live.agents;
   const text = useAgentText();
-  // Only for the delivery mode each addressed session advertises (`targetOptions`): the rows a
-  // pick offers are the picker's own read (`useRefPicker`).
-  const options = useMemo(() => mentionOptions(agents, text), [agents, text]);
   const compact = inline || edit !== undefined;
   /** Drawn as the issue page's box at the foot of its outline (`OutlineLook`). */
   const outlined = outline !== undefined;
@@ -1120,6 +1119,19 @@ export function MentionComposer({
   const preparedParties = preparedComment?.parties;
   const sendParties = useMemo(() => preparedParties ?? draftParties(body), [body, preparedParties]);
   const preparedBody = preparedComment?.body ?? body;
+  // The rows of the parties this send reaches, for the delivery mode each advertises
+  // (`targetOptions`), which the notices below judge whenever the composer is mounted: their
+  // state rows, which the page's registry read names while it is, and, while its picker is open,
+  // the full list, which this composer then reads as a reader of every session and every state
+  // row comes from. The rows a pick offers are the picker's own read (`useRefPicker`).
+  const readsAgents = composerReadsAgents(suppliedAgents, owner);
+  useAgentRows(readsAgents && pickerOpen);
+  const parties = useAgentStates(
+    addressNames(effectiveTargetsOf(owner, replyTo, sendParties)),
+    readsAgents
+  );
+  const agents = suppliedAgents ?? parties.agents;
+  const options = useMemo(() => mentionOptions(agents, text), [agents, text]);
   const { targetOptions, plainMode } = resolvePlainDelivery(owner, replyTo, sendParties, options);
   /** The send as the composer's own state addresses and shapes it (`composeRequest`). */
   const composedRequest = (sentBody = body, sentReplacement = replacement) =>

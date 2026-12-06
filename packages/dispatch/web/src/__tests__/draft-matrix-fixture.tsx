@@ -47,6 +47,7 @@ import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
 import { writesOf } from "../features/writes/write-store";
+import { statesOf } from "./agent-states";
 import { commentDeliveryFields } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { graphNode } from "./graph-fixture";
@@ -235,7 +236,10 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
       if (found === undefined) throw new ApiError(404, { error: `no handoff ${id}` });
       return found;
     }),
+    // The listener the fixture lists, as both registry reads answer it: the full list a picker
+    // reads while open, and the states of the sessions and roles a page draws.
     spyOn(api, "listAgents").mockImplementation(async () => lists.agents ?? []),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf(() => lists.agents ?? [])),
     spyOn(api, "commentBlocks").mockImplementation(async (id) => ({
       blocks: [],
       indexed: false,

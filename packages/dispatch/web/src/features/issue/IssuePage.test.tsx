@@ -11,6 +11,7 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
+import { statesOf } from "../../__tests__/agent-states";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
 import {
@@ -234,6 +235,7 @@ function stubIssuePage(
   const originalGetInbox = api.getInbox;
   const originalGetMyState = api.getMyState;
   const originalListAgents = api.listAgents;
+  const originalListAgentStates = api.listAgentStates;
   const originalGetIssueSubscribers = api.getIssueSubscribers;
   const originalListProjects = api.listProjects;
   stubbedIssue = nextIssue;
@@ -249,6 +251,8 @@ function stubIssuePage(
   api.listIssueMessages = async () => [];
   api.listHandoffs = async () => [];
   api.listAgents = async () => agents;
+  // The names the page draws read their state rows from the same listener.
+  api.listAgentStates = statesOf(agents);
   api.getIssueSubscribers = async () => subscribers;
   // The header reads the shared project list to learn which design-gate steps the project
   // gates; a list without this issue's project gates nothing, which is the one chip these
@@ -265,6 +269,7 @@ function stubIssuePage(
     api.listIssueMessages = originalListIssueMessages;
     api.listHandoffs = originalListHandoffs;
     api.listAgents = originalListAgents;
+    api.listAgentStates = originalListAgentStates;
     api.getIssueSubscribers = originalGetIssueSubscribers;
     api.listProjects = originalListProjects;
     stubbedIssue = issue;

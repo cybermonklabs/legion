@@ -6,6 +6,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { statesOf } from "../../__tests__/agent-states";
 import {
   endAsAReload,
   newQueryClient,
@@ -154,6 +155,27 @@ function renderPage(
 ) {
   client.setQueryData(["whoami"], { kind: "user", login: READER });
   return { client, ...drawBoxPage(client, reads, place, root) };
+}
+
+/** The listener lists `agents` from now on, as both registry reads answer (`answerBoxReads`):
+ *  the cached full list is set to it, and each chunk of the page's states the client holds takes
+ *  the listener's answer for its sessions and roles, as the shell poller's next poll of the page's
+ *  set would give it. */
+async function listen(client: QueryClient, agents: readonly Agent[]): Promise<void> {
+  const answer = statesOf([...agents]);
+  (api.listAgents as unknown as Mock<typeof api.listAgents>).mockResolvedValue([...agents]);
+  (api.listAgentStates as unknown as Mock<typeof api.listAgentStates>).mockImplementation(answer);
+  await act(async () => {
+    client.setQueryData(["agents"], agents);
+    for (const query of client.getQueryCache().findAll({ queryKey: ["agent-states"] })) {
+      const [, values] = query.queryKey as [string, readonly string[]];
+      const named = (prefix: string) =>
+        values
+          .filter((value) => value.startsWith(prefix))
+          .map((value) => value.slice(prefix.length));
+      client.setQueryData(query.queryKey, await answer(named("session:"), named("role:")));
+    }
+  });
 }
 
 /** Holds the page's frames: each `requestAnimationFrame` callback waits until `run`, which runs
@@ -2152,18 +2174,20 @@ test("the target line names an agent's state mark in the page's words, in each s
     ["unresponsive", [plannerAgent({ state: "unresponsive" })]],
     ["not-running", []],
   ] as const) {
-    act(() => page.client.setQueryData(["agents"], agents));
+    await listen(page.client, agents);
     named[state] = await markIn(state);
   }
-  (api.listAgents as unknown as Mock<typeof api.listAgents>).mockRejectedValue(
+  (api.listAgentStates as unknown as Mock<typeof api.listAgentStates>).mockRejectedValue(
     new ApiError(502, { code: "ENVOY_UNREACHABLE", error: "Envoy listener unreachable" })
   );
-  await act(() => page.client.refetchQueries({ queryKey: ["agents"] }));
+  await act(() => page.client.refetchQueries({ queryKey: ["agent-states"] }));
   named.unknown = await markIn("unknown");
   const { agent_running, agent_seen, agent_unresponsive_note } = CONTROL_LABELS;
   expect(named).toEqual({
     "not-running": CONTROL_LABELS.not_running,
-    running: `${agent_running}${agent_seen}${JUST_NOW}`,
+    // The target line draws its agent from the page's states read, which gives a live session
+    // no seen time (R6); an unresponsive one keeps its own.
+    running: agent_running,
     unknown: CONTROL_LABELS.unchecked,
     unresponsive: `${CONTROL_LABELS.unresponsive}${agent_seen}${JUST_NOW}${agent_unresponsive_note}`,
   });
@@ -3015,7 +3039,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   const { delivery } = COMPOSER_ANSWER_WORDS;
   page = renderPage();
   const advertises = (capabilities: string[]) =>
-    act(() => page.client.setQueryData(["agents"], [plannerAgent({ capabilities })]));
+    listen(page.client, [plannerAgent({ capabilities })]);
   await advertises(["aside"]);
   await user.click(writeField());
   await user.paste(`${PLANNER_SEED} status please`);
@@ -3045,12 +3069,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   // knows; and one of each, a cause of each kind.
   page = renderPage();
   const bothAdvertise = (planner: string[], builder: string[]) =>
-    act(() =>
-      page.client.setQueryData(
-        ["agents"],
-        [plannerAgent({ capabilities: planner }), builderAgent(builder)]
-      )
-    );
+    listen(page.client, [plannerAgent({ capabilities: planner }), builderAgent(builder)]);
   const both = `Planner${COMPOSER_ANSWER_WORDS.titles_joiner}Builder`;
   await bothAdvertise(["aside"], ["aside"]);
   await user.click(writeField());
@@ -3370,8 +3389,8 @@ async function offeredModeWarnings(): Promise<string[]> {
     const page = renderPage({}, messageOutline());
     act(() => {
       page.client.setQueryData(["issue-messages", KEY], [plannerThread()]);
-      page.client.setQueryData(["agents"], agents);
     });
+    await listen(page.client, agents);
     if (reply) {
       await page.press(user, "message-1", "r");
       await waitFor(() => expect(writeField()).toHaveFocus());

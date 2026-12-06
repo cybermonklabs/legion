@@ -1702,7 +1702,8 @@ test("at a desktop width, another comment's Reply redirects onto the one whose r
 // A comment's Reply prefills its mention as the mention picker names the session
 // (`useAgentText().sessionText`): the link's words are its registry title, else the shortened
 // `session:<id>` the picker shows, and its address names the session whole whatever the words
-// read.
+// read. The registry title is the one the page's states read gives for a session the page draws:
+// comment B's author, drawn once its thread is open.
 test("a comment's Reply names its session author's mention as the picker does", async () => {
   const user = userEvent.setup();
   const untitled = "01234567-89ab-7def-8000-000000000001";
@@ -1737,7 +1738,6 @@ test("a comment's Reply names its session author's mention as the picker does", 
 
   try {
     await screen.findByText("Comment B");
-    await waitFor(() => expect(queryClient.getQueryData(["agents"])).toBeDefined());
     const composer = screen.getByRole("form", { name: "Comment composer" });
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await user.click(within(turn("comment-a")).getByRole("button", { name: "Reply" }));
@@ -1745,6 +1745,12 @@ test("a comment's Reply names its session author's mention as the picker does", 
       expect(field.value).toBe(`[@session:01234567…](dispatch://agent/${untitled}) `)
     );
     await user.click(within(composer).getByRole("button", { name: "Cancel reply" }));
+    await user.click(within(turn("comment-b")).getByRole("button", { name: "Expand thread" }));
+    await waitFor(() =>
+      expect(
+        turn("comment-b").querySelector('[data-agent-name="planner-session"]')?.textContent
+      ).toBe("Planner")
+    );
     await user.click(within(turn("comment-b")).getByRole("button", { name: "Reply" }));
     await waitFor(() => expect(field.value).toBe("[@Planner](dispatch://agent/planner-session) "));
   } finally {

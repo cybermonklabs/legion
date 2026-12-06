@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { statesOf } from "../../__tests__/agent-states";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import type { Agent, IssueCollaboratorAgent, IssueCollaborators } from "../../api/types";
@@ -67,6 +68,8 @@ function renderTab(
 ) {
   const read = spyOn(api, "getIssueCollaborators").mockResolvedValue(collaborators);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([...agents]);
+  // Each row names its session through `AgentName`, which reads its state row.
+  const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([...agents]));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tab = <CollaboratorsTab issueKey="CORE-1" />;
   const view = render(
@@ -82,6 +85,7 @@ function renderTab(
       view.unmount();
       read.mockRestore();
       listAgents.mockRestore();
+      states.mockRestore();
     },
   };
 }

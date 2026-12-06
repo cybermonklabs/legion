@@ -560,15 +560,14 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
     state: "answered",
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], [unanchoredAsk]);
-  queryClient.setQueryData(["asks", issue.key], []);
+  // The margin's open asks are its issue's own (`["asks", key]`), every open one of an open issue,
+  // anchored or not. The answer refetches the issue and its asks; the issue's list answers the ask
+  // as answered by then, so it is no longer open there.
+  queryClient.setQueryData(["asks", issue.key], [askRow(unanchoredAsk)]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
-  // The answer refetches the issue, its asks and the inbox. The inbox lists open asks, and this
-  // one has just been answered, so it is no longer in it.
   const getAsk = answerAskThreads(unanchoredAsk);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const answerAsk = spyOn(api, "answerAsk").mockResolvedValue(answeredAsk);
   const view = render(
@@ -610,7 +609,6 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
     answerAsk.mockRestore();
     getAsk.mockRestore();
     getIssue.mockRestore();
-    getInbox.mockRestore();
     listIssueAsks.mockRestore();
   }
 });
@@ -618,8 +616,8 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
 // Dispatch refuses a person's Approve when the document breaks the form of The Spec. The card in
 // the issue page's Needs you shows that refusal, picks Request changes with the reason Dispatch
 // wrote for the author, and gives the focus back to Answer, so one more press sends the findings.
-// The answer takes the ask's row out of the Inbox read while it is out, and the refusal puts the
-// row back, which draws the card again: the refusal, the pick and the focus survive that redraw.
+// The margin draws the card from the issue's own ask list, which the answer leaves as it was, so
+// the refusal, the pick and the focus are drawn on the card the reader answered in.
 test("Margin's Needs you card keeps Dispatch's form refusal of Approve through its redraw, with Request changes picked and the reason filled", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
@@ -636,15 +634,13 @@ test("Margin's Needs you card keeps Dispatch's form refusal of Approve through i
     question: "Approve spec.md (version 12)?",
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], [approval]);
-  queryClient.setQueryData(["asks", issue.key], []);
+  queryClient.setQueryData(["asks", issue.key], [askRow(approval)]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const getAsk = answerAskThreads(approval);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  // The refusal reads the Inbox again, and the request is still open in it.
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([approval]);
-  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+  // The refusal reads the issue's asks again, and the request is still open in them.
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([askRow(approval)]);
   const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(specFormRefusal());
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
@@ -682,7 +678,6 @@ test("Margin's Needs you card keeps Dispatch's form refusal of Approve through i
     answerAsk.mockRestore();
     getAsk.mockRestore();
     getIssue.mockRestore();
-    getInbox.mockRestore();
     listIssueAsks.mockRestore();
   }
 });

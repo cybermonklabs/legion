@@ -394,12 +394,14 @@ export function IssueBoard({
 }): ReactNode {
   const queryClient = useQueryClient();
   const openedLabels = useOpenedGroups();
-  const filters = useIssueFilters();
+  // Every issue of the project, whatever the labels pick: the issues the Unclaimed filter judges
+  // are among them, so the filters name each one's claim holder.
+  const allIssues = useQuery(projectIssuesQuery(project, []));
+  const filters = useIssueFilters(allIssues.data);
   const { activeFilterCount, activeFilters, labels, matches, setLabels } = filters;
   // The same query-key pair the List keeps: the plain project list, or the server-filtered
   // list while labels are active - shared keys, shared caches.
   const queryKey = projectIssuesQueryKey(project, labels);
-  const allIssues = useQuery(projectIssuesQuery(project, []));
   const labelledIssues = useQuery({
     ...projectIssuesQuery(project, labels),
     enabled: labels.length > 0,

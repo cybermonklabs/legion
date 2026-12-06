@@ -1,0 +1,400 @@
+import { expect, jest, spyOn, test } from "bun:test";
+import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { MemoryRouter, type NavigateFunction, Route, Routes, useNavigate } from "react-router-dom";
+
+import { statesOf } from "../../__tests__/agent-states";
+import { realClock, tick } from "../../__tests__/fake-clock";
+import { ApiError, api } from "../../api/client";
+import type { Agent, AgentStateRow } from "../../api/types";
+import {
+  AGENT_REGISTRY_POLL_MS,
+  AgentRegistryPoller,
+  useAgentRegistry,
+  useAgentRows,
+} from "./agent-registry";
+import { roleHolders } from "./role-holders";
+
+/**
+ * The registry poller's state table (`agent-registry.ts`), one row each: which read the page sends,
+ * with which names, and where each reader's states come from. Each row runs on the fake clock with
+ * TanStack taking the run for a browser, which the test preload does not (it imports TanStack
+ * before it registers happy-dom, so TanStack would schedule no poll at all).
+ */
+
+const NOW = Date.parse("2026-12-06T12:00:00Z");
+
+/** A session as the full list lists it. */
+function session(sessionId: string, overrides: Partial<Agent> = {}): Agent {
+  return {
+    capabilities: ["steer"],
+    dir: "/w",
+    host: "host",
+    last_activity: null,
+    last_seen: NOW - 3 * 60_000,
+    machine_id: "host",
+    open_asks: 0,
+    roles: [],
+    session_id: sessionId,
+    state: "live",
+    title: `Title of ${sessionId}`,
+    ...overrides,
+  };
+}
+
+/** One states read the page sent: what it named, and when. */
+interface StatesRead {
+  readonly at: number;
+  readonly roles: readonly string[];
+  readonly sessions: readonly string[];
+}
+
+/** A reader of the sessions and roles it names, drawing what its registry says of each session. */
+function Reader({
+  name,
+  roles = [],
+  sessions = [],
+  shown = sessions,
+}: {
+  readonly name: string;
+  readonly roles?: readonly string[];
+  readonly sessions?: readonly string[];
+  /** The sessions it draws the state of, which it need not name itself. */
+  readonly shown?: readonly string[];
+}): ReactNode {
+  const registry = useAgentRegistry({ roles, sessions });
+  return (
+    <p data-testid={name}>
+      {shown.map((id) => `${id}:${registry.state(id)}:${registry.lastSeen(id) ?? "-"}`).join(" ")}
+    </p>
+  );
+}
+
+/** A reader of every session, while mounted. */
+function FullReader(): ReactNode {
+  useAgentRows();
+  return null;
+}
+
+/** The page's own navigation, for the rows that move it to another route. */
+let navigateTo: NavigateFunction | undefined;
+function Navigator(): ReactNode {
+  navigateTo = useNavigate();
+  return null;
+}
+
+/** Mounts `children` beside the shell's poller on a fake clock, with the listener listing
+ *  `listed()` at each read; `fail` makes the states reads it names fail. */
+function page(listed: () => readonly Agent[]) {
+  const wasServer = environmentManager.isServer();
+  environmentManager.setIsServer(() => false);
+  jest.useFakeTimers();
+  jest.setSystemTime(NOW);
+  const reads: StatesRead[] = [];
+  let failure: Error | undefined;
+  const answer = statesOf(listed);
+  const states = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
+    reads.push({ at: Date.now() - NOW, roles: [...roles], sessions: [...sessions] });
+    if (failure !== undefined) throw failure;
+    return answer(sessions, roles);
+  });
+  const fullReads: number[] = [];
+  const full = spyOn(api, "listAgents").mockImplementation(async () => {
+    fullReads.push(Date.now() - NOW);
+    return [...listed()];
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const tree = (children: ReactNode) => (
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={client}>
+        <Navigator />
+        <AgentRegistryPoller />
+        {children}
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(tree(null));
+  return {
+    client,
+    failWith(error: Error | undefined) {
+      failure = error;
+    },
+    fullReads,
+    reads,
+    states,
+    async show(children: ReactNode) {
+      view.rerender(tree(children));
+      await tick(0);
+    },
+    end() {
+      view.unmount();
+      realClock();
+      environmentManager.setIsServer(() => wasServer);
+      states.mockRestore();
+      full.mockRestore();
+      client.clear();
+      navigateTo = undefined;
+    },
+  };
+}
+
+const text = (name: string) => screen.getByTestId(name).textContent;
+
+test("a states reader mounts: its chunk is read once, then polled each 15 s", async () => {
+  const listed = [session("s-1")];
+  const view = page(() => listed);
+  try {
+    await view.show(<Reader name="a" sessions={["s-1"]} />);
+    expect(view.reads).toEqual([{ at: expect.any(Number), roles: [], sessions: ["s-1"] }]);
+    expect(text("a")).toBe("s-1:running:-");
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"], ["s-1"]]);
+    expect((view.reads[1]?.at ?? 0) - (view.reads[0]?.at ?? 0)).toBeGreaterThanOrEqual(
+      AGENT_REGISTRY_POLL_MS
+    );
+    expect(view.fullReads).toEqual([]);
+  } finally {
+    view.end();
+  }
+});
+
+test("a second reader names another id: only the last chunk's request changes, the first id first", async () => {
+  const listed = [session("s-1"), session("s-2")];
+  const view = page(() => listed);
+  try {
+    await view.show(<Reader name="a" sessions={["s-1"]} />);
+    await view.show(
+      <>
+        <Reader name="a" sessions={["s-1"]} />
+        <Reader name="b" sessions={["s-2"]} />
+      </>
+    );
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"], ["s-1", "s-2"]]);
+    expect(text("b")).toBe("s-2:running:-");
+    // The old request is no longer polled: only the chunk the page reads now is.
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([
+      ["s-1"],
+      ["s-1", "s-2"],
+      ["s-1", "s-2"],
+    ]);
+  } finally {
+    view.end();
+  }
+});
+
+test("a role reference names the role alone, and its holder comes from roleHolders over the chunk's rows", async () => {
+  let listed = [session("s-1", { roles: ["implementer"] }), session("s-2")];
+  const view = page(() => listed);
+  function RoleReader(): ReactNode {
+    const registry = useAgentRegistry({ roles: ["implementer"] });
+    const holder = roleHolders(registry.rows ?? []).get("implementer");
+    return <p data-testid="role">{holder === undefined ? "nobody" : holder.session_id}</p>;
+  }
+  try {
+    await view.show(<RoleReader />);
+    expect(view.reads).toEqual([{ at: expect.any(Number), roles: ["implementer"], sessions: [] }]);
+    expect(text("role")).toBe("s-1");
+    // Another session takes the role up: the next poll of the same request follows it.
+    listed = [session("s-1"), session("s-2", { roles: ["implementer"] })];
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.at(-1)?.roles).toEqual(["implementer"]);
+    expect(view.reads.at(-1)?.sessions).toEqual([]);
+    expect(text("role")).toBe("s-2");
+  } finally {
+    view.end();
+  }
+});
+
+test("a reader unmounts: the set keeps its id until a route change", async () => {
+  const listed = [session("s-1"), session("s-2")];
+  const view = page(() => listed);
+  try {
+    await view.show(
+      <>
+        <Reader name="a" sessions={["s-1"]} />
+        <Reader name="b" sessions={["s-2"]} />
+      </>
+    );
+    expect(view.reads.at(-1)?.sessions).toEqual(["s-1", "s-2"]);
+    const before = view.reads.length;
+    // The second reader scrolls out: nothing new is read, and the poll still names it.
+    await view.show(<Reader name="a" sessions={["s-1"]} />);
+    expect(view.reads).toHaveLength(before);
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.at(-1)?.sessions).toEqual(["s-1", "s-2"]);
+    // It scrolls back in: the request is the same, so nothing is read before the next poll.
+    const polled = view.reads.length;
+    await view.show(
+      <>
+        <Reader name="a" sessions={["s-1"]} />
+        <Reader name="b" sessions={["s-2"]} />
+      </>
+    );
+    expect(view.reads).toHaveLength(polled);
+    expect(text("b")).toBe("s-2:running:-");
+  } finally {
+    view.end();
+  }
+});
+
+test("the route changes: the set starts again from the names the page draws now", async () => {
+  const listed = [session("s-1"), session("s-2"), session("s-3")];
+  const view = page(() => listed);
+  try {
+    // A name the shell draws on every page, and each page's own.
+    await view.show(
+      <>
+        <Reader name="a" sessions={["s-1"]} />
+        <Routes>
+          <Route element={<Reader name="b" sessions={["s-2"]} />} path="/issues/CORE-1" />
+          <Route element={<Reader name="c" sessions={["s-3"]} />} path="/issues/CORE-2" />
+        </Routes>
+      </>
+    );
+    expect(view.reads.at(-1)?.sessions).toEqual(["s-1", "s-2"]);
+    // Another page: the shell's name stays, the first page's goes, the second page's comes.
+    await act(async () => {
+      await navigateTo?.("/issues/CORE-2");
+    });
+    await tick(0);
+    expect(text("c")).toBe("s-3:running:-");
+    expect(view.reads.at(-1)?.sessions).toEqual(["s-1", "s-3"]);
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.at(-1)?.sessions).toEqual(["s-1", "s-3"]);
+  } finally {
+    view.end();
+  }
+});
+
+test("101 ids are read in two chunks: the first of 100, the second of one", async () => {
+  const ids = Array.from({ length: 101 }, (_, index) => `s-${String(index).padStart(3, "0")}`);
+  const listed = ids.map((id) => session(id));
+  const view = page(() => listed);
+  try {
+    await view.show(<Reader name="all" sessions={ids} shown={["s-000", "s-100"]} />);
+    expect(view.reads.map(({ sessions }) => sessions.length)).toEqual([100, 1]);
+    expect(view.reads[0]?.sessions).toEqual(ids.slice(0, 100));
+    expect(view.reads[1]?.sessions).toEqual(["s-100"]);
+    expect(text("all")).toBe("s-000:running:- s-100:running:-");
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.slice(2).map(({ sessions }) => sessions.length)).toEqual([100, 1]);
+  } finally {
+    view.end();
+  }
+});
+
+test("a full-list reader mounts: the full list is polled, no chunk is, and every state reads from it; it unmounts: the chunks are polled again and the full list is not", async () => {
+  let listed = [session("s-1"), session("s-2")];
+  const view = page(() => listed);
+  try {
+    await view.show(<Reader name="a" sessions={["s-1"]} />);
+    expect(view.reads).toHaveLength(1);
+    expect(text("a")).toBe("s-1:running:-");
+
+    await view.show(
+      <>
+        <Reader name="a" sessions={["s-1"]} />
+        <FullReader />
+      </>
+    );
+    expect(view.fullReads).toHaveLength(1);
+    // The full list keeps a live session's seen time, so the reader draws it from there.
+    expect(text("a")).toBe(`s-1:running:${NOW - 3 * 60_000}`);
+    // The session leaves while the full list is read: the reader learns it from the full list.
+    listed = [session("s-2")];
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.fullReads).toHaveLength(2);
+    expect(view.reads).toHaveLength(1);
+    expect(text("a")).toBe("s-1:not-running:-");
+    await tick(2 * AGENT_REGISTRY_POLL_MS);
+    expect(view.fullReads).toHaveLength(4);
+    expect(view.reads).toHaveLength(1);
+
+    // The full-list reader goes: the chunk is read again, then polled, and the full list is not.
+    await view.show(<Reader name="a" sessions={["s-1"]} />);
+    expect(view.reads).toHaveLength(2);
+    expect(text("a")).toBe("s-1:not-running:-");
+    await tick(2 * AGENT_REGISTRY_POLL_MS);
+    expect(view.reads).toHaveLength(4);
+    expect(view.fullReads).toHaveLength(4);
+  } finally {
+    view.end();
+  }
+});
+
+test("a chunk's read fails: that chunk's states are unknown, and its failure is kept until it reads again", async () => {
+  const listed = [session("s-1")];
+  const view = page(() => listed);
+  function Failure(): ReactNode {
+    const registry = useAgentRegistry({ sessions: ["s-1"] });
+    return (
+      <p data-testid="failure">
+        {registry.refilling ? "refilling" : registry.isError ? "unreachable" : "listed"}
+      </p>
+    );
+  }
+  try {
+    await view.show(
+      <>
+        <Reader name="a" sessions={["s-1"]} />
+        <Failure />
+      </>
+    );
+    expect(text("a")).toBe("s-1:running:-");
+    view.failWith(
+      new ApiError(503, { code: "ENVOY_REFILLING", error: "The agent list is refilling." })
+    );
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(text("a")).toBe("s-1:unknown:-");
+    expect(text("failure")).toBe("refilling");
+    // A later read goes out and is not answered yet: the failure stands while it is out.
+    view.failWith(undefined);
+    const held = Promise.withResolvers<AgentStateRow[]>();
+    view.states.mockImplementation(() => held.promise);
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(text("a")).toBe("s-1:unknown:-");
+    expect(text("failure")).toBe("refilling");
+    // A reader that mounts now names the same reason.
+    await view.show(
+      <>
+        <Reader name="a" sessions={["s-1"]} />
+        <Failure />
+        <Reader name="late" sessions={["s-1"]} />
+      </>
+    );
+    expect(text("late")).toBe("s-1:unknown:-");
+    // That read succeeds, and ends it.
+    await act(async () => {
+      held.resolve(await statesOf(listed)(["s-1"], []));
+    });
+    await tick(0);
+    expect(text("a")).toBe("s-1:running:-");
+    expect(text("failure")).toBe("listed");
+  } finally {
+    view.end();
+  }
+});
+
+test("a live row's lastSeen is undefined from a chunk and the row's last_seen from the full list; an unresponsive row's is its last_seen from either", async () => {
+  const seen = NOW - 20 * 60_000;
+  const listed = [
+    session("s-live"),
+    session("s-stalled", { last_seen: seen, state: "unresponsive" }),
+  ];
+  const view = page(() => listed);
+  try {
+    await view.show(<Reader name="a" sessions={["s-live", "s-stalled"]} />);
+    expect(text("a")).toBe(`s-live:running:- s-stalled:unresponsive:${seen}`);
+    await view.show(
+      <>
+        <Reader name="a" sessions={["s-live", "s-stalled"]} />
+        <FullReader />
+      </>
+    );
+    expect(text("a")).toBe(`s-live:running:${NOW - 3 * 60_000} s-stalled:unresponsive:${seen}`);
+  } finally {
+    view.end();
+  }
+});

@@ -491,6 +491,34 @@ of a build in those logs; `fleet_since`, the start of a look's three hours; and
 `fleet_waits`, the line that ends a look still waiting for the fleet's three hours (exit 3).
 `with-harness.sh` is no driver and sources none of it.
 
+`e2e/acceptance/count-filters.ts` is the driver of the check `c-count-filters`: on a running server, it holds each count read of the Inbox to the web app's own rules over the same caller's `GET /api/v1/inbox` rows, for two people, P and Q.
+The count reads are `GET /api/v1/me/asks/waiting-count`, `GET /api/v1/projects/{key}/asks/waiting-count` and `GET /api/v1/me/asks/by-session`, beside the unread count the Inbox number adds (`GET /api/v1/me/replies?kind=reply,agent&limit=1`, as `myRepliesCountQuery` reads it).
+The rules are the ones the pages apply, imported from `web/src`: `waitingOnYou` (`features/inbox/BlockedOnYou.tsx`), `tallyBySession` (`features/agents/ask-tally.ts`) and `sessionIssueKeys` (`features/agents/agent-search.ts`).
+It signs P and Q in through the dev sign-in route, reads their logins from `/auth/whoami`, and, as the bearer, creates two public projects of its own, Y and X, each with P as its default assignee, so P owns both (the projects table's trigger `projects_owner_from_default`) and Q owns neither.
+In Y it seeds an open ask waiting on P and one waiting on Q, each by a session; an answered ask; the closed issue's ask, open until its issue closes and withdrawn by the close, since no route leaves an ask open on a closed issue; an open ask whose turn is a session's; and, for each person, one unread thread and one dismissed thread.
+In X it seeds an open ask waiting on P and one waiting on Q through its issue's assignee, each by a session.
+It writes all of it while X is public, since the bearer acts for no person and sees no private project that does not list it.
+No route writes a project's visibility or its access list, so it then makes X private and lists P on it in one transaction on `DATABASE_URL`, with the statement `access.SetVisibility` makes and the row `access.AddPrincipal` writes, and reads X back: unless X is private, P owns it and is listed, and Q is neither, it prints `FAIL: seed X: <observed>` and exits 1.
+As each person it then reads `GET /api/v1/inbox`, alone and with `?project=` of each project, `GET /api/v1/me/replies?kind=reply,agent` with `limit=1` and without, the three count reads, and `GET /api/v2/projects/{key}/issues` of each project.
+Before any assertion it prints one `RECORD:` line saying whether Q's `GET /api/v1/inbox` lists an ask of X, with the request and the answer's rows of X, and every line it prints names the two people by letter alone.
+Each passing check then prints `PASS: <step> <what>`, and the first failure prints `FAIL: <step> <what>: <observed>` and exits 1, for the three steps of the check:
+
+- `1`: each count read that answers equals the rules over that caller's Inbox rows (of that project, for a project's count), and each unread count equals the total of that caller's whole read of `/api/v1/me/replies`.
+
+- `2`: the answered ask, the closed issue's ask and the dismissed threads count nowhere.
+
+- `3`: Q's read of X's count answers the status and the code Q's read of X's issues answers.
+
+A seed it cannot write, or one that would prove nothing (an ask that does not read as the check needs it, a thread that was never unread), prints `FAIL: seed <what>: <observed>` and exits 1 before the `RECORD:` line.
+Its inputs are `DISPATCH_URL`, the bearer (`DISPATCH_TOKEN`, or `DISPATCH_TOKEN_FILE`, a file holding one, which it never prints), `DATABASE_URL` (the database that server serves) and `DEV_SIGNIN_P` and `DEV_SIGNIN_Q`, the two logins the server's dev sign-in route signs in; an unset one exits 2.
+Its projects and sessions are named after the moment it starts, so a second run beside the first writes its own, and it removes nothing: a private project changes what every reader of that server reads, so it runs against an instance of its own.
+Against `bun run dispatch:local`, from this package, with the URL and the database it prints:
+
+```bash
+DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token DATABASE_URL=<the database it prints> \
+  DEV_SIGNIN_P=alice DEV_SIGNIN_Q=bob bun e2e/acceptance/count-filters.ts
+```
+
 `e2e/acceptance/outside-path-reach.sh` is the driver of the check `c-outside-path-reach`: it
 measures which of our listed addresses a machine reaches over the path given to a person from
 outside. What it measures is TCP connects from the machine it runs on to the listed addresses and
