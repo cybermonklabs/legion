@@ -3066,7 +3066,7 @@
         "a write its document let finish as it went holds no later load open, and the new document's read does": 4.85
       },
       "typed-block-content-rule.e2e.ts": {
-        "an ask holding a heading, pasted as plain text, keeps every word as its lines @pr": 2.21,
+        "an ask holding a heading, pasted as plain text, keeps every word as its lines": 2.21,
         "an ask with a paragraph after its options, pasted as plain text, keeps every line": 2.48,
         "an unknown typed block pasted as plain text keeps every word as its lines": 2.41
       },
