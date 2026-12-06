@@ -43,10 +43,10 @@ func OpenLatestMigratedTestStore(t *testing.T) *Store {
 }
 
 // The question-map revisions migration creates four new tables, their indexes, plpgsql functions
-// and triggers on ten existing tables, and reads or rewrites no stored row. With TableLimit at
-// one byte, every touched existing table is above the limit, yet the census admits the migration
-// by its statement kinds and counts 0; adding one DML statement (`insert … select` from asks)
-// voids the exemption and is refused on size.
+// and triggers on nine existing tables, replaces the body of one plpgsql function, and reads or
+// rewrites no stored row. With TableLimit at one byte, every touched existing table is above the
+// limit, yet the census admits the migration by its statement kinds and counts 0; adding one DML
+// statement (`insert … select` from asks) voids the exemption and is refused on size.
 func TestCensusExemptsTheQuestionMapRevisionsFromTheTableLimit(t *testing.T) {
 	t.Parallel()
 	entries, err := fs.ReadDir(migrationFiles, "migrations")
@@ -134,11 +134,11 @@ func TestCensusExemptsTheQuestionMapRevisionsFromTheTableLimit(t *testing.T) {
 	}
 }
 
-// questionMapTriggeredTables are the ten tables the question-map revisions migration puts a trigger
-// on, in the alphabetical order it creates the triggers in.
+// questionMapTriggeredTables are the nine tables the question-map revisions migration puts a
+// trigger on, in the alphabetical order it creates the triggers in.
 var questionMapTriggeredTables = []string{
 	"artifact_versions", "artifacts", "asks", "comments", "document_blocks",
-	"graph_nodes", "graph_tuples", "messages", "project_access", "projects",
+	"graph_nodes", "graph_tuples", "project_access", "projects",
 }
 
 // questionMapRevisionsUp is the text of the question-map revisions migration, found by its name.
@@ -161,8 +161,12 @@ func questionMapRevisionsUp(t *testing.T) string {
 	return ""
 }
 
-// The migration locks the ten tables that carry its triggers, and names its own four tables for
-// their indexes, and no other table.
+// The migration locks the nine tables that carry its triggers, and names its own four tables for
+// their indexes, and no other table. messages is not among them: the first text of the migration
+// created two triggers on messages, and each `create trigger` there waited on every open writer of
+// messages, so the release's migration run stopped behind the old release's writes. The migration
+// moves messages' revisions through the body of messages_search_items_queue(), which it replaces
+// with no lock on messages.
 func TestTheQuestionMapRevisionsMigrationTouchesOnlyWhatItMustLock(t *testing.T) {
 	t.Parallel()
 	want := append(slices.Clone(questionMapTriggeredTables),
@@ -173,7 +177,7 @@ func TestTheQuestionMapRevisionsMigrationTouchesOnlyWhatItMustLock(t *testing.T)
 }
 
 // The migration creates its triggers in the alphabetical order of their tables, so that it takes
-// its ten locks in one order, and two migrations written to the rule cannot each hold a lock the
+// its nine locks in one order, and two migrations written to the rule cannot each hold a lock the
 // other waits for. The order is the migration's own claim about itself, and this holds the file
 // to it.
 func TestTheQuestionMapRevisionTriggersLockTheirTablesInOneOrder(t *testing.T) {

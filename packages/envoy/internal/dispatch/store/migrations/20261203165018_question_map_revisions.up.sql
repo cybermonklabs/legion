@@ -1,3 +1,4 @@
+-- replaces: 20261203165018_question_map_revisions.up.sql sha256:e1b5d4fa6545e51a61eb16565cb75c40406b4df84f4c60482e45333452618c63
 -- 20261203165018_question_map_revisions.up.sql
 --
 -- The kept revisions a question-map poll (GET /api/v1/references/questions) answers 304 from. A
@@ -50,14 +51,14 @@
 -- with storage parameters that make autovacuum follow each thousand dead rows of the table,
 -- whatever its size, rather than a fraction of it, and take no cost delay.
 --
--- The triggers are plain row triggers, after the write. Seventeen of the twenty-three carry a WHEN
--- clause, so that a write that changes no input of a map runs no function. The six that carry none
+-- The triggers are plain row triggers, after the write. Sixteen of the twenty-one carry a WHEN
+-- clause, so that a write that changes no input of a map runs no function. The five that carry none
 -- are the inserts and deletes of artifact_versions, asks and project_access and the deletes of
--- artifacts, comments and messages: each runs its function for every row it is handed, and a bump
--- whose key the row leaves null (a direct message's issue, an ask's missing document) returns at
--- once. They are not deferred: a bump waits on nothing, so there is nothing to gain from holding
--- it to commit, and a reader sees a write and its revision together or neither. A trigger moves
--- the keys its own row's old and new values name.
+-- artifacts and comments: each runs its function for every row it is handed, and a bump whose key
+-- the row leaves null (an ask's missing document) returns at once. They are not deferred: a bump
+-- waits on nothing, so there is nothing to gain from holding it to commit, and a reader sees a
+-- write and its revision together or neither. A trigger moves the keys its own row's old and new
+-- values name.
 -- Where it must read another row to find a key it reads by an index, and only a column that is
 -- written once or in the transaction of the write it watches: the graph_nodes trigger reads an
 -- artifact's row by ref_key (artifacts_ref_key_key) and an ask's, comment's or message's row by
@@ -73,19 +74,39 @@
 -- read as store.CastableUUID reads it, and a value that is no uuid names no document and adds no
 -- key: the write goes on.
 --
--- The statements here are creates of new tables, indexes on them, functions in plpgsql and
--- triggers, which the pre-deploy census exempts from its table-size limit (pgmigrate
--- tableSizeExemption): no statement reads a stored row, so the time it holds its locks does not
--- grow with artifact_versions, graph_tuples, document_blocks or graph_nodes, which carry its
--- triggers. `create trigger` takes SHARE ROW EXCLUSIVE on its table: a read is not held, every
+-- No trigger here is on messages. A message's delete moves the owner its issue names, and its move
+-- between issues the owner of each side, through messages_search_items_queue(), the function of
+-- 20261201082432's trigger on messages, whose body this migration replaces: that one function now
+-- queues the message's search item and moves the owner revisions of the question map (its comment
+-- below says how, and why it is not a trigger of its own).
+--
+-- The first text of this migration, which the replaces line above names, created two triggers on
+-- messages for those bumps instead (messages_question_revisions_changed and
+-- messages_question_revisions_deleted, both running messages_question_revisions()). `create
+-- trigger` takes SHARE ROW EXCLUSIVE on its table, which waits on every open writer of messages,
+-- so the release's migration run stopped behind the writes of the old release's pods. Production
+-- never ran that text. A database that did keeps its two triggers, their function and the old
+-- body of messages_search_items_queue(): the replaces line accepts its schema_migrations row, so
+-- this text never runs there, and its two triggers move the same revisions this body moves. No
+-- later migration drops them, because `drop trigger` takes ACCESS EXCLUSIVE on messages.
+--
+-- The migration creates four tables, their indexes, thirteen functions (the four bumps and nine
+-- trigger functions) and twenty-one triggers on nine tables (artifact_versions, artifacts, asks,
+-- comments, document_blocks, graph_nodes, graph_tuples, project_access and projects), and
+-- replaces the body of one function, messages_search_items_queue(). Its statements are a set,
+-- creates of new tables, indexes on them, creates of functions in plpgsql (the replace among
+-- them) and creates of triggers, which the pre-deploy census exempts from its table-size limit
+-- (pgmigrate tableSizeExemption): no statement reads a stored row, so the time it holds its locks
+-- does not grow with artifact_versions, graph_tuples, document_blocks or graph_nodes, which carry
+-- its triggers. `create trigger` takes SHARE ROW EXCLUSIVE on its table: a read is not held, every
 -- write of that table waits for the commit, and the migration waits for the writes already in
 -- flight. The triggers are created in the alphabetical order of their tables, so that the
 -- migration takes its locks in one order, and the functions and tables come first, because they
--- lock no existing table, so the window is the twenty-three create trigger statements on ten
--- tables alone. The lock wait is set below the deadlock check as 20261101182522's is (its header
--- says why): a live writer that writes two of these tables in the other order closes a cycle with
--- this transaction, and this transaction gives up first, applying nothing, and the runner applies
--- it again.
+-- lock no existing table (`create or replace function` writes the catalog alone), so the window is
+-- the twenty-one create trigger statements on nine tables alone. The lock wait is set below the
+-- deadlock check as 20261101182522's is (its header says why): a live writer that writes two of
+-- these tables in the other order closes a cycle with this transaction, and this transaction gives
+-- up first, applying nothing, and the runner applies it again.
 set local lock_timeout = '500ms';
 
 create table question_document_revisions (
@@ -448,12 +469,37 @@ begin
   return null;
 end $$;
 
--- messages: the owner each side of a move between issues names, and the owner of a message
--- removed. A message with no issue (a direct message) has no scope.
-create function messages_question_revisions() returns trigger language plpgsql as $$
+-- messages: messages_search_items_queue() is the function of 20261201082432's trigger
+-- messages_search_items_queue, which fires after each insert and delete of a message and each
+-- update of its body, search, edited_at, issue_key or author. This body does two jobs. It queues
+-- the message's search item exactly as 20261201082432's body does (that migration's header says
+-- which writes queue). And it moves the owner revisions of the question map: on a delete the owner
+-- the old row's issue names, and on an update that moves the message between issues the owner each
+-- side names. A message with no issue (a direct message) has no scope, its insert changes no tag
+-- that has read it, and an update that keeps its issue moves nothing (a delete mark is an update of
+-- its body and deleted_at, which no map read reads). One function does both because its trigger
+-- already fires on every write a bump needs (a statement changes issue_key only by naming it, and
+-- no before trigger of messages writes it), and replacing a function's body takes no lock on
+-- messages, where a trigger of its own would take SHARE ROW EXCLUSIVE and wait on every open
+-- writer. The name, the empty argument list and `returns trigger` are 20261201082432's, so its
+-- trigger runs this body as it stands.
+create or replace function messages_search_items_queue() returns trigger language plpgsql as $$
 begin
-  perform question_owner_bump(old.issue_key, null);
-  if tg_op = 'UPDATE' then
+  if tg_op = 'DELETE' then
+    if old.issue_key is not null then
+      insert into search_items_queue (kind, item_id) values ('message', old.id::text);
+    end if;
+  elsif tg_op = 'INSERT' then
+    if new.issue_key is not null then
+      insert into search_items_queue (kind, item_id) values ('message', new.id::text);
+    end if;
+  elsif old.issue_key is not null or new.issue_key is not null then
+    insert into search_items_queue (kind, item_id) values ('message', new.id::text);
+  end if;
+  if tg_op = 'DELETE' then
+    perform question_owner_bump(old.issue_key, null);
+  elsif tg_op = 'UPDATE' and old.issue_key is distinct from new.issue_key then
+    perform question_owner_bump(old.issue_key, null);
     perform question_owner_bump(new.issue_key, null);
   end if;
   return null;
@@ -548,12 +594,6 @@ create trigger graph_tuples_question_revisions_changed after update on graph_tup
 create trigger graph_tuples_question_revisions_deleted after delete on graph_tuples
   for each row when (old.kind = 'copied_from' and old.to_kind = 'ask')
   execute function graph_tuples_question_revisions();
-
-create trigger messages_question_revisions_changed after update on messages
-  for each row when (old.issue_key is distinct from new.issue_key)
-  execute function messages_question_revisions();
-create trigger messages_question_revisions_deleted after delete on messages
-  for each row execute function messages_question_revisions();
 
 create trigger project_access_question_revisions_written after insert or delete on project_access
   for each row execute function project_access_question_revisions();
