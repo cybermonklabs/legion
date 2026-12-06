@@ -271,11 +271,16 @@ check "it names the base script and its status" \
   "$(contains "$err" "^::error::edited-migrations-base.sh exited [0-9]*, so main's commit under the merge group of #2847, and which pull requests the group lands, is unknown; its lines are above\$")"
 check "it prints no line" "$(is "$out" "")"
 
-echo "case: the reader refuses an event that is no merge group, and a call that names no number"
+echo "case: the reader refuses an event that is no merge group, a group with no head, and a call that names no number"
 entries_of pull_request "$alone" "$alone" 2847
 check "another event: it refuses" "$(is "$status" 1)"
 check "another event: it says why" \
   "$(contains "$err" "^::error::merge-group-entries.sh reads a merge group's range, and a pull_request run has none\$")"
+entries_of merge_group "$alone" "" 2847
+check "no GITHUB_SHA: it refuses" "$(is "$status" 1)"
+check "no GITHUB_SHA: it says why, in an ::error:: line" \
+  "$(contains "$err" "^::error::GITHUB_SHA must name the head of the merge group of #2847, the commit its range ends at\$")"
+check "no GITHUB_SHA: it prints no line" "$(is "$out" "")"
 entries_of merge_group "$alone" "$alone"
 check "no number: it refuses as a usage error" "$(is "$status" 2)"
 entries_of merge_group "$alone" "$alone" pr-2847

@@ -50,15 +50,13 @@ among them (3), and the readings, the `ladder-report` step, the stop-fault step 
 report (1).
 That is 12, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
 limit carries ten minutes over the sum.
-The first item's minute holds the base step. The set-up and the two checkouts took 13 s in job
-129885098900, and the base step's fetch, the first pass of edited-migrations-base.sh's, took 9 s
-to 18 s in the changes job of five dispatches of a branch on 2026-12-06 (runs 47588402660,
-47589741153, 47589869011, 47590201530 and 47590546202), and 20 s in the text-checks job of one of
-them (job 145897711804), whose checkout, like this job's, restores no cache of `.git`. A merge
-group's base needs that one pass, since the group is a few commits above main, so the item's
-work takes about half a minute. The step's own bound is one minute, three times the slowest of
-those passes, and a fetch that bound ends fails the step and the job there, rather than run on
-into the job's limit.
+The first item's minute holds the base step. The set-up and the two checkouts take about 13 s.
+The base step's fetch, the first pass of edited-migrations-base.sh's, took 9 s to 20 s where the
+changes and text-checks jobs ran that pass on dispatches of four branches, the slowest in
+text-checks, whose checkout restores no cache of `.git`, as this job's restores none. A merge
+group's base needs that one pass, since the group is a few commits above main, so the item's work
+takes about half a minute. The step's own bound is one minute, three times the slowest pass, and a
+fetch that bound ends fails the step and the job there, rather than run on into the job's limit.
 This budget replaces 65 minutes with a limit of 75, and 45 of those 65 were the twenty-one
 steps whose primary the fault holds, allowed at 126 s each. That 126 s is what a negative
 control costs, because it drives two ladders; the other fourteen of those steps drive one

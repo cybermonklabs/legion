@@ -33,7 +33,8 @@
 # is passed over: in a merge group that is every pull request whose commit the range holds, a
 # priority one that is an entry ahead among them, since it lands with the group. Priority pull
 # requests are not held to each other, so a conflict that only such a priority entry's own commit
-# adds is not counted against the group either (`blame`, below).
+# adds is not counted against the group either (the loop over the candidates, at the end of this
+# script, which leaves the priority pull requests out of the culprits `blame` names).
 #
 # What counts as the change's conflict with one of them, P, in up to four git merge-tree runs,
 # between refs named `change`, `priority` and `landed`, so git labels the conflicts of any two of
@@ -86,8 +87,9 @@
 # A read it could not make fails the check rather than pass it, saying what it could not read: a
 # label read GitHub refused at every attempt gh-read.sh's gh_read made, an answer that is not the
 # shape asked for, a fetch of the heads refused at every attempt, a range merge-group-entries.sh
-# could not read (the base script's fetch of main gets one attempt, within 3 minutes) or refused, a
-# merge git could not run or whose answer could not be read.
+# could not read (the base script's fetch of main gets one attempt, within the bound
+# `.github/scripts/merge-group-entries.sh#base_seconds` sets) or refused, a merge git could not run
+# or whose answer could not be read.
 #
 # Its inputs, from the step's env:
 #   GITHUB_EVENT_NAME, GITHUB_EVENT_PATH  the event and the payload Actions wrote for it.

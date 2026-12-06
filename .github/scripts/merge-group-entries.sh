@@ -11,11 +11,12 @@
 # every entry ahead of it that has not merged yet, which the queue lands with this group when this
 # group passes (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Main's commit
 # under the group is what .github/scripts/edited-migrations-base.sh prints for a merge group, after
-# it fetches main into the repository. That run is bounded at 3 minutes, as ci.yaml's base step
-# is, so a fetch that hangs fails the caller's check by name and leaves its job the rest of its
-# time. Main's queue squashes each pull request into one commit whose subject ends with
-# ` (#<number>)`, so each commit of the range names its pull request there, and the queue builds a
-# group as one line of those commits, so the oldest one's parent is main's commit under the group.
+# it fetches main into the repository. That run is bounded at `base_seconds` (below), the bound of
+# ci.yaml's base step, so a fetch that hangs fails the caller's check by name and leaves its job
+# the rest of its time. Main's queue squashes each pull request into one commit whose subject ends
+# with ` (#<number>)`, so each commit of the range names its pull request there, and the queue
+# builds a group as one line of those commits, so the oldest one's parent is main's commit under
+# the group.
 #
 # Three ranges are refused rather than guessed at, since a check of the wrong pull requests would
 # judge somebody else's change: one that holds no commit, one with a commit whose subject names no
@@ -32,9 +33,11 @@
 #
 # Stdout holds the lines and nothing else. Every message goes to stderr: the base script's lines as
 # they come, and each refusal as an ::error:: line, which names a commit by its sha alone, never by
-# its subject, which is pull request text. It exits 0 with the lines; 1 for a refusal, for a base
-# script that failed or ran past its bound, and for a git that could not list the range, each with
-# an ::error:: line that says which; and 2 for a call that names no one number.
+# its subject, which is pull request text. It exits 0 with the lines; 1, after an ::error:: line
+# that says which, for an event that is no merge group, for a GITHUB_SHA that is unset or empty,
+# for each of the three ranges above, for a base script that failed or ran past `base_seconds`,
+# and for a git that could not list the range; and 2, after an ::error:: line, for a call that
+# names no one number.
 #
 # Run inside the repository whose HEAD is the group's head:
 #   .github/scripts/merge-group-entries.sh <number>
@@ -53,15 +56,19 @@ if [ "${GITHUB_EVENT_NAME:-}" != merge_group ]; then
   echo "::error::merge-group-entries.sh reads a merge group's range, and a ${GITHUB_EVENT_NAME:-} run has none" >&2
   exit 1
 fi
-head=${GITHUB_SHA:?GITHUB_SHA must name the head of the group}
+if [ -z "${GITHUB_SHA:-}" ]; then
+  echo "::error::GITHUB_SHA must name the head of the merge group of #$number, the commit its range ends at" >&2
+  exit 1
+fi
+head=$GITHUB_SHA
 group="the merge group of #$number"
 
-# The base script's lines go to stderr as they come. timeout ends it and the fetch it runs at
-# 3 minutes, and kills what is left 5 s later.
+# The base script's lines go to stderr as they come.
+base_seconds=180
 status=0
-base=$(timeout -k 5 180 "$script_dir/edited-migrations-base.sh") || status=$?
+base=$(timeout -k 5 "$base_seconds" "$script_dir/edited-migrations-base.sh") || status=$?
 if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
-  echo "::error::edited-migrations-base.sh did not find main's commit under $group within 3 minutes (exit $status), so which pull requests the group lands is unknown" >&2
+  echo "::error::edited-migrations-base.sh did not find main's commit under $group within its bound of $base_seconds s (exit $status), so which pull requests the group lands is unknown" >&2
   exit 1
 fi
 if [ "$status" -ne 0 ]; then
