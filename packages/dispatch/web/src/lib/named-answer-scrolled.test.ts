@@ -13,12 +13,9 @@ import {
 import * as rum from "./rum";
 
 // After an answer in the issue's Conversation card, the tab scrolls the window to the latest entry
-// about 100 ms after the completion draws. Measured in Chromium at 0886632b: the completion
-// appeared at 161 to 196 ms after the press, and the next frames found the answered card at top
-// -882 to -1447 (dispatch://LINUX-2409/artifact/tester-press-debug-ts). When that scroll comes
-// before the second frame of the draw, the press gave no dispatch.issue.answer mark: 5 of 16
-// presses (dispatch://LINUX-2409/artifact/tester-press-bound-ts). The person saw the completion,
-// so the press keeps its mark, as a first screen keeps its paint when content scrolls away.
+// once the completion has drawn, and that scroll can come before the second frame of the draw.
+// The person saw the completion, so the press keeps its mark, as a first screen keeps its paint
+// when content scrolls away.
 test("a named answer whose completion the page scrolls away after it draws keeps its mark", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
   const mark = spyOn(rum, "rumMark").mockImplementation(() => {});

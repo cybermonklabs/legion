@@ -566,21 +566,31 @@ function namedPressEventTiming(press: NamedPress): PressEventTiming | undefined 
 }
 
 const COMMENT_ROW = "[data-issue-comment-result]";
-const SAVED_TURN = `[data-message-id^="${DISPATCH_TURN_PREFIX}"], [data-dispatch-turn^="${DISPATCH_TURN_PREFIX}"]`;
-const USER_TURN = "[data-agent-turn=user]";
 
-/** The person's saved message, by `value` (an attribute selector's operator and quoted value):
- *  a stored row, or their own Send row, which keeps its `send:` id after storage, names its
- *  stored message in `data-dispatch-turn`, and is saved once it is no longer held
- *  (`UserMessage`). */
-function savedSends(value: string, inner = ""): string {
-  return [
-    `${USER_TURN}[data-message-id${value}]${inner}`,
-    `${USER_TURN}[data-dispatch-turn${value}]:not([data-send-held])${inner}`,
-  ].join(", ");
+/** The selectors of the live view's saved turns: the turn of the saved message `id`, or every
+ *  saved turn when `id` is left out, and, when `content` is given, what it matches inside such a
+ *  turn. A stored row names its message in `data-message-id`. The person's own Send row keeps its
+ *  `send:` id there after storage, names its stored message in `data-dispatch-turn`, and is saved
+ *  once it is no longer held (`UserMessage`). */
+function savedTurns(id?: string, content?: string) {
+  const value = id === undefined ? `^="${DISPATCH_TURN_PREFIX}"` : `="${dispatchId(id)}"`;
+  const inner = content === undefined ? "" : ` ${content}`;
+  const message = `[data-message-id${value}]`;
+  const named = `[data-dispatch-turn${value}]`;
+  const user = "[data-agent-turn=user]";
+  const stored = `${user}${message}${inner}`;
+  return {
+    /** Every turn that names a saved message, the person's or another's, held or not. */
+    any: `${message}${inner}, ${named}${inner}`,
+    /** The person's saved messages: their stored rows, and their Send rows no longer held. */
+    sends: `${stored}, ${user}${named}:not([data-send-held])${inner}`,
+    /** The person's stored rows. */
+    stored,
+  };
 }
 
-const ANY_SAVED = `^="${DISPATCH_TURN_PREFIX}"`;
+const SAVED_TURNS = savedTurns();
+const SAVED_TURN_CONTENT = savedTurns(undefined, LIVE_TURN_CONTENT);
 const NAMED_DRAW_ATTRIBUTES = [
   ...DRAW_ATTRIBUTES,
   "data-agent-turn",
@@ -626,10 +636,10 @@ function describeSavedRow(press: NamedWritePress, main: Element): SavedRowTarget
       if (root === null || !main.contains(root)) return;
       return {
         current: () => root.matches(LIVE_FRONT),
-        exclude: { root: main, rows: SAVED_TURN },
-        narrowedResults: (key) => savedSends(`="${dispatchId(key)}"`, ` ${LIVE_TURN_CONTENT}`),
-        paintedResults: `${USER_TURN}[data-message-id${ANY_SAVED}] ${LIVE_TURN_CONTENT}`,
-        results: savedSends(ANY_SAVED, ` ${LIVE_TURN_CONTENT}`),
+        exclude: { root: main, rows: SAVED_TURNS.any },
+        narrowedResults: (key) => savedTurns(key, LIVE_TURN_CONTENT).sends,
+        paintedResults: SAVED_TURN_CONTENT.stored,
+        results: SAVED_TURN_CONTENT.sends,
         root,
         rowKey: (row) => {
           const turn =
@@ -639,7 +649,7 @@ function describeSavedRow(press: NamedWritePress, main: Element): SavedRowTarget
             : undefined;
           return isSavedWriteId(id) ? id : undefined;
         },
-        rows: savedSends(ANY_SAVED),
+        rows: SAVED_TURNS.sends,
       };
     }
     case TIMING_MARK.askAnswer: {

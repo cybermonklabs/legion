@@ -1,24 +1,12 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
-import { http } from "msw";
 import type { ReactNode } from "react";
 import { BrowserRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
 import { liveSocketFor } from "../api/live-socket";
-import type {
-  Agent,
-  ArtifactText,
-  ArtifactVersionText,
-  Comment,
-  GraphReferences,
-  IssueCoverage,
-  IssueDetails,
-  IssueReferences,
-  MessageRead,
-  MyReplyThreadRow,
-} from "../api/types";
+import type { Agent, Comment, IssueDetails, MessageRead, MyReplyThreadRow } from "../api/types";
 import { AuthGate } from "../app";
 import { DocumentRuntime } from "../features/doc/runtime";
 import { comment, issue, specArtifact } from "../features/margin/margin-fixture";
@@ -29,15 +17,15 @@ import {
   identifyBrowserUser,
   observeBrowserTimings,
 } from "../lib/browser-timings";
-import * as rum from "../lib/rum";
+import type * as rum from "../lib/rum";
 import { TIMING_MARK } from "../lib/timing-contract";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { realClock } from "./fake-clock";
+import { elementPaint, elementTimingObserver, spyOnRum } from "./first-screen-timing";
 import { type GraphNode, graphNode } from "./graph-fixture";
+import { answerIssuePageReads } from "./issue-page-reads";
 import { installFakeLiveSockets } from "./live-socket-harness";
 import { messageCorrectionFields } from "./message-fixture";
-import { answerRequests } from "./network";
-import { artifactRecordHandler, decisionsAndReadMarkHandlers } from "./proof-document";
 import { answerAgentStates } from "./send-answers";
 // The live view's page, the issue page and the margin are lazy parts of the shell. They load with
 // the file, so no row waits for their first compile or sees it land outside `act`.
@@ -46,10 +34,9 @@ import "../features/issue-page/IssuePage";
 import "../features/margin/Margin";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 
-// R1 times a page's first screen from the start of the navigation that opened it
-// (dispatch://LINUX-2409/comment/1e7ebd20-103e-4ee6-a2fe-a97588505a39). Some entries replace their
-// own address before their page draws. A replaced address is still the same navigation for the
-// person (dispatch://LINUX-2409/comment/da0a788b-545b-44ab-b25c-20d884fc6916):
+// A page's first screen is timed from the start of the navigation that opened it. Some entries
+// replace their own address before their page draws, and a replaced address is still the same
+// navigation for the person:
 //
 // - The Agent workspace address (`/agents/workspace`) replaces itself with the live view's in a
 //   layout effect, before or after the app starts the workspace's visit. In the two rows that
@@ -62,8 +49,7 @@ import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 //
 // The page each one lands on is timed from the load or the press that opened the entry, and sends
 // one first-screen mark. Only a replace hands the start on, and a new press wins over it. Back, and
-// a push that no press made, take nothing from the page they leave
-// (dispatch://LINUX-2409/comment/69475a3e-28a4-4eab-a0c3-336561c2ba92).
+// a push that no press made, take nothing from the page they leave.
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -176,62 +162,6 @@ function RouterHandle({ hand }: { hand: (navigate: NavigateFunction) => void }):
   return null;
 }
 
-/** The reads the issue page and its panels make of an issue and its documents, each answered as
- *  for an issue with nothing else on it (`IssuePage.test.tsx`'s `answerIssuePageReads`). */
-function answerIssuePageReads(resolved: Held["resolved"]): void {
-  answerRequests(
-    http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([])),
-    http.get("/api/v1/issues/:key/coverage", ({ params }) =>
-      Response.json({
-        gaps: [],
-        has_plan: false,
-        issue: String(params.key),
-        requirements: [],
-        spec_artifact_id: "",
-      } satisfies IssueCoverage)
-    ),
-    http.get("/api/v1/issues/:key/artifacts", () => Response.json([])),
-    http.get("/api/v1/issues/:key/references", () =>
-      Response.json({
-        linked_from: [],
-        links: [],
-        members: [],
-        truncated: false,
-      } satisfies IssueReferences)
-    ),
-    http.get("/api/v1/references", ({ request }) => {
-      const to = new URL(request.url).searchParams.get("to") ?? "";
-      return Response.json({
-        edges: [],
-        node: to === resolved?.reference ? resolved.node : graphNode({ id: to, kind: "artifact" }),
-      } satisfies GraphReferences);
-    }),
-    http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
-    http.get("/api/v1/artifacts/:id/text", () =>
-      Response.json({
-        markdown: "",
-        token: "sha256:empty",
-        version: null,
-        unsettled: true,
-      } satisfies ArtifactText)
-    ),
-    http.get("/api/v1/artifacts/:id/versions/:version", ({ params }) =>
-      Response.json({
-        authors: [],
-        created_at: "2026-09-09T00:00:00Z",
-        markdown: "",
-        named: false,
-        number: Number(params.version),
-        summary: null,
-      } satisfies ArtifactVersionText)
-    ),
-    artifactRecordHandler((id) =>
-      [issue, owner].flatMap((each) => each.artifacts ?? []).find((each) => each.id === id)
-    ),
-    ...decisionsAndReadMarkHandlers()
-  );
-}
-
 /**
  * Runs `body` against the real shell under `BrowserRouter`, loaded at `at` in this tab, with the
  * sessions of `held.agents` (else `agent`) open in the workspace, the issues `issue` and `owner`,
@@ -246,8 +176,7 @@ async function onTimedShell(
   held: Held = {}
 ) {
   const originalURL = location.href;
-  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
-  const observer = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");
+  const elementTiming = elementTimingObserver();
   const matchMedia = window.matchMedia;
   const liveViewsReport = window.__dispatchLiveViews;
   const sockets = installFakeLiveSockets();
@@ -255,28 +184,13 @@ async function onTimedShell(
   const listeners: Parameters<typeof window.addEventListener>[] = [];
   let queryClient: QueryClient | undefined;
 
-  let notify: ((list: { getEntries: () => unknown[] }) => void) | undefined;
-  class ElementObserver {
-    static readonly supportedEntryTypes = ["element"];
-    constructor(callback: (list: { getEntries: () => unknown[] }) => void) {
-      notify = callback;
-    }
-    observe() {}
-    takeRecords() {
-      return [];
-    }
-  }
-
   jest.useFakeTimers();
   try {
-    const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
-    const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+    // The first answer of this page load: the load is still the first visit.
+    const rumSpies = spyOnRum("navigation");
+    const { mark, startView } = rumSpies;
     spies.push(
-      spyOn(rum, "rumTracking").mockReturnValue(true),
-      // The first answer of this page load: the load is still the first visit.
-      spyOn(rum, "setRumUser").mockReturnValue("navigation"),
-      mark,
-      startView,
+      rumSpies,
       spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: LOGIN }),
       spyOn(api, "getCredentialPending").mockResolvedValue(null),
       spyOn(api, "getInbox").mockResolvedValue([]),
@@ -319,7 +233,11 @@ async function onTimedShell(
         return { comment: found, replies: [] };
       })
     );
-    answerIssuePageReads(held.resolved);
+    const { resolved } = held;
+    answerIssuePageReads(
+      (id) => [issue, owner].flatMap((each) => each.artifacts ?? []).find((each) => each.id === id),
+      (reference) => (reference === resolved?.reference ? resolved.node : undefined)
+    );
     // A desktop window: no media query of the shell matches, so the sidebar is the rail.
     window.matchMedia = ((query: string) =>
       ({
@@ -332,11 +250,7 @@ async function onTimedShell(
         removeEventListener: () => {},
         removeListener: () => {},
       }) as MediaQueryList) as typeof window.matchMedia;
-    Object.defineProperty(document, "hidden", { configurable: true, value: false });
-    Object.defineProperty(globalThis, "PerformanceObserver", {
-      configurable: true,
-      value: ElementObserver,
-    });
+    elementTiming.install();
     window.sessionStorage.setItem(
       OPEN_KEY,
       JSON.stringify((held.agents ?? [agent]).map((each) => each.session_id))
@@ -387,15 +301,7 @@ async function onTimedShell(
         // The entry arrives after its paint.
         const now = spyOn(performance, "now").mockReturnValue(renderTime + 10);
         try {
-          notify?.({
-            getEntries: () => [
-              {
-                element,
-                identifier: element.getAttribute("elementtiming"),
-                renderTime,
-              },
-            ],
-          });
+          elementTiming.emit([elementPaint(element, renderTime)]);
         } finally {
           now.mockRestore();
         }
@@ -411,10 +317,7 @@ async function onTimedShell(
     for (const spy of spies.splice(0)) spy.mockRestore();
     sockets.restore();
     window.matchMedia = matchMedia;
-    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
-    else Object.defineProperty(document, "hidden", hidden);
-    if (observer === undefined) Reflect.deleteProperty(globalThis, "PerformanceObserver");
-    else Object.defineProperty(globalThis, "PerformanceObserver", observer);
+    elementTiming.restore();
     window.sessionStorage.removeItem(OPEN_KEY);
     window.sessionStorage.removeItem(LAST_LIVE_KEY);
     window.__dispatchLiveViews = liveViewsReport;

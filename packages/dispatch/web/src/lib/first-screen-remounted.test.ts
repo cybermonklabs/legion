@@ -10,15 +10,12 @@ type Paint = {
   readonly renderTime: number;
 };
 
-// R1 times the first screen to the moment the page first draws its main content
-// (dispatch://LINUX-2409/comment/e958ebc5-8f4f-48da-9f38-d5aa48929408). On about a quarter of
-// cold loads, the live view paints its thread, removes those elements and draws them again before
-// Chromium delivers the first paint's Element Timing entry. Chromium then delivers that entry with
-// `element` null, because its element is no longer connected (measured at ad76e152 with
-// dispatch://LINUX-2409/artifact/tester-live-remount-ts: first paints at 564, 580, 808 and 836 ms,
-// redraws at 708, 704, 988 and 984 ms). The mark keeps the first paint of an element that the
-// front view's main content held. A paint of an element that was never in the front view does not
-// count, whether or not it is still connected.
+// The first screen is timed to the moment the page first draws its main content. The live view
+// can paint its thread, remove those elements and draw them again before Chromium delivers the
+// first paint's Element Timing entry. Chromium then delivers that entry with `element` null,
+// because its element is no longer connected. The mark keeps the first paint of an element that
+// the front view's main content held. A paint of an element that was never in the front view does
+// not count, whether or not it is still connected.
 test.each([
   ["the front thread is drawn again", "front", 20],
   ["a background view's thread was painted first", "background", 40],

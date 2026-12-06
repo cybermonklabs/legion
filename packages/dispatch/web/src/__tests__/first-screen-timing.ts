@@ -19,22 +19,33 @@ export function elementPaint(element: Element, renderTime: number): Paint {
   };
 }
 
-/** `emitPaint` delivers the paint of `element` at `renderTime`, so a caller that gives no
- *  `element` delivers its entries with `emit`. */
-export function mockFirstScreen(
-  main: HTMLElement,
-  element?: Element,
-  renderTime?: number,
-  checkCallback?: (callback: FrameRequestCallback | undefined) => void
-) {
+/** RUM tracking on, with its marks and view starts caught rather than sent. `setRumUser` answers
+ *  `user`, as `lib/rum.ts` answers the page load's first identity ("navigation") and a later one
+ *  ("changed"). */
+export function spyOnRum(user: "changed" | "navigation") {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
   const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
-  const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
+  const setUser = spyOn(rum, "setRumUser").mockReturnValue(user);
   const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
-  const originalURL = location.href;
+  return {
+    mark,
+    startView,
+    mockRestore() {
+      startView.mockRestore();
+      setUser.mockRestore();
+      mark.mockRestore();
+      tracking.mockRestore();
+    },
+  };
+}
+
+/** A stand-in for Chromium's Element Timing observer on a shown page. It keeps the page's own
+ *  `document.hidden` and `PerformanceObserver` when it is made; `install` shows the page and puts
+ *  the stand-in in place, `emit` delivers entries to the observer the code under test made, and
+ *  `restore` puts back what it kept. */
+export function elementTimingObserver() {
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
   const observer = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");
-  document.body.append(main);
 
   type Notify = (list: { getEntries: () => readonly Partial<Paint>[] }) => void;
   let notify: Notify | undefined;
@@ -48,6 +59,40 @@ export function mockFirstScreen(
       return [];
     }
   }
+
+  return {
+    install() {
+      Object.defineProperty(document, "hidden", { configurable: true, value: false });
+      Object.defineProperty(globalThis, "PerformanceObserver", {
+        configurable: true,
+        value: ElementObserver,
+      });
+    },
+    emit(entries: readonly Partial<Paint>[]) {
+      notify?.({ getEntries: () => entries });
+    },
+    restore() {
+      if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+      else Object.defineProperty(document, "hidden", hidden);
+      if (observer === undefined) Reflect.deleteProperty(globalThis, "PerformanceObserver");
+      else Object.defineProperty(globalThis, "PerformanceObserver", observer);
+    },
+  };
+}
+
+/** `emitPaint` delivers the paint of `element` at `renderTime`, so a caller that gives no
+ *  `element` delivers its entries with `emit`. */
+export function mockFirstScreen(
+  main: HTMLElement,
+  element?: Element,
+  renderTime?: number,
+  checkCallback?: (callback: FrameRequestCallback | undefined) => void
+) {
+  const rumSpies = spyOnRum("changed");
+  const { mark } = rumSpies;
+  const originalURL = location.href;
+  const elementTiming = elementTimingObserver();
+  document.body.append(main);
 
   jest.useFakeTimers();
   const now = spyOn(performance, "now").mockReturnValue(0);
@@ -74,17 +119,13 @@ export function mockFirstScreen(
       callback?.(at);
     },
     emitPaint() {
-      notify?.({ getEntries: () => [{ element, renderTime }] });
+      elementTiming.emit([{ element, renderTime }]);
     },
     emit(entries: readonly Paint[]) {
-      notify?.({ getEntries: () => entries });
+      elementTiming.emit(entries);
     },
     observe(path: string, observeBrowserTimings: () => void) {
-      Object.defineProperty(document, "hidden", { configurable: true, value: false });
-      Object.defineProperty(globalThis, "PerformanceObserver", {
-        configurable: true,
-        value: ElementObserver,
-      });
+      elementTiming.install();
       history.replaceState(null, "", path);
       // The observer is under test, not the page-lifetime navigation listeners.
       const listeners = spyOn(window, "addEventListener").mockImplementation(() => {});
@@ -97,18 +138,12 @@ export function mockFirstScreen(
     restore() {
       main.remove();
       history.replaceState(null, "", originalURL);
-      if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
-      else Object.defineProperty(document, "hidden", hidden);
-      if (observer === undefined) Reflect.deleteProperty(globalThis, "PerformanceObserver");
-      else Object.defineProperty(globalThis, "PerformanceObserver", observer);
+      elementTiming.restore();
       requestFrame.mockRestore();
       cancelFrame.mockRestore();
       now.mockRestore();
       realClock();
-      startView.mockRestore();
-      reset.mockRestore();
-      mark.mockRestore();
-      tracking.mockRestore();
+      rumSpies.mockRestore();
     },
   };
 }

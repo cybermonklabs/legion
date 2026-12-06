@@ -1356,14 +1356,12 @@ test("a frame bound saved before the bound and still waiting for its paint there
   }
 });
 
-// The Inbox's Reply rows (`/?type=reply`, also reached from `/replies`) draw their first row twice
-// on about one load in four, and Chromium delivers the first paint's Element Timing entry after
-// the row is drawn again, with `element` null, because its element is no longer connected
-// (measured at 766f2d93 in dispatch://LINUX-2409/comment/4df7eaf7-473b-44b5-a761-45158ae2dfe8:
-// first paints at 896, 748, 672 and 748 ms, marks of the redraw at 964, 812, 792 and 848 ms). A
-// mark of the redraw overstates the first screen, so the mark keeps the paint of the first
-// eligible row. That holds whether a frame of the watcher found the first row, or the row was
-// added after the watcher's frame callback and painted before its next one.
+// The Inbox's Reply rows (`/?type=reply`, also reached from `/replies`) can draw their first row
+// twice, and Chromium can deliver the first paint's Element Timing entry after the row is drawn
+// again, with `element` null, because its element is no longer connected. A mark of the redraw
+// overstates the first screen, so the mark keeps the paint of the first eligible row, whether a
+// frame of the watcher found the first row or the row was added after the watcher's frame
+// callback and painted before its next one.
 test.each(["on the page when the visit starts", "added after a frame callback"] as const)(
   "an Inbox first screen whose first row, %s, is drawn again before Chromium reports it keeps the first paint",
   async (first) => {
