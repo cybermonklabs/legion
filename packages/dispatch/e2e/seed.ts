@@ -179,7 +179,9 @@ const tables = [
   // The Decisions read's live and bootstrap queues carry no foreign key either. The delete of
   // refs_forms_owed relays a source that still exists into the live queue, and the reset's repeat
   // delete pass empties what the relay wrote.
+  // kept for one release: decisions-ref-repair
   "refs_decisions_forms_owed",
+  // kept for one release: decisions-ref-repair
   "refs_decisions_forms_seed_owed",
   "refs_grammar_owed",
   "block_grammar_owed",
@@ -646,8 +648,10 @@ async function resetDatabaseOnce(): Promise<void> {
         -- delivery tables log their own deletions into delivery_changes, a delete of a text's
         -- references or blocks owes refs_forms_owed its source, and a delete of an issue, a
         -- text or a document queues search_items_queue and search_term_queue. So a pass that
-        -- emptied a table whose deletion fires one (pg_trigger's tgtype bit 8) probes again; none
-        -- of those tables has such a trigger, so the second pass ends them.
+        -- emptied a table whose deletion fires one (pg_trigger's tgtype bit 8) probes again.
+        -- refs_forms_owed is such a table too (refs_forms_owed_decisions_relay, migration
+        -- 20261126040100): its relay writes refs_decisions_forms_owed only for a source that still
+        -- exists, so once the sources are gone a later pass empties what it wrote.
         SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
           FROM pg_trigger t
           WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;
