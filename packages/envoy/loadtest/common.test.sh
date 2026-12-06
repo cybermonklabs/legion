@@ -24,7 +24,7 @@
 # are refused as "not visible"; (g) a record of another PID namespace whose pid is a live process
 # here (this test's own) is refused as "not visible", without naming that process as the holder;
 # (i) a root always gets the same set of ports, these two roots get two sets that share none (two
-# roots in general share all 10 when their paths hash into one block of the 200, which stack.sh
+# roots in general share all 9 assigned ports when their paths hash into one block of the 200, which stack.sh
 # refuses), every port of every block lies in 1024-65535, outside this machine's ephemeral range,
 # and no two ports of two blocks meet, and a LOADTEST_*_PORT overrides its own port alone; (j) a
 # port inside the machine's ephemeral port range is refused, naming the range, the port and the

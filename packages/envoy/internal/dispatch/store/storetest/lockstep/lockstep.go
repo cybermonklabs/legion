@@ -83,7 +83,8 @@ type Hold struct {
 	// Tx is the transaction the row is held in.
 	Tx pgx.Tx
 
-	released bool
+	released  bool
+	ownerHash int32 // PostgreSQL's signed hashtext(owner.LockKey()), set by HoldOwner
 }
 
 // Begin opens the transaction hold holds its row in. Its release is registered as a cleanup too,
@@ -133,6 +134,10 @@ func HoldOwner(t testing.TB, database *store.Store, hold *Hold, owner store.Owne
 	if err := store.LockOwner(context.Background(), hold.Tx, owner); err != nil {
 		t.Fatalf("hold %s: %v", hold.Name, err)
 	}
+	hold.Kind, hold.ID, _ = strings.Cut(owner.LockKey(), ":")
+	if err := hold.Tx.QueryRow(context.Background(), `select hashtext($1)`, owner.LockKey()).Scan(&hold.ownerHash); err != nil {
+		t.Fatalf("read the owner lock's hash for %s: %v", hold.Name, err)
+	}
 	return hold
 }
 
@@ -181,10 +186,9 @@ func RequireStoppedAt(t testing.TB, ctx context.Context, database *store.Store, 
 //     before the rows it guards (fencedSteps);
 //   - a node's row before the projection row whose foreign key names it (Hold.Names);
 //   - the project of the event last;
-//   - several rows of one step in ascending order: node rows in ascending (kind, id), and owner
-//     locks in ascending owner key and fence rows in document id order, the order every writer of
-//     several documents takes them in (graphcensus's lockBlockDocuments, store.LockOwnerRows,
-//     store.LockOwners).
+//   - several rows of one step in ascending order: node rows in ascending (kind, id),
+//     owner locks by kind (artifact, issue, project) then signed hashtext of the lock key,
+//     and fence rows in document id order.
 //
 // The third invariant, the event before the tuples it causes, holds of a writer with nothing to
 // read: the backfill appends no event, and every cause its tuples carry is an event the log
@@ -239,7 +243,7 @@ func RequireTheStoreLockOrder(t testing.TB, run string, holds, queued []*Hold) {
 		}
 	}
 	for _, ascending := range []struct{ step, rule string }{
-		{StepOwner, "several owners' locks are taken in ascending owner key"},
+		{StepOwner, "several owners' locks are taken by kind, then signed hashtext of the owner lock key"},
 		{StepFence, "several documents' fence rows are taken in document id order"},
 		{StepNode, "several node rows are taken in ascending (kind, id)"},
 	} {
@@ -248,7 +252,11 @@ func RequireTheStoreLockOrder(t testing.TB, run string, holds, queued []*Hold) {
 			if !hold.Taken || hold.Step != ascending.step {
 				continue
 			}
-			if previous != nil && (hold.Kind < previous.Kind || hold.Kind == previous.Kind && hold.ID < previous.ID) {
+			outOfOrder := previous != nil && (hold.Kind < previous.Kind || hold.Kind == previous.Kind && hold.ID < previous.ID)
+			if previous != nil && ascending.step == StepOwner {
+				outOfOrder = hold.Kind < previous.Kind || hold.Kind == previous.Kind && hold.ownerHash < previous.ownerHash
+			}
+			if outOfOrder {
 				t.Errorf("%s took %s before %s: %s, so %s %s before %s %s (queued in order: %s)",
 					run, previous.Name, hold.Name, ascending.rule, hold.Kind, hold.ID, previous.Kind, previous.ID, order)
 			}

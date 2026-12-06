@@ -10,4 +10,4 @@ body: |-
   written, and a check that no version holds answers `UNKNOWN_CHECK` as before.
 time: 2026-12-04T11:04:04Z
 custom:
-    Issue: INFRA-7306
+    Issue: pr6825

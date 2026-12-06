@@ -170,7 +170,7 @@ func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 }
 
 // laneDatabaseAfter is the lane's database for build, the earlier side, and current, this tree's
-// envoy-dispatch: what each row of build and its owner lock probe run on.
+// envoy-dispatch: the schema every row's two processes share.
 func laneDatabaseAfter(t *testing.T, build previousBuild, current string) *store.Store {
 	t.Helper()
 	return laneDatabase(t, "two builds after "+build.dir, build.path("envoy-dispatch"), current)

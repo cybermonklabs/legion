@@ -26,10 +26,10 @@ import (
 // too.
 //
 // Each batch takes the store's lock order (api/inbox_read.go's markInboxReadThreads): it reads
-// what it takes without a lock, then takes the owner row of every ask of the batch, each once and
-// in ascending owner key (lockAskOwners), and only then locks its rows, in key order, and reads
+// what it takes without a lock, then takes the owner lock of every ask of the batch, each once and
+// by kind then signed hashtext (lockAskOwners), and only then locks its rows, in key order, and reads
 // them again under those locks, leaving out a row marked since. A writer of an ask's answer or of
-// its followers takes the ask's owner row before the ask's own rows, and settlement takes it
+// its followers takes the ask's owner lock before the ask's own rows, and settlement takes it
 // before the room lock, the document's ask rows and the nodes of their authors (createAskBlock),
 // so a batch that locked its asks rows first, in id order and across owners, could hold an
 // approval ask a settlement of its issue goes on to answer while it waited for the node of an

@@ -51,9 +51,9 @@ type sample struct {
 	MemStatsHeapInuse float64   `json:"heap_inuse,omitzero"`
 	HeapAt            time.Time `json:"heap_at,omitzero"`
 	HeapInWindow      bool      `json:"heap_in_window,omitempty"`
-	// Metrics is Dispatch's /metrics: every dispatch_* series, by metricKey. It is absent when the
-	// scrape failed, and also when a scrape that worked held no dispatch_* series; FailedReads
-	// tells the two apart. The advisory-lock timers are kept apart (lockScrapes).
+	// Metrics keeps dispatch_* and the created-spec index-lag series, by metricKey.
+	// It is absent if the scrape failed or retained none of those series; FailedReads
+	// distinguishes the two. Advisory-lock timers are kept apart (lockScrapes).
 	Metrics  map[string]float64 `json:"metrics,omitempty"`
 	NATS     map[string]float64 `json:"nats"`
 	InWindow bool               `json:"in_window"`
@@ -209,6 +209,9 @@ func (s *sampler) refreshPIDs() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for name, pid := range st.PIDs.byName() {
+		if name == "dispatch" && pid > 0 && pid != s.pids[name] && s.locks.first != nil {
+			s.locks.unavailable = "Dispatch restarted within the window; the process boundary was not scraped"
+		}
 		if pid > 0 {
 			s.pids[name] = pid
 		}
@@ -226,6 +229,9 @@ func (s *sampler) currentPIDs() map[string]int {
 func (s *sampler) setRestarting(name string) {
 	s.mu.Lock()
 	s.restarting = name
+	if name == "dispatch" && s.locks.first != nil {
+		s.locks.unavailable = "Dispatch restarted within the window; the process boundary was not scraped"
+	}
 	s.mu.Unlock()
 }
 
@@ -626,6 +632,12 @@ func (s *sampler) keep(sm sample) {
 	locks := takeLockSeries(sm.Metrics)
 	if sm.InWindow && sm.Metrics != nil {
 		s.locks.add(locks)
+	}
+	if len(locks) != 0 {
+		// Deletes leave the original map's bucket storage sized for all lock series.
+		kept := make(map[string]float64, len(sm.Metrics))
+		maps.Copy(kept, sm.Metrics)
+		sm.Metrics = kept
 	}
 	s.samples = append(s.samples, sm)
 }

@@ -512,6 +512,13 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 		missingParent = parent != nil && !parentExists
 	}
+	if input.Rank == nil && parent != nil {
+		var exists bool
+		if err := tx.QueryRow(ctx, `select exists(select 1 from issues where key = $1)`, *parent).Scan(&exists); err != nil {
+			return issueWriteResult{}, err
+		}
+		missingParent = !exists
+	}
 	if parent != nil && !missingParent {
 		named = append(named, *parent)
 	}
@@ -870,7 +877,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 	}
-	// Rank is the last new advisory lock. Re-read the neighbours and their gap under it.
+	// Rank is the last new advisory lock of the statements below; deferred triggers
+	// may take priority-members at COMMIT. Re-read the neighbours and their gap under rank.
 	if input.Rank != nil {
 		heldRank, err := rankorder.Lock(ctx, tx, board)
 		if err != nil {

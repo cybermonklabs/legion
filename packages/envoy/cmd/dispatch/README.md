@@ -2142,8 +2142,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   This build's create writes no block index, spec references or block graph rows before commit.
   It records the debt in `document_block_versions` and sends `dispatch_block_index_owed` on commit; if the process stops before settling it, another process can read and settle that row.
   The previous build can index the null version, but its rule-1 fence keeps the rule-2 mark, so this build still finishes the debt and appends `artifact.references_indexed`.
-  References this build writes in settlement take the `artifact.references_indexed` id as their `source_seq`, while the graph keeps `issue.created` as its cause.
-  If the previous build indexed the new spec during a rolling release, its already written rows keep their `issue.created` stamp, and a mention feed whose cursor passed that id before their commit can miss those mentions.
+  References this build writes in settlement, including rows the previous build indexed first while create debt remained, take the `artifact.references_indexed` id as their `source_seq`.
+  The shared `graph_edges` view reads document-block link stamps from their current `block_refs` rows, so both builds' paged mention readers see that settlement; immutable graph tuples keep `issue.created` as their cause.
   A spec that the previous build indexed in its own create has no create-debt mark and gets no settlement event.
   If an edit supersedes the initial spec before its index is written, only the later version is indexed; its new mentions take the version's event if indexed inline or the settlement's event if deferred.
   `/metrics` reports `envoy_dispatch_created_spec_index_lag_seconds` from the create's debt mark to the index commit.
@@ -2233,7 +2233,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Both builds take the same advisory owner lock (`store.LockOwner`) before reading what a write of one issue, document or project decides on, so a writer of either build sees what the other committed.
   A build at owner-lock protocol 1 names that protocol when it publishes its dashboard (`dashboard_builds`) and registers its process (`server_processes`).
   A build that names no protocol reads as 0, and migration `20261202073945_owner_lock_gate_retired` refuses its publish and its registration with SQLSTATE `23514` and `<table> refuses owner-lock protocol 0; use legion-envoy-v32.1.0 or later`.
-  The dashboard publish comes before the boot's repairs and background writes, and stops a protocol-0 image before any write that an owner lock guards; such an image migrates and fills the document search index first, and neither takes an owner lock.
+  On a protocol-0 build, dashboard publish comes before the boot's repairs and background writes, and stops that image before any write that an owner lock guards; such an image migrates and fills the document search index first, and neither takes an owner lock.
   A build started with no web files reaches the refusal at registration instead.
   The read phase takes the advisory owner lock alone, with no fleet read or owner-row lock.
   This build takes the `advisorystore` owner locks one kind per statement: documents, then issues, then projects.
@@ -2298,12 +2298,12 @@ Until every process of such a build is gone, leave such a document to a process 
 Version 4 adds one element, the `check` block's `ci_check` attribute (main's #3972), and it ships the same way: from `legion-envoy-v30.12.0`, the first release carrying it, every release reads and creates it at manifest version 4.
 A release before it, such as `legion-envoy-v30.11.0` at version 3, does not declare it and has no newer-content answer either, so it reads a check carrying `ci_check` as outside the schema, and a repair or a rebuild asked of it would drop the attribute.
 Until every process of such a build is gone, leave such a document to a process of a build at version 4.
-This release's own document change is the page admission over the fleet (Stored documents, above), and it binds the same way.
-A server of any build before this one knows no fleet: it compares the page's `schema_version` with its own manifest version exactly (`schemaReadOnly` in that build) and holds a page of any other version read-only, which is what `legion-envoy-v29.0.0` at version 2 does with every page of version 3, and what `legion-envoy-v29.2.0` at version 3 does with a page of any other version.
-A process of such a build registers no schema numbers either, so while one is live this build reads the fleet's lowest version as 0 and holds every page it serves read-only, whichever build's page it is.
-So during the first rollout onto this release every page is read-only on this build's processes, and a page is writable on a process of the older build only where its version is that build's own.
-That lasts until every process of the older build is gone: a process stopped as a deploy stops it deletes its row at the end of its HTTP drain and leaves the fleet then, and one killed without deregistering leaves it up to 15 seconds after its last heartbeat, the registry's live window.
-Each page is writable again on the socket it opens after that, which is the socket a reload opens: a socket already admitted read-only stays open and read-only, since the re-check closes writable sockets alone.
+Fleet-based page admission (Stored documents, above) first shipped under the same two-release rule.
+A server from before that change knows no fleet: it compares the page's `schema_version` with its own manifest version exactly (`schemaReadOnly` in that build) and holds a page of any other version read-only, which is what `legion-envoy-v29.0.0` at version 2 does with every page of version 3, and what `legion-envoy-v29.2.0` at version 3 does with a page of any other version.
+A process from before that change registers no schema numbers either, so while one is live a fleet-aware build reads the fleet's lowest version as 0 and holds every page it serves read-only, whichever build's page it is.
+During that first rollout, every page on a fleet-aware process was read-only, and a page on an older process was writable only where its version was that build's own.
+That lasted until every older process left: a process stopped as a deploy stops it deletes its row at the end of its HTTP drain, and one killed without deregistering remains live for up to 15 seconds after its last heartbeat.
+Each page became writable on its next socket, which a reload opens: a socket already admitted read-only stays open and read-only, since the re-check closes writable sockets alone.
 In that first overlap, a take-over (`delivery/held_durable.go`, `heldDurable.takeOver`) deletes a durable and creates it again at its ack floor, all under the durable's consumer lease, and tries a failed create again for up to 10 seconds while it holds its hold.
 The build before holds reconciles the durable under that same lease every 30 seconds and does not read the start the take-over recorded.
 So one case is left: a process of the new build killed between the delete and the create (or one that loses its hold, or fails every try, first) gives up the lease with the durable absent.
@@ -5336,7 +5336,7 @@ It requires `20261129073743` to be applied first, as `20261201075933` does, so i
 Migration `20261109215947_graph_edges_tuples` re-states `graph_edges` with one arm over the current tuples and a `node_kind is null` test on each of the four arms whose relations the store now writes.
 The new arm takes, for each `(from_kind, from_id, kind, to_kind, to_id)`, the newest tuple, which is an edge only while that newest one asserts, with `to_kind <> 'value'` so no attribute's value is an edge.
 It renders a block's `in_document` as the `part_of` to its document the view has always answered, a block's `mentions` and its pointer kinds, and a comment's `anchored_to` and `owned_by`, the list `refs.TupleKinds` holds and the announcer writes into `server_build_announcements.tuple_kinds`;
-the tuple's `at` is the row's `created_at` and its `legacy_source_seq` the row's `source_seq`.
+the tuple's `at` is the row's `created_at`; a document-block link reads its current projection's `source_seq`, while every other tuple edge reads its stored `legacy_source_seq`.
 No other kind the store writes is an edge of this view — `authored_by`, `delivered_to`, `held_by`, the alias tuples, `attribute_of`, and a session's or a page's `part_of` — and a `part_of` whose source is a block is left out too, since the view has no block-to-block row and a top-level block would otherwise be rendered twice.
 
 Each row decides which arm answers it: each of the four old arms answers only the rows of its own table whose `node_kind` is null, and the tuple arm answers an edge of those kinds only while the projection row that names it carries its node — the `document_blocks` row of the block for `in_document`, the `block_refs` row of the pair for a pointer or a mention, and the `comments` row of the comment for `anchored_to` and `owned_by`.

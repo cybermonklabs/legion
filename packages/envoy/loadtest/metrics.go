@@ -28,8 +28,6 @@ import (
 // to its reconciliation's commit (docs' createdSpecIndexLag): its _bucket, _sum and _count series.
 const (
 	advisoryLockPrefix        = "envoy_dispatch_advisory_lock_"
-	lockRegistryHoldMetric    = advisoryLockPrefix + "hold_seconds"
-	lockRegistryNameLabel     = "lock"
 	createdSpecIndexLagPrefix = "envoy_dispatch_created_spec_index_lag_seconds"
 )
 
@@ -189,53 +187,6 @@ func scrapeMetrics(base string) (map[string]float64, error) {
 type histBucket struct {
 	le    float64
 	count float64
-}
-
-type lockHoldDelta struct {
-	Count         float64
-	Buckets       []histBucket // cumulative observation counts, sorted by upper bound
-	Sum           float64      // seconds
-	P50, P95, P99 float64      // seconds, the upper bounds (possibly +Inf)
-}
-
-// lockHoldReading measures one registry lock between two scrapes of the same Dispatch process.
-// A series missing from before is counted from zero: Dispatch starts it at the first observation.
-func lockHoldReading(before, after map[string]float64, lockName string) (lockHoldDelta, error) {
-	labels := map[string]string{lockRegistryNameLabel: lockName}
-	countKey := metricKey(lockRegistryHoldMetric+"_count", labels)
-	count := after[countKey] - before[countKey]
-	if !finite(count) || count <= 0 {
-		return lockHoldDelta{}, fmt.Errorf("lock %q: non-positive or invalid hold count difference %g", lockName, count)
-	}
-	sumKey := metricKey(lockRegistryHoldMetric+"_sum", labels)
-	sum, ok := after[sumKey]
-	if !ok {
-		return lockHoldDelta{}, fmt.Errorf("lock %q: missing hold sum in the after scrape", lockName)
-	}
-	d := lockHoldDelta{Count: count, Sum: sum - before[sumKey]}
-	const bucketPrefix = lockRegistryHoldMetric + "_bucket{"
-	for key, value := range after {
-		if !strings.HasPrefix(key, bucketPrefix) {
-			continue
-		}
-		_, labels := splitMetricKey(key)
-		if name, ok := labels[lockRegistryNameLabel]; !ok || name != lockName {
-			continue
-		}
-		le, err := strconv.ParseFloat(labels["le"], 64)
-		if err != nil || math.IsNaN(le) {
-			return lockHoldDelta{}, fmt.Errorf("lock %q: invalid hold bucket bound %q", lockName, labels["le"])
-		}
-		d.Buckets = append(d.Buckets, histBucket{le: le, count: value - before[key]})
-	}
-	sortBuckets(d.Buckets)
-	if n := len(d.Buckets); n == 0 || !math.IsInf(d.Buckets[n-1].le, 1) || d.Buckets[n-1].count != count {
-		return lockHoldDelta{}, fmt.Errorf("lock %q: no +Inf hold bucket matching the count difference %g", lockName, count)
-	}
-	d.P50, _ = histogramPctSorted(d.Buckets, 50)
-	d.P95, _ = histogramPctSorted(d.Buckets, 95)
-	d.P99, _ = histogramPctSorted(d.Buckets, 99)
-	return d, nil
 }
 
 func sortBuckets(buckets []histBucket) {

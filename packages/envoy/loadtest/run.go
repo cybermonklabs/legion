@@ -711,6 +711,8 @@ type summary struct {
 	// move, by its registry row's name: the waits and holds the server timed over the window
 	// (summarizeAdvisoryLocks). Absent when no scrape held the lock timers.
 	AdvisoryLocks map[string]advisoryLockTimes `json:"advisory_locks,omitempty"`
+	// AdvisoryLocksUnavailable explains a window that crossed a process restart or reset.
+	AdvisoryLocksUnavailable string `json:"advisory_locks_unavailable,omitempty"`
 	// XIDHolds is the transaction-id hold sampler's summary; null only in a summary.json written
 	// by a loadgen without the sampler.
 	XIDHolds       *xactSummary     `json:"xid_holds"`
@@ -1696,7 +1698,9 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		}
 	}
 	sum.Metrics = summarizeMetrics(ss, sum.Requests.Answered+sum.Events.Answered)
-	sum.AdvisoryLocks = summarizeAdvisoryLocks(pr.smp.advisoryLocks())
+	locks := pr.smp.advisoryLocks()
+	sum.AdvisoryLocks = summarizeAdvisoryLocks(locks)
+	sum.AdvisoryLocksUnavailable = locks.unavailable
 	if len(cfg.schedule) >= 2 {
 		sum.Recovery = computeRecovery(cfg.schedule, st.winStart, st.winEnd, reqs, ws, commits, cfg.recoveryRefP99)
 	}

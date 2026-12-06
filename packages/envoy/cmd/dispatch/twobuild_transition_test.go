@@ -2,8 +2,7 @@
 
 // The transition half of the two-build suite: what this tree's page admission does while a
 // process of an earlier build is live beside this tree's, and what it does once that process has
-// left the registry. One row runs the first-rollout build, a release that registers no schema
-// numbers; the other runs the previous release, which a roll replaces
+// left the registry. It runs the previous release, which a roll replaces
 // (twobuild_harness_test.go holds the harness the builds start with, and
 // twobuild_documents_test.go the page parameters and the socket a page opens).
 

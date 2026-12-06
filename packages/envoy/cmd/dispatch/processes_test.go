@@ -1,7 +1,7 @@
 // What the two suites that start more than one envoy-dispatch process on one Postgres and one NATS
 // share: the pair and its database, the API calls a row makes, and the notification stream's head
 // and its full publication. The multiprocess suite (multiprocess_test.go) starts two processes of
-// this tree; the two-build suite (twobuild_test.go) starts one of this tree and one of an earlier
+// this tree; the two-build suite (twobuild_harness_test.go) starts one of this tree and one of an earlier
 // build. The processes' own logs, the stream read by sequence, the delivery durables and settings,
 // and the GitHub App a process boots with are in nats_unreachable_test.go, which every build of the
 // tests compiles. A row that needs only the registry to list a second build beside this tree's

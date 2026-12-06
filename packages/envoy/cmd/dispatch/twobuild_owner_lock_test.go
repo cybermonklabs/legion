@@ -262,7 +262,8 @@ func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 	current.createProject(t, project, "Owner locks")
 
 	t.Run("this build's conditional PATCH beside the previous build's PATCH", func(t *testing.T) {
-		issue, _ := current.createIssueIn(t, project, "Retitled by both builds", "A spec.\n")
+		issue, spec := current.createIssueIn(t, project, "Retitled by both builds", "A spec.\n")
+		waitForCreatedSpecIndexed(t, builds.database, spec)
 		var sequence int64
 		if err := builds.database.Pool.QueryRow(context.Background(), `select last_seq from issues where key = $1`, issue).Scan(&sequence); err != nil {
 			t.Fatal(err)
@@ -291,7 +292,8 @@ func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 	})
 
 	t.Run("the previous build's label beside this build's labels_add", func(t *testing.T) {
-		issue, _ := current.createIssueIn(t, project, "Labelled by both builds", "A spec.\n")
+		issue, spec := current.createIssueIn(t, project, "Labelled by both builds", "A spec.\n")
+		waitForCreatedSpecIndexed(t, builds.database, spec)
 		first, second, waitingOn := raceAcrossBuilds(t, builds, issue,
 			crossBuildWrite{process: previous, method: http.MethodPatch, path: "/api/v1/issues/" + issue, body: `{"labels_add":["previous-build"]}`},
 			crossBuildWrite{process: current, method: http.MethodPatch, path: "/api/v1/issues/" + issue, body: `{"labels_add":["current-build"]}`})

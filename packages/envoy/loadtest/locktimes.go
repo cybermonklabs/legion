@@ -37,18 +37,30 @@ type lockTimer struct {
 	AboveMs *float64 `json:"above_ms,omitempty"`
 }
 
-// lockScrapes is the advisory-lock series of the first and the latest in-window scrape of
-// /metrics that worked; last is nil until a second such scrape. The sampler keeps them apart from
-// sample.Metrics: each sample would otherwise hold about 42 series for each lock taken, in memory
-// and in samples.json, and only these two scrapes are read.
-type lockScrapes struct{ first, last map[string]float64 }
+// lockScrapes keeps only the first and latest successful in-window scrapes.
+// A restart or counter reset makes the whole window unavailable: scrapes cannot
+// recover the observations between the last scrape and the old process's exit.
+type lockScrapes struct {
+	first, last map[string]float64
+	unavailable string
+}
 
 func (l *lockScrapes) add(series map[string]float64) {
 	if l.first == nil {
 		l.first = series
-	} else {
-		l.last = series
+		return
 	}
+	previous := l.last
+	if previous == nil {
+		previous = l.first
+	}
+	for key, before := range previous {
+		if after, ok := series[key]; !ok || after < before {
+			l.unavailable = "advisory-lock counters reset or disappeared within the window; the process boundary was not scraped"
+			break
+		}
+	}
+	l.last = series
 }
 
 func takeLockSeries(m map[string]float64) map[string]float64 {
@@ -66,7 +78,7 @@ func takeLockSeries(m map[string]float64) map[string]float64 {
 // in-window scrape of l, by its row's name; nil with fewer than two such scrapes, or when no lock
 // moved. A series the first scrape lacks counts from 0 (a lock first taken in the window).
 func summarizeAdvisoryLocks(l lockScrapes) map[string]advisoryLockTimes {
-	if l.last == nil {
+	if l.last == nil || l.unavailable != "" {
 		return nil
 	}
 	first, last := l.first, l.last
@@ -110,6 +122,7 @@ func summarizeAdvisoryLocks(l lockScrapes) map[string]advisoryLockTimes {
 
 // summarizeLockTimer reads a histogram's window from its bucket deltas, +Inf among them.
 func summarizeLockTimer(buckets []histBucket) lockTimer {
+	sortBuckets(buckets)
 	var t lockTimer
 	finite := 0.0
 	for _, b := range buckets {
@@ -120,7 +133,7 @@ func summarizeLockTimer(buckets []histBucket) lockTimer {
 		}
 	}
 	pct := func(p float64) *float64 {
-		le, found := histogramPct(buckets, p)
+		le, found := histogramPctSorted(buckets, p)
 		if !found {
 			return nil
 		}
@@ -139,9 +152,14 @@ func summarizeLockTimer(buckets []histBucket) lockTimer {
 func advisoryLocksTable(md *markdown, steps []stepData) {
 	md.line("\n## Advisory locks\n")
 	md.line("From Dispatch's /metrics (summary.json `advisory_locks`): each advisory lock whose waits or holds moved from the first to the latest in-window scrape that worked, which the sampler keeps apart from its samples, by its registry row. A wait is the time of the lock statement; a hold runs from the grant to the end of its transaction, to the rollback of the savepoint it was taken under, to the unlock of a session lock, or to the close of its connection. ms are the upper bounds of the buckets that hold each percentile. A step whose Dispatch serves no lock timers has one empty row.\n")
+	md.line("A restart or counter reset makes the window unavailable (`advisory_locks_unavailable`): the missing process boundary prevents a complete delta.\n")
 	columns := []string{"step", "lock", "waits", "wait ms p50 / p99", "holds", "hold ms p50 / p99"}
 	md.header(columns...)
 	for _, s := range steps {
+		if s.sum.AdvisoryLocksUnavailable != "" {
+			md.row(s.label(), "unavailable: "+mdEscape(s.sum.AdvisoryLocksUnavailable), "-", "-", "-", "-")
+			continue
+		}
 		if len(s.sum.AdvisoryLocks) == 0 {
 			md.emptyRow(s.label(), len(columns))
 			continue

@@ -14,10 +14,6 @@ import (
 const parkedLinkRepo = "acme/widgets"
 const parkedLinkURL = "https://github.com/acme/widgets/pull/20"
 
-// parkLinkReads is the statement that takes the park's link-read locks
-// (advisorystore.LockPullRequestLinkReads), which a test pauses after.
-var parkLinkReads, _ = advisorystore.LockPullRequestLinkReads("", nil).SQL()
-
 func TestAParkedLinkReadRunsAfterReopen(t *testing.T) {
 	t.Parallel()
 	for _, state := range []string{"open", "merged"} {

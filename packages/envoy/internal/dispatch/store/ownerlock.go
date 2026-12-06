@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -21,6 +22,10 @@ const OwnerLockNamespace = advisorystore.OwnerLockNamespace
 // owner's writers on its advisory lock (LockOwner) and takes the owner's row only in its
 // write phase. Both inserts refuse a build whose row reads the column's default, 0.
 const OwnerLockProtocol = 1
+
+// OwnerLockLegacyWindow remains the fixed ten-minute compatibility window read by
+// processes.EarlierLegionIntake, independently of the registry's testable prune interval.
+const OwnerLockLegacyWindow = 10 * time.Minute
 
 type OwnerKind string
 

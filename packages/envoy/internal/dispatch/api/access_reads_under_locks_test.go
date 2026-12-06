@@ -28,7 +28,7 @@ type scopedRig struct {
 
 func newScopedRig(t *testing.T) scopedRig {
 	t.Helper()
-	rig := scopedRig{brokerTokenRig: newBrokerTokenRig(t), caller: newBrokerCaller(t), token: "a-token-scoped-to-beta"}
+	rig := scopedRig{brokerTokenRig: newBrokerTokenRigOn(t, testServerOptions{settleCreatedSpecs: true}), caller: newBrokerCaller(t), token: "a-token-scoped-to-beta"}
 	for _, project := range []string{"ALPHA", "BETA"} {
 		if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
@@ -178,7 +178,7 @@ func TestAPatchIsRefusedWhenItsTargetsProjectTurnsPrivateBetweenItsTwoReads(t *t
 }
 
 // A create's inherited P0 check: a new issue with no priority under a parent is checked first on
-// the pool and again under the dependency locks (refuseNewChildP0WithoutScope in createIssueFrom),
+// the pool and again under the dependency locks (decideNewChildP0 in createIssueFrom),
 // so a parent whose priority becomes P0 meanwhile refuses a caller with no p0 scope.
 func TestACreateIsRefusedWhenItsP0ScopeGoesBetweenItsTwoReads(t *testing.T) {
 	t.Parallel()

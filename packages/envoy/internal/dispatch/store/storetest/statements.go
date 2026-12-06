@@ -228,13 +228,14 @@ type StatementEffect struct {
 }
 
 var (
-	sqlComments = regexp.MustCompile(`(?s)/\*.*?\*/|--[^\n]*`)
-	sqlStrings  = regexp.MustCompile(`'(?:[^']|'')*'`)
-	writeTable  = regexp.MustCompile(`\b(?:insert into|update|delete from) (?:only )?([a-z_][a-z_0-9.]*)`)
-	rowLockSQL  = regexp.MustCompile(`\bfor (?:no key update|key share|update|share)\b`)
+	sqlComments    = regexp.MustCompile(`(?s)/\*.*?\*/|--[^\n]*`)
+	sqlStrings     = regexp.MustCompile(`'(?:[^']|'')*'`)
+	writeTable     = regexp.MustCompile(`\b(?:insert into|update|delete from) (?:only )?([a-z_][a-z_0-9.]*)`)
+	rowLockSQL     = regexp.MustCompile(`\bfor (?:no key update|key share|update|share)\b`)
+	calledFunction = regexp.MustCompile(`\b(?:public\.)?([a-z_][a-z_0-9]*)\s*\(`)
 
-	boardRankLock            = normalizedTake(advisorystore.LockIssueRank(""))
-	priorityRankLock         = normalizedTake(advisorystore.LockPriorityRank())
+	boardRankLock            = normalizedSQL(advisorystore.IssueRank.Statements[0].SQL())
+	priorityRankLock         = normalizedSQL(advisorystore.PriorityRank.Statements[0].SQL())
 	projectDependencyLock    = normalizedTake(advisorystore.LockProjectIssueDependencies(""))
 	deploymentDependencyLock = normalizedTake(advisorystore.LockDeploymentIssueDependencies())
 	specTermsLock            = normalizedTake(advisorystore.LockSpecTerms(""))
@@ -272,7 +273,7 @@ func ClassifyStatement(s TracedStatement) StatementEffect {
 	case priorityRankLock:
 		return StatementEffect{Class: RankLock, Keys: []string{"hashtext:" + advisorystore.PriorityRank.Key.First.Text}}
 	case specTermsLock:
-		return StatementEffect{Class: AdvisoryLock, Keys: []string{"hashtext:spec-terms:" + statementArg(s.Args, 0)}}
+		return StatementEffect{Class: AdvisoryLock, Keys: []string{"hashtext:" + advisorystore.SpecTerms.Key.First.Text + statementArg(s.Args, 0)}}
 	case documentRoomLock:
 		return StatementEffect{Class: AdvisoryLock, Keys: []string{"hashtext:" + statementArg(s.Args, 0)}}
 	}
@@ -284,6 +285,13 @@ func ClassifyStatement(s TracedStatement) StatementEffect {
 	var tables []string
 	for _, match := range writeTable.FindAllStringSubmatch(writes, -1) {
 		tables = append(tables, match[1])
+	}
+	// Only calls present in this statement count. A deferred trigger's take at
+	// COMMIT is not a call in the COMMIT statement.
+	for _, call := range calledFunction.FindAllStringSubmatch(words, -1) {
+		if _, registered := advisorystore.SQLFunctions[call[1]]; registered {
+			return StatementEffect{Class: AdvisoryLock, Keys: []string{fmt.Sprintf("function:%s:%v", call[1], s.Args)}, Tables: tables}
+		}
 	}
 	switch {
 	case len(tables) != 0:

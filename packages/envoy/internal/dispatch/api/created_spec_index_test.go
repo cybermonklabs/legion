@@ -48,22 +48,23 @@ func TestACreatesTransactionWritesNoBlockIndexReferencesOrBlockGraph(t *testing.
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			issue := createSpecForIndex(t, handler, "A spec "+row.name, row.markdown)
-			var blocks, texts, blockRefs, docRefs, tuples, grammar, forms int
+			var blocks, texts, blockRefs, docRefs, nodes, tuples, grammar, forms int
 			var owed bool
 			err := database.Pool.QueryRow(t.Context(), `
 				select (select count(*) from document_blocks where artifact_id = $1::text::uuid),
 				       (select count(*) from document_block_texts where artifact_id = $1::text::uuid),
 				       (select count(*) from block_refs where artifact_id = $1::text::uuid),
 				       (select count(*) from refs where from_kind = 'artifact' and from_id = $1),
+				       (select count(*) from graph_nodes where kind = 'block' and starts_with(id, $2 || '/spec#')),
 				       (select count(*) from graph_tuples where from_kind = 'block' and starts_with(from_id, $2 || '/spec#')),
 				       (select count(*) from refs_grammar_owed where id = $1::text::uuid),
 				       (select count(*) from refs_forms_owed where id = $1::text::uuid),
 				       exists (select from document_block_versions where artifact_id = $1::text::uuid
 				               and version is null and store_owed_at is not null and store_owed_rule = $3
 				               and create_owed_at is not null)
-			`, issue.PrimaryArtifactID, issue.Key, refs.BlockIndexMarkingRule).Scan(&blocks, &texts, &blockRefs, &docRefs, &tuples, &grammar, &forms, &owed)
-			if err != nil || blocks+texts+blockRefs+docRefs+tuples+grammar+forms != 0 || !owed {
-				t.Fatalf("committed create: blocks=%d texts=%d block_refs=%d refs=%d tuples=%d grammar=%d forms=%d owed=%t (err=%v); want no index and debt set", blocks, texts, blockRefs, docRefs, tuples, grammar, forms, owed, err)
+			`, issue.PrimaryArtifactID, issue.Key, refs.BlockIndexMarkingRule).Scan(&blocks, &texts, &blockRefs, &docRefs, &nodes, &tuples, &grammar, &forms, &owed)
+			if err != nil || blocks+texts+blockRefs+docRefs+nodes+tuples+grammar+forms != 0 || !owed {
+				t.Fatalf("committed create: blocks=%d texts=%d block_refs=%d refs=%d nodes=%d tuples=%d grammar=%d forms=%d owed=%t (err=%v); want no index and debt set", blocks, texts, blockRefs, docRefs, nodes, tuples, grammar, forms, owed, err)
 			}
 		})
 	}

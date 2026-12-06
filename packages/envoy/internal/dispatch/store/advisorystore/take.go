@@ -349,6 +349,12 @@ func (r *watchedRows) Next() bool {
 }
 
 func (r *watchedRows) Close() {
+	if r.a.traced && r.a.take.owners && r.a.take.statement.Mode == Tried {
+		// Closing pgx.Rows discards unread keys before TraceQueryEnd. Read those
+		// grants first so an early close still tracks every lock the server took.
+		for r.Next() {
+		}
+	}
 	r.Rows.Close()
 	r.a.untraced()
 }

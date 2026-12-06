@@ -109,3 +109,46 @@ func TestALockTimerPastItsLastBoundReadsAsAbove(t *testing.T) {
 		t.Fatalf("its cell reads %q", got)
 	}
 }
+
+func TestAdvisoryLockWindowsRejectCounterResets(t *testing.T) {
+	key := metricKey(advisoryLockWaitMetric+"_bucket", map[string]string{"lock": "issue-rank", "le": "+Inf"})
+	for _, row := range []struct {
+		name    string
+		restart bool
+		counts  []float64
+	}{
+		{"decrease", false, []float64{100, 5}},
+		{"reset then recovery above the first scrape", false, []float64{100, 5, 150}},
+		{"known restart with larger counters", true, []float64{100, 150}},
+		{"series disappears at restart", false, []float64{100, -1, 150}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := &sampler{}
+			for i, count := range row.counts {
+				if i == 1 && row.restart {
+					s.setRestarting("dispatch")
+					s.setRestarting("")
+				}
+				series := map[string]float64{}
+				if count >= 0 {
+					series[key] = count
+				}
+				s.keep(sample{InWindow: true, Metrics: series})
+			}
+			locks := s.advisoryLocks()
+			if got := summarizeAdvisoryLocks(locks); got != nil || locks.unavailable == "" {
+				t.Fatalf("reset window reports locks %v, reason %q; want unavailable", got, locks.unavailable)
+			}
+			sum := summary{AdvisoryLocks: summarizeAdvisoryLocks(locks), AdvisoryLocksUnavailable: locks.unavailable}
+			data, err := json.Marshal(sum)
+			if err != nil || !strings.Contains(string(data), `"advisory_locks_unavailable":`) || strings.Contains(string(data), `"advisory_locks":`) {
+				t.Fatalf("reset summary = %s (%v), want an explicit unavailable reading and no deltas", data, err)
+			}
+			md := renderTables([]stepData{{name: "restart", sum: sum}})
+			if !strings.Contains(section(md, "Advisory locks"), "unavailable:") {
+				t.Fatalf("reset report hides the missing window:\n%s", md)
+			}
+			checkRowWidths(t, md)
+		})
+	}
+}

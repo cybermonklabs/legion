@@ -59,7 +59,7 @@ func TestMetricsGiveALockWaitAndHoldByName(t *testing.T) {
 		t.Fatalf("release the rank lock: %v", err)
 	}
 	for range 2 {
-		if answer := <-created; answer.status != http.StatusCreated {
+		if answer := testwait.Receive(t, "a queued create to finish", created); answer.status != http.StatusCreated {
 			t.Fatalf("a create answered %s, want %d", answer, http.StatusCreated)
 		}
 	}

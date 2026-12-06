@@ -207,8 +207,12 @@ func callSite() string {
 // heldClasses is what the connection holds, each class once, in order.
 func (s *connection) heldClasses() []Taken {
 	held := map[Taken]bool{}
-	for _, h := range s.tx {
-		held[Taken{h.class, h.site}] = true
+	for id, h := range s.tx {
+		class := id.row.Name
+		if h.created {
+			class += createdSuffix
+		}
+		held[Taken{class, h.site}] = true
 	}
 	for _, h := range s.session {
 		held[Taken{h.class, h.site}] = true

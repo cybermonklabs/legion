@@ -73,3 +73,62 @@ func TestTheRecorderWritesEachTakeWithWhatItsConnectionHolds(t *testing.T) {
 		t.Fatalf("the records read %+v, want %+v", got, want)
 	}
 }
+
+func TestOneOwnerStatementRecordsCreatedAndExistingKeysSeparately(t *testing.T) {
+	pool := testPool(t, true)
+	dir := t.TempDir()
+	recorder.mu.Lock()
+	wasOn, wasDir := recorder.on.Load(), recorder.dir
+	recorder.mu.Unlock()
+	startRecording(dir)
+	t.Cleanup(func() {
+		stopRecording()
+		if wasOn {
+			startRecording(wasDir)
+		}
+	})
+	for _, keys := range [][]string{
+		{"issue:ACME-1", "issue:ACME-2"},
+		{"issue:ACME-2", "issue:ACME-1"},
+	} {
+		ctx := CreatedOwner(t.Context(), "issue:ACME-1")
+		tx, err := pool.Begin(ctx)
+		must(t, err)
+		defer tx.Rollback(t.Context())
+		rows, err := OwnerLocks(Exclusive, keys).Query(ctx, tx)
+		must(t, err)
+		rows.Close()
+		must(t, rows.Err())
+		_, err = LockIssueRank("ACME").Exec(ctx, tx)
+		must(t, err)
+		must(t, tx.Commit(ctx))
+	}
+	stopRecording()
+	records, _, err := ReadRecords(dir)
+	must(t, err)
+	var followed int
+	for _, record := range records {
+		classes := func(takes []Taken) []string {
+			var out []string
+			for _, take := range takes {
+				out = append(out, take.Class)
+			}
+			slices.Sort(out)
+			return out
+		}
+		want := []string{OwnerIssue.Name, OwnerIssue.Name + createdSuffix}
+		slices.Sort(want)
+		takes := classes(record.Takes)
+		if slices.Contains(takes, IssueRank.Name) {
+			followed++
+			if held := classes(record.Held); !slices.Equal(held, want) {
+				t.Errorf("rank take holds %v, want both owner classes %v", held, want)
+			}
+		} else if !slices.Equal(takes, want) {
+			t.Errorf("owner take records %v, want both owner classes %v", takes, want)
+		}
+	}
+	if followed != 2 {
+		t.Fatalf("recorded %d rank takes after mixed owner statements, want both input orders", followed)
+	}
+}

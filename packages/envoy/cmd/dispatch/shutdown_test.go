@@ -1773,7 +1773,7 @@ type dispatchOptions struct {
 	// Binary is the envoy-dispatch binary to run. Empty builds the command's own, unstamped
 	// (cmdtest.Build); a row whose processes serve given builds builds each once with
 	// cmdtest.BuildStamped and runs it here, and the two-build test names an earlier build's
-	// binary here (twobuild_test.go).
+	// binary here (twobuild_harness_test.go).
 	Binary string
 	// Env overrides and adds to the rows below, by name: a row the caller names wins over the
 	// one here, and a name not here is added. It is how a test gives the process a GitHub App,

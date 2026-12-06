@@ -262,6 +262,18 @@ func TestTheHoldTable(t *testing.T) {
 			r.counts(&OwnerIssue, 1, 0)
 			r.counts(&OwnerProject, 1, 1)
 		}},
+		{"closing a multi-row owner try records unread grants", func(r timerTest) {
+			tx := r.tx()
+			rows, err := OwnerLocks(Tried, []string{"issue:ACME-1", "project:ACME"}).Query(r.ctx, tx)
+			must(r.t, err)
+			rows.Close()
+			must(r.t, rows.Err())
+			r.counts(&OwnerIssue, 1, 0)
+			r.counts(&OwnerProject, 1, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&OwnerIssue, 1, 1)
+			r.counts(&OwnerProject, 1, 1)
+		}},
 		{"session hold ends at unlock", func(r timerTest) {
 			conn := r.conn()
 			lock := LockDocumentRoom("the-room", Exclusive, Session)

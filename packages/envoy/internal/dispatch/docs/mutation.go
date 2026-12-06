@@ -674,8 +674,7 @@ func (s *Service) readOwedVersion(ctx context.Context, q Queryer, artifactID, st
 	if err != nil {
 		return renderedTree{}, err
 	}
-	markdown, offsets, err := tree.RenderWithBlockOffsets()
-	err = documentSchemaError(err)
+	markdown, offsets, err := documentMarkdownValidWithOffsets(tree)
 	if errors.Is(err, ErrDocOutsideSchema) {
 		return renderedTree{}, nil
 	}

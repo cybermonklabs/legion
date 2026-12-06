@@ -28,8 +28,8 @@ import (
 //
 // Locks. A transaction takes a live document's locks in one order and holds each until it
 // commits, the slot until it publishes: the document owner's advisory lock (lockArtifactOwner,
-// store.LockOwner: its issue's, or a project document's own artifact's; several owners sorted by
-// lock key), the transaction's first lock; then the writer slot; then the copy lock
+// store.LockOwner: its issue's, or a project document's own artifact's; several owners ordered by
+// kind, then signed hashtext of the lock key), the transaction's first lock; then the writer slot; then the copy lock
 // (lockProjectCopies) where a settlement or an answer takes one; then the document's advisory lock
 // (lockDocumentRoom, which the transaction's one read of the document takes with the head,
 // readFork). None of these is a row lock, so none gives the transaction a transaction id. The

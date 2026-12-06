@@ -324,14 +324,9 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	case row == &DeliveryChangeLog && statement.sql == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
 		must(t, err)
-	case row == &PriorityMembers:
-		// The functions the triggers and the fills call, not the Go take's text: shared takes
-		// priority_members_lock_shared in a transaction no twin marked.
-		function := `select public.priority_members_lock()`
-		if statement.Mode == Shared {
-			function = `select public.priority_members_lock_shared()`
-		}
-		_, err = q.Exec(ctx, function)
+	case row == &PriorityMembers && statement.Mode == Shared:
+		// The shared function is SQL-only; the exclusive case drives the real Go take.
+		_, err = q.Exec(ctx, statement.sql)
 		must(t, err)
 	default:
 		take = fixtureTake(t, conn, row, statement, want.input)

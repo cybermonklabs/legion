@@ -522,8 +522,8 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 //     lockArtifactOwner (docs/service.go), as it does for every other writer above: the advisory
 //     lock, taken before the read phase reads what the write phase writes, and so before any
 //     row of the store is taken. The owner's row is taken later, in the write phase, where an
-//     event the writer appends takes it; while an earlier build, which serialises on the row,
-//     is in the fleet, the row is taken right after the advisory lock (store.LockOwners);
+//     event the writer appends takes it. Protocol-0 builds, which serialised on the row,
+//     are refused at dashboard publish and process registration;
 //  2. a node's graph_nodes row is written before any projection row whose foreign key names it
 //     (document_blocks, block_refs and comments, migration 20261109022248), so the write that
 //     makes a node and the write that points at it never meet in the opposite order;

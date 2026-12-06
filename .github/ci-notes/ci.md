@@ -4178,9 +4178,9 @@ record. The order tests fail on a cycle of the graph that the registry's `KnownC
 hold, a cycle through a listed cycle's exempt edge among them, on a listed cycle no record shows,
 and on an edge that runs against the published `Order`; a failed run uploads the records as
 `lock-order-records`. The package's other tests are the registry's key, row, migration and timer
-tests: the package is in an envoy-go leg too, but
-envoy-go is held back on a pull request, so this job is where a pull request that changes the
-server runs them. The script is
+tests: the package is also in envoy-go-race leg 4, which is normally held back on a pull
+request unless `lane:envoy_go_race` selects it, so this job runs them for Dispatch server
+changes without that label. The script is
 the one list of the tests: a file it names that is gone or holds no test fails the step, so no
 list beside it can drift. The tests are the access package's, the API's, events', the store's and
 prioritystore's, the packages a pull request to the Dispatch server changes, and the job compiles

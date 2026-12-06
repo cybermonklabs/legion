@@ -2,6 +2,7 @@ package advisorystore
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -144,14 +145,21 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 		if state == nil || !ok || !a.hasGrant(key) {
 			continue
 		}
+		var class string
+		if rec {
+			class = classOf(ctx, row, key)
+			taken := Taken{class, a.site}
+			if !slices.Contains(takes, taken) {
+				takes = append(takes, taken)
+			}
+		}
 		if holds[idx] == nil {
 			h := &hold{row: row, started: at}
 			if a.metrics != nil {
 				h.metric = a.metrics.hold
 			}
 			if rec {
-				h.class, h.site = classOf(ctx, row, key), a.site
-				takes = append(takes, Taken{h.class, h.site})
+				h.class, h.site = class, a.site
 			}
 			holds[idx] = h
 		}
@@ -163,7 +171,7 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 			if state.tx == nil {
 				state.tx = make(map[lockID]txHold)
 			}
-			state.tx[id] = txHold{h, len(state.savepoints)}
+			state.tx[id] = txHold{hold: h, depth: len(state.savepoints), created: rec && class != row.Name}
 		default:
 			// ReadyForQuery says the statement's implicit transaction has already ended.
 			h.end(at)
@@ -212,6 +220,8 @@ func (h *hold) end(at time.Time) {
 type txHold struct {
 	*hold
 	depth int
+	// Created identity belongs to the key, not the per-kind histogram hold.
+	created bool
 }
 
 type sessionHold struct {

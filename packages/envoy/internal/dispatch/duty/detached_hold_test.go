@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ func TestADetachedLeaseSessionEndsItsHoldWhenItCloses(t *testing.T) {
 
 	before := leaseHolds(t, met)
 	entered, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	releaseCallback := sync.OnceFunc(func() { close(release) })
 	go func() {
 		defer close(returned)
 		duty.Exclusive(ctx, nil, leases, "detached-hold", tickDue, time.Hour, func(context.Context) {
@@ -35,11 +37,16 @@ func TestADetachedLeaseSessionEndsItsHoldWhenItCloses(t *testing.T) {
 			<-release
 		})
 	}()
+	defer func() {
+		stop()
+		releaseCallback()
+		testwait.Receive(t, "the leased callback to end during cleanup", returned)
+	}()
 	testwait.Receive(t, "the leased callback to start", entered)
 	stop()
 	database.Pool.ArmLeaseExit(time.Now())
 	testwait.Returns(t, "the pool to close while the callback is still held", database.Pool.Close)
-	close(release)
+	releaseCallback()
 	testwait.Receive(t, "the cancelled pass to close its detached session", returned)
 
 	if got := leaseHolds(t, met) - before; got != 1 {

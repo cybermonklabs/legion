@@ -77,6 +77,9 @@ type Statement struct {
 	sql   string
 }
 
+// SQL returns the canonical registry statement text without constructing a take.
+func (s Statement) SQL() string { return s.sql }
+
 // Row describes a distinct key family. Use the typed take constructors rather than forming
 // parameters from Key. Rows with ReachedBy are SQL-only; they have no Go take or timer.
 type Row struct {
