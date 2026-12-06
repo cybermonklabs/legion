@@ -330,17 +330,16 @@ const headEvent = (ids: IdMap) =>
     trees: TABLE_TREES,
   });
 
-export const layoutStressIssueEventsFirst = defineGetEntry(layoutStressState, {
-  id: "layout-stress-issue-events-first",
-  answer: () => issueEvents([firstEvent()]),
-  compare: [
-    { kind: "length", pointer: "" },
-    { kind: "value", pointer: "/0/seq" },
-    { kind: "value", pointer: "/0/type" },
-  ],
-  minted: ["/0/id", "/0/created_at"],
+/** The Conversation's unread boundary: the first event past the reader's read mark. The state
+ *  holds the mark at the issue's head (`headSeqCore1`), and today's page draws the Conversation
+ *  only once `me/state` has answered (`IssuePage.tsx`), so it asks after the head alone and the
+ *  server holds nothing there. */
+export const layoutStressIssueEventsAfterHead = defineGetEntry(layoutStressState, {
+  id: "layout-stress-issue-events-after-head",
+  answer: () => issueEvents([]),
+  compare: [{ kind: "length", pointer: "" }],
   path: "/api/v1/issues/CORE-1/events",
-  query: { after: "0", limit: "1" },
+  query: (ids) => ({ after: ids.headSeqCore1, limit: "1" }),
 });
 
 export const layoutStressIssueEventsHead = defineGetEntry(layoutStressState, {
@@ -778,7 +777,7 @@ export const layoutStressIssueInventory: readonly InventoryEntry[] = [
   layoutStressIssueAsk,
   layoutStressIssueSpecQuestions,
   layoutStressIssueTableQuestions,
-  layoutStressIssueEventsFirst,
+  layoutStressIssueEventsAfterHead,
   layoutStressIssueEventsHead,
   layoutStressIssueEvents,
   layoutStressIssueComments,
