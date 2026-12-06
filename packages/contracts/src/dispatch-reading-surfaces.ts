@@ -72,7 +72,6 @@ export type DispatchReadingSurface =
   | "decision-statement-line"
   | "issue-open-question"
   | "item-match-first-line"
-  | "spec-requirement-words"
   | "spec-version-summary"
   | "artifact-version-summary"
   | "change-view-diff"
@@ -849,10 +848,10 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "inbox-thread-title",
   },
-  // The issue's Decisions panel, which names the decisions document by its artifact id: a
-  // decision's heading and paragraphs, and the open questions. A link to a spec block a decision
-  // shaped is the decision card's statement line (`decision-statement-line`), which reads the
-  // block's own text and no stored text of the decisions read.
+  // The issue's Decisions panel reads each decision's heading and paragraphs in that decision's
+  // document, and the open questions. A link to a spec block a decision shaped is the decision
+  // card's statement line (`decision-statement-line`), which reads the block's own text and no
+  // stored text of the decisions read.
   {
     files: ["packages/dispatch/web/src/features/issue/DecisionsPanel.tsx"],
     reach: "/issues/<ISSUE>/decisions, a decision's heading and paragraphs",
@@ -936,16 +935,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "decision-statement-line",
   },
-  // A requirement's line in the spec's Requirements list.
-  {
-    files: ["packages/dispatch/web/src/features/issue/SpecRequirements.tsx"],
-    reach: "/issues/<ISSUE>/spec, a requirement's line under Requirements",
-    reason:
-      "A requirement's line is the server's flattened words of a block of the stored spec (`blockWords`, `api/results.go`): its links' addresses are dropped and their words kept, and a bare key or a bare `dispatch://` address is left as the characters it is, so the line holds no markdown to render, and a reference it names reads as its characters, unlinked. The spec block itself is drawn by the document's editor (`document-body`).",
-    record: false,
-    rendered: false,
-    surface: "spec-requirement-words",
-  },
   // A document version's summary, in the spec's version picker and on an artifact's page.
   {
     files: ["packages/dispatch/web/src/features/issue/SpecToolbar.tsx"],
@@ -1002,8 +991,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   // A document's margin: the decision card and the pinned conversations, which an issue's page
   // shows beside its spec, a suggestion's two sides and a thread's comments. The decision card's
-  // text is a passage of the issue's `decisions.md`, named by that document's artifact id as the
-  // Decisions panel names it (`issue-decision`).
+  // text is a passage of the decision's document, which the Decisions read names by artifact id.
   {
     files: ["packages/dispatch/web/src/features/margin/DecisionCard.tsx"],
     reach: "/issues/<ISSUE>/spec, a margin decision card's heading and passage",
