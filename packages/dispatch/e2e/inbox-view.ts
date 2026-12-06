@@ -1,14 +1,16 @@
 /** The Inbox's one list as the **View** menu and the **Filter** bar describe it (INFRA-450):
  *  the eleven rows the fields are read over, what each value is called, the order each field
  *  puts them in, how a band folds, how the reading pane is sized, and the controls a row opens.
- *  Shared by `inbox-view.e2e.ts`, by the rows of that family which run against a recording
- *  (`inbox-view.stub.e2e.ts`), and by `inbox-threads.stub.e2e.ts`, which reads the same bar.
+ *  Shared by `inbox-view.e2e.ts`, by the rows of that family that run against typed answers from
+ *  the builders (`inbox-view.stub.e2e.ts`), and by `inbox-threads.stub.e2e.ts`, which reads the
+ *  same bar. The rows' words and fields are in `inbox-view-texts.ts`, which the stubbed rows'
+ *  state makes the same rows from.
  *
  *  Everything here is made up: this repository is public, so nothing names a real person, host
  *  or project.
  */
 import { expect, type Locator, type Page } from "@playwright/test";
-import type { InboxRow, IssuePriority } from "../web/src/api/types";
+import type { InboxRow } from "../web/src/api/types";
 
 import { setLiveSessions } from "./agents";
 import {
@@ -34,6 +36,24 @@ import {
   seedMessageThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import {
+  type AskOnIssue,
+  EVERY_FIELD_AGENT,
+  EVERY_FIELD_APPROVAL,
+  EVERY_FIELD_COMMENT,
+  EVERY_FIELD_CORE,
+  EVERY_FIELD_DECISION,
+  EVERY_FIELD_DECISION_BLOCK,
+  EVERY_FIELD_HANDED,
+  EVERY_FIELD_HANDED_REPLY,
+  EVERY_FIELD_MESSAGE,
+  EVERY_FIELD_MIRROR,
+  EVERY_FIELD_MIRROR_OWNER,
+  EVERY_FIELD_QUESTIONS,
+  EVERY_FIELD_READ,
+  type EveryFieldIds,
+  everyFieldQuestionText,
+} from "./inbox-view-texts";
 import { expandedState } from "./settled";
 
 /** The list this file reads: every row, whoever holds it, so the fields have something to say. */
@@ -51,21 +71,6 @@ export interface ViewRow {
   readonly urgency: string;
 }
 
-const DECISION_BLOCK = "rollout-order";
-const decisionSpec = [
-  "# Rollout order",
-  "",
-  "The ledger and the mirror each keep a clock of their own.",
-  "",
-  `:::ask{#${DECISION_BLOCK} urgency="med" multiple="false" state="open"}`,
-  "Which service moves first?",
-  "",
-  "- Ledger first",
-  "- Mirror first",
-  ":::",
-  "",
-].join("\n");
-
 /** The Inbox row `match` names, once the server has indexed the block that carries it. */
 async function indexedRow(match: (row: InboxRow) => boolean): Promise<InboxRow> {
   await expect.poll(async () => (await getInbox()).some(match)).toBe(true);
@@ -74,175 +79,192 @@ async function indexedRow(match: (row: InboxRow) => boolean): Promise<InboxRow> 
   return row;
 }
 
-/**
- * Eleven rows covering every kind, every priority and none, every urgency and none, two
- * projects and none, and three holders - the last of them a thread the reader has already read,
- * which the Inbox lists like any other, drawn as read, since a thread stays until it is
- * dismissed. Every row is held by somebody: whom a question reaches is three steps resolved
- * (`coalesce(a.asked_of, i.assignee, p.default_assignee)`) and every project names a default
- * assignee, so no row of a list this server answers is nobody's.
- */
-export async function seedEveryField(): Promise<{
-  read: string;
-  rows: readonly ViewRow[];
-}> {
-  await setLiveSessions([THREAD_SESSION]);
-  await createProject({ key: "CORE", name: "Core" });
-  // MIRROR names carol, which is how she is a person who has signed in and so a person an
-  // issue below may be handed to; the issue this file makes in MIRROR is alice's own.
-  await createProject({ key: "MIRROR", name: "Mirror" }, { login: "carol" });
-  const rows: ViewRow[] = [];
-
-  const question = async (
-    title: string,
-    priority: IssuePriority | null,
-    urgency: "blocking" | "high" | "low" | "med" | undefined,
-    assignee: string
-  ): Promise<string> => {
-    const issue = await createIssue({ project: "CORE", title });
-    if (priority !== null) await patchIssue(issue.key, { priority });
-    if (assignee !== "alice") await patchIssue(issue.key, { assignee });
-    const ask = await createAsk(
-      issue.key,
-      { question: `${title}: what is the rule?`, ...(urgency === undefined ? {} : { urgency }) },
-      asSession()
-    );
-    rows.push({
-      assignee,
-      id: ask.id,
-      issueKey: issue.key,
-      priority: priority === null ? "none" : `P${priority}`,
-      project: "CORE",
+/** The eleven rows one run of the seed made, as the five fields describe them, in the order the
+ *  seed makes them: the five questions, the decision block, the approval request, the comment
+ *  thread, the MIRROR message thread, the Agent row and the thread already read. */
+export function everyFieldRows(ids: EveryFieldIds): ViewRow[] {
+  const rows: ViewRow[] = ids.questions.map((made, index) => {
+    const question = EVERY_FIELD_QUESTIONS[index];
+    if (question === undefined) throw new Error(`the seed made no question ${index}`);
+    return {
+      assignee: question.assignee,
+      id: made.ask,
+      issueKey: made.issue,
+      priority: question.priority === null ? "none" : `P${question.priority}`,
+      project: EVERY_FIELD_CORE.key,
       type: "question",
       // An ask whose author names no urgency is asked at `med` (the server's asks.go), so
       // only a thread row ever has none at all.
-      urgency: urgency ?? "med",
-    });
-    return issue.key;
-  };
-
-  await question("Ledger rollout", 0, "blocking", "alice");
-  await question("Mirror retries", 1, "high", "alice");
-  // Bob's question, which a clarification hands back to the session: the one row under Waiting
-  // on agents, so that banding has more than one band to show.
-  const handed = await question("Lease handover", 2, "low", "bob");
-  const handedAsk = rows[rows.length - 1];
-  await createComment(
-    handed,
-    { ask_id: handedAsk?.id, body: "Checking the lease now.", turn: "agent" },
-    asSession()
-  );
-  await question("Clock drift", 3, "med", "alice");
-  // Carol's question: the third holder, and the row that was nobody's before every project
-  // named a default assignee.
-  await question("Replay budget", null, undefined, "carol");
-
-  const decisionIssue = await createIssue({
-    project: "CORE",
-    spec: decisionSpec,
-    title: "Rollout order",
+      urgency: question.urgency ?? "med",
+    };
   });
-  await patchIssue(decisionIssue.key, { priority: 1 });
-  const decision = await indexedRow((row) => row.block_id === DECISION_BLOCK);
   rows.push({
     assignee: "alice",
-    id: decision.id,
-    issueKey: decisionIssue.key,
-    priority: "P1",
-    project: "CORE",
+    id: ids.decision.ask,
+    issueKey: ids.decision.issue,
+    priority: `P${EVERY_FIELD_DECISION.priority}`,
+    project: EVERY_FIELD_CORE.key,
     type: "decision",
     urgency: "med",
   });
-
-  const approvalIssue = await createIssue({
-    project: "CORE",
-    spec: "# Window size\n\nThe mirror replays the last hour.\n",
-    title: "Window size",
-  });
-  await patchIssue(approvalIssue.key, { priority: 2 });
-  const approval = await requestApproval(
-    approvalIssue.primary_artifact_id,
-    { summary: "The window draft." },
-    asSession()
-  );
-  if (approval.ask === null) throw new Error("the approval request recorded no ask");
   rows.push({
     assignee: "alice",
-    id: approval.ask.id,
-    issueKey: approvalIssue.key,
+    id: ids.approval.ask,
+    issueKey: ids.approval.issue,
     // A review request is asked at `high` (the server's reviews.go), which no caller sets.
-    priority: "P2",
-    project: "CORE",
+    priority: `P${EVERY_FIELD_APPROVAL.priority}`,
+    project: EVERY_FIELD_CORE.key,
     type: "approval",
     urgency: "high",
   });
-
-  const commentIssue = await createIssue({ project: "CORE", title: "Audit clock" });
-  await patchIssue(commentIssue.key, { priority: 3 });
-  const comment = await seedCommentThread(
-    commentIssue.key,
-    "Please fix the flaky clock test.",
-    "Done: the clock test is green."
-  );
   rows.push({
     assignee: "alice",
-    id: replyRowId(comment),
-    issueKey: commentIssue.key,
-    priority: "P3",
-    project: "CORE",
+    id: replyRowId(ids.comment.thread),
+    issueKey: ids.comment.issue,
+    priority: `P${EVERY_FIELD_COMMENT.priority}`,
+    project: EVERY_FIELD_CORE.key,
     type: "reply",
     urgency: "none",
   });
-
-  const mirrorIssue = await createIssue({ project: "MIRROR", title: "Mirror runbook" });
-  const message = await seedMessageThread(
-    mirrorIssue.key,
-    "Where is the nightly build?",
-    "On the mirror, replaying."
-  );
   rows.push({
     assignee: "alice",
-    id: replyRowId(message),
-    issueKey: mirrorIssue.key,
+    id: replyRowId(ids.message.thread),
+    issueKey: ids.message.issue,
     priority: "none",
-    project: "MIRROR",
+    project: EVERY_FIELD_MIRROR.key,
     type: "reply",
     urgency: "none",
   });
-
-  const agent = await seedAgentThread({ body: "What is the rollout status?", replies: ["Green."] });
   rows.push({
     assignee: "alice",
-    id: agentRowId(agent),
+    id: agentRowId(ids.agent),
     issueKey: undefined,
     priority: "none",
     project: "none",
     type: "agent",
     urgency: "none",
   });
+  rows.push({
+    assignee: "alice",
+    id: replyRowId(ids.read.thread),
+    issueKey: ids.read.issue,
+    priority: "none",
+    project: EVERY_FIELD_CORE.key,
+    type: "reply",
+    urgency: "none",
+  });
+  return rows;
+}
+
+/**
+ * Eleven rows covering every kind, every priority and none, every urgency and none, two
+ * projects and none, and three holders - the last of them a thread the reader has already read,
+ * which the Inbox lists like any other, drawn as read, since a thread stays until it is
+ * dismissed. Every row is held by somebody: whom a question reaches is three steps resolved
+ * (`coalesce(a.asked_of, i.assignee, p.default_assignee)`) and every project names a default
+ * assignee, so no row of a list this server answers is nobody's. What each row is made with is
+ * in `inbox-view-texts.ts`.
+ */
+export async function seedEveryField(): Promise<{
+  read: string;
+  rows: readonly ViewRow[];
+}> {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject(EVERY_FIELD_CORE);
+  await createProject(EVERY_FIELD_MIRROR, { login: EVERY_FIELD_MIRROR_OWNER });
+
+  const questions: AskOnIssue[] = [];
+  for (const [index, { assignee, priority, title, urgency }] of EVERY_FIELD_QUESTIONS.entries()) {
+    const issue = await createIssue({ project: EVERY_FIELD_CORE.key, title });
+    if (priority !== null) await patchIssue(issue.key, { priority });
+    if (assignee !== "alice") await patchIssue(issue.key, { assignee });
+    const ask = await createAsk(
+      issue.key,
+      { question: everyFieldQuestionText(title), ...(urgency === undefined ? {} : { urgency }) },
+      asSession()
+    );
+    questions.push({ ask: ask.id, issue: issue.key });
+    if (index === EVERY_FIELD_HANDED) {
+      await createComment(
+        issue.key,
+        { ask_id: ask.id, body: EVERY_FIELD_HANDED_REPLY, turn: "agent" },
+        asSession()
+      );
+    }
+  }
+
+  const decisionIssue = await createIssue({
+    project: EVERY_FIELD_CORE.key,
+    spec: EVERY_FIELD_DECISION.spec,
+    title: EVERY_FIELD_DECISION.title,
+  });
+  await patchIssue(decisionIssue.key, { priority: EVERY_FIELD_DECISION.priority });
+  const decision = await indexedRow((row) => row.block_id === EVERY_FIELD_DECISION_BLOCK);
+
+  const approvalIssue = await createIssue({
+    project: EVERY_FIELD_CORE.key,
+    spec: EVERY_FIELD_APPROVAL.spec,
+    title: EVERY_FIELD_APPROVAL.title,
+  });
+  await patchIssue(approvalIssue.key, { priority: EVERY_FIELD_APPROVAL.priority });
+  const approval = await requestApproval(
+    approvalIssue.primary_artifact_id,
+    { summary: EVERY_FIELD_APPROVAL.summary },
+    asSession()
+  );
+  if (approval.ask === null) throw new Error("the approval request recorded no ask");
+
+  const commentIssue = await createIssue({
+    project: EVERY_FIELD_CORE.key,
+    title: EVERY_FIELD_COMMENT.title,
+  });
+  await patchIssue(commentIssue.key, { priority: EVERY_FIELD_COMMENT.priority });
+  const comment = await seedCommentThread(
+    commentIssue.key,
+    EVERY_FIELD_COMMENT.root,
+    EVERY_FIELD_COMMENT.reply
+  );
+
+  const mirrorIssue = await createIssue({
+    project: EVERY_FIELD_MIRROR.key,
+    title: EVERY_FIELD_MESSAGE.title,
+  });
+  const message = await seedMessageThread(
+    mirrorIssue.key,
+    EVERY_FIELD_MESSAGE.root,
+    EVERY_FIELD_MESSAGE.reply
+  );
+
+  const agent = await seedAgentThread({
+    body: EVERY_FIELD_AGENT.body,
+    replies: EVERY_FIELD_AGENT.replies,
+  });
 
   // One thread the reader has already read: a row of the list like any other, drawn as read.
-  const readIssue = await createIssue({ project: "CORE", title: "Retired note" });
+  const readIssue = await createIssue({
+    project: EVERY_FIELD_CORE.key,
+    title: EVERY_FIELD_READ.title,
+  });
   const read = await seedCommentThread(
     readIssue.key,
-    "Is the nightly mirror job still at 02:00?",
-    "It moved to 03:00 last week."
+    EVERY_FIELD_READ.root,
+    EVERY_FIELD_READ.reply
   );
   const listed = await listMyReplies({ state: "unread" });
   const readRow = (listed.rows ?? []).find((row) => row.thread_id === read);
   if (readRow === undefined) throw new Error("the thread to mark read was never listed");
   await markThreadRead(read, readRow.reply.created_at);
-  rows.push({
-    assignee: "alice",
-    id: replyRowId(read),
-    issueKey: readIssue.key,
-    priority: "none",
-    project: "CORE",
-    type: "reply",
-    urgency: "none",
-  });
 
-  return { read: replyRowId(read), rows };
+  const ids: EveryFieldIds = {
+    agent,
+    approval: { ask: approval.ask.id, issue: approvalIssue.key },
+    comment: { issue: commentIssue.key, thread: comment },
+    decision: { ask: decision.id, issue: decisionIssue.key },
+    message: { issue: mirrorIssue.key, thread: message },
+    questions,
+    read: { issue: readIssue.key, thread: read },
+  };
+  return { read: replyRowId(read), rows: everyFieldRows(ids) };
 }
 
 /** When each row was last written in, as the two reads answer it: what `newest` orders by. */

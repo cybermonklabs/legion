@@ -12,7 +12,8 @@ import {
   listMyReplies,
 } from "./api";
 import { inboxList, inboxPane, selectRow } from "./inbox-pane";
-import { asSession, holdReadMarks, replyRowId } from "./inbox-threads";
+import { holdReadMarks } from "./inbox-read-marks";
+import { asSession, replyRowId } from "./inbox-threads";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 

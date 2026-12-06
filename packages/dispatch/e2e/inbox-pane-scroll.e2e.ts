@@ -51,8 +51,8 @@ import {
   watchLiveGap,
   watchWhoAmI,
 } from "./inbox-pane-scroll";
+import { holdReadMarks } from "./inbox-read-marks";
 import { inboxAt } from "./inbox-reading-pane-texts";
-import { holdReadMarks } from "./inbox-threads";
 import { holdMermaidWorkers } from "./mermaid-helpers";
 import { resetDatabase } from "./seed";
 import { serveWithoutDisplayTrees } from "./strip-trees";
@@ -165,7 +165,7 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     // The read marks the thread run would otherwise write are held, so the thread goes on
-    // saying what the reader has not read (`inbox-threads.ts`).
+    // saying what the reader has not read (`inbox-read-marks.ts`).
     await holdReadMarks(page);
     const events = watchLiveEvents(page);
     const reads = watchWhoAmI(page);

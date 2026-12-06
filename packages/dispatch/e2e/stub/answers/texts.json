@@ -546,5 +546,134 @@
     "name": "inbox-reading-pane-lease-version-1",
     "markdown": "# Lease handover\n\nThe lease moves with the ledger, never with the mirror.\n",
     "reading": "DisplayVersion"
+  },
+  {
+    "name": "inbox-threads-ledger-question",
+    "markdown": "Ledger rollout: ship tonight?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-threads-mirror-question",
+    "markdown": "Mirror retries: ship tonight?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-threads-build-root",
+    "markdown": "Where is the nightly build?",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "inbox-threads-replaying-reply",
+    "markdown": "On the mirror, replaying.",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "inbox-threads-status-root",
+    "markdown": "What is the rollout status?",
+    "reading": "DisplayBody"
+  },
+  { "name": "inbox-threads-status-reply", "markdown": "Green.", "reading": "DisplayBody" },
+  {
+    "name": "inbox-threads-audit-root",
+    "markdown": "Please fix the flaky clock test.",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "inbox-threads-renewal-root",
+    "markdown": "The lease renews twice an hour.",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "inbox-threads-accepted-root",
+    "markdown": "Steer: take this as your own turn.",
+    "reading": "DisplayBody"
+  },
+  { "name": "inbox-threads-accepted-reply", "markdown": "Took it.", "reading": "DisplayBody" },
+  {
+    "name": "inbox-threads-steer-root",
+    "markdown": "Steer: hold the mirror.",
+    "reading": "DisplayBody"
+  },
+  { "name": "inbox-threads-steer-reply", "markdown": "Holding.", "reading": "DisplayBody" },
+  {
+    "name": "inbox-threads-broadcast-root",
+    "markdown": "Stand by for the rollout.",
+    "reading": "DisplayBody"
+  },
+  { "name": "inbox-threads-broadcast-reply", "markdown": "Standing by.", "reading": "DisplayBody" },
+  {
+    "name": "inbox-threads-window-reply",
+    "markdown": "Replaying the last hour now.",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "inbox-threads-clock-approval-question",
+    "markdown": "Approve spec.md (version 1)? The Clock drift draft.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-threads-runbook-approval-question",
+    "markdown": "Approve spec.md (version 1)? The Mirror runbook draft.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-threads-retry-question",
+    "markdown": "Retry budget: what is the rule?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-threads-lease-question",
+    "markdown": "Lease handover: what is the rule?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-threads-clock-version-1",
+    "markdown": "# Clock drift\n\nThe mirror replays what the ledger wrote.\n",
+    "reading": "DisplayVersion"
+  },
+  {
+    "name": "inbox-threads-runbook-version-1",
+    "markdown": "# Mirror runbook\n\nThe mirror replays what the ledger wrote.\n",
+    "reading": "DisplayVersion"
+  },
+  {
+    "name": "inbox-view-ledger-question",
+    "markdown": "Ledger rollout: what is the rule?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-view-retries-question",
+    "markdown": "Mirror retries: what is the rule?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-view-clock-question",
+    "markdown": "Clock drift: what is the rule?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-view-replay-question",
+    "markdown": "Replay budget: what is the rule?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-view-approval-question",
+    "markdown": "Approve spec.md (version 1)? The window draft.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-view-handed-reply",
+    "markdown": "Checking the lease now.",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "inbox-view-read-root",
+    "markdown": "Is the nightly mirror job still at 02:00?",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "inbox-view-decision-spec",
+    "markdown": "# Rollout order\n\nThe ledger and the mirror each keep a clock of their own.\n\n:::ask{#rollout-order urgency=\"med\" multiple=\"false\"}\nWhich service moves first?\n\n- Ledger first\n- Mirror first\n:::\n",
+    "reading": "DisplayLatest"
   }
 ]

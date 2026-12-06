@@ -1,5 +1,5 @@
 /** Builders for agent conversation state answers. */
-import { defineBuilder } from "../answer";
+import { defineBuilder, defineTextBuilder } from "../answer";
 
 export const meAgentsState = defineBuilder(
   {
@@ -28,6 +28,18 @@ export const agents = defineBuilder(
   {
     name: "agents",
     route: "/api/v1/agents",
+    method: "GET",
+    status: 200,
+  },
+  []
+);
+
+/** `GET /api/v1/agents/{session_id}/messages`: a session's exchanges with the reader, none by
+ *  default. */
+export const agentMessages = defineTextBuilder(
+  {
+    name: "agentMessages",
+    route: "/api/v1/agents/{session_id}/messages",
     method: "GET",
     status: 200,
   },

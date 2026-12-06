@@ -21,11 +21,11 @@ import {
   selectedRow,
   selectRow,
 } from "./inbox-pane";
+import { holdReadMarks } from "./inbox-read-marks";
 import {
   agentRowId,
   asSession,
   expectSidebarInboxCount,
-  holdReadMarks,
   replyRowId,
   seedAgentThread,
   seedBulkReplyThreads,

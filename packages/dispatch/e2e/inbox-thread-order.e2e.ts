@@ -23,7 +23,8 @@ import {
   readingViewOf,
   selectRow,
 } from "./inbox-pane";
-import { asSession, holdReadMarks, replyRowId, THREAD_SESSION } from "./inbox-threads";
+import { holdReadMarks } from "./inbox-read-marks";
+import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { PHONE_WIDTH } from "./reading-pane";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";

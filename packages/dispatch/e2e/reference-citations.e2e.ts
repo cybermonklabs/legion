@@ -4,13 +4,8 @@
  *  draws the comment's words from that read: a read of the row's own write. */
 import { setLiveSessions } from "./agents";
 import { createComment, createIssue, createProject } from "./api";
-import {
-  asSession,
-  OTHER_SESSION,
-  openThread,
-  seedCommentThread,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { openThread } from "./inbox-read-marks";
+import { asSession, OTHER_SESSION, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { expect, test } from "./test";
 
 /**

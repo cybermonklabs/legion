@@ -2,12 +2,14 @@
  *  The Inbox's thread rows (INFRA-450): the Reply and Agent rows that stand in the one list
  *  beside the reader's open asks and approvals, and what the Type filter makes of them.
  *
- *  Each row reads what the page draws over one fixed list, so each runs against a recording
- *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
- *  Two rows of this family stayed in `inbox-threads.e2e.ts`, each with its reason written there.
+ *  Each row reads what the page draws over one fixed list - the asks, the thread rows and the
+ *  counts, each a builder's answer - so each runs against typed answers from the builders in
+ *  `e2e/stub/answers/` rather than against a harness (packages/dispatch/e2e/stub/README.md,
+ *  "The stubbed layer"). Two rows of this family stayed in `inbox-threads.e2e.ts`, each with
+ *  its reason written there.
  *
- *  Three seeds, because the first row counts a whole Inbox of its own and the last reads one
- *  thread whose root its author deleted.
+ *  Three states (`states/inbox-threads.ts`), because the first row counts a whole Inbox of its
+ *  own and the last reads one thread whose root its author deleted.
  *
  *  Everything here is made up: this repository is public, so nothing names a real person, host or
  *  project.
@@ -15,25 +17,16 @@
 import { expect } from "@playwright/test";
 
 import { CONTROL } from "../web/src/components/control-names";
-
-import { setLiveSessions } from "./agents";
-import { createAsk, createComment, createIssue, createProject, deleteComment } from "./api";
-import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { control } from "./filters";
-import {
-  agentRowId,
-  asSession,
-  compactInboxLink,
-  expectSidebarInboxCount,
-  replyRowId,
-  seedAgentThread,
-  seedCommentThread,
-  seedMessageThread,
-  seedTwelve,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { agentRowId, compactInboxLink, expectSidebarInboxCount, replyRowId } from "./inbox-threads";
 import { openField } from "./inbox-view";
 import { measureLayout } from "./layout-measure";
+import {
+  type InboxThreadsDeletedRootScene,
+  type InboxThreadsRepliesScene,
+  type InboxThreadsTwelveScene,
+  LONG_LOGIN,
+} from "./stub/answers/states/inbox-threads";
 import { stubbed } from "./stub/stub-test";
 
 // ---------------------------------------------------------------------------
@@ -41,42 +34,8 @@ import { stubbed } from "./stub/stub-test";
 // ---------------------------------------------------------------------------
 
 /** Two open asks waiting on the reader, one credential request, and three unread threads: the
- *  Inbox count is the sum of exactly those. */
-const repliesList = stubbed(async () => {
-  await setLiveSessions([THREAD_SESSION]);
-  await createProject({ key: "CORE", name: "Core" });
-  for (const title of ["Ledger rollout", "Mirror retries"]) {
-    const issue = await createIssue({ project: "CORE", title });
-    await createAsk(issue.key, { question: `${title}: ship tonight?` }, asSession());
-  }
-  await setPendingCredentialRequests([
-    {
-      approve_url: "https://secrets.internal.example/approve/record-alice",
-      approver: "alice",
-      dispatch_scopes: null,
-      identifiers: ["LEDGER_API_KEY"],
-      kind: "agent_secret",
-      reason: "",
-      record_id: "record-alice",
-      requested_at: new Date().toISOString(),
-      session: { enrollment: null, request: null },
-    },
-  ]);
-  const commentIssue = await createIssue({ project: "CORE", title: "Audit clock" });
-  const comment = await seedCommentThread(
-    commentIssue.key,
-    "Please fix the flaky clock test.",
-    "Done: the clock test is green."
-  );
-  const messageIssue = await createIssue({ project: "CORE", title: "Build status" });
-  const message = await seedMessageThread(
-    messageIssue.key,
-    "Where is the nightly build?",
-    "On the mirror, replaying."
-  );
-  await seedAgentThread({ body: "What is the rollout status?", replies: ["Green."] });
-  return { comment, counted: 6, message };
-});
+ *  Inbox count is the sum of exactly those (`states/inbox-threads.ts`). */
+const repliesList = stubbed<InboxThreadsRepliesScene>();
 
 repliesList(
   "the old Replies address opens the Inbox on its Reply rows, under one Inbox count @pr",
@@ -121,7 +80,8 @@ repliesList(
 // A2: one list of twelve rows, and the Type filter over it.
 // ---------------------------------------------------------------------------
 
-const test = stubbed(seedTwelve);
+/** Twelve rows of every kind (`inbox-threads.ts#seedTwelve`, `states/inbox-threads.ts`). */
+const test = stubbed<InboxThreadsTwelveScene>();
 
 test("the Type filter counts and narrows the one list of asks, approvals, replies and agent messages @pr", async ({
   page,
@@ -191,29 +151,10 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
 // A deleted root, deleted by a person whose name alone is wider than a phone.
 // ---------------------------------------------------------------------------
 
-/** A person whose login has no cap a phone's row can hold. The deleted line names the deleting
- *  actor by its label, which for a person is the login itself, whole. */
-const LONG_LOGIN = "maximiliana-featherstonehaugh-cholmondeley-worthington-smythe";
-
-/** A thread the reader wrote in, rooted on that person's note, which they then deleted. */
-const deletedRoot = stubbed(async () => {
-  await setLiveSessions([THREAD_SESSION]);
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Mirror replay" });
-  const root = await createComment(
-    issue.key,
-    { body: "The mirror replay note, soon withdrawn." },
-    { login: LONG_LOGIN }
-  );
-  await createComment(issue.key, { body: "Which mirror?", reply_to: root.id });
-  await createComment(
-    issue.key,
-    { body: "The nightly one.", reply_to: root.id },
-    { login: LONG_LOGIN }
-  );
-  await deleteComment(root.id, { login: LONG_LOGIN });
-  return { row: replyRowId(root.id) };
-});
+/** A thread the reader wrote in, rooted on the note of a person whose login has no cap a phone's
+ *  row can hold, which they then deleted. The deleted line names the deleting actor by its label,
+ *  which for a person is the login itself, whole (`states/inbox-threads.ts`). */
+const deletedRoot = stubbed<InboxThreadsDeletedRootScene>();
 
 deletedRoot(
   "below 1280 px a deleted root's line ends in an ellipsis inside the row's title, however long the deleting name @phone @pr",
@@ -224,7 +165,7 @@ deletedRoot(
     // ellipsis cuts the line, drawn inline as its text.
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto("/");
-    const line = page.locator(`[data-inbox-row="${scene.row}"] a [data-post-deleted]`);
+    const line = page.locator(`[data-inbox-row="${replyRowId(scene.root)}"] a [data-post-deleted]`);
     await expect(line).toContainText(LONG_LOGIN);
     const cut = await line.evaluate((element) => {
       const link = element.closest("a");

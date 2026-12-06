@@ -5,13 +5,8 @@
 import { setLiveSessions } from "./agents";
 import { createComment, createIssue, createProject, listMyReplies } from "./api";
 import { literal, waitingOf } from "./dashboard-support";
-import {
-  asSession,
-  OTHER_SESSION,
-  openThread,
-  seedCommentThread,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { openThread } from "./inbox-read-marks";
+import { asSession, OTHER_SESSION, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { conversationTurn } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
 

@@ -13,6 +13,12 @@ import { hoverPreviewState } from "./states/hover-preview";
 import { inboxDrawerShortcutState, inboxDrawerState } from "./states/inbox-drawer";
 import { inboxGroupingState } from "./states/inbox-grouping";
 import { inboxReadingPaneState } from "./states/inbox-reading-pane";
+import {
+  inboxThreadsDeletedRootState,
+  inboxThreadsRepliesState,
+  inboxThreadsTwelveState,
+} from "./states/inbox-threads";
+import { inboxViewState } from "./states/inbox-view";
 import { indentedCodeWhitespaceLinesState } from "./states/indented-code-whitespace-lines";
 import { layoutState } from "./states/layout";
 import { leafMarksState } from "./states/leaf-marks";
@@ -97,6 +103,10 @@ export const states: readonly RegisteredState[] = [
   inboxDrawerShortcutState,
   inboxGroupingState,
   inboxReadingPaneState,
+  inboxThreadsRepliesState,
+  inboxThreadsTwelveState,
+  inboxThreadsDeletedRootState,
+  inboxViewState,
 ];
 
 export const statesById: ReadonlyMap<string, RegisteredState> = new Map(

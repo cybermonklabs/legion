@@ -1880,6 +1880,613 @@
       ]
     }
   },
+  "inbox-threads-accepted-reply": {
+    "reading": "DisplayBody",
+    "markdown": "Took it.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Took it."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-accepted-root": {
+    "reading": "DisplayBody",
+    "markdown": "Steer: take this as your own turn.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Steer: take this as your own turn."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-audit-root": {
+    "reading": "DisplayBody",
+    "markdown": "Please fix the flaky clock test.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Please fix the flaky clock test."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-broadcast-reply": {
+    "reading": "DisplayBody",
+    "markdown": "Standing by.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Standing by."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-broadcast-root": {
+    "reading": "DisplayBody",
+    "markdown": "Stand by for the rollout.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Stand by for the rollout."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-build-root": {
+    "reading": "DisplayBody",
+    "markdown": "Where is the nightly build?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Where is the nightly build?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-clock-approval-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Approve spec.md (version 1)? The Clock drift draft.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Approve spec.md (version 1)? The Clock drift draft."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-clock-version-1": {
+    "reading": "DisplayVersion",
+    "markdown": "# Clock drift\n\nThe mirror replays what the ledger wrote.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "Clock drift"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The mirror replays what the ledger wrote."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-lease-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Lease handover: what is the rule?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Lease handover: what is the rule?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-ledger-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Ledger rollout: ship tonight?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Ledger rollout: ship tonight?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-mirror-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Mirror retries: ship tonight?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Mirror retries: ship tonight?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-renewal-root": {
+    "reading": "DisplayBody",
+    "markdown": "The lease renews twice an hour.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The lease renews twice an hour."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-replaying-reply": {
+    "reading": "DisplayBody",
+    "markdown": "On the mirror, replaying.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "On the mirror, replaying."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-retry-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Retry budget: what is the rule?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Retry budget: what is the rule?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-runbook-approval-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Approve spec.md (version 1)? The Mirror runbook draft.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Approve spec.md (version 1)? The Mirror runbook draft."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-runbook-version-1": {
+    "reading": "DisplayVersion",
+    "markdown": "# Mirror runbook\n\nThe mirror replays what the ledger wrote.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "Mirror runbook"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The mirror replays what the ledger wrote."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-status-reply": {
+    "reading": "DisplayBody",
+    "markdown": "Green.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Green."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-status-root": {
+    "reading": "DisplayBody",
+    "markdown": "What is the rollout status?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "What is the rollout status?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-steer-reply": {
+    "reading": "DisplayBody",
+    "markdown": "Holding.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Holding."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-steer-root": {
+    "reading": "DisplayBody",
+    "markdown": "Steer: hold the mirror.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Steer: hold the mirror."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-window-reply": {
+    "reading": "DisplayBody",
+    "markdown": "Replaying the last hour now.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Replaying the last hour now."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-view-approval-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Approve spec.md (version 1)? The window draft.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Approve spec.md (version 1)? The window draft."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-view-clock-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Clock drift: what is the rule?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Clock drift: what is the rule?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-view-decision-spec": {
+    "reading": "DisplayLatest",
+    "markdown": "# Rollout order\n\nThe ledger and the mirror each keep a clock of their own.\n\n:::ask{#rollout-order urgency=\"med\" multiple=\"false\"}\nWhich service moves first?\n\n- Ledger first\n- Mirror first\n:::\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout order"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "ask",
+          "attrs": {
+            "blockId": "rollout-order",
+            "multiple": false,
+            "urgency": "med"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which service moves first?"
+                }
+              ]
+            },
+            {
+              "type": "bullet_list",
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Ledger first"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Mirror first"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-view-handed-reply": {
+    "reading": "DisplayBody",
+    "markdown": "Checking the lease now.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Checking the lease now."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-view-ledger-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Ledger rollout: what is the rule?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Ledger rollout: what is the rule?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-view-read-root": {
+    "reading": "DisplayBody",
+    "markdown": "Is the nightly mirror job still at 02:00?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Is the nightly mirror job still at 02:00?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-view-replay-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Replay budget: what is the rule?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Replay budget: what is the rule?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-view-retries-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Mirror retries: what is the rule?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Mirror retries: what is the rule?"
+            }
+          ]
+        }
+      ]
+    }
+  },
   "indented-code-whitespace-lines-spec": {
     "reading": "DisplayLatest",
     "markdown": "A whitespace-only line indented code keeps is the code's, not a blank line, so it spaces no list or item.\n\n> - ```\n>   code\n>   \n>   note\n>   ```\n\nAfter.\n\n- a\n\n  ```\n      x\n    \n  ```\n- b\n\nNext.\n\n1. a\n\n   ```\n      x\n      \n   ```\n2. b\n\nNext.\n\n> - a\n>\n>   ```\n>   code\n>   ```\n> - b\n\nNext.\n\n> - ```\n>     x\n>     \n>   ```\n>   b\n\nNext.\n\n- ```\n  code\n  more\n    \n  \n  \n      \n  ```\n- b\n\nNext.\n\n- a\n  - b\n\n    ```\n    code\n    ```\n  - c\n\nEnd.\n",

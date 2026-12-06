@@ -36,7 +36,8 @@ async function fixtureRequest(path: string, body?: unknown): Promise<Response> {
 export async function setPendingCredentialRequests(
   requests: readonly FakePendingRequest[]
 ): Promise<void> {
-  test.skip(!usesFakeBroker, "this run's server reads no fake broker (e2e/harness-broker.ts)");
+  if (!usesFakeBroker)
+    test.skip(true, "this run's server reads no fake broker (e2e/harness-broker.ts)");
   await fixtureRequest("/__fixture/pending", requests);
 }
 
@@ -55,7 +56,8 @@ export function expiredCredentialRequest(
  *  holds it, which for a grant the model judge approved is not the grant's own approver.
  *  Skipped the same way `setPendingCredentialRequests` is. */
 export async function setCredentialGrants(grants: readonly FakeGrant[]): Promise<void> {
-  test.skip(!usesFakeBroker, "this run's server reads no fake broker (e2e/harness-broker.ts)");
+  if (!usesFakeBroker)
+    test.skip(true, "this run's server reads no fake broker (e2e/harness-broker.ts)");
   await fixtureRequest("/__fixture/grants", grants);
 }
 
@@ -67,7 +69,8 @@ export async function setCredentialGrants(grants: readonly FakeGrant[]): Promise
 export async function setLauncherCredentials(
   credentials: readonly FakeLauncherCredential[]
 ): Promise<void> {
-  test.skip(!usesFakeBroker, "this run's server reads no fake broker (e2e/harness-broker.ts)");
+  if (!usesFakeBroker)
+    test.skip(true, "this run's server reads no fake broker (e2e/harness-broker.ts)");
   await fixtureRequest("/__fixture/launcher-credentials", credentials);
 }
 
@@ -76,7 +79,8 @@ export async function setLauncherCredentials(
  *  writes its decision into that record, so a second lookup reads what the broker kept. Skipped
  *  the same way `setPendingCredentialRequests` is. */
 export async function setMachineLogins(logins: readonly FakeMachineLogin[]): Promise<void> {
-  test.skip(!usesFakeBroker, "this run's server reads no fake broker (e2e/harness-broker.ts)");
+  if (!usesFakeBroker)
+    test.skip(true, "this run's server reads no fake broker (e2e/harness-broker.ts)");
   await fixtureRequest("/__fixture/machine-logins", logins);
 }
 
@@ -96,14 +100,16 @@ export function expiredMachineLogin(
  *  machine they signed in on. Revoking one through Dispatch drops it from this list, so a second
  *  read reports what the broker kept. Skipped the same way `setPendingCredentialRequests` is. */
 export async function setSignIns(signIns: readonly FakeSignIn[]): Promise<void> {
-  test.skip(!usesFakeBroker, "this run's server reads no fake broker (e2e/harness-broker.ts)");
+  if (!usesFakeBroker)
+    test.skip(true, "this run's server reads no fake broker (e2e/harness-broker.ts)");
   await fixtureRequest("/__fixture/signins", signIns);
 }
 
 /** Reads the decisions the fake broker received, including ones it refused.
  *  Skipped the same way `setPendingCredentialRequests` is. */
 export async function fakeBrokerDecisions(): Promise<readonly FakeDecision[]> {
-  test.skip(!usesFakeBroker, "this run's server reads no fake broker (e2e/harness-broker.ts)");
+  if (!usesFakeBroker)
+    test.skip(true, "this run's server reads no fake broker (e2e/harness-broker.ts)");
   const response = await fixtureRequest("/__fixture/decisions");
   return response.json();
 }
@@ -115,7 +121,8 @@ export async function fakeBrokerDecisions(): Promise<readonly FakeDecision[]> {
  *  row that changes it waits for the page to follow rather than expecting the next load to.
  *  Skipped the same way `setPendingCredentialRequests` is. */
 export async function setBrokerDeviceGrant(served: boolean): Promise<void> {
-  test.skip(!usesFakeBroker, "this run's server reads no fake broker (e2e/harness-broker.ts)");
+  if (!usesFakeBroker)
+    test.skip(true, "this run's server reads no fake broker (e2e/harness-broker.ts)");
   await fixtureRequest("/__fixture/device-grant", { served });
 }
 

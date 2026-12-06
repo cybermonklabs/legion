@@ -5,7 +5,7 @@
  *  mark a dwell on a newest reply may send is left unanswered, as the recordings they replaced
  *  aborted it. The second row's claim is that a reply stays unread while no read mark is taken, so
  *  it leaves the agent read mark unanswered too, in place of the hand-written 503 that
- *  `inbox-threads.ts#holdReadMarks` answered both with (plan D11, section 6). The second row is of
+ *  `inbox-read-marks.ts#holdReadMarks` answers both with (plan D11, section 6). The second row is of
  *  the unread state and takes from it the two reads its read mark changes; every other entry is
  *  the read state's, at the same fixed ids, or names no id of a state (the smoke and layout
  *  families' shell reads and project). */

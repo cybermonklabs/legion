@@ -17,13 +17,8 @@ import {
 } from "./api";
 import { marginCard, openSpec } from "./editor";
 import { inboxPane, selectRow } from "./inbox-pane";
-import {
-  holdReadMarks,
-  replyRowId,
-  seedCommentThread,
-  seedMessageThread,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { holdReadMarks } from "./inbox-read-marks";
+import { replyRowId, seedCommentThread, seedMessageThread, THREAD_SESSION } from "./inbox-threads";
 import { modKey } from "./keyboard-palette";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";

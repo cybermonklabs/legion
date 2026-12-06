@@ -9,6 +9,8 @@ import { hoverPreviewInventory } from "./inventory/hover-preview";
 import { inboxDrawerInventory } from "./inventory/inbox-drawer";
 import { inboxGroupingInventory } from "./inventory/inbox-grouping";
 import { inboxReadingPaneInventory } from "./inventory/inbox-reading-pane";
+import { inboxThreadsInventory } from "./inventory/inbox-threads";
+import { inboxViewInventory } from "./inventory/inbox-view";
 import { indentedCodeWhitespaceLinesInventory } from "./inventory/indented-code-whitespace-lines";
 import { layoutInventory } from "./inventory/layout";
 import { leafMarksInventory } from "./inventory/leaf-marks";
@@ -58,6 +60,8 @@ export const inventory: readonly InventoryEntry[] = [
   ...inboxDrawerInventory,
   ...inboxGroupingInventory,
   ...inboxReadingPaneInventory,
+  ...inboxThreadsInventory,
+  ...inboxViewInventory,
 ];
 
 function buildInventoryIndex(
