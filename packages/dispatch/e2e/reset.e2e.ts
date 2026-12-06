@@ -27,6 +27,14 @@ import { expect, test } from "./test";
 // `events` holds, grouped, after each. After the reset the table has to hold no row, since a pair a
 // reset left would stand for a session of an issue the next row writes again under the same key.
 //
+// It holds the reset to the merge window's queue record, `merge_window_queues` (migration
+// 20261205141619) too: one row for each repository, the entries of its merge queue as the window
+// last read them. The table has no foreign key, so only the reset's own list reaches it. A row the
+// reset left would hand its entries to the next row's queue of the same repository: for an entry
+// of the same number and head, `delivery.recordWindowQueue` copies whether it was put in against a
+// held verdict from that row. The row writes one before the reset and requires none after it, then
+// writes one again and requires none after a second reset.
+//
 // The holder of the advisory lock is a psql under another name, as a server process or a person's
 // session is: the reset may not end it, and it holds no table the reset locks, so it is what keeps
 // the abandoned statement running and nothing more. Neither psql's statement names a time: the
@@ -42,6 +50,19 @@ const key = "hashtext('the abandoned reset of e2e/reset.e2e.ts')";
 const thisDatabase = "(select oid from pg_database where datname = current_database())";
 
 const pairsIssue = "RSET-1";
+
+/** A merge window's queue record, as `delivery.recordWindowQueue` writes one: a repository the
+ *  suite's scenarios name, with one entry put in against a held verdict. */
+const queueRecord = `insert into merge_window_queues (repo, read_at, entries) values
+  ('acme/widgets', now(), '[{"number": 7, "head": "${"a".repeat(40)}", "state": "QUEUED", "against_held": true}]')`;
+
+/** Requires `merge_window_queues` to hold `rows` rows. */
+async function expectQueueRecords(when: string, rows: string): Promise<void> {
+  expect(
+    await sql("select count(*) from merge_window_queues"),
+    `${when}, the merge window's queue records`
+  ).toBe(rows);
+}
 
 /** The statements that write the issue the pairs are of and its events, in one multi-row insert:
  *  two sessions, the first with two events, and a person's event, which names no pair. */
@@ -149,6 +170,9 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       `the backend ${pid} goes on with its statement once its psql is gone, as an abandoned reset's does`
     ).toBe("active");
 
+    await sql(queueRecord);
+    await expectQueueRecords("before the reset", "1");
+
     await resetDatabase();
 
     await expect
@@ -172,6 +196,13 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       "the reset took the events of the issue the row wrote"
     ).toBe("0");
     await expectPairsOfTheLog("after the reset", "0");
+    await expectQueueRecords("after the reset", "0");
+
+    // The record a row writes after a reset, which the next row's reset has to empty in turn.
+    await sql(queueRecord);
+    await expectQueueRecords("before a second reset", "1");
+    await resetDatabase();
+    await expectQueueRecords("after a second reset", "0");
   } finally {
     abandoned.kill("SIGTERM");
     // A holder that already exited fired its `exit` before this line, and one that never started
