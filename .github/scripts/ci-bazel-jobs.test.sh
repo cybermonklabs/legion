@@ -782,6 +782,21 @@ STEP_TRANSITIVE_READS = [
         "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
     ),
     (
+        "//.github/ci/jobs:envoy-go-race-api_steps",
+        "packages/contracts/scripts/gen-api.ts",
+        "bun install runs the root package.json postinstall (packages/contracts/scripts/gen-api.ts)",
+    ),
+    (
+        "//.github/ci/jobs:envoy-go-race-api_steps",
+        "packages/contracts/schemas/dispatch-openapi.json",
+        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+    ),
+    (
+        "//.github/ci/jobs:envoy-go-race-api_steps",
+        "packages/contracts/schemas/dispatch-openapi-v2.json",
+        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+    ),
+    (
         "//.github/ci/jobs:lint_go_notices_steps",
         "go.work",
         "go-release-notices.sh runs host `go` under the root Go workspace",

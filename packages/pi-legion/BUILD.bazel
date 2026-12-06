@@ -33,8 +33,9 @@ _GUARD_DATA = [
 
 # What the typecheck and the suite compile beside the package: pi-envoy's extensions
 # (extensions/legion.test.ts imports them), the test
-# helpers of pi-shared and envoy-client, the Dispatch e2e harness the skill scenarios import, and
-# scripts/e2e/lib, whose script functions rig.test.ts imports.
+# helpers of pi-shared and envoy-client, the Dispatch e2e harness the skill scenarios import,
+# scripts/e2e/lib, whose script functions rig.test.ts imports, and the session archive's reader
+# and bucket stand-in, which scripts/skill-scenarios/rebuild.ts and its tests import.
 _COMPILED = [
     "//packages/dispatch:e2e_files",
     "//packages/envoy-client:test_support",
@@ -42,6 +43,7 @@ _COMPILED = [
     "//packages/pi-shared:test_support",
     "//packages/test-fixtures:srcs",
     "//scripts/e2e/lib:all_files",
+    "//scripts/sessions:archive_reader",
 ]
 
 # The Go the suite runs with the host go, declared by the

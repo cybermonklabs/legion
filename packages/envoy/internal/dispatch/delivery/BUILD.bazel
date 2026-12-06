@@ -45,6 +45,7 @@ go_library(
         "window_queue.go",
         "window_reconcile.go",
         "window_snapshot.go",
+        "window_tail.go",
         "windowed.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery",

@@ -157,10 +157,9 @@ filegroup(
         # e2e/__tests__/unit-repeat-budgets.test.ts and unit-repeat.test.ts read its budgets and steps.
         ".github/workflows/dispatch-unit-repeat.yaml",
         # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
-        # repository, which reads the guide of both packages' tests for the commands it names
-        # (web/scripts/census/groups/scripts.ts).
+        # repository, including the testing index and its per-rule guides.
         "docs/testing.md",
-    ],
+    ] + glob(["docs/testing/*.md"]),
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
@@ -185,12 +184,15 @@ filegroup(
 filegroup(
     name = "reads_scripts_guides",
     srcs = [
-        # The guides scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks, and
-        # every Markdown file of docs/rollbacks, which it reads from the directory as it stands.
+        # The guides scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks.
         "AGENTS.md",
         "CONTRIBUTING.md",
         "docs/kubernetes.md",
-    ] + glob(["docs/rollbacks/*.md"]),
+        "docs/testing.md",
+    ] + glob([
+        "docs/rollbacks/*.md",
+        "docs/testing/*.md",
+    ]),
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -439,9 +441,9 @@ exports_files(
 # What the dispatch-ui job's census of the Dispatch web package's guides and scripts (its step
 # "Check the web package's guides and scripts", //.github/ci/jobs:dispatch-ui_steps) reads in this
 # package where a place or a citation now stands: the workflows whose steps run a script of
-# packages/dispatch (the scripts group's first kind), docs/testing.md, the guide of both packages'
-# tests, whose commands are places of the fourth kind, and the files that cite a section of
-# packages/dispatch/README.md (the guidance group). The daily run of every job finds a new one.
+# packages/dispatch (the scripts group's first kind), docs/testing.md and its per-rule
+# guides, whose commands are places of the fourth kind, and the files that cite a section
+# of packages/dispatch/README.md (the guidance group). The daily run finds a new one.
 # keep
 filegroup(
     name = "reads_dispatch_census",
@@ -454,7 +456,7 @@ filegroup(
         "docs/solutions/infra/the-postgres-18-image-mounts-its-data-one-level-up-so-move-the-mount-with-the-image-pr2364.md",
         "docs/superpowers/plans/2026-09-10-dispatch-proof-editor.md",
         "docs/testing.md",
-    ],
+    ] + glob(["docs/testing/*.md"]),
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
@@ -866,6 +868,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/cmd/seed-issue-shape:all_files",
         "//packages/envoy/internal/dispatch/config:all_files",
         "//packages/envoy/internal/dispatch/dashboard:all_files",
+        "//packages/envoy/internal/dispatch/decisionread:all_files",
         "//packages/envoy/internal/dispatch/delivery:all_files",
         "//packages/envoy/internal/dispatch/delivery/citebody:all_files",
         "//packages/envoy/internal/dispatch/delivery/deliveryseed:all_files",
@@ -919,7 +922,6 @@ filegroup(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes:all_files",
-        "//packages/envoy/internal/dispatch/pmdoc/schemanodes/schemanodestest:all_files",
         "//packages/envoy/internal/dispatch/prclose:all_files",
         "//packages/envoy/internal/dispatch/prioritystore:all_files",
         "//packages/envoy/internal/dispatch/processes:all_files",

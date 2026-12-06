@@ -320,6 +320,7 @@ filegroup(
     name = "reads_contracts",
     srcs = [
         "schema_generated.go",
+        "testdata/ask-block-scanner.json",
         "testdata/block-pointer-values.json",
         "testdata/typed-block-id-spellings.json",
     ],

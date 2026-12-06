@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "followers.go",
         "invalid.go",
+        "node_answer.go",
         "settle.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/asks",
@@ -26,6 +27,7 @@ go_test(
         "follower_row_mark_test.go",
         "followers_lock_steps_test.go",
         "main_test.go",
+        "node_answer_test.go",
     ],
     embed = [":asks"],
     deps = [

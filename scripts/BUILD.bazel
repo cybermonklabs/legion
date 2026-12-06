@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
 
@@ -92,7 +92,7 @@ bun_test(
 )
 
 # Job tooling-checks (unit tooling-checks/tooling-checks): the guides' semantic line breaks (`bun
-# test scripts/semantic-line-breaks.guides.test.ts` from the root), over the six guides it names.
+# test scripts/semantic-line-breaks.guides.test.ts` from the root), over the guides it enumerates.
 bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     srcs = ["semantic-line-breaks.guides.test.ts"],
@@ -106,6 +106,29 @@ bun_test(
     ],
     directory = "",
     script = None,
+)
+
+# Job tooling-checks (unit tooling-checks/tooling-checks): the typecheck of the guides' layout
+# checker and its tests (`bunx tsc --noEmit -p scripts/tsconfig.guide-layout.json` from the root).
+# Its data are the files that project includes, whose two kubernetes patterns may match none.
+bun_script_test(
+    name = "typecheck_guide_layout",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        "scripts/tsconfig.guide-layout.json",
+    ],
+    data = ["tsconfig.guide-layout.json"] + glob(["semantic-line-breaks*.ts"]) + glob(
+        [
+            "kubernetes-guide-*.ts",
+            "kubernetes-rollback-layout*.ts",
+        ],
+        allow_empty = True,
+    ),
+    directory = "",
 )
 
 # The files of scripts/e2e beside its lib package, which the suites and the typecheck of

@@ -1899,7 +1899,7 @@ CPU/Memory, or blocks its network access can cause this error."
 Read the job record beside it: a lost runner leaves one step `in_progress` and every step
 after it `pending`, and the job ends before its own `timeout-minutes` would have fired.
 Three wrong causes were offered for that one job before anyone ran that command
-(dispatch://INFRA-2605). `docs/testing.md` says the same for any job of this repository.
+(dispatch://INFRA-2605). `docs/testing/a-ci-job-that-failed-with-no-log-at-all.md` says the same for any job of this repository.
 
 BEFORE YOU PUT A BOUND ON A STEP OF THIS JOB: A BOUND BELONGS ONLY WHERE FIRING IT IS LOUD.
 A step the runner ends at its `timeout-minutes` leaves the same `outcome` behind it as a
@@ -2033,15 +2033,17 @@ its `job` input, names its artifacts, its read of its own jobs and its report
 
 ## What the tooling-checks job runs
 
-The steps of the old test job that a pull request runs: the Claude Code plugin's build, check
-and pack as the release runs them, the check that the plugin's build-input list covers what the
-build reads, the render check of every changelog fragment with the changie it installs, the
-guides' layout test (`//scripts:bun_test_semantic_line_breaks_guides`), and the lints and typechecks
-of `scripts/dispatch`, `scripts/github-apps`, `scripts/sessions` and `scripts/approval-eval`, with
-the typecheck of `scripts/e2e/lib`'s scripts, fixtures and tests and of the TypeScript drivers in
-`scripts/e2e` beside it — each a Bazel target of the `tooling-checks/tooling-checks` unit. They
-are builds, lints and typechecks, which a pull request runs whatever their time, and they come to
-1.0 minutes at the 90th percentile
+The steps a pull request runs: the Claude Code plugin's build, check and pack as the release
+runs them, the check that the plugin's build-input list covers what the build reads, the render
+check of every changelog fragment with the changie it installs, the guides' layout test
+(`//scripts:bun_test_semantic_line_breaks_guides`), the typecheck of the guide checker and its tests
+(`//scripts:typecheck_guide_layout`, using `scripts/tsconfig.guide-layout.json`), and the lints
+and typechecks of `scripts/dispatch`, `scripts/github-apps`, `scripts/sessions` and
+`scripts/approval-eval`, with the typecheck of `scripts/e2e/lib`'s scripts, fixtures and tests and
+of the TypeScript drivers in `scripts/e2e` beside it.
+Each is a Bazel target of the `tooling-checks/tooling-checks` unit.
+They are builds, lints and typechecks, which a pull request runs whatever their time, and they
+come to 1.0 minutes at the 90th percentile
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 The job shares `ci-job-test.yaml` with the test job
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file) and fails open as that job does
@@ -2805,10 +2807,11 @@ before a PR claimed it. Its product code is still race-instrumented wherever a r
 compiles it, since envoy-go-race-docs imports pmdoc; what went is the second, race-built run
 of pmdoc's own tests.
 
-No job of this lane installs Bun. pmdoc's Go tests read committed fixtures without Bun; the
-fixture check and the differential that uses the browser editor run in envoy-go-build.
-The delivery, bus, natscred and auth service tests run NATS in the test process
-(internal/testnats), so no job here needs a container runtime of its own.
+Of this lane's jobs, envoy-go-race-api alone installs Bun: the API's
+TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under it. pmdoc's
+Go tests read committed fixtures without Bun; the fixture check and the differential that uses the
+browser editor run in envoy-go-build. The delivery, bus, natscred and auth service tests run NATS
+in the test process (internal/testnats), so no job here needs a container runtime of its own.
 
 Delivery, the Dispatch store, the bus, the listener, the registry store, the session cache,
 kvwatch, natscred, the NATS auth service, the sign-in code flow and the test NATS servers share
@@ -2840,9 +2843,9 @@ the slowest package of the race lane - 1773 s of the 1842 s the first step of en
 spent on main at 14d907b6 (job 123461966609) - and sharing a 30-minute step with the other
 five groups left it no headroom: that step died on go test's own deadline at job 123503246603.
 Its own filter is the closure of this one package, not packages/envoy/**, so a change
-elsewhere in the module does not start this job. No Bun: no test file here runs it, and no
-job of this lane installs it. It runs under -race because a read that walks a live document
-without its lock races the room's peers, which no ordinary run shows
+elsewhere in the module does not start this job. No Bun: no test file here runs it. It runs
+under -race because a read that walks a live document without its lock races the room's
+peers, which no ordinary run shows
 (`packages/envoy/internal/dispatch/docs/live_read_race_test.go#TestReadsOfALiveDocumentRunBesideItsPeers`,
 LEGION-499).
 
