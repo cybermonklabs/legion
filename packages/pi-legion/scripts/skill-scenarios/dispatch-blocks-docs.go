@@ -16,7 +16,9 @@
 // introducedCIChecks, which it calls, or dispatch-blocks-docs-without-renderings.go, for one that
 // declares none of them, which calls the steps SeedText and ReplaceText run there. Each defines
 // SkillScenariosDocsGlue, SkillScenariosSeed, SkillScenariosReplacement,
-// skillScenariosReplaceRefusal and refuseWrittenText; the functions here call the last two.
+// skillScenariosReplaceRefusal and skillScenariosCheckText; the functions here call the last
+// two. A step both forms run alike, refuseGrowth's weigh of a changed rendering, is here
+// (refuseWrittenText).
 
 package docs
 
@@ -40,7 +42,7 @@ func SkillScenariosBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, erro
 // id of each block live holds that the markdown leaves unchanged and refuses a block id named on
 // two blocks that live does not already name twice; its asks' content rule; its render), and then,
 // where the rendering changed, applyLiveOperation's checks of the text the write leaves
-// (refuseWrittenText, the form's). Its refusal is answered as ReplaceText answers it
+// (refuseWrittenText). Its refusal is answered as ReplaceText answers it
 // (skillScenariosReplaceRefusal, the form's).
 func SkillScenariosReplace(live *pmdoc.Node, markdown string) (*pmdoc.Node, string, error) {
 	target, canonical, err := skillScenariosReplace(live, markdown)
@@ -90,7 +92,7 @@ type SkillScenariosTokens struct {
 // stamped, the batch applied (applyBatch), the blocks it resolves held to the precondition
 // (requirePreconditionCoverage), and finishBatch's steps of the text (the ids the result lacks,
 // the asks' content rule, the outcome and, where the batch changed the document, its read-back),
-// then applyLiveOperation's checks of the text the batch leaves (refuseWrittenText, the form's).
+// then applyLiveOperation's checks of the text the batch leaves (refuseWrittenText).
 // Its error is ApplyOps', an edit's refusal as the batch made it and any other wrapped as ApplyOps
 // wraps it.
 func SkillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *model.EditPrecondition, tokens SkillScenariosTokens) (EditOutcome, *pmdoc.Node, error) {
@@ -158,6 +160,24 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 		}
 	}
 	return outcome, written.Node(), nil
+}
+
+// refuseWrittenText is applyLiveOperation's refusal of a write that changed the rendering from
+// before to after, its tree from prior to tree, by its checks of the text alone (applyLiveWritten):
+// refuseGrowth's weigh of that rendering (no margin record changes, since the stand-in keeps
+// none), which every commit the program serves runs, then the checks after it that the form's
+// docs package runs of the text alone (skillScenariosCheckText, the form's).
+func refuseWrittenText(prior, tree *pmdoc.Node, before, after string) error {
+	if err := refuseGrowth(growth{
+		before:      before,
+		after:       after,
+		margin:      &marginWatch{},
+		anchors:     anchorWatch{before: prior, after: tree},
+		serverState: func() bool { return tree.EqualOutsideServerState(prior) },
+	}); err != nil {
+		return err
+	}
+	return skillScenariosCheckText(prior, tree)
 }
 
 // skillScenariosPrecondition is checkEditPrecondition over tokens, the stand-in's own: a

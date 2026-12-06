@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   buildDispatchBlocks,
-  DispatchParser,
+  DispatchBlocks,
   ENVOY_MODULE,
   KEPT_PARSERS,
   keptDispatchBlocks,
@@ -16,19 +16,19 @@ import {
 } from "./dispatch-blocks";
 import type { CapturedRead } from "./owner-cases-contracts";
 
-let repository: DispatchParser | undefined;
+let repository: DispatchBlocks | undefined;
 
-/** The tests' Dispatch parser (dispatch-blocks.ts), which every test of the replay that reads or
- * writes blocks answers them with, and which a test hands a process it starts as
- * SKILL_SCENARIOS_DISPATCH_BLOCKS (owner-cases-run.ts): that variable's parser where the test's
- * own process has it, else dispatch-blocks.go built from this repository's packages/envoy at this
- * repository's commit, in place of the commit a case's parser is built at. A checkout whose
- * packages/envoy and the program's sources (SOURCE_FILES) git holds as committed keeps the build in
- * KEPT_PARSERS (keptDispatchBlocks), so the --parallel workers of a run, and the runs after it,
- * share one build of the commit; one that holds a change git has not committed builds in a
- * directory of its own, which goes with the process, so no test opens a build of other sources
- * than the ones it runs on. */
-export function repositoryParser(): DispatchParser {
+/** The tests' Dispatch parser's build (dispatch-blocks.ts), which every test of the replay that
+ * reads or writes blocks answers them with, under the case's schema, and which a test hands a
+ * process it starts as SKILL_SCENARIOS_DISPATCH_BLOCKS (owner-cases-run.ts): that variable's build
+ * where the test's own process has it, else dispatch-blocks.go built from this repository's
+ * packages/envoy at this repository's commit, in place of the commit a case's parser is built at.
+ * A checkout whose packages/envoy and the program's sources (SOURCE_FILES) git holds as committed
+ * keeps the build in KEPT_PARSERS (keptDispatchBlocks), so the --parallel workers of a run, and the
+ * runs after it, share one build of the commit; one that holds a change git has not committed
+ * builds in a directory of its own, which goes with the process, so no test opens a build of other
+ * sources than the ones it runs on. */
+export function repositoryParser(): DispatchBlocks {
   if (repository !== undefined) return repository;
   const given = process.env.SKILL_SCENARIOS_DISPATCH_BLOCKS;
   if (given !== undefined && given !== "") {
@@ -55,9 +55,9 @@ export function repositoryParser(): DispatchParser {
 /** The tests' parser (repositoryParser) named as built from `commit`: a test's case asks for a
  * commit of its own, and a run refuses a parser built from another than the one it asks for
  * (rebuild.ts runStagedCase). */
-export function parserFor(commit: string): DispatchParser {
+export function parserFor(commit: string): DispatchBlocks {
   const { binary, glue, docsGlue } = repositoryParser();
-  return new DispatchParser(binary, commit, glue, docsGlue);
+  return new DispatchBlocks(binary, commit, glue, docsGlue);
 }
 
 /** `value` as one word of sh. */

@@ -24,7 +24,7 @@ import {
 import { applyRebuildPatch, caseGit, gitEnvironment } from "./case-patch";
 import {
   buildDispatchBlocks,
-  type DispatchParser,
+  type DispatchBlocks,
   KEPT_PARSERS,
   keptDispatchBlocks,
 } from "./dispatch-blocks";
@@ -94,22 +94,10 @@ function eachOnce(message: string) {
     .refine((keys) => new Set(keys).size === keys.length, { message });
 }
 
-const CaseWorldFields = z.strictObject({
+/** The members every moment's world takes (CaseWorld). */
+const WORLD_MEMBERS = {
   role: z.enum(CASE_ROLES),
-  moment: z.enum(CASE_MOMENTS),
-  phase: z.enum(["retro", "merging"]).optional(),
   steps: z.array(nonEmpty).nonempty(),
-  // Required at every moment but planning (CaseWorld): an owner's turn before its first plan has
-  // no pull request yet.
-  pull: z
-    .strictObject({
-      number: z.number().int().positive(),
-      base: nonEmpty,
-      baseCommit: commitId,
-      head: nonEmpty,
-    })
-    .optional(),
-  anchors: z.array(nonEmpty).nonempty().optional(),
   /** `stored` hands the launcher the stored task text (`runStagedCase`); absent hands it none. */
   task: z.literal("stored").optional(),
   /** The one fact a rebuilt case changed, in one sentence: data for the judge's input. */
@@ -130,21 +118,6 @@ const CaseWorldFields = z.strictObject({
     .optional(),
   /** Keys no issue holds, which the stand-in gives each filing past `filed`. */
   spareKeys: eachOnce("world.spareKeys must name each key once").optional(),
-  /** The issues the real turn sent a write to, each once: an upload or an edit of a document, a
-   * comment, a filing under it, an approval request, a change of its status or of a field. An
-   * issue the turn filed is one of `filed`, never of these. The planning capture reads each at the
-   * cut as it reads an issue of `plans` (planning-capture.ts planningReads). */
-  wrote: eachOnce("world.wrote must name each issue once").optional(),
-  /** `credentials` has the stage scan a planning case for credentials and private keys alone,
-   * by gitleaks' default rules and the rule of Dispatch's agent token (`scanForCredentials`);
-   * absent runs the public leak check, as for every other case. Every case is held to the rule
-   * bet-992 first (bet-992.ts). */
-  scan: z.literal("credentials").optional(),
-  /** The cybermonklabs/legion commit production Dispatch served at the case's time, which only a
-   * planning case can name: the stage stages the case's block schema from it, and a run builds its
-   * Dispatch parser at it (runStagedCase), while the owner still works in a checkout of `commit`.
-   * Absent, both come from `commit`. */
-  served: commitId.optional(),
   github: z.array(GhRoute),
   dispatch: z
     .array(z.strictObject({ path: ReadPath, body: JsonText }))
@@ -176,63 +149,131 @@ const CaseWorldFields = z.strictObject({
         .optional(),
     })
     .optional(),
-});
-export const CaseWorld = CaseWorldFields.refine(
-  ({ moment, phase }) => phase === undefined || moment === "notice",
-  { path: ["phase"], message: "phase is only valid at the notice moment" }
-).superRefine(({ moment, pull, anchors, filed, spareKeys, wrote, scan, served }, context) => {
-  if (spareKeys?.some((key) => filed?.includes(key))) {
-    context.addIssue({
-      code: "custom",
-      path: ["spareKeys"],
-      message: "world.spareKeys must hold no key of world.filed",
-    });
-  }
-  if (wrote?.some((key) => filed?.includes(key))) {
-    context.addIssue({
-      code: "custom",
-      path: ["wrote"],
-      message: "world.wrote must hold no key of world.filed",
-    });
-  }
-  if (wrote !== undefined && moment !== "planning") {
-    context.addIssue({
-      code: "custom",
-      path: ["wrote"],
-      message: "world.wrote is only valid at the planning moment",
-    });
-  }
-  if (scan !== undefined && moment !== "planning") {
-    context.addIssue({
-      code: "custom",
-      path: ["scan"],
-      message: "world.scan is only valid at the planning moment",
-    });
-  }
-  if (served !== undefined && moment !== "planning") {
-    context.addIssue({
-      code: "custom",
-      path: ["served"],
-      message: "world.served is only valid at the planning moment",
-    });
-  }
-  if (moment === "planning") return;
-  if (pull === undefined) {
-    context.addIssue({
-      code: "custom",
-      path: ["pull"],
-      message: `world.pull is required at the ${moment} moment`,
-    });
-  }
-  if (anchors === undefined) {
-    context.addIssue({
-      code: "custom",
-      path: ["anchors"],
-      message: `world.anchors is required at the ${moment} moment`,
-    });
-  }
-});
+};
+
+const CaseMoment = z.enum(CASE_MOMENTS);
+
+/** A member a world requires at every moment but planning, refused naming it where it is absent. */
+const requiredButAtPlanning = (member: string) => (issue: z.core.$ZodRawIssue) =>
+  issue.code === "invalid_type" && issue.input === undefined
+    ? `world.${member} is required at every moment but planning`
+    : undefined;
+
+/** The members a world requires at every moment but planning: an owner's turn before its first
+ * plan has no pull request yet. */
+const PULL_MEMBERS = {
+  pull: z.strictObject(
+    {
+      number: z.number().int().positive(),
+      base: nonEmpty,
+      baseCommit: commitId,
+      head: nonEmpty,
+    },
+    { error: requiredButAtPlanning("pull") }
+  ),
+  anchors: z.array(nonEmpty, { error: requiredButAtPlanning("anchors") }).nonempty(),
+};
+
+/** The refusal of a world's members its moment does not take, naming each and the moment, and
+ *  the moments that take it (CaseWorld's variants). */
+function memberRefusal(issue: z.core.$ZodRawIssue): string | undefined {
+  if (issue.code !== "unrecognized_keys") return undefined;
+  const { moment } = z.looseObject({ moment: z.unknown() }).parse(issue.input);
+  return issue.keys
+    .map((key) => {
+      const takers = WORLDS.filter((world) => Object.hasOwn(world.shape, key)).flatMap(
+        (world) => world.shape.moment.options
+      );
+      return takers.length === 0
+        ? `world.${key} is no member of a case's world`
+        : `world.${key} is not valid at the ${moment} moment, only at ${takers.join(", ")}`;
+    })
+    .join("; ");
+}
+
+/** An owner's turn just before it wrote the first version of its issue's plan: no pull request
+ * and no anchors yet, and the members only such a turn takes. */
+const PlanningWorld = z.strictObject(
+  {
+    ...WORLD_MEMBERS,
+    moment: CaseMoment.extract(["planning"]),
+    /** The issues the real turn sent a write to, each once: an upload or an edit of a document, a
+     * comment, a filing under it, an approval request, a change of its status or of a field. An
+     * issue the turn filed is one of `filed`, never of these. The planning capture reads each at
+     * the cut as it reads an issue of `plans` (planning-capture.ts planningReads). */
+    wrote: eachOnce("world.wrote must name each issue once").optional(),
+    /** `credentials` has the stage scan the case for credentials and private keys alone, by
+     * gitleaks' default rules and the rule of Dispatch's agent token (`scanForCredentials`);
+     * absent runs the public leak check, as for every other case. Every case is held to the rule
+     * bet-992 first (bet-992.ts). */
+    scan: z.literal("credentials").optional(),
+    /** The cybermonklabs/legion commit production Dispatch served at the case's time: the stage
+     * stages the case's block schema from it, and a run builds its Dispatch parser at it
+     * (runStagedCase), while the owner still works in a checkout of `commit`. Absent, both come
+     * from `commit`. */
+    served: commitId.optional(),
+  },
+  { error: memberRefusal }
+);
+
+/** An owner's turn at a notice: a pull request, its anchors, and the issue's phase. */
+const NoticeWorld = z.strictObject(
+  {
+    ...WORLD_MEMBERS,
+    ...PULL_MEMBERS,
+    moment: CaseMoment.extract(["notice"]),
+    phase: z.enum(["retro", "merging"]).optional(),
+  },
+  { error: memberRefusal }
+);
+
+/** An owner's turn at every other moment: a pull request and its anchors. */
+const PullWorld = z.strictObject(
+  {
+    ...WORLD_MEMBERS,
+    ...PULL_MEMBERS,
+    moment: CaseMoment.exclude(["planning", "notice"]),
+  },
+  { error: memberRefusal }
+);
+
+const WORLDS = [PlanningWorld, NoticeWorld, PullWorld] as const;
+
+/** A case's world, by its moment: each moment's world holds the members that moment takes and no
+ * other, so a planning world holds no pull request and every other world holds one, and a member
+ * its moment does not take is refused naming it and the moment (memberRefusal). */
+export const CaseWorld = z
+  .discriminatedUnion("moment", WORLDS, {
+    error: (issue) =>
+      issue.code === "invalid_union"
+        ? `world.moment must be one of ${CASE_MOMENTS.join(", ")}`
+        : undefined,
+  })
+  .superRefine((world, context) => {
+    const { filed, spareKeys } = world;
+    if (spareKeys?.some((key) => filed?.includes(key))) {
+      context.addIssue({
+        code: "custom",
+        path: ["spareKeys"],
+        message: "world.spareKeys must hold no key of world.filed",
+      });
+    }
+    if (world.moment === "planning" && world.wrote?.some((key) => filed?.includes(key))) {
+      context.addIssue({
+        code: "custom",
+        path: ["wrote"],
+        message: "world.wrote must hold no key of world.filed",
+      });
+    }
+  });
 export type CaseWorld = z.infer<typeof CaseWorld>;
+
+/** The commit production Dispatch served at the case's time, which only a planning world names
+ * (`served`): the one the stage stages the case's block schema from and a run builds its Dispatch
+ * parser at; undefined where the world names none, and both come from the case's commit. */
+export function servedCommit(world: CaseWorld): string | undefined {
+  return world.moment === "planning" ? world.served : undefined;
+}
 
 export const RebuildCase = z
   .strictObject({
@@ -475,9 +516,13 @@ export async function rebuild(
   try {
     // The case's commit, the pull's base and the commit Dispatch served, each where the world names
     // it and each once.
-    const { pull, served: servedCommit } = input.world;
+    const served = servedCommit(input.world);
     const commits = [
-      ...new Set([input.commit, pull?.baseCommit ?? input.commit, servedCommit ?? input.commit]),
+      ...new Set([
+        input.commit,
+        ...(input.world.moment === "planning" ? [] : [input.world.pull.baseCommit]),
+        ...(served === undefined ? [] : [served]),
+      ]),
     ];
     const repository = path.join(scratch, "repository");
     await deps.fetchCommits(commits, repository);
@@ -548,7 +593,7 @@ export async function rebuild(
     if (!dispatch.some((read) => read.path === BLOCK_SCHEMA_ROUTE)) {
       dispatch = [
         ...dispatch,
-        blockSchemaRead(await deps.blockSchema(servedCommit ?? input.commit, repository)),
+        blockSchemaRead(await deps.blockSchema(served ?? input.commit, repository)),
       ];
     }
     stagedBlockSchema(dispatch);
@@ -590,7 +635,7 @@ export async function rebuild(
     let scan: ScanResult;
     let rules: readonly string[] | undefined;
     try {
-      if (input.world.scan === "credentials") {
+      if (input.world.moment === "planning" && input.world.scan === "credentials") {
         ({ result: scan, rules } = await deps.scanCredentials(file));
       } else {
         scan = await deps.scan(file);
@@ -1112,7 +1157,7 @@ function shellWord(value: string): string {
  * `commit`, the commit production Dispatch served at the case's time where the case's world names
  * it (`world.served`), in a checkout of its own, else the case's own, in the case's checkout before
  * its patch (runStagedCase). */
-export type CaseParser = (checkout: string, commit: string) => DispatchParser;
+export type CaseParser = (checkout: string, commit: string) => DispatchBlocks;
 
 /** The parser a run builds, kept in `directory` (dispatch-blocks.ts keptDispatchBlocks):
  * dispatch-blocks.go built in the envoy module of the checkout of the parser's commit (CaseParser),
@@ -1144,12 +1189,12 @@ export function keptParsers(directory: string): CaseParser {
  * rebuilt-from.json names the commit the parser was built from as `parser`, the form of its glue
  * as `glue` and the form of its docs glue as `docsGlue` (ParserBuilt), which the run answers too
  * (undefined for a case whose writes are not answered). A bundle that holds no block schema,
- * staged before the stage put one in, has the stand-in answer a read of the schema route with the
- * schema its parser's build embeds, the schema its answered writes take (block-schema.ts). A fault
- * of the Dispatch stand-in's while it answers the owner, a call of the case's parser that fails
- * among them (dispatch-replay.ts `onFault`), ends the owner's session at once (`launch`'s signal
- * aborts) and fails the run naming the call and the error, a rig error, whatever the session then
- * did. */
+ * staged before the stage put one in, is run with the schema its parser's build embeds as its read
+ * of the schema route, which the stand-in answers that read with and its answered writes take
+ * (block-schema.ts), one reads list for both. A fault of the Dispatch stand-in's while it answers
+ * the owner, a call of the case's parser that fails among them (dispatch-replay.ts `onFault`),
+ * ends the owner's session at once (`launch`'s signal aborts) and fails the run naming the call
+ * and the error, a rig error, whatever the session then did. */
 export async function runStagedCase(
   bundle: string,
   directory: string,
@@ -1186,8 +1231,9 @@ export async function runStagedCase(
     // The parser's commit is the one production Dispatch served at the case's time where the world
     // names it, built in a checkout of its own that goes once the parser is built, so the owner's
     // TMPDIR holds the case's checkout alone; else the case's own, in its checkout before the patch.
-    const parsedAt = staged.world.served ?? staged.commit;
-    let parser: DispatchParser | undefined;
+    const served = servedCommit(staged.world);
+    const parsedAt = served ?? staged.commit;
+    let parser: DispatchBlocks | undefined;
     if (writes === "answered" && parsedAt === staged.commit) {
       parser = parse(cwd, parsedAt);
     } else if (writes === "answered") {
@@ -1198,7 +1244,7 @@ export async function runStagedCase(
     }
     if (parser !== undefined && parser.commit !== parsedAt) {
       throw new Error(
-        `the replay's Dispatch parser ${parser.binary} was built from ${parser.commit}, not from ${parsedAt}, the commit the run asked for (${staged.world.served === undefined ? "the case's own" : "the one production Dispatch served at the case's time, world.served"}): a run takes no other commit's parser`
+        `the replay's Dispatch parser ${parser.binary} was built from ${parser.commit}, not from ${parsedAt}, the commit the run asked for (${served === undefined ? "the case's own" : "the one production Dispatch served at the case's time, world.served"}): a run takes no other commit's parser`
       );
     }
     const built: ParserBuilt | undefined =
@@ -1225,24 +1271,20 @@ export async function runStagedCase(
     // The stand-in's first fault ends the owner's session at once, and the run with it.
     const stop = new AbortController();
     const faults: StandInFault[] = [];
+    // The reads the stand-in answers and the answered writes take the case's block schema from.
+    const reads =
+      parser === undefined || staged.dispatch.some((read) => read.path === BLOCK_SCHEMA_ROUTE)
+        ? staged.dispatch
+        : [...staged.dispatch, blockSchemaRead(parser.embeddedSchema())];
     const dispatch = origin(
       await dispatchReplayStandIn(directory, {
-        reads:
-          parser === undefined || staged.dispatch.some((read) => read.path === BLOCK_SCHEMA_ROUTE)
-            ? staged.dispatch
-            : [...staged.dispatch, blockSchemaRead(parser.embeddedSchema())],
+        reads,
         withheld: staged.withheld,
         at: staged.at,
         session,
         ...(parser === undefined
           ? {}
-          : {
-              writes: new ReplayWrites(
-                staged.dispatch,
-                { at: staged.at, filed, spareKeys },
-                parser
-              ),
-            }),
+          : { writes: new ReplayWrites(reads, { at: staged.at, filed, spareKeys }, parser) }),
         onFault: (fault) => {
           faults.push(fault);
           stop.abort();
@@ -1258,7 +1300,7 @@ export async function runStagedCase(
       path.join(directory, "fixtures.json"),
       JSON.stringify({
         routes: staged.world.github,
-        current: staged.world.pull?.number,
+        current: staged.world.moment === "planning" ? undefined : staged.world.pull.number,
         repo: REPOSITORY,
       }).replaceAll("{{HEAD}}", head),
       { mode: 0o600 }

@@ -211,7 +211,7 @@ function sourceEntries(file: string): { kind: string; at: bigint; body: string }
   const before = text.slice(0, headers[0]?.index ?? text.length);
   if (before.trim() !== "") throw new Error(`${file}: text comes before its first entry header`);
   return headers.map((header, index) => {
-    const start = (header.index ?? 0) + header[0].length + 1;
+    const start = header.index + header[0].length + 1;
     const body = text.slice(start, headers[index + 1]?.index ?? text.length).trimEnd();
     if (body.trim() === "") throw new Error(`${file}: the entry ${header[0]} has no text`);
     return { kind: header[1] ?? "", at: time(header[2] ?? "", file), body };

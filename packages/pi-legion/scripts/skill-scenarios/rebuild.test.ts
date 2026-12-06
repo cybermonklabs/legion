@@ -21,7 +21,7 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
-import { BLOCK_SCHEMA_ROUTE } from "./block-schema";
+import { BLOCK_SCHEMA_ROUTE, blockSchemaRead, stagedBlockSchema } from "./block-schema";
 import { gitEnvironment } from "./case-patch";
 import { DAEMON_MODULE } from "./daemon-pane";
 import { ENVOY_MODULE, isRefusal, KEPT_PARSERS } from "./dispatch-blocks";
@@ -48,6 +48,7 @@ import {
   StagedCase,
   scanForCredentials,
   scanWithLeakGuard,
+  servedCommit,
 } from "./rebuild";
 import { artifactSlug, ReplayWrites } from "./replay-writes";
 import { fileRowLimit, rowLimit, SCRIPT_RUN } from "./test-limit";
@@ -67,12 +68,12 @@ function listen(fetch: (request: Request) => Response | Promise<Response>): stri
   return server.url.origin;
 }
 
-/** `input` with the `world.pull` its moment requires narrowed in, for the type checker: the schema
- * makes it optional at the planning moment alone. */
+/** `input` with its world narrowed to a moment that takes `world.pull`, for the type checker: a
+ * planning world holds none (rebuild.ts CaseWorld). */
 function withPull(input: RebuildCase) {
-  const { pull } = input.world;
-  if (pull === undefined) throw new Error("the fixture case's moment requires world.pull");
-  return { ...input, world: { ...input.world, pull } };
+  const { world } = input;
+  if (world.moment === "planning") throw new Error("the fixture case's moment takes no world.pull");
+  return { ...input, world };
 }
 
 const kase = withPull(
@@ -313,7 +314,7 @@ test("rebuild stages the block schema of the commit Dispatch served where the wo
     return {
       fetches,
       asked,
-      served: staged?.world.served,
+      served: staged === undefined ? undefined : servedCommit(staged.world),
       schema: textOf(staged?.dispatch.find((read) => read.path === BLOCK_SCHEMA_ROUTE)),
     };
   };
@@ -340,7 +341,7 @@ test("rebuild stages the block schema of the commit Dispatch served where the wo
   });
 
   expect(() => RebuildCase.parse({ ...kase, world: { ...kase.world, served } })).toThrow(
-    "world.served is only valid at the planning moment"
+    "world.served is not valid at the reviewing moment, only at planning"
   );
 });
 
@@ -932,13 +933,13 @@ test("rebuild stages no case whose patch holds a credential shape", async () => 
 test("rebuild accepts a world phase only at a notice moment", () => {
   const phase = "merging";
   expect(() => RebuildCase.parse({ ...kase, world: { ...kase.world, phase } })).toThrow(
-    "phase is only valid at the notice moment"
+    "world.phase is not valid at the reviewing moment, only at notice"
   );
   const notice = RebuildCase.parse({
     ...kase,
     world: { ...kase.world, moment: "notice", phase },
   });
-  expect(notice.world.phase).toBe(phase);
+  expect(notice.world).toMatchObject({ moment: "notice", phase });
 });
 
 async function brokerDispatchFixture(
@@ -1939,17 +1940,35 @@ const planningReads = [
 ];
 
 // Catches: a planning case refused for the pull request and anchors its owner's turn has none
-// of, a case of another moment taken without them, or world.plans that leaves out the case's
-// issue or names an issue twice.
-test("rebuild requires world.pull and world.anchors at every moment but planning", () => {
-  expect(planningKase.world.pull).toBeUndefined();
-  expect(planningKase.world.anchors).toBeUndefined();
+// of, or taken with them, a case of another moment taken without them, a member only a planning
+// world takes taken at another moment, a refusal of such a member that names neither the member
+// nor the moment, or world.plans that leaves out the case's issue or names an issue twice.
+test("rebuild requires world.pull and world.anchors at every moment but planning, and takes the planning members at planning alone", () => {
+  expect(planningKase.world).not.toHaveProperty("pull");
+  expect(planningKase.world).not.toHaveProperty("anchors");
   const bare = { ...kase.world, pull: undefined, anchors: undefined };
   expect(() => RebuildCase.parse({ ...kase, world: bare })).toThrow(
-    "world.pull is required at the reviewing moment"
+    "world.pull is required at every moment but planning"
   );
   expect(() => RebuildCase.parse({ ...kase, world: bare })).toThrow(
-    "world.anchors is required at the reviewing moment"
+    "world.anchors is required at every moment but planning"
+  );
+  const { pull, anchors } = kase.world;
+  expect(() =>
+    RebuildCase.parse({ ...planningKase, world: { ...planningKase.world, pull } })
+  ).toThrow("world.pull is not valid at the planning moment, only at notice, retro, merging");
+  expect(() =>
+    RebuildCase.parse({ ...planningKase, world: { ...planningKase.world, anchors } })
+  ).toThrow("world.anchors is not valid at the planning moment");
+  const notice = { ...kase.world, moment: "notice", served: "d".repeat(40) };
+  expect(() => RebuildCase.parse({ ...kase, world: notice })).toThrow(
+    "world.served is not valid at the notice moment, only at planning"
+  );
+  expect(() =>
+    RebuildCase.parse({ ...kase, world: { ...kase.world, pul: kase.world.pull } })
+  ).toThrow("world.pul is no member of a case's world");
+  expect(() => RebuildCase.parse({ ...kase, world: { ...kase.world, moment: "later" } })).toThrow(
+    "world.moment must be one of retro, merging, notice"
   );
   const plans = (keys: string[]) =>
     RebuildCase.parse({ ...planningKase, world: { ...planningKase.world, plans: keys } });
@@ -2841,7 +2860,9 @@ test.skipIf(!holdsWithoutRenderingsCases)(
     const sentLines = sent.split("\n");
     expect(sentLines[17]?.length).toBe(137);
 
-    const stored = parser.replace(undefined, sent);
+    // The schema read a run at this commit holds where its bundle stages none (runStagedCase).
+    const schema = blockSchemaRead(parser.embeddedSchema());
+    const stored = parser.under(stagedBlockSchema([schema]).staged).replace(undefined, sent);
     if (isRefusal(stored)) throw new Error(`the replacement is refused: ${stored.body.error}`);
     expect(firstDifferingLine(sent, stored.markdown)).toBe(18);
     expect(stored.markdown.split("\n")[17]?.slice(0, 138)).toBe(`${sentLines[17]} `);
@@ -2852,7 +2873,7 @@ test.skipIf(!holdsWithoutRenderingsCases)(
       withheld: [],
       at: answeredKase.at,
       session: "ses-owner",
-      writes: new ReplayWrites([], { at: answeredKase.at }, parser),
+      writes: new ReplayWrites([schema], { at: answeredKase.at }, parser),
       onFault: (fault) => {
         throw new Error(`the stand-in faulted on ${fault.method} ${fault.path}: ${fault.fault}`);
       },
@@ -3464,7 +3485,7 @@ test("rebuild stages no planning case under the credentials scan whose text hold
 
   expect(() =>
     RebuildCase.parse({ ...kase, world: { ...kase.world, scan: "credentials" } })
-  ).toThrow("world.scan is only valid at the planning moment");
+  ).toThrow("world.scan is not valid at the reviewing moment, only at planning");
 });
 
 // Catches: a planning case under the credentials scan whose text names a customer in prose
@@ -3964,7 +3985,7 @@ test("rebuild captures each issue a planning case's turn wrote to as it captures
     "world.wrote must name each issue once"
   );
   expect(() => wrote(kase, ["DEMO-24"])).toThrow(
-    "world.wrote is only valid at the planning moment"
+    "world.wrote is not valid at the reviewing moment, only at planning"
   );
 });
 

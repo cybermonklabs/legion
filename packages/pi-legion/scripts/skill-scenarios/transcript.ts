@@ -176,7 +176,7 @@ export function withoutBodies(source: string): {
     const opener = hit[1] ?? "";
     code += joined.slice(last, hit.index) + opener;
     bodies.push({ at: code.length - opener.length, text: hit[0].slice(opener.length) });
-    last = (hit.index ?? 0) + hit[0].length;
+    last = hit.index + hit[0].length;
   }
   return { code: code + joined.slice(last), bodies };
 }

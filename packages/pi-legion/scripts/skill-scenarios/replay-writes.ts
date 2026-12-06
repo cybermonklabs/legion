@@ -67,8 +67,9 @@
  * Each read and write of a document's blocks is answered by Dispatch's own parser, built from the
  * commit production Dispatch served at the case's time where the case names it, else from the
  * case's commit (rebuild.ts runStagedCase, dispatch-blocks.ts), under the case's own block schema
- * (block-schema.ts `stagedBlockSchema`, the stage's read of `GET /api/v1/schema/blocks`, else, for
- * a bundle that holds none, the schema the parser's build embeds): a write that leaves a
+ * (block-schema.ts `stagedBlockSchema`, the read of `GET /api/v1/schema/blocks` every run's reads
+ * hold, the stage's or, for a bundle staged before the stage put one in, the schema the parser's
+ * build embeds, which runStagedCase adds): a write that leaves a
  * document's text (a filing's spec, an upload, an edit) stores the text Dispatch stores, its
  * rendering of what was written, with the blocks and the block ids Dispatch gives it, and each
  * read of the document's blocks lists them, a table with its rows, with the captured and
@@ -91,9 +92,10 @@ import { issueFields, issueProject } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { brokenPointers } from "./block-pointers";
-import { type CaseBlockSchema, caseBlockSchema, stagedBlockSchema } from "./block-schema";
+import { type CaseBlockSchema, stagedBlockSchema } from "./block-schema";
 import {
   type AnchorPosition,
+  type DispatchBlocks,
   type DispatchParser,
   isRefusal,
   type ListedBlock,
@@ -338,9 +340,9 @@ type IssueState = {
 };
 
 /** Dispatch's writes and the reads of what they wrote, for one run of a staged case, under the
- *  case's block schema, which its reads hold (block-schema.ts stagedBlockSchema), else the one the
- *  build of `parser` embeds, each read and write of blocks answered by `parser`, the case's parser
- *  (dispatch-blocks.ts), under that schema. */
+ *  case's block schema, which its reads hold (block-schema.ts stagedBlockSchema), each read and
+ *  write of blocks answered by `build`, the case's parser's build (dispatch-blocks.ts), under that
+ *  schema. */
 export class ReplayWrites {
   readonly #byPath: ReadonlyMap<string, CapturedRead>;
   readonly #schema: CaseBlockSchema;
@@ -358,10 +360,10 @@ export class ReplayWrites {
    *  (`#anchoredComments`). */
   #anchored: Map<string, Map<string, number>> | undefined;
 
-  constructor(reads: readonly CapturedRead[], world: AnsweredWorld, parser: DispatchParser) {
+  constructor(reads: readonly CapturedRead[], world: AnsweredWorld, build: DispatchBlocks) {
     this.#byPath = new Map(reads.map((read) => [read.path, read]));
-    this.#schema = stagedBlockSchema(reads) ?? caseBlockSchema(JSON.parse(parser.embeddedSchema()));
-    this.#parser = parser.withSchema(this.#schema.staged);
+    this.#schema = stagedBlockSchema(reads);
+    this.#parser = build.under(this.#schema.staged);
     this.#at = Date.parse(world.at);
     this.#filed = [...(world.filed ?? [])];
     this.#spares = [...(world.spareKeys ?? [])];
@@ -726,12 +728,12 @@ export class ReplayWrites {
 
   /** The `:::check` blocks of `after`, a document's text after a 2xx write the stand-in stores,
    *  that the write stores without the rule of a check block's own attributes: none where the
-   *  case's parser holds the write to that rule (dispatch-blocks.ts DispatchParser
+   *  case's parser holds the write to that rule (dispatch-blocks.ts DispatchBlocks
    *  checksCheckBlocks), else each check block the write adds or changes over `before`, its text
    *  before the write (changedCheckBlocks), every one of them for a document the write makes or
    *  one whose text the stand-in does not hold (undefined). */
   #uncheckedCheckBlocks(before: ParsedText | undefined, after: ParsedText): string[] {
-    return this.#parser.checksCheckBlocks ? [] : changedCheckBlocks(before, after);
+    return this.#parser.build.checksCheckBlocks ? [] : changedCheckBlocks(before, after);
   }
 
   /** A new document on issue `key`, with no version yet (`#writeVersion` writes its first), which
@@ -864,13 +866,12 @@ export class ReplayWrites {
         };
       } else throw error;
     }
-    const broken = answer.brokenPointers ?? [];
-    const unchecked = answer.uncheckedCheckBlocks ?? [];
+    const { brokenPointers, uncheckedCheckBlocks } = answer;
     return {
       response: Response.json(answer.body, { status: answer.status, headers }),
       answered: true,
-      ...(broken.length === 0 ? {} : { brokenPointers: broken }),
-      ...(unchecked.length === 0 ? {} : { uncheckedCheckBlocks: unchecked }),
+      ...(brokenPointers.length === 0 ? {} : { brokenPointers }),
+      ...(uncheckedCheckBlocks.length === 0 ? {} : { uncheckedCheckBlocks }),
       ...(answer.dispatchRefusal === undefined ? {} : { dispatchRefusal: answer.dispatchRefusal }),
     };
   }
@@ -1474,7 +1475,7 @@ export class ReplayWrites {
     }
     if (isRefusal(live)) {
       throw new NotAnswered(
-        `the case's parser (built from ${this.#parser.commit}) reads no document of the captured text of ${doc.artifact.name} on ${doc.issueKey}: ${live.body.error}`
+        `the case's parser (built from ${this.#parser.build.commit}) reads no document of the captured text of ${doc.artifact.name} on ${doc.issueKey}: ${live.body.error}`
       );
     }
     const table = ops.find((op) => op === "delete_row" || op === "delete_column");

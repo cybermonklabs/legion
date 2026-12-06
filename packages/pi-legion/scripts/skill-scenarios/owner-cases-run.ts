@@ -122,6 +122,8 @@ function entryDifferences(
   filed: ReadonlySet<string>,
   instant: (text: string) => bigint | undefined
 ): string[] {
+  // Only a planning world names the commit Dispatch served (rebuild.ts CaseWorld).
+  const served = bundle.world.moment === "planning" ? bundle.world.served : undefined;
   const unserved = kase.plans.filter(
     (key) =>
       !filed.has(key) &&
@@ -135,9 +137,9 @@ function entryDifferences(
     ...(plans.join(" ") === kase.plans.join(" ")
       ? []
       : [`plans ${plans.join(" ")}, not ${kase.plans.join(" ")}`]),
-    ...(bundle.world.served === kase.served.commit
+    ...(served === kase.served.commit
       ? []
-      : [`world.served ${bundle.world.served ?? "(none)"}, not ${kase.served.commit}`]),
+      : [`world.served ${served ?? "(none)"}, not ${kase.served.commit}`]),
     ...(applied !== undefined && start !== undefined && applied < start
       ? []
       : [`served.appliedAt ${kase.served.appliedAt}, not before at ${bundle.at}`]),

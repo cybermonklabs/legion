@@ -14,8 +14,14 @@ import {
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import repositoryFile from "../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
-import { BLOCK_SCHEMA_ROUTE } from "./block-schema";
 import {
+  BLOCK_SCHEMA_ROUTE,
+  type BlockSchemaFile,
+  blockSchemaRead,
+  stagedBlockSchema,
+} from "./block-schema";
+import {
+  DispatchBlocks,
   DispatchParser,
   isRefusal,
   type ListedBlock,
@@ -37,10 +43,12 @@ import type { DispatchCodeRefusal } from "./scored-runs-contracts";
 
 const fresh = temporaryDirectories("skill-scenarios-replay-writes");
 
-/** The replay's Dispatch parser in these tests: dispatch-blocks.go built once, from this
- *  repository's packages/envoy at its commit (dispatch-fixtures.ts repositoryParser), whose
- *  embedded block schema is the schema of a case that stages none. */
+/** The replay's Dispatch parser's build in these tests: dispatch-blocks.go built once, from this
+ *  repository's packages/envoy at its commit (dispatch-fixtures.ts repositoryParser). */
 const parser = repositoryParser();
+/** The read of Dispatch's schema route a run of a case that stages no schema of its own holds:
+ *  the schema the build embeds, as runStagedCase adds it (rebuild.ts). */
+const embeddedSchema = blockSchemaRead(parser.embeddedSchema());
 /** The answered writes of a run of a case whose capture is `reads`, answered by `parser`. */
 const replay = (reads: readonly CapturedRead[], world: AnsweredWorld) =>
   new ReplayWrites(reads, world, parser);
@@ -110,6 +118,7 @@ const capture: CapturedRead[] = [
     unsettled: false,
     version: 1,
   }),
+  embeddedSchema,
 ];
 
 /** The members of an answer the tests read. */
@@ -493,6 +502,7 @@ const pointerCapture: CapturedRead[] = [
   }),
   capturedAnswer("/api/v1/artifacts/art-21/text", liveText(held21)),
   capturedAnswer("/api/v1/artifacts/art-22/text", liveText(sibling22)),
+  embeddedSchema,
 ];
 const present = "dispatch://DEMO-21/spec#b-r-held";
 const missing = "dispatch://DEMO-21/spec#b-r-gone";
@@ -592,10 +602,6 @@ test("the pointer check reads a typed block that follows a text line with no bla
  *  document's blocks and its adoption share (replay-writes.ts `#capturedParsed`), and which fails
  *  as a call of the program fails. */
 class FailingCapturedReads extends DispatchParser {
-  override withSchema(): DispatchParser {
-    return this;
-  }
-
   override blocks(
     markdown: string,
     held: { readonly ids?: readonly string[]; readonly listed?: readonly ListedBlock[] } = {}
@@ -603,6 +609,13 @@ class FailingCapturedReads extends DispatchParser {
     if (held.ids === undefined)
       throw new ParserFailed("dispatch-blocks blocks exited 1: the planted failure");
     return super.blocks(markdown, held);
+  }
+}
+
+/** The tests' build, whose parser under any schema is FailingCapturedReads. */
+class FailingCapturedReadsBuild extends DispatchBlocks {
+  override under(schema: BlockSchemaFile): DispatchParser {
+    return new FailingCapturedReads(this, schema);
   }
 }
 
@@ -616,7 +629,7 @@ test("a write whose pointer check the parser fails is thrown as the parser's fai
   const writes = new ReplayWrites(
     pointerCapture,
     { at, filed: ["DEMO-30"] },
-    new FailingCapturedReads(parser.binary, parser.commit, parser.glue, parser.docsGlue)
+    new FailingCapturedReadsBuild(parser.binary, parser.commit, parser.glue, parser.docsGlue)
   );
   const pointing = planServing(present);
   const failure = new ParserFailed("dispatch-blocks blocks exited 1: the planted failure");
@@ -664,13 +677,13 @@ const checkBlock = (id: string, run: string) =>
 // of them is the tests' own build, which answers each of these writes as a build at such a commit
 // does: none of its check blocks carries `ci_check`, which that rule reads.
 test("each stored write that adds or changes a check block names it under the docs glue's form for a docs package without SeedRendering, and none under the form that calls it", async () => {
-  const withoutRenderings = new DispatchParser(
+  const withoutRenderings = new DispatchBlocks(
     parser.binary,
     parser.commit,
     parser.glue,
     "SeedText's and ReplaceText's steps"
   );
-  const named = async (built: DispatchParser) => {
+  const named = async (built: DispatchBlocks) => {
     const writes = new ReplayWrites(capture, { at, filed: ["DEMO-30"] }, built);
     const filing = await send(writes, "POST", "/api/v1/issues", {
       project: "DEMO",
@@ -1707,7 +1720,8 @@ test("a write over a captured text the parser refuses counts each of its pointer
     ":::",
     "",
   ].join("\n");
-  expect(isRefusal(parser.blocks(refusedSpec))).toBe(true);
+  const embedded = parser.under(stagedBlockSchema([embeddedSchema]).staged);
+  expect(isRefusal(embedded.blocks(refusedSpec))).toBe(true);
   const reads = [
     ...pointerCapture.filter((read) => read.path !== "/api/v1/artifacts/art-21/text"),
     capturedAnswer("/api/v1/artifacts/art-21/text", liveText(refusedSpec)),
@@ -1946,7 +1960,13 @@ test("a case's writes are judged by the block schema its bundle holds", async ()
   const callout = "# Notes\n\n:::callout{#d1}\nWe keep it.\n:::\n";
   const gone = "dispatch://DEMO-21/spec#b-r-gone";
   const note = `# Notes\n\n:::legacy_note{#n1 cites="${gone}"}\nOn the rule.\n:::\n`;
-  const atCommit = replay([...capture, capturedAnswer(BLOCK_SCHEMA_ROUTE, caseSchema)], { at });
+  const atCommit = replay(
+    [
+      ...capture.filter((read) => read.path !== BLOCK_SCHEMA_ROUTE),
+      capturedAnswer(BLOCK_SCHEMA_ROUTE, caseSchema),
+    ],
+    { at }
+  );
   const refused = await upload(atCommit, callout, "callout.md");
   expect([refused.status, refused.body]).toEqual([
     400,
@@ -1967,6 +1987,37 @@ test("a case's writes are judged by the block schema its bundle holds", async ()
       `${notAProofDocument}unknown typed block "legacy_note" (known types: ask, callout, check, decision, plan_role, plan_task, reading, requirement)`
     )
   );
+});
+
+// Catches: the schema a run's writes are judged by chosen twice, by runStagedCase, which puts the
+// build's embedded schema among the reads of a bundle that stages none, and again here, so the
+// writes of reads that hold no schema read fall back to a schema of their own, or a parser call
+// that carries no schema answered under the one its build embeds. Every run's reads hold the
+// schema read, and every parser call carries the schema (dispatch-blocks.go refuses one that
+// does not). The control is the same capture with its schema read.
+test("the answered writes refuse reads that hold no block schema, and the parser a call that carries none", () => {
+  expect(() =>
+    replay(
+      capture.filter((read) => read.path !== BLOCK_SCHEMA_ROUTE),
+      { at }
+    )
+  ).toThrow(`the case's reads hold no read of ${BLOCK_SCHEMA_ROUTE}, its block schema`);
+  expect(replay(capture, { at })).toBeInstanceOf(ReplayWrites);
+  const call = (request: Record<string, unknown>) => {
+    const result = Bun.spawnSync([parser.binary, "blocks"], {
+      stdin: new TextEncoder().encode(JSON.stringify(request)),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    return { exitCode: result.exitCode, stderr: result.stderr.toString() };
+  };
+  expect(call({ markdown: "# Spec\n" })).toEqual({
+    exitCode: 1,
+    stderr:
+      "dispatch-blocks blocks: the request names no block schema, the case's, which every call installs\n",
+  });
+  const { staged } = stagedBlockSchema(capture);
+  expect(call({ markdown: "# Spec\n", schema: staged })).toEqual({ exitCode: 0, stderr: "" });
 });
 
 // Catches: a write the stand-in answered with a refusal Dispatch's own code made kept on its line of

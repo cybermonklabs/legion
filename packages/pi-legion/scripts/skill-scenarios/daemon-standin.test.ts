@@ -268,7 +268,7 @@ test("the state lists the world's issues with their tree", async () => {
       const answered = await fetch(`${standin.url}/legion/v1/state`);
       expect(answered.status).toBe(200);
       const state = LegionStateResponse.parse(await answered.json());
-      const issues = state.issues ?? {};
+      const { issues } = state;
       expect(Object.keys(issues).sort()).toEqual(["LWEVAL-1", "LWEVAL-2"]);
       for (const key of ["LWEVAL-1", "LWEVAL-2"]) {
         expect(issues[key]).toMatchObject({
@@ -479,8 +479,8 @@ test.skipIf(skipGo)(
       const state = LegionStateResponse.parse(
         await (await fetch(`${standin.url}/legion/v1/state`)).json()
       );
-      expect(Object.keys(state.issues ?? {})).toEqual(["LWEVAL-5"]);
-      expect(state.issues?.["LWEVAL-5"]).toMatchObject({
+      expect(Object.keys(state.issues)).toEqual(["LWEVAL-5"]);
+      expect(state.issues["LWEVAL-5"]).toMatchObject({
         tree: "LWEVAL-5",
         phase: "testing",
         repo: REPOSITORY,

@@ -3,7 +3,7 @@
 // for a commit whose docs package declares SeedRendering, ReplacementRendering, refuseCICheckText
 // and introducedCIChecks. dispatch-blocks.ts reads those declarations in the checkout it builds the
 // program in and adds this form to the docs package (`go build -overlay`), beside
-// dispatch-blocks-docs.go, which calls its refuseWrittenText and skillScenariosReplaceRefusal;
+// dispatch-blocks-docs.go, which calls its skillScenariosCheckText and skillScenariosReplaceRefusal;
 // dispatch-blocks-docs-without-renderings.go is the other form. It holds the calls of Dispatch's
 // own functions alone, and the form's name, which the program reports.
 
@@ -34,20 +34,10 @@ func skillScenariosReplaceRefusal(err error) error {
 	return err
 }
 
-// refuseWrittenText is applyLiveOperation's refusal of a write that changed the rendering from
-// before to after, its tree from prior to tree, by its checks of the text alone (applyLiveWritten):
-// refuseGrowth's weigh of that rendering (no margin record changes, since the stand-in keeps
-// none), then the rule of a check block's own attributes (refuseCICheckText) over the check blocks
-// the write introduced (introducedCIChecks).
-func refuseWrittenText(prior, tree *pmdoc.Node, before, after string) error {
-	if err := refuseGrowth(growth{
-		before:      before,
-		after:       after,
-		margin:      &marginWatch{},
-		anchors:     anchorWatch{before: prior, after: tree},
-		serverState: func() bool { return tree.EqualOutsideServerState(prior) },
-	}); err != nil {
-		return err
-	}
+// skillScenariosCheckText is applyLiveWritten's check of the text alone after refuseGrowth's
+// weigh, which dispatch-blocks-docs.go's refuseWrittenText runs first: the rule of a check block's
+// own attributes (refuseCICheckText) over the check blocks the write introduced into tree, its
+// tree after, from prior (introducedCIChecks).
+func skillScenariosCheckText(prior, tree *pmdoc.Node) error {
 	return refuseCICheckText(introducedCIChecks(tree, prior))
 }

@@ -23,7 +23,8 @@ export class DispatchRefusal extends Error {}
 
 /** A case's keys: the issues whose first plan its turn wrote (`world.plans`, else the case's
  * issue), the owner's issue (`world.owner`, else the case's issue: a case that names no owner is
- * planned by its own issue's owner), and the issues its turn wrote to (`world.wrote`, else none). */
+ * planned by its own issue's owner), and the issues its turn wrote to (`world.wrote`, which only a
+ * planning world takes, else none). */
 export function caseKeys({
   issue,
   world,
@@ -38,7 +39,7 @@ export function caseKeys({
   return {
     planned: world.plans ?? [issue.key],
     owner: world.owner ?? issue.key,
-    wrote: world.wrote ?? [],
+    wrote: world.moment === "planning" ? (world.wrote ?? []) : [],
   };
 }
 

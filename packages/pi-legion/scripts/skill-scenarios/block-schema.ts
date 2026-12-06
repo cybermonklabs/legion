@@ -11,10 +11,10 @@
  * (dispatch-replay.ts), and its answered writes take the case's schema
  * from the bundle's reads (`stagedBlockSchema`, replay-writes.ts) for both of its readers: the
  * case's parser, which installs it (dispatch-blocks.ts, pmdoc.Install), and the attributes the
- * pointer check reads (block-pointers.ts). A bundle that holds no read of the route, a test's or
- * one staged before the stage put the schema in it, takes for all three the schema its parser's
- * build embeds (dispatch-blocks.ts `embeddedSchema`), which its run serves (rebuild.ts
- * runStagedCase).
+ * pointer check reads (block-pointers.ts). A bundle that holds no read of the route, one staged
+ * before the stage put the schema in it, is run with the schema its parser's build embeds
+ * (dispatch-blocks.ts `embeddedSchema`) as that read (rebuild.ts runStagedCase), so every run's
+ * reads hold one, and a reads list that holds none is refused (`stagedBlockSchema`).
  */
 import type { BlockAttributeScope } from "@legion/contracts";
 import { z } from "zod";
@@ -34,14 +34,18 @@ export type PointerAttribute = {
   readonly scope?: BlockAttributeScope;
 };
 
+/** A block schema as JSON gives it, the members the replay reads checked (SchemaFile) and every
+ *  other member kept: what the case's parser installs (dispatch-blocks.ts DispatchParser). */
+export type BlockSchemaFile = z.infer<typeof SchemaFile>;
+
 /** What the replay reads of a block schema: each type's `block[]` attributes that name targets,
  *  sorted by name as the manifest's `pointerAttributes` holds them, the attributes
  *  `pmdoc.CheckBlockPointers` checks, since one that names no targets points at any block; and
  *  `staged`, the schema as the bundle's read of BLOCK_SCHEMA_ROUTE holds it, which the case's
- *  parser installs, undefined for the schema the parser's build embeds, which it keeps. */
+ *  parser installs. */
 export type CaseBlockSchema = {
   readonly pointerAttributes: ReadonlyMap<string, readonly PointerAttribute[]>;
-  readonly staged?: unknown;
+  readonly staged: BlockSchemaFile;
 };
 
 /** The members of a block schema the replay reads (packages/contracts/schemas/
@@ -64,23 +68,24 @@ const SchemaFile = z.looseObject({
     .min(1),
 });
 
-/** The pointer attributes of `value`, a block schema as JSON gives it (CaseBlockSchema); it throws
- *  for a value that is no block schema. */
+/** The pointer attributes of `value`, a block schema as JSON gives it, and `value` itself
+ *  (CaseBlockSchema); it throws for a value that is no block schema. */
 export function caseBlockSchema(value: unknown): CaseBlockSchema {
-  const { types } = SchemaFile.parse(value);
+  const staged = SchemaFile.parse(value);
   return {
     pointerAttributes: new Map(
-      types.map((type) => [
+      staged.types.map((type) => [
         type.name,
         Object.entries(type.attributes)
-          .flatMap(([name, attribute]): PointerAttribute[] =>
-            attribute.kind === "block[]" && (attribute.targets?.length ?? 0) > 0
-              ? [{ name, targets: attribute.targets ?? [], scope: attribute.scope }]
+          .flatMap(([name, { kind, targets, scope }]): PointerAttribute[] =>
+            kind === "block[]" && targets !== undefined && targets.length > 0
+              ? [{ name, targets, scope }]
               : []
           )
           .sort((a, b) => (a.name < b.name ? -1 : 1)),
       ])
     ),
+    staged,
   };
 }
 
@@ -89,16 +94,16 @@ export function blockSchemaRead(body: string): CapturedRead {
   return { path: BLOCK_SCHEMA_ROUTE, status: 200, contentType: "application/json", body };
 }
 
-/** The schema a staged case's `reads` hold, their read of BLOCK_SCHEMA_ROUTE, staged; undefined
- *  where they hold none. It throws for a read of the route that holds no block schema, which the
- *  stage refuses before it stages the case. */
-export function stagedBlockSchema(reads: readonly CapturedRead[]): CaseBlockSchema | undefined {
+/** The schema a staged case's `reads` hold, their read of BLOCK_SCHEMA_ROUTE. It throws for reads
+ *  that hold none, which no run's reads are (rebuild.ts runStagedCase), and for a read of the
+ *  route that holds no block schema, which the stage refuses before it stages the case. */
+export function stagedBlockSchema(reads: readonly CapturedRead[]): CaseBlockSchema {
   const read = reads.find((each) => each.path === BLOCK_SCHEMA_ROUTE);
-  if (read === undefined) return undefined;
+  if (read === undefined)
+    throw new Error(`the case's reads hold no read of ${BLOCK_SCHEMA_ROUTE}, its block schema`);
   if (read.status !== 200 || !("body" in read))
     throw new Error(
       `the case's read of ${BLOCK_SCHEMA_ROUTE} answered ${read.status}, not its text`
     );
-  const staged = parsedJson(read.body);
-  return { ...caseBlockSchema(staged), staged };
+  return caseBlockSchema(parsedJson(read.body));
 }

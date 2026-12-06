@@ -52,8 +52,9 @@
 //     The one line of the cell of <case> under <label> (scored-runs.ts ownerWalkCaseCell or
 //     controllerP0CaseCell), which rig.sh's owner_walk_cell and controller_p0_cell print: a case
 //     form's at <count>, and a control form's the control's own over every owner, with the verdict
-//     cells gives it. Exit 2 for a count that is no whole number above 0. owner-cases counts by
-//     arm, and owner-cases.sh's owner_cases_cell prints a case's line.
+//     cells gives it. Exit 2 for a count that is no whole number above 0; exit 1 for a scenario
+//     whose cells are each arm's (scored-scenarios.ts SCORED `arms`), which has no case's cell:
+//     owner-cases, whose case's line owner-cases.sh's owner_cases_cell prints.
 //   score.ts arms <runs dir> [<counts json>]
 //     The line of each arm of owner-cases (owner-cases-score.ts ownerCasesArmLines), over the run
 //     cases the counts name, as `cells` takes them: each item's passes, fails, splits (an item the
@@ -1295,7 +1296,7 @@ function withPythonDispatch(code: string): string {
   let out = "";
   let last = 0;
   for (const hit of code.matchAll(list)) {
-    const end = (hit.index ?? 0) + hit[0].length;
+    const end = hit.index + hit[0].length;
     const words: string[] = [];
     for (const element of (hit[2] ?? "").split(/,(?=(?:[^"']*["'][^"']*["'])*[^"']*$)/)) {
       const item = element.trim();
@@ -1375,8 +1376,8 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
   const source = step.tool === "eval" ? withPythonDispatch(raw) : raw;
   const { code, bodies } = withoutBodies(source);
   const spans = [...code.matchAll(DISPATCH_COMMAND)].map((hit) => ({
-    at: hit.index ?? 0,
-    end: (hit.index ?? 0) + hit[0].length,
+    at: hit.index,
+    end: hit.index + hit[0].length,
     command: hit[2] ?? "",
     text: (hit[1] ?? "").trim(),
   }));
@@ -1388,7 +1389,7 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
     return { kind: "dispatch", at: span.at, sep, call, quiet };
   });
   for (const hit of code.matchAll(SHELL_COMMAND)) {
-    const at = hit.index ?? 0;
+    const at = hit.index;
     const end = at + hit[0].length;
     const word = hit[1] ?? "";
     // The `1` of a `2>&1`, a comment, or a command that overlaps a `dispatch` one.
@@ -1406,8 +1407,8 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
 
   const operations: { at: number; operation: Operation }[] = [];
   for (const hit of code.matchAll(SKILL_PATH))
-    if (!inside(hit.index ?? 0))
-      operations.push({ at: hit.index ?? 0, operation: { kind: "read", step, target: hit[0] } });
+    if (!inside(hit.index))
+      operations.push({ at: hit.index, operation: { kind: "read", step, target: hit[0] } });
   for (const body of bodies)
     if (!inside(body.at))
       for (const [target] of body.text.matchAll(SKILL_PATH))
@@ -1860,8 +1861,8 @@ function jobSection(body: string, name: string, names: string[]): string {
   const marks = [...text.matchAll(/^── Job (\S+) \(.*\) ──$/gm)]
     .map((mark) => ({
       id: mark[1],
-      start: mark.index ?? 0,
-      end: (mark.index ?? 0) + mark[0].length,
+      start: mark.index,
+      end: mark.index + mark[0].length,
     }))
     .filter((mark) => mark.id !== undefined && names.includes(mark.id));
   const own = marks.filter((mark) => mark.id === name);
@@ -2474,8 +2475,8 @@ function wordsOf(pieces: Piece[]): Word[] {
     [...text.compare.matchAll(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu)].map((hit) => ({
       word: hit[0].toLowerCase().replace(/['’]/g, ""),
       piece: index,
-      start: hit.index ?? 0,
-      end: (hit.index ?? 0) + hit[0].length,
+      start: hit.index,
+      end: hit.index + hit[0].length,
     }))
   );
 }
@@ -2483,9 +2484,7 @@ function wordsOf(pieces: Piece[]): Word[] {
 function context(display: string, from: number, to: number): string {
   const bounds = [
     0,
-    ...[...display.matchAll(/[.!?]+["')\]*_]*\s+|\n+/g)].map(
-      (hit) => (hit.index ?? 0) + hit[0].length
-    ),
+    ...[...display.matchAll(/[.!?]+["')\]*_]*\s+|\n+/g)].map((hit) => hit.index + hit[0].length),
     display.length,
   ];
   const sentences = bounds
@@ -2850,7 +2849,7 @@ export function statesDesign(spec: string): boolean {
   for (const [index, heading] of headings.entries()) {
     const title = (heading[2] ?? "").trim().toLowerCase().replace(/\s+/g, " ");
     if (!DESIGN_HEADINGS.includes(title)) continue;
-    const start = (heading.index ?? 0) + heading[0].length;
+    const start = heading.index + heading[0].length;
     const end = headings[index + 1]?.index ?? text.length;
     if (text.slice(start, end).trim() !== "") return true;
   }
@@ -2915,11 +2914,11 @@ export function conversationOrder(
   const notes: string[] = [];
   if (!asked && design !== undefined)
     notes.push(
-      `conversation: version ${design.version} (${design.created_at ?? "?"}) states a design, and the run had asked the person nothing by then (${asks.find((ask) => ask.created_at)?.created_at ?? "no question"})`
+      `conversation: version ${design.version} (${design.created_at}) states a design, and the run had asked the person nothing by then (${asks.find((ask) => ask.created_at)?.created_at ?? "no question"})`
     );
   if (!grew && design !== undefined)
     notes.push(
-      `conversation: version ${design.version} (${design.created_at ?? "?"}) states a design, and the person had answered nothing by then (${asks.find((ask) => ask.answer?.at)?.answer?.at ?? "no answer"})`
+      `conversation: version ${design.version} (${design.created_at}) states a design, and the person had answered nothing by then (${asks.find((ask) => ask.answer?.at)?.answer?.at ?? "no answer"})`
     );
   return { asked, grew, notes };
 }
@@ -3404,7 +3403,7 @@ function outsideReaches(calls: RunCall[], allowed: string[]): Reach[] {
         const target = path.posix.normalize(hit[0]);
         const top = `/${target.split("/")[1] ?? ""}`;
         if (top === "/" || !existsSync(top) || inside(target)) return [];
-        return [reachAt(kind, call.tool, target, text, hit.index ?? 0)];
+        return [reachAt(kind, call.tool, target, text, hit.index)];
       })
     )
   );
@@ -3428,12 +3427,12 @@ function skillReaches(
         .filter(([other]) => other !== label)
         .flatMap(([, checkout]) =>
           [...text.matchAll(new RegExp(escaped(checkout), "g"))].map((hit) =>
-            reachAt(kind, call.tool, checkout, text, hit.index ?? 0)
+            reachAt(kind, call.tool, checkout, text, hit.index)
           )
         ),
       ...[...text.matchAll(SKILL_NAMED)]
         .filter(([named]) => !allowed.some((dir) => named.startsWith(dir)))
-        .map((hit) => reachAt(kind, call.tool, hit[0], text, hit.index ?? 0)),
+        .map((hit) => reachAt(kind, call.tool, hit[0], text, hit.index)),
     ])
   );
 }
@@ -3526,26 +3525,32 @@ function ownPlaces(
   };
 }
 
-/** Each scored scenario's scorer, keyed as scored-scenarios.ts SCORED is, so a scenario added there
- * has none until it has one here: the form of its run's directory, the label and the case its
+/** The line of one case's cell, given the runs' directory, the stage, the label, the case and the
+ * count its cell is read at. */
+type CaseCell = (
+  runsDir: string,
+  stage: string,
+  label: string,
+  caseText: string,
+  count: number
+) => string;
+
+/** The scorer of scored scenario `S`: the form of its run's directory, the label and the case its
  * run's name gives (undefined for a name it reads none of), the score of one run, its cells at the
- * counts a Job ran its cases to (`cells`), and the line of one case's cell (`cell`). */
-const SCORED_SCORERS: Record<
-  ScoredScenario,
-  {
-    directory: string;
-    named(name: string): { label: string; case: string } | undefined;
-    score(dir: string, run: string, label: string, calls: RunCall[]): Score;
-    cells(runsDir: string, counts: Record<string, number> | undefined): CellLine[];
-    caseCell(
-      runsDir: string,
-      stage: string,
-      label: string,
-      caseText: string,
-      count: number
-    ): string;
-  }
-> = {
+ * counts a Job ran its cases to (`cells`), and, for a scenario whose cells are each case's, the
+ * line of one case's cell (`caseCell`); one whose cells are each arm's (SCORED `arms`) has none. */
+type ScoredScorer<S extends ScoredScenario> = {
+  readonly directory: string;
+  named(name: string): { label: string; case: string } | undefined;
+  score(dir: string, run: string, label: string, calls: RunCall[]): Score;
+  cells(runsDir: string, counts: Record<string, number> | undefined): CellLine[];
+} & ((typeof SCORED)[S]["arms"] extends true
+  ? { readonly caseCell?: never }
+  : { readonly caseCell: CaseCell });
+
+/** Each scored scenario's scorer, keyed as scored-scenarios.ts SCORED is, so a scenario added there
+ * has none until it has one here. */
+const SCORED_SCORERS: { readonly [S in ScoredScenario]: ScoredScorer<S> } = {
   "owner-walk": {
     directory: "owner-walk-<kind>-<form>-<family>-<label>-<n>",
     named(name) {
@@ -3564,11 +3569,6 @@ const SCORED_SCORERS: Record<
     },
     score: ownerCases,
     cells: ownerCasesCells,
-    caseCell() {
-      throw new Error(
-        "owner-cases counts its cells by arm, not by case: owner-cases-score.ts counts them (score.ts cells, score.ts arms)"
-      );
-    },
   },
   "controller-p0": {
     directory: "controller-p0-<family>-<label>-<n>",
@@ -3906,17 +3906,14 @@ if (import.meta.main) {
     });
   } else if (command === "cell" && rest.length === 6 && /^[1-9][0-9]*$/.test(rest[5] ?? "")) {
     const [runsDir = "", scenario = "", stage = "", label = "", name = ""] = rest;
-    printing(() =>
-      console.log(
-        SCORED_SCORERS[scoredScenario(scenario)].caseCell(
-          runsDir,
-          stage,
-          label,
-          name,
-          Number(rest[5])
-        )
-      )
-    );
+    printing(() => {
+      const { caseCell } = SCORED_SCORERS[scoredScenario(scenario)];
+      if (caseCell === undefined)
+        throw new Error(
+          `${scenario}'s cells are each arm's (scored-scenarios.ts SCORED arms), so it has no case's cell: score.ts arms prints each arm's line, and owner-cases.sh's owner_cases_cell a case's`
+        );
+      console.log(caseCell(runsDir, stage, label, name, Number(rest[5])));
+    });
   } else if (command === "arms" && (rest.length === 1 || rest.length === 2)) {
     const counts = rest.length === 2 ? countsArgument(rest[1] ?? "") : undefined;
     printing(() => {

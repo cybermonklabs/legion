@@ -5,6 +5,17 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                'const result = Bun.spawnSync(["go", "run", "-overlay", overlay, "./cmd/daemon-pane", ...args], {',
                f"daemon-pane.test.ts and daemon-standin.test.ts, run by {at('pi-legion', 'Test pi-legion')}", DAEMON, ["./cmd/daemon-pane"], mode="build",
                overlay={f"{DAEMON}/cmd/daemon-pane/main.go": "packages/pi-legion/scripts/skill-scenarios/daemon-pane.go"}),
+    # The overlay names each Go file dispatch-blocks.ts's buildDispatchBlocks compiles into this
+    # tree's envoy module, at the path it places it (SOURCES, GLUE_PLACED, DOCS_GLUE_PLACED). The
+    # glue and the docs glue each have two forms at one path, and a build takes the form whose
+    # names the module's api and docs packages declare (glueForm, docsGlueForm): this tree's envoy
+    # declares writeHandlerError with the request and SeedRendering's four names, so a build in it
+    # takes dispatch-blocks-api-with-request.go and dispatch-blocks-docs-with-renderings.go, the
+    # two the overlay names. The other two forms, dispatch-blocks-api-without-request.go and
+    # dispatch-blocks-docs-without-renderings.go, build only against an older commit's envoy
+    # module, a checkout of that commit of its own (a run's of the commit Dispatch served, and
+    # rebuild.test.ts's of one such commit), whose packages are that commit's files and none of
+    # this tree's, so no import of theirs reaches a file of this tree this closure would list.
     script_run("packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.ts",
                '["go", "-C", module, "build", ...flags, "-o", binary, "./cmd/dispatch-blocks"],',
                "`packages/pi-legion/scripts/skill-scenarios/dispatch-fixtures.ts#repositoryParser`, which replay-writes.test.ts, "
@@ -12,7 +23,11 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                ENVOY, ["./cmd/dispatch-blocks"], mode="build",
                overlay={f"{ENVOY}/cmd/dispatch-blocks/main.go": "packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.go",
                         f"{ENVOY}/internal/dispatch/docs/skill_scenarios_blocks.go": "packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-docs.go",
-                        f"{ENVOY}/internal/dispatch/api/skill_scenarios_blocks.go": "packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-api.go"}),
+                        f"{ENVOY}/internal/dispatch/docs/skill_scenarios_anchor.go": "packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-docs-anchor.go",
+                        f"{ENVOY}/internal/dispatch/docs/skill_scenarios_glue.go": "packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-docs-with-renderings.go",
+                        f"{ENVOY}/internal/dispatch/api/skill_scenarios_blocks.go": "packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-api.go",
+                        f"{ENVOY}/internal/dispatch/api/skill_scenarios_glue.go": "packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-api-with-request.go",
+                        f"{ENVOY}/internal/dispatch/routes/skill_scenarios_blocks.go": "packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-routes.go"}),
     script_run("packages/pi-legion/scripts/skill-scenarios/label-texts.sh",
                'go test -c -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api',
                "`label-texts.sh build`, which rig.sh batch-scored runs in a build pod's scored Job (scored-job.sh), "

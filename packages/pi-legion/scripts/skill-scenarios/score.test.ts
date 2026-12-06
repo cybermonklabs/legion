@@ -4395,3 +4395,28 @@ test("controller-p0 T41: only the controller scenario also checks legion-control
     });
   }
 });
+
+// Catches: `score.ts cell` of a scenario whose cells are each arm's (scored-scenarios.ts SCORED
+// `arms`) reaching a case's cell its scorer has none of, or refused without naming why. The
+// control is controller-p0, whose cells are each case's, at the same runs directory.
+test("score.ts cell refuses a scenario whose cells are each arm's, naming where its lines are", async () => {
+  const cell = (...args: string[]) =>
+    exitOf(`\`bun score.ts cell ${args[0]}\` to exit`, [
+      "bun",
+      path.join(import.meta.dir, "score.ts"),
+      "cell",
+      path.join(work, "no-runs"),
+      ...args,
+    ]);
+  expect(await cell("owner-cases", "head", "head", "infra6680-n-claude", "1")).toEqual({
+    stdout: "",
+    stderr:
+      "score.ts: owner-cases's cells are each arm's (scored-scenarios.ts SCORED arms), so it has no case's cell: score.ts arms prints each arm's line, and owner-cases.sh's owner_cases_cell a case's\n",
+    exitCode: 1,
+  });
+  expect(await cell("controller-p0", "step3", "head", "claude", "1")).toEqual({
+    stdout: "cell controller-p0 head claude: no run holds a row.json, so the cell is UNKNOWN\n",
+    stderr: "",
+    exitCode: 0,
+  });
+});

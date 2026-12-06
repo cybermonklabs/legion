@@ -14,15 +14,17 @@
 // case's time, the commit the case's block schema is staged from, else at the case's commit.
 //
 // Each command but `schema` and `built` reads one JSON object on stdin and prints one on stdout.
-// Where the request names `schema`, the block schema the case's bundle holds (the answer of GET
-// /api/v1/schema/blocks), it is installed first (pmdoc.Install); else the schema is the one the
-// build embeds. A document the stand-in holds is `{markdown, ids}`: its text as Dispatch stores it
-// and the id of each of its blocks, in document order (heldTree). A command answers `{text}`, the
-// document it leaves (heldText): its markdown, its ids, its blocks, each block as GET
-// /api/v1/artifacts/{id}/blocks lists it before it writes onto it what the document's rows say of
-// it (docs.SkillScenariosBlocks), at any depth, with its markdown and, for a table, the blocks it
-// holds, and the block pointers pmdoc.CheckBlockPointers checks (pointersOf); or `{refusal}`, the
-// status and the body Dispatch's route answers (api.SkillScenariosRefusal).
+// Every such request names `schema`, the block schema the case's bundle holds (the answer of GET
+// /api/v1/schema/blocks), which is installed first (pmdoc.Install), and a request that names none
+// is refused: dispatch-blocks.ts sends it on every call (DispatchParser), so no call runs under
+// the schema the build embeds for want of one. A document the stand-in holds is `{markdown, ids}`:
+// its text as Dispatch stores it and the id of each of its blocks, in document order (heldTree).
+// A command answers `{text}`, the document it leaves (heldText): its markdown, its ids, its
+// blocks, each block as GET /api/v1/artifacts/{id}/blocks lists it before it writes onto it what
+// the document's rows say of it (docs.SkillScenariosBlocks), at any depth, with its markdown and,
+// for a table, the blocks it holds, and the block pointers pmdoc.CheckBlockPointers checks
+// (pointersOf); or `{refusal}`, the status and the body Dispatch's route answers
+// (api.SkillScenariosRefusal).
 //
 //	blocks   {schema, markdown, ids, listed}: the blocks of markdown, a stored text, read as
 //	         Dispatch reads a stored version (pmdoc.ParseRendering), each block named by ids where
@@ -242,14 +244,15 @@ func run(command func(request) (answer, error)) ([]byte, error) {
 	if err := json.Unmarshal(input, &req); err != nil {
 		return nil, fmt.Errorf("read the request: %w", err)
 	}
-	if len(req.Schema) > 0 {
-		var schema pmdoc.BlockSchema
-		if err := json.Unmarshal(req.Schema, &schema); err != nil {
-			return nil, fmt.Errorf("read the case's block schema: %w", err)
-		}
-		if err := pmdoc.Install(schema); err != nil {
-			return nil, fmt.Errorf("install the case's block schema: %w", err)
-		}
+	if len(req.Schema) == 0 {
+		return nil, errors.New("the request names no block schema, the case's, which every call installs")
+	}
+	var schema pmdoc.BlockSchema
+	if err := json.Unmarshal(req.Schema, &schema); err != nil {
+		return nil, fmt.Errorf("read the case's block schema: %w", err)
+	}
+	if err := pmdoc.Install(schema); err != nil {
+		return nil, fmt.Errorf("install the case's block schema: %w", err)
 	}
 	result, err := command(req)
 	if err != nil {

@@ -42,6 +42,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import type { BlockSchemaFile } from "./block-schema";
 import { withGoOverlay } from "./go-overlay";
 import { parsedJson } from "./json-text";
 import {
@@ -112,7 +113,7 @@ const DOCS_NAMES = [
 /** Each form of the docs glue (scored-runs-contracts.ts PARSER_DOCS_GLUE_FORMS), the program's
  *  calls of the steps of a write that read the text alone, which a commit's docs package declares
  *  in one of two ways: its source, which holds those calls alone (SkillScenariosSeed,
- *  SkillScenariosReplacement, skillScenariosReplaceRefusal and refuseWrittenText, which
+ *  SkillScenariosReplacement, skillScenariosReplaceRefusal and skillScenariosCheckText, which
  *  dispatch-blocks-docs.go calls), and whether it is the form for a docs package that declares
  *  DOCS_NAMES, every one of them, or for one that declares none of them. A build takes the form
  *  that matches what the module's docs package declares (docsGlueForm). Only the form that calls
@@ -379,7 +380,7 @@ export function buildDispatchBlocks(
   module: string,
   commit: string,
   binary: string
-): DispatchParser {
+): DispatchBlocks {
   const glue = glueForm(module, commit);
   const docsGlue = docsGlueForm(module, commit);
   const replace = Object.fromEntries([
@@ -420,16 +421,16 @@ export function buildDispatchBlocks(
       `dispatch-blocks.go does not build against ${module} at ${commit} with the glue's form ${glue} and the docs glue's form ${docsGlue}: ${result.stderr.toString().trim()}`
     );
   }
-  return new DispatchParser(binary, commit, glue, docsGlue);
+  return new DispatchBlocks(binary, commit, glue, docsGlue);
 }
 
 /** What `dispatch-blocks built` prints: the commit the program was built from, the form of its
  *  glue and the form of its docs glue. */
 const Built = z.strictObject({ commit: commitId, glue: parserGlue, docsGlue: parserDocsGlue });
 
-/** The parser `binary` is, a dispatch-blocks.go built before, with the commit it was built from,
+/** The build `binary` is, a dispatch-blocks.go built before, with the commit it was built from,
  *  the form of its glue and the form of its docs glue, as it names them. */
-export function openDispatchBlocks(binary: string): DispatchParser {
+export function openDispatchBlocks(binary: string): DispatchBlocks {
   const result = Bun.spawnSync([binary, "built"], {
     stdin: "ignore",
     stdout: "pipe",
@@ -442,7 +443,7 @@ export function openDispatchBlocks(binary: string): DispatchParser {
       `${binary} names no commit it was built from and no form of its glue and its docs glue: ${result.stderr.toString().trim() || printed}`
     );
   }
-  return new DispatchParser(binary, built.data.commit, built.data.glue, built.data.docsGlue);
+  return new DispatchBlocks(binary, built.data.commit, built.data.glue, built.data.docsGlue);
 }
 
 let sourcesDigest: string | undefined;
@@ -484,7 +485,7 @@ export function keptDispatchBlocks(
   commit: string,
   build: (binary: string) => unknown,
   waitMs = KEPT_BUILD_WAIT_MS
-): DispatchParser {
+): DispatchBlocks {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const own = lstatSync(directory);
   if (own.isDirectory() && own.uid === process.getuid?.() && (own.mode & 0o077) !== 0)
@@ -618,25 +619,24 @@ function refuseForeign(entry: string, what: string): void {
 }
 
 /**
- * Dispatch's parser as one build answers it (dispatch-blocks.go): the blocks of a text, a write of
- * a document's text and an edit, each Dispatch's answer or its refusal (ParserRefusal), under
- * `schema`, the block schema a case's bundle holds (block-schema.ts stagedBlockSchema), else the
- * schema the build embeds (`embeddedSchema`).
+ * One build of dispatch-blocks.go: its program, the commit it was built from, the form of its
+ * glue and the form of its docs glue. It answers no read or write of blocks itself: Dispatch's
+ * parser is the build under a block schema (`under`, DispatchParser), the one a case's bundle
+ * holds, so no call of the program runs under a schema nobody chose.
  */
-export class DispatchParser {
+export class DispatchBlocks {
   constructor(
     readonly binary: string,
     readonly commit: string,
     /** The form of the glue the program was built with (GLUE_SOURCES). */
     readonly glue: ParserGlue,
     /** The form of the docs glue the program was built with (DOCS_GLUE_SOURCES). */
-    readonly docsGlue: ParserDocsGlue,
-    readonly schema?: unknown
+    readonly docsGlue: ParserDocsGlue
   ) {}
 
-  /** This parser under `schema`. */
-  withSchema(schema: unknown): DispatchParser {
-    return new DispatchParser(this.binary, this.commit, this.glue, this.docsGlue, schema);
+  /** This build's parser under `schema`. */
+  under(schema: BlockSchemaFile): DispatchParser {
+    return new DispatchParser(this, schema);
   }
 
   /** Whether the program holds a write to the rule of a check block's own attributes: only the
@@ -649,8 +649,21 @@ export class DispatchParser {
 
   /** The block schema the build embeds, as GET /api/v1/schema/blocks answers it. */
   embeddedSchema(): string {
-    return this.#run("schema");
+    return run(this, "schema");
   }
+}
+
+/**
+ * Dispatch's parser as one build answers it (dispatch-blocks.go) under `schema`, the block schema
+ * a case's bundle holds (block-schema.ts stagedBlockSchema), which every call installs: the blocks
+ * of a text, a write of a document's text and an edit, each Dispatch's answer or its refusal
+ * (ParserRefusal).
+ */
+export class DispatchParser {
+  constructor(
+    readonly build: DispatchBlocks,
+    readonly schema: BlockSchemaFile
+  ) {}
 
   /** The blocks of `markdown`, a stored text: each named by `held.ids` where given, else by the
    *  block of `held.listed` that stands where it stands, else by its typed block's id, else by a
@@ -737,34 +750,28 @@ export class DispatchParser {
 
   #call(command: string, request: Record<string, unknown>): unknown {
     return JSON.parse(
-      this.#run(
-        command,
-        JSON.stringify({
-          ...request,
-          ...(this.schema === undefined ? {} : { schema: this.schema }),
-        })
-      )
+      run(this.build, command, JSON.stringify({ ...request, schema: this.schema }))
     );
   }
+}
 
-  /** What the program prints for `command`, given `input` on its stdin. */
-  #run(command: string, input?: string): string {
-    const result = Bun.spawnSync([this.binary, command], {
-      stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    if (result.exitCode !== 0) {
-      const ended = result.signalCode
-        ? `was killed by ${result.signalCode}`
-        : `exited ${result.exitCode}`;
-      const said = result.stderr.toString().trim();
-      throw new ParserFailed(
-        `dispatch-blocks ${command} (built from ${this.commit}) ${ended}${said === "" ? "" : `: ${said}`}`
-      );
-    }
-    return result.stdout.toString();
+/** What `build`'s program prints for `command`, given `input` on its stdin. */
+function run(build: DispatchBlocks, command: string, input?: string): string {
+  const result = Bun.spawnSync([build.binary, command], {
+    stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (result.exitCode !== 0) {
+    const ended = result.signalCode
+      ? `was killed by ${result.signalCode}`
+      : `exited ${result.exitCode}`;
+    const said = result.stderr.toString().trim();
+    throw new ParserFailed(
+      `dispatch-blocks ${command} (built from ${build.commit}) ${ended}${said === "" ? "" : `: ${said}`}`
+    );
   }
+  return result.stdout.toString();
 }
 
 /** Whether `answer`, the parser's or a value beside it, is Dispatch's refusal. */
