@@ -10,6 +10,10 @@
 // addresses each caller still uses before one is retired. A request refused before any route read
 // it writes the same line (Refused).
 //
+// A request served at a past time records where its cut came from (NoteCut): cut=as_of for the
+// query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
+// no cut carries no cut field. The line never carries the time of the cut.
+//
 // The line never carries a token, a cookie, a query string, a request body or a response body.
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
 // the key is one the server makes when it starts and never writes out, so the hash tells repeats
@@ -101,8 +105,7 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
-	// mu guards caller and search fields, which can be recorded from another goroutine, and read
-	// there too (Caller), while the handler is still writing.
+	// mu guards optional request facts and the caller, which other goroutines can note or read.
 	mu   sync.Mutex
 	kind string
 	id   string
@@ -114,14 +117,23 @@ type recorder struct {
 	searchKey      string
 	searchShape    string
 	searchFallback string
-	status         int
-	written        int64
+
+	// These identify successful conversation writes, never request body fields.
+	uploadArtifactID      string
+	uploadArtifactVersion int
+	directMessageID       string
+	liveViewMessage       bool
+
+	status  int
+	written int64
 	// request is the request's own context as net/http gave it, which net/http cancels when the
 	// connection stops reading or writing (MarkClosedByClient), and which no layer of Dispatch
 	// cancels.
 	request context.Context
 	// closedByClient is set by MarkClosedByClient, on the handler's goroutine as status is.
 	closedByClient bool
+	// cut is where the request's cut came from (NoteCut).
+	cut CutSource
 	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
 	timing Timing
 }
@@ -367,6 +379,43 @@ func NoteSearch(ctx context.Context, key, shape string) {
 	rec.mu.Unlock()
 }
 
+// NoteFilePickerUpload records the ID and version Dispatch committed for a marked upload
+// to a conversation. The line names them only on a signed-in person's successful request.
+func NoteFilePickerUpload(ctx context.Context, artifactID string, version int) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.uploadArtifactID, rec.uploadArtifactVersion = artifactID, version
+	rec.mu.Unlock()
+}
+
+// FilePickerUpload returns the recorded artifact ID and version for a keyed response to keep.
+// It returns an empty ID and zero version if the request recorded no file picker upload.
+func FilePickerUpload(ctx context.Context) (artifactID string, version int) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return "", 0
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return rec.uploadArtifactID, rec.uploadArtifactVersion
+}
+
+// NoteDirectMessage records the stored message ID a direct Send answers. liveView reports
+// the fixed source marker, never the raw header. The line names them only on a signed-in
+// person's successful request.
+func NoteDirectMessage(ctx context.Context, messageID string, liveView bool) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.directMessageID, rec.liveViewMessage = messageID, liveView
+	rec.mu.Unlock()
+}
+
 // SearchShape returns the primary statement's shape for a diagnostic log.
 func SearchShape(ctx context.Context) string {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
@@ -386,6 +435,39 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 	}
 	rec.mu.Lock()
 	rec.searchFallback = fallback
+	rec.mu.Unlock()
+}
+
+// CutSource is where the cut of a past-time request came from. Zero means no cut.
+type CutSource uint8
+
+const (
+	// CutFromAsOf is a cut set by the query's as_of.
+	CutFromAsOf CutSource = iota + 1
+	// CutFromToken is a cut from the caller's read-only token.
+	CutFromToken
+)
+
+func (source CutSource) word() string {
+	switch source {
+	case CutFromAsOf:
+		return "as_of"
+	case CutFromToken:
+		return "token"
+	default:
+		return ""
+	}
+}
+
+// NoteCut records where the cut came from on its request's line. The caller notes it when it
+// serves the request at the cut. A context with no recorder, or one Detached masks, does nothing.
+func NoteCut(ctx context.Context, source CutSource) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.cut = source
 	rec.mu.Unlock()
 }
 
@@ -451,6 +533,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
+	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
+	directMessageID, liveViewMessage := rec.directMessageID, rec.liveViewMessage
+	cut := rec.cut
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -466,9 +551,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 		}
 	}
 	// The four timings come right after bytes and before every field a line may leave out, on
-	// every line: a production look reads status, elapsed_ms and bytes as one run of adjacent
-	// fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes between
-	// them.
+	// every line: a production look reads user_agent, status, elapsed_ms and bytes as one run of
+	// adjacent fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes
+	// between them.
 	attrs := []any{
 		"method", Clip(r.Method),
 		"route", route,
@@ -499,8 +584,22 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	if searchFallback != "" {
 		attrs = append(attrs, "search_fallback", searchFallback)
 	}
+	if word := cut.word(); word != "" {
+		attrs = append(attrs, "cut", word)
+	}
 	if build := pageBuild(route, r); build != "" {
 		attrs = append(attrs, "web_build", Clip(build))
+	}
+	if kind == KindUser && status == http.StatusCreated && !aborted {
+		if uploadArtifactID != "" {
+			attrs = append(attrs, "upload_source", contracts.DispatchFilePickerUploadSource, "artifact_id", uploadArtifactID, "artifact_version", uploadArtifactVersion)
+		}
+		if directMessageID != "" {
+			attrs = append(attrs, "dispatch_message_id", directMessageID)
+			if liveViewMessage {
+				attrs = append(attrs, "message_source", contracts.DispatchLiveViewMessageSource)
+			}
+		}
 	}
 	if aborted {
 		attrs = append(attrs, "aborted", true)

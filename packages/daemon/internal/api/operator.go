@@ -81,7 +81,9 @@ func secureBearerEqual(expected [sha256.Size]byte, given string) bool {
 // then the task, so a claim the machine will not launch is given no task either. A launch that
 // waits for its pod's update round is no refusal (waitsForPodRound): the claim waits launching, and
 // it is given the task, which it is sent once its agent is ready in a pod that runs its role. While
-// the project is paused it creates and launches nothing (refusedWhilePaused).
+// the project is paused it creates and launches nothing (refusedWhilePaused). The claim of the
+// request's issue and role is the claim of the agent that works that role's step now
+// (workerToken), a keyed agent on a step of another role included.
 func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	var req SpawnRequest
 	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
@@ -99,7 +101,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one of %s", req.Role, roleList()))
 		return
 	}
-	token, err := claim.NewToken(s.project, req.Issue, req.Role)
+	token, err := s.workerToken(r.Context(), req.Issue, req.Role)
 	if err != nil {
 		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return
@@ -150,13 +152,9 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	s.writeUnparsedAnswer(w, r, status, s.operatorAnswer(ctx, m.Claim()))
 }
 
-// waitsForPodRound is whether err, what m answered the operator's spawn of its claim, is the
-// launch's wait for its pod's update round: the runtime refused the launch because the live pod
-// carries no exchange identity, so it cannot run the claim's role until its round replaces it
-// (runtime.ErrAwaitingPodRound), and the claim, as m published it at the end of that decision,
-// waits on that pod (supervise.Claim.AwaitsPod). The route takes Legion's six roles alone
-// (claim.IsBuiltin), and every issue pod is built with those, so a pod built before a role is no
-// wait it meets. The wait is the pod's state, not a failure of the launch: the machine charged
+// waitsForPodRound reports whether the runtime deferred the operator's spawn
+// (runtime.ErrAwaitingPodRound) and the claim recorded the pod it waits on
+// (supervise.Claim.AwaitsPod). The wait is the pod's state, not a failure of the launch: the machine charged
 // nothing, keeps the claim launching, tries the launch again every minute until the pod can run
 // it, and the daemon's update round opens over the pod the claim waits on (supervise's
 // startWaitsForPodRound). So the spawn is answered as a start under way, as the resume of such a

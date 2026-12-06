@@ -47,9 +47,9 @@ function goneDriver(): number {
   return gone.pid;
 }
 // The rows read processes, not containers: refuse_leftovers asks `docker ps` for an earlier run's
-// containers first, so each row puts a docker first on PATH that lists none. It keeps the rows off
-// the host's containers, and lets them run where there is no docker at all (a Legion pod), where
-// the host's missing docker said `docker: command not found` on the stderr the rows hold empty.
+// containers first wherever docker is on PATH, so each row puts a docker first on PATH that lists
+// none. It keeps the rows off the host's containers, and every row on one listing, whether or not
+// the host has a docker of its own (a Legion pod has none, and refuse_leftovers lists nothing there).
 let noContainers = "";
 function dockerListingNone(): string {
   if (noContainers === "") {

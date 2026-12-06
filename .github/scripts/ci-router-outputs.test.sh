@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Tests for the label terms of `.github/workflows/ci.yaml#changes` outputs, through ci_router_outputs.py, which
 # evaluates this repository's own ci.yaml as GitHub would: on a pull request the slow suites'
-# outputs are false whatever their paths say, `full-ci` turns every one of them on, a
-# `lane:<output>` label turns on that one output and no other, still only where its paths
-# matched, and a label that names no such output turns on nothing
+# outputs are false whatever their paths say, a `lane:<output>` label turns on that one output
+# and no other, still only where its paths matched, and every other label, `full-ci` among them,
+# turns on nothing, since a pull-request push no longer honours `full-ci`
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request). On an
 # approval's pull_request_review run, the event .github/workflows/large-pr-lanes.yaml calls
 # ci.yaml under, every output reads as a merge group's with the same paths verdicts, whatever the
@@ -96,8 +96,6 @@ others_equal() {
 # by the label read in each expression's text (ci_router_outputs.py --held-back), so no broken
 # term of an output can take it out of the set the cases below test.
 held_of() { "$script_dir/ci_router_outputs.py" "$1" --held-back; }
-# not_value <workflow> <want> <argument>...: each output of held_of that does not read <want>
-# for that event and those labels.
 not_value() {
   local workflow=$1 want=$2 name got
   shift 2
@@ -106,8 +104,6 @@ not_value() {
     [ "$(value "$got" "$name")" = "$want" ] || echo "$name"
   done < <(held_of "$workflow")
 }
-# off_under <workflow> <label>...: each output of held_of that those labels leave off on a pull
-# request.
 off_under() {
   local workflow=$1 label
   local args=()
@@ -135,9 +131,11 @@ check "a push leaves none off" \
 echo "case: each of them is held off on an unlabelled pull request"
 check "none is on" "$(is "$(not_value "$repo/.github/workflows/ci.yaml" false --event pull_request | tr '\n' ' ')" "")"
 
-echo "case: full-ci turns each of them on"
-check "no one stays off under full-ci" \
-  "$(is "$(off_under "$repo/.github/workflows/ci.yaml" full-ci | tr '\n' ' ')" "")"
+echo "case: full-ci turns none of them on, since a pull-request push no longer honours it"
+check "every one of them stays off under full-ci" \
+  "$(is "$(off_under "$repo/.github/workflows/ci.yaml" full-ci | tr '\n' ' ')" "$(printf '%s ' "${held[@]}")")"
+check "and every output reads as an unlabelled pull request has it" \
+  "$(is "$(outputs --event pull_request --label full-ci)" "$baseline")"
 
 echo "case: a lane label turns on its own output and no other"
 for name in "${held[@]}"; do
@@ -155,20 +153,18 @@ check "${held[0]} is true" "$(is "$(value "$got" "${held[0]}")" true)"
 check "${held[-1]} is true" "$(is "$(value "$got" "${held[-1]}")" true)"
 check "and nothing else moves" "$(others_equal "$got" "$baseline" "${held[0]}" "${held[-1]}")"
 
-echo "case: a lane label still needs its paths, as full-ci does"
+echo "case: a lane label still needs its paths"
 got=$(outputs --event pull_request --label "lane:${held[0]}" --verdict "${held[0]}=false")
 check "${held[0]} stays false when its filter says no" "$(is "$(value "$got" "${held[0]}")" false)"
-got=$(outputs --event pull_request --label full-ci --verdict "${held[0]}=false")
-check "and so it does under full-ci" "$(is "$(value "$got" "${held[0]}")" false)"
 
 echo "case: a label that names no held-back output turns on nothing"
-for label in lane:no_such_output lane:typecheck lane:envoy-go "lane:${held[0]}x" "${held[0]}" lane:; do
+for label in lane:no_such_output lane:typecheck lane:envoy-go "lane:${held[0]}x" "${held[0]}" lane: full-ci; do
   got=$(outputs --event pull_request --label "$label")
   check "$label leaves every output as an unlabelled pull request has it" "$(is "$got" "$baseline")"
 done
 
 echo "case: the full browser lane replaces its pull-request subset on the same head"
-for label in full-ci lane:dispatch_browser LANE:DISPATCH_BROWSER; do
+for label in lane:dispatch_browser LANE:DISPATCH_BROWSER; do
   got=$(outputs --event pull_request --label "$label")
   check "$label selects the full lane" "$(is "$(value "$got" dispatch_browser)" true)"
   check "$label does not run the pull-request subset twice" "$(is "$(value "$got" dispatch_browser_pr)" false)"
@@ -176,13 +172,13 @@ for label in full-ci lane:dispatch_browser LANE:DISPATCH_BROWSER; do
   check "$label keeps the subset when the full lane's filter did not match" \
     "$(is "$(value "$got" dispatch_browser_pr)" true)"
 done
-for label in lane:dispatch_ui lane:dispatch_browser_pr lane:dispatch_browser_extra; do
+for label in lane:dispatch_ui lane:dispatch_browser_pr lane:dispatch_browser_extra full-ci; do
   got=$(outputs --event pull_request --label "$label")
   check "$label keeps the ordinary pull-request lane" "$(is "$(value "$got" dispatch_browser_pr)" true)"
 done
 got=$(outputs --event pull_request --label lane:dispatch_browser --verdict dispatch_browser_pr=false)
 check "the full lane does not need the subset's filter" "$(is "$(value "$got" dispatch_browser)" true)"
-got=$(outputs --event pull_request --label full-ci --verdict dispatch_browser=false --verdict dispatch_browser_pr=false)
+got=$(outputs --event pull_request --label lane:dispatch_browser --verdict dispatch_browser=false --verdict dispatch_browser_pr=false)
 check "neither lane runs when neither filter matches" "$(is "$(value "$got" dispatch_browser)" false)"
 check "nor does the subset" "$(is "$(value "$got" dispatch_browser_pr)" false)"
 
@@ -227,19 +223,21 @@ PY
   echo "$dir/.github/workflows/ci.yaml"
 }
 
-echo "case: an output whose full-ci literal is broken stays in the set and fails the full-ci case"
-broken=$(copy_with "$work/no-full-ci" ci.yaml \
-  "contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race_api')" \
-  "contains(github.event.pull_request.labels.*.name, 'full-cj') || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race_api')")
+echo "case: an output that carries a full-ci term again stays in the set and fails the full-ci case"
+broken=$(copy_with "$work/full-ci-back" ci.yaml \
+  "contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race_api')" \
+  "contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race_api')")
 check "the copy differs from ci.yaml" "$(is "$(cmp -s "$broken" "$repo/.github/workflows/ci.yaml" && echo same)" "")"
 check "the set keeps all ${#held[@]}" "$(is "$(held_of "$broken" | wc -l)" "${#held[@]}")"
-check "full-ci leaves exactly envoy_go_race_api off" "$(is "$(off_under "$broken" full-ci | tr '\n' ' ')" "envoy_go_race_api ")"
+check "full-ci leaves every one of them off but envoy_go_race_api" \
+  "$(is "$(off_under "$broken" full-ci | tr '\n' ' ')" "$(printf '%s ' "${held[@]}" | sed 's/envoy_go_race_api //')")"
 
 echo "case: an output whose lane literal is broken fails its lane row"
 broken=$(copy_with "$work/no-lane" ci.yaml "'lane:envoy_smoke'" "'lane:envoy_smokx'")
 check "the set keeps all ${#held[@]}" "$(is "$(held_of "$broken" | wc -l)" "${#held[@]}")"
 check "lane:envoy_smoke leaves it off" "$(is "$(off_under "$broken" lane:envoy_smoke | grep -c '^envoy_smoke$')" 1)"
-check "full-ci still turns it on" "$(is "$(off_under "$broken" full-ci | tr '\n' ' ')" "")"
+check "every other lane label still turns its own output on" \
+  "$(is "$(off_under "$broken" lane:envoy_go | grep -c '^envoy_go$')" 0)"
 
 # The changes job's step "Say what decided each slow suite on this run" prints one line for each
 # gated output (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite). Whether a
@@ -319,10 +317,6 @@ sys.exit(subprocess.run([verdicts], env=env).returncode)
   set -e
   said_err=$(cat "$work/said.err")
 }
-# lines_hold <outputs>: every gated output's line against its value in <outputs>, as `<job>: <why>`
-# for each line that does not hold; empty when all do. A non-zero exit is one such line, and so is
-# every ::error::. A true output's line starts `<job>: runs`, a false one's `<job>: does not run` or
-# `<job>: not selected`.
 lines_hold() {
   if [ "$said_status" -ne 0 ]; then
     if [ "$said_by" = harness ]; then
@@ -352,7 +346,6 @@ for name in sys.argv[4:]:
         print(f"{job}: the line says {mine[0][len(job) + 2:]!r} and output {name} is {outputs.get(name)}")
 ' "$said" "$1" "$selected_by" "${held[@]}"
 }
-# lines_with <text>: how many lines say <text>.
 lines_with() { grep -cF -- "$1" <<<"$said" || true; }
 ci_yaml="$repo/.github/workflows/ci.yaml"
 # Each gated job's output as ci-ok reads it off the jobs' if:s, the map lines_hold names each
@@ -371,7 +364,7 @@ check "  every line is its output" "$(is "$(lines_hold "$baseline")" "")"
 check "  and all ${#held[@]} say their paths matched and that they do not run on this head" \
   "$(is "$(lines_with ": does not run on this head: its paths matched and the pull request does not carry lane:")" "${#held[@]}")"
 check "  in the queue's own words" "$(is "$(lines_with "$queue_text")" "${#held[@]}")"
-check "  naming no full-ci, which runs nothing a need names" "$(is "$(lines_with 'full-ci')" 0)"
+check "  naming full-ci nowhere, since it runs nothing" "$(is "$(lines_with 'full-ci')" 0)"
 check "  and it writes no annotation" "$(is "$(grep -c '^::' <<<"$said" || true)" 0)"
 statement_of "$ci_yaml" pull_request --label lane:envoy_go_race
 check "a pull request with lane:envoy_go_race: every line is its output" \
@@ -381,7 +374,9 @@ check "  and the race suite's says it runs under that label" \
 statement_of "$ci_yaml" pull_request --label full-ci
 check "a pull request with full-ci: every line is its output" \
   "$(is "$(lines_hold "$(outputs --event pull_request --label full-ci)")" "")"
-check "  and all ${#held[@]} run on this head" "$(is "$(lines_with ': runs on this head: ')" "${#held[@]}")"
+check "  and all ${#held[@]} say they do not run on this head, as without it" \
+  "$(is "$(lines_with ": does not run on this head: its paths matched and the pull request does not carry lane:")" "${#held[@]}")"
+check "  naming full-ci nowhere" "$(is "$(lines_with 'full-ci')" 0)"
 statement_of "$ci_yaml" merge_group
 check "a merge group: every line is its output" "$(is "$(lines_hold "$merge_group_outputs")" "")"
 check "  and all ${#held[@]} run there" "$(is "$(lines_with ': runs on this merge_group run: its paths matched')" "${#held[@]}")"
@@ -497,8 +492,8 @@ check "a run in a fresh copy with PYTHONDONTWRITEBYTECODE unset: the script exit
 
 echo "case: an output whose event term is broken stays in the set and fails the merge-group case"
 broken=$(copy_with "$work/no-event" ci.yaml \
-  "(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race'))" \
-  "(github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race'))")
+  "(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race'))" \
+  "(github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race'))")
 check "the copy differs from ci.yaml" "$(is "$(cmp -s "$broken" "$repo/.github/workflows/ci.yaml" && echo same)" "")"
 check "the set keeps all ${#held[@]}" "$(is "$(held_of "$broken" | wc -l)" "${#held[@]}")"
 check "a merge group leaves exactly envoy_go_race off" \
@@ -574,6 +569,21 @@ for parity in 0 1 all none; do
   esac
 done
 
+echo "case: a round-trips mode changes no router output"
+declare -A default_outputs=()
+for verdicts in true false; do
+  # As in the comparison below, use stdout and leave stderr visible even if outputs fails.
+  printf -v "default_outputs[$verdicts]" '%s' \
+    "$(outputs --event workflow_dispatch --ref refs/heads/feature --verdicts "$verdicts")"
+done
+for mode in default plain delay-0.5ms delay-1ms sample-alone; do
+  for verdicts in true false; do
+    args=(--event workflow_dispatch --ref refs/heads/feature --verdicts "$verdicts")
+    check "$mode with filters $verdicts keeps the default outputs" \
+      "$(is "$(outputs "${args[@]}" --input round-trips="$mode")" "${default_outputs[$verdicts]}")"
+  done
+done
+
 echo "case: every-job selects every job on a branch"
 got=$(outputs --event workflow_dispatch --ref refs/heads/feature --input every-job=true --verdicts false)
 check "every one of them is true" "$(is "$(off_of "$got")" "")"
@@ -589,17 +599,40 @@ check "  and ref_is_main is false" "$(is "$(value "$got" ref_is_main)" false)"
 got=$(outputs --event workflow_dispatch --ref refs/tags/v1 --verdicts false)
 check "another tag: every one of them is true" "$(is "$(off_of "$got")" "")"
 
-# filter_step <argument>...: whether the filter step runs, and the base and ref it is handed (the
-# filters file it reads is held by the statement cases, through statement_of).
-filter_step() { "$script_dir/ci_router_outputs.py" "$ci" --filters "$filters" --filter-step "$@" | grep -v '^filters=' | tr '\n' ' '; }
-echo "case: the filter step diffs a dispatched branch's own commit with main, and reads a merge group's and a pull request's own event"
+# The commit the base step finds: the merge base with main on a dispatch of a branch and on a
+# merge group, the merge commit's first parent on a pull request.
+merge_base=3333333333333333333333333333333333333333
+# A pull request event's own base.sha, older than the merge commit's first parent once main has moved.
+event_base=4444444444444444444444444444444444444444
+# A merge group event's own base_sha: the head of the group ahead of it, for any group behind the
+# queue's front (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+group_ahead=5555555555555555555555555555555555555555
+
+# filter_step_of <workflow> <argument>...: whether the filter step runs, and the base and ref it is
+# handed (the filters file it reads is held by the statement cases, through statement_of);
+# filter_step <argument>... reads this repository's own ci.yaml.
+filter_step_of() {
+  local workflow=$1
+  shift
+  "$script_dir/ci_router_outputs.py" "$workflow" --filters "$filters" --filter-step "$@" | grep -v '^filters=' | tr '\n' ' '
+}
+filter_step() { filter_step_of "$ci" "$@"; }
+# generate_step_of <workflow> <argument>...: the CI_FILTERS_BASE the filter generation is handed,
+# its env as the runner evaluates it when that step starts.
+generate_step_of() {
+  local workflow=$1
+  shift
+  "$script_dir/ci_router_outputs.py" "$workflow" --filters "$filters" --generate-step "$@"
+}
+echo "case: the filter step diffs a dispatched branch's own commit and a merge group's head with main, and reads a pull request's own event"
 check "a dispatch of a branch: base main, ref its commit" \
   "$(is "$(filter_step --event workflow_dispatch --ref refs/heads/feature --sha "$old")" "runs=true base=main ref=$old ")"
 check "a dispatch of main skips the step" "$(contains "$(filter_step --event workflow_dispatch --ref refs/heads/main)" '^runs=false ')"
 check "every-job skips the step" \
   "$(contains "$(filter_step --event workflow_dispatch --ref refs/heads/feature --input every-job=true)" '^runs=false ')"
 check "a dispatch of a tag skips the step" "$(contains "$(filter_step --event workflow_dispatch --ref refs/tags/main)" '^runs=false ')"
-check "a merge group: neither input, so its own base_sha..head_sha" "$(is "$(filter_step --event merge_group)" "runs=true base= ref= ")"
+check "a merge group: base main's commit under it, which the base step finds, never the head of the group ahead; no ref, so its own head_sha" \
+  "$(is "$(filter_step --event merge_group --base "$merge_base" --group-base "$group_ahead")" "runs=true base=$merge_base ref= ")"
 check "a pull request: neither input, so the API's file list" "$(is "$(filter_step --event pull_request)" "runs=true base= ref= ")"
 
 # A dispatch that names two-builds-previous runs the two-build job alone
@@ -645,25 +678,18 @@ got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature --
 check "a filter step that runs: a branch whose filters all say yes then selects all $n_selecting" \
   "$(is "$(on_of "$got" | wc -w)" "$n_selecting")"
 
-# generate_step_of <workflow> <argument>...: the CI_FILTERS_BASE the filter generation is handed,
-# its env as the runner evaluates it when that step starts.
-generate_step_of() {
-  local workflow=$1
-  shift
-  "$script_dir/ci_router_outputs.py" "$workflow" --filters "$filters" --generate-step "$@"
-}
-merge_base=3333333333333333333333333333333333333333
-# A pull request event's own base.sha, older than the merge commit's first parent once main has moved.
-event_base=4444444444444444444444444444444444444444
 echo "case: the filter generation measures a change against the commit it lands onto"
 # The generation holds a change to how the filters are computed against the base tree's filters
 # only when it is handed a base (.github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs):
 # a branch's dispatch handed none would select by its own engine alone, where its merge group does not.
 # A pull request's base is the first parent of its merge commit, which the base step finds, and never
-# the event's base.sha (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+# the event's base.sha; a merge group's is main's commit under it, which the base step finds too, and
+# never the event's base_sha, the head of the group ahead
+# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
 check "a dispatch of a branch: the merge base the base step finds" \
   "$(is "$(generate_step_of "$ci" --event workflow_dispatch --ref refs/heads/feature --base "$merge_base")" "filters-base=$merge_base")"
-check "a merge group: its base" "$(is "$(generate_step_of "$ci" --event merge_group --base "$merge_base")" "filters-base=$merge_base")"
+check "a merge group: main's commit under it, which the base step finds, not the event's base_sha, the head of the group ahead" \
+  "$(is "$(generate_step_of "$ci" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "filters-base=$merge_base")"
 check "a pull request: the first parent the base step finds, not the event's own base" \
   "$(is "$(generate_step_of "$ci" --event pull_request --base "$merge_base" --pull-base "$event_base")" "filters-base=$merge_base")"
 check "an approval's run (pull_request_review, large-pr-lanes.yaml's call): the same first parent" \
@@ -771,39 +797,60 @@ broken=$(copy_with "$work/no-schedule-key" ci.yaml "github.event_name == 'schedu
 check "a scheduled run then keys on its commit, the group a dispatch of main at that commit joins" \
   "$(is "$(concurrency_of "$broken" --event schedule --sha "$old" --run-id 46000000001)" "group=ci-$old cancel-in-progress=false ")"
 
-echo "case: a generation step handed no merge base fails the branch and pull-request cases"
+echo "case: a generation step handed no merge base fails the branch, pull-request and merge-group cases"
 # The generation step's own line: the restore of the base's cached filters names the same
-# expression in its `if:` and its key.
+# expression in its `if:` and its key. The copy is a generation step that reads the merge group
+# event's own base_sha and no step's commit.
 broken=$(copy_with "$work/no-merge-base" ci.yaml \
-  'CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}' \
+  'CI_FILTERS_BASE: ${{ steps.base.outputs.sha }}' \
   'CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha }}')
 check "a dispatch of a branch then hands the generation no base" \
   "$(is "$(generate_step_of "$broken" --event workflow_dispatch --ref refs/heads/feature --base "$merge_base")" "filters-base=")"
 check "  nor does a pull request" \
   "$(is "$(generate_step_of "$broken" --event pull_request --base "$merge_base" --pull-base "$event_base")" "filters-base=")"
-check "  while a merge group still hands its own" \
-  "$(is "$(generate_step_of "$broken" --event merge_group --base "$merge_base")" "filters-base=$merge_base")"
+check "  and a merge group hands it the head of the group ahead" \
+  "$(is "$(generate_step_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "filters-base=$group_ahead")"
+
+echo "case: a generation step that reads the merge group event's base first fails the merge-group case"
+# The copy is a generation step that reads the merge group event's own base_sha first.
+broken=$(copy_with "$work/group-event-base" ci.yaml \
+  'CI_FILTERS_BASE: ${{ steps.base.outputs.sha }}' \
+  'CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}')
+check "a merge group then hands the generation the head of the group ahead" \
+  "$(is "$(generate_step_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "filters-base=$group_ahead")"
+check "  while a dispatch of a branch still hands the merge base" \
+  "$(is "$(generate_step_of "$broken" --event workflow_dispatch --ref refs/heads/feature --base "$merge_base")" "filters-base=$merge_base")"
+
+echo "case: a filter step that takes no base on a merge group fails the merge-group case"
+# paths-filter then reads the event's base_sha, the head of the group ahead.
+broken=$(copy_with "$work/filter-group-event-base" ci.yaml \
+  "github.event_name == 'merge_group' && steps.base.outputs.sha || ''" "''")
+check "a merge group's filter step is then handed no base" \
+  "$(is "$(filter_step_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "runs=true base= ref= ")"
 
 echo "case: a generation step that reads the pull request event's base fails the pull-request case"
 broken=$(copy_with "$work/event-base" ci.yaml \
-  'CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}' \
-  'CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || steps.base.outputs.sha }}')
+  'CI_FILTERS_BASE: ${{ steps.base.outputs.sha }}' \
+  'CI_FILTERS_BASE: ${{ github.event.pull_request.base.sha || steps.base.outputs.sha }}')
 check "a pull request then hands the generation the event's older base" \
   "$(is "$(generate_step_of "$broken" --event pull_request --base "$merge_base" --pull-base "$event_base")" "filters-base=$event_base")"
 
+# The base step's condition as the workflow holds it, which the copies below change.
+base_if="if: \${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}"
 echo "case: a base step that runs on no pull request fails the pull-request case"
-broken=$(copy_with "$work/base-no-pull-request" ci.yaml \
-  "if: \${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}" \
-  "if: \${{ github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}")
+broken=$(copy_with "$work/base-no-pull-request" ci.yaml "$base_if" "${base_if/"github.event_name == 'pull_request' || "/}")
 check "a pull request then hands the generation no base" \
   "$(is "$(generate_step_of "$broken" --event pull_request --base "$merge_base" --pull-base "$event_base")" "filters-base=")"
 
 echo "case: a base step that runs on no approval's run fails the approval case"
-broken=$(copy_with "$work/base-no-review" ci.yaml \
-  "if: \${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}" \
-  "if: \${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}")
+broken=$(copy_with "$work/base-no-review" ci.yaml "$base_if" "${base_if/"github.event_name == 'pull_request_review' || "/}")
 check "an approval's run then hands the generation no base" \
   "$(is "$(generate_step_of "$broken" --event pull_request_review --base "$merge_base" --pull-base "$event_base")" "filters-base=")"
+
+echo "case: a base step that runs on no merge group fails the merge-group case"
+broken=$(copy_with "$work/base-no-merge-group" ci.yaml "$base_if" "${base_if/"github.event_name == 'merge_group' || "/}")
+check "a merge group then hands the generation no base" \
+  "$(is "$(generate_step_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "filters-base=")"
 
 echo "case: a base step that runs on every dispatch fails the dispatch-of-main case"
 # edited-migrations-base.sh exits 2 on a dispatch of main that names no migration-base, which would
@@ -816,18 +863,19 @@ check "a dispatch of main then runs the base step" \
 echo "case: a generation step that starts before the base step is handed no merge base"
 # The runner evaluates a step's env: when that step starts, over the outputs of the steps before it
 # alone. In this copy the base step comes after the generation step, so on a dispatch of a branch
-# the generation starts while steps.base.outputs.sha is still unwritten, and is handed no base,
-# though the base step runs later. A reader that evaluated the env after every step had run would
-# hand it the merge base here as in ci.yaml's own order; this case fails that reader.
-base_step=$(cat <<'YAML'
+# and on a merge group the generation starts while steps.base.outputs.sha is still unwritten, and
+# is handed no base, though the base step runs later. A reader that evaluated the env after every
+# step had run would hand it the merge base here as in ci.yaml's own order; this case fails that
+# reader.
+base_step=$(cat <<YAML
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find the commit this run's change is measured against
         id: base
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}
+        $base_if
         timeout-minutes: 3
         run: |
-          sha=$(.github/scripts/edited-migrations-base.sh)
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          sha=\$(.github/scripts/edited-migrations-base.sh)
+          echo "sha=\$sha" >> "\$GITHUB_OUTPUT"
 YAML
 )
 generate_run='        run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"'
@@ -837,8 +885,8 @@ check "ci.yaml's order: a dispatch of a branch hands the generation the merge ba
   "$(is "$(generate_step_of "$ci" --event workflow_dispatch --ref refs/heads/feature --base "$merge_base")" "filters-base=$merge_base")"
 check "the base step after the generation: a dispatch of a branch hands it no base" \
   "$(is "$(generate_step_of "$broken" --event workflow_dispatch --ref refs/heads/feature --base "$merge_base")" "filters-base=")"
-check "  while a merge group, whose base no step writes, still hands its own" \
-  "$(is "$(generate_step_of "$broken" --event merge_group --base "$merge_base")" "filters-base=$merge_base")"
+check "  nor does a merge group" \
+  "$(is "$(generate_step_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "filters-base=")"
 
 echo "case: an expression this reader does not model is refused, never read as false"
 mkdir -p "$work/.github/workflows"
@@ -1113,8 +1161,8 @@ check "full-ci on the pull request turns on no suite its paths did not select" \
 
 echo "case: an output whose event term admits only the merge group fails the approval case"
 broken=$(copy_with "$work/merge-group-only" ci.yaml \
-  "(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:pi_legion'))" \
-  "(github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:pi_legion'))")
+  "(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:pi_legion'))" \
+  "(github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'lane:pi_legion'))")
 check "the copy differs from ci.yaml" "$(is "$(cmp -s "$broken" "$repo/.github/workflows/ci.yaml" && echo same)" "")"
 check "a merge group still turns it on" "$(is "$(not_value "$broken" true --event merge_group | tr '\n' ' ')" "")"
 check "an approval's run differs from the merge group's on exactly pi_legion" \
@@ -1219,4 +1267,4 @@ check "  the race suite's line says its filter was widened" \
   "$(contains "$said" '^envoy-go-race: does not run on this head: its filter was widened to every path')"
 check "  and the other $((${#held[@]} - 1)) say their paths matched" "$(is "$(lines_with ': does not run on this head: its paths matched')" "$((${#held[@]} - 1))")"
 
-summary "ci.yaml's changes outputs turn on what full-ci, the lane labels and a dispatch's ref and diff name, the statement step says what decided each slow suite, its filter generation is measured against each diff's base, its cancel key cancels only a branch's older dispatch, and the test job's steps run on what their filters name"
+summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref and diff name, the statement step says what decided each slow suite, its filter generation is measured against each diff's base, its cancel key cancels only a branch's older dispatch, and the test job's steps run on what their filters name"

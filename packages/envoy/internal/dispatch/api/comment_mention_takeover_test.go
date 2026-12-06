@@ -14,10 +14,123 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// takeOverTries drives the fake clock a take-over row's server runs on through a comment's wait for
+// a listener take-over before its transaction (resolveThroughTakeover): each lookup the comment
+// makes is bounded by mentionLookupTimeout, and each one the take-over answered is followed by a
+// backoff. The test moves the clock through every backoff and never through a lookup's bound,
+// which would leave that lookup unanswered instead of answered by the stand-in - the outcome a real
+// clock gives a loaded machine, and one these rows' comments decide their routes on.
+//
+// The first backoff and a lookup's bound are one span (takeoverFirstBackoff and
+// mentionLookupTimeout are both 250 ms), so for a moment after a try is answered its bound may
+// still be pending at the very deadline its backoff is about to be armed for. The stand-in's front
+// tells the two apart: as it takes a lookup it notes the clock's reading - the moment that try
+// armed its bound and its call's window (dispatchenvoy.CallWindow) - and moves the clock on by
+// takeOverTryStep, within which nothing is due, so the backoff that try's answer leads to is armed
+// later than the try's own bound.
+type takeOverTries struct {
+	clock *clocktest.Fake
+
+	mu sync.Mutex
+	// taken is the clock's reading as the front took each registry lookup.
+	taken []time.Time
+	// moved is how many lookups the front had taken when the clock last moved: none at the start,
+	// so a takeOverTries drives one comment's lookups, which may reach the front before answer runs.
+	moved int
+}
+
+// takeOverTryStep is how far the front moves the clock as it takes a lookup: less than any
+// deadline the try has armed, so the move fires nothing.
+const takeOverTryStep = time.Millisecond
+
+// takeOverServer is a test server whose listener is a take-over stand-in (startTakeOverListener)
+// and whose clock is a fake at the take-over window every deployment runs, with the record of the
+// lookups the stand-in takes (takeOverTries) through which a comment's wait for the take-over is
+// driven. The server calls the stand-in through a front that notes each registry lookup and then
+// hands the request to the stand-in, which serves and counts it (takeOverListener.calls) as it
+// serves its own.
+func takeOverServer(t *testing.T) (*takeOverListener, *takeOverTries, http.Handler, *store.Store) {
+	t.Helper()
+	listener := startTakeOverListener(t)
+	clock := clocktest.New(time.Now())
+	listener.calls.on(clock)
+	tries := &takeOverTries{clock: clock}
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1" {
+			tries.took()
+		}
+		listener.serve(w, r)
+	}))
+	t.Cleanup(front.Close)
+	handler, database, _ := newTestServer(t, testServerOptions{
+		envoyURL: front.URL, clock: clock, takeoverWindow: listenerTakeoverWindow,
+	})
+	return listener, tries, handler, database
+}
+
+// took notes the clock's reading as the front takes a registry lookup and moves the clock on by
+// takeOverTryStep. It reads the clock before it takes w.mu, so a SetWhen that reads w.mu under
+// the clock's lock (answer) never waits on it.
+func (w *takeOverTries) took() {
+	now := w.clock.Now()
+	w.mu.Lock()
+	w.taken = append(w.taken, now)
+	w.mu.Unlock()
+	w.clock.Advance(takeOverTryStep)
+}
+
+// answer waits for a comment's answer on answered while its mention's lookups wait a take-over out,
+// moving the clock to each backoff once the try before it has returned: the front has taken a
+// lookup since the last move, and neither that lookup's bound nor its call's window is pending any
+// longer. A backoff is never further off than takeoverMaxBackoff. The decision and the move are one
+// SetWhen, so nothing is armed between them. A try with no answer reads the lookups taken and the
+// ones the clock has moved past, and the clock's moment and what is armed on it.
+func (w *takeOverTries) answer(t *testing.T, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	var response *httptest.ResponseRecorder
+	testwait.Until(t, "the comment to answer once its mention's lookups had waited the take-over out",
+		func() (string, bool) {
+			select {
+			case response = <-answered:
+				return "answered", true
+			default:
+			}
+			var at time.Time
+			armed, moved := w.clock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+				at = now
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				taken := len(w.taken)
+				if taken <= w.moved || len(armed) == 0 || armed[0].After(now.Add(takeoverMaxBackoff)) {
+					return time.Time{}, false
+				}
+				last := w.taken[taken-1]
+				if slices.ContainsFunc(armed, func(deadline time.Time) bool {
+					return deadline.Equal(last.Add(mentionLookupTimeout)) || deadline.Equal(last.Add(dispatchenvoy.CallWindow))
+				}) {
+					return time.Time{}, false
+				}
+				w.moved = taken
+				return armed[0], true
+			})
+			w.mu.Lock()
+			taken, past := len(w.taken), w.moved
+			w.mu.Unlock()
+			reading := fmt.Sprintf("no answer; %d lookups taken, the clock moved past %d of them; the clock at %s holds %v armed",
+				taken, past, at.Format(time.RFC3339Nano), armed)
+			if moved {
+				reading += "; moved the clock to " + armed[0].Format(time.RFC3339Nano)
+			}
+			return reading, false
+		})
+	return response
+}
 
 // A person's comment on an issue routed to session s1 that also mentions s1 reaches s1 once:
 // either the mention steers it there and the route fan-out stands aside (suppress_route), or the
@@ -25,11 +138,12 @@ import (
 // comment is written - its registry read answered 503 once - must not make it both: the
 // creating transaction decides suppress_route from the mention's pre-commit resolution, so a
 // mention that only resolves on the post-commit take-over retry steers s1 a comment the route
-// fan-out also delivers, under a different key the listener cannot recognise as a repeat.
+// fan-out also delivers, under a different key the listener cannot recognise as a repeat. The
+// server runs on a fake clock at the production take-over window, moved through the backoff
+// between the comment's two lookups and never through a lookup's bound (takeOverTries).
 func TestACommentDuringAListenerTakeOverReachesTheRouteHolderOnce(t *testing.T) {
 	t.Parallel()
-	listener := startTakeOverListener(t)
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL})
+	listener, tries, handler, database := takeOverServer(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Routed take-over", "before")
 	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key,
 		map[string]any{"route": "session:s1"}, "alice"); patched.Code != http.StatusOK {
@@ -38,13 +152,14 @@ func TestACommentDuringAListenerTakeOverReachesTheRouteHolderOnce(t *testing.T) 
 
 	// The listener is starting when the comment's mention is resolved, and answers from then on.
 	listener.play(takeOverAnswer{takeOverRegistry, answerJSON(http.StatusServiceUnavailable, `{"error":"service starting"}`)})
-	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
+	created := decodeMentionedComment(t, tries.answer(t, postMentionedCommentInBackground(t, handler, issue.Key, map[string]any{
 		"body": "@s1, please look at this.", "mentions": []map[string]any{{"target": "session:s1"}},
-	}))
+	})))
 
 	// The mention's send runs on the recipient's lane after the response, which answers its
-	// attempts pending, so what s1 received is only settled once they are.
-	settled := settledCommentDeliveries(t, database, created.ID)
+	// attempts pending, so what s1 received is only settled once they are. A lane that waits a
+	// take-over out does so on the server's clock, which the wait moves through its backoffs.
+	settled := settledCommentDeliveriesOn(t, database, created.ID, tries.clock, &listener.calls)
 
 	var suppressRoute bool
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -85,33 +200,49 @@ func TestACommentDuringAListenerTakeOverReachesTheRouteHolderOnce(t *testing.T) 
 			"pre-commit resolution, so the route holder also gets it",
 			heard, mentionSends, routeSends, suppressRoute, strings.Join(attempts, "; "))
 	}
+	// On the fake clock the take-over ends before the commit whatever the machine's speed, so the
+	// mention has resolved s1 by then and the comment.created event leaves the route's copy to it.
+	if !suppressRoute {
+		t.Fatalf("comment.created suppress_route=false while the mention's delivery is [%s], want true: the mention did not "+
+			"resolve s1 through the listener take-over before the comment committed, so the route was decided as if "+
+			"the mention reached nobody", strings.Join(attempts, "; "))
+	}
 }
 
 // Each mention of a session the listener holds no record of waits out the listener take-over
-// window before it settles "no live session", and the creating request sends its mentions before
-// it answers. Those waits must not stack per mention: a comment mentioning several ended
-// sessions answers within one take-over window, well inside the dispatch CLI's 60 s request
-// abort, which would otherwise fire after the comment committed and make its retry post the
-// comment a second time. The span is the listener's own record of the tries the comment's
-// lookups made: from the first registry read to the last one before the comment answered, so
+// window before it settles "no live session": the comment's own lookup before its transaction
+// starts that window, and the mention's sender, which settles the attempt after the comment has
+// answered, tries on inside it (resolveThroughTakeover). Those waits must not stack per mention: a
+// comment mentioning several ended sessions has every try its mentions make - the request's own
+// before it answers among them - inside one take-over window, well inside the dispatch CLI's 60 s
+// request abort, which would otherwise fire after the comment committed and make its retry post the
+// comment a second time. The span is the listener's own record of the tries the comment's mentions
+// made, from the first registry read to the last, each read on the server's clock: a fake at the
+// window every deployment runs, which the test moves through each backoff the tries wait in, so
 // neither the test's start of the request nor its wait for the answer counts.
 func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t *testing.T) {
 	t.Parallel()
-	// reads is when the listener took each registry read: the mentions' tries.
+	clock := clocktest.New(time.Now())
+	var calls listenerCalls
+	calls.on(clock)
+	// reads is the server's clock as the listener took each registry read: the mentions' tries.
 	var mu sync.Mutex
 	var reads []time.Time
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer calls.took()()
 		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
 			mu.Lock()
-			reads = append(reads, time.Now())
+			reads = append(reads, clock.Now())
 			mu.Unlock()
-			writeSessionRecord(t, w, `[]`, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+			writeSessionRecordAt(t, w, `[]`, strings.TrimPrefix(r.URL.Path, "/v1/registry/"), clock.Now())
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer listener.Close()
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, takeoverWindow: listenerTakeoverWindow})
+	handler, database, _ := newTestServer(t, testServerOptions{
+		envoyURL: listener.URL, clock: clock, takeoverWindow: listenerTakeoverWindow,
+	})
 	issue := createInteractionIssue(t, handler, "TEST", "Ended sessions", "before")
 
 	ended := []string{"ended-1", "ended-2"}
@@ -119,18 +250,25 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 	for _, session := range ended {
 		mentions = append(mentions, map[string]any{"target": "session:" + session})
 	}
-	responses := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		responses <- postMentionedComment(t, handler, issue.Key, map[string]any{
-			"body": "Did either of you finish this?", "mentions": mentions,
-		})
-	}()
+	responses := postMentionedCommentInBackground(t, handler, issue.Key, map[string]any{
+		"body": "Did either of you finish this?", "mentions": mentions,
+	})
 	// The dispatch CLI aborts the request at 60 s (packages/envoy-client/src/dispatch-http.ts).
 	const clientAbort = 60 * time.Second
-	response := testwait.Receive(t, fmt.Sprintf("the comment mentioning %d ended sessions to answer", len(ended)), responses)
-	mu.Lock()
-	tries := slices.Clone(reads)
-	mu.Unlock()
+	// The comment looks each mention up before its transaction, bounded by mentionLookupTimeout on
+	// the server's clock: a deadline as near as a backoff, which a move of the clock fires while
+	// the lookup's request is still on its way to the listener, leaving the mention unanswered
+	// rather than answered "no live session". So the clock stays where it is until the comment's
+	// attempts are committed, its lookups done; every wait of the request after that is one the
+	// move takes it through.
+	testwait.Until(t, "the comment's attempts committed", func() (string, bool) {
+		var committed int
+		if err := database.Pool.QueryRow(context.Background(), `select count(*) from comment_deliveries`).Scan(&committed); err != nil {
+			t.Fatalf("count the comment's attempts: %v", err)
+		}
+		return fmt.Sprintf("%d attempts committed, of the %d mentions", committed, len(ended)), committed >= len(ended)
+	})
+	response := answerWhileCallsAreHeld(t, clock, &calls, responses)
 	created := decodeMentionedComment(t, response)
 	if len(created.Deliveries) != len(ended) {
 		t.Fatalf("deliveries = %#v, want one per mention", created.Deliveries)
@@ -142,7 +280,7 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 			t.Fatalf("delivery = %#v, want it answered pending: the mention is sent after the response", attempt)
 		}
 	}
-	settled := settledCommentDeliveries(t, database, created.ID)
+	settled := settledCommentDeliveriesOn(t, database, created.ID, clock, &calls)
 	if len(settled) != len(ended) {
 		t.Fatalf("settled deliveries = %#v, want one per mention", settled)
 	}
@@ -152,16 +290,19 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 			t.Fatalf("delivery = %#v, want failed with %q: the mentioned session is ended", attempt, want)
 		}
 	}
-	// A comment that answered before any try took no take-over wait at all.
+	mu.Lock()
+	tries := slices.Clone(reads)
+	mu.Unlock()
+	// A comment whose mentions made no try took no take-over wait at all.
 	var took time.Duration
 	if len(tries) > 0 {
 		took = tries[len(tries)-1].Sub(tries[0])
 	}
-	if limit := listenerTakeoverWindow + 2*time.Second; took > limit {
-		t.Fatalf("the comment mentioning %d ended sessions made its listener tries over %v before it answered, want within %v: each mention waited out "+
-			"its own %v take-over window one after another before the response, so the wait grows with every "+
+	if took > listenerTakeoverWindow {
+		t.Fatalf("the comment mentioning %d ended sessions had its mentions make their listener tries over %v, want within %v: "+
+			"each mention waited out its own %v take-over window one after another, so the wait grows with every "+
 			"mention and the dispatch CLI's %v abort fires after the comment committed",
-			len(ended), took.Round(100*time.Millisecond), limit, listenerTakeoverWindow, clientAbort)
+			len(ended), took, listenerTakeoverWindow, listenerTakeoverWindow, clientAbort)
 	}
 }
 
@@ -347,10 +488,14 @@ func TestAResumedMentionOfARoutedCommentReachesTheRouteHolderOnce(t *testing.T) 
 // the body and the mention, while the listener is starting - its registry read answers 503 once,
 // and it answers from then on - and returns how many times s1 received the comment: the mention
 // steers the listener published to s1, and the comment.created event's fan-outs to s1's own topic.
-// attempts describes the mention's delivery attempts, for a failure.
+// attempts describes the mention's delivery attempts, for a failure. The comment.created event's
+// mention of s1 must name s1 - the session the mention's resolution before the commit reached,
+// which the outbox's session routes leave s1's copy to - or the test fails, naming route, the
+// session route the caller's comment reaches s1 from. The comment waits the take-over out on the
+// server's fake clock, which tries moves through the backoff between its two lookups.
 func receivedDuringTakeOver(
-	t *testing.T, listener *takeOverListener, handler http.Handler, database *store.Store,
-	issueKey string, input map[string]any,
+	t *testing.T, listener *takeOverListener, tries *takeOverTries, handler http.Handler, database *store.Store,
+	issueKey, route string, input map[string]any,
 ) (mentionSends, fanOuts int, attempts string) {
 	t.Helper()
 	body := map[string]any{"body": "@s1, please look at this.", "mentions": []map[string]any{{"target": "session:s1"}}}
@@ -358,11 +503,13 @@ func receivedDuringTakeOver(
 		body[field] = value
 	}
 	listener.play(takeOverAnswer{takeOverRegistry, answerJSON(http.StatusServiceUnavailable, `{"error":"service starting"}`)})
-	created := decodeMentionedComment(t, postMentionedComment(t, handler, issueKey, body))
+	created := decodeMentionedComment(t, tries.answer(t, postMentionedCommentInBackground(t, handler, issueKey, body)))
 
 	// The mention's send runs on s1's lane after the response, and the outbox holds the
-	// comment.created event while its attempt is live: both are read once it has settled.
-	settled := settledCommentDeliveries(t, database, created.ID)
+	// comment.created event while its attempt is live: both are read once it has settled. A lane
+	// that waits a take-over out does so on the server's clock, which the wait moves through its
+	// backoffs.
+	settled := settledCommentDeliveriesOn(t, database, created.ID, tries.clock, &listener.calls)
 
 	for _, send := range listener.published() {
 		if send.target == "s1" {
@@ -386,7 +533,23 @@ func receivedDuringTakeOver(
 		}
 		described = append(described, fmt.Sprintf("%s attempt %d %s to %s", attempt.Target, attempt.Attempt, attempt.State, session))
 	}
-	return mentionSends, fanOuts, strings.Join(described, "; ")
+	attempts = strings.Join(described, "; ")
+	var pinned string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select coalesce((
+			select mention ->> 'session_id' from jsonb_array_elements(payload -> 'mentions') as mention
+			where mention ->> 'target' = 'session:s1' limit 1
+		), '')
+		from events where type = 'comment.created' and payload ->> 'id' = $1
+	`, created.ID).Scan(&pinned); err != nil {
+		t.Fatalf("read the session the comment.created event's mention of s1 names: %v", err)
+	}
+	if pinned != "s1" {
+		t.Fatalf("the comment.created event's mention of s1 names session %q while the mention's delivery is [%s], want s1: "+
+			"the mention did not resolve s1 through the listener take-over before the comment committed, so the %s "+
+			"route was decided as if the mention reached nobody", pinned, attempts, route)
+	}
+	return mentionSends, fanOuts, attempts
 }
 
 // A person's comment on an issue that session s1 claims and that has no route reaches s1 from the
@@ -396,8 +559,7 @@ func receivedDuringTakeOver(
 // resolve its mentions through the take-over before it commits, as a routed issue's comment does.
 func TestACommentDuringAListenerTakeOverReachesTheClaimantOnce(t *testing.T) {
 	t.Parallel()
-	listener := startTakeOverListener(t)
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL})
+	listener, tries, handler, database := takeOverServer(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Claimed take-over", "before")
 	if _, err := database.Pool.Exec(context.Background(), `
 		update issues set claimed_by = '{"kind":"session","id":"s1"}'::jsonb, claimed_at = now() where key = $1
@@ -405,7 +567,7 @@ func TestACommentDuringAListenerTakeOverReachesTheClaimantOnce(t *testing.T) {
 		t.Fatalf("claim the issue for s1: %v", err)
 	}
 
-	mentionSends, fanOuts, attempts := receivedDuringTakeOver(t, listener, handler, database, issue.Key, nil)
+	mentionSends, fanOuts, attempts := receivedDuringTakeOver(t, listener, tries, handler, database, issue.Key, "claimant", nil)
 	if heard := mentionSends + fanOuts; heard != 1 {
 		t.Fatalf("session s1 received the comment %d times, want once: %d mention steer(s) and %d claimant fan-out(s) "+
 			"while the mention's delivery is [%s] - the mention committed unresolved and retried through the listener "+
@@ -421,8 +583,7 @@ func TestACommentDuringAListenerTakeOverReachesTheClaimantOnce(t *testing.T) {
 // through the take-over before it commits too.
 func TestAnAskReplyDuringAListenerTakeOverReachesTheFollowerOnce(t *testing.T) {
 	t.Parallel()
-	listener := startTakeOverListener(t)
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL})
+	listener, tries, handler, database := takeOverServer(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Ask thread take-over", "before")
 	askResponse := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which approach?", "actor": map[string]any{"kind": "session", "id": "s1"},
@@ -432,7 +593,7 @@ func TestAnAskReplyDuringAListenerTakeOverReachesTheFollowerOnce(t *testing.T) {
 	}
 	ask := decodeBody[model.Ask](t, askResponse)
 
-	mentionSends, fanOuts, attempts := receivedDuringTakeOver(t, listener, handler, database, issue.Key,
+	mentionSends, fanOuts, attempts := receivedDuringTakeOver(t, listener, tries, handler, database, issue.Key, "follower",
 		map[string]any{"ask_id": ask.ID})
 	if heard := mentionSends + fanOuts; heard != 1 {
 		t.Fatalf("session s1 received the reply %d times, want once: %d mention steer(s) and %d follower fan-out(s) "+
@@ -449,8 +610,7 @@ func TestAnAskReplyDuringAListenerTakeOverReachesTheFollowerOnce(t *testing.T) {
 // through the take-over before it commits once the issue's primary document credits a session.
 func TestACommentDuringAListenerTakeOverReachesThePrimaryDocumentAuthorOnce(t *testing.T) {
 	t.Parallel()
-	listener := startTakeOverListener(t)
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL})
+	listener, tries, handler, database := takeOverServer(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Spec author take-over", "before")
 	if _, err := database.Pool.Exec(context.Background(), `
 		update artifacts set created_by = '{"kind":"session","id":"s1"}'::jsonb where id = $1
@@ -458,7 +618,8 @@ func TestACommentDuringAListenerTakeOverReachesThePrimaryDocumentAuthorOnce(t *t
 		t.Fatalf("credit s1 with the issue's primary document: %v", err)
 	}
 
-	mentionSends, fanOuts, attempts := receivedDuringTakeOver(t, listener, handler, database, issue.Key, nil)
+	mentionSends, fanOuts, attempts := receivedDuringTakeOver(t, listener, tries, handler, database, issue.Key,
+		"primary document author", nil)
 	if heard := mentionSends + fanOuts; heard != 1 {
 		t.Fatalf("session s1 received the comment %d times, want once: %d mention steer(s) and %d primary document "+
 			"author fan-out(s) while the mention's delivery is [%s] - the mention committed unresolved and retried "+
@@ -474,19 +635,24 @@ func TestACommentDuringAListenerTakeOverReachesThePrimaryDocumentAuthorOnce(t *t
 // attempt settles about one window after the response: the proof the repository runs over the
 // real binary (scripts/e2e/dispatch-claimant-delivery.sh, mention-failed-claimant and
 // mention-failed-follower) waits that long for the row, and the outbox publishes the session's
-// own copy once it is failed.
+// own copy once it is failed. The server runs the window every deployment runs on a fake clock,
+// which the test moves through each backoff between two tries (settledCommentDeliveriesOn); the
+// tries and the settle are read on it.
 func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow(t *testing.T) {
 	t.Parallel()
-	const window = 2 * time.Second
+	clock := clocktest.New(time.Now())
+	var calls listenerCalls
+	calls.on(clock)
 	var mu sync.Mutex
 	var sends []string
-	// sent is when the listener took each send: the sender's tries.
+	// sent is the server's clock as the listener took each send: the sender's tries.
 	var sent []time.Time
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer calls.took()()
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			// The registry still holds s1: only its sends are refused.
-			writeSessionRecord(t, w, `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`, "s1")
+			writeSessionRecordAt(t, w, `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`, "s1", clock.Now())
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var request struct {
 				IdempotencyKey string `json:"idempotency_key"`
@@ -494,7 +660,7 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 			_ = json.NewDecoder(r.Body).Decode(&request)
 			mu.Lock()
 			sends = append(sends, request.IdempotencyKey)
-			sent = append(sent, time.Now())
+			sent = append(sent, clock.Now())
 			mu.Unlock()
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"no live session s1"}`))
@@ -503,9 +669,14 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 		}
 	}))
 	defer listener.Close()
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, takeoverWindow: window})
+	handler, database, _ := newTestServer(t, testServerOptions{
+		envoyURL: listener.URL, clock: clock, takeoverWindow: listenerTakeoverWindow,
+	})
 	issue := createInteractionIssue(t, handler, "TEST", "Refused sends", "before")
 
+	// The comment's own lookup starts the mention's take-over window (resolveThroughTakeover) on
+	// the clock, which nothing moves while the request runs.
+	started := clock.Now()
 	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "@s1, the listener will refuse every send of this.", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
@@ -514,7 +685,9 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 			t.Fatalf("the comment answered %#v, want its attempt pending: the mention is sent after the response", attempt)
 		}
 	}
-	settled := settledCommentDeliveries(t, database, created.ID)
+	settled := settledCommentDeliveriesOn(t, database, created.ID, clock, &calls)
+	// The sender arms nothing once it settles, so the clock has stayed at its last try since.
+	settledAfter := clock.Now().Sub(started)
 	if len(settled) != 1 || settled[0].State != "failed" ||
 		settled[0].Error == nil || *settled[0].Error != "no live session s1" {
 		t.Fatalf("the refused mention settled %#v, want attempt 1 failed with the listener's own answer", settled)
@@ -528,13 +701,20 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 		t.Fatalf("the listener took sends %#v, want more than one, every one under the mention's key %q: a send "+
 			"the listener answers \"no live session\" is tried again inside the take-over window", tries, key)
 	}
-	// The sender stops once the next try would start past the window (takeoverRetry.again), so
-	// the settle lands inside it; what it may not do is try again before its first backoff. The
-	// listener took each try, so the span between the first two is the sender's own wait.
+	// The sender stops once its next try would start past the window (takeoverRetry.again), and no
+	// backoff is longer than takeoverMaxBackoff, so it settles inside the window's last
+	// takeoverMaxBackoff: a sender that gave up early - after its second try, say - settles before
+	// that span, and one that tried on past the window settles after the window. Nor may it try
+	// again before its first backoff. The listener took each try, so the span between the first
+	// two is the sender's own wait.
 	if waited := at[1].Sub(at[0]); waited < takeoverFirstBackoff {
 		t.Fatalf("the listener took the sender's second try %v after its first, want at least the first backoff of "+
-			"%v: its sender tried again at once instead of waiting",
-			waited.Round(time.Millisecond), takeoverFirstBackoff)
+			"%v: its sender tried again at once instead of waiting", waited, takeoverFirstBackoff)
+	}
+	if settledAfter <= listenerTakeoverWindow-takeoverMaxBackoff || settledAfter > listenerTakeoverWindow {
+		t.Fatalf("the attempt settled %v after the comment, want after the take-over window less its longest backoff "+
+			"(%v) and inside the window (%v): its sender gave up before the window's last try, or tried on past the window",
+			settledAfter, listenerTakeoverWindow-takeoverMaxBackoff, listenerTakeoverWindow)
 	}
 }
 
@@ -548,10 +728,13 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 // the second's does, each after a wait longer than the window: each send must try again and be
 // sent, and s1 takes the two in order. The control in the same run waits no time. The code before
 // started the first's window when its send parked and the second's when its comment was written,
-// so both rows past the window settle that attempt failed.
+// so both rows past the window settle that attempt failed. The server runs the window every
+// deployment runs on a fake clock, which the test moves past the window for the wait and then
+// through the take-over's backoff (settledCommentDeliveriesOn). The sender's parks end when the
+// test calls the timer it took from the sender (after), so they run on no clock; the moments the
+// sender stamps a held send with stay on its own clock, the real one, as no row reads them.
 func TestASendTakenFromAHeldLaneStartsItsTakeOverWindowAtItsDelivery(t *testing.T) {
 	t.Parallel()
-	const window = 2 * time.Second
 	for _, row := range []struct {
 		name string
 		wait time.Duration
@@ -560,17 +743,21 @@ func TestASendTakenFromAHeldLaneStartsItsTakeOverWindowAtItsDelivery(t *testing.
 		refused string
 	}{
 		{name: "control: the first's send, after no wait", wait: 0, refused: "the first"},
-		{name: "the first's send, parked past the window", wait: window + 500*time.Millisecond, refused: "the first"},
-		{name: "the second's send, queued past the window", wait: window + 500*time.Millisecond, refused: "the second"},
+		{name: "the first's send, parked past the window", wait: listenerTakeoverWindow + 500*time.Millisecond, refused: "the first"},
+		{name: "the second's send, queued past the window", wait: listenerTakeoverWindow + 500*time.Millisecond, refused: "the second"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var mu sync.Mutex
 			var took []string
 			answered := false
+			clock := clocktest.New(time.Now())
+			var calls listenerCalls
+			calls.on(clock)
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer calls.took()()
 				switch {
 				case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-					writeSessionRecord(t, w, `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`, "s1")
+					writeSessionRecordAt(t, w, `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`, "s1", clock.Now())
 				case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 					var request struct {
 						Message string `json:"message"`
@@ -594,23 +781,23 @@ func TestASendTakenFromAHeldLaneStartsItsTakeOverWindowAtItsDelivery(t *testing.
 			}))
 			defer listener.Close()
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				envoyURL: listener.URL, outboxPublishes: true, takeoverWindow: window,
+				envoyURL: listener.URL, outboxPublishes: true, clock: clock, takeoverWindow: listenerTakeoverWindow,
 			})
-			served.mentions.wait()
-			sender := newMentionSender(served.lifetime, time.Hour, served.sendCommentMention,
-				served.refreshMentionClaims, served.rereadMentionClaims, served.releaseMentionClaims)
+			// The claim refreshes run every production period on a fake no one moves, so none
+			// comes; each try renews its own claim.
+			withMentionClaimRefreshOn(t, served, clocktest.Held())
+			sender := served.mentions
 			timers := make(chan func(), 4)
 			sender.mu.Lock()
 			sender.after = func(_ time.Duration, f func()) { timers <- f }
 			sender.mu.Unlock()
-			served.mentions = sender
 
 			// No outbox runs, so the issue's earlier events stay unsent: the first comment's send
 			// parks behind them, its timer left to the test, and the second queues behind it on
 			// the held lane.
 			issue := createInteractionIssue(t, handler, "TEST", "A held lane's take-over windows", "before")
 			first := postMentionOfS1(t, handler, issue.Key, "the first")
-			unpark := <-timers
+			unpark := testwait.Receive(t, "the first send's park to start its timer", timers)
 			second := postMentionOfS1(t, handler, issue.Key, "the second")
 			held := heldLane(laneKey{recipient: "session:s1"}, issue.Key)
 			waitUntil(t, "both sends on the issue's held lane", func() bool {
@@ -618,11 +805,11 @@ func TestASendTakenFromAHeldLaneStartsItsTakeOverWindowAtItsDelivery(t *testing.
 				defer sender.mu.Unlock()
 				return len(sender.lanes[held]) == 2
 			})
-			time.Sleep(row.wait)
+			clock.Advance(row.wait)
 			publishIssueEvents(t, database, issue.Key)
 			unpark()
-			settledCommentDeliveries(t, database, first)
-			settledCommentDeliveries(t, database, second)
+			settledCommentDeliveriesOn(t, database, first, clock, &calls)
+			settledCommentDeliveriesOn(t, database, second, clock, &calls)
 
 			states := append(attemptStates(t, database, "comment_deliveries", "comment_id", first),
 				attemptStates(t, database, "comment_deliveries", "comment_id", second)...)

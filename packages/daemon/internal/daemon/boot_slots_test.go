@@ -378,9 +378,9 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	}
 
 	// The count falls as each issue finishes, and nothing new starts while it stands at the cap:
-	// the loop admits while the holders are under the cap, never at it. The two in merging are
-	// finished first, and neither frees a row: merging keeps none, so the first pass above took
-	// the rows the migration granted them back.
+	// the loop admits while the holders are under the cap, never at it. The two unbound issues
+	// in merging finish first. Neither frees a row because the first pass already took back
+	// the rows the migration gave them.
 	finish(t, pool, records, heldReady)
 	finish(t, pool, records, merging)
 	finish(t, pool, records, building)
@@ -435,8 +435,8 @@ func finish(t *testing.T, pool *store.Pool, records record.Store, key string) {
 			return err
 		}
 		// Its work is over, which on this release is the phase the merge leaves: merging is the
-		// merger's own phase, which holds no slot (record.PhaseKeepsSlot), and the merge's close
-		// is what ends the issue.
+		// merger's own phase, which holds no slot (record.SlotRule.PhaseKeepsSlot), and the merge's
+		// close is what ends the issue.
 		issue.Phase, issue.Status, issue.DispatchStatus = phase.Done, "done", "done"
 		return records.PutIssue(ctx, tx, *issue)
 	}); err != nil {
