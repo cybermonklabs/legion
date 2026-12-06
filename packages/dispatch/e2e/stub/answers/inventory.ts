@@ -116,11 +116,3 @@ function buildInventoryIndex(
 }
 
 export const inventoryById: ReadonlyMap<string, InventoryEntry> = buildInventoryIndex(inventory);
-
-export function entryById(id: string): InventoryEntry {
-  const found = inventoryById.get(id);
-  if (found === undefined) {
-    throw new Error(`Unknown stub inventory entry: ${id}`);
-  }
-  return found;
-}

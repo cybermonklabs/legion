@@ -108,7 +108,6 @@ const answered = defineGetEntry(layoutStressState, {
     ...each(answersAnswer(FIXED).body, "/rows/*/ask_state", "value"),
     ...each(answersAnswer(FIXED).body, "/rows/*/owner", "value"),
     ...each(answersAnswer(FIXED).body, "/rows/*/answer/selected", "value"),
-    ...each(answersAnswer(FIXED).body, "/rows/*/answer/selected_trees", "value"),
     ...trees(answersAnswer(FIXED).body),
     { kind: "value", pointer: "/total" },
   ],

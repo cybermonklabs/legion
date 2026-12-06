@@ -464,6 +464,7 @@ export const keyboardInboxAnsweringInbox = defineGetEntry(keyboardInboxAnswering
   compare: [
     ...rowsCompare(2),
     { kind: "length", pointer: "/0/options" },
+    { kind: "value", pointer: "/0/options/0/label_tree" },
     { kind: "value", pointer: "/0/options/1/label_tree" },
   ],
   minted: rowsMinted(2),
@@ -515,7 +516,16 @@ export const keyboardInboxPaneInbox = defineGetEntry(keyboardInboxPaneState, {
         ],
       },
     ]),
-  compare: [...rowsCompare(2), { kind: "value", pointer: "/0/approval/artifact_id" }],
+  compare: [
+    ...rowsCompare(2),
+    { kind: "value", pointer: "/0/approval/artifact_id" },
+    { kind: "value", pointer: "/0/options/0/label_tree" },
+    { kind: "value", pointer: "/0/options/0/description_tree" },
+    { kind: "value", pointer: "/0/options/1/label_tree" },
+    { kind: "value", pointer: "/0/options/1/description_tree" },
+    { kind: "value", pointer: "/1/options/0/label_tree" },
+    { kind: "value", pointer: "/1/options/1/label_tree" },
+  ],
   minted: rowsMinted(2),
   path: "/api/v1/inbox",
 });

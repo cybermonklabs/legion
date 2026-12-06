@@ -13,10 +13,16 @@ import ts from "typescript";
 
 import { isStubAnswer } from "../stub/answers/answer";
 import { buildDocState } from "../stub/answers/builders/doc";
+import { compareAnswer } from "../stub/answers/compare";
 import { inventory, inventoryById } from "../stub/answers/inventory";
 import { rowEntryIds, rows } from "../stub/answers/rows";
 import { type RegisteredState, statesById } from "../stub/answers/states";
-import type { HttpEntryRequest, InventoryEntry, RowSpec } from "../stub/answers/types";
+import type {
+  AnswerComparison,
+  HttpEntryRequest,
+  InventoryEntry,
+  RowSpec,
+} from "../stub/answers/types";
 import { WRITES_TABLE, type WritesTable } from "../stub/answers/writes";
 
 const dispatchRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -661,6 +667,42 @@ function schemaPointer(root: string, route: string, method: string, code: string
   return `${root}#/paths/${step(route)}/${method}/responses/${code}/content/${step("application/json")}/schema`;
 }
 
+/** Each display tree of `body` that `entry` does not compare by value (plan D4, D10): a `*_tree`
+ *  field, a `*_trees` list or a tree of an event's `trees` map with no `value` comparison at it
+ *  or above it, or one that a minted pointer reaches, since a value comparison skips a minted
+ *  field. */
+function uncomparedTrees(entry: InventoryEntry, body: unknown): string[] {
+  const values = entry.compare.flatMap((cmp) => (cmp.kind === "value" ? [cmp.pointer] : []));
+  const holds = (outer: string, inner: string): boolean =>
+    outer === "" || outer === inner || inner.startsWith(`${outer}/`);
+  const failures: string[] = [];
+  const check = (tree: string): void => {
+    if (!values.some((pointer) => holds(pointer, tree))) {
+      failures.push(`${entry.id}: display tree ${tree} has no value comparison at it or above it`);
+    }
+    for (const pointer of entry.minted) {
+      if (holds(pointer, tree) || holds(tree, pointer)) {
+        failures.push(
+          `${entry.id}: display tree ${tree} overlaps minted ${pointer}, which a value comparison does not read`
+        );
+      }
+    }
+  };
+  const walk = (here: unknown, pointer: string): void => {
+    if (here === null || typeof here !== "object") return;
+    for (const [key, held] of Object.entries(here)) {
+      const at = `${pointer}/${step(key)}`;
+      if (key.endsWith("_tree") || key.endsWith("_trees")) {
+        check(at);
+      } else if (key === "trees" && held !== null && typeof held === "object") {
+        for (const path of Object.keys(held)) check(`${at}/${step(path)}`);
+      } else walk(held, at);
+    }
+  };
+  walk(body, "");
+  return failures;
+}
+
 // --- Exported row checkers so scratch-copy fault tests can exercise every rule directly ---
 
 export function checkRow1Specs(dir: string): string[] {
@@ -1110,11 +1152,17 @@ export function checkRow6TextTrees(
   let checkedCount = 0;
 
   for (const entry of entries) {
-    if (entry.kind !== "http") continue;
+    // A doc entry compares the decoded document, which holds no display tree.
+    if (entry.kind === "doc") continue;
     const state = states.get(entry.state);
     if (state === undefined) continue;
     const ans = entry.answer(state.fixed);
+    if (ans.kind === "live") {
+      failures.push(...uncomparedTrees(entry, ans.frames));
+      continue;
+    }
     if (ans.kind !== "http" || ans.format !== "json") continue;
+    failures.push(...uncomparedTrees(entry, ans.body));
     if (ans.status < 200 || ans.status >= 300) continue;
     if (ans.route === "/auth/whoami" || ans.route.startsWith(githubPrefix)) continue;
 
@@ -1413,7 +1461,7 @@ describe("stubbed answers inventory and class invariants", () => {
     }
   });
 
-  test("6. each text-bearing inventory answer carries a non-empty tree beside non-empty text and none beside empty text", () => {
+  test("6. each text-bearing inventory answer carries a non-empty tree beside non-empty text and none beside empty text, and compares each tree by value", () => {
     const failures = checkRow6TextTrees(inventory, statesById);
     if (failures.length > 0) {
       failLines("display tree invariant failures", failures);
@@ -1442,7 +1490,17 @@ describe("stubbed answers inventory and class invariants", () => {
   });
 });
 
-function treeFailuresForBody(route: string, change: (body: unknown) => unknown): string[] {
+/** Row 6's failures for the first non-empty 200 JSON answer of `route`, its body changed by
+ *  `change`. Unless `fields` names other comparisons, the entry compares its whole body by value
+ *  and mints nothing, so a case reads only the rules on where a tree stands. */
+function treeFailuresForBody(
+  route: string,
+  change: (body: unknown) => unknown,
+  fields: Pick<InventoryEntry, "compare" | "minted"> = {
+    compare: [{ kind: "value", pointer: "" }],
+    minted: [],
+  }
+): string[] {
   for (const entry of inventory) {
     if (entry.kind !== "http") continue;
     const state = statesById.get(entry.state);
@@ -1458,22 +1516,50 @@ function treeFailuresForBody(route: string, change: (body: unknown) => unknown):
     }
     if (Array.isArray(answer.body) && answer.body.length === 0) continue;
     return checkRow6TextTrees(
-      [{ ...entry, answer: () => ({ ...answer, body: change(answer.body) }) }],
+      [{ ...entry, ...fields, answer: () => ({ ...answer, body: change(answer.body) }) }],
       statesById
     );
   }
   throw new Error(`UNKNOWN: no non-empty 200 JSON inventory answer for ${route}`);
 }
 
-function eventTreeFailures(event: RecordedEvent): string[] {
-  return treeFailuresForBody("/api/v1/issues/{key}/events", (body) => {
-    if (!Array.isArray(body)) throw new Error("The event answer must be an array");
-    const first: unknown = body[0];
-    if (first === null || typeof first !== "object" || Array.isArray(first)) {
-      throw new Error("The event answer must hold an event");
-    }
-    return [{ ...first, ...event }];
-  });
+function eventTreeFailures(
+  event: RecordedEvent,
+  fields?: Pick<InventoryEntry, "compare" | "minted">
+): string[] {
+  return treeFailuresForBody(
+    "/api/v1/issues/{key}/events",
+    (body) => {
+      if (!Array.isArray(body)) throw new Error("The event answer must be an array");
+      const first: unknown = body[0];
+      if (first === null || typeof first !== "object" || Array.isArray(first)) {
+        throw new Error("The event answer must hold an event");
+      }
+      return [{ ...first, ...event }];
+    },
+    fields
+  );
+}
+
+/** The inventory entry `id`, with its answer under its state's fixed ids. */
+function fixedEntry(id: string) {
+  const entry = inventoryById.get(id);
+  if (entry === undefined) throw new Error(`UNKNOWN: the inventory holds no entry ${id}`);
+  const state = statesById.get(entry.state);
+  if (state === undefined) throw new Error(`UNKNOWN: ${id} names no state of states.ts`);
+  return { entry, answer: entry.answer(state.fixed) };
+}
+
+/** A copy of `body` with `value` at `pointer`, a place `body` already holds. */
+function replacedAt(body: unknown, pointer: string, value: unknown): unknown {
+  if (!resolveJsonPointer(body, pointer).found) throw new Error(`no place ${pointer} to replace`);
+  const copy: unknown = structuredClone(body);
+  const keys = pointer.split("/").slice(1);
+  const last = keys.pop() ?? "";
+  let here = copy as Record<string, unknown>;
+  for (const key of keys) here = here[key] as Record<string, unknown>;
+  here[last] = value;
+  return copy;
 }
 
 describe("the inventory's display-tree checks cover answer values", () => {
@@ -1532,6 +1618,78 @@ describe("the inventory's display-tree checks cover answer values", () => {
       expect(eventTreeFailures(written).length).toBeGreaterThan(0);
       expect(eventTreeFailures({ ...written, trees: { "payload.reason": tree } })).toEqual([]);
       expect(eventTreeFailures({ ...event, type: "comment.created" }).length).toBeGreaterThan(0);
+    }
+  });
+
+  test("a tree, a list of trees or an event's tree that no value comparison reads fails", () => {
+    const { entry } = fixedEntry("threads-order-ask");
+    const failures = (compare: readonly AnswerComparison[], minted = entry.minted) => {
+      const [first, ...rest] = compare;
+      if (first === undefined) throw new Error("a case names at least one comparison");
+      return checkRow6TextTrees([{ ...entry, compare: [first, ...rest], minted }], statesById);
+    };
+    const without = (pointer: string) =>
+      entry.compare.filter((cmp) => !("pointer" in cmp) || cmp.pointer !== pointer);
+    expect(failures(entry.compare)).toEqual([]);
+    for (const pointer of ["/ask/question_tree", "/ask/answer/selected_trees"]) {
+      expect(failures(without(pointer))).toEqual([
+        `threads-order-ask: display tree ${pointer} has no value comparison at it or above it`,
+      ]);
+    }
+    const above: AnswerComparison = { kind: "value", pointer: "/ask/answer" };
+    expect(failures([...without("/ask/answer/selected_trees"), above])).toEqual([]);
+    expect(failures(entry.compare, [...entry.minted, "/ask/answer/selected_trees/0"])).toEqual([
+      "threads-order-ask: display tree /ask/answer/selected_trees overlaps minted /ask/answer/selected_trees/0, which a value comparison does not read",
+    ]);
+
+    const event = {
+      id: 1,
+      type: "comment.created",
+      payload: { body: "Stored text." },
+      trees: { "payload.body": tree },
+    };
+    const lengthOnly = eventTreeFailures(event, {
+      compare: [{ kind: "length", pointer: "" }],
+      minted: [],
+    });
+    expect(lengthOnly).toHaveLength(1);
+    expect(lengthOnly[0]).toContain(
+      ": display tree /0/trees/payload.body has no value comparison at it or above it"
+    );
+    expect(
+      eventTreeFailures(event, {
+        compare: [{ kind: "value", pointer: "/0/trees/payload.body" }],
+        minted: [],
+      })
+    ).toEqual([]);
+  });
+
+  // trees() of `inventory/layout-stress.ts` builds these two entries' comparisons; a list of
+  // trees (`selected_trees`) is one of the places it compares by value.
+  test("an entry's trees() comparisons fail a wrong tree in a list of trees", () => {
+    const wrong = {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "Another option." }] }],
+    };
+    for (const [id, pointer] of [
+      ["layout-stress-issue-asks", "/1/answer/selected_trees/0"],
+      ["layout-rule-answered", "/rows/0/answer/selected_trees/0"],
+    ] as const) {
+      const { entry, answer } = fixedEntry(id);
+      if (answer.kind !== "http" || answer.format !== "json") {
+        throw new Error(`${id} must answer JSON`);
+      }
+      const { status } = answer;
+      const served = (body: unknown) => ({
+        status,
+        contentType: "application/json",
+        body: new TextEncoder().encode(JSON.stringify(body)),
+      });
+      expect(compareAnswer(answer, entry, served(answer.body))).toEqual([]);
+      const changed = served(replacedAt(answer.body, pointer, wrong));
+      const differences = compareAnswer(answer, entry, changed);
+      expect(differences).toHaveLength(1);
+      expect(differences[0]?.pointer.startsWith(`${pointer}/`)).toBe(true);
     }
   });
 });

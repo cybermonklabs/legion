@@ -97,10 +97,12 @@ export function places(body: unknown, pattern: string): string[] {
   return found;
 }
 
-/** A value comparison at every display tree of `body`: each `*_tree` beside its text, and each
- *  tree of an event's `trees` map (plan D10). */
+/** A value comparison at every display tree of `body`: each `*_tree` beside its text, each
+ *  `*_trees` list beside its texts (an answer's `selected_trees`), and each tree of an event's
+ *  `trees` map (plan D10). */
 export function trees(body: unknown): AnswerComparison[] {
   const found: AnswerComparison[] = [];
+  const step = (key: string): string => `/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`;
   const walk = (here: unknown, pointer: string): void => {
     if (Array.isArray(here)) {
       for (const [index, item] of here.entries()) walk(item, `${pointer}/${index}`);
@@ -108,13 +110,14 @@ export function trees(body: unknown): AnswerComparison[] {
     }
     if (here === null || typeof here !== "object") return;
     for (const [key, value] of Object.entries(here)) {
-      const step = `${pointer}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`;
-      if (key.endsWith("_tree")) found.push({ kind: "value", pointer: step });
-      else if (key === "trees" && value !== null && typeof value === "object") {
+      const at = `${pointer}${step(key)}`;
+      if (key.endsWith("_tree") || key.endsWith("_trees")) {
+        found.push({ kind: "value", pointer: at });
+      } else if (key === "trees" && value !== null && typeof value === "object") {
         for (const path of Object.keys(value)) {
-          found.push({ kind: "value", pointer: `${step}/${path.replaceAll("/", "~1")}` });
+          found.push({ kind: "value", pointer: `${at}${step(path)}` });
         }
-      } else walk(value, step);
+      } else walk(value, at);
     }
   };
   walk(body, "");

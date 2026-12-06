@@ -217,6 +217,7 @@ export const inboxSearchInbox = defineGetEntry(inboxSearchState, {
     { kind: "value", pointer: "/7/artifact_id" },
     { kind: "value", pointer: "/7/document" },
     { kind: "value", pointer: "/7/waiting_on_person" },
+    { kind: "value", pointer: "/5/thread/replies/0/body_tree" },
   ],
   minted: [
     ...[0, 1, 2, 3, 4, 5, 6, 7].flatMap((at) => askRowMinted(at)),

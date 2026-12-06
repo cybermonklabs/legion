@@ -10,6 +10,7 @@
  *  Both states hold the same fixed ids, so a row of the unread state is served the entries of the
  *  read state wherever the thread's read mark changes nothing in the answer: neither row sends a
  *  write the fixture answers, so its list may take entries of both (inventory test row 8). */
+import { compareTimestamps } from "../../../../web/src/lib/timestamps";
 import { defineState, type StateHarness } from "../types";
 
 export interface ThreadsOrderScene {
@@ -146,7 +147,7 @@ function threadsOrderState(id: string, readThrough: number) {
       // The ask's own thread read through its `readThrough`th reply (`readAskThrough`): its
       // replies are the only comments on its issue.
       const replies = (await api.listComments(askIssue.key)).sort((left, right) =>
-        left.created_at < right.created_at ? -1 : 1
+        compareTimestamps(left.created_at, right.created_at)
       );
       const through = replies[readThrough - 1];
       if (through === undefined) throw new Error(`${askIssue.key} holds no reply ${readThrough}`);

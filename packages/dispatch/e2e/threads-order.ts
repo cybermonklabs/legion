@@ -9,6 +9,7 @@
  */
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { InboxRow } from "../web/src/api/types";
+import { compareTimestamps } from "../web/src/lib/timestamps";
 
 import { setLiveSessions } from "./agents";
 import {
@@ -127,7 +128,7 @@ export async function seedThreads(replies: readonly string[] = REPLIES): Promise
 export async function readThrough(issueKey: string, root: string, through: number): Promise<void> {
   const replies = (await listComments(issueKey))
     .filter((comment) => comment.reply_to === root)
-    .sort((left, right) => (left.created_at < right.created_at ? -1 : 1));
+    .sort((left, right) => compareTimestamps(left.created_at, right.created_at));
   await markThreadRead(root, replies[through - 1]?.created_at ?? "");
 }
 
@@ -143,7 +144,7 @@ export async function readAskThrough(
   through: number
 ): Promise<void> {
   const replies = (await listComments(issueKey)).sort((left, right) =>
-    left.created_at < right.created_at ? -1 : 1
+    compareTimestamps(left.created_at, right.created_at)
   );
   await markThreadRead(askId, replies[through - 1]?.created_at ?? "");
 }

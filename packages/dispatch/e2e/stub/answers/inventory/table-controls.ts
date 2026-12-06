@@ -56,6 +56,7 @@ import {
   threadRowCompare,
   threadRowMinted,
 } from "./inbox-shapes";
+import { trees } from "./layout-stress";
 
 const SESSION = sessionAuthor("e2e-table-controls");
 /** The session that answers each seeded thread (`inbox-threads.ts#THREAD_SESSION`). */
@@ -1240,58 +1241,60 @@ export const tableControlsPhoneListRepliesInbox = defineGetEntry(tableControlsPh
 
 /** The phone row's issue, which the opened ask's card reads: its spec and its open asks, the
  *  oldest first. */
+const phoneListIssue = (ids: IdMap) =>
+  issueDetail({
+    key: "CORE-1",
+    title: PHONE_BAR.title,
+    priority: PHONE_BAR.priority,
+    resolved_priority: PHONE_BAR.priority,
+    created_by: alice,
+    created_at: PHONE_AT.list.created,
+    updated_at: PHONE_AT.list.lastAsk,
+    primary_artifact_id: ids.spec ?? "",
+    last_seq: 30,
+    comment_count: 2,
+    artifacts: [
+      artifact({
+        id: ids.spec,
+        created_by: alice,
+        created_at: PHONE_AT.list.spec,
+        versions: [
+          {
+            number: 1,
+            named: false,
+            summary: null,
+            authors: [alice],
+            created_at: PHONE_AT.list.created,
+            size: 0,
+          },
+        ],
+      }).body,
+    ],
+    open_asks: Array.from({ length: PHONE_LIST_COUNT }, (_, place) => ({
+      ...openAsk({
+        id: ids[`ask${place}`] ?? "",
+        question: (place === 0
+          ? "table-controls-phone-question"
+          : `table-controls-phone-check-${place}`) as StubTreeName,
+        created: PHONE_AT.list.firstAsk,
+        openedEvent: place + 6,
+        urgency: PHONE_BAR.urgency,
+      }),
+      last_reply: null,
+    })),
+    referenced_by_count: 1,
+  });
+
 export const tableControlsPhoneListIssue = defineGetEntry(tableControlsPhoneListState, {
   id: "table-controls-phone-list-issue",
-  answer: (ids) =>
-    issueDetail({
-      key: "CORE-1",
-      title: PHONE_BAR.title,
-      priority: PHONE_BAR.priority,
-      resolved_priority: PHONE_BAR.priority,
-      created_by: alice,
-      created_at: PHONE_AT.list.created,
-      updated_at: PHONE_AT.list.lastAsk,
-      primary_artifact_id: ids.spec ?? "",
-      last_seq: 30,
-      comment_count: 2,
-      artifacts: [
-        artifact({
-          id: ids.spec,
-          created_by: alice,
-          created_at: PHONE_AT.list.spec,
-          versions: [
-            {
-              number: 1,
-              named: false,
-              summary: null,
-              authors: [alice],
-              created_at: PHONE_AT.list.created,
-              size: 0,
-            },
-          ],
-        }).body,
-      ],
-      open_asks: Array.from({ length: PHONE_LIST_COUNT }, (_, place) => ({
-        ...openAsk({
-          id: ids[`ask${place}`] ?? "",
-          question: (place === 0
-            ? "table-controls-phone-question"
-            : `table-controls-phone-check-${place}`) as StubTreeName,
-          created: PHONE_AT.list.firstAsk,
-          openedEvent: place + 6,
-          urgency: PHONE_BAR.urgency,
-        }),
-        last_reply: null,
-      })),
-      referenced_by_count: 1,
-    }),
+  answer: phoneListIssue,
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
     { kind: "value", pointer: "/primary_artifact_id" },
     { kind: "length", pointer: "/open_asks" },
     { kind: "value", pointer: "/open_asks/0/id" },
-    { kind: "value", pointer: "/open_asks/0/question_tree" },
+    ...trees(phoneListIssue(tableControlsPhoneListState.fixed).body),
   ],
   minted: [
     "/created_at",

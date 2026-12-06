@@ -10,8 +10,10 @@
  *  - the Pipeline's cards (`delivery/measures/pipeline.go`: `PRChecks`, `FailingJobs`,
  *    `DeployJobs`, `LeadTimes`), its quantiles linear between the nearest ranks
  *    (`samples.go#Quantile`), its medians to one decimal and its rates to four (`cellOf`).
- *  What no fact names - a change log position, a hash of a row, the moment of the computation,
- *  the reconciler's freshness and the session group's id - is `minted`, not compared. */
+ *  The session group's id is the one the state reads back after the seed creates the group
+ *  (`states/layout-stress.ts`, `sessionGroup`), compared by value.
+ *  What no fact names - a change log position, a hash of a row, the moment of the computation
+ *  and the reconciler's freshness - is `minted`, not compared. */
 import type { DeliveryPipelineResponse, DeliveryTimelineWithMeasures } from "@legion/contracts";
 
 import {
@@ -33,7 +35,7 @@ import {
 import { SESSION_GROUP_NAME, stressSessions } from "../../../layout-seed-texts";
 import { livePipeline, liveSnapshotFrame, liveTimeline } from "../builders/live";
 import { layoutStressState } from "../states/layout-stress";
-import { defineLiveEntry, type InventoryEntry } from "../types";
+import { defineLiveEntry, type IdMap, type InventoryEntry } from "../types";
 import { alice, at } from "./layout-stress";
 
 /** The reconciler's freshness as the fixed run read it: it has met no event, and its pass found
@@ -198,7 +200,7 @@ function tally(of: (pull: (typeof windowPulls)[number]) => string | null) {
 const componentOf = ({ pull }: (typeof windowPulls)[number]): string =>
   pull.issue_key === null ? "__no_issue__" : "__no_component__";
 
-function timelineBody(): DeliveryTimelineWithMeasures {
+function timelineBody(ids: IdMap): DeliveryTimelineWithMeasures {
   const shipped = windowPulls.filter(({ deploy }) => deploy?.production.completedAt != null);
   const leadTimes = (from: (pull: (typeof windowPulls)[number]["pull"]) => string) =>
     spread(
@@ -296,7 +298,7 @@ function timelineBody(): DeliveryTimelineWithMeasures {
     freshness: { ...DELIVERY_FRESHNESS, unfetchable_count: 0 },
     session_groups: [
       {
-        id: "00000000-0000-4000-8000-000000000701",
+        id: ids.sessionGroup,
         name: SESSION_GROUP_NAME,
         sessions: stressSessions.slice(0, 11).map((session) => session.session_id),
         created_by: alice,
@@ -394,7 +396,7 @@ function timelineBody(): DeliveryTimelineWithMeasures {
 
 const timeline = defineLiveEntry(layoutStressState, {
   id: "layout-rule-delivery-timeline",
-  answer: () => liveTimeline([liveSnapshotFrame({ body: timelineBody() })]),
+  answer: (ids) => liveTimeline([liveSnapshotFrame({ body: timelineBody(ids) })]),
   compare: [{ kind: "value", pointer: "" }],
   minted: [
     "/0/sub",
@@ -402,7 +404,6 @@ const timeline = defineLiveEntry(layoutStressState, {
     "/0/changed_at",
     "/0/revs",
     "/0/body/freshness",
-    "/0/body/session_groups/0/id",
     "/0/body/session_groups/0/created_at",
     "/0/body/session_groups/0/updated_at",
     "/0/body/measures/computed_at",

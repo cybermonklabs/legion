@@ -11,6 +11,7 @@
  *  time a page draws reads as it did there. */
 import { expectTimeout } from "../../../expect-timeout";
 import type { LayoutSeed } from "../../../layout-routes";
+import { SESSION_GROUP_NAME } from "../../../layout-seed-texts";
 import { sessionIds } from "../../../session-ids";
 import { defineState, type IdMap, type StateHarness } from "../types";
 
@@ -129,6 +130,12 @@ export const LAYOUT_STRESS_READS: readonly LayoutStressIdRead[] = [
     "standDownObserver",
     (ids) => `/api/v1/broadcasts/${ids.broadcast}`,
     `/recipients/[session_id=${sessionIds.observer}]/message/id`
+  ),
+  // The Delivery session group the seed creates as alice; the timeline lists every group.
+  read(
+    "sessionGroup",
+    "/api/v1/delivery/timeline",
+    `/session_groups/[name=${SESSION_GROUP_NAME}]/id`
   ),
 ];
 
@@ -323,6 +330,7 @@ export const layoutStressState = defineState<IdMap, LayoutSeed>({
     howFarReply: "c681bf54-fe5b-4451-bab5-7687d9b9c316",
     standDownTester: "05759262-cf2c-46b7-bc69-e9e6a2ef3281",
     standDownObserver: "4a186210-87ba-4801-abd9-99e568829528",
+    sessionGroup: "00000000-0000-4000-8000-000000000701",
     headSeqCore1: "21",
   },
   relations: (ids) => ({
