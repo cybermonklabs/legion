@@ -1,5 +1,5 @@
 kind: Fixed
-body: The architect's gap-review instruction (`go/architect-common.md`) now starts the fresh reader of another model family with a `task` agent whose configured model is in that family, or with a call that sets `model` only where the deployment allows a per-call model. It told architects to set `model` on every such call, which a deployment with `task.perCallModel: off` refuses, so they fell back to a reader of their own family or started none. The author's-family fallback stays the last resort, for a refused call, a failed service or no model of another family, and the verdict post names that model and the reason.
+body: "The architect's gap-review instruction (`go/architect-common.md`) now starts the fresh reader of another model family with a `task` agent whose configured model is in that family, or with a call that sets `model` only where the deployment allows a per-call model. It told architects to set `model` on every such call, which a deployment with `task.perCallModel: off` refuses, so they fell back to a reader of their own family or started none. The author's-family fallback stays the last resort, for a refused call, a failed service or no model of another family, and the verdict post names that model and the reason."
 time: 2026-12-06T01:05:00Z
 custom:
     Issue: LINUX-2828
