@@ -2116,6 +2116,23 @@ Closing the terminal leaves the project without one, and the daemon logs
   kubectl -n legion logs <pod> -c workspace-init    # the workspace provisioning
   ```
 
+### Read a wait on a delivery issue
+
+From a worker's shell, run `legion tree-waits` with the root issue, the issue that carries the next usable result, and the Dispatch comment that records that result.
+The comment must belong to the root or the delivery issue.
+
+```sh
+legion tree-waits WIDGETS-12 WIDGETS-13 \
+  dispatch://WIDGETS-13/comment/ace2045a-ae93-4318-ae9a-e76a567631a1
+```
+
+The command prints JSON with source links and read times.
+It uses the worker's existing Dispatch and GitHub clients and writes nothing to either service.
+It reports open direct prerequisites, a confirmed merge conflict, or an App-bound required check pending on the inspected pull request head.
+Use `--compare <issue>` to check recorded direct links to another issue in the same tree.
+`unknown` means the sources did not establish a wait, not that the issue is clear.
+The command does not infer indirect waits or verify production delivery.
+
 ## Take a tree out
 
 From an operator's shell, `legion issue status` sets a root's Dispatch status through the daemon, as

@@ -1,0 +1,7 @@
+kind: Added
+custom:
+  Issue: tree-waits
+body: |-
+  `legion tree-waits` reads evidence for a selected delivery issue using the worker's existing access.
+  It reports open direct prerequisites, merge conflicts and pending required checks with source links.
+  Missing evidence remains unknown.
