@@ -6048,10 +6048,9 @@ const (
 // relaunch's write (suspendProcess).
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	// The controller's or the operator's suspension or stop keeps a waiting launch's position for
-	// the claim's next launch (keepWakePlace, dispatch://INFRA-8237 R2). Any other end that drops a
-	// waiting launch drops the position that launch held with it: a daemon's park or close, a
-	// pause, a retirement.
-	if cause == endStopped || cause == endSuspended(SuspendedByController) || cause == endSuspended(SuspendedByOperator) {
+	// the claim's next launch (keepsWakePlace, keepWakePlace); any other end that drops a waiting
+	// launch drops the position that launch held with it.
+	if keepsWakePlace(cause) {
 		m.keepWakePlace()
 	} else if m.wake != nil {
 		m.keptPlace = nil

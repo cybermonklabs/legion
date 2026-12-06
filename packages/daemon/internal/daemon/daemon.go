@@ -607,15 +607,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// would let their wakes out on the same instants, and the organization they share would see
 	// both bursts in one minute.
 	//
-	// Every paced wake waits in front of that limiter in the pacer's two queues, on the machines'
-	// own clock (wakepace.NewPacer, plan.clock): a wake for a role with an Envoy message waiting,
-	// or the relaunch of a role whose own process died, goes ahead of a restart's backlog
-	// (dispatch://INFRA-5682), and the pacer draws each turn from the limiter, so the rate stays
-	// the daemon's one rate. wakeInterval is what one wake of the limiter costs, which the gate
-	// reads how late a place the boot took may run at once by (supervise.WakePace.Interval). A
-	// rate of zero is the pacing off, and each lane is handed no pacer at all rather than one that
-	// paces nothing, which is how both read the pacing off (workflow.Config.HoldCatchUp,
-	// supervise.WakePace.Pacer).
+	// Every paced wake waits in front of that limiter in one of the pacer's queues, on the machines'
+	// own clock (wakepace.NewPacer, plan.clock): a wake of a P0 issue takes three turns in four while
+	// wakes below P0 wait (dispatch://INFRA-8237), and inside each class a wake for a role with an
+	// Envoy message waiting, or the relaunch of a role whose own process died, goes ahead of a
+	// restart's backlog (dispatch://INFRA-5682). The pacer draws each turn from the limiter, so the
+	// rate stays the daemon's one rate. wakeInterval is what one wake of the limiter costs, which
+	// the gate reads how late a place the boot took may run at once by
+	// (supervise.WakePace.Interval). A rate of zero is the pacing off, and each lane is handed no
+	// pacer at all rather than one that paces nothing, which is how both read the pacing off
+	// (workflow.Config.HoldCatchUp, supervise.WakePace.Pacer).
 	var (
 		wakePacer    *wakepace.Pacer
 		wakeInterval time.Duration
@@ -2521,13 +2522,12 @@ func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project
 // daemon that cannot supervise refuses before it is ready: before a daemon without the workflow
 // records its boot, and after one with it did, which then stamps that boot (Run).
 //
-// pacer is the daemon's one wake pacer (run builds it, then shares it with the workflow):
-// the two queues every paced launch and catch-up takes a place in, and nil while the operator
-// paces nothing, which is the gate's reading
-// of the pacing off (supervise's reserveWake). interval is that limiter's Interval, and it must
-// come from the same limiter: the gate reads how late a place the boot took may run at once by it
-// (supervise.WakePace). The rate and the burst go with them for the line every wake writes, never
-// for that decision.
+// pacer is the daemon's one wake pacer (run builds it, then shares it with the workflow): the
+// queues, two in each class, every paced launch and catch-up takes a place in, and nil while the
+// operator paces nothing, which is the gate's reading of the pacing off (supervise's reserveWake).
+// interval is that limiter's Interval, and it must come from the same limiter: the gate reads how
+// late a place the boot took may run at once by it (supervise.WakePace). The rate and the burst go
+// with them for the line every wake writes, never for that decision.
 //
 // refreshGate is the daemon's one stale-plugin refresh gate, threaded exactly as pacer is and
 // from the same place (run builds both, from the one rate): it goes on the machines' Deps, so
@@ -2566,13 +2566,23 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	tokens := api.NewBootTokens(st)
 	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
+	records := ProjectRecords(cfg.Project)
 	sup.readPriority = func(ctx context.Context, key string) (issueWakePriority, error) {
 		return store.ReadOnly(ctx, st.Pool(), "read the issue priority for a claim machine", func(ctx context.Context, tx pgx.Tx) (issueWakePriority, error) {
-			issue, err := ProjectRecords(cfg.Project).Issue(ctx, tx, key)
-			if err != nil || issue == nil {
-				return issueWakePriority{}, err
+			return readWakePriority(ctx, tx, records, key)
+		})
+	}
+	sup.readPriorities = func(ctx context.Context, keys []string) (map[string]issueWakePriority, error) {
+		return store.ReadOnly(ctx, st.Pool(), "read the issue priorities for the boot's claim machines", func(ctx context.Context, tx pgx.Tx) (map[string]issueWakePriority, error) {
+			issues, err := records.IssuesOf(ctx, tx, cfg.Project, keys)
+			if err != nil {
+				return nil, err
 			}
-			return wakePriorityOf(*issue), nil
+			observations := make(map[string]issueWakePriority, len(issues))
+			for _, issue := range issues {
+				observations[issue.Key] = wakePriorityOf(issue)
+			}
+			return observations, nil
 		})
 	}
 	listener, err := stream.Listen(draining, p.stream,
@@ -4030,10 +4040,12 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // runs.
 type projectRecords struct {
 	record.Store
-	project         string
-	wake            func(issue string, kind record.OutboxKind)
-	live            func()
-	catchUps        *catchUpPacing
+	project  string
+	wake     func(issue string, kind record.OutboxKind)
+	live     func()
+	catchUps *catchUpPacing
+	// priorityChanged is told each issue PutIssue writes, once its transaction commits
+	// (workflowRuntime.priorityChanged); nil tells nothing.
 	priorityChanged func(record.Issue)
 	// log says when a row was written outside a commit scope, and when a write of a row keyed by
 	// another project's issue was refused; nil is the default logger.
@@ -4054,8 +4066,6 @@ func (s projectRecords) PutIssue(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	if s.priorityChanged != nil {
 		store.OnCommit(ctx, func() { s.priorityChanged(issue) })
-	} else if s.catchUps != nil {
-		store.OnCommit(ctx, func() { s.catchUps.priorityChanged(issue) })
 	}
 	s.liveOnCommit(ctx)
 	return nil

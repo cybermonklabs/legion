@@ -99,9 +99,16 @@ func TestP0RunCountsAloneAndResetsAtEveryBelowLetOut(t *testing.T) {
 	if !out || let.P0Run != 0 || let.Class != P0 {
 		t.Fatalf("P0 let after below = %+v, out %t; want p0Run 0", let, out)
 	}
-	// A below-only let-out also resets the run, even though P0 is empty.
-	p.Join(Below, First, Priority{})
+	// A below-only let-out also resets the run, even though P0 is empty. Two more P0 let-outs
+	// bring the run back to 3 first, so a pacer that skips that reset gives the next turn below P0.
+	p.Join(P0, Second, priority)
+	p.Join(P0, Second, priority)
+	clock.advance(2 * interval)
+	belowOnly := p.Join(Below, First, Priority{})
 	clock.advance(interval)
+	if let, out := belowOnly.Let(); !out || let.P0Run != 3 || let.P0Waiting != 0 || let.Class != Below {
+		t.Fatalf("below-only let = %+v, out %t; want it let out alone after three P0 let-outs in a row", let, out)
+	}
 	p0 := p.Join(P0, Second, priority)
 	other := p.Join(Below, First, Priority{})
 	if !p0.Before(other) {

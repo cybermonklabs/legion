@@ -83,11 +83,11 @@ func waitingLaunches(tokens []claim.Token) map[claim.Token]*wakepace.Place {
 //
 // deaths is the claims whose record says their end is decided (recordedDeaths), whose relaunches
 // were the rest of that queue: each still standing over its dead process (recordedDeath) is placed
-// in the queue its claim's class names (supervise.WakeQueue, dispatch://INFRA-5682 R2), a charged
-// death in the first, ahead of the restart's backlog, and an end from outside the pod, which
-// charges no death, in the second, among that backlog in the order its work was owed. Its relaunch
-// is posted with its place as the death's replay (supervise.RecordedDeath.Place). The boot passes
-// them to its first pass alone; none is ever refused, so none is retried.
+// in the queue supervise.WakeQueue names for the claim (dispatch://INFRA-5682 R2), a charged death
+// in the first, ahead of the restart's backlog, and an end from outside the pod, which charges no
+// death, in the second, among that backlog in the order its work was owed. Its relaunch is posted
+// with its place as the death's replay (supervise.RecordedDeath.Place). The boot passes them to
+// its first pass alone; none is ever refused, so none is retried.
 func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.Token]*wakepace.Place, deaths ...claim.Token) map[claim.Token]*wakepace.Place {
 	launches := make([]*bootRelaunch, 0, len(waiting)+len(deaths))
 	for token, place := range waiting {
@@ -219,17 +219,17 @@ func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {
 }
 
 // placeRelaunches places each of launches whose launch the gate would hold (supervise.PacedLaunch)
-// in the wake pacing's queue its claim's class names (supervise.WakeQueue): the first queue for a
-// recorded charged death (dispatch://INFRA-5682 R2) and for a claim whose message mark stands
-// (R1), the second for every other, a recorded end from outside the pod among them. Each queue is
-// handed out in the order its claims' work was owed (owedSince, compareOwed): the claim owed
-// longest takes the earliest place. The first queue is placed before the second, and every place
-// is joined (wakepace.Pacer.Join) in the order it is handed out, here, before any launch is
-// posted, so no place depends on which goroutine reaches its gate first. The pass hands out no
-// moment: a place's turn is the pacer's to give. A launch the gate would not hold — the pacing
-// off, a project pause holding it (the pause's gate takes no place), the project controller's —
-// is handed none and launches as its gate decides, and a place a sweep before took for it is
-// given up.
+// in the wake pacing's queue supervise.WakeQueue names for the claim, in its issue's class: the
+// first queue for a recorded charged death (dispatch://INFRA-5682 R2) and for a claim whose
+// message mark stands (R1), the second for every other, a recorded end from outside the pod among
+// them. Each queue is handed out in the order its claims' work was owed (owedSince, compareOwed):
+// the claim owed longest takes the earliest place. The first queue is placed before the second,
+// and every place is joined (wakepace.Pacer.Join) in the order it is handed out, here, before any
+// launch is posted, so no place depends on which goroutine reaches its gate first. The pass hands
+// out no moment: a place's turn is the pacer's to give. A launch the gate would not hold — the
+// pacing off, a project pause holding it (the pause's gate takes no place), the project
+// controller's — is handed none and launches as its gate decides, and a place a sweep before took
+// for it is given up.
 //
 // A claim whose release the store refused keeps the place it was handed for the sweep that retries
 // it, so a refusal that clears costs the claim no place: its place goes back into its queue's pool,
@@ -392,8 +392,8 @@ func compareOwed(a, b time.Time) int {
 // (launchUnfinished), since the reconciliation's proof that no predecessor runs still holds.
 //
 // deaths is the claims whose record says their end is decided (recordedDeaths). They join the first
-// pass, each in the queue its claim's class names: a charged death's in the first, ahead of the
-// unfinished launches, and an end from outside the pod's in the second (placeRelaunches). A
+// pass, each in the queue WakeQueue names for the claim: a charged death's in the first, ahead of
+// the unfinished launches, and an end from outside the pod's in the second (placeRelaunches). A
 // recorded death needs no reconciliation, since its claim records the process it replaces, so
 // where the boot's reconciliation failed their pass runs at once all the same, alone, in their own
 // owed order, and the unfinished launches join the second queue at the sweep that reconciles:

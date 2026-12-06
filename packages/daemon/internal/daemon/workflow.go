@@ -797,10 +797,10 @@ func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installe
 // name (readBoot): the engine is given each hook's words, never a path.
 //
 // pacer is the daemon's one wake pacer as the engine's catch-ups reach it (run builds it, before
-// this and before supervision, whose launches wait in the same two queues): the catch-up a start
-// writes in place of a launch joins its second queue (workflow's claimReady, catchUpPacing), and
-// nil while the operator paces nothing, which is the engine's reading of the pacing off — the
-// catch-up is then due at once, as it always was.
+// this and before supervision, whose launches wait in the same queues): the catch-up a start
+// writes in place of a launch joins the second queue of its issue's class (workflow's claimReady,
+// catchUpPacing), and nil while the operator paces nothing, which is the engine's reading of the
+// pacing off — the catch-up is then due at once, as it always was.
 //
 // release is the build the daemon's Dispatch client names itself by (dispatch.Release); empty names
 // none.

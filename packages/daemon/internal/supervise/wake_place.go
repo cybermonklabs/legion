@@ -48,10 +48,23 @@ func (w *wake) leave() {
 	}
 }
 
-// WakeQueue chooses a queue inside the issue's resolved-priority class: First
-// for a waiting Envoy message or a charged process death, Second otherwise.
-// P0 takes three turns then below P0 takes one while both classes wait; each
-// class independently gives Second one turn in four while both queues wait.
+// WakeQueue is the queue a paced wake of c waits in inside its issue's class, and the one
+// statement of the rule that sorts them (dispatch://INFRA-5682 R1, R2): the first queue
+// (wakepace.First) for a claim whose message mark stands (Claim.MessageMarked) — a wake for a role
+// with an Envoy message waiting, which Envoy drops once it has kept it an hour — and for one that
+// holds a charged death (Claim.chargedDeath), the relaunch of a role whose own process died; the
+// second (wakepace.Second) for every other. A displaced relaunch charges no death, and neither
+// does the relaunch of an end from outside the pod, though its decision writes Claim.DeathCharged
+// (decidedFromOutside), so each waits in the second queue with the rest of a restart's backlog,
+// which the pacer still lets out one turn in four of its class. Every joiner reads it: the gate
+// for the place it joins (placeFor), a mark that comes while the wake waits moves the wake by it
+// (markMessage), the release of a launch a pause held joins it (letOutHeldLaunch), and the boot
+// reads it for the places it takes (internal/daemon's placeRelaunches), so none of them sorts a
+// claim apart.
+//
+// The class is the issue's resolved priority, P0 or below P0 (SetWakePriority): P0 takes three
+// turns then below P0 takes one while both classes wait, and each class independently gives
+// Second one turn in four while both its queues wait.
 // A First wake below P0 is let out within 4(k+2+floor(k/3)) total turns of the moment it entered
 // First in its class — its join, a later message mark (markMessage), or a change of its issue's
 // class (SetWakePriority) — while it stays in that class and queue, where k counts the First

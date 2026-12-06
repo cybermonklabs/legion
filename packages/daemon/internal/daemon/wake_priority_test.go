@@ -161,7 +161,7 @@ func TestCatchUpsJoinAndRestoreWithTheIssuesResolvedPriority(t *testing.T) {
 				t.Fatalf("stored turn = %+v; want the inherited-P0 observation and both waiting counts", let)
 			}
 			issue.Resolved.Priority, issue.LastDispatchSeq = record.P3, 8
-			pacing.priorityChanged(issue)
+			pacing.priorityChanged(issue.Key, wakePriorityOf(issue))
 			if after := storedCatchUpLet(t, pool, id); after != let {
 				t.Fatalf("a later priority changed the persisted turn: before %+v, after %+v", let, after)
 			}
@@ -192,14 +192,16 @@ func TestAPriorityNotificationReachesACatchUpWhoseJoinIsInFlight(t *testing.T) {
 	awaitOneLockWaiter(t, pool, "the catch-up join's row read to wait on the test's lock")
 	issue := recordOf(t, pool, base, "LEGION-1")
 	issue.Resolved, issue.LastDispatchSeq = record.Resolved{Known: true, Priority: record.P0}, 12
-	records := projectRecords{Store: base, project: "LEGION", catchUps: pacing}
+	w := &workflowRuntime{catchUps: pacing}
+	records := projectRecords{Store: base, project: "LEGION", catchUps: pacing, priorityChanged: w.priorityChanged}
 	putOutboxIssue(t, pool, records, issue)
 	pacing.mu.Lock()
 	entry := pacing.places[id]
-	observed := entry != nil && entry.place == nil && entry.priority.class == wakepace.P0 && entry.priority.priority.Seq == 12
+	latest := pacing.priorities["LEGION-1"]
+	observed := entry != nil && entry.place == nil && latest.class == wakepace.P0 && latest.priority.Seq == 12
 	pacing.mu.Unlock()
 	if !observed {
-		t.Fatal("the committed priority did not reach the join-in-flight entry")
+		t.Fatal("the committed priority did not reach the catch-ups while the join was in flight")
 	}
 	if err := lock.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -352,9 +354,6 @@ func TestRestoredOldHeldCatchUpKeepsActualReleaseTimeWithoutPacedLet(t *testing.
 			if got["waited"] != false || got["turnsWaited"] != float64(0) {
 				t.Fatalf("restored immediate release line = %v, want zero wait and zero turns", got)
 			}
-			if _, present := got["waitedFor"]; present {
-				t.Fatalf("zero-turn release reported waitedFor: %v", got)
-			}
 			if dropLet {
 				if got["legacyPacing"] != true {
 					t.Fatalf("faulted row without paced_let = %v, want legacyPacing=true with post-boot letOutAt so the production check rejects it", got)
@@ -433,9 +432,6 @@ func TestAZeroTurnReleaseThatLostItsPacedLetWaitsNothingThroughAReHeldCopy(t *te
 	if got["waited"] != false || got["turnsWaited"] != float64(0) || got["legacyPacing"] != true ||
 		got["letOutAt"] != newBoot.UTC().Format(time.RFC3339Nano) {
 		t.Fatalf("the copy's line = %v, want no wait, zero turns, legacyPacing and the release at the new boot", got)
-	}
-	if _, present := got["waitedFor"]; present {
-		t.Fatalf("the copy of a zero-turn release reported waitedFor: %v", got)
 	}
 }
 

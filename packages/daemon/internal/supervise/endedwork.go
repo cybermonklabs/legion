@@ -404,6 +404,20 @@ func endedPastBound(bound time.Duration) string {
 // endSuspended is a suspension's cause, naming who suspended the claim.
 func endSuspended(by SuspendSource) string { return fmt.Sprintf("it was suspended (%s)", by) }
 
+// The suspension causes keepsWakePlace compares against, built once rather than at every let-go.
+var (
+	endSuspendedByController = endSuspended(SuspendedByController)
+	endSuspendedByOperator   = endSuspended(SuspendedByOperator)
+)
+
+// keepsWakePlace is whether a let-go under cause keeps a waiting launch's position for the claim's
+// next launch (Machine.keepWakePlace, dispatch://INFRA-8237 R2): the controller's or the operator's
+// stop (endStopped) or suspension. Any other end drops that position with the launch: a daemon's
+// park or close, a pause, a retirement.
+func keepsWakePlace(cause string) bool {
+	return cause == endStopped || cause == endSuspendedByController || cause == endSuspendedByOperator
+}
+
 // endFailed is a failure's cause, with the sentence the failure is recorded under (fail), quoted:
 // it can carry the provider's refusal or the launcher's error.
 func endFailed(why string) string { return "its claim failed: " + strconv.Quote(why) }

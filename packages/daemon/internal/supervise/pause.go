@@ -241,17 +241,17 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 }
 
 // letOutHeldLaunch takes the launch the pause's gate holds into the wake pacing once the pause it
-// was held for has ended (decision 7): it joins the queue its claim's class names (WakeQueue) and
-// its TimerWake is bound to that place, exactly as the wake gate parks a launch (reserveWake,
-// bindWake, waitOnMachine). A launch the pacer lets out at once runs now, and the daemon is told
-// that let-out (wakeLetOut, decision 14); one that waits is told to the daemon as waiting when
-// this decision ends (tellWakeQueue) and of its let-out at its turn (wakeNow). A daemon whose
-// pacing is off runs it now, unpaced. A launch that had its turn from the pacing before the
-// pause's gate held it (wake.paid) runs now with no place of its own: a wake the pacing let out,
-// whose turn met the pause, writes its one wake line now, reporting the whole of its hold from its
-// join (runWake), and one that passed the wake gate wrote its line there (wake.ran). Its callers
-// are the gate's own stop finding no pause open (pauseStopDue) and the resume's event
-// (resumePause).
+// was held for has ended (decision 7): it joins the queue WakeQueue names for the claim, in its
+// issue's class (placeFor), and its TimerWake is bound to that place, exactly as the wake gate
+// parks a launch (reserveWake, bindWake, waitOnMachine). A launch the pacer lets out at once runs
+// now, and the daemon is told that let-out (wakeLetOut, decision 14); one that waits is told to
+// the daemon as waiting when this decision ends (tellWakeQueue) and of its let-out at its turn
+// (wakeNow). A daemon whose pacing is off runs it now, unpaced. A launch that had its turn from
+// the pacing before the pause's gate held it (wake.paid) runs now with no place of its own: a wake
+// the pacing let out, whose turn met the pause, writes its one wake line now, reporting the whole
+// of its hold from its join (runWake), and one that passed the wake gate wrote its line there
+// (wake.ran). Its callers are the gate's own stop finding no pause open (pauseStopDue) and the
+// resume's event (resumePause).
 //
 // A launch of the stale-plugin lane goes out with the refresh credit it kept through the hold, so
 // the wake this puts in the pacing is one the refresh gate admitted, and a launch this runs now
@@ -266,12 +266,13 @@ func (m *Machine) letOutHeldLaunch(ctx context.Context) error {
 		return m.runWake(ctx, waiting, true)
 	}
 	pacer := m.deps.WakePace.Pacer
-	waiting.joined = m.deps.Clock.Now()
+	now := m.deps.Clock.Now()
+	waiting.joined = now
 	if pacer == nil {
 		m.wake = nil
 		return m.runWake(ctx, waiting, false)
 	}
-	waiting.place, waiting.paid = m.placeFor(nil, waiting.joined), true
+	waiting.place, waiting.paid = m.placeFor(nil, now), true
 	waiting.joined = waiting.place.JoinedAt()
 	if let, out := m.bindWake(waiting.place); out {
 		m.wake = nil

@@ -60,10 +60,11 @@ func (q Queue) String() string {
 	return "Queue(" + strconv.Itoa(int(q)) + ")"
 }
 
-// Pacer holds First and Second queues in each of two classes, P0 and below P0, in
-// front of one unchanged Limiter. While both classes wait, P0 takes three turns
-// then Below takes one; a class alone takes every turn. Within each class, First
-// takes three turns then Second takes one while both queues wait.
+// Pacer holds First and Second queues in each of two classes, P0 and below P0, in front of one
+// Limiter. The limiter's token bucket gives the turns and so keeps the rate; the pacer decides only
+// which waiting wake takes each turn. While both classes wait, P0 takes three turns in a row and
+// Below takes the fourth; a class alone takes every turn. Within each class, First takes three
+// turns in a row and Second the fourth while both its queues wait.
 //
 // A place below P0 in First is let out within 4(k+2+floor(k/3)) total turns of the moment it
 // entered First in its class: its join, a later message mark (Mark), or a change to that class
@@ -73,11 +74,11 @@ func (q Queue) String() string {
 // its turns has no bound. Below's Second queue gets at least one turn in 16 while all four queues
 // wait.
 //
-// Let captures class, p0Waiting, belowWaiting and p0Run before the turn, together
-// with letOutAt (At), resolvedPriority and prioritySeq actually used. A returned
-// kept place retains its sequence and old JoinedAt, and its Let names keptPlace.
-// JoinedAt and Turns always count from the place's original join, whatever moved it
-// since; they are its record, not the start of the bound.
+// A turn's Let records the place's class, how many places of each class waited and how many P0
+// let-outs ran in a row before the turn, its let-out moment, and the priority observation the
+// place held. A returned kept place keeps its sequence and its original join time, and its Let
+// says it was kept. JoinedAt and Turns always count from the place's original join, whatever moved
+// it since; they are its record, not the start of the bound.
 //
 // The pacer reserves one turn at a time, the pending turn, and only while a place waits, so a
 // waiting place has drawn no token: a message wake that passes it, or a Leave that drops it, moves
@@ -122,6 +123,7 @@ func NewPacer(l *Limiter, now func() time.Time, at func(time.Time, func())) *Pac
 type Place struct {
 	pacer *Pacer
 
+	// Every field below is the pacer's, read and written under its mu.
 	class    Class
 	queue    Queue
 	priority Priority
@@ -144,24 +146,27 @@ const (
 	stateGone
 )
 
-// Let is how a place was let out.
+// Let is how a place was let out. The daemon also stores it, as the record of a catch-up's turn,
+// in the outbox payload under paced_let (internal/record's Notice.PacedLet), so its JSON keys are a
+// stored format: Class and Queue are stored as their integer values (Below 0 and P0 1, Second 0
+// and First 1), and neither may be renumbered.
 type Let struct {
 	// At is the caller's now at the let-out, stripped of its monotonic reading as every moment the
 	// limiter hands out is, so that it compares with what Estimate said.
-	At time.Time
+	At time.Time `json:"at"`
 	// Queue is the queue the place was let out of: First for a place Mark moved there.
-	Queue Queue
+	Queue Queue `json:"queue"`
 	// Turns is how many turns came from the place's Join to its let-out, the turn that let it out
 	// among them: 0 for a fresh place let out at Join. A kept place counts from its original join.
-	Turns            int
-	Class            Class
-	P0Waiting        int
-	BelowWaiting     int
-	P0Run            int
-	ResolvedPriority string
-	PrioritySeq      int64
-	KeptPlace        bool
-	JoinedAt         time.Time
+	Turns            int       `json:"turns"`
+	Class            Class     `json:"class"`
+	P0Waiting        int       `json:"p0_waiting"`
+	BelowWaiting     int       `json:"below_waiting"`
+	P0Run            int       `json:"p0_run"`
+	ResolvedPriority string    `json:"resolved_priority"`
+	PrioritySeq      int64     `json:"priority_seq"`
+	KeptPlace        bool      `json:"kept_place"`
+	JoinedAt         time.Time `json:"joined_at"`
 }
 
 // Join takes a place at the back of class's queue q, with the committed priority
@@ -176,10 +181,9 @@ func (p *Pacer) Join(class Class, q Queue, priority Priority) *Place {
 // its sequence and original join time, in the issue's current class.
 type KeptPlace struct {
 	pacer    *Pacer
-	Class    Class
 	Queue    Queue
-	Sequence uint64
 	JoinedAt time.Time
+	seq      uint64
 	joined   int
 }
 
@@ -194,7 +198,7 @@ func (p *Pacer) join(class Class, q Queue, priority Priority, kept *KeptPlace) *
 	pl := &Place{pacer: p, class: class, queue: q, priority: priority,
 		seq: p.seq, joinedAt: now, joined: p.turns}
 	if kept != nil {
-		pl.seq, pl.joinedAt, pl.joined, pl.kept = kept.Sequence, kept.JoinedAt, kept.joined, true
+		pl.seq, pl.joinedAt, pl.joined, pl.kept = kept.seq, kept.JoinedAt, kept.joined, true
 	}
 	p.enqueue(pl)
 	if p.held {
@@ -233,8 +237,10 @@ func (p *Pacer) enqueue(pl *Place) {
 	p.queues[pl.class][pl.queue] = slices.Insert(queue, i, pl)
 }
 
-// letOut snapshots the complete turn before removing its place or counting it.
-// The caller holds mu, and pl still waits in its queue.
+// letOut lets pl out at now, turns turns after its original join: it records the turn's Let while
+// pl still waits, so the Let counts the places that waited when the turn came, then takes pl off
+// its queue and counts it in the class run and its class's queue run. The caller holds mu, and pl
+// is the head of its queue.
 func (p *Pacer) letOut(pl *Place, now time.Time, turns int) {
 	pl.let = Let{At: now, Queue: pl.queue, Turns: turns, Class: pl.class,
 		P0Waiting: p.waiting(P0), BelowWaiting: p.waiting(Below), P0Run: p.p0Run,
@@ -318,7 +324,9 @@ func classShare(p0, below, run int) (Class, bool) {
 	return Below, false
 }
 
-// head reads the place this turn goes to. letOut removes it after its snapshot.
+// head is the place the coming turn goes to, the head of the queue the class share and then its
+// class's queue share give the turn to, and nil when no place waits. It leaves the place in its
+// queue: letOut takes it off. The caller holds mu.
 func (p *Pacer) head() *Place {
 	class, ok := classShare(p.waiting(P0), p.waiting(Below), p.p0Run)
 	if !ok {
@@ -328,7 +336,9 @@ func (p *Pacer) head() *Place {
 	return p.queues[class][q][0]
 }
 
-// ahead plays both share rules forward without copying the queues.
+// ahead is how many turns the class share and each class's queue share, played forward over the
+// queues as they stand, let out before the waiting place pl, and false when pl is not waiting. It
+// plays them over counts, without copying the queues. The caller holds mu.
 func (p *Pacer) ahead(pl *Place) (int, bool) {
 	i := slices.Index(p.queues[pl.class][pl.queue], pl)
 	if i < 0 {
@@ -460,8 +470,7 @@ func (pl *Place) Keep() (KeptPlace, bool) {
 		return KeptPlace{}, false
 	}
 	pl.state, pl.release = stateGone, nil
-	return KeptPlace{pacer: p, Class: pl.class, Queue: pl.queue,
-		Sequence: pl.seq, JoinedAt: pl.joinedAt, joined: pl.joined}, true
+	return KeptPlace{pacer: p, Queue: pl.queue, JoinedAt: pl.joinedAt, seq: pl.seq, joined: pl.joined}, true
 }
 
 // Class is the place's current class, or its immutable let-out class.

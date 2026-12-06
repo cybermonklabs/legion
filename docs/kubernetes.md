@@ -4040,17 +4040,21 @@ This change adds no schema migration or column.
 Stop the project's daemon before rollback.
 Before the earlier daemon starts, run this statement with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
 Replace `<PROJECT>` with the project whose daemon rolls back.
-The statement changes only that project's catch-up notices and keeps their due times and existing pacing fields.
-A second run changes nothing.
+The statement changes only that project's catch-up notices and keeps their due times.
+For a notice released after no turn (`paced_turns` 0), it also writes `paced_at` back to `paced_from`, as the earlier daemon wrote it.
+The earlier daemon reads a wake's wait as `paced_at` less `paced_from`, and this release writes the actual release time to `paced_at`, so without that restore a zero-turn notice still queued would log `waited=true` under the earlier daemon.
+A second run changes nothing: the statement changes only notices that still hold `paced_let`, and it removes that key.
 
 ```sql
-update outbox set payload = payload - 'paced_let'
+update outbox set payload = (payload - 'paced_let') ||
+    case when payload->>'paced_turns' = '0' and payload ? 'paced_from'
+      then jsonb_build_object('paced_at', payload->'paced_from') else '{}'::jsonb end
   where kind = 'notice' and payload->>'kind' = 'catch-up'
     and split_part(issue, '-', 1) = '<PROJECT>' and payload ? 'paced_let';
 ```
 
 The earlier daemon can then decode those notices and publish them with its existing wake log fields.
-The rollback discards only the new pacing metadata.
+The rollback discards the new pacing metadata, and the actual release time of each notice released after no turn.
 It does not delete a notice or change a claim's session.
 
 #### Rolling back the release that wakes a role on a followed topic

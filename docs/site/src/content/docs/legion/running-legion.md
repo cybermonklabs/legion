@@ -1998,7 +1998,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   holds a place and no moment of its own.
   Its estimate applies the class share and each class's queue share to the places that wait at that read.
   A join, departure, message mark, priority change or returned kept place can move the estimate earlier or later.
-  An accepted controller suspend/resume, stop/retry or fresh-session operation keeps the restarted launch ahead of later joins.
+  A controller's or operator's suspend/resume, stop/retry or fresh-session keeps the restarted launch ahead of later joins of its class and queue.
   Nothing waits outside a restart, a re-admission or a stale-plugin wave, which is why an
   ordinary read has no such line.
   It is what says whether a wave is still going out, and the latest `due` on it is the pacing's

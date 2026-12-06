@@ -111,14 +111,14 @@ func StartsProcess(kind WakeKind) bool {
 // how long after its let-out a place its caller took may reach the gate and still run at once,
 // and the rate and the burst are what the line that launch writes says it was held to (wakeRan).
 type WakePace struct {
-	// Pacer is the daemon's two queues in front of its one limiter (wakepace.Pacer): a paced
-	// wake takes a place in the queue its claim's class names (WakeQueue) and runs when the
-	// pacer lets that place out. A waiting place has drawn no token, so a wake that leaves its
-	// place before its turn gives that turn to the wake behind it. nil is the pacing off — every
-	// launch runs as it is raised — which is this package's convention for a collaborator a
-	// deployment does not have, as Secrets and PhaseHolds are: the daemon builds one pacer over
-	// the one limiter all its lanes draw from and hands it here, and this package reads no
-	// configuration (openSupervision in internal/daemon).
+	// Pacer is the daemon's two classes of two queues each in front of its one limiter
+	// (wakepace.Pacer): a paced wake takes a place in its issue's class, in the queue WakeQueue
+	// names for the claim, and runs when the pacer lets that place out. A waiting place has drawn
+	// no token, so a wake that leaves its place before its turn gives that turn to the wake behind
+	// it. nil is the pacing off — every launch runs as it is raised — which is this package's
+	// convention for a collaborator a deployment does not have, as Secrets and PhaseHolds are: the
+	// daemon builds one pacer over the one limiter all its lanes draw from and hands it here, and
+	// this package reads no configuration (openSupervision in internal/daemon).
 	Pacer *wakepace.Pacer
 	// Interval is what one wake of the pacer's limiter costs (wakepace.Limiter.Interval), taken
 	// from that same limiter: a launch whose caller took its place and that reaches the gate less
@@ -240,12 +240,12 @@ type wake struct {
 	park *podHold
 }
 
-// reserveWake is the wake gate: it takes this wake a place in the pacing's queue its claim's class
-// names (placeFor, WakeQueue) and, when the pacer does not let that place out at once, parks the
-// wake on the machine until it does (waitOnMachine, wakeNow) and returns with the caller's work
-// left to that let-out. A wake whose place the pacer lets out at once runs that work here, having
-// written the line it writes as it goes (wakeRan). A launch whose caller took its place already
-// (carried) is decided by the rule RequestSpawn.Place states (placeFor).
+// reserveWake is the wake gate: it takes this wake a place in the queue WakeQueue names for the
+// claim, in its issue's class (placeFor), and, when the pacer does not let that place out at once,
+// parks the wake on the machine until it does (waitOnMachine, wakeNow) and returns with the
+// caller's work left to that let-out. A wake whose place the pacer lets out at once runs that work
+// here, having written the line it writes as it goes (wakeRan). A launch whose caller took its
+// place already (carried) is decided by the rule RequestSpawn.Place states (placeFor).
 //
 // A claim that records no process when the gate holds it — a spawn from queued, a rule resume
 // from suspended, a retry from failed or retired, a process already retired by the decision that
