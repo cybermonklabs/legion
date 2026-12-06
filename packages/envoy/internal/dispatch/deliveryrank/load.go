@@ -4,15 +4,13 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// MaxCandidates is the combined number of returned, starting and holding keys a caller may ask for.
+// MaxCandidates is the number of keys a caller may ask for: the combined returned, starting and
+// holding keys of a per-project decision, or the issues of an order across projects.
 const MaxCandidates = 2000
 
 const maxClosure = 5000
@@ -33,17 +31,16 @@ type Unread struct {
 
 // Loaded holds the inputs of one decision. When Unread is set, it holds no ranking inputs.
 type Loaded struct {
-	Setting Setting
-	Unread  *Unread
+	Unread *Unread
 
-	candidates   map[string]Candidate
+	ranked       map[string]Ranked
 	readSet      ReadSet
 	hiddenInputs bool
 }
 
-// Load reads the ranking inputs for the exact returned, starting and holding keys. The
-// caller opens tx with pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}.
-// The caller also validates the key syntax, uniqueness and MaxCandidates. A nil
+// Load reads the ranking inputs for the exact returned, starting and holding keys of one
+// project. The caller opens tx with pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode:
+// pgx.ReadOnly}. The caller also validates the key syntax, uniqueness and MaxCandidates. A nil
 // visibility rule covers only public projects. Hidden inputs still affect rank.
 func Load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, visible func(project string, private bool) bool) (Loaded, error) {
 	return load(ctx, tx, project, returned, starting, holding, visible, maxClosure)
@@ -65,14 +62,13 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 		}
 	}
 	var found int
-	var setting string
 	var private bool
 	var seq int64
 	err := tx.QueryRow(ctx, `
-		select `+SettingColumn+`, p.visibility = 'private', p.last_seq,
+		select p.visibility = 'private', p.last_seq,
 		       (select count(*) from issues i where i.project_key = p.key and i.key = any($2))
 		from projects p where p.key = $1
-	`, project, keys).Scan(&setting, &private, &seq, &found)
+	`, project, keys).Scan(&private, &seq, &found)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Loaded{}, readFailure(ctx, "read delivery rank candidates", err)
 	}
@@ -82,17 +78,66 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 	if found != len(keys) {
 		return unread(RankInputMissing, "one or more requested issues were not found in the requested project"), nil
 	}
-	mode, err := ParseSetting(setting)
-	if err != nil {
-		return Loaded{}, readFailure(ctx, "read the delivery rank setting", err)
-	}
-	data := Loaded{
-		Setting: mode,
-		readSet: ReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}},
-	}
+	data := newLoaded()
 	if data.sees(project, private, visible) {
 		data.readSet.Projects[project] = seq
 	}
+	return data.rank(ctx, tx, keys, visible, closureLimit)
+}
+
+// LoadAcross reads the ranking inputs for exact keys of any projects, with the bounds and the
+// snapshot rules of Load. The caller validates the key syntax, uniqueness and MaxCandidates. A key
+// of a project the visibility rule does not cover answers exactly as a key no issue holds, so the
+// answer tells neither apart. Hidden inputs of the dependency closure still affect rank.
+func LoadAcross(ctx context.Context, tx pgx.Tx, keys []string, visible func(project string, private bool) bool) (Loaded, error) {
+	return loadAcross(ctx, tx, keys, visible, maxClosure)
+}
+
+func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool, closureLimit int) (Loaded, error) {
+	if len(keys) > MaxCandidates {
+		return Loaded{}, ErrTooManyCandidates
+	}
+	rows, err := tx.Query(ctx, `
+		select p.key, p.visibility = 'private', count(*)
+		from issues i join projects p on p.key = i.project_key
+		where i.key = any($1)
+		group by p.key
+	`, keys)
+	if err != nil {
+		return Loaded{}, readFailure(ctx, "read delivery rank candidates", err)
+	}
+	defer rows.Close()
+	var found int
+	for rows.Next() {
+		var project string
+		var private bool
+		var count int
+		if err := rows.Scan(&project, &private, &count); err != nil {
+			return Loaded{}, readFailure(ctx, "scan delivery rank candidates", err)
+		}
+		if covers(project, private, visible) {
+			found += count
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return Loaded{}, readFailure(ctx, "read delivery rank candidates", err)
+	}
+	if found != len(keys) {
+		return unread(RankInputMissing, "one or more requested issues were not found"), nil
+	}
+	return newLoaded().rank(ctx, tx, keys, visible, closureLimit)
+}
+
+func newLoaded() Loaded {
+	return Loaded{readSet: ReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}}}
+}
+
+func unread(code, reason string) Loaded {
+	return Loaded{Unread: &Unread{Code: code, Reason: reason}}
+}
+
+// rank reads the unfinished dependency closure of keys and each key's own and effective rank.
+func (data Loaded) rank(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool, closureLimit int) (Loaded, error) {
 	if len(keys) == 0 {
 		return data, nil
 	}
@@ -103,26 +148,19 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 	if refusal != nil {
 		return Loaded{Unread: refusal}, nil
 	}
-	inputs, refusal, err := data.readInputs(ctx, tx, append(keys, closure...), visible)
+	inputs, err := data.readInputs(ctx, tx, slices.Concat(keys, closure), visible)
 	if err != nil {
 		return Loaded{}, err
 	}
-	if refusal != nil {
-		return Loaded{Unread: refusal}, nil
-	}
-	data.candidates = make(map[string]Candidate, len(keys))
+	data.ranked = make(map[string]Ranked, len(keys))
 	for _, key := range keys {
-		issue := inputs[key]
-		if !issue.resolve() {
+		input := inputs[key]
+		if !input.resolve() {
 			return unread(RankBound, "the delivery rank dependency closure contains a cycle"), nil
 		}
-		data.candidates[key] = Candidate{Base: issue.base, Effective: issue.effective}
+		data.ranked[key] = Ranked{Own: input.base, Effective: input.effective}
 	}
 	return data, nil
-}
-
-func unread(code, reason string) Loaded {
-	return Loaded{Unread: &Unread{Code: code, Reason: reason}}
 }
 
 // readClosure follows unfinished dependents from the candidates. It counts a
@@ -151,56 +189,37 @@ func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, limit int)
 	return closure, nil, nil
 }
 
-var rankInputs = `
-	with recursive subjects as (select distinct unnest($1::text[]) as key), ` + refs.IssuePriorityTermsOver("subjects", "priority_resolved") + `,
-	unfinished_priority as (
-		select start from priority_resolved_chain
-		where depth = $2 and priority is null and parent_key is not null
-	),
+// rankInputs reads each subject's own rank, its sequences and its project's, and, for an
+// unfinished subject, the subjects it is blocked by.
+const rankInputs = `
+	with subjects as (select distinct unnest($1::text[]) as key),
 	prerequisites as (
 		select l.issue_key, array_agg(l.target_key) as keys
 		from subjects s join issue_links l on l.issue_key = s.key and l.kind = 'blocked_by'
 		join subjects t on t.key = l.target_key
 		group by l.issue_key
 	)
-	select i.key, p.key, ` + SettingColumn + `, p.visibility = 'private',
-	       p.last_seq, ` + refs.IssuePriorityResolved + `, i.rank, i.status, i.last_seq,
-	       source.key, source.project_key, source.last_seq, coalesce(source_project.visibility = 'private', false),
-	       unfinished_priority.start is not null, coalesce(prerequisites.keys, '{}')
+	select i.key, p.key, p.visibility = 'private', p.last_seq, i.rank, i.created_at, i.status, i.last_seq,
+	       coalesce(prerequisites.keys, '{}')
 	from subjects s join issues i on i.key = s.key join projects p on p.key = i.project_key
-	` + refs.IssuePriorityJoin + `
-	left join unfinished_priority on unfinished_priority.start = i.key
-	left join prerequisites on prerequisites.issue_key = i.key and i.status <> 'done'
-	left join issues source on source.key = ` + refs.IssuePrioritySource + `
-	left join projects source_project on source_project.key = source.project_key`
+	left join prerequisites on prerequisites.issue_key = i.key and i.status <> 'done'`
 
-func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool) (map[string]*rankInput, *Unread, error) {
-	rows, err := tx.Query(ctx, rankInputs, keys, refs.IssueDepthCap)
+func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool) (map[string]*rankInput, error) {
+	rows, err := tx.Query(ctx, rankInputs, keys)
 	if err != nil {
-		return nil, nil, readFailure(ctx, "read delivery rank inputs", err)
+		return nil, readFailure(ctx, "read delivery rank inputs", err)
 	}
 	defer rows.Close()
 	inputs := make(map[string]*rankInput, len(keys))
 	links := make(map[string][]string)
 	for rows.Next() {
 		var input rankInput
-		var setting string
-		var private, sourcePrivate, priorityTooDeep bool
+		var private bool
 		var projectSeq, issueSeq int64
-		var sourceKey, sourceProject *string
-		var sourceSeq *int64
 		var prerequisites []string
-		if err := rows.Scan(&input.base.Issue, &input.base.Project, &setting, &private,
-			&projectSeq, &input.base.Priority, &input.base.Board, &input.status, &issueSeq,
-			&sourceKey, &sourceProject, &sourceSeq, &sourcePrivate, &priorityTooDeep, &prerequisites); err != nil {
-			return nil, nil, readFailure(ctx, "scan delivery rank inputs", err)
-		}
-		if priorityTooDeep {
-			return nil, &Unread{Code: RankBound, Reason: "a priority source exceeds the delivery rank depth limit"}, nil
-		}
-		input.base.Setting, err = ParseSetting(setting)
-		if err != nil {
-			return nil, nil, readFailure(ctx, "read a delivery rank input setting", err)
+		if err := rows.Scan(&input.base.Issue, &input.base.Project, &private, &projectSeq,
+			&input.base.Board, &input.base.CreatedAt, &input.status, &issueSeq, &prerequisites); err != nil {
+			return nil, readFailure(ctx, "scan delivery rank inputs", err)
 		}
 		inputs[input.base.Issue] = &input
 		if len(prerequisites) != 0 {
@@ -210,12 +229,9 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, vi
 			data.readSet.Issues[input.base.Issue] = issueSeq
 			data.readSet.Projects[input.base.Project] = projectSeq
 		}
-		if sourceKey != nil && data.sees(*sourceProject, sourcePrivate, visible) {
-			data.readSet.Issues[*sourceKey] = *sourceSeq
-		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, readFailure(ctx, "read delivery rank inputs", err)
+		return nil, readFailure(ctx, "read delivery rank inputs", err)
 	}
 	for dependent, prerequisites := range links {
 		for _, key := range prerequisites {
@@ -224,15 +240,22 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, vi
 			}
 		}
 	}
-	return inputs, nil, nil
+	return inputs, nil
 }
 
+// sees reports whether the visibility rule covers an input of project, and records a hidden
+// input when it does not.
 func (data *Loaded) sees(project string, private bool, visible func(string, bool) bool) bool {
-	if private && (visible == nil || !visible(project, private)) {
-		data.hiddenInputs = true
-		return false
+	if covers(project, private, visible) {
+		return true
 	}
-	return true
+	data.hiddenInputs = true
+	return false
+}
+
+// covers is the visibility rule: a nil rule covers only public projects.
+func covers(project string, private bool, visible func(string, bool) bool) bool {
+	return !private || (visible != nil && visible(project, private))
 }
 
 // A driver error can contain data from a hidden row. Never pass it to the caller.
@@ -247,33 +270,31 @@ func readFailure(ctx context.Context, operation string, cause error) error {
 type rankInput struct {
 	base      Base
 	status    string
-	lenders   []*rankInput
-	effective Effective
+	lenders   []*rankInput // The unfinished issues blocked by this one.
+	effective Base
+	resolved  bool
 	visiting  bool // Reaching an issue still being resolved means there is a cycle.
 }
 
+// resolve sets the effective rank: the highest of the input's own rank and each lender's
+// effective rank, so a rank passes through every unfinished link of a chain.
 func (input *rankInput) resolve() bool {
+	if input.resolved {
+		return true
+	}
 	if input.visiting {
 		return false
 	}
-	if input.effective != nil {
-		return true
-	}
-	if len(input.lenders) == 0 {
-		input.effective = Effective{input.base}
-		return true
-	}
 	input.visiting = true
-	ranks := map[string]Base{input.base.Issue: input.base}
+	effective := input.base
 	for _, lender := range input.lenders {
 		if !lender.resolve() {
 			return false
 		}
-		for _, rank := range lender.effective {
-			ranks[rank.Issue] = rank
+		if Compare(lender.effective, effective) == Higher {
+			effective = lender.effective
 		}
 	}
-	input.effective = Normalize(slices.Collect(maps.Values(ranks)))
-	input.visiting = false
+	input.effective, input.resolved, input.visiting = effective, true, false
 	return true
 }

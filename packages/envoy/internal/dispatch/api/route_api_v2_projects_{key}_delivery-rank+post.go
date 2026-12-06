@@ -19,7 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Auth: authAny,
 		Resource: "delivery-rank", Kind: kindComputation,
 		NoRequestKey: true,
-		Description:  fmt.Sprintf("Read the delivery rank of up to %d entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. Within a band, returned keys keep their request order and precede starting keys. first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.", deliveryrank.MaxCandidates),
+		Description:  fmt.Sprintf("Read the delivery rank of up to %d entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. rank_order is always board_rank_alone, and a line that holds a key is one band, all: its returned keys in their request order, then its starting keys in rank order. "+deliveryRankRule+" first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.", deliveryrank.MaxCandidates),
 		Handler:      s.postDeliveryRank,
 		Body:         requestBody{Kind: bodyJSON, Type: deliveryRankRequest{}},
 		Shape: routeShape{Status: http.StatusOK, Response: deliveryRankDecision{},
@@ -39,9 +39,24 @@ type deliveryRankRequest struct {
 	Waiting  []string `json:"waiting,omitempty" nullable:"false"`
 }
 
+// deliveryRankRule is how both delivery rank routes describe the rank they order by.
+const deliveryRankRule = "An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks."
+
+// deliveryRankVisibility is the rule both delivery rank routes read an input by: a caller whose
+// credential names one project sees each public project and each private project
+// access.CredentialCovers covers, as the write checks decide it, and every other caller every
+// project. An input it does not see still affects rank.
+func deliveryRankVisibility(caller string, scoped bool) func(project string, private bool) bool {
+	if !scoped {
+		return func(string, bool) bool { return true }
+	}
+	credential := access.Credential{Listed: []string{caller}}
+	return func(project string, private bool) bool { return access.CredentialCovers(credential, project, private) }
+}
+
 type deliveryRankDecision struct {
 	Project      string                     `json:"project"`
-	Setting      deliveryrank.Setting       `json:"rank_order" enum:"priority_first,board_rank_alone"`
+	Setting      deliveryrank.Setting       `json:"rank_order" enum:"board_rank_alone"`
 	Bands        []deliveryrank.BandEntries `json:"bands" nullable:"false"`
 	First        *string                    `json:"first"`
 	Holders      []deliveryrank.Holder      `json:"holders" nullable:"false"`
@@ -109,10 +124,7 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	credential := access.Credential{Listed: []string{caller}}
-	loaded, err := deliveryrank.Load(ctx, tx, key, request.Returned, request.Starting, request.Holding, func(project string, private bool) bool {
-		return !scoped || access.CredentialCovers(credential, project, private)
-	})
+	loaded, err := deliveryrank.Load(ctx, tx, key, request.Returned, request.Starting, request.Holding, deliveryRankVisibility(caller, scoped))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

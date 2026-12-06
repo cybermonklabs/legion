@@ -1,8 +1,10 @@
 package deliveryrank
 
+import "slices"
+
 // BandEntries gives the two ordered parts of a non-empty band.
 type BandEntries struct {
-	Band     Band     `json:"band" enum:"P0,P1,P2,P3,none,all"`
+	Band     Band     `json:"band" enum:"all"`
 	Returned []string `json:"returned" nullable:"false"`
 	Starting []string `json:"starting" nullable:"false"`
 }
@@ -13,7 +15,7 @@ type Holder struct {
 	BelowFirst bool   `json:"below_first"`
 }
 
-// ReadSet records the sequences read for visible issues and project settings.
+// ReadSet records the sequences read for visible issues and projects.
 type ReadSet struct {
 	Issues   map[string]int64 `json:"issues" nullable:"false"`
 	Projects map[string]int64 `json:"projects" nullable:"false"`
@@ -32,48 +34,29 @@ type Answer struct {
 	Unread       *Unread
 }
 
-// BuildAnswer assembles the parts for the exact project and key lists of a load, under the
-// setting the load read. waiting is the keys of returned and starting that wait for a slot.
-// First is the first of them in the resulting line, and a holder is below it only when First's
-// effective rank is Above the holder's. The answer grows with the request: one entry per key.
+// BuildAnswer assembles the parts for the exact project and key lists of a load. The line is one
+// band, All, when it holds a key: its returned keys in the order sent, then its starting keys in
+// rank order (CompareRanked). waiting is the keys of returned and starting that wait for a slot.
+// First is the first of them in the line, and a holder is below it only when First ranks above
+// the holder. The answer grows with the request: one entry per key.
 func BuildAnswer(project string, returned, starting, holding, waiting []string, loaded Loaded) Answer {
 	if loaded.Unread != nil {
 		return Answer{Project: project, Unread: loaded.Unread}
 	}
-	setting := loaded.Setting
 	answer := Answer{
-		Project: project, Setting: setting, Bands: []BandEntries{},
+		Project: project, Setting: BoardRankAlone, Bands: []BandEntries{},
 		Holders: make([]Holder, 0, len(holding)),
 		ReadSet: loaded.readSet, HiddenInputs: loaded.hiddenInputs,
 	}
-	var buckets [len(orderedBands)]struct {
-		returned []string
-		starting []Candidate
-	}
-	for _, key := range returned {
-		index := bandIndex(setting, loaded.candidates[key].Effective)
-		buckets[index].returned = append(buckets[index].returned, key)
-	}
-	for _, key := range starting {
-		candidate := loaded.candidates[key]
-		index := bandIndex(setting, candidate.Effective)
-		buckets[index].starting = append(buckets[index].starting, candidate)
-	}
-	for i, label := range orderedBands {
-		bucket := buckets[i]
-		if len(bucket.returned)+len(bucket.starting) == 0 {
-			continue
+	if len(returned)+len(starting) != 0 {
+		if returned == nil {
+			returned = []string{}
 		}
-		if bucket.returned == nil {
-			bucket.returned = []string{}
-		}
-		answer.Bands = append(answer.Bands, BandEntries{
-			Band: label, Returned: bucket.returned, Starting: StartOrder(bucket.starting),
-		})
+		answer.Bands = append(answer.Bands, BandEntries{Band: All, Returned: returned, Starting: loaded.inRankOrder(starting)})
 	}
 	answer.First = firstWaiting(answer.Bands, waiting)
 	for _, key := range holding {
-		below := answer.First != "" && Above(loaded.candidates[answer.First].Effective, loaded.candidates[key].Effective)
+		below := answer.First != "" && CompareRanked(loaded.ranked[answer.First], loaded.ranked[key]) == Higher
 		answer.Holders = append(answer.Holders, Holder{Issue: key, BelowFirst: below})
 	}
 	return answer
@@ -99,4 +82,50 @@ func firstWaiting(bands []BandEntries, waiting []string) string {
 		}
 	}
 	return ""
+}
+
+// inRankOrder is keys, each a key the load ranked, highest first by CompareRanked.
+func (data Loaded) inRankOrder(keys []string) []string {
+	ordered := slices.Clone(keys)
+	if ordered == nil {
+		ordered = []string{}
+	}
+	slices.SortFunc(ordered, func(a, b string) int { return int(CompareRanked(data.ranked[a], data.ranked[b])) })
+	return ordered
+}
+
+// OrderEntry is one issue of an order across projects.
+type OrderEntry struct {
+	Issue string `json:"issue"`
+	// Inherits is true when the issue's effective rank is another issue's own rank.
+	Inherits bool `json:"inherits"`
+	// RankSource names the issue whose own rank is the effective rank, where the issue inherits
+	// it and the caller can read that issue; it is left out otherwise.
+	RankSource string `json:"rank_source,omitempty"`
+}
+
+// Across holds the order of exact keys of any projects or an unread result, never both.
+type Across struct {
+	Order        []OrderEntry
+	HiddenInputs bool
+	Unread       *Unread
+}
+
+// BuildAcross orders the exact keys of a LoadAcross by CompareRanked, highest first. It names a
+// rank's source only where the caller can read it: an issue of a project the load's visibility
+// rule does not cover is no key of the answer.
+func BuildAcross(keys []string, loaded Loaded) Across {
+	if loaded.Unread != nil {
+		return Across{Unread: loaded.Unread}
+	}
+	order := make([]OrderEntry, 0, len(keys))
+	for _, key := range loaded.inRankOrder(keys) {
+		ranked := loaded.ranked[key]
+		entry := OrderEntry{Issue: key, Inherits: ranked.Inherits()}
+		if _, visible := loaded.readSet.Issues[ranked.Effective.Issue]; entry.Inherits && visible {
+			entry.RankSource = ranked.Effective.Issue
+		}
+		order = append(order, entry)
+	}
+	return Across{Order: order, HiddenInputs: loaded.hiddenInputs}
 }

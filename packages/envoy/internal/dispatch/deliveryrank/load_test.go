@@ -2,63 +2,60 @@ package deliveryrank
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
+// TestLoad reads a chain of CORE whose link to the done CORE-4 ends it, and two CORE issues that
+// an issue of another project, public and private, is blocked by. The priorities and the stored
+// rank_order setting would order the line the other way round; neither orders it.
 func TestLoad(t *testing.T) {
 	db := storetest.Open(t)
 	seed(t, db, `
-		insert into projects (key, name, default_assignee, visibility, last_seq) values
-		  ('CORE', 'Core', 'alice', 'public', 50), ('PUB', 'Public', 'alice', 'public', 60),
-		  ('PRIV', 'Private', 'alice', 'private', 70);
+		insert into projects (key, name, default_assignee, visibility, last_seq, rank_order) values
+		  ('CORE', 'Core', 'alice', 'public', 50, 'priority_first'), ('PUB', 'Public', 'alice', 'public', 60, null),
+		  ('PRIV', 'Private', 'alice', 'private', 70, null);
 		insert into issues (key, project_key, number, title, created_by, rank, priority, status, closed_at, last_seq) values
-		  ('CORE-1', 'CORE', 1, 'prerequisite', '{"kind":"user","id":"alice"}', 'a', 3, 'todo', null, 11),
-		  ('CORE-2', 'CORE', 2, 'middle', '{"kind":"user","id":"alice"}', 'b', 2, 'todo', null, 12),
-		  ('CORE-3', 'CORE', 3, 'highest unfinished lender', '{"kind":"user","id":"alice"}', 'c', 1, 'todo', null, 13),
-		  ('CORE-4', 'CORE', 4, 'done lender', '{"kind":"user","id":"alice"}', 'd', 0, 'done', now(), 14),
-		  ('CORE-5', 'CORE', 5, 'beyond the done lender', '{"kind":"user","id":"alice"}', 'e', 0, 'todo', null, 15),
-		  ('CORE-6', 'CORE', 6, 'public borrower', '{"kind":"user","id":"alice"}', 'f', 3, 'todo', null, 16),
-		  ('CORE-7', 'CORE', 7, 'private borrower', '{"kind":"user","id":"alice"}', 'g', 3, 'todo', null, 17),
-		  ('PUB-1', 'PUB', 1, 'public lender', '{"kind":"user","id":"alice"}', 'a', null, 'todo', null, 31),
-		  ('PUB-2', 'PUB', 2, 'public priority source', '{"kind":"user","id":"alice"}', 'b', 1, 'todo', null, 32),
-		  ('CORE-8', 'CORE', 8, 'inherits private priority', '{"kind":"user","id":"alice"}', 'h', null, 'todo', null, 18),
-		  ('PRIV-1', 'PRIV', 1, 'private lender', '{"kind":"user","id":"alice"}', 'a', 0, 'todo', null, 41);
-		update issues set parent_key = 'PUB-2' where key = 'PUB-1';
-		update issues set parent_key = 'PRIV-1' where key = 'CORE-8';
+		  ('CORE-1', 'CORE', 1, 'prerequisite', '{"kind":"user","id":"alice"}', 'k', 0, 'todo', null, 11),
+		  ('CORE-2', 'CORE', 2, 'middle', '{"kind":"user","id":"alice"}', 'j', null, 'todo', null, 12),
+		  ('CORE-3', 'CORE', 3, 'highest unfinished dependent', '{"kind":"user","id":"alice"}', 'c', null, 'todo', null, 13),
+		  ('CORE-4', 'CORE', 4, 'done dependent', '{"kind":"user","id":"alice"}', 'b', null, 'done', now(), 14),
+		  ('CORE-5', 'CORE', 5, 'beyond the done dependent', '{"kind":"user","id":"alice"}', 'a', null, 'todo', null, 15),
+		  ('CORE-6', 'CORE', 6, 'prerequisite of a public issue', '{"kind":"user","id":"alice"}', 'p', 3, 'todo', null, 16),
+		  ('CORE-7', 'CORE', 7, 'prerequisite of a private issue', '{"kind":"user","id":"alice"}', 'q', 0, 'todo', null, 17),
+		  ('PUB-1', 'PUB', 1, 'public dependent', '{"kind":"user","id":"alice"}', 'd', null, 'todo', null, 31),
+		  ('PRIV-1', 'PRIV', 1, 'private dependent', '{"kind":"user","id":"alice"}', 'e', null, 'todo', null, 41);
 		insert into issue_links (issue_key, kind, target_key) values
 		  ('CORE-2', 'blocked_by', 'CORE-1'), ('CORE-3', 'blocked_by', 'CORE-2'),
 		  ('CORE-4', 'blocked_by', 'CORE-3'), ('CORE-5', 'blocked_by', 'CORE-4'),
 		  ('PUB-1', 'blocked_by', 'CORE-6'), ('PRIV-1', 'blocked_by', 'CORE-7');
 	`)
 	for _, tc := range []struct {
-		name, key string
-		visible   func(string, bool) bool
-		band      Band
-		readSet   ReadSet
-		hidden    bool
+		name, key, source string
+		visible           func(string, bool) bool
+		readSet           ReadSet
+		hidden            bool
 	}{
-		{"two unfinished links, stops at done", "CORE-1", nil, P1,
+		{"two unfinished links, stops at done", "CORE-1", "CORE-3", nil,
 			ReadSet{map[string]int64{"CORE-1": 11, "CORE-2": 12, "CORE-3": 13}, map[string]int64{"CORE": 50}}, false},
-		{"public lender and its priority source", "CORE-6", nil, P1,
-			ReadSet{map[string]int64{"CORE-6": 16, "PUB-1": 31, "PUB-2": 32}, map[string]int64{"CORE": 50, "PUB": 60}}, false},
-		{"hidden private lender still raises band", "CORE-7", func(project string, private bool) bool { return project == "CORE" || !private }, P0,
+		{"public dependent of another project", "CORE-6", "PUB-1", nil,
+			ReadSet{map[string]int64{"CORE-6": 16, "PUB-1": 31}, map[string]int64{"CORE": 50, "PUB": 60}}, false},
+		{"hidden private dependent still lends its rank", "CORE-7", "PRIV-1", func(project string, private bool) bool { return project == "CORE" || !private },
 			ReadSet{map[string]int64{"CORE-7": 17}, map[string]int64{"CORE": 50}}, true},
-		{"covered private lender is visible", "CORE-7", func(project string, private bool) bool { return project == "PRIV" && private }, P0,
+		{"covered private dependent is visible", "CORE-7", "PRIV-1", func(project string, private bool) bool { return project == "PRIV" && private },
 			ReadSet{map[string]int64{"CORE-7": 17, "PRIV-1": 41}, map[string]int64{"CORE": 50, "PRIV": 70}}, false},
-		{"hidden priority source still raises band", "CORE-8", nil, P0,
-			ReadSet{map[string]int64{"CORE-8": 18}, map[string]int64{"CORE": 50}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			starting := []string{tc.key}
@@ -66,15 +63,33 @@ func TestLoad(t *testing.T) {
 			if err != nil || loaded.Unread != nil {
 				t.Fatalf("Load: unread = %+v, error = %v", loaded.Unread, err)
 			}
+			if got := loaded.ranked[tc.key]; got.Own.Issue != tc.key || got.Effective.Issue != tc.source {
+				t.Fatalf("%s ranks %+v, want its own rank and the effective rank of %s", tc.key, got, tc.source)
+			}
 			answer := BuildAnswer("CORE", nil, starting, nil, nil, loaded)
-			if answer.Setting != PriorityFirst || len(answer.Bands) != 1 || answer.Bands[0].Band != tc.band {
-				t.Fatalf("got setting %q and bands %v, want priority_first and %q", answer.Setting, answer.Bands, tc.band)
+			if answer.Setting != BoardRankAlone || !reflect.DeepEqual(answer.Bands, []BandEntries{{All, []string{}, starting}}) {
+				t.Fatalf("got setting %q and bands %v, want board_rank_alone and the one band all", answer.Setting, answer.Bands)
 			}
 			if !maps.Equal(answer.ReadSet.Issues, tc.readSet.Issues) || !maps.Equal(answer.ReadSet.Projects, tc.readSet.Projects) || answer.HiddenInputs != tc.hidden {
 				t.Fatalf("read set = %+v, hidden = %v, want %+v, hidden = %v", answer.ReadSet, answer.HiddenInputs, tc.readSet, tc.hidden)
 			}
 		})
 	}
+	t.Run("neither priority nor the stored setting orders the line", func(t *testing.T) {
+		// CORE-7 is P0 and CORE-6 P3, and CORE's stored setting is priority_first. CORE-6 inherits
+		// PUB-1's place d, above the place e that CORE-7 inherits from PRIV-1.
+		starting, holding := []string{"CORE-7", "CORE-6"}, []string{"CORE-7"}
+		loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, holding, nil)
+		if err != nil || loaded.Unread != nil {
+			t.Fatalf("Load: unread = %+v, error = %v", loaded.Unread, err)
+		}
+		answer := BuildAnswer("CORE", nil, starting, holding, []string{"CORE-6"}, loaded)
+		want := []BandEntries{{All, []string{}, []string{"CORE-6", "CORE-7"}}}
+		if answer.Setting != BoardRankAlone || !reflect.DeepEqual(answer.Bands, want) || answer.First != "CORE-6" ||
+			!reflect.DeepEqual(answer.Holders, []Holder{{Issue: "CORE-7", BelowFirst: true}}) {
+			t.Fatalf("answer %+v, want board_rank_alone, bands %+v and the P0 holder below CORE-6", answer, want)
+		}
+	})
 	t.Run("wrong project and absent key", func(t *testing.T) {
 		returned, starting := []string{"PUB-1", "CORE-1"}, []string{"CORE-999"}
 		loaded, err := Load(t.Context(), snapshot(t, db), "CORE", returned, starting, nil, nil)
@@ -85,25 +100,6 @@ func TestLoad(t *testing.T) {
 		assertUnread(t, answer, RankInputMissing)
 		if want := "one or more requested issues were not found in the requested project"; answer.Unread.Reason != want {
 			t.Fatalf("unread reason = %q, want %q", answer.Unread.Reason, want)
-		}
-	})
-	t.Run("waiter has no order against holder with an incomparable lender", func(t *testing.T) {
-		seed(t, db, `update projects set rank_order = 'board_rank_alone' where key = 'PRIV'`)
-		defer seed(t, db, `update projects set rank_order = null where key = 'PRIV'`)
-		starting, holding := []string{"CORE-3"}, []string{"CORE-7"}
-		loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, holding, nil)
-		if err != nil || loaded.Unread != nil {
-			t.Fatalf("Load: unread = %+v, error = %v", loaded.Unread, err)
-		}
-		waiter, holder := loaded.candidates["CORE-3"].Effective, loaded.candidates["CORE-7"].Effective
-		if Above(waiter, holder) || Above(holder, waiter) {
-			t.Fatalf("the waiter and holder must be incomparable: waiter %+v, holder %+v", waiter, holder)
-		}
-		answer := BuildAnswer("CORE", nil, starting, holding, starting, loaded)
-		if answer.First != "CORE-3" || len(answer.Holders) != 1 || answer.Holders[0].Issue != "CORE-7" || answer.Holders[0].BelowFirst ||
-			!answer.HiddenInputs || !maps.Equal(answer.ReadSet.Issues, map[string]int64{"CORE-3": 13, "CORE-7": 17}) ||
-			!maps.Equal(answer.ReadSet.Projects, map[string]int64{"CORE": 50}) {
-			t.Fatalf("want the waiter first and one incomparable holder not below it, with its private lender hidden: %+v", answer)
 		}
 	})
 	t.Run("closure counts unique issues and refuses above limit", func(t *testing.T) {
@@ -120,71 +116,154 @@ func TestLoad(t *testing.T) {
 		}
 		assertUnread(t, BuildAnswer("CORE", nil, nil, holding, nil, pastLimit), RankBound)
 	})
-	t.Run("setting comes from the snapshot", func(t *testing.T) {
-		tx := snapshot(t, db)
-		starting := []string{"CORE-7"}
-		read := func(tx pgx.Tx, setting Setting, band Band) {
-			t.Helper()
-			loaded, err := Load(t.Context(), tx, "CORE", nil, starting, nil, nil)
+}
+
+// TestLoadAcross reads issues of the projects AA, BB and CC and of the private project HH. In the
+// one board order AA-1 sits between BB-1 and BB-2. AA-2 and BB-3 share one board rank string, and
+// BB-3 was made first, though AA-2's key sorts first. BB-4, at the top, is blocked by AA-3, which is
+// blocked by CC-1, which is blocked by AA-4, three links down. BB-5 is blocked by the done AA-5,
+// which is blocked by CC-2. HH-1 is blocked by BB-7.
+func TestLoadAcross(t *testing.T) {
+	db := storetest.Open(t)
+	seed(t, db, `
+		insert into projects (key, name, default_assignee, visibility, last_seq) values
+		  ('AA', 'A', 'alice', 'public', 1), ('BB', 'B', 'alice', 'public', 2), ('CC', 'C', 'alice', 'public', 3),
+		  ('HH', 'Hidden', 'alice', 'private', 800004123);
+		insert into issues (key, project_key, number, title, created_by, rank, status, closed_at, created_at, last_seq) values
+		  ('AA-1', 'AA', 1, 'a1', '{"kind":"user","id":"alice"}', 'm', 'todo', null, '2026-12-01T09:00:00Z', 1),
+		  ('BB-1', 'BB', 1, 'b1', '{"kind":"user","id":"alice"}', 'f', 'todo', null, '2026-12-01T09:00:00Z', 1),
+		  ('BB-2', 'BB', 2, 'b2', '{"kind":"user","id":"alice"}', 't', 'todo', null, '2026-12-01T09:00:00Z', 1),
+		  ('AA-2', 'AA', 2, 'a2', '{"kind":"user","id":"alice"}', 'q', 'todo', null, '2026-12-01T09:05:00Z', 1),
+		  ('BB-3', 'BB', 3, 'b3', '{"kind":"user","id":"alice"}', 'q', 'todo', null, '2026-12-01T09:01:00Z', 1),
+		  ('BB-4', 'BB', 4, 'top', '{"kind":"user","id":"alice"}', 'a', 'todo', null, '2026-12-01T09:00:00Z', 1),
+		  ('AA-3', 'AA', 3, 'one link down', '{"kind":"user","id":"alice"}', 'x', 'todo', null, '2026-12-01T09:00:00Z', 1),
+		  ('CC-1', 'CC', 1, 'two links down', '{"kind":"user","id":"alice"}', 'y', 'todo', null, '2026-12-01T09:00:00Z', 1),
+		  ('AA-4', 'AA', 4, 'three links down', '{"kind":"user","id":"alice"}', 'z', 'todo', null, '2026-12-01T09:00:00Z', 1),
+		  ('BB-5', 'BB', 5, 'top of a broken chain', '{"kind":"user","id":"alice"}', 'b', 'todo', null, '2026-12-01T09:00:00Z', 1),
+		  ('AA-5', 'AA', 5, 'done link end', '{"kind":"user","id":"alice"}', 'v', 'done', now(), '2026-12-01T09:00:00Z', 1),
+		  ('CC-2', 'CC', 2, 'beyond the done link end', '{"kind":"user","id":"alice"}', 'w', 'todo', null, '2026-12-01T09:00:00Z', 1),
+		  ('BB-7', 'BB', 7, 'prerequisite of a hidden issue', '{"kind":"user","id":"alice"}', 'u', 'todo', null, '2026-12-01T09:00:00Z', 1),
+		  ('HH-1', 'HH', 1, 'Hidden dependent', '{"kind":"user","id":"alice"}', 'c', 'todo', null, '2026-12-01T09:00:00Z', 800005123);
+		insert into issue_links (issue_key, kind, target_key) values
+		  ('BB-4', 'blocked_by', 'AA-3'), ('AA-3', 'blocked_by', 'CC-1'), ('CC-1', 'blocked_by', 'AA-4'),
+		  ('BB-5', 'blocked_by', 'AA-5'), ('AA-5', 'blocked_by', 'CC-2'), ('HH-1', 'blocked_by', 'BB-7');
+	`)
+	coversHH := func(project string, private bool) bool { return project == "HH" }
+	for _, tc := range []struct {
+		name    string
+		keys    []string
+		visible func(string, bool) bool
+		want    Across
+	}{
+		{"one order across projects", []string{"AA-1", "BB-2", "BB-1"}, nil,
+			Across{Order: []OrderEntry{{Issue: "BB-1"}, {Issue: "AA-1"}, {Issue: "BB-2"}}}},
+		{"one board rank string, earlier creation first whatever the keys", []string{"AA-2", "BB-3"}, nil,
+			Across{Order: []OrderEntry{{Issue: "BB-3"}, {Issue: "AA-2"}}}},
+		{"three links down inherits the top's rank across projects", []string{"BB-1", "AA-4", "CC-1"}, nil,
+			Across{Order: []OrderEntry{{Issue: "CC-1", Inherits: true, RankSource: "BB-4"}, {Issue: "AA-4", Inherits: true, RankSource: "BB-4"}, {Issue: "BB-1"}}}},
+		{"a done link end breaks inheritance", []string{"CC-2", "AA-1"}, nil,
+			Across{Order: []OrderEntry{{Issue: "AA-1"}, {Issue: "CC-2"}}}},
+		{"a hidden dependent lends its rank and no name", []string{"BB-2", "BB-7", "BB-1"}, nil,
+			Across{Order: []OrderEntry{{Issue: "BB-7", Inherits: true}, {Issue: "BB-1"}, {Issue: "BB-2"}}, HiddenInputs: true}},
+		{"a covered private dependent is named", []string{"BB-2", "BB-7"}, coversHH,
+			Across{Order: []OrderEntry{{Issue: "BB-7", Inherits: true, RankSource: "HH-1"}, {Issue: "BB-2"}}}},
+		{"a covered private issue is read", []string{"HH-1", "BB-1"}, coversHH,
+			Across{Order: []OrderEntry{{Issue: "HH-1"}, {Issue: "BB-1"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loaded, err := LoadAcross(t.Context(), snapshot(t, db), tc.keys, tc.visible)
 			if err != nil || loaded.Unread != nil {
-				t.Fatalf("Load: unread = %+v, error = %v", loaded.Unread, err)
+				t.Fatalf("LoadAcross: unread = %+v, error = %v", loaded.Unread, err)
 			}
-			answer := BuildAnswer("CORE", nil, starting, nil, nil, loaded)
-			if loaded.Setting != setting || len(answer.Bands) != 1 || answer.Bands[0].Band != band {
-				t.Fatalf("got setting %q and bands %v, want %q and %q", loaded.Setting, answer.Bands, setting, band)
+			if got := BuildAcross(tc.keys, loaded); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("BuildAcross = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+	t.Run("the hidden dependent's key and sequences are in no part of the answer", func(t *testing.T) {
+		keys := []string{"BB-7"}
+		loaded, err := LoadAcross(t.Context(), snapshot(t, db), keys, nil)
+		if err != nil || loaded.Unread != nil {
+			t.Fatalf("LoadAcross: unread = %+v, error = %v", loaded.Unread, err)
+		}
+		encoded, err := json.Marshal(BuildAcross(keys, loaded).Order)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, hidden := range []string{"HH", "800004123", "800005123"} {
+			if strings.Contains(string(encoded), hidden) || strings.Contains(string(mustJSON(t, loaded.readSet)), hidden) {
+				t.Fatalf("the answer %s or its read set %+v names %s", encoded, loaded.readSet, hidden)
 			}
 		}
-		read(tx, PriorityFirst, P0)
-		seed(t, db, `update projects set rank_order = 'board_rank_alone' where key = 'CORE'`)
-		read(tx, PriorityFirst, P0)
-		read(snapshot(t, db), BoardRankAlone, All)
+	})
+	t.Run("an issue the caller cannot read answers as one that does not exist", func(t *testing.T) {
+		tx := snapshot(t, db)
+		hidden, err := LoadAcross(t.Context(), tx, []string{"AA-1", "HH-1"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		missing, err := LoadAcross(t.Context(), tx, []string{"AA-1", "NONE-1"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hidden.Unread == nil || hidden.Unread.Code != RankInputMissing || !reflect.DeepEqual(hidden, missing) {
+			t.Fatalf("hidden key: %+v; missing key: %+v; want one %s answer", hidden, missing, RankInputMissing)
+		}
+		if strings.Contains(hidden.Unread.Reason, "HH") || strings.Contains(hidden.Unread.Reason, "NONE") {
+			t.Fatalf("the refusal names a key: %q", hidden.Unread.Reason)
+		}
+	})
+	t.Run("the closure is bounded as the per-project read's", func(t *testing.T) {
+		tx := snapshot(t, db)
+		if atLimit, err := loadAcross(t.Context(), tx, []string{"AA-4"}, nil, 3); err != nil || atLimit.Unread != nil {
+			t.Fatalf("three dependents at a limit of three: unread = %+v, error = %v", atLimit.Unread, err)
+		}
+		pastLimit, err := loadAcross(t.Context(), tx, []string{"AA-4"}, nil, 2)
+		if err != nil || pastLimit.Unread == nil || pastLimit.Unread.Code != RankBound {
+			t.Fatalf("three dependents at a limit of two: unread = %+v, error = %v, want %s", pastLimit.Unread, err, RankBound)
+		}
+		if got := BuildAcross([]string{"AA-4"}, pastLimit); got.Order != nil || got.HiddenInputs || got.Unread != pastLimit.Unread {
+			t.Fatalf("BuildAcross = %+v, want only the unread result", got)
+		}
 	})
 }
 
+// TestLoadLongDependencyPathsAndCycles reads a chain of 40 links, whose last dependent is the
+// highest issue, and the same chain closed into a cycle.
 func TestLoadLongDependencyPathsAndCycles(t *testing.T) {
+	const links = 40
 	db := storetest.Open(t)
 	seed(t, db, `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`)
 	seed(t, db, `
 		insert into issues (key, project_key, number, title, created_by, rank)
-		select 'CORE-' || n, 'CORE', n, 'Chain ' || n, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
-		from generate_series(1, $1::int + 2) n
-	`, refs.IssueDepthCap)
+		select 'CORE-' || n, 'CORE', n, 'Chain ' || n, '{"kind":"user","id":"alice"}', lpad((1000 - n)::text, 8, '0')
+		from generate_series(1, $1::int + 1) n
+	`, links)
 	seed(t, db, `
 		insert into issue_links (issue_key, kind, target_key)
 		select 'CORE-' || (n + 1), 'blocked_by', 'CORE-' || n
-		from generate_series(1, $1::int + 1) n
-	`, refs.IssueDepthCap)
-	for _, tc := range []struct {
-		name, key string
-		issues    int
-		extraLink string
-	}{
-		{"32 links", "CORE-2", refs.IssueDepthCap + 1, ""},
-		{"33 links", "CORE-1", refs.IssueDepthCap + 2, ""},
-		{"33 links with a shortcut", "CORE-1", refs.IssueDepthCap + 2,
-			`insert into issue_links (issue_key, kind, target_key) values ('CORE-3', 'blocked_by', 'CORE-1')`},
-		{"cycle", "CORE-1", 0,
-			`insert into issue_links (issue_key, kind, target_key) values ('CORE-1', 'blocked_by', 'CORE-2')`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.extraLink != "" {
-				seed(t, db, tc.extraLink)
-			}
-			starting := []string{tc.key}
-			loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			answer := BuildAnswer("CORE", nil, starting, nil, nil, loaded)
-			if tc.issues == 0 {
-				assertUnread(t, answer, RankBound)
-				if strings.Contains(answer.Unread.Reason, "CORE-") {
-					t.Fatalf("the cycle refusal names an input: %q", answer.Unread.Reason)
-				}
-			} else if answer.Unread != nil || len(answer.ReadSet.Issues) != tc.issues {
-				t.Fatalf("unread = %+v, issue count = %d, want a decision with %d issues", answer.Unread, len(answer.ReadSet.Issues), tc.issues)
-			}
-		})
+		from generate_series(1, $1::int) n
+	`, links)
+	starting := []string{"CORE-1"}
+	loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := BuildAnswer("CORE", nil, starting, nil, nil, loaded)
+	if answer.Unread != nil || len(answer.ReadSet.Issues) != links+1 || loaded.ranked["CORE-1"].Effective.Issue != "CORE-41" {
+		t.Fatalf("unread = %+v, issue count = %d, rank %+v; want a decision with %d issues and the rank of CORE-41",
+			answer.Unread, len(answer.ReadSet.Issues), loaded.ranked["CORE-1"], links+1)
+	}
+
+	seed(t, db, `insert into issue_links (issue_key, kind, target_key) values ('CORE-1', 'blocked_by', 'CORE-41')`)
+	loaded, err = Load(t.Context(), snapshot(t, db), "CORE", nil, starting, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer = BuildAnswer("CORE", nil, starting, nil, nil, loaded)
+	assertUnread(t, answer, RankBound)
+	if strings.Contains(answer.Unread.Reason, "CORE-") {
+		t.Fatalf("the cycle refusal names an input: %q", answer.Unread.Reason)
 	}
 }
 
@@ -221,6 +300,12 @@ func TestLoadCandidateLimit(t *testing.T) {
 			t.Fatalf("Load: unread = %+v, error = %v, want caller error", loaded.Unread, err)
 		}
 	})
+	t.Run("an order across projects is checked before the database read", func(t *testing.T) {
+		loaded, err := LoadAcross(t.Context(), nil, make([]string, MaxCandidates+1), nil)
+		if !errors.Is(err, ErrTooManyCandidates) || loaded.Unread != nil {
+			t.Fatalf("LoadAcross: unread = %+v, error = %v, want caller error", loaded.Unread, err)
+		}
+	})
 }
 
 func assertUnread(t *testing.T, answer Answer, code string) {
@@ -229,6 +314,15 @@ func assertUnread(t *testing.T, answer Answer, code string) {
 		answer.Setting != "" || answer.Bands != nil || answer.First != "" || answer.Holders != nil || answer.ReadSet.Issues != nil || answer.ReadSet.Projects != nil || answer.HiddenInputs {
 		t.Fatalf("answer = %+v, unread = %+v, want only unread %q", answer, answer.Unread, code)
 	}
+}
+
+func mustJSON(t *testing.T, value any) []byte {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
 }
 
 func seed(t *testing.T, db *store.Store, statement string, args ...any) {

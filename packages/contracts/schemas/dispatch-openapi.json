@@ -4935,6 +4935,80 @@
         "x-auth": "any"
       }
     },
+    "/api/v1/delivery-rank": {
+      "post": {
+        "description": "Read the delivery rank of up to 2000 issues of any projects from one snapshot. issues is required: each a valid issue key, once. order lists them highest first: by rank, then by own rank. An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks. inherits says whether an issue's rank is another issue's own rank, and rank_source names that issue where the caller can read it. A credential that names one project reads each public project and each private project it names; an issue of a private project it does not name is answered unread RANK_INPUT_MISSING, as an issue that does not exist is, with words that name neither. Such an issue among the issues the read follows can affect rank but appears only as hidden_inputs. If a bound stops the read, answer unread instead of a partial order. Writes no row and appends no event.",
+        "operationId": "postApiV1DeliveryRank",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryRankOrderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/DeliveryRankOrder"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DeliveryRankOrderUnread"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-write-scope": "project-in-body"
+      }
+    },
     "/api/v1/delivery/measures": {
       "get": {
         "description": "The four delivery measures and the default KPI targets for [from, to) (default the last 7 days) and the same facets the timeline takes: deploys a day, lead time (merge, first commit and open to production; open to merge), change failure rate per PR and per deploy (flags_source says whether stored flags fed it), time to restore, rework share, deploy-run success, a per-UTC-day series, the open P0 issues with no owner, and whether each target is met; 404 DELIVERY_NOT_CONFIGURED without a delivery_settings row. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
@@ -13060,7 +13134,7 @@
     },
     "/api/v1/projects/{key}/delivery-rank": {
       "post": {
-        "description": "Read the delivery rank of up to 2000 entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. Within a band, returned keys keep their request order and precede starting keys. first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.",
+        "description": "Read the delivery rank of up to 2000 entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. rank_order is always board_rank_alone, and a line that holds a key is one band, all: its returned keys in their request order, then its starting keys in rank order. An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks. first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.",
         "operationId": "postApiV1ProjectsByKeyDeliveryRank",
         "parameters": [
           {
@@ -18811,11 +18885,6 @@
         "properties": {
           "band": {
             "enum": [
-              "P0",
-              "P1",
-              "P2",
-              "P3",
-              "none",
               "all"
             ],
             "type": "string"
@@ -23172,7 +23241,6 @@
           },
           "rank_order": {
             "enum": [
-              "priority_first",
               "board_rank_alone"
             ],
             "type": "string"
@@ -23193,6 +23261,59 @@
           "holders",
           "read_set",
           "hidden_inputs",
+          "read_at"
+        ],
+        "type": "object"
+      },
+      "DeliveryRankOrder": {
+        "properties": {
+          "hidden_inputs": {
+            "type": "boolean"
+          },
+          "order": {
+            "items": {
+              "$ref": "#/components/schemas/OrderEntry"
+            },
+            "type": "array"
+          },
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "order",
+          "hidden_inputs",
+          "read_at"
+        ],
+        "type": "object"
+      },
+      "DeliveryRankOrderRequest": {
+        "properties": {
+          "issues": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "issues"
+        ],
+        "type": "object"
+      },
+      "DeliveryRankOrderUnread": {
+        "properties": {
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "unread": {
+            "$ref": "#/components/schemas/Unread"
+          }
+        },
+        "required": [
+          "unread",
           "read_at"
         ],
         "type": "object"
@@ -30487,6 +30608,24 @@
           "waiting_on_human",
           "waiting_on_agent",
           "asks"
+        ],
+        "type": "object"
+      },
+      "OrderEntry": {
+        "properties": {
+          "inherits": {
+            "type": "boolean"
+          },
+          "issue": {
+            "type": "string"
+          },
+          "rank_source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue",
+          "inherits"
         ],
         "type": "object"
       },
