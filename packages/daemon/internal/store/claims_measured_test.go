@@ -182,12 +182,12 @@ func measuredFailures(pairs []measuredPair, now, atMain map[string][]string, mar
 // testdata/claims-statements-at-main.txt holds each text of each statement of main at the merge
 // base of the change that measures, a line for each, made with `go test ./internal/textcheck/ -run
 // '^TestEveryStatementThatReadsClaimsIsInTheInventory$' -args -root=<main's packages/daemon>
-// -dump-statements=<file>`. Where the walk of main's tree fails only on string literals of claims
-// it read into no statement (claimwalk.UnheldLiterals), the dump is still written, whole, and logs
-// each such literal; any other failure of the walk writes no file. So the test is evidence for that
-// change's measurement, not a lasting rule: main moves on, and a later change that measures writes
-// the file again. It runs beside the measurement and skips without LEGION_CLAIMS_MEASURE, as
-// TestClaimsStatementsAtTenTimesProduction does.
+// -dump-statements=<file>`. Where the walk of main's tree fails only on uses of claims text it
+// read into no statement (claimwalk.UnreadUses), the dump is still written, whole, and logs each
+// unread use; a readable use elsewhere hides none. Any other failure of the walk writes no file.
+// So the test is evidence for that change's measurement, not a lasting rule: main moves on, and
+// a later change that measures writes the file again. It runs beside the measurement and skips
+// without LEGION_CLAIMS_MEASURE, as TestClaimsStatementsAtTenTimesProduction does.
 func TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_CLAIMS_MEASURE") == "" {

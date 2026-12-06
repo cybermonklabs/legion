@@ -55,6 +55,11 @@ func TestTheClaimsWalkReadsEveryValueALocalIsGiven(t *testing.T) {
 	t.Parallel()
 	root, _ := plantStore(t, `package store
 
+import "example/fragment"
+
+const selection = fragment.Selection
+var alias = selection
+
 type querier interface{ Query(any, string, ...any) (any, error) }
 
 func ofIssues(ctx any, tx querier, issues []string) {
@@ -177,7 +182,30 @@ func (o otherReader) read(ctx any, tx querier, filter string) {}
 func emptyArray(ctx any, tx querier) {
 	tx.Query(ctx, "select token from claims where tags = '{}'")
 }
+
+func names(selection string) {}
+
+func definitions(ctx any, tx querier) {
+	type selection string
+	var _ selection
+	type row struct{ selection string }
+	_ = row{selection: ""}
+	_ = row{}.selection
+selection:
+	for selection := range []string{} {
+		break selection
+	}
+	func() { tx.Query(ctx, alias) }()
+}
 `)
+	dir := filepath.Join(root, "fragment")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fragment.go"), []byte(
+		"package fragment\nconst Selection = \"select token from claims where true\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	result, err := claimwalk.Walk(root, "claims")
 	if err != nil {
 		t.Fatal(err)
@@ -230,6 +258,7 @@ func emptyArray(ctx any, tx querier) {
 		},
 		"internal/store claimsReader.byToken 1": {"select token from claims where token = $1"},
 		"internal/store emptyArray 1":           {emptyArray},
+		"internal/store definitions 1":          {"select token from claims where true"},
 	}
 	got := map[string][]string{}
 	sites := map[string]string{}
@@ -268,10 +297,11 @@ func emptyArray(ctx any, tx querier) {
 // through a long text or through a long fragment function's return; a send whose texts combine
 // more than 64 ways, with the count; a helper that sends through itself, directly or through
 // another helper, naming the helper; a call that two helper methods of one name could answer; and
-// each literal of claims that no statement's text holds: a loop's value, a struct's field, a
-// strings.Builder's text, a strings.Join's part and the lost result of a function of two. A walk
-// that fails on such literals alone (claimwalk.UnheldLiterals) still returns every statement it
-// read; any other failure returns none.
+// each use of claims text that no statement's reading visits: a loop's value, a struct's field,
+// a strings.Builder's text, a strings.Join's part and the lost result of a function of two.
+// Readable uses of the same constant, local or fragment function hide none. A walk that fails
+// on such uses alone (claimwalk.UnreadUses) still returns every statement it read; any other
+// failure returns none.
 func TestTheClaimsWalkFailsWhereItCannotRead(t *testing.T) {
 	t.Parallel()
 	const head = "package store\n\n" +
@@ -285,7 +315,7 @@ func TestTheClaimsWalkFailsWhereItCannotRead(t *testing.T) {
 		// line that holds marker.
 		want func(at func(marker string) string) []string
 		// kept is each statement, by key, and its one text, that the Result returned beside the
-		// error holds: set where the walk fails on unheld literals alone, and empty elsewhere.
+		// error holds: set where the walk fails on unread uses alone, and empty elsewhere.
 		kept map[string]string
 	}{
 		{
@@ -432,6 +462,133 @@ func either(ctx any, tx querier, k tokens) {
 			},
 		},
 		{
+			name: "a shared constant copied into an unread send",
+			source: `const selection = "select token from claims"
+
+func copied(ctx any, tx querier) {
+	tx.Query(ctx, selection)
+	copy := selection
+	var b strings.Builder
+	b.WriteString(copy)
+	tx.Query(ctx, b.String())
+}
+`,
+			want: func(at func(string) string) []string {
+				return []string{
+					"internal/store copied " + at("copy := selection") + ": selection",
+					"internal/store copied " + at("b.WriteString(copy)") + ": copy",
+				}
+			},
+			kept: map[string]string{"internal/store copied 1": "select token from claims"},
+		},
+		{
+			name: "a shared fragment function in a builder",
+			source: `const selection = "select token from claims"
+
+func selectionText() string { return selection }
+
+func builtTwice(ctx any, tx querier) {
+	tx.Query(ctx, selectionText())
+	var b strings.Builder
+	b.WriteString(selectionText())
+	tx.Query(ctx, b.String())
+}
+`,
+			want: func(at func(string) string) []string {
+				return []string{"internal/store builtTwice " + at("b.WriteString(selectionText())") + ": selectionText()"}
+			},
+			kept: map[string]string{"internal/store builtTwice 1": "select token from claims"},
+		},
+		{
+			name: "a shared local passed through a loop",
+			source: `const selection = "select token from claims"
+
+func looped(ctx any, tx querier) {
+	local := selection
+	tx.Query(ctx, local)
+	for _, sql := range []string{local} {
+		tx.Query(ctx, sql)
+	}
+}
+`,
+			want: func(at func(string) string) []string {
+				return []string{"internal/store looped " + at("range []string{local}") + ": local"}
+			},
+			kept: map[string]string{"internal/store looped 1": "select token from claims"},
+		},
+		{
+			name: "a shared helper parameter in an unread send",
+			source: `const selection = "select token from claims"
+
+func mixed(ctx any, tx querier, q string) {
+	tx.Query(ctx, q+" where token = $1")
+	var sql strings.Builder
+	sql.WriteString(q)
+	tx.Query(ctx, sql.String())
+}
+
+func unrelated(ctx any, tx querier, q string) {
+	var sql strings.Builder
+	sql.WriteString(q)
+	tx.Query(ctx, sql.String())
+}
+
+func caller(ctx any, tx querier) { mixed(ctx, tx, selection) }
+`,
+			want: func(at func(string) string) []string {
+				return []string{
+					"the walk cannot read 1 uses of table text",
+					"internal/store mixed " + at("sql.WriteString(q)") + ": q",
+				}
+			},
+			kept: map[string]string{"internal/store caller 1": "select token from claims where token = $1"},
+		},
+		{
+			name: "a shared parameter through nested helpers",
+			source: `const selection = "select token from claims"
+
+func mixed(ctx any, tx querier, q string) {
+	tx.Query(ctx, q+" where token = $1")
+	copy := q
+	var sql strings.Builder
+	sql.WriteString(copy)
+	tx.Query(ctx, sql.String())
+}
+
+func forward(ctx any, tx querier, q string) { mixed(ctx, tx, q) }
+
+func caller(ctx any, tx querier) { forward(ctx, tx, selection) }
+`,
+			want: func(at func(string) string) []string {
+				return []string{
+					"the walk cannot read 2 uses of table text",
+					"internal/store mixed " + at("copy := q") + ": q",
+					"internal/store mixed " + at("sql.WriteString(copy)") + ": copy",
+				}
+			},
+			kept: map[string]string{"internal/store caller 1": "select token from claims where token = $1"},
+		},
+		{
+			name: "a shared fragment parameter in a builder",
+			source: `const selection = "select token from claims"
+
+func fragment(q string) string {
+	var sql strings.Builder
+	sql.WriteString(q)
+	return "select issue from claims union " + q
+}
+
+func caller(ctx any, tx querier) { tx.Query(ctx, fragment(selection)) }
+`,
+			want: func(at func(string) string) []string {
+				return []string{
+					"the walk cannot read 1 uses of table text",
+					"internal/store fragment " + at("sql.WriteString(q)") + ": q",
+				}
+			},
+			kept: map[string]string{"internal/store caller 1": "select issue from claims union select token from claims"},
+		},
+		{
 			name: "literals no statement's text holds",
 			source: `type queries struct{ read string }
 
@@ -471,7 +628,7 @@ func readable(ctx any, t querier) {
 `,
 			want: func(at func(string) string) []string {
 				return []string{
-					"the walk cannot read 5 string literals",
+					"the walk cannot read 5 uses of table text",
 					at("update claims") + `: "update claims set state = 'x'"`,
 					at(`"select token from claims"`) + `: "select token from claims"`,
 					at("b.WriteString") + `: "select token from claims where token = $1"`,
@@ -495,9 +652,9 @@ func readable(ctx any, t querier) {
 					t.Errorf("the walk failed with\n\t%s\nwant it to hold %q", err, want)
 				}
 			}
-			var unheld *claimwalk.UnheldLiterals
-			if errors.As(err, &unheld) != (tc.kept != nil) {
-				t.Errorf("the walk failed with a %T, want a *claimwalk.UnheldLiterals exactly where it fails on unheld literals alone", err)
+			var unread *claimwalk.UnreadUses
+			if errors.As(err, &unread) != (tc.kept != nil) {
+				t.Errorf("the walk failed with a %T, want a *claimwalk.UnreadUses exactly where it fails on unread uses alone", err)
 			}
 			got := map[string]string{}
 			for _, statement := range result.Statements {

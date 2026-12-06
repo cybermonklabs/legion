@@ -28,11 +28,12 @@
 // gives two texts the code never sends, project at both points and issue at both, and misses the
 // one it sends, project then issue.
 //
-// Wherever the walk cannot read a literal of the table, it fails, naming the place: the send
-// whose text it cannot read (a read past maxDepth or through values that form a cycle, readings
-// past maxCombinations, a helper that sends through itself), a call two methods could answer, or
-// a string literal in which the table is a relation and that no Statement's text holds (a loop's
-// value, a struct's field, a strings.Builder's text, a lost result of a function of several).
+// Wherever the walk cannot read a use of table text into a statement, it fails, naming the place:
+// the send whose text it cannot read (a read past maxDepth or through values that form a cycle,
+// readings past maxCombinations, a helper that sends through itself), a call two methods could
+// answer, or each unread use of a literal, constant, variable or fragment function (UnreadUses).
+// Reads are tracked per use: a readable use elsewhere hides no unread use of the same text.
+// This includes parameters given table text, and locals that depend on them, through nested calls.
 package claimwalk
 
 import (
@@ -138,9 +139,10 @@ func (m *Matcher) Match(sql string) []Statement {
 // Walk lists every statement of the non-test Go files under root that sends a fragment of table,
 // every call of a method named in methods, and every method declaration. It fails naming a send
 // whose text it cannot read (unreadable, maxCombinations, templatesOf), a call two methods could
-// answer (callee), and each string literal in which table is a relation that no Statement's text
-// holds (UnheldLiterals). On that last error alone the Result it returns is still whole: every
-// statement, call and declaration the walk read. On any other error the Result is empty.
+// answer (callee), and each use of table text it cannot read into a statement (UnreadUses).
+// Reads are tracked per use, so a readable use elsewhere hides none. On UnreadUses alone the
+// Result is still whole: every statement, call and declaration the walk read. On any other error
+// the Result is empty.
 func Walk(root, table string, methods ...string) (Result, error) {
 	w := &walker{
 		relation:     regexp.MustCompile(`(?is)(?:\bfrom|\bjoin|\busing|\bupdate|\binto|,)\s+` + regexp.QuoteMeta(table) + `\b`),
@@ -153,7 +155,7 @@ func Walk(root, table string, methods ...string) (Result, error) {
 		methodsNamed: map[string][]*function{},
 		scopes:       map[*function]*scope{},
 		methods:      methods,
-		held:         map[*ast.BasicLit]bool{},
+		read:         map[ast.Expr]bool{},
 	}
 	if err := w.parse(root); err != nil {
 		return Result{}, err
@@ -165,8 +167,13 @@ func Walk(root, table string, methods ...string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if unheld := w.unheldLiterals(); unheld != nil {
-		return result, unheld
+	if err := w.fragmentParameters(); err != nil {
+		return Result{}, err
+	}
+	if unread, err := w.unreadUses(); err != nil {
+		return Result{}, err
+	} else if unread != nil {
+		return result, unread
 	}
 	return result, nil
 }
@@ -194,12 +201,20 @@ type function struct {
 	// returns whose text holds table text, in source order (fragmentReturns).
 	fragment bool
 	returned []ast.Expr
+	// fragmentParams marks incoming parameters that can receive table text, propagated only
+	// after the statements are read so helper templates do not become extra statements.
+	fragmentParams map[string]bool
+}
+
+type sourceFile struct {
+	pkg  string
+	tree *ast.File
 }
 
 type walker struct {
 	relation *regexp.Regexp
 	files    *token.FileSet
-	parsed   []*ast.File
+	parsed   []sourceFile
 	// constants keys each package-level constant and variable that has a value by package and
 	// name; short and constPkg key them by the package's last path element, as another package
 	// names them (record.X), and constPkg is the package a short key's value is of.
@@ -215,8 +230,9 @@ type walker struct {
 	scopes       map[*function]*scope
 	order        []*function
 	methods      []string
-	// held is each string literal the walk read into a Statement's text (textOf).
-	held map[*ast.BasicLit]bool
+	// read is each expression textOf visited while reading a Statement's text, per use rather
+	// than per shared value, including uses inside constants, locals, fragments and helpers.
+	read map[ast.Expr]bool
 }
 
 // maxDepth bounds the walk's descent into one expression and the values it reads. A descent past
@@ -274,12 +290,12 @@ func (w *walker) parse(root string) error {
 		if err != nil {
 			return err
 		}
-		w.parsed = append(w.parsed, file)
 		rel, err := filepath.Rel(root, filepath.Dir(path))
 		if err != nil {
 			return err
 		}
 		pkg := filepath.ToSlash(rel)
+		w.parsed = append(w.parsed, sourceFile{pkg: pkg, tree: file})
 		last := pkg[strings.LastIndex(pkg, "/")+1:]
 		for _, decl := range file.Decls {
 			switch d := decl.(type) {
@@ -461,8 +477,9 @@ func (w *walker) scopeOf(f *function) *scope {
 	return s
 }
 
-// fragmentful reports whether e holds table text in any value of each local it reads; read is the
-// values read so far, each read once. It fails past maxDepth.
+// fragmentful reports whether e holds table text in any value of each local it reads, including
+// incoming parameters marked by fragmentParameters. read is the values read so far, each read
+// once. It fails past maxDepth.
 func (w *walker) fragmentful(s *scope, e ast.Expr, depth int, read map[*value]bool) (bool, error) {
 	if depth > maxDepth {
 		return false, tooDeep
@@ -490,6 +507,9 @@ func (w *walker) fragmentful(s *scope, e ast.Expr, depth int, read map[*value]bo
 				}
 			}
 			return false, nil
+		}
+		if s.fn.fragmentParams[x.Name] {
+			return true, nil
 		}
 		if s.fn.strings[x.Name] || slices.Contains(s.fn.params, x.Name) {
 			return false, nil
@@ -680,9 +700,13 @@ func (w *walker) classify() error {
 	return nil
 }
 
-// fragmentReturns is each return of s's function outside its closures whose one result holds table
-// text, in source order.
+// fragmentReturns is each return of s's function outside its closures whose one string result
+// holds table text, in source order. A helper's returned rows are not a SQL fragment.
 func (w *walker) fragmentReturns(s *scope) ([]ast.Expr, error) {
+	if results := s.fn.decl.Type.Results; results == nil || len(results.List) != 1 ||
+		len(results.List[0].Names) > 1 || !isString(results.List[0].Type) {
+		return nil, nil
+	}
 	var returned []ast.Expr
 	var err error
 	ast.Inspect(s.fn.decl.Body, func(n ast.Node) bool {
@@ -926,17 +950,15 @@ func (w *walker) text(s *scope, e ast.Expr, through *function, templates []strin
 	return filled, nil
 }
 
-// textOf is e's text in reading r, each string literal it reads held (unheldLiterals). It fails
+// textOf is e's text in reading r, each expression it visits marked read (unreadUses). It fails
 // past maxDepth, and where a value is read again inside itself.
 func (w *walker) textOf(s *scope, e ast.Expr, depth int, r *reading) (string, error) {
 	if depth > maxDepth {
 		return "", tooDeep
 	}
+	w.read[e] = true
 	switch x := e.(type) {
 	case *ast.BasicLit:
-		if x.Kind == token.STRING {
-			w.held[x] = true
-		}
 		if text, err := strconv.Unquote(x.Value); err == nil {
 			return text, nil
 		}
@@ -1136,47 +1158,207 @@ func (w *walker) statementTexts(s *scope, call *ast.CallExpr) ([]string, error) 
 	return nil, nil
 }
 
-// UnheldLiterals is Walk's failure on each string literal of the parsed files, a package-level
-// constant's included, in which the table is a relation and that the walk read into no
-// Statement's text (textOf), each written as its file:line and its start: a text the walk cannot
-// read, such as a loop's value, a struct's field, a strings.Builder's text or a lost result of a
-// function of several, which it would otherwise drop in silence. Beside it Walk's Result is whole,
-// so a dump of another commit's tree that holds such a literal still lists each statement.
-type UnheldLiterals struct {
-	Literals []string
+// UnreadUses is Walk's failure at each use of table text it cannot read into a Statement's text
+// (textOf): a relation literal, a name whose values can hold such text, or a fragment function's
+// call. Names include parameters given table text through any chain of calls, and their dependent
+// locals. Each entry names the function or package-level declaration, the use's file:line and its
+// name or literal's start. Reads are tracked per use, so a readable use elsewhere hides none.
+// Beside this error alone Walk's Result is whole, so a dump of another commit's tree still lists
+// every statement the walk read.
+type UnreadUses struct {
+	Uses []string
 }
 
-func (u *UnheldLiterals) Error() string {
-	return fmt.Sprintf("the walk cannot read %d string literals in which the table is a relation into any statement's text, so it cannot list the statements that send them:\n\t%s",
-		len(u.Literals), strings.Join(u.Literals, "\n\t"))
+func (u *UnreadUses) Error() string {
+	return fmt.Sprintf("the walk cannot read %d uses of table text into any statement's text, so it cannot list the statements that send them:\n\t%s",
+		len(u.Uses), strings.Join(u.Uses, "\n\t"))
 }
 
-// unheldLiterals is the walk's UnheldLiterals, nil where it held every literal of the table.
-func (w *walker) unheldLiterals() *UnheldLiterals {
-	var unheld []string
-	for _, file := range w.parsed {
-		ast.Inspect(file, func(n ast.Node) bool {
-			lit, ok := n.(*ast.BasicLit)
-			if !ok || lit.Kind != token.STRING || w.held[lit] {
+// fragmentParameters propagates table text from arguments to string parameters, including
+// through other calls, until no parameter changes. Only parameters actually given table text
+// become fragmentful; an unrelated helper's string parameters remain unknown.
+func (w *walker) fragmentParameters() error {
+	for changed := true; changed; {
+		changed = false
+		err := w.eachScope(func(s *scope, root ast.Node) error {
+			var err error
+			ast.Inspect(root, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || err != nil {
+					return err == nil
+				}
+				if _, send := sqlArgument(call); send {
+					return true
+				}
+				var f *function
+				f, err = w.callee(s, call)
+				if err != nil || f == nil {
+					return err == nil
+				}
+				for i, name := range f.params {
+					if i >= len(call.Args) || !f.strings[name] || f.fragmentParams[name] {
+						continue
+					}
+					var found bool
+					found, err = w.fragmentful(s, call.Args[i], 0, map[*value]bool{})
+					if err != nil {
+						err = w.atSend(s, call, "passes", err)
+						return false
+					}
+					if found {
+						if f.fragmentParams == nil {
+							f.fragmentParams = map[string]bool{}
+						}
+						f.fragmentParams[name], changed = true, true
+					}
+				}
+				return true
+			})
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// unreadUses finds each use of table text that textOf did not visit, including uses in closures
+// and package-level values. Definition names are not uses, even where a local or constant of the
+// same name holds table text.
+func (w *walker) unreadUses() (*UnreadUses, error) {
+	var uses []string
+	scan := func(s *scope, root ast.Node) error {
+		var err error
+		excluded := map[ast.Node]bool{}
+		ast.Inspect(root, func(n ast.Node) bool {
+			if n == nil || excluded[n] || err != nil {
+				return false
+			}
+			switch x := n.(type) {
+			case *ast.FuncType, *ast.TypeSpec, *ast.StructType, *ast.InterfaceType:
+				return false
+			case *ast.AssignStmt:
+				for _, target := range x.Lhs {
+					excluded[target] = true
+				}
+			case *ast.RangeStmt:
+				excluded[x.Key], excluded[x.Value] = true, true
+			case *ast.ValueSpec:
+				for _, name := range x.Names {
+					excluded[name] = true
+				}
+				excluded[x.Type] = true
+			case *ast.CompositeLit:
+				excluded[x.Type] = true
+				if _, isMap := x.Type.(*ast.MapType); !isMap {
+					for _, element := range x.Elts {
+						if keyed, ok := element.(*ast.KeyValueExpr); ok {
+							if key, ok := keyed.Key.(*ast.Ident); ok {
+								excluded[key] = true
+							}
+						}
+					}
+				}
+			case *ast.SelectorExpr:
+				excluded[x.Sel] = true
+			case *ast.CallExpr:
+				excluded[x.Fun] = true
+			case *ast.BranchStmt:
+				excluded[x.Label] = true
+			case *ast.LabeledStmt:
+				excluded[x.Label] = true
+			}
+			e, ok := n.(ast.Expr)
+			if !ok || w.read[e] {
 				return true
 			}
-			text, err := strconv.Unquote(lit.Value)
-			if err != nil || !w.relation.MatchString(text) {
+			switch x := e.(type) {
+			case *ast.BasicLit, *ast.Ident, *ast.SelectorExpr:
+			case *ast.CallExpr:
+				if _, send := sqlArgument(x); send {
+					return true
+				}
+				var f *function
+				f, err = w.callee(s, x)
+				if err != nil || f == nil || !f.fragment {
+					return err == nil
+				}
+			default:
 				return true
 			}
-			start := []rune(flatten(text))
-			if len(start) > 60 {
-				start = append(start[:60], '…')
+			var found bool
+			found, err = w.fragmentful(s, e, 0, map[*value]bool{})
+			if err != nil {
+				err = w.atSend(s, e, "uses", err)
+				return false
 			}
-			position := w.files.Position(lit.Pos())
-			unheld = append(unheld, fmt.Sprintf("%s:%d: %q", position.Filename, position.Line, string(start)))
+			if found {
+				name := exprName(e)
+				switch x := e.(type) {
+				case *ast.BasicLit:
+					text, _ := strconv.Unquote(x.Value)
+					start := []rune(flatten(text))
+					if len(start) > 60 {
+						start = append(start[:60], '…')
+					}
+					name = strconv.Quote(string(start))
+				case *ast.CallExpr:
+					name = exprName(x.Fun) + "()"
+				}
+				position := w.files.Position(e.Pos())
+				uses = append(uses, fmt.Sprintf("%s %s %s:%d: %s",
+					s.fn.pkg, s.fn.name, position.Filename, position.Line, name))
+			}
 			return true
 		})
+		return err
 	}
-	if len(unheld) == 0 {
-		return nil
+	if err := w.eachScope(scan); err != nil {
+		return nil, err
 	}
-	return &UnheldLiterals{Literals: unheld}
+	if len(uses) == 0 {
+		return nil, nil
+	}
+	return &UnreadUses{Uses: uses}, nil
+}
+
+// eachScope visits function bodies, including their closures, and package-level values with the
+// scope and declaration name that their expressions are read in.
+func (w *walker) eachScope(visit func(*scope, ast.Node) error) error {
+	for _, f := range w.order {
+		if f.decl.Body != nil {
+			if err := visit(w.scopeOf(f), f.decl.Body); err != nil {
+				return err
+			}
+		}
+	}
+	for _, file := range w.parsed {
+		for _, decl := range file.tree.Decls {
+			d, ok := decl.(*ast.GenDecl)
+			if !ok {
+				continue
+			}
+			for _, spec := range d.Specs {
+				v, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				s := packageScope(file.pkg)
+				var names []string
+				for _, name := range v.Names {
+					names = append(names, name.Name)
+				}
+				s.fn.name = "declaration " + strings.Join(names, ", ")
+				for _, expr := range v.Values {
+					if err := visit(s, expr); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // flatten is a statement's text on one line: each `--` comment dropped to its line's end, so the
