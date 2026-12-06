@@ -15,7 +15,7 @@ same step before and after its change, and compares the two rows.
 
 | File | What it is |
 | --- | --- |
-| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `codepaths`, `search-lag`, `create-steps`, `backlog`, `restart-report`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
+| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `refs-shape`, `refs-fetch`, `run`, `write-load`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `codepaths`, `search-lag`, `create-steps`, `backlog`, `restart-report`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
 | `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
@@ -81,6 +81,7 @@ same step before and after its change, and compares the two rows.
 | `createsteps.go` | `loadgen create-steps`: the issue creates' near-copy gate and related-item check from their request lines (The create's steps, below) |
 | `serverlog.go` | The reader of Dispatch's log lines as its slog text handler writes them, which `search-lag` and `create-steps` share |
 | `testdata/search-stamps-2026-12-02.txt`, `testdata/create-lines-2026-12-02.txt` | The two commands' fixtures: lines of a test server process booted with `DISPATCH_SEARCH_STAMPS=on`, each file's header naming how they were captured |
+| `write_load.go` | `loadgen write-load`: a synthetic write workload of ten `/api/v2` classes on a seeded database, prepared into a frozen plan and then sent with its visibility and issue-move probes (The synthetic write load, below) |
 | `outage-2026-10-26-buckets.csv` | Production's 10-minute buckets of the outage (Dispatch's cores and memory, mean and max), the default of `codepaths -outage-buckets` |
 | `guard.go` | `stack.json`, the endpoint flags and the check that every endpoint is the stack's own |
 | `util.go` | Helpers that several files share: the sleep, the profile fetch, the JSON file write and the collector of a step's records |
@@ -3709,6 +3710,51 @@ classes each route into its family by `classifyRoute` (dispatch://INFRA-7159, on
 `create-steps` takes it from that classifier once INFRA-7159's branch is on this one's base.
 
 `testdata/create-lines-2026-12-02.txt` is captured the same way as the search stamps' fixture.
+
+## The synthetic write load (`write-load`)
+
+`loadgen write-load` measures what writes cost a Dispatch server booted on a database
+`cmd/dispatch-seed` made. It runs in two steps against the same restored copy:
+
+```bash
+loadgen write-load -prepare-only -url U -token-file T -pg-file P -plan-file F \
+  -rate R -warmup W -duration D -probe-interval I -rng-seed S -out PREPARE_DIR
+loadgen write-load -url U -token-file T -pg-file P -plan-file F \
+  -rate R -warmup W -duration D -probe-interval I -rng-seed S -out LOAD_DIR
+```
+
+- **Preparation writes to the database.** It needs a disposable restored seeded copy that holds no
+  probe projects (`WLPA`, `WLPB`) yet, and refuses one that does.
+  It creates 16 owned fixtures of each edit class: issues through `POST /api/v2/issues`, and
+  documents, comments, asks and issue messages with ids derived from the seed, written with the
+  same store writers `cmd/dispatch-seed` uses.
+  It also writes the probes' own fixtures: the two probe projects, a move issue whose number is
+  free in both, and a proven person's comment.
+  The same seed on the same restored copy gives a byte-identical plan.
+- **The plan is frozen.** `-plan-file` holds every HTTP method, path, actor and body, each request's
+  offset from the load's start and every probe's offset, and no credential.
+  A load refuses flags that differ from the plan's, and an unknown class or probe operation.
+- **The ten classes are synthetic and of equal weight**: create and edit of issues, documents,
+  comments, open asks and issue messages, on an open-loop Poisson schedule at `-rate`.
+  Each edit is made by the session that owns its fixture.
+- **The probes run on two database connections of their own**: every `-probe-interval` a visibility
+  transition of the proven comment's node, and half an interval later a move of the move issue's
+  `project_key`, with its node's and its window's, to the other probe project.
+  A move that does not change exactly one row of each fails and rolls back. A failed probe is not
+  retried.
+- **The server's embedding worker must be ready before a load.** Point the server at
+  `loadgen stub-embed` (The embedding gate and the stub embedder, above), and wait for the model
+  conversion and the backlog, prepared fixtures included, to drain. The driver writes no vector.
+- **Client and server evidence stay apart.** `requests.jsonl` holds each request's class, route,
+  `User-Agent` (`meaning-write-load/<class>/<sequence>`), planned, start and end times, status,
+  error and created object id.
+  `probes.jsonl` holds each probe's state change, times, SQLSTATE, error and statements; a
+  statement sent inside a batch has `ms` null, since only the whole batch is timed.
+  `write-load.json` holds the window, the plan's SHA-256, the counts by class and route and the
+  scheduling delay.
+  Server time per route comes from Dispatch's access lines, joined by that `User-Agent`.
+- The load exits non-zero when it was interrupted, when a class completed no successful 2xx call,
+  or when a probe operation never succeeded, after writing all of that evidence.
 
 ## The guard
 

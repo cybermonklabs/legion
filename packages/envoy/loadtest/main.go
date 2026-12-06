@@ -23,6 +23,7 @@ commands:
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   run              one load step against the stack in stack.json; writes summary.json and profiles
+  write-load       prepare a frozen synthetic /api/v2 write plan, or send it with visibility and issue-move probes
   loop-seed-plan   plan the Verified Linux spec loop's own seed, without a stack; writes loopseed.plan.json
   loop-seed-write  write that plan to a Dispatch through its API, resumably
                    (public.loadtest_loop_ids maps each planned object to the one it created);
@@ -116,6 +117,8 @@ func main() {
 		err = runRefsFetch(os.Args[2:])
 	case "run":
 		err = runLoad(os.Args[2:])
+	case "write-load":
+		err = runWriteLoad(os.Args[2:])
 	case "loop-seed-plan":
 		err = runLoopSeedPlan(os.Args[2:])
 	case "loop-seed-write":
