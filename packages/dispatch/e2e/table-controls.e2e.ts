@@ -1061,7 +1061,8 @@ async function walkRowRange(
 /** The chip `pick` finds among the remove controls of the bar `row`'s chips, where a reader finds
  *  it: in the bar's line where it fits whole, else among the chips the panel of the line's one
  *  `+N more` lists, which this opens. The line draws a chip only whole (`chipsThatFit`,
- *  `components/ControlRow.tsx`), so a chip wider than the line's room stands behind `+N more`. */
+ *  `components/list/ControlRow.tsx`), so a chip wider than the line's room stands behind
+ *  `+N more`. */
 async function barChip(
   page: Page,
   row: Locator,

@@ -2,8 +2,9 @@ import type { Row } from "@tanstack/react-table";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { IssueSummary } from "../../api/types";
-import { DataTableCells, DataTableGroupRow } from "../../components/DataTable";
+import { DataTableCells } from "../../components/DataTable";
 import { heldPress } from "../../components/held-press";
+import { ListGroupRow } from "../../components/list/ListFrame";
 import { MultiSelect } from "../../components/MultiSelect";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { useNestedPanels } from "../../components/useNestedPanels";
@@ -145,9 +146,10 @@ export function GroupRow({
     .map((status) => [status, leafCounts.get(status) ?? 0] as const)
     .filter(([, count]) => count > 0);
   return (
-    <DataTableGroupRow
+    <ListGroupRow
       columns={columns}
       expanded={row.getIsExpanded()}
+      form="table"
       heading={
         <>
           {epicKey === undefined ? heading : null}

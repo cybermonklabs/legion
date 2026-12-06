@@ -2078,7 +2078,7 @@ test("a grouped table counts each group in the plural its rows are called by", a
   };
   // No rule makes a plural from a singular: adding "s" to "priority" wrote "2 prioritys", so each
   // table names both words, as its pager does. The priorities table's heading is the one group
-  // row every table draws (`DataTableGroupRow`).
+  // row every table draws (`ListGroupRow`'s `table` form).
   await groupBy("Priorities", "Owner");
   expect(
     await screen.findByRole("button", { name: "Collapse INFRA controller, 2 priorities" })

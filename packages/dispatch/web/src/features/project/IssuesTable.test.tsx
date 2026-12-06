@@ -19,8 +19,8 @@ import { ApiError, api, issuePatchRequest, REQUEST_DEADLINE_MS } from "../../api
 import { boardMoveMutationKey, projectIssuesQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, CreateIssueInput, Issue, IssueDetails, IssueSummary } from "../../api/types";
-import { HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/DataTable";
 import { causedByReader, holdHandOff, pressArmed, pressMadeIn } from "../../components/focus-place";
+import { HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
 import { SELECTION_BAR_TOP_PROPERTY } from "../../components/SelectionBar";
 import { useTableLayout } from "../../components/table-layout";
 import { readLayout } from "../../components/table-storage";
@@ -3762,7 +3762,8 @@ test("Clear filters restores the default view rather than loading every closed i
 // the keyboard focus in it, and the skeleton stands in for the table alone. **Clear filters**
 // sets every narrowing back, and goes with them, since nothing it sets back differs any more; it
 // hands its focus to the bar's filter trigger beside it, which is the rule for it on every page
-// (`components/ControlRow.tsx`); what must not happen is the focus dropping to the page's body.
+// (`components/list/ControlRow.tsx`); what must not happen is the focus dropping to the page's
+// body.
 test("a press in the toolbar that sends the List off to read its issues keeps the toolbar, and the focus in it", async () => {
   const user = userEvent.setup();
   // Opened on the closed issues, whose listing answers. The open issues' listing is still out

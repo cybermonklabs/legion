@@ -23,7 +23,6 @@ import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/q
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import type { BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
-import { ControlRow } from "../../components/ControlRow";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
 import { EmptyState } from "../../components/EmptyState";
@@ -32,6 +31,8 @@ import { firstFocusableIn, focusLost } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { CompactAge, Timestamp } from "../../components/list/age";
+import { ControlRow } from "../../components/list/ControlRow";
+import { ListFrame } from "../../components/list/ListFrame";
 import { PriorityControl, PriorityTag } from "../../components/list/priority";
 import { UrgencyBadge } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
@@ -101,7 +102,7 @@ import {
 } from "../shell/keymap";
 import { closestMatching, focusedMatching, roveFocus } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
-import { ViewportAnchor } from "../shell/ViewportAnchor";
+import type { ViewportAnchor } from "../shell/ViewportAnchor";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { AskCard } from "./AskCard";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
@@ -3681,7 +3682,16 @@ function InboxBody({
     presentedBands.current = { headings: [], layout };
     const empty = (
       // The list column is the list's own stop, so it is named: a labelled `<section>` is a region.
-      <section aria-label="Inbox list" data-testid="inbox-list" ref={listScroller}>
+      // It is the list's frame with no row in it (`ListFrame`), drawn where the list draws its
+      // frame, so the column stays one element as the last row goes and the first comes back.
+      <ListFrame
+        box={{
+          "aria-label": "Inbox list",
+          "data-testid": "inbox-list",
+          element: "section",
+          ref: listScroller,
+        }}
+      >
         {emptyMessage === undefined ? null : (
           <EmptyState
             label="Inbox empty state"
@@ -3690,7 +3700,7 @@ function InboxBody({
             tabIndex={-1}
           />
         )}
-      </section>
+      </ListFrame>
     );
     const emptySubject = paneSelection.showing([]);
     return (
@@ -3851,82 +3861,87 @@ function InboxBody({
     // in itself, and the end of the page's where the window scrolls it, so with either scrolled to
     // its end the last row stands wholly above the bar. The room is at the end alone, so nothing
     // above the list moves when the bar comes, and it goes with the bar.
-    <section
-      aria-label="Inbox list"
-      className={
-        mode === "columns"
-          ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5"
-          : phonePage
-            ? undefined
-            : "pb-[var(--inbox-selection-bar-top,0px)]"
-      }
-      data-testid="inbox-list"
-      ref={listScroller}
-      style={mode === "columns" ? { overflowAnchor: "none" } : undefined}
-    >
-      <ViewportAnchor
-        arriving={unfolded === null ? undefined : (id) => unfolded.has(id)}
-        className="space-y-4"
-        group="data-inbox-section"
-        item={ROW_ATTRIBUTE}
-        leaving={(id) =>
+    //
+    // The list frame (`ListFrame`) draws the section, its anchor and the list with no window:
+    // every row the bands reveal or hold stays mounted under the one keyed `<ul>`.
+    <ListFrame
+      anchor={{
+        arriving: unfolded === null ? undefined : (id) => unfolded.has(id),
+        className: "space-y-4",
+        group: "data-inbox-section",
+        item: ROW_ATTRIBUTE,
+        leaving: (id) =>
           leavingNow(id) ||
           askWriteOut(id) ||
           reviewedHere.current.has(id) ||
           replying.has(id) ||
-          folding.current?.has(id) === true
-        }
-        ref={viewport}
-        rootRef={listRef}
-        scroller={mode === "columns" ? listScroller : scroller}
-      >
-        <ul className="space-y-3">
-          {drawn.flatMap(({ band, rows: visible }, index) =>
-            groupItems({
-              folded: folded.has(band.key),
-              // On a phone the first band draws no heading over the first row, which shows its
-              // own band's marks; a folded first band keeps its heading, the way to open it.
-              group:
-                phonePage && index === 0 && !folded.has(band.key)
-                  ? { ...band, label: undefined }
-                  : band,
-              held: folded.has(band.key) ? 0 : band.rows.length - visible.length,
-              onShowMore: showMore,
-              // Folding a band shut takes the rows it draws off the list, and opening it brings
-              // back the rows its fold held, as the reader asked: they are named to the anchor as
-              // leaving, or as arriving, for the commit that folds or opens it, and its **Show
-              // more** goes or comes with them.
-              onToggleFold: (key) => {
-                if (folded.has(key)) {
-                  const drawnNow = new Set(visible.map((row) => rowId(row)));
-                  unfolding.current = new Set(
-                    band.rows.map((row) => rowId(row)).filter((id) => !drawnNow.has(id))
-                  );
-                } else {
-                  folding.current = new Set(visible.map((row) => rowId(row)));
-                }
-                toggleFold(key);
-              },
-              renderRow: (row) => renderRow(band.key, row),
-              rows: visible,
-            })
+          folding.current?.has(id) === true,
+        rootRef: listRef,
+        scroller: mode === "columns" ? listScroller : scroller,
+      }}
+      body={(lines) => (
+        <>
+          <ul className="space-y-3">{lines}</ul>
+          {/* The Dismissed view's own **Show more**: the next page of dismissals, read from the
+              cursor the last page named, rather than rows this page is holding back, held while
+              that page loads (`heldPress`). */}
+          {threads.showMore === undefined ? null : (
+            <button
+              className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
+              data-inbox-show-more="dismissed"
+              {...heldPress(threads.showingMore, threads.showMore)}
+              type="button"
+            >
+              {threads.showingMore ? "Loading…" : `Show ${INBOX_DISMISSED_PAGE} more`}
+            </button>
           )}
-        </ul>
-        {/* The Dismissed view's own **Show more**: the next page of dismissals, read from the
-            cursor the last page named, rather than rows this page is holding back, held while
-            that page loads (`heldPress`). */}
-        {threads.showMore === undefined ? null : (
-          <button
-            className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
-            data-inbox-show-more="dismissed"
-            {...heldPress(threads.showingMore, threads.showMore)}
-            type="button"
-          >
-            {threads.showingMore ? "Loading…" : `Show ${INBOX_DISMISSED_PAGE} more`}
-          </button>
-        )}
-      </ViewportAnchor>
-    </section>
+        </>
+      )}
+      box={{
+        "aria-label": "Inbox list",
+        className:
+          mode === "columns"
+            ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5"
+            : phonePage
+              ? undefined
+              : "pb-[var(--inbox-selection-bar-top,0px)]",
+        "data-testid": "inbox-list",
+        element: "section",
+        ref: listScroller,
+        style: mode === "columns" ? { overflowAnchor: "none" } : undefined,
+      }}
+      lines={drawn.flatMap(({ band, rows: visible }, index) =>
+        groupItems({
+          folded: folded.has(band.key),
+          // On a phone the first band draws no heading over the first row, which shows its
+          // own band's marks; a folded first band keeps its heading, the way to open it.
+          group:
+            phonePage && index === 0 && !folded.has(band.key)
+              ? { ...band, label: undefined }
+              : band,
+          held: folded.has(band.key) ? 0 : band.rows.length - visible.length,
+          onShowMore: showMore,
+          // Folding a band shut takes the rows it draws off the list, and opening it brings
+          // back the rows its fold held, as the reader asked: they are named to the anchor as
+          // leaving, or as arriving, for the commit that folds or opens it, and its **Show
+          // more** goes or comes with them.
+          onToggleFold: (key) => {
+            if (folded.has(key)) {
+              const drawnNow = new Set(visible.map((row) => rowId(row)));
+              unfolding.current = new Set(
+                band.rows.map((row) => rowId(row)).filter((id) => !drawnNow.has(id))
+              );
+            } else {
+              folding.current = new Set(visible.map((row) => rowId(row)));
+            }
+            toggleFold(key);
+          },
+          renderRow: (row) => renderRow(band.key, row),
+          rows: visible,
+        })
+      )}
+      ref={viewport}
+    />
   );
 
   // Nothing to read is nothing to select, so an empty list is the whole Inbox above, as it is

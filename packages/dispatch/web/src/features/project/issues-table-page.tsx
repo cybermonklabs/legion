@@ -3,12 +3,12 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } fro
 import { flushSync } from "react-dom";
 import type { IssueSummary } from "../../api/types";
 import { Chip } from "../../components/Chip";
-import { ControlRow } from "../../components/ControlRow";
 import {
   columnFilterChip,
   columnFilterPicks,
   type FilterChip,
 } from "../../components/filter-chips";
+import { ControlRow } from "../../components/list/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
 import { SelectionBar } from "../../components/SelectionBar";
 import { StepButton } from "../../components/StepButton";

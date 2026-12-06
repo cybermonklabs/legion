@@ -24,22 +24,19 @@ import {
   type Row as TableRow,
   useReactTable,
 } from "@tanstack/react-table";
-import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
-import { Fragment, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { putTheBoxAt } from "../features/doc/readers-place";
-import { ViewportAnchor } from "../features/shell/ViewportAnchor";
 import { tableResizeActive, tableResizeHover, textMutedOnCanvas } from "../theme/classes";
-import {
-  borderDefault,
-  surfaceBg,
-  surfaceMutedBg,
-  textMutedOnSurfaceMuted,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../theme/shell-classes";
+import { borderDefault, surfaceBg, textSecondaryOnCanvas } from "../theme/shell-classes";
 import { ColumnFilter } from "./ColumnFilter";
 import { CONTROL, type ControlSize } from "./control-names";
 import { ARM_ON_PRESS, focusableIn, inSightNow, landNearest, useFocusPlace } from "./focus-place";
+import {
+  type FrameWindow,
+  HAND_OFF_CONTAINER_ATTRIBUTE,
+  ListFrame,
+  useFrameWindow,
+} from "./list/ListFrame";
 import { Pager, type PagerOptions } from "./Pager";
 import { TruncatedText } from "./TruncatedText";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
@@ -53,21 +50,6 @@ export { flexRender };
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
 const NONE_UNLOADED: readonly string[] = [];
-
-/** The attribute that marks an element as a container of its own for a component's focus
- *  hand-off (`useFocusPlace`) where the caller's row attribute names no row: a group's heading
- *  line (`DataTableGroupRow`), and each notice the project List draws above its table
- *  (`IssuesTable`). A control a commit takes out of one that stays hands the focus on inside it.
- *  A heading line that goes hands the focus to the heading line now at its place
- *  (`headingAtPlace`); a notice that goes walks the focus back over the main content from where it
- *  stood (`walkBackInRegion`). Only those hand-offs read it: the row keys and `ViewportAnchor` walk
- *  the caller's row attribute, and the selection selects leaf rows alone, so none of them takes a
- *  heading line for a row. */
-export const HAND_OFF_CONTAINER_ATTRIBUTE = "data-hand-off-container";
-
-/** The marker as props for such a container's element to spread where it is drawn:
- *  `<tr {...HAND_OFF_CONTAINER}>`. */
-export const HAND_OFF_CONTAINER = { [HAND_OFF_CONTAINER_ATTRIBUTE]: "" } as const;
 
 /** How a grouped table orders its group headings. */
 export interface GroupOrder<Row> {
@@ -157,7 +139,8 @@ export interface DataTableModel<Row> {
   readonly table: Table<Row>;
   readonly layout: TableLayoutModel;
   readonly displayRows: readonly DisplayRow<Row>[];
-  readonly virtualizer: Virtualizer<HTMLDivElement, Element>;
+  /** The window over `displayRows` (`useFrameWindow`): the lines the box draws now. */
+  readonly virtualizer: FrameWindow;
   /** Whether `ViewportAnchor` may hold the row in hand across this commit. */
   readonly anchorEnabled: () => boolean;
   /** Focuses a row or a control inside it, scrolling an undrawn row in first and focusing it once
@@ -308,14 +291,13 @@ export function useDataTable<Row>({
   useLayoutEffect(() => {
     setPageRows(pageRowIds === "" ? [] : pageRowIds.split("\n"));
   }, [pageRowIds, setPageRows]);
-  const virtualizer = useVirtualizer({
+  const virtualizer = useFrameWindow({
     count: displayRows.length,
-    getScrollElement: () => layout.scrollRef.current,
     estimateSize: (index) => (displayRows[index]?.row.getIsGrouped() ? 48 : rowHeight),
     getItemKey: (index) =>
       `${displayRows[index]?.continued ? "continued-" : ""}${displayRows[index]?.row.id}`,
-    initialRect: { width: 1000, height: 600 },
     overscan: 12,
+    scroller: layout.scrollRef,
   });
 
   const focusRow = useRowKeymap({
@@ -650,7 +632,8 @@ function headingAtPlace(
 /**
  * The table `useDataTable` describes: its scroll box, with the headers that sort, filter,
  * resize and reorder the columns, the virtual rows the caller draws, and, where the caller
- * asks for one, the pager under it.
+ * asks for one, the pager under it. The box, its anchor, the rows of the window and the spacers
+ * around them are the list frame's (`components/list/ListFrame.tsx`).
  *
  * A focused control a commit takes out of a drawn row that stays - the List's Start next once
  * its issue starts next - hands the focus to the control now at its place in that row, else to
@@ -721,10 +704,6 @@ export function DataTable<Row>({
   const filled = table
     .getVisibleLeafColumns()
     .some((column) => column.id === fillColumn && !column.getIsPinned());
-  const virtualRows = virtualizer.getVirtualItems();
-  // The space the rows above and below the drawn window would take.
-  const first = virtualRows[0];
-  const last = virtualRows.at(-1);
   // The rows `aria-rowcount` and `aria-rowindex` count, every line of the page whether drawn
   // or not: the header's, one per TanStack header group (`getHeaderGroups`), then `displayRows`,
   // the page's lines - TanStack's row model for this page (`getRowModel`, after grouping,
@@ -766,26 +745,16 @@ export function DataTable<Row>({
 
   return (
     <>
-      <div
-        className={`min-w-0 overflow-auto rounded-xl border ${borderDefault}`}
-        ref={layout.attachBox}
-        data-control={CONTROL.dataTable}
-        data-testid={scrollTestId}
-        style={{
-          overflowAnchor: "none",
-          height: fitRows ? undefined : layout.boxHeight,
-          maxHeight: fitRows ? layout.boxHeight : undefined,
-          scrollPaddingTop: 64,
+      <ListFrame
+        anchor={{
+          className: "w-max min-w-full",
+          enabled: model.anchorEnabled,
+          group: names.groupAttribute,
+          item: names.rowAttribute,
+          leaving,
+          scroller: layout.scrollRef,
         }}
-      >
-        <ViewportAnchor
-          item={names.rowAttribute}
-          className="w-max min-w-full"
-          group={names.groupAttribute}
-          leaving={leaving}
-          scroller={layout.scrollRef}
-          enabled={model.anchorEnabled}
-        >
+        body={(lines) => (
           <table
             aria-label={label}
             aria-rowcount={headerGroups.length + displayRows.length}
@@ -828,29 +797,37 @@ export function DataTable<Row>({
               ))}
             </thead>
             <tbody {...ARM_ON_PRESS} onFocus={noteFocus} ref={body}>
-              {first ? <tr aria-hidden style={{ height: first.start }} /> : null}
-              {virtualRows.map((virtual) => {
-                const entry = displayRows[virtual.index];
-                if (entry === undefined) return null;
-                const line = { index: virtual.index, measure: virtualizer.measureElement };
-                return (
-                  <Fragment key={virtual.key}>
-                    {entry.row.getIsGrouped()
-                      ? renderGroup({ ...line, entry })
-                      : renderRow({ ...line, row: entry.row })}
-                  </Fragment>
-                );
-              })}
-              {last ? (
-                <tr aria-hidden style={{ height: virtualizer.getTotalSize() - last.end }} />
-              ) : null}
+              {lines}
             </tbody>
           </table>
-        </ViewportAnchor>
+        )}
+        box={{
+          className: `min-w-0 overflow-auto rounded-xl border ${borderDefault}`,
+          "data-control": CONTROL.dataTable,
+          "data-testid": scrollTestId,
+          element: "div",
+          ref: layout.attachBox,
+          style: {
+            overflowAnchor: "none",
+            height: fitRows ? undefined : layout.boxHeight,
+            maxHeight: fitRows ? layout.boxHeight : undefined,
+            scrollPaddingTop: 64,
+          },
+        }}
+        lines={(index, measure) => {
+          const entry = displayRows[index];
+          if (entry === undefined) return null;
+          return entry.row.getIsGrouped()
+            ? renderGroup({ entry, index, measure })
+            : renderRow({ index, measure, row: entry.row });
+        }}
+        spacer={(height) => <tr aria-hidden style={{ height }} />}
+        window={virtualizer}
+      >
         {table.getFilteredRowModel().rows.length === 0 ? (
           <p className={`p-6 text-center text-sm ${textMutedOnCanvas}`}>{empty}</p>
         ) : null}
-      </div>
+      </ListFrame>
 
       {pager === undefined ? null : (
         <Pager {...pager} noun={noun} pagerRef={layout.pagerRef} size={size} table={table} />
@@ -908,68 +885,5 @@ export function DataTableCells<Row>({
         <td className={`border-b px-2 py-2 text-right ${borderDefault}`}>{trailing}</td>
       )}
     </>
-  );
-}
-
-export interface DataTableGroupRowProps {
-  /** How many of the table's columns the heading's line spans. */
-  readonly columns: number;
-  readonly expanded: boolean;
-  /** What the toggle shows beside its chevron: a node, not a string, so a heading can carry a
-   *  count, a state's own colour or a word the caller draws for its column's values. */
-  readonly heading: ReactNode;
-  readonly index: number;
-  /** The toggle's accessible name, which says what opens and closes and what is under it. */
-  readonly label: string;
-  readonly measure: (element: Element | null) => void;
-  readonly onToggle: () => void;
-  /** What is drawn beside the heading: the group's own actions, a strip of its rows by state, a
-   *  link to what the group stands for. */
-  readonly slot?: ReactNode;
-  /** How wide the strip that stays at the box's left edge is drawn, so a heading is readable
-   *  wherever the reader has scrolled sideways to. */
-  readonly width: number;
-}
-
-/**
- * One group's heading: the line that spans the table's columns, with the toggle that opens and
- * closes the group, the caller's heading beside the chevron and the caller's slot beside that.
- * It stays at the box's left edge while the columns scroll under it. The line carries
- * `HAND_OFF_CONTAINER`, so the table's hand-off counts it as a row, and no caller's row attribute,
- * and `data-index`, which its element keeps once it has left the table: a focus it took away with
- * it goes to the heading line now at that place (`headingAtPlace`).
- */
-export function DataTableGroupRow({
-  columns,
-  expanded,
-  heading,
-  index,
-  label,
-  measure,
-  onToggle,
-  slot,
-  width,
-}: DataTableGroupRowProps): ReactNode {
-  return (
-    <tr {...HAND_OFF_CONTAINER} className={surfaceMutedBg} data-index={index} ref={measure}>
-      <td className="px-2 py-2" colSpan={columns}>
-        <div
-          className="sticky left-0 flex flex-wrap items-center gap-x-4 gap-y-1"
-          style={{ width }}
-        >
-          <button
-            aria-expanded={expanded}
-            aria-label={label}
-            className={`flex min-w-0 items-center gap-2 text-left font-semibold ${textPrimaryOnCanvas}`}
-            onClick={onToggle}
-            type="button"
-          >
-            <span className={`w-4 ${textMutedOnSurfaceMuted}`}>{expanded ? "▾" : "▸"}</span>
-            {heading}
-          </button>
-          {slot}
-        </div>
-      </td>
-    </tr>
   );
 }

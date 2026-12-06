@@ -60,8 +60,8 @@ async function buttonOrMoreItem(bar: Locator, button: Locator, item: Locator): P
 /**
  * The control a page offers for the action `label`: on a page whose control bar holds it, the
  * bar's own button where the bar is 640 px wide or wider, else its item of **More**, which this
- * opens (R8, `components/ControlRow.tsx`); on a page that draws the action as a button of its
- * own, that button.
+ * opens (R8, `components/list/ControlRow.tsx`); on a page that draws the action as a button of
+ * its own, that button.
  */
 export async function barAction(page: Page, label: string): Promise<Locator> {
   return buttonOrMoreItem(
@@ -75,7 +75,7 @@ export async function barAction(page: Page, label: string): Promise<Locator> {
  * The trigger of the display menu `label` inside `within` - the page, or the Inbox drawer: the
  * bar's display menu where it stands in the bar's line, else its item of **More**, which this
  * opens. A bar that sets the narrow display rule, the Inbox's and its drawer's, holds the display
- * menu in **More** below 640 px of its width (R8, `components/ControlRow.tsx`).
+ * menu in **More** below 640 px of its width (R8, `components/list/ControlRow.tsx`).
  * On the phone Inbox page the trigger stands in the open Options panel (`rowControls`).
  */
 export async function displayTrigger(

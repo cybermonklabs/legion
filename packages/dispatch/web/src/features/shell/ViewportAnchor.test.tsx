@@ -17,9 +17,9 @@ import {
 import { disarm } from "../../__tests__/armed-press";
 import { nextFrame } from "../../__tests__/frames";
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import { ControlRow } from "../../components/ControlRow";
 import { CONTROL } from "../../components/control-names";
 import { ARM_ON_PRESS } from "../../components/focus-place";
+import { ControlRow } from "../../components/list/ControlRow";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { type AnchorRow, ViewportAnchor } from "./ViewportAnchor";
 
@@ -3297,8 +3297,8 @@ test("in a named box the kept place moves down with the row under the pointer as
   }
 });
 
-/** A page's control row above the list, drawn as `components/ControlRow.tsx` draws its own: it
- *  arms the reader's press at its root (`ARM_ON_PRESS`), and in the commit that takes its chip
+/** A page's control row above the list, drawn as `components/list/ControlRow.tsx` draws its own:
+ *  it arms the reader's press at its root (`ARM_ON_PRESS`), and in the commit that takes its chip
  *  away it hands the focus to its Filter, ahead of the list's own commit work, as the Inbox draws
  *  the row before the list. */
 function Controls({ chip, onTakeOff }: { chip: boolean; onTakeOff?: () => void }): ReactNode {
@@ -3432,9 +3432,9 @@ test("a press in a control row outside the box the rows scroll in leaves that bo
   }
 });
 
-/** The page's own control row (`components/ControlRow.tsx`) above the list: its Filter trigger,
- *  and the one chip of the narrowing to the rows from r4 on, which the reader's press takes off,
- *  drawing r1 to r3 again at the list's head in the same commit, as `Narrowed` does. */
+/** The page's own control row (`components/list/ControlRow.tsx`) above the list: its Filter
+ *  trigger, and the one chip of the narrowing to the rows from r4 on, which the reader's press
+ *  takes off, drawing r1 to r3 again at the list's head in the same commit, as `Narrowed` does. */
 function NarrowedByControlRow(): ReactNode {
   const [narrowed, setNarrowed] = useState(true);
   return (

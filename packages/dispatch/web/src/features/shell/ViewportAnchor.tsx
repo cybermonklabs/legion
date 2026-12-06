@@ -78,8 +78,8 @@ interface Snapshot extends AnchorRow, Place {
   windowTop: number | null;
 }
 
-/** The page's control row (`components/ControlRow.tsx`) a press of the reader's is live in, on a
- *  control of that row or at its root (`pressMadeIn`), and the row's top, in viewport pixels,
+/** The page's control row (`components/list/ControlRow.tsx`) a press of the reader's is live in,
+ *  on a control of that row or at its root (`pressMadeIn`), and the row's top, in viewport pixels,
  *  immediately before the commit: the reader's place in that press's commit (`pressedRow`). */
 interface PressedRow {
   row: Element;
@@ -493,8 +493,8 @@ export function claimBox(box: Element, end: () => void): () => void {
  * reader's press, by a live update or another device, is compensated as any other shift is, so
  * the rows in view do not jump under it.
  *
- * A press of the reader's in the page's control row (`components/ControlRow.tsx`), while that
- * row stands outside the list in the box that scrolls it, makes the row their place for the
+ * A press of the reader's in the page's control row (`components/list/ControlRow.tsx`), while
+ * that row stands outside the list in the box that scrolls it, makes the row their place for the
  * commit, ahead of every row: a press live on a control of the row or at its root
  * (`pressMadeIn`), wherever the focus is. The reader's place is the control they pressed, so the
  * row is put back where it stood (`pressedRow`): the rows the press brings back into the list or
@@ -1799,7 +1799,7 @@ export class ViewportAnchor extends Component<
     return snapshot;
   }
 
-  /** The page's control row (`components/ControlRow.tsx`) and its top, where a press of the
+  /** The page's control row (`components/list/ControlRow.tsx`) and its top, where a press of the
    *  reader's is live on a control of that row or at its root (`pressMadeIn`), while the row stands
    *  outside the list in the box that scrolls it - the first control row in that box; else null.
    *  The press is read from the row rather than from the focus, which WebKit leaves on the body
