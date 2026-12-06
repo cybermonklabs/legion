@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -97,6 +99,9 @@ type rigDispatchWrite struct {
 
 // The scorer reads submitted results and review handoffs, including a POST the server refused.
 // Only the real pane uses this proxy; seed writes and daemon traffic go directly to Dispatch.
+// NewSingleHostReverseProxy keeps the Host the pane sent; each request goes on with Dispatch's own
+// address as its Host instead, since a Dispatch with dev sign-in on answers any other Host 421
+// HOST_MISMATCH.
 func ownWorkDispatchProxy(upstream *url.URL, issue string, log *os.File) http.Handler {
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
 	v1 := "/api/v1/issues/" + issue
@@ -117,6 +122,7 @@ func ownWorkDispatchProxy(upstream *url.URL, issue string, log *os.File) http.Ha
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
+		r.Host = upstream.Host
 		proxy.ServeHTTP(w, r)
 	})
 }
@@ -275,6 +281,134 @@ func TestRigOwnWorkRecordsDispatchPosts(t *testing.T) {
 	if at, err := time.Parse(time.RFC3339Nano, got.At); err != nil || at.IsZero() ||
 		got.Method != http.MethodPost || got.Path != path || got.Body != body || answer.Code != http.StatusForbidden {
 		t.Fatalf("record = %+v, response = %d; want the submitted POST and unchanged 403", got, answer.Code)
+	}
+}
+
+// Catches: a recording proxy that forwards its own address as the Host. The upstream holds each
+// request to its own address, as Dispatch's requireHost does with dev sign-in on, so such a proxy
+// has the pane's every read and write answered 421 HOST_MISMATCH. Catches too: a fix of the Host
+// that changes what else the proxy passes on, such as a Rewrite proxy, which drops the caller's
+// forwarding headers and appends no X-Forwarded-For.
+func TestRigOwnWorkProxyUsesUpstreamHost(t *testing.T) {
+	t.Parallel()
+	const results = "/api/v1/issues/ACME-1/results"
+	const read = results + "?check=c-cli&head=abc123"
+	const body = `{"actor":{"kind":"session","id":"ses-tester"},"check":"c-cli","verdict":"pass"}`
+	sent := http.Header{
+		"Authorization":     {"Bearer dsp_rig_test"},
+		"Forwarded":         {"for=203.0.113.7;proto=http"},
+		"X-Forwarded-For":   {"203.0.113.7"},
+		"X-Forwarded-Host":  {"pane.example.test"},
+		"X-Forwarded-Proto": {"http"},
+	}
+	names := slices.Sorted(maps.Keys(sent))
+	// headers renders the values of each header the caller sent, in one comparable string.
+	headers := func(h http.Header) string {
+		var lines []string
+		for _, name := range names {
+			lines = append(lines, name+": "+strings.Join(h.Values(name), ", "))
+		}
+		return strings.Join(lines, "\n")
+	}
+	type request struct{ method, uri, contentType, body, headers string }
+	var mu sync.Mutex
+	var received []request
+	upstream := httptest.NewUnstartedServer(nil)
+	origin := upstream.Listener.Addr().String()
+	upstream.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if !strings.EqualFold(r.Host, origin) {
+			w.WriteHeader(http.StatusMisdirectedRequest)
+			json.NewEncoder(w).Encode(map[string]string{
+				"code": "HOST_MISMATCH", "error": fmt.Sprintf("request Host %q is not the dashboard origin %q", r.Host, origin),
+			})
+			return
+		}
+		got, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("upstream read of %s %s: %v", r.Method, r.URL, err)
+		}
+		mu.Lock()
+		received = append(received, request{r.Method, r.URL.RequestURI(), r.Header.Get("Content-Type"), string(got), headers(r.Header)})
+		mu.Unlock()
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprint(w, `{"result":{"check":"c-cli","verdict":"pass"}}`)
+			return
+		}
+		fmt.Fprint(w, `{"results":[]}`)
+	})
+	upstream.Start()
+	defer upstream.Close()
+	target, err := ownWorkDispatchURL(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filename := filepath.Join(t.TempDir(), "dispatch-writes.jsonl")
+	proxy := httptest.NewServer(ownWorkDispatchProxy(target, "ACME-1", evidenceFile(t, filename)))
+	defer proxy.Close()
+	call := func(client *http.Client, method, address, host, payload string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(method, address, strings.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if host != "" {
+			req.Host = host
+		}
+		req.Header = sent.Clone()
+		if payload != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, address, err)
+		}
+		defer resp.Body.Close()
+		answer, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("%s %s: read the answer: %v", method, address, err)
+		}
+		return resp.StatusCode, string(answer)
+	}
+
+	// The control: the upstream refuses the proxy's address as the Host.
+	if code, answer := call(upstream.Client(), http.MethodGet, upstream.URL+read, proxy.Listener.Addr().String(), ""); code != http.StatusMisdirectedRequest {
+		t.Fatalf("a GET to the upstream with the proxy's Host = %d %s; want 421 HOST_MISMATCH", code, answer)
+	}
+	if code, answer := call(proxy.Client(), http.MethodGet, proxy.URL+read, "", ""); code != http.StatusOK || answer != `{"results":[]}` {
+		t.Fatalf("GET %s through the proxy = %d %s; want the upstream's 200 {\"results\":[]}", read, code, answer)
+	}
+	if code, answer := call(proxy.Client(), http.MethodPost, proxy.URL+results, "", body); code != http.StatusCreated || answer != `{"result":{"check":"c-cli","verdict":"pass"}}` {
+		t.Fatalf("POST %s through the proxy = %d %s; want the upstream's 201 and its result", results, code, answer)
+	}
+	// The caller's headers go on unchanged, but for X-Forwarded-For, to which the proxy appends
+	// the caller's address. httptest listens on 127.0.0.1, or on ::1 where there is no IPv4
+	// loopback, and a connection to either comes from that same address, so the caller's address
+	// is the IP of the proxy's listener.
+	caller, _, err := net.SplitHostPort(proxy.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	forwarded := sent.Clone()
+	forwarded.Set("X-Forwarded-For", "203.0.113.7, "+caller)
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []request{
+		{http.MethodGet, read, "", "", headers(forwarded)},
+		{http.MethodPost, results, "application/json", body, headers(forwarded)},
+	}; !slices.Equal(received, want) {
+		t.Fatalf("upstream accepted %+v; want %+v", received, want)
+	}
+	raw, err := os.ReadFile(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	var got rigDispatchWrite
+	if len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &got) != nil ||
+		got.Method != http.MethodPost || got.Path != results || got.Body != body {
+		t.Fatalf("dispatch-writes.jsonl = %q; want the POST alone, not the GET", raw)
 	}
 }
 

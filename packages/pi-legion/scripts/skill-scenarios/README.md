@@ -153,3 +153,18 @@ voids the run.
   route: the captured `gh pr view` object does not hold those fields.
 
 These behaviours apply only to own-work worlds. Other worlds keep their existing route answers.
+
+## An own-work pane's Dispatch
+
+The real pane of an own-work run reaches the run's Dispatch through a recording proxy
+(`ownWorkDispatchProxy` in `packages/daemon/internal/daemon/rig_daemon_own_work_test.go`); the seed
+writes and the daemon's own calls reach Dispatch directly. The proxy is Go's single-host reverse
+proxy: it forwards each request's method, path, query, body and headers, appends the pane's address
+to `X-Forwarded-For`, and gives the pane Dispatch's status and body. It sends each request with
+Dispatch's own address as its `Host`: the run's Dispatch, from `run-server.sh`, has dev sign-in on
+and answers any other `Host`, such as the proxy's, `421 HOST_MISMATCH`.
+
+Before it forwards a POST of the issue's results or review handoff, under `/api/v1` or `/api/v2`,
+the proxy appends the POST's time, method, path and body to the run's `dispatch-writes.jsonl`, which
+`score.ts rebuilt` reads. It records such a POST that Dispatch refuses too, and records no other
+request.
