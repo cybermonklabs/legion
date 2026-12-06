@@ -2,6 +2,7 @@
  *  failed page chunk leaves unreachable, the issue that has a margin, and enough projects that the
  *  navigation is taller than any viewport under test; `shell-whoami-fault` is a server whose event
  *  log's head cannot be read. */
+import { writeFaultPoint } from "../faults";
 import { defineState } from "../types";
 
 export interface ShellScene {
@@ -60,18 +61,7 @@ export const shellWhoamiFaultState = defineState({
   fixed: {},
   scene: () => ({}),
   make: async ({ api }) => {
-    const response = await fetch(new URL("/api/v1/_test/faults/event-head", api.baseUrl), {
-      method: "PUT",
-      headers: {
-        Authorization: `Bearer ${api.e2eAgentToken}`,
-        Origin: api.dashboardOrigin,
-      },
-    });
-    if (response.status !== 204) {
-      throw new Error(
-        `PUT /api/v1/_test/faults/event-head failed: ${response.status} ${await response.text()}`
-      );
-    }
+    await writeFaultPoint(api, "PUT", "event-head");
     return {};
   },
 });

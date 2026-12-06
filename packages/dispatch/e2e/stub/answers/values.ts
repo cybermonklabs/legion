@@ -42,6 +42,7 @@ import {
   type ServerAnswer,
   summariseRun,
 } from "./compare";
+import { FAULT_POINTS, writeFaultPoint } from "./faults";
 import { inventory, inventoryById } from "./inventory";
 import { findWriteLine } from "./readback";
 import {
@@ -79,7 +80,6 @@ const BunWebSocket = WebSocket as unknown as new (
   options: { readonly headers: Record<string, string> }
 ) => WebSocket;
 
-const FAULT_POINTS = ["event-head", "search-results"] as const;
 const SOCKET_TIMEOUT_MS = 10_000;
 const HOCUSPOCUS_AUTH_MESSAGE = 2;
 const HOCUSPOCUS_AUTH_TOKEN_SUBTYPE = 0;
@@ -130,20 +130,7 @@ async function loadHarness(): Promise<StateHarness> {
 /** Clears both server fault points (which survive database resets) and truncates/resets the DB. */
 async function resetForState(harness: StateHarness): Promise<void> {
   const { api, seed } = harness;
-  for (const point of FAULT_POINTS) {
-    const response = await fetch(new URL(`/api/v1/_test/faults/${point}`, api.baseUrl), {
-      method: "DELETE",
-      headers: {
-        Authorization: `Bearer ${api.e2eAgentToken}`,
-        Origin: api.dashboardOrigin,
-      },
-    });
-    if (!response.ok && response.status !== 204) {
-      throw new Error(
-        `DELETE /api/v1/_test/faults/${point} failed: ${response.status} ${await response.text()}`
-      );
-    }
-  }
+  for (const point of FAULT_POINTS) await writeFaultPoint(api, "DELETE", point);
   await seed.resetDatabase();
 }
 
