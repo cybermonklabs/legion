@@ -22,10 +22,10 @@ import {
 // rows hold the read back). The person's caret stays where the browser shows it, and the next
 // character goes there.
 //
-// At `main` 8added0b both put the person's caret back: y-prosemirror's binding restores, after a
-// remote edit, the selection ProseMirror held before it (`beforeAllTransactions`, `_typeChanged`),
-// and the redraw for another reader's caret writes ProseMirror's selection into the page
-// (`EditorView.updateStateInner`, `selectionToDOM`), so `X` went to the start of paragraph 2.
+// At `main` both put the person's caret back: y-prosemirror's binding restores, after a remote
+// edit, the selection ProseMirror held before it (`beforeAllTransactions`, `_typeChanged`), and
+// the redraw for another reader's caret writes ProseMirror's selection into the page
+// (`EditorView.updateStateInner`, `selectionToDOM`), so `X` went where ProseMirror's caret was.
 // `packages/proof-editor/src/caret-through-their-changes.ts` reads the browser's selection before
 // a remote edit, and `collab-cursor-plugin.ts` before a caret redraw.
 //
@@ -33,17 +33,24 @@ import {
 // edits a document a person has open: a second reader's edit in a browser comes with its caret
 // move, an awareness change that reaches the first context before the edit, so the read before
 // a caret redraw would keep the caret on its own. D asserts that the edit reached the editor
-// before any caret redraw did. The second reader's caret stands in paragraph 1, away from the
-// edit: with it in paragraph 3, which the edit changes, a caret redraw reached the first context
-// before the edit in 1 of 10 runs, and with it in paragraph 1 in none of 10. The first context's
-// own caret publish, which y-prosemirror answers with a caret redraw, follows the edit once the
-// edit has moved ProseMirror's selection. E is a caret move alone.
+// before any caret redraw did, and two choices keep any other caret redraw out of that window.
+// The person makes one move, from the end of paragraph 2, where ProseMirror and the browser agree:
+// with two, the read of the first at the second's keydown (`patches/prosemirror-view@1.42.3.patch`)
+// publishes the person's caret, and the server's echo of that publish, answered with a caret
+// redraw, reached the first context before the edit in some runs. And the second reader's caret
+// stands in paragraph 1, away from the edit. The first context's own caret publish, which
+// y-prosemirror answers with a caret redraw, follows the edit once the edit has moved
+// ProseMirror's selection. E is a caret move alone, after End and ArrowLeft.
 
 interface Case {
   name: string;
   title: string;
   /** The paragraph whose `a` the second reader's caret stands after before the person's moves. */
   secondReaderAt: number;
+  /** Where the person's caret starts in paragraph 2. */
+  start: "before" | "after";
+  /** The keys that move the person's caret, with the reading of `selectionchange` held back. */
+  moves: readonly string[];
   /** What the other party does while the hold stands. */
   act(other: { bob: Page; artifactId: string }): Promise<unknown>;
   /** Waits until the first reader's page draws what the other party did. */
@@ -62,26 +69,30 @@ const cases: Case[] = [
     drawn: (alice) =>
       expect.poll(() => shownParagraphs(alice)).toEqual(["abcdef", "abcdef", "abcdefZ"]),
     editFirst: true,
+    moves: ["ArrowLeft"],
     name: "D",
     secondReaderAt: 1,
+    start: "after",
     stored: ["abcdef", "abcdeXf", "abcdefZ"],
-    title: "an agent's edit through the document edit route",
+    title: "an agent's edit through the document edit route after the person's ArrowLeft",
   },
   {
     act: ({ bob }) => placeCaret(bob, "after", "abcd", paragraph(bob, 3)),
     drawn: (alice) => expect.poll(() => labelAt(alice, 3, "bob")).toBe(4),
     editFirst: false,
+    moves: ["End", "ArrowLeft"],
     name: "E",
     secondReaderAt: 3,
+    start: "before",
     stored: ["abcdef", "abcdeXf", "abcdef"],
-    title: "the other reader's caret move",
+    title: "the other reader's caret move after the person's End and ArrowLeft",
   },
 ];
 
 for (const run of cases) {
   // SLOW(>=2s): two signed-in readers are two browser contexts with an editor each, and the row
   // waits for the other party's act in the first reader's page and for the stored text.
-  test(`${run.title} after the person's End and ArrowLeft, before the editor read them, keeps the person's caret (case ${run.name})`, async ({
+  test(`${run.title}, before the editor read the caret move, keeps the person's caret (case ${run.name})`, async ({
     browser,
   }) => {
     const { artifactId, key } = await freshDocument();
@@ -92,11 +103,10 @@ for (const run of cases) {
     try {
       await placeCaret(bob.page, "after", "a", paragraph(bob.page, run.secondReaderAt));
       await expect.poll(() => labelAt(alice.page, run.secondReaderAt, "bob")).toBe(1);
-      await placeCaret(alice.page, "before", "abcdef", paragraph(alice.page, 2));
+      await placeCaret(alice.page, run.start, "abcdef", paragraph(alice.page, 2));
       await keepDocumentView(alice.page);
       await holdSelectionReads(alice.page);
-      await alice.page.keyboard.press("End");
-      await alice.page.keyboard.press("ArrowLeft");
+      for (const move of run.moves) await alice.page.keyboard.press(move);
       await recordRemoteDispatches(alice.page);
       const carets = await readCarets(alice.page, 2);
       test.info().annotations.push({
