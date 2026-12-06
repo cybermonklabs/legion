@@ -96,22 +96,6 @@ function nextSlot($cell: ResolvedPos, axis: Axis, dir: Direction): number | null
   return TableMap.get($cell.node(-1)).nextCell($cell.pos - $cell.start(-1), axis, dir);
 }
 
-/** Whether the cell selection from the cell at `$anchorCell` to the slot `head` of its table
- *  would hold a missing slot: `head` itself, or one inside the rectangle the two span, which
- *  prosemirror-tables' `CellSelection` takes, with every slot of its rectangle, for a cell. */
-function holdsAMissingSlot($anchorCell: ResolvedPos, head: number): boolean {
-  if (head === MISSING_SLOT) return true;
-  const map = TableMap.get($anchorCell.node(-1));
-  const anchor = $anchorCell.pos - $anchorCell.start(-1);
-  const { left, top, right, bottom } = map.rectBetween(anchor, head);
-  for (let row = top; row < bottom; row++) {
-    for (let column = left; column < right; column++) {
-      if (map.map[row * map.width + column] === MISSING_SLOT) return true;
-    }
-  }
-  return false;
-}
-
 /** The position before the cell whose edge the head of `view`'s text selection stands at, along
  *  `axis` in the direction `dir`, or null where it stands short of that edge or in no cell. A
  *  copy of prosemirror-tables' `atEndOfCell` (src/input.ts), which it does not export. */
@@ -163,12 +147,13 @@ function caretPastAMissingSlot(dir: Direction): Command {
 /**
  * Shift with an arrow where prosemirror-tables' `shiftArrow` would take a missing slot: a cell
  * selection, or a text selection whose head stands at its cell's edge along `axis` in the
- * direction `dir`, that the arrow would extend to or over a missing slot. `shiftArrow` takes the
+ * direction `dir`, that the arrow would extend to a missing slot. `shiftArrow` takes the
  * `MISSING_SLOT` next to the head cell for the new head cell, and the cell selection it builds
  * then holds the table's whole first row as one cell, which Backspace or a typed character
- * replaces; so does one it extends to a cell whose rectangle with the anchor cell spans a missing
- * slot. Here a cell selection stays as it is, ending at its last cell, and the text selection
- * becomes the selection of its cell, the one `shiftArrow` extends from.
+ * replaces. A selection it extends to a real cell holds only real cells, since the patched
+ * `TableMap.cellsInRect` names no missing slot (the module's header says so). Here a cell
+ * selection stays as it is, ending at its last cell, and the text selection becomes the
+ * selection of its cell, the one `shiftArrow` extends from.
  */
 function cellSelectionPastAMissingSlot(axis: Axis, dir: Direction): Command {
   return (state, dispatch, view) => {
@@ -182,8 +167,7 @@ function cellSelectionPastAMissingSlot(axis: Axis, dir: Direction): Command {
       if (cell === null) return false;
       cells = new CellSelection(state.doc.resolve(cell));
     }
-    const head = nextSlot(cells.$headCell, axis, dir);
-    if (head === null || !holdsAMissingSlot(cells.$anchorCell, head)) return false;
+    if (nextSlot(cells.$headCell, axis, dir) !== MISSING_SLOT) return false;
     // ProseMirror's own transaction flag: it shows the cell the reader's Shift+arrow just
     // selected, as prosemirror-tables' `shiftArrow` does, not the page's saved place.
     if (cells !== selection && dispatch) dispatch(state.tr.setSelection(cells).scrollIntoView());
@@ -191,8 +175,8 @@ function cellSelectionPastAMissingSlot(axis: Axis, dir: Direction): Command {
   };
 }
 
-/** Answers each arrow that prosemirror-tables would move to or over a missing slot, which is
- *  every binding of its keymap that reads the next slot (`arrow` on the vertical axis,
+/** Answers each arrow that prosemirror-tables would move to a missing slot, which is every
+ *  binding of its keymap that reads the next slot (`arrow` on the vertical axis,
  *  `shiftArrow` on both), and no other key: any other arrow is `tableEditing`'s own. The bindings
  *  are read as prosemirror-tables' own are, by prosemirror-keymap's `keydownHandler`, so an arrow
  *  with Mod or Alt held is none of them. */

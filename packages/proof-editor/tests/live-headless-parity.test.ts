@@ -816,9 +816,9 @@ const FIRST_EDITS: FirstEdit[] = [
     },
     edit: backspace,
     from: "x",
-    keys: "Shift+ArrowDown then Shift+ArrowRight stop at a, short of a rectangle that spans the missing slot after x, and Backspace empties x and a",
-    leaves: { edited: { a: "", x: "" }, repaired: true },
-    selects: `cells "x", "a"`,
+    keys: "Shift+ArrowDown then Shift+ArrowRight select x, a and b, real cells alone, as a drag over the same rectangle does, and Backspace empties them",
+    leaves: { edited: { a: "", b: "", x: "" }, repaired: true },
+    selects: `cells "x", "a", "b"`,
     table: SHORT_ROW,
   },
   {
