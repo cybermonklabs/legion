@@ -32,12 +32,12 @@
 #
 #   job.sh head    this head's first paint, EVALBENCH_PAINT_RUNS times (8), each after a fresh
 #                  start of the server, with the median and the maximum of the runs, and k2, k13
-#                  and k16 once (run.sh's header says which run each belongs to); then, with a
-#                  failure day added to the history, the Delivery timeline's first paint once more,
-#                  as many times as EVALBENCH_PAINT_RUNS names, once where it names none
-#                  (run.sh's failure-day); then the main arm, last (below): the Delivery group
-#                  as many times as the head's paint, of main at EVALBENCH_BASE, k13's open-P0
-#                  read of main's database as a record, and k3's judgement of the head's Delivery
+#                  and k16 once (run.sh's header says which run each belongs to), its runs
+#                  alternating with the main arm's (below): the Delivery group as many times, of
+#                  main at EVALBENCH_BASE, with k13's open-P0 read of main's database as a record;
+#                  then, with a failure day added to the history, the Delivery timeline's first
+#                  paint once more, as many times as EVALBENCH_PAINT_RUNS names, once where it
+#                  names none (run.sh's failure-day); then k3's judgement of the head's Delivery
 #                  reads beside main's
 #   job.sh base    the base's first paint (k8's size control and its record of the base's database
 #                  time, and k13's negative control), the base being main at
@@ -70,16 +70,27 @@
 # derived tables, as main does once a merge of main brings this head's migrations, this head's
 # mode, readings and all, and `measure wait` then waits for this head's consumers, which main's
 # server runs there; and a main that holds the day rows and only part of the rest it refuses,
-# naming what it lacks, so the main arm fails before it measures. `measure compare` then fails a
-# Delivery read, or the group's sum, whose median database time over the head's runs is above the
-# largest of main's runs, naming the read, both times, the base and the node, and prints both arms'
-# times on a RESULT line beside them. After its first paint the main arm also prints k13's open-P0
-# read (measure's openP0Record) of main's database, its plan and a RECORD line, as the head's first
-# run prints its own, so the two arms' plans stand side by side; what a plan shows fails no run.
-# The main arm runs after the failure day, last, so every measurement of the head is made, as the
-# first requests after its restart, before the main arm starts, on a Postgres that holds the head's
-# database alone: the head's database is dropped once the head's measurements end, and main's is
-# created and loaded only then.
+# naming what it lacks, so the main arm fails, and job.sh with it, before either arm's first paint
+# run. `measure compare` then fails a Delivery read, or the group's sum, whose median database time
+# over the head's runs is above the largest of main's runs, naming the read, both times, the base
+# and the node, and prints both arms' times, in run order, on a RESULT line beside them. After its
+# first paint the main arm also prints k13's open-P0 read (measure's openP0Record) of main's
+# database, its plan and a RECORD line, as the head's first run prints its own, so the two arms'
+# plans stand side by side; what a plan shows fails no run.
+#
+# The head's paint runs and the main arm's alternate, head, main, head, main and so on, in this pod
+# on one node, so that a change of load on the node during the Job falls on both arms alike, not on
+# one. Each run is still the first requests after a fresh start of its arm's own server, on its
+# arm's own database, under its arm's EVALBENCH_WORK (run/ for the head, main/ for main), and is
+# recorded in that arm's paint-runs.jsonl: job.sh runs run.sh's phases (catch-up, paint and
+# after-runs) one at a time for each arm, where base mode and the failure day run run.sh's measure
+# whole. Both databases are readied, and both arms' consumers caught up, before the first run, so
+# Postgres holds both while the runs alternate; main's is dropped once its runs are summarised, so
+# the head's information round after a Postgres restart and the failure day run on a Postgres that
+# holds the head's database alone. Before each run job.sh prints a MARK line that names the run and
+# its arm, and after the runs a RESULT k3 delivery-order line of the order they ran in and the
+# node. The pod has no API access to read the node's machine type or the other pods the node held
+# during the runs: the launcher records both beside the log.
 #
 # Environment:
 #   EVALBENCH_WORK         scratch for everything the run writes (required)
@@ -101,7 +112,8 @@
 #                          port, its shared_buffers and effective_cache_size, either of which at
 #                          another value reads record (the Postgres comment below), and its binaries
 #   EVALBENCH_NODE         the node the run is on (job.yaml sets it from the pod's spec.nodeName),
-#                          printed with the machine's CPUs and memory and in the SHAPE line
+#                          printed with the machine's CPUs and memory, in the SHAPE line and in head
+#                          mode's RESULT k3 delivery-order line
 #   EVALBENCH_CONTROL      the supervisors' directory (supervise.sh) where the pod runs them in
 #                          containers of their own and holds their driver lock (job.yaml); unset,
 #                          job.sh runs them beside itself, under EVALBENCH_WORK
@@ -394,11 +406,11 @@ export EVALBENCH_MEASURE=$work/bin/measure EVALBENCH_PG_LOG=$work/pglog/postgres
 EVALBENCH_PG_RESTART=$(printf '%q ' "$here/supervise.sh" exec "$control/postgres" "$work/pg-ctl.log" "$PGBIN/pg_ctl" \
   --pgdata "$work/pg" --log "$work/pg-server.log" --wait --timeout 300 --mode fast restart)
 export EVALBENCH_PG_RESTART
-# sizes prints the database's size and its largest tables', $1 naming when.
+# sizes prints the size of the database at the URL $1 and its largest tables', $2 naming when.
 sizes() {
-  psql "$database_url" -Atc "
-    select 'RESULT size when=$1 database=' || pg_size_pretty(pg_database_size(current_database()));
-    select 'RESULT size when=$1 ' || case relkind when 'i' then 'index' else 'table' end || '=' || relname || ' rows_estimate=' || reltuples::bigint || ' total=' || pg_size_pretty(pg_total_relation_size(oid))
+  psql "$1" -Atc "
+    select 'RESULT size when=$2 database=' || pg_size_pretty(pg_database_size(current_database()));
+    select 'RESULT size when=$2 ' || case relkind when 'i' then 'index' else 'table' end || '=' || relname || ' rows_estimate=' || reltuples::bigint || ' total=' || pg_size_pretty(pg_total_relation_size(oid))
     from pg_class where (relkind = 'r' and relname in ('events', 'issues', 'delivery_run_jobs', 'eval_readings', 'eval_days', 'issue_facts', 'session_titles'))
       or (relkind = 'i' and relname in ('delivery_run_jobs_failed', 'delivery_run_jobs_named'))
     order by relname"
@@ -424,16 +436,74 @@ ready_database() {
   mark "migrated $name by the server at $built_by"
   "$work/bin/evalbench" -database "$database_url" -built-by "$built_by" -seed "${EVALBENCH_SEED:-2916}" \
     -scale "${EVALBENCH_SCALE:-1}" -now "$now" "${flags[@]}"
-  sizes "$when"
+  sizes "$database_url" "$when"
   durability on
   mark "loaded $name"
 }
+# arm <head|main> <catch-up|paint|after-runs> [run] runs one of run.sh's phases (its header) for
+# one of head mode's arms: the head's, on its database with its server, under run/ and with its
+# checkout; or the main arm's, on main's database with main's server, under main/ and with the tree
+# of the base, with no information round after a Postgres restart, which no judgement reads.
+arm() {
+  local which=$1 phase=$2
+  shift 2
+  if [ "$which" = head ]; then
+    EVALBENCH_WORK=$work/run EVALBENCH_SOURCE=$server_source "$here/run.sh" "$phase" "$arm_url" "$server_bin" head "$@"
+  else
+    EVALBENCH_WORK=$work/main EVALBENCH_SOURCE=$base_source EVALBENCH_PG_RESTART='' \
+      "$here/run.sh" "$phase" "$main_url" "$base_bin" base-delivery "$@"
+  fi
+}
 export EVALBENCH_WORK=$work/run EVALBENCH_SOURCE=$server_source
 ready_database loaded evalbench "$server_bin" "$stamp" "${load_flags[@]}"
+# The database this head's or the base's arm measures; ready_database names the next one it readies
+# in database_url.
+arm_url=$database_url
 shape
 status=0
-"$here/run.sh" measure "$database_url" "$server_bin" "$mode" || status=$?
-sizes measured
+if [ "$mode" = head ]; then
+  # The head's paint runs alternate with the main arm's (the header). The head's consumers catch up
+  # on its database; then main's database is readied beside it, migrated by main's server and loaded
+  # with the same history in the mode main's catalog reads, and main's consumers catch up. An arm
+  # whose consumers did not catch up paints no run, as run.sh's measure paints none then. Then run n
+  # of the head's first paint and run n of main's Delivery group, for n from 1 to
+  # EVALBENCH_PAINT_RUNS (8 by default), each after a MARK line that names it. Main's runs are
+  # summarised and its database dropped before the head's runs are summarised, so the head's
+  # information round after a Postgres restart, and the failure day below, run on a Postgres that
+  # holds the head's database alone.
+  caught_up=()
+  if arm head catch-up; then
+    caught_up+=(head)
+  else
+    status=$?
+  fi
+  export EVALBENCH_WORK=$work/main EVALBENCH_SOURCE=$base_source
+  ready_database main-loaded evalbench_main "$base_bin" "$base" -base
+  main_url=$database_url
+  export EVALBENCH_WORK=$work/run EVALBENCH_SOURCE=$server_source
+  if arm main catch-up; then
+    caught_up+=(main)
+  else
+    status=$?
+  fi
+  paint_runs=${EVALBENCH_PAINT_RUNS:-8} order=""
+  for n in $(seq 1 "$paint_runs"); do
+    for which in "${caught_up[@]}"; do
+      mark "k3 delivery run $n arm $which"
+      arm "$which" paint "$n" || status=$?
+      order+=",$which-$n"
+    done
+  done
+  order=${order#,}
+  echo "RESULT k3 delivery-order runs=$paint_runs order=${order:-none} node=${EVALBENCH_NODE:-unnamed}"
+  case " ${caught_up[*]} " in *" main "*) arm main after-runs || status=$? ;; esac
+  sizes "$main_url" main-measured
+  psql "postgres://postgres@127.0.0.1:$port/postgres" -Atc 'drop database evalbench_main with (force)'
+  case " ${caught_up[*]} " in *" head "*) arm head after-runs || status=$? ;; esac
+else
+  "$here/run.sh" measure "$arm_url" "$server_bin" "$mode" || status=$?
+fi
+sizes "$arm_url" measured
 failure_day=${EVALBENCH_FAILURE_DAY:-7}
 if [ "$failure_day" != 0 ]; then
   # The failure day on top of the history just measured, at its scale and from its seed, and the
@@ -442,29 +512,19 @@ if [ "$failure_day" != 0 ]; then
   if [ "$mode" = base ]; then
     failure_mode=base-failure-day
   fi
-  if "$work/bin/evalbench" -database "$database_url" -seed "${EVALBENCH_SEED:-2916}" -scale "${EVALBENCH_SCALE:-1}" \
+  if "$work/bin/evalbench" -database "$arm_url" -seed "${EVALBENCH_SEED:-2916}" -scale "${EVALBENCH_SCALE:-1}" \
     -now "$now" -failure-day "$failure_day" -failure-day-runs "${EVALBENCH_FAILURE_DAY_RUNS:-36}" \
     -failure-day-jobs "${EVALBENCH_FAILURE_DAY_JOBS:-45}"; then
     mark "added the failure day"
-    "$here/run.sh" measure "$database_url" "$server_bin" "$failure_mode" || status=$?
-    sizes failure-day
+    "$here/run.sh" measure "$arm_url" "$server_bin" "$failure_mode" || status=$?
+    sizes "$arm_url" failure-day
   else
     echo "FAIL job.sh: the failure day was not added, so the timeline over it is not measured"
     status=1
   fi
 fi
 if [ "$mode" = head ]; then
-  # The main arm (the header): the Delivery group of main at the base, on a database main's server
-  # migrated, loaded with the same history in the mode main's catalog reads, made once every
-  # measurement of the head has ended, and k3's judgement of the head's Delivery reads beside it.
-  # The head's database is dropped first, so Postgres holds main's alone, as it held the head's
-  # alone. Main's paint is measured EVALBENCH_PAINT_RUNS times, 8 by default, as the head's is
-  # (run.sh), and with no information round after a Postgres restart, which no judgement reads.
-  psql "postgres://postgres@127.0.0.1:$port/postgres" -Atc 'drop database evalbench with (force)'
-  export EVALBENCH_WORK=$work/main EVALBENCH_SOURCE=$base_source
-  ready_database main-loaded evalbench_main "$base_bin" "$base" -base
-  EVALBENCH_PG_RESTART='' "$here/run.sh" measure "$database_url" "$base_bin" base-delivery || status=$?
-  sizes main-measured
+  # k3's judgement of the head's Delivery reads beside main's (the header).
   "$work/bin/measure" compare -runs "${EVALBENCH_PAINT_RUNS:-8}" -runs-file "$work/run/paint-runs.jsonl" \
     -main-runs-file "$work/main/paint-runs.jsonl" -base "$base" -node "${EVALBENCH_NODE:-unnamed}" || status=1
 fi

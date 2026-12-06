@@ -11,11 +11,11 @@
 # holds their lock for as long as it runs. MODE is head (this commit's first paint, 8 times, each
 # after a fresh start of the server, k2, k13, k16 with its held writes, and the Delivery timeline's
 # first paint over the history and again over it with INFRA's worst day of deploy failures added,
-# then the Delivery group 8 times of main at BASE and k13's open-P0 read of main's database, k3's
-# main arm, below) or base (the base's Delivery page over the same two histories, k8's size control
-# and its record of the base's database time, and k13's negative control). BASE is the base: main
-# at the commit COMMIT merges, `git merge-base <COMMIT> origin/main`, which both modes build and
-# load (job.sh).
+# with the Delivery group 8 times of main at BASE, whose runs alternate with the head's 8, and k13's
+# open-P0 read of main's database, k3's main arm, below) or base (the base's Delivery page over the
+# same two histories, k8's size control and its record of the base's database time, and k13's
+# negative control). BASE is the base: main at the commit COMMIT merges, `git merge-base <COMMIT>
+# origin/main`, which both modes build and load (job.sh).
 #
 # The Delivery group (the Delivery timeline's reads of GET /api/v1/delivery/timeline and GET
 # /api/v1/delivery/measures) is a record that fails on no 60 ms or 150 ms bound: its times print, a
@@ -23,10 +23,12 @@
 # while the evals list's first paint keeps every bound of k8. It is judged against main at the
 # merge base on the same node: the same Job paints the Delivery group 8 times on a build of main at
 # BASE, on a database of main's schema loaded with the same history, each as the first requests
-# after a fresh start of main's server, once every measurement of the head has ended, and fails a
-# Delivery read, or the group's sum, whose median database time at the head is above the largest
-# of main's 8 runs; the RESULT line prints both arms' times, BASE and the node, whose machine type
-# the launcher records beside the log (below).
+# after a fresh start of main's server, its runs alternating with the head's 8 in the same pod
+# (head, main, head, main and so on), so that a change of load on the node during the Job falls on
+# both arms alike, not on one; and it fails a Delivery read, or the group's sum, whose median
+# database time at the head is above the largest of main's 8 runs. The RESULT lines print both
+# arms' times in run order, BASE, the node and the order the runs ran in, and the launcher records
+# beside the log the node's machine type (below) and the other pods the node held during the runs.
 #
 # k13's open-P0 read (the unowned-P0 list, which seeds from issues_open_p0 and issues_done_p0 and
 # descends the issue tree) prints its plan and a RECORD line of what the plan shows, in head mode
@@ -91,9 +93,9 @@
 #   POD_CPU                the whole pod's CPU request: the driver gets what the server and Postgres
 #                          leave, and a pod that asks for the machine's CPUs keeps other pods off it
 #   DRIVER_MEMORY SCRATCH  the driver's memory and the size of the volume the run writes
-# One attempt takes at most four hours (the pod's deadline; a head run times its own paints and then
-# main's Delivery group, which loads a second database); the render writes the CPU-hours and
-# GiB-hours of the cost annotations from the sizes at that. Example:
+# One attempt takes at most four hours (the pod's deadline; a head run times its own paints
+# alternately with main's Delivery group, which loads a second database); the render writes the
+# CPU-hours and GiB-hours of the cost annotations from the sizes at that. Example:
 #   export JOB_NAME=<prefix>- OWNER=<owner> BRANCH=<branch> COMMIT=<pushed sha> BASE=$(git merge-base <pushed sha> origin/main) MODE=head SCALE=1 TEN_TIMES=0
 #   export OMP_SESSION=<id> OMP_SESSION_TITLE=<title> LABEL_DOMAIN=<domain> COMPUTE_CLASS=default GATING_CLASS=default SERVER_CPU=9 SERVER_MEMORY=21Gi
 #   export PG_CPU=<n> PG_MEMORY=<n>Gi POD_CPU=<n> DRIVER_MEMORY=<n>Gi SCRATCH=<n>Gi COST_USD=<price>  # PG_MEMORY 16Gi or more, for job.sh's 12GB shared_buffers

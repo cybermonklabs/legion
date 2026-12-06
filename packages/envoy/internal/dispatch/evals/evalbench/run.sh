@@ -4,6 +4,9 @@
 #
 #   run.sh migrate <database-url> <envoy-dispatch>
 #   run.sh measure <database-url> <envoy-dispatch> <head|failure-day|base|base-failure-day|base-delivery>
+#   run.sh catch-up <database-url> <envoy-dispatch> <mode>
+#   run.sh paint <database-url> <envoy-dispatch> <mode> <run>
+#   run.sh after-runs <database-url> <envoy-dispatch> <mode>
 #
 # migrate boots the server once on an empty database, which migrates it, and stops it.
 #
@@ -42,6 +45,14 @@
 # set it measures the first paint once more after a Postgres restart, for information: it judges
 # no budget, and what it misses prints as INFO-FAIL lines, which fail no step.
 #
+# catch-up, paint and after-runs are measure's three phases, each run on its own, with measure's
+# arguments, its checks of them and its environment: catch-up is the catch-up, paint <run> is run
+# <run> of the first paint, from 1 to EVALBENCH_PAINT_RUNS, which empties the runs file first
+# where <run> is 1, and after-runs is what follows the runs, from `measure runs` to the information
+# round. measure is catch-up, paint 1 to EVALBENCH_PAINT_RUNS and after-runs, in that order, in one
+# process. job.sh's head mode runs the phases one at a time, so that the head's paint runs
+# alternate with its main arm's.
+#
 # The server runs with no NATS (DISPATCH_NATS_DISABLED=1), no GitHub App and the header identity
 # the Go tests use, and is reached with its agent token. It runs under the server's supervisor
 # (supervise.sh, in EVALBENCH_CONTROL), in the server's own container where the pod has one, and a
@@ -63,8 +74,9 @@
 #                         output go (required)
 #   EVALBENCH_CONTROL     the supervisors' directory, whose server/ the server runs under (required;
 #                         job.sh sets it)
-#   EVALBENCH_MEASURE     the built measure command (required by measure)
-#   EVALBENCH_PG_LOG      Postgres's jsonlog file, with log_destination jsonlog (required by measure)
+#   EVALBENCH_MEASURE     the built measure command (required by measure and its phases)
+#   EVALBENCH_PG_LOG      Postgres's jsonlog file, with log_destination jsonlog (required by measure
+#                         and its phases)
 #   EVALBENCH_PORT        the port the server serves on (58111)
 #   EVALBENCH_SOURCE      the checkout the server was built from, whose read path k13 greps
 #   EVALBENCH_PG_RESTART  a command that restarts Postgres, for the information round
@@ -88,16 +100,21 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: run.sh migrate <database-url> <envoy-dispatch> | run.sh measure <database-url> <envoy-dispatch> <head|failure-day|base|base-failure-day|base-delivery>" >&2
+  echo "usage: run.sh migrate <database-url> <envoy-dispatch> | run.sh <measure|catch-up|after-runs> <database-url> <envoy-dispatch> <mode> | run.sh paint <database-url> <envoy-dispatch> <mode> <run>, where <mode> is head, failure-day, base, base-failure-day or base-delivery" >&2
   exit 2
 }
 [ $# -ge 3 ] || usage
 command=$1 database_url=$2 server_bin=$3
-mode=${4:-}
+mode=${4:-} nth=${5:-}
 case "$command" in
   migrate) [ $# -eq 3 ] || usage ;;
-  measure)
-    [ $# -eq 4 ] || usage
+  measure | catch-up | paint | after-runs)
+    # paint takes the run it measures after measure's arguments.
+    if [ "$command" = paint ]; then
+      [ $# -eq 5 ] || usage
+    else
+      [ $# -eq 4 ] || usage
+    fi
     case "$mode" in head | failure-day | base | base-failure-day | base-delivery) ;; *) usage ;; esac
     : "${EVALBENCH_MEASURE:?EVALBENCH_MEASURE must name the built measure command}"
     : "${EVALBENCH_PG_LOG:?EVALBENCH_PG_LOG must name Postgres jsonlog file}"
@@ -115,6 +132,13 @@ case "$command" in
     recorded=0
     if [ "$mode" = head ] || [ "$mode" = base-delivery ] || [ "$runs" -gt 1 ]; then
       recorded=1
+    fi
+    if [ "$command" = paint ]; then
+      case "$nth" in '' | *[!0-9]* | 0*) usage ;; esac
+      if [ "$nth" -gt "$runs" ]; then
+        echo "run.sh: the first paint is measured $runs times (EVALBENCH_PAINT_RUNS), so it has no run $nth" >&2
+        exit 2
+      fi
     fi
     ;;
   *) usage ;;
@@ -219,7 +243,7 @@ stop_server() {
   server_pid=""
 }
 # Every exit stops a server still running and waits for it, so the caller's next step (job.sh's
-# stop of Postgres, the next measure) never runs beside it.
+# stop of Postgres, the next run of this script) never runs beside it.
 trap 'if [ -n "$server_pid" ]; then kill -TERM "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi' EXIT
 
 if [ "$command" = migrate ]; then
@@ -246,138 +270,168 @@ measure() {
   "$EVALBENCH_MEASURE" "$subcommand" -mode "$mode" -database "$database_url" -url "$url" "${flags[@]}" "$@" || status=1
 }
 
-start_server "$work/server-catchup.log"
-measure wait -timeout "${EVALBENCH_CATCHUP:-1h}"
-# status is 0 until the wait, so here it is the wait's own; stop_server sets it on a bad stop.
-waited=$status
-stop_server
-if [ "$waited" -ne 0 ]; then
-  echo "FAIL run.sh: the consumers did not catch up, so no first paint is measured"
-  exit 1
-fi
-if [ "$status" -ne 0 ]; then
-  echo "FAIL run.sh: the server did not stop cleanly after the catch-up, so no first paint is measured"
-  exit 1
-fi
+# catch_up boots the server on the loaded database, waits until its consumers have caught up
+# (`measure wait`) and stops it. A wait that fails, or a server that does not stop cleanly after
+# it, ends the script there, since no first paint is measured then.
+catch_up() {
+  start_server "$work/server-catchup.log"
+  measure wait -timeout "${EVALBENCH_CATCHUP:-1h}"
+  # status is 0 until the wait, so here it is the wait's own; stop_server sets it on a bad stop.
+  local waited=$status
+  stop_server
+  if [ "$waited" -ne 0 ]; then
+    echo "FAIL run.sh: the consumers did not catch up, so no first paint is measured"
+    exit 1
+  fi
+  if [ "$status" -ne 0 ]; then
+    echo "FAIL run.sh: the server did not stop cleanly after the catch-up, so no first paint is measured"
+    exit 1
+  fi
+}
 
 # The first paint: $runs times (EVALBENCH_PAINT_RUNS), each as the first requests after a fresh
 # start of the server. Where the paint is one of several, or at this head, each run's lines are
 # tagged run=<n> and its reads appended to paint-runs.jsonl, which `measure runs` reads once the
 # runs are done; a paint measured once in another mode is not tagged. The failure day's modes
-# share EVALBENCH_WORK with the arm before them (job.sh), so each records its runs in a file of
-# its own, paint-runs-<mode>.jsonl, and the files `measure compare` reads hold the head's runs and
-# the main arm's alone.
+# share EVALBENCH_WORK with the head's or the base's arm (job.sh), so each records its runs in a
+# file of its own, paint-runs-<mode>.jsonl, and the files `measure compare` reads hold the head's
+# runs and the main arm's alone.
 runs_file=$work/paint-runs.jsonl
 case "$mode" in failure-day | base-failure-day) runs_file=$work/paint-runs-$mode.jsonl ;; esac
-if [ "$recorded" = 1 ]; then
-  : >"$runs_file"
-fi
-for run in $(seq 1 "$runs"); do
-  paint_log=$work/server-paint.log
-  tagged=()
+
+# paint_run <n> measures run n of the first paint: it starts the server, paints and stops it. Run 1
+# empties the runs file first, so that the file holds this measurement's runs alone.
+paint_run() {
+  local run=$1 paint_log=$work/server-paint.log tagged=()
   if [ "$recorded" = 1 ]; then
     paint_log=$work/server-paint-$run.log
     tagged=(-run "$run" -runs-file "$runs_file")
+    if [ "$run" -eq 1 ]; then
+      : >"$runs_file"
+    fi
   fi
   start_server "$paint_log"
   measure paint -token "$token" -server-log "$paint_log" -pg-log "$EVALBENCH_PG_LOG" \
     -quiet "${EVALBENCH_QUIET:-30s}" -catalog "${EVALBENCH_CATALOG:-65s}" "${tagged[@]}"
   stop_server
-done
-if [ "$recorded" = 1 ]; then
-  measure runs -runs "$runs" -runs-file "$runs_file"
-fi
+}
 
-if [ "$mode" = head ]; then
-  # k13: no read of the first paint's path names events. The read path is the list read's
-  # handler, every statement it runs in its one snapshot, and the registry's folds of what they
-  # read: api/evals.go (readEvalList, evalProjectsIn, readEvalValues); loadProject of
-  # api/owner.go; evals.ProjectsIn, CurrentIn, FirstDaysIn and DayWindowIn of reads.go, with the
-  # column lists and scans of store.go; DeployRepoIn and deployRepoCase of deploy_repos.go;
-  # viaAsRead of owners.go; RefresherAgeIn of refresher.go; ReadStoredFiguresIn of figures_read.go,
-  # figuresThrough of figures_refresher.go and the stored figures' keys, decode and statement cuts
-  # of figures.go; the folds of statistics.go; VerdictOf of delivery_targets.go; and the
-  # definition's writer of evals.go.
-  if [ -n "${EVALBENCH_SOURCE:-}" ]; then
-    dispatch_src="$EVALBENCH_SOURCE/packages/envoy/internal/dispatch"
-    read_path=("$dispatch_src/api/evals.go" "$dispatch_src/api/owner.go" "$dispatch_src/evals/reads.go"
-      "$dispatch_src/evals/store.go" "$dispatch_src/evals/deploy_repos.go" "$dispatch_src/evals/owners.go"
-      "$dispatch_src/evals/refresher.go" "$dispatch_src/evals/figures_read.go"
-      "$dispatch_src/evals/figures_refresher.go" "$dispatch_src/evals/figures.go"
-      "$dispatch_src/evals/statistics.go" "$dispatch_src/evals/delivery_targets.go" "$dispatch_src/evals/evals.go")
-    # grep exits 1 when no line matches and above 1 when it could not read a file, which would
-    # leave a file of the read path unread; pipefail hands that status on through tr. Each file is
-    # read as one record (-z), so a statement that breaks its line between `from` and `events` is
-    # found too, and each match is printed with its file on one line.
-    searched=0
-    hits=$(grep -H -o -z -i -E '\b(from|join)[[:space:]]+events\b' "${read_path[@]}" | tr '\0\n' '\n ') || searched=$?
-    if [ "$searched" -gt 1 ]; then
-      echo "FAIL k13 grep exited $searched, so a file of the read path was not read: ${read_path[*]}"
-      status=1
-    fi
-    echo "RESULT k13 read_path_files=${#read_path[@]} reads_of_events=$(printf '%s' "$hits" | grep -c . || true)"
-    if [ -n "$hits" ]; then
-      echo "FAIL k13 the read path names events:"
-      printf '%s\n' "$hits"
-      status=1
-    fi
-  else
-    echo "FAIL k13 EVALBENCH_SOURCE names no checkout, so the read path was not read"
-    status=1
+# after_runs is what follows the runs: `measure runs` over the runs recorded, at this head k13's
+# grep of the read path and k16's query keys, and, with EVALBENCH_PG_RESTART set, the information
+# round, whose server the script's last stop_server stops.
+after_runs() {
+  local dispatch_src searched hits version keys facets key
+  local -a read_path version_keys
+  if [ "$recorded" = 1 ]; then
+    measure runs -runs "$runs" -runs-file "$runs_file"
   fi
-  # k16: the list route's query keys, from the route table's own OpenAPI documents, /api/v1's and
-  # /api/v2's (`openapi --version <n> --out -` prints one on stdout). The route takes the header's
-  # filters, the window, the compare range and the repository, and no other facet: beside
-  # them it takes only the page (limit, offset), the kind of eval the list holds (the section of the
-  # Evals tab, which selects evals and filters no row) and the session a credential acts for, which
-  # every route takes. Any other key fails, at either version, and the two versions take one set.
-  version_keys=()
-  for version in 1 2; do
-    if keys=$("$server_bin" openapi --version "$version" --out - | python3 -c '
-import json, sys
-operation = json.load(sys.stdin)["paths"]["/api/v" + sys.argv[1] + "/projects/{key}/evals"]["get"]
-print(" ".join(sorted(p["name"] for p in operation.get("parameters", []) if p.get("in") == "query")))' "$version"); then
-      echo "RESULT k16 version=$version list_route_query_keys=[$keys]"
-      version_keys+=("$keys")
-      case " $keys " in
-        *" repo "*) ;;
-        *)
-          echo "FAIL k16 the /api/v$version list route takes no repo"
-          status=1
-          ;;
-      esac
-      facets=""
-      for key in $keys; do
-        case " from to compare_from compare_to repo limit offset kind session " in
-          *" $key "*) ;;
-          *) facets="$facets $key" ;;
-        esac
-      done
-      if [ -n "$facets" ]; then
-        echo "FAIL k16 the /api/v$version list route takes a facet beside the window, the compare range and the repository:$facets"
+
+  if [ "$mode" = head ]; then
+    # k13: no read of the first paint's path names events. The read path is the list read's
+    # handler, every statement it runs in its one snapshot, and the registry's folds of what they
+    # read: api/evals.go (readEvalList, evalProjectsIn, readEvalValues); loadProject of
+    # api/owner.go; evals.ProjectsIn, CurrentIn, FirstDaysIn and DayWindowIn of reads.go, with the
+    # column lists and scans of store.go; DeployRepoIn and deployRepoCase of deploy_repos.go;
+    # viaAsRead of owners.go; RefresherAgeIn of refresher.go; ReadStoredFiguresIn of figures_read.go,
+    # figuresThrough of figures_refresher.go and the stored figures' keys, decode and statement cuts
+    # of figures.go; the folds of statistics.go; VerdictOf of delivery_targets.go; and the
+    # definition's writer of evals.go.
+    if [ -n "${EVALBENCH_SOURCE:-}" ]; then
+      dispatch_src="$EVALBENCH_SOURCE/packages/envoy/internal/dispatch"
+      read_path=("$dispatch_src/api/evals.go" "$dispatch_src/api/owner.go" "$dispatch_src/evals/reads.go"
+        "$dispatch_src/evals/store.go" "$dispatch_src/evals/deploy_repos.go" "$dispatch_src/evals/owners.go"
+        "$dispatch_src/evals/refresher.go" "$dispatch_src/evals/figures_read.go"
+        "$dispatch_src/evals/figures_refresher.go" "$dispatch_src/evals/figures.go"
+        "$dispatch_src/evals/statistics.go" "$dispatch_src/evals/delivery_targets.go" "$dispatch_src/evals/evals.go")
+      # grep exits 1 when no line matches and above 1 when it could not read a file, which would
+      # leave a file of the read path unread; pipefail hands that status on through tr. Each file is
+      # read as one record (-z), so a statement that breaks its line between `from` and `events` is
+      # found too, and each match is printed with its file on one line.
+      searched=0
+      hits=$(grep -H -o -z -i -E '\b(from|join)[[:space:]]+events\b' "${read_path[@]}" | tr '\0\n' '\n ') || searched=$?
+      if [ "$searched" -gt 1 ]; then
+        echo "FAIL k13 grep exited $searched, so a file of the read path was not read: ${read_path[*]}"
+        status=1
+      fi
+      echo "RESULT k13 read_path_files=${#read_path[@]} reads_of_events=$(printf '%s' "$hits" | grep -c . || true)"
+      if [ -n "$hits" ]; then
+        echo "FAIL k13 the read path names events:"
+        printf '%s\n' "$hits"
         status=1
       fi
     else
-      echo "FAIL k16 the /api/v$version list route's query keys could not be read from $server_bin openapi --version $version --out -"
+      echo "FAIL k13 EVALBENCH_SOURCE names no checkout, so the read path was not read"
       status=1
     fi
-  done
-  if [ "${#version_keys[@]}" -eq 2 ] && [ "${version_keys[0]}" != "${version_keys[1]}" ]; then
-    echo "FAIL k16 the list route takes other query keys at /api/v2 than at /api/v1: [${version_keys[1]}] against [${version_keys[0]}]"
-    status=1
+    # k16: the list route's query keys, from the route table's own OpenAPI documents, /api/v1's and
+    # /api/v2's (`openapi --version <n> --out -` prints one on stdout). The route takes the header's
+    # filters, the window, the compare range and the repository, and no other facet: beside
+    # them it takes only the page (limit, offset), the kind of eval the list holds (the section of the
+    # Evals tab, which selects evals and filters no row) and the session a credential acts for, which
+    # every route takes. Any other key fails, at either version, and the two versions take one set.
+    version_keys=()
+    for version in 1 2; do
+      if keys=$("$server_bin" openapi --version "$version" --out - | python3 -c '
+import json, sys
+operation = json.load(sys.stdin)["paths"]["/api/v" + sys.argv[1] + "/projects/{key}/evals"]["get"]
+print(" ".join(sorted(p["name"] for p in operation.get("parameters", []) if p.get("in") == "query")))' "$version"); then
+        echo "RESULT k16 version=$version list_route_query_keys=[$keys]"
+        version_keys+=("$keys")
+        case " $keys " in
+          *" repo "*) ;;
+          *)
+            echo "FAIL k16 the /api/v$version list route takes no repo"
+            status=1
+            ;;
+        esac
+        facets=""
+        for key in $keys; do
+          case " from to compare_from compare_to repo limit offset kind session " in
+            *" $key "*) ;;
+            *) facets="$facets $key" ;;
+          esac
+        done
+        if [ -n "$facets" ]; then
+          echo "FAIL k16 the /api/v$version list route takes a facet beside the window, the compare range and the repository:$facets"
+          status=1
+        fi
+      else
+        echo "FAIL k16 the /api/v$version list route's query keys could not be read from $server_bin openapi --version $version --out -"
+        status=1
+      fi
+    done
+    if [ "${#version_keys[@]}" -eq 2 ] && [ "${version_keys[0]}" != "${version_keys[1]}" ]; then
+      echo "FAIL k16 the list route takes other query keys at /api/v2 than at /api/v1: [${version_keys[1]}] against [${version_keys[0]}]"
+      status=1
+    fi
   fi
-fi
 
-if [ -n "${EVALBENCH_PG_RESTART:-}" ]; then
-  echo "MARK $(date -u +%FT%TZ) restarting Postgres for the information round"
-  bash -c "$EVALBENCH_PG_RESTART" || {
-    echo "FAIL run.sh: the Postgres restart failed"
-    exit 1
-  }
-  start_server "$work/server-cold.log"
-  measure paint -info -token "$token" -server-log "$work/server-cold.log" -pg-log "$EVALBENCH_PG_LOG" \
-    -quiet "${EVALBENCH_QUIET:-30s}" -catalog "${EVALBENCH_CATALOG:-65s}"
-fi
+  if [ -n "${EVALBENCH_PG_RESTART:-}" ]; then
+    echo "MARK $(date -u +%FT%TZ) restarting Postgres for the information round"
+    bash -c "$EVALBENCH_PG_RESTART" || {
+      echo "FAIL run.sh: the Postgres restart failed"
+      exit 1
+    }
+    start_server "$work/server-cold.log"
+    measure paint -info -token "$token" -server-log "$work/server-cold.log" -pg-log "$EVALBENCH_PG_LOG" \
+      -quiet "${EVALBENCH_QUIET:-30s}" -catalog "${EVALBENCH_CATALOG:-65s}"
+  fi
+}
+
+# measure is the three phases in order, its runs of the first paint numbered 1 to $runs; each other
+# command is one phase.
+case "$command" in
+  measure)
+    catch_up
+    for run in $(seq 1 "$runs"); do
+      paint_run "$run"
+    done
+    after_runs
+    ;;
+  catch-up) catch_up ;;
+  paint) paint_run "$nth" ;;
+  after-runs) after_runs ;;
+esac
 stop_server
-echo "MARK $(date -u +%FT%TZ) run.sh measure $mode exits $status"
+echo "MARK $(date -u +%FT%TZ) run.sh $command $mode${nth:+ $nth} exits $status"
 exit "$status"
