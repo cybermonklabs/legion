@@ -16,6 +16,9 @@ import (
 type Logs struct {
 	spawns []spawnRec
 	byID   map[string]int32
+	// setup is invocation start to first action, not analysis added to that interval.
+	setup   map[profile]float64
+	streams map[profile]bool
 	// tests holds each configured target's test spawns (the test and, where the test writes
 	// none, the spawn that writes its test.xml).
 	tests map[Configured][]int32
@@ -27,6 +30,8 @@ type Logs struct {
 	Unkeyed int
 }
 
+type profile struct{ arch, configuration string }
+
 type spawnRec struct {
 	// key is the spawn's input key (execlog.InputKey), "" where it has none.
 	key   string
@@ -34,17 +39,77 @@ type spawnRec struct {
 	test  bool
 	// shard is a test spawn's shard (1 where the test has one).
 	shard int32
+	// seconds keeps the longest executed observation. Hit-only logs supply no duration.
+	seconds float64
+	timed   bool
 	// outs are the outputs with their sizes; a test spawn's also hold the files under its
 	// testlogs directory it reads (test.log, which the test spawn lists by path alone, read by
 	// the spawn that writes test.xml).
 	outs []blob
-	// deps are the inputs that another spawn of the log makes, by digest.
+	// deps are the inputs another spawn makes, matched by original artifact path and digest.
 	deps []dep
 }
 
 type blob struct {
 	path, hash string
 	size       int64
+}
+
+type artifact struct{ path, hash string }
+
+type runfileOrigin struct {
+	path     string
+	priority int
+}
+
+// runfileOrigins uses the decoder's recorded artifact identities, not content equality, to
+// resolve files under runfiles trees. Match the decoder's override order: root symlinks,
+// artifacts, then symlinks. Directory mappings also apply to files below their paths.
+func runfileOrigins(inputs []execlog.Input) map[string]runfileOrigin {
+	origins := map[string]runfileOrigin{}
+	for _, in := range inputs {
+		priority := 0
+		switch in.Kind {
+		case execlog.InputRunfilesSymlink:
+			priority = 1
+		case execlog.InputRunfilesArtifact:
+			priority = 2
+		case execlog.InputRunfilesRootSymlink:
+			priority = 3
+		default:
+			continue
+		}
+		if priority > origins[in.Path].priority {
+			origins[in.Path] = runfileOrigin{in.Target, priority}
+		}
+	}
+	return origins
+}
+
+func inputArtifact(in execlog.Input, origins map[string]runfileOrigin) artifact {
+	path := in.Path
+	var best runfileOrigin
+	prefix := ""
+	for p := in.Path; len(origins) > 0 && p != ""; {
+		if origin := origins[p]; origin.priority > best.priority {
+			best, prefix = origin, p
+			if best.priority == 3 {
+				break
+			}
+		}
+		i := strings.LastIndexByte(p, '/')
+		if i < 0 {
+			break
+		}
+		p = p[:i]
+	}
+	if best.priority > 0 {
+		path = best.path
+		if len(prefix) < len(in.Path) {
+			path += in.Path[len(prefix):]
+		}
+	}
+	return artifact{path, in.Digest.Hash}
 }
 
 type dep struct {
@@ -54,7 +119,8 @@ type dep struct {
 
 // NewLogs is an empty Logs.
 func NewLogs() *Logs {
-	return &Logs{byID: map[string]int32{}, tests: map[Configured][]int32{}, needs: map[Configured][]int32{}}
+	return &Logs{byID: map[string]int32{}, tests: map[Configured][]int32{}, needs: map[Configured][]int32{},
+		setup: map[profile]float64{}, streams: map[profile]bool{}}
 }
 
 var shardPath = regexp.MustCompile(`/shard_(\d+)_of_\d+/`)
@@ -73,14 +139,16 @@ func inputKeyed(log *execlog.Log) bool {
 // configuration and architecture, target, mnemonic and first output, so it shares an entry with
 // no spawn of another configuration.
 func (l *Logs) Add(log *execlog.Log, arch, configuration string) {
+	p := profile{arch, configuration}
+	l.streams[p] = l.streams[p] || log.Cut == nil
 	keyed := inputKeyed(log)
-	// The spawn of this log that made each digest, by its place in the log (the last, where
-	// several did).
-	producer := map[string]int{}
+	// The spawn that made each artifact path and digest, by its place in the log (the last,
+	// where several did). Identical content at a different path is not this artifact.
+	producer := map[artifact]int{}
 	for i := range log.Spawns {
 		for _, o := range log.Spawns[i].OutputFiles {
 			if o.Digest != nil {
-				producer[o.Digest.Hash] = i
+				producer[artifact{o.Path, o.Digest.Hash}] = i
 			}
 		}
 	}
@@ -112,6 +180,7 @@ func (l *Logs) Add(log *execlog.Log, arch, configuration string) {
 			id = strings.Join([]string{"s", arch, configuration, s.TargetLabel, s.Mnemonic, first}, "\x00")
 		}
 		if idx, ok := l.byID[id]; ok {
+			l.spawns[idx].measure(s)
 			local[i] = idx
 			continue
 		}
@@ -120,6 +189,7 @@ func (l *Logs) Add(log *execlog.Log, arch, configuration string) {
 		}
 		idx := int32(len(l.spawns))
 		rec := spawnRec{key: key, label: s.TargetLabel, test: s.Mnemonic == execlog.TestRunnerMnemonic, shard: 1, deps: []dep{}}
+		rec.measure(s)
 		for _, o := range s.Outputs {
 			if m := shardPath.FindStringSubmatch(o); m != nil {
 				// Parsed to 32 bits, so a number past an int32 is refused rather than cut short.
@@ -143,13 +213,18 @@ func (l *Logs) Add(log *execlog.Log, arch, configuration string) {
 				}
 			}
 		}
-		taken := map[string]bool{}
+		origins := runfileOrigins(parts.Inputs)
+		taken := map[artifact]bool{}
 		for _, in := range parts.Inputs {
-			if in.Digest == nil || taken[in.Digest.Hash] {
+			if in.Digest == nil {
 				continue
 			}
-			if p, ok := producer[in.Digest.Hash]; ok && p != i && log.Spawns[p].Mnemonic != execlog.TestRunnerMnemonic {
-				taken[in.Digest.Hash] = true
+			a := inputArtifact(in, origins)
+			if taken[a] {
+				continue
+			}
+			if p, ok := producer[a]; ok && p != i && log.Spawns[p].Mnemonic != execlog.TestRunnerMnemonic {
+				taken[a] = true
 				made = append(made, input{idx, p, blob{in.Path, in.Digest.Hash, in.Digest.SizeBytes}})
 			}
 		}
@@ -195,6 +270,13 @@ func (l *Logs) Add(log *execlog.Log, arch, configuration string) {
 			}
 		}
 		l.needs[c] = slices.Sorted(maps.Keys(need))
+	}
+}
+
+func (r *spawnRec) measure(s *execlog.Spawn) {
+	if duration, ok := s.ExecutedDuration(); ok {
+		r.seconds = max(r.seconds, duration.Seconds())
+		r.timed = true
 	}
 }
 

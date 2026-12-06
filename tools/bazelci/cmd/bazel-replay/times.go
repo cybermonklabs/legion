@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -91,6 +92,10 @@ func ReadResults(dir string, jobs []Job) (Times, Sizes, *Logs, resultsRead, erro
 		s, err := bep.ReadFile(p)
 		if err != nil {
 			return err
+		}
+		if s.ActionsStart != nil {
+			k := profile{arch, configuration}
+			logs.setup[k] = max(logs.setup[k], s.ActionsStart.Seconds())
 		}
 		switch l, err := execlog.ReadFile(filepath.Join(inv, "execution-log.binpb.zst")); {
 		case errors.Is(err, fs.ErrNotExist):
@@ -189,7 +194,7 @@ func ReadResults(dir string, jobs []Job) (Times, Sizes, *Logs, resultsRead, erro
 	for k, v := range executed {
 		shards := times[k.target]
 		for int32(len(shards)) < k.shard {
-			shards = append(shards, 0)
+			shards = append(shards, math.NaN())
 		}
 		shards[k.shard-1] = v
 		times[k.target] = shards

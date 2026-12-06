@@ -331,6 +331,9 @@ func (o *costsOptions) run(stdout io.Writer) error {
 	printCostRows(stdout, rows)
 	printPrices(stdout)
 	if estimate != nil {
+		if !estimate.Complete {
+			fmt.Fprintf(stdout, "  replay estimate is incomplete; %d missing inputs (older estimates without a completeness field are not certified)\n", len(estimate.Missing))
+		}
 		fmt.Fprintf(stdout, "  the replay's estimate: the window %s .. %s, over %d merged changes\n", estimate.Since.Format(time.RFC3339), estimate.Until.Format(time.RFC3339), estimate.Merged)
 	}
 	return nil

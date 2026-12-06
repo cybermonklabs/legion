@@ -235,8 +235,10 @@ type fixedCost struct {
 //
 // "changes" is the first job's whole time. A job is named as Job.Name says (shard-x86-64-1,
 // browser-alone, lint), and one with no entry of its own takes "default". A job's fixed cost is
-// charged once, however many groups it runs. The cores are by the replay's architecture names:
-// the plan's x86-64 is x86_64. An architecture with no entry takes 4 cores.
+// charged once, however many groups it runs; analysis_seconds is part of that interval, not
+// added to it. Later invocations use their own BEP start-to-first-action measurements.
+// The cores are by the replay's architecture names: the plan's x86-64 is x86_64.
+// An architecture with no entry takes 4 cores.
 type FixedCosts struct {
 	Upload float64              `json:"upload_seconds"`
 	Cores  map[string]int       `json:"cores"`
@@ -258,7 +260,7 @@ func ReadFixedCosts(path string) (*FixedCosts, error) {
 // changes is the changes job's time.
 func (c *FixedCosts) changes() float64 {
 	f := c.Jobs["changes"]
-	return f.StartToFirstAction + f.Analysis
+	return f.StartToFirstAction
 }
 
 // apply sets each job's fixed cost and cores.
@@ -271,7 +273,7 @@ func (c *FixedCosts) apply(jobs []Job) error {
 				return fmt.Errorf("the fixed costs name no job %s and no default", j.Name)
 			}
 		}
-		j.Fixed = f.StartToFirstAction + f.Analysis
+		j.Fixed = f.StartToFirstAction
 		j.Cores = c.Cores[j.Arch]
 		if j.Cores == 0 {
 			j.Cores = 4

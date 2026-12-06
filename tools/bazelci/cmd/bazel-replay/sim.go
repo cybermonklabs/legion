@@ -22,8 +22,8 @@ const (
 	// pathUpload is the upload job: a run's results become readable when the run and its
 	// upload end. The cache starts warm, with main's head at the window's start.
 	pathUpload
-	// pathPerTest is writes as each test ends: a result becomes readable when its test ends (a
-	// build spawn's when its job's builds end).
+	// pathPerTest is writes as each action ends: a test becomes readable at its end,
+	// and a build spawn at that spawn's completion.
 	pathPerTest
 )
 
@@ -69,6 +69,10 @@ type RunResult struct {
 	// RanAgain is, for a merge-group build, the seconds it executed of a target and shard that a
 	// build ahead had begun to execute with the same key.
 	RanAgain float64
+	// BuildExecuted is executed build-action seconds, separate from test seconds.
+	// BuildRepeatedPR is the part a completed build action of the same PR already executed
+	// with the same inputs. A PR never writes build entries to the shared cache.
+	BuildExecuted, BuildRepeatedPR float64
 	// Longest is the job that ended last.
 	Longest string
 }
@@ -114,13 +118,15 @@ type Result struct {
 	Merged int
 	// Skipped counts the runs with no tree, which no path replays.
 	Skipped int
-	// Untimed are the test targets (their places in Targets) that no stream the replay read gives
-	// a time: each runs 0 s, which is no measurement. Builds counts the targets of build groups,
-	// which run no test and take 0 s.
+	// Untimed are test targets with missing shard times; their missing work is not measured.
+	// Builds counts targets of build groups, which run actions but no tests.
 	Untimed []int
 	Builds  int
 	// Sizes are the jobs, in the plan's order, and where their test targets' sizes come from.
 	Sizes []JobSizes
+	// Missing lists measurement gaps. Predictions exclude unmeasured work and are incomplete
+	// while it is nonempty; costs also depend on those predicted schedules.
+	Missing []string
 }
 
 // Target is one configured target of the plan, the job that runs it, and whether its group
@@ -228,11 +234,19 @@ func (rp *Replay) Run() (*Result, error) {
 			continue
 		}
 		shards, ok := rp.Times[t.Configured]
-		if !ok {
+		if !ok || len(shards) == 0 {
 			res.Untimed = append(res.Untimed, i)
+			res.Missing = append(res.Missing, "test duration: "+t.Configured.String())
 			shards = []float64{0}
 		}
 		for s, secs := range shards {
+			if math.IsNaN(secs) {
+				res.Missing = append(res.Missing, fmt.Sprintf("test duration: %s shard %d", t.Configured, s+1))
+				if !slices.Contains(res.Untimed, i) {
+					res.Untimed = append(res.Untimed, i)
+				}
+				secs = 0
+			}
 			sp := logs.testSpawns(t.Configured, int32(s+1))
 			name := logs.entryName(t.Configured, int32(s+1), sp)
 			entry, ok := entries[name]
@@ -276,6 +290,9 @@ func (rp *Replay) Run() (*Result, error) {
 			}
 			units[i] = append(units[i], u)
 		}
+		if src[i] == fromNothing {
+			res.Missing = append(res.Missing, "test output sizes: "+t.Configured.String())
+		}
 	}
 	for ji, j := range rp.Jobs {
 		js := JobSizes{Name: j.Name}
@@ -300,6 +317,33 @@ func (rp *Replay) Run() (*Result, error) {
 		js.Builds = len(logs.builds(all))
 		res.Sizes = append(res.Sizes, js)
 	}
+	seenBuilds := map[int32]bool{}
+	for _, j := range rp.Jobs {
+		later := false
+		for _, g := range j.Groups {
+			if len(g.Labels) == 0 {
+				continue
+			}
+			p := profile{j.Arch, g.Configuration}
+			if !logs.streams[p] {
+				res.Missing = append(res.Missing, fmt.Sprintf("complete execution log: job %s group %s (%s)", j.Name, g.Configuration, j.Arch))
+			}
+			if _, ok := logs.setup[p]; later && !ok {
+				res.Missing = append(res.Missing, fmt.Sprintf("invocation setup: job %s group %s (%s)", j.Name, g.Configuration, j.Arch))
+			}
+			later = true
+			var configured []Configured
+			for _, label := range g.Labels {
+				configured = append(configured, Configured{j.Arch, g.Configuration, label})
+			}
+			for _, b := range logs.builds(configured) {
+				if !seenBuilds[b] && !logs.spawns[b].timed {
+					res.Missing = append(res.Missing, fmt.Sprintf("executed build duration: %s action %d", logs.spawns[b].label, b))
+				}
+				seenBuilds[b] = true
+			}
+		}
+	}
 	var runs []*Run
 	for i := range rp.Runs {
 		r := &rp.Runs[i]
@@ -315,7 +359,7 @@ func (rp *Replay) Run() (*Result, error) {
 	k := &keyer{index: x, n: len(labels), bases: map[*Tree][]key{}}
 	for _, p := range []writePath{pathCold, pathUpload, pathPerTest} {
 		s := &sim{rp: rp, path: p, keyer: k, logs: logs, spawnLabel: spawnLabel, targets: res.Targets, groups: groups, units: units,
-			cache: map[cacheKey]float64{}, firstMG: map[cacheKey]float64{}, stored: map[cacheKey]bool{}}
+			cache: map[cacheKey]float64{}, firstMG: map[cacheKey]float64{}, prBuilt: map[prBuildKey]bool{}, stored: map[cacheKey]bool{}}
 		res.Paths[p] = s.run(runs, len(res.Targets))
 	}
 	return res, nil
@@ -354,6 +398,8 @@ type sim struct {
 	// firstMG holds, for each result a merge-group build began to execute, the earliest start of
 	// such a build.
 	firstMG map[cacheKey]float64
+	// prBuilt records completed PR build actions, not tests or cache hits.
+	prBuilt map[prBuildKey]bool
 	// stored holds each entry the upload job has written; records, each write, for the storage
 	// meter.
 	stored  map[cacheKey]bool
@@ -363,13 +409,24 @@ type sim struct {
 	out     PathResult
 }
 
+type prBuildKey struct {
+	pr int
+	ck cacheKey
+}
+
 type jobRun struct {
 	job *Job
-	// groups are the job's requested groups (shared, see jobUnits); group is the one that runs,
-	// next its first unit not taken, and looked says its build spawns were looked up.
+	// groups are the requested invocations. next counts taken test units of this group.
 	groups      []groupUnits
 	group, next int
 	looked      bool
+	taken       []bool
+	ready       float64
+	// Cursors skip actions already taken; blocked dependencies may require a later scan.
+	firstUnit, firstBuild, buildsLeft int
+	// builds holds 0 for a pending build, 1 for running, 2 for completed or served.
+	// It spans groups, just like the local action cache in one runner job.
+	builds map[int32]uint8
 	// busy counts the workers that run a unit, parked those that wait for them to end (for an
 	// exclusive unit's turn, or for the next group), and active those not retired.
 	busy, parked, active int
@@ -400,16 +457,18 @@ type pending struct {
 }
 
 type event struct {
-	t     float64
-	done  bool
-	seq   int
-	run   *runState
-	job   *jobRun
-	unit  unit
-	ck    cacheKey
-	began float64
-	cut   bool
-	again bool
+	t       float64
+	done    bool
+	seq     int
+	run     *runState
+	job     *jobRun
+	unit    unit
+	ck      cacheKey
+	began   float64
+	cut     bool
+	again   bool
+	isBuild bool
+	build   int32
 }
 
 type eventQueue []*event
@@ -451,6 +510,7 @@ func fromSeconds(t float64) time.Time { return time.UnixMilli(int64(math.Round(t
 type groupUnits struct {
 	units  []unit
 	builds []int32
+	setup  float64
 }
 
 // jobUnits is a job's requested groups for one kind of run, in the plan's order: a group with no
@@ -469,7 +529,7 @@ func (s *sim) plan(event string) (jobs []jobUnits, testSeconds float64) {
 	for ji := range s.rp.Jobs {
 		var groups []groupUnits
 		built := map[int32]bool{}
-		for _, targets := range s.groups[ji] {
+		for gi, targets := range s.groups[ji] {
 			var plain, exclusive []unit
 			var requested []Configured
 			for _, t := range targets {
@@ -491,6 +551,9 @@ func (s *sim) plan(event string) (jobs []jobUnits, testSeconds float64) {
 				continue
 			}
 			g := groupUnits{units: append(plain, exclusive...)}
+			if len(groups) > 0 {
+				g.setup = s.logs.setup[profile{s.rp.Jobs[ji].Arch, s.rp.Jobs[ji].Groups[gi].Configuration}]
+			}
 			for _, b := range s.logs.builds(requested) {
 				if !built[b] {
 					built[b] = true
@@ -534,8 +597,13 @@ func (s *sim) run(runs []*Run, targets int) PathResult {
 		rs.res.TestSeconds = p.testSeconds
 		for _, ju := range p.jobs {
 			jr := &jobRun{job: ju.job, groups: ju.groups, start: rs.start + s.rp.Changes, active: max(ju.job.Cores, 1),
-				served: map[int32]bool{}, fetched: map[string]bool{}}
+				served: map[int32]bool{}, fetched: map[string]bool{}, builds: map[int32]uint8{}}
 			rs.left++
+			for _, g := range ju.groups {
+				for _, b := range g.builds {
+					jr.builds[b] = 0
+				}
+			}
 			for range jr.active {
 				s.push(&event{t: jr.start + ju.job.Fixed, run: rs, job: jr})
 			}
@@ -663,11 +731,8 @@ func (s *sim) runKeys(rs *runState) []key {
 	return rs.keys
 }
 
-// pick gives the free worker of pick event e its job's next unit at e's time; on a miss, e
-// becomes the unit's done event. A group is one Bazel invocation, and the job runs its groups one
-// after another: a worker that finds each unit of its group taken, or an exclusive unit next
-// while other units run, waits, and the worker that ends the group's last unit starts the next
-// group, whose build spawns are looked up first, and wakes the workers that wait.
+// pick gives a free core a ready build action, then a test whose build inputs are complete.
+// Groups stay sequential; exclusive tests wait for all other work in their invocation.
 func (s *sim) pick(e *event) {
 	rs, j, t := e.run, e.job, e.t
 	for {
@@ -675,12 +740,23 @@ func (s *sim) pick(e *event) {
 			s.retire(rs, j, rs.cut)
 			return
 		}
+		if t < j.ready {
+			e.t = j.ready
+			s.push(e)
+			return
+		}
+		g := &j.groups[j.group]
 		if !j.looked {
 			j.looked = true
-			s.build(rs, j, t)
+			j.taken = slices.Grow(j.taken[:0], len(g.units))[:len(g.units)]
+			clear(j.taken)
+			j.firstUnit, j.firstBuild, j.buildsLeft = 0, 0, len(g.builds)
 		}
-		units := j.groups[j.group].units
-		if j.next == len(units) {
+		if s.build(e) {
+			return
+		}
+		buildsDone := j.buildsLeft == 0
+		if j.next == len(g.units) && buildsDone {
 			switch {
 			case j.busy > 0:
 				j.parked++
@@ -690,23 +766,40 @@ func (s *sim) pick(e *event) {
 				return
 			}
 			j.group, j.next, j.looked = j.group+1, 0, false
-			for ; j.parked > 0; j.parked-- {
-				s.push(&event{t: t, run: rs, job: j})
-			}
-			continue
+			j.ready = t + j.groups[j.group].setup
+			e.t = j.ready
+			s.wake(rs, j, j.ready)
+			s.push(e)
+			return
 		}
-		u := units[j.next]
-		if u.exclusive && j.busy > 0 {
-			// The worker that ends the last unit that runs takes the exclusive ones.
+		selected := -1
+		for j.firstUnit < len(g.units) && j.taken[j.firstUnit] {
+			j.firstUnit++
+		}
+		for i := j.firstUnit; i < len(g.units); i++ {
+			u := g.units[i]
+			if j.taken[i] {
+				continue
+			}
+			if u.exclusive && (j.busy > 0 || !buildsDone) {
+				break
+			}
+			if j.depsReady(u.deps) {
+				selected = i
+				break
+			}
+		}
+		if selected < 0 {
 			j.parked++
 			return
 		}
-		j.next++
+		u := g.units[selected]
+		j.taken[selected], j.next = true, j.next+1
 		if u.acs == 0 {
 			continue
 		}
 		ck := cacheKey{entry: u.entry, key: s.runKeys(rs)[u.label]}
-		// A fork's run has no remote cache: it executes each target with no lookup.
+		// A fork has no remote cache.
 		if !rs.run.Fork && s.lookup(j.job.Name, ck, u, t) {
 			continue
 		}
@@ -719,56 +812,79 @@ func (s *sim) pick(e *event) {
 				s.firstMG[ck] = rs.start
 			}
 		}
-		if e.t > rs.cut {
-			e.t, e.cut = rs.cut, true
-		}
-		j.busy++
-		s.push(e)
+		s.start(e)
 		return
 	}
 }
 
-// build looks up, at time t when the actions of job j's group start, each build spawn the
-// group's requested targets need, the way Bazel 8.9.0 does under --remote_download_minimal: a
-// served spawn's ActionResult is read, and none of its outputs (RemoteOutputChecker, at
-// https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/java/com/google/devtools/build/lib/remote/RemoteOutputChecker.java,
-// adds no output to download under MINIMAL; shouldDownloadOutput is true only for the outputs of
-// --remote_download_regex, which CI sets to .*testlogs/.*, tools/bazelci/testdata/README.md). A
-// spawn that runs on the runner first fetches each input a served spawn made. A merge-group
-// build's upload writes every executed entry; a pull-request run's, its tests' alone.
-func (s *sim) build(rs *runState, j *jobRun, t float64) {
-	keys := s.runKeys(rs)
+func (j *jobRun) depsReady(deps []dep) bool {
+	for _, d := range deps {
+		if state, needed := j.builds[d.producer]; needed && state != 2 {
+			return false
+		}
+	}
+	return true
+}
+
+// build takes the first ready build action, looking up its ActionResult once. A served action
+// downloads no outputs under --remote_download_minimal; an executing consumer fetches them.
+func (s *sim) build(e *event) bool {
+	rs, j, t := e.run, e.job, e.t
+	if j.buildsLeft == 0 {
+		return false
+	}
 	jc, c := s.out.Jobs[j.job.Name], &s.out.Cost
-	var executed []int32
-	for _, b := range j.groups[j.group].builds {
-		ck := cacheKey{entry: -1 - b, key: keys[s.spawnLabel[b]]}
-		if !rs.run.Fork {
-			jc.Reads++
-			c.Reads++
-			if s.hit(ck, t) {
-				j.served[b] = true
-				jc.Downloaded += actionResultBytes
-				c.Downloaded += actionResultBytes
+	builds := j.groups[j.group].builds
+	for {
+		for j.firstBuild < len(builds) && j.builds[builds[j.firstBuild]] != 0 {
+			j.firstBuild++
+		}
+		progress := false
+		for _, b := range builds[j.firstBuild:] {
+			sp := &s.logs.spawns[b]
+			if j.builds[b] != 0 || !j.depsReady(sp.deps) {
 				continue
 			}
-			jc.Misses++
-			c.Misses++
+			ck := cacheKey{entry: -1 - b, key: s.runKeys(rs)[s.spawnLabel[b]]}
+			if !rs.run.Fork {
+				jc.Reads++
+				c.Reads++
+				if s.hit(ck, t) {
+					j.served[b], j.builds[b] = true, 2
+					j.buildsLeft--
+					progress = true
+					jc.Downloaded += actionResultBytes
+					c.Downloaded += actionResultBytes
+					continue
+				}
+				jc.Misses++
+				c.Misses++
+			}
+			s.fetch(j, sp.deps)
+			j.builds[b] = 1
+			*e = event{done: true, isBuild: true, build: b, run: rs, job: j, ck: ck, began: t, t: t + sp.seconds,
+				again: rs.run.Event == eventMergeGroup && rs.run.PR > 0 && s.prBuilt[prBuildKey{rs.run.PR, ck}]}
+			s.start(e)
+			return true
 		}
-		executed = append(executed, b)
+		// A hit may have made an earlier-listed consumer ready. Retry only after progress.
+		if !progress {
+			return false
+		}
 	}
-	for _, b := range executed {
-		s.fetch(j, s.logs.spawns[b].deps)
-		if rs.run.Fork || rs.run.Event == eventPullRequest {
-			continue
-		}
-		ck := cacheKey{entry: -1 - b, key: keys[s.spawnLabel[b]]}
-		switch s.path {
-		case pathPerTest:
-			s.storeBuild(ck, b, t)
-			s.write(ck, t)
-		case pathUpload, pathCold:
-			rs.pending = append(rs.pending, pending{ck: ck, build: b})
-		}
+}
+
+func (s *sim) start(e *event) {
+	if e.t > e.run.cut {
+		e.t, e.cut = e.run.cut, true
+	}
+	e.job.busy++
+	s.push(e)
+}
+
+func (s *sim) wake(rs *runState, j *jobRun, t float64) {
+	for ; j.parked > 0; j.parked-- {
+		s.push(&event{t: t, run: rs, job: j})
 	}
 }
 
@@ -793,20 +909,44 @@ func (s *sim) done(e *event) {
 	rs, j := e.run, e.job
 	j.busy--
 	secs := e.t - e.began
-	rs.res.Executed += secs
-	s.out.Executed[e.unit.target] += secs
-	if e.again {
-		rs.res.RanAgain += secs
-	}
-	if !e.cut && !rs.run.Fork {
-		switch s.path {
-		case pathPerTest:
-			s.store(e.ck, e.unit, e.t)
-			s.write(e.ck, e.t)
-		case pathUpload, pathCold:
-			rs.pending = append(rs.pending, pending{ck: e.ck, u: e.unit, build: -1})
+	if e.isBuild {
+		rs.res.BuildExecuted += secs
+		if e.again {
+			rs.res.BuildRepeatedPR += secs
+		}
+		if !e.cut {
+			j.builds[e.build] = 2
+			j.buildsLeft--
+			if rs.run.Event == eventPullRequest && rs.run.PR > 0 {
+				s.prBuilt[prBuildKey{rs.run.PR, e.ck}] = true
+			}
+			if !rs.run.Fork && rs.run.Event != eventPullRequest {
+				switch s.path {
+				case pathPerTest:
+					s.storeBuild(e.ck, e.build, e.t)
+					s.write(e.ck, e.t)
+				case pathUpload, pathCold:
+					rs.pending = append(rs.pending, pending{ck: e.ck, build: e.build})
+				}
+			}
+		}
+	} else {
+		rs.res.Executed += secs
+		s.out.Executed[e.unit.target] += secs
+		if e.again {
+			rs.res.RanAgain += secs
+		}
+		if !e.cut && !rs.run.Fork {
+			switch s.path {
+			case pathPerTest:
+				s.store(e.ck, e.unit, e.t)
+				s.write(e.ck, e.t)
+			case pathUpload, pathCold:
+				rs.pending = append(rs.pending, pending{ck: e.ck, u: e.unit, build: -1})
+			}
 		}
 	}
+	s.wake(rs, j, e.t)
 	*e = event{t: e.t, run: rs, job: j}
 	s.push(e)
 }

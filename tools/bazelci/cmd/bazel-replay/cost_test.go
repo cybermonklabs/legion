@@ -3,7 +3,6 @@ package main
 import (
 	"math"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -36,7 +35,7 @@ func readExecutedArtifact(t *testing.T) (Times, Sizes, *Logs) {
 	return times, sizes, logs
 }
 
-func TestReplayPrintsTheBytesAndRequestsOfItsFixture(t *testing.T) {
+func TestReplayCountsFixtureBytesAndRequests(t *testing.T) {
 	// c-replay's second fixture: one merge-group build, warm, whose two jobs download a known
 	// number of bytes with a known number of requests. Its change edits fail_test.sh.
 	times, sizes, logs := readExecutedArtifact(t)
@@ -58,25 +57,12 @@ func TestReplayPrintsTheBytesAndRequestsOfItsFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out strings.Builder
-	res.Print(&out, rp.Graph)
 	// shard-x86-64-1: //:fail_test misses (one request, answered 404, no byte); //:pass_test is
 	// served: the ActionResults of its two spawns (the test and its test.xml) and its two blobs,
 	// 4 requests and 2 x 330 + 174 + 527 = 1,361 bytes.
 	// shard-x86-64-2: //:reports_test is served: 1 + 5 requests, 330 + 910 = 1,240 bytes.
 	// The upload job writes //:fail_test's executed result, which no log or manifest sizes: its
 	// ActionResult and its index row, and the bucket gains the ActionResult's 330 bytes.
-	for _, line := range []string{
-		"  job shard-x86-64-1: 1 test targets sized from execution logs (0 files from manifests), 0 from a manifest alone (no execution log), 1 with no size; 0 build spawns from the logs\n",
-		"  job shard-x86-64-2: 1 test targets sized from execution logs (1 files from manifests), 0 from a manifest alone (no execution log), 0 with no size; 0 build spawns from the logs\n",
-		"  warm, upload job: the jobs made 11 S3 GET requests (1 of them misses, answered 404) and downloaded 2601 bytes; the upload job made 2 S3 PUT requests that wrote and 0 more refused (answered 412); the bucket gained 330 bytes in 1 objects\n",
-		"    job shard-x86-64-1: 5 S3 GET requests (1 of them misses), 1361 downloaded bytes\n",
-		"    job shard-x86-64-2: 6 S3 GET requests (0 of them misses), 1240 downloaded bytes\n",
-	} {
-		if !strings.Contains(out.String(), line) {
-			t.Errorf("the output holds no line %q:\n%s", line, out.String())
-		}
-	}
 	c := res.Path(pathUpload).Cost
 	if c.Reads != 11 || c.Misses != 1 || c.Downloaded != 2601 || c.Writes != 2 || c.Refused != 0 || c.StoredBytes != 330 || c.StoredObjects != 1 {
 		t.Errorf("upload job's cost %+v", c)

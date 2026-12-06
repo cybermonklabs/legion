@@ -316,21 +316,20 @@ func TestReplayWallTimeIsTheLongestJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// changes 60 s; the x86-64 shard starts its targets at 180 s and runs fail and pass at once
-	// on its two cores (flaky is served), so it ends at 480 s, not at 680 s as one after the
-	// other; the arm64 shard starts at 150 s and runs timeout until 650 s. The run's wall time is
-	// the arm64 shard's end.
+	// Analysis is already inside start-to-first-action: changes 45 s, then fixed costs
+	// 100 s (x86) and 70 s (arm). The x86 shard runs fail and pass together until 445 s;
+	// the arm shard runs timeout from 115 to 615 s and is the longest job.
 	r := res.Path(pathUpload).Run(buildPR3729)
-	if !near(r.Wall, 650) || r.Longest != "shard-arm64-1" {
-		t.Errorf("wall %v s, longest job %s; want 650 s and shard-arm64-1", r.Wall, r.Longest)
+	if !near(r.Wall, 615) || r.Longest != "shard-arm64-1" {
+		t.Errorf("wall %v s, longest job %s; want 615 s and shard-arm64-1", r.Wall, r.Longest)
 	}
 	walls := res.WallMinutes(pathUpload, eventMergeGroup)
-	if q50, q90 := quantile(walls, .5), quantile(walls, .9); !near(q50, 650.0/60) || !near(q90, 650.0/60) {
-		t.Errorf("merge-group wall minutes p50 %v and p90 %v, want %v", q50, q90, 650.0/60)
+	if q50, q90 := quantile(walls, .5), quantile(walls, .9); !near(q50, 615.0/60) || !near(q90, 615.0/60) {
+		t.Errorf("merge-group wall minutes p50 %v and p90 %v, want %v", q50, q90, 615.0/60)
 	}
-	// The runner-seconds: 60 + (480 - 60) + (650 - 60).
-	if !near(r.Runner, 1070) {
-		t.Errorf("runner-seconds %v, want 1070", r.Runner)
+	// Runner-seconds: 45 + (445 - 45) + (615 - 45) = 1015.
+	if !near(r.Runner, 1015) {
+		t.Errorf("runner-seconds %v, want 1015", r.Runner)
 	}
 }
 

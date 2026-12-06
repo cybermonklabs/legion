@@ -146,15 +146,17 @@ func (r *Result) CostPerMerged(p writePath) CostPerChange {
 // Estimate is the replay's cost per merged change under each write path, which --cost-out writes
 // and the cost reading prints beside its own (costs.go).
 type Estimate struct {
-	Since  time.Time                `json:"since"`
-	Until  time.Time                `json:"until"`
-	Merged int                      `json:"merged"`
-	Paths  map[string]CostPerChange `json:"paths"`
+	Since    time.Time                `json:"since"`
+	Until    time.Time                `json:"until"`
+	Merged   int                      `json:"merged"`
+	Paths    map[string]CostPerChange `json:"paths"`
+	Complete bool                     `json:"complete"`
+	Missing  []string                 `json:"missing,omitempty"`
 }
 
 // Estimate is the replay's cost per merged change, by each path's label.
 func (r *Result) Estimate(since, until time.Time) Estimate {
-	e := Estimate{Since: since, Until: until, Merged: r.Merged, Paths: map[string]CostPerChange{}}
+	e := Estimate{Since: since, Until: until, Merged: r.Merged, Paths: map[string]CostPerChange{}, Complete: len(r.Missing) == 0, Missing: r.Missing}
 	for _, p := range []writePath{pathCold, pathUpload, pathPerTest} {
 		e.Paths[pathLabel(p)] = r.CostPerMerged(p)
 	}

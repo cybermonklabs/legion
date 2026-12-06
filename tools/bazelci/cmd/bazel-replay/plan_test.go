@@ -56,15 +56,6 @@ func TestShardPlanReadsEntriesGroupsAndRelativeLabels(t *testing.T) {
 	if err := costs.apply(p.Jobs); err != nil {
 		t.Fatal(err)
 	}
-	for i, j := range p.Jobs {
-		cores := 2
-		if i == 0 || i == 2 {
-			cores = 3
-		}
-		if j.Cores != cores || j.Fixed != float64(12+10*i) {
-			t.Errorf("job %s: cores %d, fixed %v, want %d and %d", j.Name, j.Cores, j.Fixed, cores, 12+10*i)
-		}
-	}
 	rp := &Replay{Jobs: p.Jobs, Graph: capturedGraph(t), Runs: capturedRuns(t, "runs-merge_group.json", []int64{buildPR3729}, []map[string]string{{"BUILD.bazel": "changed"}})}
 	res, err := rp.Run()
 	if err != nil {

@@ -35,16 +35,16 @@
 // fixed cost once, and runs its groups one after another, as bazel-shards run does: each group is
 // one Bazel invocation, which starts when the group before it ends. A group runs its targets in
 // the plan's order on as many workers as the job's runner has cores, each tagged exclusive alone
-// after the group's others. A later group's own analysis has no cost of its own: the job's fixed
-// cost is its first invocation's. A merge-group build requests every target, a pull-request run
-// every one but the held-back suites'. A worker that reaches a target looks it up: the warm cache
-// holds every target at main's head at the window's start; a target whose key a run executed is
-// readable at that run's end plus the upload's time (upload job), or at the test's end (writes as
-// each test ends); a fork's run has no remote cache and writes nothing. A cancelled run stops at
-// its recorded end and writes what ended before it; any other run ends when its last job ends. A
-// run's wall time is its last job's end less its start; its runner time, each job's span. A
-// target's time is its build events' test time; a target of a build group takes 0 s, and so does
-// a test that no stream the replay read gives a time, which the output lists as having no time.
+// after the group's others. Later groups consume their own invocation-start-to-first-action
+// intervals from BEP, including analysis once. A merge-group build requests every target, a
+// pull-request run every one but the held-back suites'. Ready build actions use the same cores
+// and event queue as tests; consumers wait for their build dependencies. A warm cache starts
+// with main's head at the window's start. New entries become readable after run/upload completion,
+// or after the action completes under per-action writes. Forks use no remote cache.
+// Cancellation charges work until the recorded cut and writes only completed actions.
+// Build durations come from executed compact-log SpawnMetrics, never cache-hit lookup times.
+// Missing test/build durations, logs and later-invocation setup intervals are listed; numeric
+// predictions exclude unmeasured work and are not complete evidence while any input is missing.
 // The cache's cost (cost.go, sim.go): each entry lookup is one request of the job's bazel-remote,
 // which starts empty. A group first looks up the build spawns its requested targets need and no
 // earlier group of its job needed (from the compact execution logs, logs.go), each keyed by the
@@ -82,7 +82,8 @@
 // Its subcommand costs reads the cache's cost after the cut-over (costs.go), using the jobs'
 // request records and the bucket's listings, beside this estimate.
 //
-// Exit codes: 0 done, 1 a failure, 2 a usage error.
+// Exit codes: 0 complete measured replay (or dry run/cost reading), 1 failure, 2 usage error,
+// 3 incomplete measurements (figures and --cost-out are still written).
 package main
 
 import (
@@ -114,6 +115,10 @@ type usageError struct{ err error }
 
 func (u usageError) Error() string { return u.err.Error() }
 
+type incompleteMeasurements struct{}
+
+func (incompleteMeasurements) Error() string { return "replay measurements are incomplete" }
+
 // noArgs refuses every positional argument, as a usageError.
 func noArgs(_ *cobra.Command, args []string) error {
 	if len(args) > 0 {
@@ -138,6 +143,10 @@ func execute(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
 	var usage usageError
 	if errors.As(err, &usage) {
 		return 2
+	}
+	var incomplete incompleteMeasurements
+	if errors.As(err, &incomplete) {
+		return 3
 	}
 	return 1
 }
@@ -343,7 +352,12 @@ func (o *options) run(ctx context.Context, stdout, stderr io.Writer) error {
 	fmt.Fprintf(stdout, "held back on pull requests: %d labels (%d the graph does not hold)\n", len(held), unknown)
 	res.Print(stdout, graph)
 	if o.costOut != "" {
-		return writeEstimate(o.costOut, res.Estimate(since, until))
+		if err := writeEstimate(o.costOut, res.Estimate(since, until)); err != nil {
+			return err
+		}
+	}
+	if len(res.Missing) > 0 {
+		return incompleteMeasurements{}
 	}
 	return nil
 }
