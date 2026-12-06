@@ -612,10 +612,10 @@ func TestAPriorityListSortedByClosedAtAnswersInCloseOrderOnEitherSideOfTheFill(t
 			fillIssueResolved(t, database)
 		}
 		// A server of its own for each state of the fills, which reads each fill's record at its
-		// first read (priorityMembersFilled, issueResolvedFilled).
+		// first read (priorityMembersFilled, priorityMembersFieldsFilled, issueResolvedFilled).
 		trace := &speedTrace{}
 		traced, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-		requirePriorityMembersRead(t, served, source != listingWalk, "the "+path+" text's database")
+		requirePriorityMembersRead(t, served, source != listingWalk, source != listingWalk, "the "+path+" text's database")
 		if got, want := served.issueResolvedFilled(ctx), source == listingResolved; got != want {
 			t.Fatalf("the server over the %s text's database reads the fill of issue_resolved done = %t, want %t", path, got, want)
 		}
