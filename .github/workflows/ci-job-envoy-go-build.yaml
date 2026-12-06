@@ -220,15 +220,17 @@ jobs:
       # (internal/pgmigrate, Reconcile), so an edit of an applied file, a comment included, is
       # caught here, before any database boots it. The base is what this run's tree lands onto,
       # and .github/scripts/edited-migrations-base.sh picks it, fetches it into this checkout, which
-      # is one commit deep, and prints it. On a pull request and in the merge queue it is the first
-      # parent of the commit the run checked out: of the pull request's merge commit, and of a
-      # merge-group entry's commit (main, or the entry before it, whose own run checks its change).
+      # is one commit deep, and prints it. On a pull request it is the first parent of the commit
+      # the run checked out, the pull request's merge commit. In the merge queue it is main's commit
+      # under the group, the merge base of the group's head with main, and not the head of the group
+      # ahead, so a group checks the migrations of every entry ahead of it too
+      # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
       # On the bypass check's dispatch at main's tip after a push the queue never tested, which can
       # carry several commits, it is the commit main pointed at before that push (migration-base),
       # and a dispatch on main that names none fails here rather than compare the tip with its
       # parent alone. On a dispatch of any other branch that names none, it is the branch's merge
       # base with main. On ci.yaml's daily scheduled run it is the first parent of main's tip, as on
-      # any event but a dispatch. A push whose `before` is the all-zero
+      # any event but a dispatch and a merge group. A push whose `before` is the all-zero
       # commit, or a commit GitHub no longer serves, fails the base's fetch, so the check fails
       # closed: an operator then dispatches the run again by hand with a base GitHub serves, the
       # newest commit of main the queue tested before the push, as
