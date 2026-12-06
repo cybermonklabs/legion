@@ -46,12 +46,19 @@
  * do; the server's block index gives them their nodes and their blocks from those events
  * (`docs/block_index_roll.go`), and the seed waits for it (`awaitBlockIndexDrained`). The block
  * index reads only the events after its own cursor (`readEventsAfterCursor`), which it writes on
- * its first tick whose horizon has proven an event, at that horizon, and which never moves back. So
- * the seed waits for that cursor before its first comment (`awaitBlockIndexCursor`), else the
- * cursor would start past the events, and each transaction moves `events_id_seq` past the cursor
- * before it inserts, as the release before lands its events after the index's cursor: a row's
- * reset (`resetDatabase`, `e2e/seed.ts`) empties the events and restarts their ids, but keeps the
- * cursor where the last row left it, so the ids a row after the first draws are behind it. After
+ * its first tick whose horizon has proven an event, at that horizon, and which never moves back
+ * but where a tick finds the event log reset under it. So the seed waits for that cursor before
+ * its first comment (`awaitBlockIndexCursor`), else the cursor would start past the events, and
+ * each transaction moves `events_id_seq` past every build's cursor before it inserts, as the
+ * release before lands its events after the index's cursor. A row's reset (`resetDatabase`,
+ * `e2e/seed.ts`) empties the events and restarts their ids, and leaves each cursor where the last
+ * row left it. A server process that moved its build's cursor there finds the reset on its next
+ * tick, by the created_at it read of the event at the cursor, and starts the cursor again at the
+ * new log's first event (`startAgainIfTheEventLogWasReset`), so for it the move is not needed. A
+ * process started since, as the reset's `restoreProcesses` may start one, read no such event, and
+ * finds a reset only while the new log's newest id stands below the cursor: once the row's writes
+ * through the API have taken the new log past it, that process reads only the events above it. So
+ * the move stays, and the ids the comments' events draw are after every cursor either way. After
  * each transaction the seed reads back through the API what it wrote, and it stops where a count, a
  * `seq` or an event's comment differs, rather than let the row read a copy it did not write.
  */

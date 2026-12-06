@@ -175,6 +175,24 @@ var markVersionedDocuments = `
 // A Horizon proves an observation only by a later one, so an event is read by the second tick
 // after it commits, or later while an event write of this database stays open across those ticks.
 //
+// A build's own row is where its tick starts, save on an event log reset under the row, which the
+// tick checks for first, before it reads the safe horizon and the events
+// (startAgainIfTheEventLogWasReset). The browser end-to-end harness empties the log between
+// scenarios and restarts its ids (packages/dispatch/e2e/seed.ts) under a server process that keeps
+// running, and the row, which never moves back, and the Horizon, whose H only rises until Reset,
+// would then both stand at the old log's top, so the tick would pass over every event of the new
+// log below it. A log whose newest id stands below the row, or whose event at the id this process
+// last moved the row to is gone or carries another created_at than the tick read there
+// (events.EventLogWasReset), was reset: the tick forgets its horizon and moves the row back to 0,
+// so it reads the new log from its first event. That is the one cursor that starts at the
+// beginning of the log, since a reset log is a new one, none of whose events the build has read.
+// The created_at is this process's own, read by the read phase of the tick that moved the row and
+// kept once that tick commits (Service.blockIndexCursor): the row records none, and once another
+// process of the build moves the row, what this process read names another id than the row's.
+// Where this process holds no created_at at the row's id, the check is only the newest id against
+// the row, which finds no reset in production: no event is ever deleted there, and the cursor
+// never passes a safe horizon, which is an id of the log, so the newest id never falls below it.
+//
 // The tick reads everything first and writes after, in one batch back to back before its commit
 // (queueWrites), so its transaction holds a transaction id for those statements alone: the safe
 // horizon, the cursor and the page of events (readEventPage), which keeps, read with no lock, only
@@ -218,6 +236,9 @@ var markVersionedDocuments = `
 // may have removed or made a document after it and stopped before that tick, and no event that
 // tick reads names it.
 func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTick) (full bool, debt objectPassDebt, err error) {
+	if err := s.startAgainIfTheEventLogWasReset(ctx); err != nil {
+		return false, objectPassDebt{}, err
+	}
 	safe, err := s.blockIndexHorizon().Safe(ctx)
 	if err != nil {
 		return false, objectPassDebt{}, fmt.Errorf("read the event log's safe horizon: %w", err)
@@ -239,7 +260,8 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 	// a row of its own marking rule holds, else at the horizon the newest backfill of its own rule
 	// recorded, else at the tick's horizon. A safe of 0 is a horizon that has proven nothing yet,
 	// as a process's first observation never does on its own, or an empty log: until a tick reads
-	// one, nothing is read, and a build's cursor never starts at the beginning of the log.
+	// one, nothing is read, and a build's cursor never starts at the beginning of the log, save a
+	// row the reset check moved back to 0 on a log since reset (startAgainIfTheEventLogWasReset).
 	var cursor *int64
 	var seen bool
 	if err := tx.QueryRow(queued, `
@@ -293,6 +315,17 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 			}
 		}
 	}
+	// The created_at of the event at next, which the next tick's reset check compares the log's
+	// event at the cursor with (startAgainIfTheEventLogWasReset), nil where no event stands there.
+	// A cursor this process already moved the row to keeps the created_at read then, so a tick
+	// that moves nothing reads nothing more.
+	moved := s.blockIndexCursor.Load()
+	if moved == nil || moved.id != next {
+		moved = &blockIndexCursorMark{id: next}
+		if err := tx.QueryRow(queued, `select (select created_at from events where id = $1)`, next).Scan(&moved.at); err != nil {
+			return false, objectPassDebt{}, fmt.Errorf("read the event at the cursor's next position: %w", err)
+		}
+	}
 	// The write phase, in the store's lock order: the cursor, the documents' marks, the comments.
 	// The cursor row records the build's marking rule beside where it has read to, and whether
 	// this build owes the object pass.
@@ -339,9 +372,89 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 	if err := tx.Commit(ctx); err != nil {
 		return false, objectPassDebt{}, fmt.Errorf("commit what the events after the cursor name: %w", err)
 	}
+	// The cursor this process moved the row to is the one it remembers, once the move is committed.
+	s.blockIndexCursor.Store(moved)
 	// What the tick counts is what it committed: a read that fails counts nothing.
 	tick.Events, tick.Marked, tick.Comments = read, int(marked), written
 	return full, objectPassDebt{owed: recorded != nil, recorded: recorded}, nil
+}
+
+// blockIndexCursorMark is where a committed block-index tick of this process moved its build's
+// cursor (Service.blockIndexCursor): the event id, and the created_at of the event at it as the
+// tick's read phase read it, nil where no event stood there.
+type blockIndexCursorMark struct {
+	id int64
+	at *time.Time
+}
+
+// blockIndexResetMessage is the line a block-index tick logs where it finds the event log reset
+// under its build's cursor (startAgainIfTheEventLogWasReset), as the keyword fill logs its own
+// (textversions' resetMessage).
+const blockIndexResetMessage = "dispatch: the event log was reset under the block index's event cursor; the tick forgot its horizon and reads the log again from its first event"
+
+// startAgainIfTheEventLogWasReset is the first read of every block-index tick
+// (readEventsAfterCursor), before it reads the safe horizon: it checks the event log against its
+// build's cursor, as the event stream relay (api's resetCursor) and the keyword fill (textversions)
+// check it against theirs, and where the log was reset under the cursor it moves the row back to
+// 0, forgets the horizon the tick reads the log through (Horizon.Reset) and the cursor this
+// process remembers, and logs blockIndexResetMessage with the old cursor and the log's newest id.
+// A build with no row has nothing to check.
+//
+// It reads the log's newest id and the created_at of the event at the row's event_id in one
+// statement (events.EventCursorCheck). Where this process moved the row to that id itself and
+// read the event there (Service.blockIndexCursor), the log was reset where events.EventLogWasReset
+// says so: its newest id stands below the cursor, or its event at the cursor is gone or carries
+// another created_at, which is a log reset and refilled past the cursor. That created_at is this
+// process's own, kept in memory by the tick that read it once that tick committed: the row, which
+// every process of the build moves, records only the id, so what this process read applies only
+// while the row still holds the id it moved it to. Where this process remembers no cursor, as
+// after it starts, or one at another id, as where another process of the build has moved the row
+// since, or no created_at at it, the check is only whether the newest id stands below the cursor.
+// A missing created_at is no reset: no event stood at that id when the tick read it. The fallback
+// finds no reset in production, where no event is ever deleted: the cursor never passes a safe
+// horizon, which is an id of the log, so the newest id never falls below it. What it misses is a
+// log reset and refilled past the cursor before a process that remembers the cursor checks it.
+//
+// The row moves back to 0 by an update of its own, since the tick's upsert keeps the greater of
+// the stored and the new cursor, which would keep the old log's top. The tick's rule that a
+// cursor never starts at the beginning of the log does not hold here: a reset log is a new one,
+// none of whose events the build has read, so the next read starts at its first event. The update
+// moves the row only while it holds the cursor the check read, so it never moves back a row
+// another process of the build has moved on through the new log since. The horizon is forgotten
+// whatever the update moved, since its H is of the old log, as the relay forgets its own
+// (api's resetEventHorizon): read as it stands it would cap nothing until the new log climbed past
+// it, and a tick could pass a lower id of the new log still committing. The tick then reads a
+// horizon proven after the reset, which waits for every write open at the reset to end.
+func (s *Service) startAgainIfTheEventLogWasReset(ctx context.Context) error {
+	var cursor int64
+	switch err := s.store.Pool.QueryRow(ctx, `
+		select event_id from block_index_event_cursors where build_commit = $1
+	`, s.buildCommit).Scan(&cursor); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read this build's block-index event cursor to check the event log against it: %w", err)
+	}
+	newest, atCursor, err := events.EventCursorCheck(ctx, s.store.Pool, cursor)
+	if err != nil {
+		return fmt.Errorf("check the event log against this build's block-index event cursor: %w", err)
+	}
+	reset := newest < cursor
+	if moved := s.blockIndexCursor.Load(); moved != nil && moved.id == cursor && moved.at != nil {
+		reset = events.EventLogWasReset(cursor, *moved.at, newest, atCursor)
+	}
+	if !reset {
+		return nil
+	}
+	if _, err := s.store.Pool.Exec(ctx, `
+		update block_index_event_cursors set event_id = 0 where build_commit = $1 and event_id = $2
+	`, s.buildCommit, cursor); err != nil {
+		return fmt.Errorf("move this build's block-index event cursor back to the start of the reset event log: %w", err)
+	}
+	s.blockIndexHorizon().Reset()
+	s.blockIndexCursor.Store(nil)
+	s.log().Warn(blockIndexResetMessage, "cursor", cursor, "newest", newest)
+	return nil
 }
 
 // objectPassBatches bounds the batches one tick's object pass writes across the four kinds, so a

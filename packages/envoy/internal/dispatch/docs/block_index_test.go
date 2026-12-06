@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"regexp"
 	"slices"
@@ -29,6 +30,13 @@ import (
 // documents live unless a test puts one on CORE-2, and CORE-2, which they cite.
 func blockIndexService(t *testing.T) (*store.Store, *Service) {
 	t.Helper()
+	return blockIndexServiceLogging(t, nil)
+}
+
+// blockIndexServiceLogging is blockIndexService whose lines go to logger (Deps.Logger), or where
+// the default logger points when logger is nil.
+func blockIndexServiceLogging(t *testing.T, logger *slog.Logger) (*store.Store, *Service) {
+	t.Helper()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
@@ -38,7 +46,7 @@ func blockIndexService(t *testing.T) (*store.Store, *Service) {
 	`); err != nil {
 		t.Fatalf("seed project CORE: %v", err)
 	}
-	return database, blockIndexProcess(t, database, "")
+	return database, blockIndexProcessLogging(t, database, "", logger)
 }
 
 // blockIndexProcess is one process's document service on database, serving the build of commit
@@ -47,7 +55,14 @@ func blockIndexService(t *testing.T) (*store.Store, *Service) {
 // process of that build start beside the first, or after it.
 func blockIndexProcess(t *testing.T, database *store.Store, commit string) *Service {
 	t.Helper()
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, BuildCommit: commit})
+	return blockIndexProcessLogging(t, database, commit, nil)
+}
+
+// blockIndexProcessLogging is blockIndexProcess whose lines go to logger (Deps.Logger), or where
+// the default logger points when logger is nil.
+func blockIndexProcessLogging(t *testing.T, database *store.Store, commit string, logger *slog.Logger) *Service {
+	t.Helper()
+	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, BuildCommit: commit, Logger: logger})
 	testcleanup.Add(t, func() {
 		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

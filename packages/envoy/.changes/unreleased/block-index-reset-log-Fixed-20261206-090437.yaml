@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The block-index tick now reads an event log that was reset under its cursor from the new log's
+  first event. Before, the cursor row, which never moves back, and the tick's safe horizon, which
+  only rises, both stayed at the old log's top after the log was emptied and its ids restarted
+  under a running server, as the browser e2e harness does between scenarios. So the tick passed
+  over every event of the new log below that top, and a comment the release before wrote there
+  never got its node. Each tick now checks the log against its cursor first, as the event stream
+  relay does. On a reset it moves the cursor back to 0, forgets its horizon and logs
+  "the event log was reset under the block index's event cursor". In production no event is
+  deleted, so the check finds no reset there.
+time: 2026-12-06T09:04:37Z
+custom:
+    Issue: block-index-reset-log
