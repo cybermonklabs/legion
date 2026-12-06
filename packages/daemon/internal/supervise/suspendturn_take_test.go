@@ -12,8 +12,8 @@ import (
 // reaching the daemon. A claim held in a compaction is working too, and waits for the
 // compaction's end the same way.
 //
-// The negative control is reready running every hold the ready meets (before this change): the
-// ready stops the process in the middle of the turn, cutting off the call the hold exists to keep.
+// The negative control is reready running every hold the ready meets: the ready stops the process
+// in the middle of the turn, cutting off the call the hold exists to keep.
 func TestAReadySentAgainInATurnLeavesTheHoldForTheTurnsEnd(t *testing.T) {
 	h := newTakeHarness(t)
 	h.reach(StateWorking)

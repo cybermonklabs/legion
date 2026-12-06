@@ -30,8 +30,8 @@ func TestTakeAwaitingItsTurnLosesItsSecondWaitAtAClose(t *testing.T) {
 // worker's report of a run of the host's own given the take, G, reaches the daemon over HTTP while
 // the shim is cut off, and puts the take back; the take's own turn, T, runs meanwhile, unseen. Its
 // start is replayed behind the hello, and T's report finishes the task once. The negative control
-// is the commit under this change, where the put-back arms the second wait and its bound charges
-// the worker and takes the task back while T runs.
+// is the put-back arming the second wait: its bound charges the worker and takes the task back
+// while T runs.
 func TestChargeNothingForTheSecondWaitWhileNoConnectionStands(t *testing.T) {
 	t.Run("a take awaiting its turn", func(t *testing.T) {
 		h := boundsHarness(t, longReconnect)
@@ -89,9 +89,8 @@ func TestTakeWhoseTurnStartedUnseenIsGivenItByItsReplayedStart(t *testing.T) {
 // T's start frame sat in the socket's send buffer when the connection broke, so the shim,
 // which keeps only a frame whose write failed, replays none, and its hello says its backlog is
 // whole. The agent's answer that it is in a turn is the take's turn starting: no bound runs during
-// T, and T's report finishes the task once. The negative control is the commit under this change:
-// the second wait stays armed through the hello, and its bound charges the worker and takes the
-// task back during T.
+// T, and T's report finishes the task once. The negative control is the second wait staying armed
+// through the hello: its bound charges the worker and takes the task back during T.
 func TestTakeWhoseStartFrameWasLostIsGivenItsTurnByTheAnswer(t *testing.T) {
 	h := boundsHarness(t)
 	number := h.takeOf("implement the plan")
@@ -137,8 +136,8 @@ func TestTakeAwaitingItsTurnIsGivenItByAnAnswerInATurn(t *testing.T) {
 // An agent that answers it is in no turn: the turn-start wait is armed whole from the answer.
 // A report of the take's turn, run whole while no connection stood, that lands inside that bound
 // finishes the task; with no such report the second wait charges the worker at the bound counted
-// from the answer, and not before. The negative control is the commit under this change, whose
-// second wait, armed at the take, charges a bound after the take, during the outage's time.
+// from the answer, and not before. The negative control is the second wait staying armed from the
+// take: it charges a bound after the take, during the outage's time.
 func TestChargeTheSecondWaitFromTheAnswerOfNoTurnAfterAReconnect(t *testing.T) {
 	answered := func(t *testing.T) (*takeHarness, uint64) {
 		t.Helper()
@@ -194,8 +193,7 @@ func TestTakeBoundsArmFromATurnEndBeforeTheAnswer(t *testing.T) {
 
 // No answer, and a turn start frame on the new connection: it is the take's turn, no bound
 // runs during it, the reconnect deadline the hello armed goes, and the turn's report finishes the
-// task once. It passes on the commit under this change too, where a start always gave the take
-// its turn and no deadline was armed at the hello.
+// task once.
 func TestTakeAwaitingItsTurnIsGivenTheTurnStartBeforeTheAnswer(t *testing.T) {
 	h := boundsHarness(t)
 	number := h.takeOf("implement the plan")
@@ -215,8 +213,8 @@ func TestTakeAwaitingItsTurnIsGivenTheTurnStartBeforeTheAnswer(t *testing.T) {
 // A take awaiting its turn while its finish is owed is under neither the turn-start wait
 // nor the bound of the wait for its report: whole bounds of both charge nothing and take nothing
 // back, and the end-frame bound makes the finish again, by the report, once the store answers.
-// The negative control is the commit under this change, whose second wait read the take awaiting
-// its turn and charged the worker and took the task back under its number.
+// The negative control is the second wait reading the take awaiting its turn alone: it charges the
+// worker and takes the task back under its number.
 func TestTakeAwaitingItsTurnWithAnOwedFinishIsUnderNoBound(t *testing.T) {
 	h, number := owedFinishAwaitingItsTurn(t, true)
 	h.observe(runtime.Alive)

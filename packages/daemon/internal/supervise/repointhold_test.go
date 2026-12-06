@@ -234,9 +234,9 @@ func (h *takeHarness) observeMovedDaemonAPI() {
 
 // Where the observation says the daemon's own API moved, no report of the process can reach the
 // daemon, so a repoint after the take's turn ended is not held for one: the process is relaunched
-// at once, charged nothing, the task taken back with the note of a cut turn, as before the held
-// repoint; and a repoint of that kind the pacing parked during the take's turn relaunches at its
-// wake's turn though that turn ended in the wait with its report still to come.
+// at once, charged nothing, the task taken back with the note of a cut turn; and a repoint of that
+// kind the pacing parked during the take's turn relaunches at its wake's turn though that turn
+// ended in the wait with its report still to come.
 //
 // Without runtime.Observation.DaemonAPIMoved the test does not build. Ignoring the field in
 // repoint or in the replacement it parks leaves a report hold for a report that cannot arrive:

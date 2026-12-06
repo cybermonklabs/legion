@@ -70,14 +70,13 @@ import (
 // So a shim that comes back within a whole bound of its close is not retired, whatever an earlier
 // deadline — of a hello's ask still unanswered, or of a daemon start — said. A close of a ready
 // claim holding no pending task arms nothing and disarms the deadline standing, so a claim with no
-// task is not retired for a shim that reconnects late, and is asked nothing: an idle worker whose
-// shim reconnects late is treated as before. Before the ready the timer is the registration
-// deadline, which a close leaves as it stands: pushed at every close, it would leave unretired a
-// process that never says ready and keeps dropping its connection. A task that becomes pending
-// over a view that is not whole, with no deadline standing, arms it whole from then
-// (armReconnectForTask, queue), so every take and every wait behind the stale-plugin relaunch's
-// guard (refreshPlugin) is bounded. And the mirror: a deadline armed over a view closed since the
-// last hello goes when the pending task goes, where the agent said it is ready
+// task is not retired for a shim that reconnects late, and is asked nothing. Before the ready the
+// timer is the registration deadline, which a close leaves as it stands: pushed at every close,
+// it would leave unretired a process that never says ready and keeps dropping its connection. A
+// task that becomes pending over a view that is not whole, with no deadline standing, arms it
+// whole from then (armReconnectForTask, queue), so every take and every wait behind the stale-plugin
+// relaunch's guard (refreshPlugin) is bounded. And the mirror: a deadline armed over a view closed
+// since the last hello goes when the pending task goes, where the agent said it is ready
 // (dropReconnectWithTask, retireTask), since at it the no-hello path would retire and charge a
 // worker that took and reported over HTTP while its shim stayed down and then held no task. Before
 // the ready that timer is the registration deadline and stays; over a hello's ask still unanswered

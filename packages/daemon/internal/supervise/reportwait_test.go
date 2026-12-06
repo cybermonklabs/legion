@@ -52,9 +52,9 @@ func heldOverATakesTurn(t *testing.T) (h *takeHarness, number uint64, stops int)
 // deadline, the stop runs on time and takes the task back with the note of a cut turn, and the
 // resumed process takes it once, behind that note.
 //
-// The negative control is the suspension run at the end frame (turnEnded before this change): the
-// claim is suspended before the report comes, the suspended claim ignores the report, and settle
-// takes the finished task back as a cut turn, so it runs again on resume.
+// The negative control is the suspension run at the end frame (turnEnded): the claim is suspended
+// before the report comes, the suspended claim ignores the report, and settle takes the finished
+// task back as a cut turn, so it runs again on resume.
 func TestRelaunchOfAHeldSuspensionWaitsForTheTaskReport(t *testing.T) {
 	t.Run("a report inside the deadline", func(t *testing.T) {
 		h, number, stops := heldOverATakesTurn(t)
@@ -276,9 +276,9 @@ func TestASuspensionOfAClaimWhoseReportIsToComeWaitsForIt(t *testing.T) {
 // back with the note of a cut turn first. pi-legion sends its ready again from its capability
 // schedule while its session is idle.
 //
-// The negative control is reready running every held suspension (reready before this change): the
-// ready stops the process before the report, which the suspended claim ignores, and settle takes
-// back as a cut turn a task whose turn ran whole.
+// The negative control is reready running every held suspension: the ready stops the process
+// before the report, which the suspended claim ignores, and settle takes back as a cut turn a task
+// whose turn ran whole.
 func TestAReadySentAgainLeavesTheHoldWaitingForTheReport(t *testing.T) {
 	readyAgain := func(h *takeHarness) {
 		h.t.Helper()
@@ -317,9 +317,9 @@ func TestAReadySentAgainLeavesTheHoldWaitingForTheReport(t *testing.T) {
 // after it; with no report, the hold's deadline stops the claim and takes the task back with the
 // note of a cut turn first.
 //
-// The negative control is compactEnded running the hold at once (before this change): the stop
-// comes before the report, which the suspended claim ignores, and settle takes back as a cut turn
-// a task whose turn ran whole.
+// The negative control is compactEnded running the hold at once: the stop comes before the report,
+// which the suspended claim ignores, and settle takes back as a cut turn a task whose turn ran
+// whole.
 func TestACompactionsEndLeavesTheHoldWaitingForTheReport(t *testing.T) {
 	compactedUnderAHold := func(t *testing.T) (*takeHarness, uint64, int) {
 		t.Helper()

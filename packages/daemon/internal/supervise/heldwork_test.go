@@ -112,10 +112,10 @@ func TestAReconnectDeadlineLeavesAHeldSuspensionToTheTakesTurnAndReport(t *testi
 //   - with no hello again by that deadline, the process is retired and relaunched as one whose shim
 //     never reconnected, the task taken back as a cut turn.
 //
-// The negative control is the commit under this change: a hello over the working claim asked
-// nothing for the relaunch and disarmed the reconnect deadline (reconnectedMidTurn), and with no
-// hello the deadline held the relaunch for the turn's end (refreshPlugin, holdStaleRelaunch), so
-// the claim stayed working until the stall backstop.
+// The negative control is a hello over the working claim asking nothing for the relaunch and
+// disarming the reconnect deadline (reconnectedMidTurn), and, with no hello, the deadline holding
+// the relaunch for the turn's end (refreshPlugin, holdStaleRelaunch): the claim stays working until
+// the stall backstop.
 func TestTakeOfARestoredStaleClaimInATurnWhoseEndWasLostIsDecidedByTheNextAnswerOrTheDeadline(t *testing.T) {
 	inATurnWithItsEndLost := func(t *testing.T) (*takeHarness, uint64) {
 		t.Helper()

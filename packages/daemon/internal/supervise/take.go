@@ -696,10 +696,6 @@ func (m *Machine) keepTakeStarted(a TakeAdopted) {
 // made (the delivery is left unsaved, and settle writes it again).
 func (m *Machine) refusedAdoption(ctx context.Context, request RequestTake, err error) error {
 	p := m.claim.Pending
-	// The outcome this failure is, as a send's refusal reads it (sendOutcome), and the line that
-	// names it. Whether it charges is the policy's (Charges): a refused adoption does, and an
-	// identity the daemon could not mint, a refused start, a mark the store failed or a transport
-	// that lost the call does not.
 	o := sendOutcome(err)
 	var msg string
 	switch o {

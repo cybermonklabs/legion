@@ -583,8 +583,7 @@ func TestTakeFromAClaimRestoredWorkingIsTheWorkersWordThatItIsIdle(t *testing.T)
 // which is the refusal of a launch the claim has left.
 //
 // The negative control is the in-flight take joined on number, epoch and revision alone
-// (sameTake before this change): the new process is answered the old take's answer, and no
-// adoption is made for it.
+// (sameTake): the new process is answered the old take's answer, and no adoption is made for it.
 func TestTakeOfARelaunchedProcessIsDecidedAfreshWhileItsPredecessorsTakeAdopts(t *testing.T) {
 	parent := t // The harness reads the outer test deadline.
 	synctest.Test(t, func(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 // compaction then gives the claim back as it would have.
 //
 // The negative control is the refusal's reason read off the stored state alone
-// (`m.claim.State != StateWorking` before this change): it says the agent is in a turn.
+// (`m.claim.State != StateWorking`): it says the agent is in a turn.
 func TestASuspensionThatIsNeverHeldIsToldOfTheCompactionWithNoTurnUnderIt(t *testing.T) {
 	h, _, _ := reportToComeOfACurrentPlugin(t)
 	release, compacted := h.compactHeld()
@@ -46,8 +46,8 @@ func TestASuspensionThatIsNeverHeldIsToldOfTheCompactionWithNoTurnUnderIt(t *tes
 // process takes the task once, behind that note.
 //
 // The negative control is the deadline read off the stored state (`m.claim.State ==
-// StateWorking` before this change): it logs a turn stopped mid-turn, and the take-back names the
-// turn the deadline ended rather than the report that did not come.
+// StateWorking`): it logs a turn stopped mid-turn, and the take-back names the turn the deadline
+// ended rather than the report that did not come.
 func TestAHeldDeadlineDuringACompactionAfterTheTakesTurnIsTheReportsBound(t *testing.T) {
 	h, number, stops := reportToComeOfACurrentPlugin(t)
 	release, compacted := h.compactHeld()
@@ -80,9 +80,8 @@ func TestAHeldDeadlineDuringACompactionAfterTheTakesTurnIsTheReportsBound(t *tes
 // of the task.
 //
 // The negative control is the report's wait read only where the claim is not stored working
-// (`m.claim.State != StateWorking && m.reportHolds()` before this change): the relaunch runs
-// mid-compaction, takes the task back as a cut turn, and the relaunched process runs again a task
-// whose turn ran whole.
+// (`m.claim.State != StateWorking && m.reportHolds()`): the relaunch runs mid-compaction, takes the
+// task back as a cut turn, and the relaunched process runs again a task whose turn ran whole.
 func TestTheControllersStaleRelaunchDuringACompactionWaitsForTheReport(t *testing.T) {
 	h := newTakeHarnessOf(t, controllerClaim(), currentPlugin)
 	h.reach(StateReady)
@@ -119,9 +118,9 @@ func TestTheControllersStaleRelaunchDuringACompactionWaitsForTheReport(t *testin
 // such a compaction, whose end begins its wait. The report then finishes the task once, and the
 // relaunch runs at that finish.
 //
-// The negative control is the commit under this change, whose compaction's end ran what was held
-// whatever the take (compactEnded's afterTurn): in the first order the relaunch was decided again
-// there and began to wait for the report a second time, writing the line twice.
+// The negative control is the compaction's end running what was held whatever the take
+// (compactEnded's afterTurn): in the first order the relaunch is decided again there and begins to
+// wait for the report a second time, writing the line twice.
 func TestTakesReportWaitIsLoggedOnceForAStaleRelaunchAcrossACompaction(t *testing.T) {
 	stale := func(h *takeHarness) {
 		h.deps.PluginContract, h.m.deps.PluginContract, h.m.deps.PluginRelaunchable = testTakeContract+1, testTakeContract+1, true

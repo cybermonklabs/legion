@@ -186,8 +186,8 @@ func TestTakeWhoseReportMissesItsBoundUnderAPausedDelayedRelaunchIsTakenBackBefo
 // resumed process takes the task once, behind that note.
 //
 // The negative control is pauseStopDeadline reading busy (`m.busy() || m.takePhase() !=
-// waitReport` before this change): the compaction makes the stop's deadline now, so a second past
-// the relaunch's turn the task is already taken back as a cut turn and the claim suspended.
+// waitReport`): the compaction makes the stop's deadline now, so a second past the relaunch's turn
+// the task is already taken back as a cut turn and the claim suspended.
 func TestTakeWhoseReportIsOwedDuringACompactionHoldsThePausesStopForIt(t *testing.T) {
 	t.Run("the report during the compaction", func(t *testing.T) {
 		c := pausedStopOverACompaction(t)

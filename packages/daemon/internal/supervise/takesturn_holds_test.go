@@ -30,13 +30,13 @@ import (
 // The negative controls: a mark set for a report whatever its turn (startedUnseen marking any
 // ready or idle claim) names the finished task in the next task's start line and leaves that
 // task's take awaiting its turn while the turn runs; a put-back by run 1's report while a later run
-// runs or has run (notTheTakesTurn before this change) leaves the take awaiting a turn it already
-// had, so the suspension at run 2's end, or after it, stops the claim before run 2's report and gives
-// the task back as never run, to run again on resume; a put-back by any report of the claim's
-// generation (notTheTakesTurn with no sequence) gives the fourth case's take its turn back while
-// that turn runs; and a turn's end before ready ignored with the count still known (the table's
-// ignore before this change) gives run 1 to the take in the fifth case, and run 1's report then
-// gives the take its turn back while that turn runs.
+// runs or has run (notTheTakesTurn) leaves the take awaiting a turn it already had, so the
+// suspension at run 2's end, or after it, stops the claim before run 2's report and gives the task
+// back as never run, to run again on resume; a put-back by any report of the claim's generation
+// (notTheTakesTurn with no sequence) gives the fourth case's take its turn back while that turn
+// runs; and a turn's end before ready ignored with the count still known (the table's ignore)
+// gives run 1 to the take in the fifth case, and run 1's report then gives the take its turn back
+// while that turn runs.
 func TestTurnReportReachesTheTakeOnlyFromTheTurnItWasGiven(t *testing.T) {
 	// givenR1RunningR2 gives the take to run 1 and ends it, then starts run 2, the take's own
 	// run. It returns the task number.

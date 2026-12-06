@@ -38,7 +38,7 @@ func (h *takeHarness) dueOf(kind TimerKind) (time.Time, bool) {
 
 // After a daemon start, a worker's first act that reaches the daemon over HTTP before its
 // shim's hello arms none of the three bounds; the hello and the agent's answer arm them. The
-// negative control is the commit under this change, where any first act armed them.
+// negative control is any first act arming them.
 func TestTakeOrReportBeforeTheHelloAfterADaemonStartArmsNoBound(t *testing.T) {
 	t.Run("a take", func(t *testing.T) {
 		h := boundsHarness(t)
@@ -85,8 +85,8 @@ func TestTakeOrReportBeforeTheHelloAfterADaemonStartArmsNoBound(t *testing.T) {
 // agent says it is ready over HTTP before its shim's first hello to this daemon. Every claim a
 // daemon start restores with a process has no connection the daemon reads until that hello
 // (viewNoHello), so the take accepted then arms none of the three bounds; the hello and the
-// agent's answer arm them. The negative control is the commit under this change, where such a
-// claim started with its view whole, so the take armed the turn-start wait over no connection.
+// agent's answer arm them. The negative control is such a claim starting with its view whole, so
+// the take arms the turn-start wait over no connection.
 func TestTakeOfAClaimRestoredBeforeItsReadyArmsNoBoundBeforeItsHello(t *testing.T) {
 	for _, restored := range []ClaimState{StateLaunching, StateShimConnected, StateRegistered} {
 		t.Run(string(restored), func(t *testing.T) {
@@ -146,10 +146,9 @@ func compactedByTheOperator(t *testing.T, h *takeHarness) {
 // TestAStaleRelaunchBehindABacklogCutTakesTheTakeBackAsACutTurn. The operator's compaction
 // takes no take back: it is Oh My Pi's handoff, which aborts no turn
 // (TestTakeKeptByACompactionOverACutViewIsGivenTheTurnTheAnswerReports). The negative control is
-// the commit under this change, where each let-go gave the take back unstarted with no note: only
-// the reconnect deadline marked such a take (turnUnseen), the close probed its process before it
-// cut the view, and a relaunch's take-back, made before its let-go records anything, read the mark
-// alone (interrupted).
+// each let-go giving the take back unstarted with no note: only the reconnect deadline marks such
+// a take (turnUnseen), the close probes its process before it cuts the view, and a relaunch's
+// take-back, made before its let-go records anything, reads the mark alone (interrupted).
 func TestTakeAwaitingItsTurnIsTakenBackAsACutTurnWhileTheViewIsCut(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -374,8 +373,8 @@ func TestTakeTheCutTurnMarkSurvivesADaemonRestartBeforeALaterLetGo(t *testing.T)
 // let-go before that turn's report — a retirement or a death — takes the take back as a cut turn,
 // and the next process takes it told its turn on it may have run: the blind end over a take
 // awaiting its turn marked it as one whose turn may have run unseen (Machine.turnUnseen). The
-// negative control is the commit under this change, where the blind end marked nothing, and the
-// let-go over the whole view gave the take back unstarted with no note.
+// negative control is the blind end marking nothing: the let-go over the whole view gives the
+// take back unstarted with no note.
 func TestTakeAwaitingItsTurnBehindAnEndNeverSeenBegunIsTakenBackAsACutTurn(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -496,8 +495,8 @@ func staleToTheDaemon(h *takeHarness) {
 // (refreshPlugin), and a post after a hello no answer followed does the same. The first post after
 // the agent's answer on the new connection decides it; with neither answer nor turn frame, the
 // reconnect deadline's own path runs at it, and takes the take back as a cut turn. The negative
-// control is the commit under this change, where the sweep relaunched the process over the cut
-// view, so a take whose own turn may have been running unseen was taken back and run again.
+// control is the sweep relaunching the process over the cut view, so a take whose own turn may be
+// running unseen is taken back and run again.
 func TestStalePluginRelaunchOfAClaimHoldingATakeWaitsForAWholeView(t *testing.T) {
 	postedOverACut := func(t *testing.T) (*takeHarness, uint64) {
 		t.Helper()
@@ -543,10 +542,10 @@ func TestStalePluginRelaunchOfAClaimHoldingATakeWaitsForAWholeView(t *testing.T)
 }
 
 // A claim on a stale plugin holding no take, whose connection closed: a sweep's post
-// relaunches it onto the current plugin, as before, since only a take the daemon accepted can have
-// a turn running unseen. Two cases: idle, holding no pending task; and ready, holding a pending task
-// no take holds, which waits for the process the relaunch starts. Both pass on the commit under this
-// change too; they pin that the guard of the view reads a take, not a pending task.
+// relaunches it onto the current plugin, since only a take the daemon accepted can have a turn
+// running unseen. Two cases: idle, holding no pending task; and ready, holding a pending task no
+// take holds, which waits for the process the relaunch starts. They pin that the guard of the view
+// reads a take, not a pending task.
 func TestStalePluginRelaunchOfAClaimHoldingNoTakeRunsOverAClosedConnection(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

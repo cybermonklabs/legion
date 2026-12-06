@@ -106,8 +106,8 @@ func reportOwedRound(t *testing.T, backend runtime.Backend) (rig *podUpdateRig, 
 // now, and holds that it names the implementer in reporting and no turn; then it sweeps the round
 // at its opening's minute, half-way to its bound and a minute before it, and holds that each sweep
 // replaced nothing, read no workspace, and logged the round as waiting for the implementer's
-// report, naming no turn. The read before a replacement (readPodWorkspace, R7 of #5285) comes
-// after this wait, so a round the owed report holds makes no read before its bound.
+// report, naming no turn. The read before a replacement (readPodWorkspace) comes after this wait,
+// so a round the owed report holds makes no read before its bound.
 func reportOwedHeldBeforeTheBound(t *testing.T, rig *podUpdateRig) {
 	t.Helper()
 	rig.settleAll()
@@ -161,9 +161,8 @@ func reportOwedHeldBeforeTheBound(t *testing.T, rig *podUpdateRig) {
 //
 // Each holds for a Claude Code claim as for an Oh My Pi one.
 //
-// The negative control is the head this test was written at, where the round's early end reads
-// only the turns that run (workingClaims): the first sweep after the turn's end replaces the pod
-// with the report still owed.
+// The negative control is the round's early end reading only the turns that run (workingClaims):
+// the first sweep after the turn's end replaces the pod with the report still owed.
 func TestPodUpdateRoundWaitsForTheReportOfATaskNumberWhoseTurnEnded(t *testing.T) {
 	t.Parallel()
 	for _, harness := range reportOwedHarnesses {

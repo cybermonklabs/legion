@@ -134,7 +134,7 @@ func TestChargeTheSecondWaitOnATakeAReportGaveItsTurnBackAfterADaemonRestart(t *
 // turn's start (Delivery.TakenText, TurnStarted).
 //
 // The negative control is the repeat answered only while the take awaits its turn
-// (answeredFromRecord's case before this change): the take is then refused in-turn.
+// (answeredFromRecord's case): the take is then refused in-turn.
 func TestTakeRepeatedAfterItsTurnStartedIsAnsweredTheSameAndRecordsNothing(t *testing.T) {
 	for _, restart := range []bool{false, true} {
 		t.Run(map[bool]string{false: "in the same daemon", true: "after a daemon restart"}[restart], func(t *testing.T) {

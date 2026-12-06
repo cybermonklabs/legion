@@ -15,8 +15,8 @@ import (
 // bound, that report would take the place of the run's oldest turn, and the run would stop one
 // short of the limit for as long as the report stayed unsent.
 //
-// The negative control is the commit under this change, whose bound counted the report never
-// applied: the third refused turn after it left a run of two.
+// The negative control is the bound counting the report never applied: the third refused turn
+// after it leaves a run of two.
 func TestARefusedRunAfterAReportWhoseWriteFailedIsTakenWhole(t *testing.T) {
 	h := newTakeHarness(t)
 	h.reach(StateReady)
@@ -49,8 +49,8 @@ func TestARefusedRunAfterAReportWhoseWriteFailedIsTakenWhole(t *testing.T) {
 // as an applied one is: no process sends it again, and it reaches no take (reportOfTake), so a
 // producer that died before its report was sent again leaves no entry stored for good. The newer
 // generation's reports fill the window to its bound, and the report the dead process never got
-// applied goes. The negative control is the commit under this change, whose trim kept every report
-// never applied, whatever its generation.
+// applied goes. The negative control is the trim keeping every report never applied, whatever its
+// generation.
 func TestAReportNeverAppliedOfAnEarlierGenerationIsTakenOutOfTheWindow(t *testing.T) {
 	h := newTakeHarness(t)
 	h.reach(StateReady)
@@ -291,9 +291,9 @@ func TestTurnOutcomeSentAgainAfterItLeftTheWindowIsARepeat(t *testing.T) {
 // daemon that saw the others and in one restarted over what the store holds. The window is back
 // at its bound once the gap is filled.
 //
-// The negative control is the watermark raised to every key the bound drops (recordTurnOutcome
-// before this change): report k reads as a repeat of a report already applied, the task stays
-// unfinished, and a relaunch would give it again to a worker that ran it whole.
+// The negative control is the watermark raised to every key the bound drops (recordTurnOutcome):
+// report k reads as a repeat of a report already applied, the task stays unfinished, and a
+// relaunch would give it again to a worker that ran it whole.
 func TestTurnOutcomeSentAgainAfterNewerOnesFilledTheWindowIsAppliedWhenItWasNever(t *testing.T) {
 	for _, restart := range []bool{false, true} {
 		t.Run(map[bool]string{false: "in the same daemon", true: "after a restart"}[restart], func(t *testing.T) {

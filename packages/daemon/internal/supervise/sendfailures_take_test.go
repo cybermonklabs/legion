@@ -117,11 +117,10 @@ func TestTakeWhoseAdoptionFailsIsRefusedAndOnlyTheShimsRefusalIsCharged(t *testi
 
 	// The charge is what bounds the takes refused, and the record of the failed adoption beside it
 	// is only a diagnosis, so a record the store will not take decides nothing about the charge.
-	// The write of that record used to return before the split that charges, and a refused
-	// adoption whose text the store refused was then charged nothing and offered again with no
-	// bound. The store refuses the write
-	// itself here, rather than the text being one a UTF8 server rejects, so the claim holds for
-	// every reason a write can fail and not for one encoding's quirk.
+	// The write of that record must not return before the split that charges: a refused adoption
+	// whose text the store refuses must still be charged, not offered again with no bound. The
+	// store refuses the write itself here, rather than the text being one a UTF8 server rejects, so
+	// the claim holds for every reason a write can fail and not for one encoding's quirk.
 	t.Run("a refused adoption is charged though its record is not written", func(t *testing.T) {
 		h := adoptingTakeHarness(t)
 		h.rt.FailAdoptWorkingCopy(adoptRefusal(staleLockRefusalWithNUL))

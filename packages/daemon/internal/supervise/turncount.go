@@ -185,8 +185,8 @@ func (m *Machine) onAnchoredConn() bool {
 // there, the take's own report would then read it as a turn whose start is still to come
 // (startedUnseen), whose mark names it in the next task's start, and a second wait that ran out
 // before that report landed would take back a task whose turn ran. So its run of the host's own
-// is given back by no report, as before this word, and that is the one take a restart leaves
-// unbounded: the store would need the time of the given turn's start to tell the two apart.
+// is given back by no report, and that is the one take a restart leaves unbounded: the store would
+// need the time of the given turn's start to tell the two apart.
 //
 // A take whose report the store owes (owedReport) is one whose own turn ran, and is not anchored.
 // Reports at or below the newest the restored window holds were applied by that daemon or are of

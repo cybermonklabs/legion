@@ -17,9 +17,9 @@ import (
 // bound takes it back while the store refuses, T's late start frame is no turn of the task, and
 // the end-frame bound makes the finish once the store answers, once, by T's report.
 //
-// The negative control is the commit under this change, where G's late report put back the take
-// whose finish was owed (notTheTakesTurn, putBack), and T's start frame was then given the take
-// as its turn, a second run of the task.
+// The negative control is G's late report putting back the take whose finish is owed
+// (notTheTakesTurn, putBack): T's start frame is then given the take as its turn, a second run of
+// the task.
 func TestTakeWhoseFinishIsOwedIsNotPutBackByTheLateReportOfItsGivenRun(t *testing.T) {
 	h := newTakeHarnessOf(t, queuedClaim(), currentPlugin, withWaits)
 	h.manualTakes()
@@ -73,9 +73,8 @@ func TestTakeWhoseFinishIsOwedIsNotPutBackByTheLateReportOfItsGivenRun(t *testin
 //     leaves the anchor, and the hello binds it with no turn given (takeAnchor.given 0), which puts
 //     nothing back.
 //
-// Both pass on the commit under this change too, which already left the take where it was. They
-// pin the order; the guard that would hold if the anchor were bound over a given turn is putBack's
-// own (waitFinish).
+// Both pin the order; the guard that would hold if the anchor were bound over a given turn is
+// putBack's own (waitFinish).
 func TestTakeRestoredWhoseOwnReportsFinishIsRefusedBeforeTheHelloIsNotPutBackAtIt(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -142,13 +141,13 @@ func TestTakeRestoredWhoseOwnReportsFinishIsRefusedBeforeTheHelloIsNotPutBackAtI
 // once the store answers. Two takes can meet it:
 //
 //   - the same process sending its take again after the answer it had lost, the report of the
-//     take's turn having come meanwhile, its finish refused: red on the commit under this change,
-//     which answered it the kept text, and the worker ran the task again;
+//     take's turn having come meanwhile, its finish refused: the negative control is answering it
+//     the kept text, so the worker runs the task again;
 //   - a process relaunched after a let-go, here a suspension, whose finish the store refused:
 //     every decision while the store refuses finishes the task first or fails before its row
 //     (settle), so no relaunch takes the number while its finish is owed, and the relaunched
-//     process is handed nothing of it. It passes on the commit under this change too; it pins that
-//     the let-go's refusal never hands the number to the next process.
+//     process is handed nothing of it. It pins that the let-go's refusal never hands the number to
+//     the next process.
 func TestTakeOfANumberWhoseFinishIsOwedIsRefusedNotOwed(t *testing.T) {
 	t.Run("a take sent again after its lost answer", func(t *testing.T) {
 		h := newTakeHarnessOf(t, queuedClaim(), currentPlugin, withWaits)
@@ -203,9 +202,9 @@ func TestTakeOfANumberWhoseFinishIsOwedIsRefusedNotOwed(t *testing.T) {
 // A status that holds the issue meets the same rule through takeBack (the provider error's case of
 // TestTakeBackOverAnOwedFinishFinishesOnEveryPath).
 //
-// The negative control is the commit under this change, where the ladder's clearing branch took
-// the take back in memory with no read of its phase (takeBackInMemory): the owed finish went, the
-// task waited on the ladder, and its value was written again for a second run.
+// The negative control is the ladder's clearing branch taking the take back in memory with no
+// read of its phase (takeBackInMemory): the owed finish goes, the task waits on the ladder, and its
+// value is written again for a second run.
 func TestTakeWhoseFinishIsOwedIsFinishedByALaterReportWithAProviderError(t *testing.T) {
 	for _, status := range []int{429, 503} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
@@ -237,10 +236,10 @@ func TestTakeWhoseFinishIsOwedIsFinishedByALaterReportWithAProviderError(t *test
 // rather than the later provider error (owedReport): the task finishes once, nothing goes
 // on the retry ladder, and no task value is left to take again.
 //
-// The negative control is the commit under this change. With no newer report, the restore read
-// the newest report naming the take, the 429, and took the task to the ladder; with three, the
-// window had dropped both reports naming the take, so the restore owed nothing and no bound
-// finished the task.
+// The negative control is the window treating the clean report as applied while its finish is
+// owed. With no newer report, the restore reads the newest report naming the take, the 429, and
+// takes the task to the ladder; with three, the window drops both reports naming the take, so the
+// restore owes nothing and no bound finishes the task.
 func TestTakeWhoseFinishIsOwedAcrossARestartIsFinishedByItsCleanReportNotALaterProviderError(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -293,13 +292,13 @@ func TestTakeWhoseFinishIsOwedAcrossARestartIsFinishedByItsCleanReportNotALaterP
 //     newer one refused as behind a turn that has not started (queue, retirePending).
 //
 // Two cases are live. A newer task queued over a take whose turn ran and whose finish is owed
-// retired the task unfinished, the owed finish dropped (retirePending). And the operator's
-// compaction of a migrated worker's take awaiting its turn, whose phase is no wait's (waitNone),
-// keeps that take and logs no take-back (compactStart), as the handoff aborts no turn.
+// finishes the task by its owed report (retirePending). And the operator's compaction of a
+// migrated worker's take awaiting its turn, whose phase is no wait's (waitNone), keeps that take
+// and logs no take-back (compactStart), as the handoff aborts no turn.
 //
-// The negative control is the commit under this change, where each reader asked whether the
-// take's turn started alone (Delivery.awaitsStart, Delivery.startRecorded), and the compaction's
-// line whether the take was in waitTake.
+// The negative control is each reader asking whether the take's turn started alone
+// (Delivery.awaitsStart, Delivery.startRecorded), and the compaction's line whether the take is in
+// waitTake.
 func TestTakeWhoseFinishIsOwedReadsAsATakeWhoseTurnRan(t *testing.T) {
 	t.Run("a turn starts", func(t *testing.T) {
 		h, number := owedFinishAwaitingItsTurn(t, true)

@@ -16,8 +16,8 @@ import (
 //
 // The hold is the held repoint's (holdReplacement), read in the same places and with the same
 // bound (boundedReportHolds): it begins only once the take's turn is over, so a stop during a
-// running turn cuts that turn off as before; its bound is the report wait's own (TimerReport) over
-// a whole view and the reconnect deadline over a view not whole; it counts as held work (workHeld),
+// running turn cuts that turn off; its bound is the report wait's own (TimerReport) over a whole
+// view and the reconnect deadline over a view not whole; it counts as held work (workHeld),
 // so the report wait's bound arms over a take a daemon start restored, too; and letGo drops it with
 // the process. It runs at the task's finish (afterTurn), or at the bound once the task is taken
 // back with the note of a cut turn: the wait's own bound through afterTurn too (reportBoundOver),

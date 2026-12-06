@@ -12,8 +12,8 @@ import (
 // says the daemon's own API moved, which no report can reach, so it is not held for the report
 // as every other stale address is after the take's turn ended (holdReplacement).
 //
-// The negative control is the end frame finishing it whatever the contract (interrupted's gate
-// before this change): the task is finished, and the new process is handed nothing.
+// The negative control is the end frame finishing it whatever the contract (interrupted's gate):
+// the task is finished, and the new process is handed nothing.
 func TestRelaunchTakesBackACurrentPluginsTakeWhoseTurnIsOverWithItsNote(t *testing.T) {
 	h := newTakeHarnessOf(t, queuedClaim(), currentPlugin)
 	h.reach(StateReady)

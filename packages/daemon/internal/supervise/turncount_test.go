@@ -23,11 +23,10 @@ import (
 //   - The agent's answer to the ask the placement makes, delivered behind the frames of the take's
 //     own turn, which shows no start after the turn given the take: the count stands.
 //
-// The negative controls: the head before this change, where a lost count stays lost for the rest
-// of the process's generation and no take is given its turn back again; a count placed by the
-// report's sequence as the ends seen, which is one turn high ahead of the end frame; and, for the
-// start over a running turn, the head before this change, which gave the take back its turn by
-// the given turn's report while the take's own turn ran.
+// The negative controls: a lost count left lost for the rest of the process's generation, so no
+// take is given its turn back again; a count placed by the report's sequence as the ends seen,
+// which is one turn high ahead of the end frame; and, for the start over a running turn, the take
+// given back its turn by the given turn's report while the take's own turn runs.
 func TestAReportOfATakesOwnTurnMakesTheTurnCountKnownAgain(t *testing.T) {
 	for _, ahead := range []bool{false, true} {
 		name := map[bool]string{false: "after a daemon restart, the report behind its turn's end frame",

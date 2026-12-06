@@ -32,8 +32,8 @@ func TestTakeWhoseReportIsOwedLosesItsReportBoundAtAClose(t *testing.T) {
 // first the shim comes back with its backlog whole after a whole bound; in the second it comes
 // back at once, its hello saying the backlog dropped frames (T's start among them), and the agent
 // answers only after a whole bound. T's report finishes the task once in both. The negative control
-// is the commit under this change, where the bound armed at G's end takes the task back as a cut
-// turn while T runs, writes its value again, and T's report finishes nothing.
+// is the bound armed at G's end staying armed: it takes the task back as a cut turn while T runs,
+// writes its value again, and T's report finishes nothing.
 func TestTakeWhoseReportIsOwedIsNotTakenBackWhileNoConnectionStands(t *testing.T) {
 	t.Run("the shim back with a whole backlog after a whole bound", func(t *testing.T) {
 		h := boundsHarness(t, longReconnect)
@@ -97,11 +97,10 @@ func TestTakeBoundsArmFromTheAnswerThatEndsATurnWhoseEndFrameWasLost(t *testing.
 }
 
 // A restored take whose first hello says the backlog is whole and whose agent answers on
-// it binds its anchor, and the bound of the wait for its report with nothing held reaches it, as
-// before this change: the store records the run the daemon before gave the take running at the
-// restart, and that run's end, on the new connection, arms the bound whole. It passes on the
-// commit under this change too; it pins that the ask a reconnect hello makes leaves such a take in
-// the bound.
+// it binds its anchor, and the bound of the wait for its report with nothing held reaches it: the
+// store records the run the daemon before gave the take running at the restart, and that run's
+// end, on the new connection, arms the bound whole. It pins that the ask a reconnect hello makes
+// leaves such a take in the bound.
 func TestTakeRestoredWithAWholeBacklogAndAnAnswerIsInTheNothingHeldBound(t *testing.T) {
 	h, number := takeAcrossARestart(t, givenRunRunning, withWaits)
 	h.connectInTurn()
@@ -114,9 +113,8 @@ func TestTakeRestoredWithAWholeBacklogAndAnAnswerIsInTheNothingHeldBound(t *test
 
 // A restored take whose first hello does not say its backlog is whole is left out of the
 // bound with nothing held (the stated case), and the turn-start wait over a restored take awaiting
-// its turn is armed not at the hello, but whole from the agent's answer of no
-// turn. The first case passes on the commit under this change too, which left such a take out
-// already; the second fails there, where the hello armed the second wait.
+// its turn is armed not at the hello, but whole from the agent's answer of no turn. The negative
+// control of the second case is the hello arming the second wait.
 func TestTakeRestoredBehindACutBacklogIsLeftOutOfTheNothingHeldBound(t *testing.T) {
 	t.Run("its given run over, nothing held", func(t *testing.T) {
 		h, number := takeAcrossARestart(t, givenRunRunning, withWaits)

@@ -162,8 +162,8 @@ func TestTakeWhoseReportMissesItsBoundIsTakenBackBeforeAHeldStopRuns(t *testing.
 // that must not wait — the operator's close of the claim, the workflow's close of the tree, the
 // controller's stop at a boot that leaves the
 // controller to its operator (internal/daemon's stopLaunchedController, which posts RequestStop
-// with no WaitForReport) — and each ends it at once as before, with no hold: the process released,
-// the claim retired, and the task taken back with the note of a cut turn. The operator's close of
+// with no WaitForReport) — and each ends it at once, with no hold: the process released, the claim
+// retired, and the task taken back with the note of a cut turn. The operator's close of
 // the tree, whose stops of the tree's other claims ask no hold either, is
 // TestTakeWhoseTurnEndedIsStoppedAtOnceByTheOperatorsCloseOfItsTree in internal/api, where those
 // stops are posted (closeTree). Each case's control is the operator's stop of a claim at the same

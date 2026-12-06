@@ -52,8 +52,8 @@ func TestTakeIsTakenBackAsACutTurnWhenTheAgentAnswersNothingByTheReconnectDeadli
 // A live process whose shim never says hello again after its connection closed, while
 // its claim holds a pending task: at the reconnect deadline counted from the close the process is
 // probed, retired and relaunched with a charged launch failure, never_reconnected, and the take is
-// taken back as a cut turn. The negative control is the commit under this change, where a close
-// arms no deadline and the claim waits on a connection that never comes.
+// taken back as a cut turn. The negative control is a close arming no deadline: the claim waits on
+// a connection that never comes.
 func TestRelaunchAProcessWhoseShimNeverReconnectsAfterAClose(t *testing.T) {
 	h := boundsHarness(t)
 	number := h.takeOf("implement the plan")
@@ -96,9 +96,8 @@ func TestTakeHelloBeforeTheReconnectDeadlineDisarmsIt(t *testing.T) {
 }
 
 // A claim holding no pending task arms no deadline at its close, its hello asks nothing,
-// and a hello that comes after the registration bound relaunches nothing, as before this change.
-// It passes on the commit under this change too; it pins that the rule reaches a claim with a
-// pending task only.
+// and a hello that comes after the registration bound relaunches nothing. It pins that the rule
+// reaches a claim with a pending task only.
 func TestRelaunchNothingForALateHelloOfAClaimHoldingNoTask(t *testing.T) {
 	h := boundsHarness(t)
 	h.reach(StateIdle)
@@ -126,8 +125,7 @@ func TestRelaunchNothingForALateHelloOfAClaimHoldingNoTask(t *testing.T) {
 // the deadline, so the process is kept and the deadline tried again at the probe interval; the
 // end-frame bound makes the finish once the store answers, and the deadline's retry goes with the
 // task (dropReconnectWithTask), so the worker, holding no task now, is not retired as one
-// that never reconnected. The negative control is the commit under this change, where a close
-// armed no deadline.
+// that never reconnected. The negative control is a close arming no deadline.
 func TestTakeAwaitingItsTurnWithAnOwedFinishIsFinishedAtTheReconnectDeadline(t *testing.T) {
 	h, number := owedFinishAwaitingItsTurn(t, true)
 	h.reconnectLater()
@@ -153,8 +151,8 @@ func TestTakeAwaitingItsTurnWithAnOwedFinishIsFinishedAtTheReconnectDeadline(t *
 // bound (readyView): a hello inside that window, past the registration deadline's own time,
 // retires nothing; with no hello by it, the no-hello path runs, the live process retired and
 // relaunched with never_reconnected and the take it accepted taken back as a cut turn. The
-// negative control is the commit under this change, where the ready disarmed the deadline, and a
-// shim that never came back held the claim and its take for ever.
+// negative control is the ready disarming the deadline: a shim that never comes back holds the
+// claim and its take for ever.
 func TestTakeOfAClaimReadiedAfterItsConnectionClosedIsBoundByTheReconnectDeadline(t *testing.T) {
 	// readiedAfterAClose is the claim registered, a task delivered, its connection closed late in
 	// the registration deadline's bound, and its agent ready and its take accepted after the close:
@@ -211,8 +209,7 @@ func TestTakeOfAClaimReadiedAfterItsConnectionClosedIsBoundByTheReconnectDeadlin
 // reconnect deadline the start armed (viewNoHello, readyView), so the claim does not hold its take
 // for ever: at the deadline the live process is retired and relaunched with never_reconnected,
 // the take taken back as a cut turn, and the relaunched worker takes it again told its turn on it
-// may have run. The negative control is the commit under this change, where the ready disarmed
-// the deadline and nothing ended the wait.
+// may have run. The negative control is the ready disarming the deadline: nothing ends the wait.
 func TestTakeOfARestoredClaimReadiedWithNoHelloIsEndedByTheReconnectDeadline(t *testing.T) {
 	h := waitsHarness(t, currentPlugin)
 	h.manualTakes()
@@ -241,8 +238,8 @@ func TestTakeOfARestoredClaimReadiedWithNoHelloIsEndedByTheReconnectDeadline(t *
 // from then (armReconnectForTask, queue). The worker takes it over HTTP, and with no hello by the
 // deadline the no-hello path runs: the live process is retired and relaunched with
 // never_reconnected, and the take is taken back as a cut turn, which the relaunched worker takes
-// told its turn may have run. The negative control is the commit under this change, where the task
-// armed no deadline and nothing bounded the take while the process lived.
+// told its turn may have run. The negative control is the task arming no deadline: nothing bounds
+// the take while the process lives.
 func TestTakeOfATaskWrittenOverAClosedConnectionIsBoundByTheReconnectDeadline(t *testing.T) {
 	h := boundsHarness(t)
 	h.reconnectLater()
@@ -268,9 +265,9 @@ func TestTakeOfATaskWrittenOverAClosedConnectionIsBoundByTheReconnectDeadline(t 
 // with nothing retired and nothing charged. In a second case the claim is registered and not ready:
 // the close keeps the registration deadline it runs under, and when its task is dropped that
 // deadline stays and retires the process that never says ready. The negative control of the first
-// case is the commit under this change, where the deadline stood with no task, and its no-hello
-// path retired the worker and charged it a launch failure as never reconnected; the second passes
-// there too, and pins that only a claim whose agent said it is ready loses the deadline.
+// case is the deadline standing with no task: its no-hello path retires the worker and charges it a
+// launch failure as never reconnected; the second pins that only a claim whose agent said it is
+// ready loses the deadline.
 func TestTakeFinishedWhileItsConnectionIsClosedTakesTheReconnectDeadlineWithIt(t *testing.T) {
 	t.Run("ready, the task taken, reported and finished over HTTP", func(t *testing.T) {
 		h := boundsHarness(t)
@@ -411,10 +408,9 @@ func TestTakeOfARestoredWorkingClaimAnsweredAtALaterHelloIsNotRetiredAtItsDeadli
 //     (answerView), and at the deadline's time nothing is relaunched or charged. The hello's one
 //     ask is made off its decision (askProtected), so the answer reaches the machine as the stream
 //     posts it, behind the hello, and gives no task the turn it reports: a stored working state
-//     cannot tell a parked take from a foreign turn (answerView). It passes at the head before this
-//     change too, where no deadline was armed at the hello; with that deadline armed and
-//     askTurnOver making the view whole without disarming it, the deadline would retire the live
-//     worker as one whose shim never said hello.
+//     cannot tell a parked take from a foreign turn (answerView). The negative control is
+//     askTurnOver making the view whole without disarming the deadline armed at the hello: the
+//     deadline retires the live worker as one whose shim never said hello.
 func TestTakeOfARestoredWorkingClaimIsBoundedByTheReconnectDeadlineArmedAtItsFirstHello(t *testing.T) {
 	awaiting := func(c *Claim) { c.Pending.TurnStarted, c.Pending.TakenText = false, c.Pending.Task }
 	for _, tc := range []struct {

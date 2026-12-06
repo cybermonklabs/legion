@@ -231,8 +231,7 @@ func TestTakeBoundedWithNothingHeldRestoredWhereTheDaemonSeesEveryStart(t *testi
 //   - the first hello does not say its shim's backlog is whole (bindRestoredAnchor refuses it);
 //   - the hello says it is, and the agent does not answer on the connection (the same).
 //
-// They pass before this change too, since no bound ran with nothing held: their control is
-// reportReaches answering true of every take, which takes each back at the bound.
+// Their control is reportReaches answering true of every take, which takes each back at the bound.
 func TestTakeBoundedWithNothingHeldLeavesARestoredTakeItCannotSeeWhole(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
