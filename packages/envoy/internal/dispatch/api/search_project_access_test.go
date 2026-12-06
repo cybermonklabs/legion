@@ -1,11 +1,13 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -178,4 +180,69 @@ func TestASearchAcrossProjectsNamesNoRowOfAPrivateProjectTheReaderDoesNotSee(t *
 			}
 		})
 	}
+}
+
+// TestASearchFindsAReadableIssuePastMorePrivateIssuesThanTheMeaningArmTakes holds R2's rule that
+// hidden rows change none of a reader's results at the issue arm's candidate limit. PRIV holds
+// SearchKindDepth+1 real issues, each nearer to the query than OPEN's issue; searchQueryBase binds
+// SearchKindDepth at $7. The query occurs in no issue text, so only meaning can find OPEN's issue.
+// bob cannot read PRIV, while carol can: the same search as carol must lose OPEN's issue, proving
+// that the private crowd fills the limit when it is readable.
+//
+// With no project, status, author or date filter, meaningStatementFor chooses meaningEveryProject,
+// whose joined() is false regardless of the project-key fill's progress. The search therefore
+// runs searchMeaningIssueArm's unjoined, unfiltered branch, where project access must be checked
+// on e.project_key inside the candidate limit, not just on the issue joined above it.
+//
+// Negative control: removing searchMeaningIssueArm's in-limit e.project_key access.ProjectClause
+// check leaves bob's search without OPEN's issue; seen failing so.
+func TestASearchFindsAReadableIssuePastMorePrivateIssuesThanTheMeaningArmTakes(t *testing.T) {
+	t.Parallel()
+	const reader, member, word = "bob", "carol@example.com", "wibbleflorp"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{word: queryVector()}}
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	seedPeople(t, database, member)
+	seedExec(t, database, "alice, bob and carol, full members",
+		`update people set member_kind = 'full' where email in ('alice', 'bob', 'carol@example.com')`)
+	createSuggestionProject(t, handler, "OPEN")
+	createSuggestionProject(t, handler, "PRIV")
+	makeProjectPrivate(t, database, deps, "PRIV", member)
+
+	own := seedRelatedTitles(t, database, "OPEN", []string{"A readable issue behind the private crowd"})[0]
+	seedRelatedVectors(t, database, embedder, []string{own}, [][]float32{angledVector(0.5, 2)})
+	titles := make([]string, contracts.SearchKindDepth+1)
+	vectors := make([][]float32, len(titles))
+	nearer := angledVector(0.9, 1)
+	for index := range titles {
+		titles[index] = fmt.Sprintf("A nearer private issue %d", index)
+		vectors[index] = nearer
+	}
+	crowd := seedRelatedTitles(t, database, "PRIV", titles)
+	seedRelatedVectors(t, database, embedder, crowd, vectors)
+
+	query := url.Values{"q": {word}}.Encode()
+	requireNoKeywordHit(t, handler, query)
+	searchAs := func(login string) model.SearchResponse {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search?"+query, nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("search as %s: status=%d body=%s", login, response.Code, response.Body.String())
+		}
+		page := decodeBody[model.SearchResponse](t, response)
+		if page.Degraded != "" {
+			t.Fatalf("search as %s degraded: %s", login, page.Degraded)
+		}
+		return page
+	}
+	control := searchAs(member)
+	if len(control.Results) == 0 {
+		t.Fatal("the member's search found no private issue, so this test proves nothing")
+	}
+	for _, result := range control.Results {
+		if result.Kind == "issue" && result.ID == own {
+			t.Fatalf("the member's search returned %s, so the crowd of %d private issues does not fill the arm's %d candidates and this test proves nothing",
+				own, len(crowd), contracts.SearchKindDepth)
+		}
+	}
+	searchHit(t, searchAs(reader), "issue", own)
 }
