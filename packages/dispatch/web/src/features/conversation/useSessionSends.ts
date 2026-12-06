@@ -5,7 +5,7 @@ import type { AgentMessageSource } from "../../api/client";
 import { beginNamedPress, recordSendPress, registerNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
 import { TIMING_MARK } from "../../lib/timing-contract";
-import { type HeldSend, useHeldSendOutcomes, useHeldSends, useHeldSendsTo } from "./held-sends";
+import { type HeldSend, useHeldSends, useHeldSendsTo, useSessionSendLandings } from "./held-sends";
 
 export interface SessionSends {
   /** Every message to the session not yet landed - the live view's presses and its Agents row's -
@@ -55,12 +55,7 @@ export const NO_SESSION_SENDS: SessionSends = {
 export function useSessionSends(sessionId: string, landed?: () => void): SessionSends {
   const store = useHeldSends();
   const pending = useHeldSendsTo(sessionId);
-  useHeldSendOutcomes(({ kind, send: { request } }) => {
-    const owner = request.owner;
-    if (kind === "landed" && owner.kind === "session" && owner.sessionId === sessionId) {
-      landed?.();
-    }
-  });
+  useSessionSendLandings(sessionId, landed);
   return {
     discard: (held) => void store.discard(held.mutationKey),
     pending,

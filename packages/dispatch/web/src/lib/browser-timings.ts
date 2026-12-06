@@ -452,22 +452,37 @@ function namedPressEventTiming(press: NamedPress): PressEventTiming | undefined 
 }
 
 const COMMENT_ROW = "[data-issue-comment-result]";
-const SAVED_TURN = `[data-message-id^="${DISPATCH_TURN_PREFIX}"]`;
+const SAVED_TURN = `[data-message-id^="${DISPATCH_TURN_PREFIX}"], [data-dispatch-turn^="${DISPATCH_TURN_PREFIX}"]`;
 const USER_TURN = "[data-agent-turn=user]";
-const SEND_ROW = `${USER_TURN}${SAVED_TURN}`;
+
+/** The person's saved message, by `value` (an attribute selector's operator and quoted value):
+ *  a stored row, or their own Send row, which keeps its `send:` id after storage, names its
+ *  stored message in `data-dispatch-turn`, and is saved once it is no longer held
+ *  (`UserMessage`). */
+function savedSends(value: string, inner = ""): string {
+  return [
+    `${USER_TURN}[data-message-id${value}]${inner}`,
+    `${USER_TURN}[data-dispatch-turn${value}]:not([data-send-held])${inner}`,
+  ].join(", ");
+}
+
+const ANY_SAVED = `^="${DISPATCH_TURN_PREFIX}"`;
 const NAMED_DRAW_ATTRIBUTES = [
   ...DRAW_ATTRIBUTES,
   "data-agent-turn",
   "data-ask-answer-at",
   "data-ask-answer-result",
+  "data-dispatch-turn",
   "data-issue-comment-result",
   "data-message-id",
+  "data-send-held",
 ];
 
 interface NamedDrawTargets {
   readonly root: Element;
   readonly scan: (found: (element: Element) => void) => void;
-  readonly keyOf: (element: Element) => string | undefined;
+  /** `painted` is an element-timing entry: the element's first paint, not a sampled frame. */
+  readonly keyOf: (element: Element, painted: boolean) => string | undefined;
   readonly narrow: (key: string) => void;
   readonly current: (() => boolean) | undefined;
   readonly excluded: ReadonlySet<string>;
@@ -478,6 +493,9 @@ interface SavedRowTarget {
   readonly rows: string;
   readonly rowKey: (row: Element) => string | undefined;
   readonly results: string;
+  /** The results whose first paint can be their save. A result painted before it was saved
+   *  draws its save only in the frames sampled. */
+  readonly paintedResults?: string;
   readonly narrowedResults?: (key: string) => string;
   readonly exclude?: { readonly root: Element; readonly rows: string };
   readonly previousKey?: string | undefined;
@@ -495,15 +513,19 @@ function describeSavedRow(press: NamedWritePress, main: Element): SavedRowTarget
       return {
         current: () => root.matches(LIVE_FRONT),
         exclude: { root: main, rows: SAVED_TURN },
-        narrowedResults: (key) =>
-          `${USER_TURN}[data-message-id="${dispatchId(key)}"] ${LIVE_TURN_CONTENT}`,
-        results: `${SEND_ROW} ${LIVE_TURN_CONTENT}`,
+        narrowedResults: (key) => savedSends(`="${dispatchId(key)}"`, ` ${LIVE_TURN_CONTENT}`),
+        paintedResults: `${USER_TURN}[data-message-id${ANY_SAVED}] ${LIVE_TURN_CONTENT}`,
+        results: savedSends(ANY_SAVED, ` ${LIVE_TURN_CONTENT}`),
         root,
         rowKey: (row) => {
-          const id = row.getAttribute("data-message-id")?.slice(DISPATCH_TURN_PREFIX.length);
+          const turn =
+            row.getAttribute("data-dispatch-turn") ?? row.getAttribute("data-message-id");
+          const id = turn?.startsWith(DISPATCH_TURN_PREFIX)
+            ? turn.slice(DISPATCH_TURN_PREFIX.length)
+            : undefined;
           return isSavedWriteId(id) ? id : undefined;
         },
-        rows: SEND_ROW,
+        rows: savedSends(ANY_SAVED),
       };
     }
     case TIMING_MARK.askAnswer: {
@@ -550,8 +572,10 @@ function savedRowTargets(press: NamedWritePress): NamedDrawTargets | undefined {
   return {
     current: target.current,
     excluded,
-    keyOf: (element) => {
-      if (!element.matches(target.results)) return;
+    keyOf: (element, painted) => {
+      if (!element.matches(painted ? (target.paintedResults ?? target.results) : target.results)) {
+        return;
+      }
       const row = element.closest(target.rows);
       if (row !== null && root.contains(row)) return target.rowKey(row);
     },
@@ -618,9 +642,9 @@ function startWatchingNamedWrite(press: NamedWritePress): void {
     }
     candidates.set(key, candidate);
   };
-  const keyOf = (element: Element): string | undefined => {
+  const keyOf = (element: Element, painted: boolean): string | undefined => {
     if (!namedDraws.has(watcher) || !root.contains(element)) return;
-    const key = targets.keyOf(element);
+    const key = targets.keyOf(element, painted);
     if (
       key !== undefined &&
       (confirmed === undefined || key === confirmed) &&
@@ -633,7 +657,7 @@ function startWatchingNamedWrite(press: NamedWritePress): void {
   const drawn = (entry: ElementPaint) => {
     const since = press.requestStartedAt;
     if (since === undefined || entry.element === null) return;
-    const key = keyOf(entry.element);
+    const key = keyOf(entry.element, true);
     if (
       key === undefined ||
       !recent(press) ||
@@ -659,7 +683,7 @@ function startWatchingNamedWrite(press: NamedWritePress): void {
     if (at <= since) return watch.queue();
     frame++;
     targets.scan((element) => {
-      const key = keyOf(element);
+      const key = keyOf(element, false);
       if (key === undefined) return;
       const prior = candidates.get(key);
       if (prior !== undefined && (!("lower" in prior) || prior.frame === frame)) return;

@@ -410,6 +410,95 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
   }
 });
 
+test("a live Send's own row, which keeps its id after storage, is saved once it names its stored message and is not held", async () => {
+  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
+  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  const originalURL = location.href;
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const front = document.createElement("div");
+  front.dataset.front = "true";
+  const session = "kept-send-fixture";
+  front.dataset.sessionId = session;
+  main.append(front);
+  document.body.append(main);
+  const path = `/agents/${session}/live`;
+  const id = "00000000-0000-4000-8000-000000000021";
+  const earlier = "00000000-0000-4000-8000-000000000022";
+  const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
+  // `UserMessage` draws the person's Send under its `send:` id from the press on.
+  const sendRow = (rowKey: string) => {
+    const row = document.createElement("div");
+    row.dataset.agentTurn = "user";
+    row.dataset.messageId = `send:${rowKey}`;
+    row.dataset.sendHeld = "";
+    const text = document.createElement("p");
+    text.setAttribute("elementtiming", "agent-live-content");
+    text.textContent = "Kept";
+    text.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
+    row.append(text);
+    front.append(row);
+    return row;
+  };
+  const frames = async (count: number) => {
+    for (let frame = 0; frame < count; frame++) await nextFrame();
+  };
+  try {
+    history.replaceState(null, "", path);
+    startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined);
+    // A Send saved before this press names its message too, and is no candidate.
+    const before = sendRow("earlier");
+    before.dataset.dispatchTurn = `dispatch:${earlier}`;
+    delete before.dataset.sendHeld;
+    const answer = Promise.withResolvers<Response>();
+    registerNamedWrite(
+      "kept",
+      beginNamedPress("dispatch.agent-live.send", {
+        isTrusted: true,
+        target: front,
+        timeStamp: performance.now() - 1,
+        type: "click",
+      })
+    );
+    const sending = createApiClient(() => answer.promise).createAgentMessage(
+      session,
+      { body: "Not telemetry", delivery: "steer" },
+      { key: "kept" }
+    );
+    const row = sendRow("kept");
+    await frames(2);
+    // The read can name the stored message while the write is still out: still held.
+    row.dataset.dispatchTurn = `dispatch:${id}`;
+    answer.resolve(
+      Response.json({ id }, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId }, status: 201 })
+    );
+    await sending;
+    await frames(3);
+    expect(mark).not.toHaveBeenCalled();
+    delete row.dataset.sendHeld;
+    await frames(3);
+    expect(mark).toHaveBeenCalledTimes(1);
+    expect(mark).toHaveBeenCalledWith(
+      "dispatch.agent-live.send",
+      expect.objectContaining({ render_source: "frame_bound", request_id: timingId })
+    );
+  } finally {
+    identifyBrowserUser(undefined);
+    main.remove();
+    history.replaceState(null, "", originalURL);
+    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+    else Object.defineProperty(document, "hidden", hidden);
+    startView.mockRestore();
+    reset.mockRestore();
+    mark.mockRestore();
+    tracking.mockRestore();
+  }
+});
+
 test("an Inbox read opts in only on its first attempt and joins the response timing ID", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");

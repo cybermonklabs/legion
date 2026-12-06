@@ -410,6 +410,8 @@ The ranked sample links the RUM action and, for a joined request, its log line w
 
 The whole-step time ends at the first visible draw, even if a live update draws it before the
 HTTP response arrives. A later response can confirm a draw measured before leaving the page.
+For a live-view Send, that draw is the person's own row once it names its stored message and is
+no longer held: a read that names the message while the write is still out does not end the step.
 Browser request time ends when the browser finishes reading the response body.
 The server row measures the handler. Its elapsed time must fit the browser request duration.
 The reader uses the press-to-emission span to reconstruct the press time. Both browser intervals
