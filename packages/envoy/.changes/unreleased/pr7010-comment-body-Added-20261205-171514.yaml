@@ -20,6 +20,10 @@ body: |-
   that block. `PATCH /api/v1/comments/{id}` and `PATCH /api/v2/comments/{id}` keep their answer:
   they write over whatever the comment holds and read `base_revision` only as the revision of the
   block ids they carry. A process of an older build answers the new routes `404 NO_ROUTE`.
+  A comment-body save kept by the web app remains visible in the previous build's Pending changes
+  after a rollback. Its Retry sends the kept `PUT` without `If-Match`, which this server refuses
+  with `400 PRECONDITION_REQUIRED`. When this build restores that save, it uses the `ETag` the
+  edit was made against, preserved with the block ids in its record, never a newer tag read then.
 time: 2026-12-05T17:15:14Z
 custom:
     Issue: pr7010
