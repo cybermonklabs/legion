@@ -170,12 +170,16 @@ const configVariables = [
   "ENVOY_TOKEN_FILE",
   "NATS_NKEY_SEED",
   "NATS_NKEY_SEED_FILE",
-  // A box's broker route and the NATS credential choice: a row that presents a broker token sets
-  // them, and every other row runs with none, whatever the box running the suite holds.
+  // A box's broker route and the Dispatch and NATS credential choices: a row that presents a
+  // broker token sets those it needs, and every other row runs with none, whatever the box
+  // running the suite holds.
   "NATS_AUTH",
   "AGENT_SECRETS_URL",
   "AGENT_SECRETS_MACHINE_IDENTITY",
   "AGENT_SECRETS_MACHINE_TOKEN_FILE",
+  "DISPATCH_TOKEN_BROKER",
+  "DISPATCH_TOKEN_BROKER_READ",
+  "DISPATCH_TOKEN_BROKER_AS_OF",
 ] as const;
 const originalConfigVariables = configVariables.map((name) => [name, process.env[name]] as const);
 // What a row sets for itself and the code under test reads: Envoy's timings (the context frame's
