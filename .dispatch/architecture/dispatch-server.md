@@ -1,7 +1,7 @@
 ---
 title: Dispatch server
 parent: envoy
-depends_on: [contracts, envoy-listener, dispatch-api, dispatch-architecture, dispatch-auth, dispatch-delivery, dispatch-docs, dispatch-duty, dispatch-embedqueue, dispatch-events, dispatch-legion, dispatch-model, dispatch-outbox, dispatch-redeliver, dispatch-refs, dispatch-store, dispatch-textversions]
+depends_on: [contracts, envoy-listener, dispatch-api, dispatch-architecture, dispatch-auth, dispatch-delivery, dispatch-docs, dispatch-duty, dispatch-embedqueue, dispatch-events, dispatch-legion, dispatch-model, dispatch-outbox, dispatch-pmdoc, dispatch-redeliver, dispatch-refs, dispatch-store, dispatch-text, dispatch-textversions]
 paths: [packages/envoy/cmd/dispatch, packages/envoy/internal/dispatch/routes, packages/envoy/internal/dispatch/accesslog]
 ---
 `cmd/dispatch` reads boot configuration and assembles Dispatch.
@@ -28,6 +28,7 @@ Every role can start the shared listener hub, room sync, schema installer, start
 `api` starts sign-in and service-token discovery where configured and can start the keyword fill.
 `rooms` runs document socket schema admission.
 `worker` runs the background reconciliation, ingestion and publishing jobs, including the outbox, embedding jobs, the priority members fill, the priority members fields fill, the issue_resolved fill, suggestion outcome sweep, the document jobs (compaction sweep, display tree fill, edit notices, block index and refs forms reconciliation, and the decision step) and the process registry prune.
+The deploy fan-out (`delivery.RunDeployFanOut`) is a `worker` job with no lease: it locks each owed deploy row with `skip locked` and announces it on its issues in batches, using the shared pool and listener hub.
 The worker's maintenance sweep (`api.RunMaintenanceSweep`) and delivery resume (`api.RunDeliveryResume`) run once a minute under separate leases, `suggestion-outcomes` and `delivery-resume`.
 The Legion state intake (`legion.StartIntake`, `dispatch-legion`) starts on `worker` with NATS and consumes the held durable `legion-state-events`.
 
@@ -61,7 +62,15 @@ One process at a time holds its `duty.Hold`, `search-text-versions-fill`, and wr
 Its two wakes are on the shared listener: `dispatch_events` wakes the holder's next pass, and `dispatch_duty_holds` wakes a standby's next try for the hold.
 It continues from its cursor row in `search_text_versions_fill`, and before each batch it pauses while an answers read that its process serves has run longer than 800 ms, and for 10 s after such a read ends (`sessionanswers.SlowRead`, `sessionanswers.SlowWithin`).
 `store.TextVersionsAt` answers the table at a past time for a search, and refuses a time past the reach of the fill (`dispatch-store`).
+After each fill pass that ends without an error, the holder runs the fill's spec vector pass on the same goroutine and connection, which narrows each issue version of the table that a later version of the same issue replaced and marks it in `search_text_versions_spec` (`dispatch-textversions`); with no work left, the pass arms no timer and sends no statement.
 The shutdown waits for the fill, so the fill releases its hold before the pool closes.
+
+The registry of live server processes (`internal/dispatch/processes`) records in each process's `server_processes` row how its build reads the keyword table's issue versions, `keyword_spec_vectors` (migration `20261202072449_search_text_versions_spec`).
+`admit` writes `processes.KeywordSpecVectors`, 1, for a build that reads a narrowed issue version whole through `store.TextVersions`, and a row of an earlier build reads the column's default, 0.
+`processes.EarlierKeywordSpecVectors` answers whether a row at 0 heartbeated within `store.OwnerLockLegacyWindow` of the database's `now()`, through the shared pool or a transaction its caller holds (`processes.RowQuerier`).
+Each batch of the spec vector pass reads it in its own transaction and writes nothing while it answers true, since such a build reads a narrowed vector as the version's whole one.
+`envoy-dispatch keyword-versions-restore` (`subcommands.go`, `textversions.RestoreSpecVectors`) is the rollback of the pass: it writes each narrowed issue version whole again and deletes every mark, a mark whose token is not the keyword fill's cursor row's without writing its row and counted in its line's `stale=`, and it refuses while a live process of this build serves and no process of an earlier build is in the fleet (`processes.NarrowingKeywordVersions`).
+It opens and migrates its database and installs no block schema (`openMigratedWithoutBlockSchema`), and `cmd/dispatch/README.md` ("Database migrations") says when to run it.
 
 `cmd/dispatch` also starts the term-statistics refresh that the related-item check picks its keywords from (`api.RunSearchTermStatsRefresh`). The refresh has a tick at boot and then a tick every ten minutes. A tick runs a pass only when this process takes the lease `search-term-stats` and no process has served the ten-minute period of that tick yet (`duty.RunLeased`, `duty.Exclusive`). `cmd/dispatch/README.md` describes under "Search" what each check answers. That `advice.suggestions` shape holds no `decision` field: a check offers the items of the project it searched. Where the check searches by meaning and the store gives it a connection for a cross-project read, a check whose write asks a person a question also offers the answered questions of other projects. Such a check holds three connections of the store's shared pool for a moment rather than two, since its cross-project read runs beside its one-project read.
 
@@ -74,3 +83,5 @@ With `DISPATCH_TEST_HOOKS=1`, the setting `DISPATCH_TEST_CREATE_STAGED=1` makes 
 Before anything connects, `resolveBootConfig` checks the connection budget (`cmd/dispatch/connection_budget.go`): with `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` both set, the process multiplies the process count by the demand of its own role set at the configured pool sizes (`store.ConnectionsFor`). It refuses to start when the product exceeds the budget and otherwise logs one `dispatch: connection budget` line. Both name the four numbers. Setting only one refuses startup; with both unset, the process logs `dispatch: no connection budget is set`. `envoy-infra`'s `gcp:Dispatch` renders the two from its `connectionBudget` input for each role entry (`envoy`).
 
 `cmd/dispatch` builds one `accesslog.Shares` on the process's metrics registry and the real clock, hands it to the router and to the API, so every access line, the router's refusals included (`accesslog.Refused`), charges its `db_ms` to its caller, and runs the ledger's loop (`Shares.Run`), which logs a `dispatch: caller share` line at each UTC minute boundary for each caller over a tenth of the minute's database time. `/metrics` serves the ledger's counter `envoy_dispatch_caller_database_seconds_total{caller_kind}` and, from `store.Pool.Stats` and the registry's own pool (`processes.Registration.PoolStat`), the `dispatch_db_pool_in_use_conns`, `dispatch_db_pool_open_conns` and `dispatch_db_pool_max_conns` gauges by `pool`, read at the scrape (`cmd/dispatch/pool_metrics.go`). Every statement of the server's role runs under the role's default `statement_timeout` of 30 s unless its path sets its own bound or lifts it for a lock wait (`dispatch-store`).
+
+The README lists the two delivery-rank routes: `POST /api/v1|v2/projects/{key}/delivery-rank`, the read-only decision for an exact set of a project's returned and starting issues, and `GET /api/v2/legion/admission-blocks`, each configured project's newest stored admission block with the time Dispatch stored it, which `legion rank-readers` reads.

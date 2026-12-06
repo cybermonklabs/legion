@@ -20,7 +20,7 @@ import (
 func TestEachRoleMountsExactlyItsRoutes(t *testing.T) {
 	t.Parallel()
 	apiPatterns := append(apiTablePatterns(t),
-		"GET /auth/start", "GET /auth/callback", "POST /auth/logout", "GET /auth/whoami",
+		"GET /auth/start", "GET /auth/callback", "POST /auth/logout", "GET /auth/whoami", "POST "+rumForwardPath,
 		"/api/github/rest/", "GET /ws/live", "/", "GET /auth/_dev/signin",
 	)
 	for set := roles.Set(1); set <= roles.All; set++ {

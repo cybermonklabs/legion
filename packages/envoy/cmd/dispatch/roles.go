@@ -57,6 +57,7 @@ const (
 	jobMergeWindow
 	jobArchitectureImport
 	jobDeliveryReconcile
+	jobDeployFanOut
 	jobDeliveryIntakes
 	jobLegionIntake
 	jobSearchCoverageCounts
@@ -121,6 +122,7 @@ var jobs = [...]struct {
 	jobMergeWindow:                    {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
 	jobArchitectureImport:             {"architecture import", workerRole, []string{"architecture import"}, []string{"architecture-import"}},
 	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile"}},
+	jobDeployFanOut:                   {"deploy fan-out", workerRole, nil, nil},
 	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},
 	jobLegionIntake:                   {"Legion state intake", workerRole, legion.LeaseCallers(), legion.Duties()},
 	jobSearchCoverageCounts:           {"search coverage counts", workerRole, nil, nil},

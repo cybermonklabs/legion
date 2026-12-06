@@ -18,7 +18,9 @@ import (
 func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
 	database := storetest.Open(t)
-	deploys := func(ctx context.Context, tx pgx.Tx) error { return lockDeployRepository(ctx, tx, "example/wait") }
+	deploys := func(ctx context.Context, tx pgx.Tx) error {
+		return lockDeployProgram(ctx, tx, "example/wait", "renderer")
+	}
 	changes := func(ctx context.Context, tx pgx.Tx) error {
 		batch := &pgx.Batch{}
 		queueLockChanges(batch)
@@ -29,7 +31,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return lockParkableLinkReadsOf(ctx, tx, "example/wait", []int64{7, 8})
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
-		{Name: "a repository's deploys (lockDeployRepository)", Hold: deploys, Wait: deploys},
+		{Name: "a program's deploys (lockDeployProgram)", Hold: deploys, Wait: deploys},
 		{Name: "the session groups (lockSessionGroups)", Hold: lockSessionGroups, Wait: lockSessionGroups},
 		{Name: "the change log (queueLockChanges)", Hold: changes, Wait: changes},
 		{Name: "a pull request's link read (lockHeadLinkReadOf)", Hold: headLinkRead, Wait: headLinkRead},

@@ -473,7 +473,7 @@ func roleHTTPRoutes(t *testing.T) []roleRoute {
 	// Like TestEachRoleMountsExactlyItsRoutes, include the mounts that WriteRouteIndex
 	// omits: the router's own routes and the test hooks.
 	for _, spec := range []string{
-		"GET /auth/start", "GET /auth/callback", "GET /auth/whoami",
+		"GET /auth/start", "GET /auth/callback", "GET /auth/whoami", "POST /api/v2/rum/forward",
 		"GET /api/github/rest/", "GET /auth/_dev/signin",
 		"POST /api/v1/agents/{session_id}/stream/_test/publish",
 		"GET /api/v1/artifacts/{id}/_test/ask-attributes",
@@ -1972,6 +1972,11 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobArchitectureImport, seed: (*workerAloneRig).seedArchitecture, check: (*workerAloneRig).checkArchitecture},
 	{job: jobGitHubRateReading, check: (*workerAloneRig).checkRateReading},
 	{job: jobDeliveryReconcile, seed: (*workerAloneRig).seedDeliverySettings, check: (*workerAloneRig).checkDeliveryReconcile},
+	{job: jobDeployFanOut, seed: (*workerAloneRig).seedDeployFanOut, check: workerAloneSQL(`select
+		(select count(*) from events where type = 'deploy.recorded' and issue_key = 'ACME-9'
+			and payload->>'repo' = 'acme/fan-out' and payload->>'program' = 'worker-alone') = 1
+		and exists (select from deploys where repo = 'acme/fan-out' and program = 'worker-alone'
+			and fanned_out_at is not null and fan_out_cursor is null)`)},
 	{job: jobDeliveryIntakes, wait: 5 * time.Second, seed: (*workerAloneRig).seedDeliveryRun,
 		after: (*workerAloneRig).publishDelivery, check: (*workerAloneRig).checkDeliveryIntakes},
 	{job: jobLegionIntake, wait: 5 * time.Second, seed: (*workerAloneRig).seedLegionIntake,
@@ -2812,6 +2817,24 @@ func (r *workerAloneRig) checkDeliveryReconcile() {
 	r.waitFor("the delivery reconcile pass to finish", func() bool { return countLease(r.p, leaseRan, "delivery-reconcile") > 0 })
 	if lines := r.p.logLines("level=ERROR", "dispatch delivery:"); len(lines) != 0 {
 		r.t.Errorf("worker logged delivery errors:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+func (r *workerAloneRig) seedDeployFanOut() {
+	var issue textversionstest.WrittenIssue
+	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
+		issue = textversionstest.InsertIssue(r.t, tx, 9, "Deploy fan-out", "A live production check.")
+	})
+	r.exec(`update issues set repo = 'acme/fan-out' where key = $1`, issue.Key)
+	r.exec(`insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id,
+		check_version, check_sha256, role, commit_sha, verdict, actor, check_subject, check_program)
+		values ($1, $1, $2, 'live', 1, 'digest', 'tester', $3, 'pass', `+workerAloneActor+`, 'production', 'worker-alone')`,
+		issue.Key, issue.Artifact, strings.Repeat("5", 40))
+	if _, created, err := delivery.RecordDeploy(r.ctx, r.db.Pool, model.Deploy{
+		Repo: "acme/fan-out", Program: "worker-alone", Commit: strings.Repeat("5", 40),
+		DeployedAt: time.Now().UTC(), Source: "route", RecordedBy: model.Actor{Kind: "user", ID: "alice"},
+	}); err != nil || !created {
+		r.t.Fatalf("seed the deploy whose live check needs an announcement: created %t, %v", created, err)
 	}
 }
 

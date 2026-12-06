@@ -57,6 +57,12 @@ A sibling's refresh does not satisfy a due complete read under the shared `merge
 A failed queue read marks queue membership unread.
 A failed direct or paginated writers-only read marks the affected reviews unread until the next complete read reads those pull requests again, approved or not.
 A failed or absent read of the CI record marks the head's checks unread.
+The search and direct read also request GitHub's `mergeable` answer.
+They write it with the other facts under the same event fence.
+`CONFLICTING` records the answered head and base in `pull_request_window_facts`.
+`MERGEABLE` clears that pair.
+`UNKNOWN` or no answer retains the last pair.
+`ReadWindow` reads that answer only at the head row's head and base.
 A failed search or rules read does not advance the repository's last complete read time.
 A complete read revalidates an unchanged, complete short first page of the default branch's rules with a conditional read, and reuses the decoded rules only for the same repository, branch and App installation.
 Each complete read and each refresh counts every HTTP request it sends to GitHub, by endpoint, repository, installation and answer, through an observer on the read's context (`githubapp.WithRequestObserver`), and logs the counts as `requests`.
@@ -68,6 +74,10 @@ It reads `pull_request_heads` without writing to it.
 
 `mergewindow` imports no Dispatch delivery code.
 It defines readiness (`Ready`), delivery rank (`CompareRank`), snapshot rules (`BuildSnapshot`), the conflict questions (`Needed`) and the verdict of each head (`Evaluate`).
+Outside the queue, `Ready` refuses a pull request that GitHub answers `CONFLICTING` at its current head and base.
+The refused pull request holds no other pull request.
+The check summary includes the refusal reason.
+A queued pull request stays ready while its read queue place matches its head.
 `Evaluate` holds a pull request whose merge would add a conflict to a ready pull request of higher delivery rank, and a pull request not in the merge queue whose merge would add a conflict to an entry that a queue read found in the queue at its head and that lands on the default branch, whatever that entry's rank, until the entry leaves the queue.
 `Needed` lists the conflict questions the evaluator (`Evaluator.ask`) asks of the conflict worker for each queue entry and each pull request whose queue place was not read, at any rank, where that pull request may land on the default branch, including both the pull request's head and the last-read queue head where they differ and the queued head is not the head of the asking pull request or of the layer asked about.
 A conflict with either, or a question with no answer, about such a pull request whose queue place was not read gives no new success.
@@ -92,5 +102,5 @@ A pass whose check-token mint fails logs its line too, with the requests the min
 It stores each published verdict in `merge_window_verdicts`.
 With no repository in `DISPATCH_MERGE_WINDOW_REPOS`, neither `WindowReconcile` nor `Evaluator` runs, so the window reads nothing from GitHub and posts no check run.
 
-Its request writers' lock-only statements lift the session's default `statement_timeout` for that statement alone and keep any bound the transaction set of its own (`store.ExecLockWait`, `store.QueueLockWait`): a repository's deploys (`lockDeployRepository`), the session groups (`lockSessionGroups`) and the change log's lock queued ahead of a group write (`queueLockChanges`), so a holder past the role's default of 30 s fails no write (`TestTheDeliveryWritersLocksWaitPastTheRolesDefault`).
+Its request writers' lock-only statements lift the session's default `statement_timeout` for that statement alone and keep any bound the transaction set of its own (`store.ExecLockWait`, `store.QueueLockWait`): a program's deploys (`lockDeployProgram`), the session groups (`lockSessionGroups`) and the change log's lock queued ahead of a group write (`queueLockChanges`), so a holder past the role's default of 30 s fails no write (`TestTheDeliveryWritersLocksWaitPastTheRolesDefault`).
 The head write's and the window park's link-read locks (`lockHeadLinkReadOf`, `lockParkableLinkReadsOf`) wait the same way (`TestTheDeliveryWritersLocksWaitPastTheRolesDefault`), and so does the merge window's post budget lock (`lockPostBudget`, `TestTheMergeWindowsPostBudgetLockWaitsPastTheRolesDefault`).
