@@ -143,6 +143,36 @@ func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) 
 	}
 }
 
+// A withdrawal still queued when its parent moves into awaiting_children ends undelivered, as
+// every queued row of a waiting parent's does (awaitChildren, withdrawalLeft): no merge forward
+// stands in awaiting_children, which is on no task's line, and a delivery would wake a role of the
+// waiting parent. In `implementer acceptance:owner` the implementer's ask made in
+// implementing is withdrawn on the move into accepting, where the record keeps the withdrawn ask
+// and the row is delivered; the admission pass's stop for an open child then drops the ask. A rule
+// that delivers a withdrawal of an ask the record no longer holds wherever its role works no step
+// the issue stands at delivers it, since no role works awaiting_children.
+func TestAWithdrawalOfAWaitingParentEndsUndelivered(t *testing.T) {
+	t.Parallel()
+	pool := plannedConflictIssue(t, phase.Implementing, settledGreen("lint"), "implementer", "acceptance:owner")
+	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+	completesImplementingAt(t, pool)
+	if got := toldWho(mergeForwardMessages(t, pool)); !slices.Contains(got, "implementer withdrawn") {
+		t.Fatalf("the merge-forward messages are %v, want the implementer's withdrawal on the move into accepting", got)
+	}
+	deployment := readsAfter(0).cfg.Deployment
+	if left := queuedWithdrawalLeft(t, pool, deployment, "LEGION-208", claim.RoleImplementer); left != "" {
+		t.Fatalf("the implementer's withdrawal in accepting ends undelivered (%s), want it delivered", left)
+	}
+
+	stopsForChild(t, pool)
+	if got := issuePhase(t, pool); got != phase.AwaitingChildren {
+		t.Fatalf("after the stop the issue is in %s, want awaiting_children", got)
+	}
+	if left := queuedWithdrawalLeft(t, pool, deployment, "LEGION-208", claim.RoleImplementer); left == "" {
+		t.Errorf("the implementer's withdrawal is delivered to the waiting parent, want it ended undelivered")
+	}
+}
+
 // unwithdrawn is pool with the withdrawal mark taken off the record's ask, the one field that
 // stands between that ask and an open one nobody was told to leave.
 func unwithdrawn(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {

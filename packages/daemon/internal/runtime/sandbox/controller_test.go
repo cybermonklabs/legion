@@ -105,7 +105,7 @@ func TestTheControllersPodIsOneLauncherOnAVolumeOfItsOwn(t *testing.T) {
 	for _, m := range launcher.VolumeMounts {
 		mounted[m.Name] = m.MountPath
 	}
-	if mounted[agentSecretsTokenVolume] != AgentSecretsTokenDir || mounted[roleVolume(agentSecretsKeyVolume, claim.RoleController)] != AgentSecretsKeyDir {
+	if mounted[agentSecretsTokenVolume] != AgentSecretsTokenDir || mounted[roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleController)] != AgentSecretsKeyDir {
 		t.Errorf("the controller's launcher mounts %v, want the broker's token at %s and its own key directory at %s", mounted, AgentSecretsTokenDir, AgentSecretsKeyDir)
 	}
 
@@ -122,10 +122,10 @@ func TestTheControllersPodIsOneLauncherOnAVolumeOfItsOwn(t *testing.T) {
 		token.Sources[0].ServiceAccountToken.Audience != opts.AgentSecrets.Audience {
 		t.Errorf("the controller's pod projects %+v for the broker, want one token for %s", token, opts.AgentSecrets.Audience)
 	}
-	if key := volumes[roleVolume(agentSecretsKeyVolume, claim.RoleController)].EmptyDir; key == nil || key.Medium != corev1.StorageMediumMemory {
+	if key := volumes[roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleController)].EmptyDir; key == nil || key.Medium != corev1.StorageMediumMemory {
 		t.Errorf("the controller's key directory is %+v, want a memory volume of its own", key)
 	}
-	gh := volumes[roleVolume(ghVolume, claim.RoleController)].Secret
+	gh := volumes[roleVolume(claim.SlotVolumeGH, claim.RoleController)].Secret
 	want := []corev1.KeyToPath{
 		{Key: GitHubHostsKey("acme"), Path: "acme/" + ghconfig.HostsFile}, {Key: GitHubConfigKey("acme"), Path: "acme/" + ghconfig.ConfigFile},
 		{Key: GitHubHostsKey("sjawhar"), Path: "sjawhar/" + ghconfig.HostsFile}, {Key: GitHubConfigKey("sjawhar"), Path: "sjawhar/" + ghconfig.ConfigFile},
@@ -135,17 +135,17 @@ func TestTheControllersPodIsOneLauncherOnAVolumeOfItsOwn(t *testing.T) {
 		t.Errorf("the controller's gh volume projects %+v, want %s's two gh files of each owner as <owner>/hosts.yml and <owner>/config.yml, the bundle's pairs file in the root, read-only",
 			gh, roleSecretName(s.Name, claim.RoleController))
 	}
-	if mount := mountHolding(launcher, GHConfigDir); mount == nil || mount.Name != roleVolume(ghVolume, claim.RoleController) || mount.MountPath != GHConfigDir || !mount.ReadOnly {
+	if mount := mountHolding(launcher, GHConfigDir); mount == nil || mount.Name != roleVolume(claim.SlotVolumeGH, claim.RoleController) || mount.MountPath != GHConfigDir || !mount.ReadOnly {
 		t.Errorf("the controller's container mounts %+v at %s, want its gh volume read-only", mount, GHConfigDir)
 	}
 	for _, role := range claim.Roles {
-		for _, prefix := range []string{"launcher", "private", stateVolume} {
+		for _, prefix := range []string{claim.SlotVolumeLauncher, claim.SlotVolumePrivate, claim.SlotVolumeState} {
 			if _, ok := volumes[roleVolume(prefix, role)]; ok {
 				t.Errorf("the controller's pod has %s's %s volume", role, prefix)
 			}
 		}
 	}
-	for _, prefix := range []string{"launcher", "private", stateVolume} {
+	for _, prefix := range []string{claim.SlotVolumeLauncher, claim.SlotVolumePrivate, claim.SlotVolumeState} {
 		if _, ok := volumes[roleVolume(prefix, claim.RoleController)]; !ok {
 			t.Errorf("the controller's pod lacks its launcher's %s volume", prefix)
 		}
@@ -153,7 +153,7 @@ func TestTheControllersPodIsOneLauncherOnAVolumeOfItsOwn(t *testing.T) {
 	if v := volumes[issueVolume]; v.PersistentVolumeClaim == nil || v.PersistentVolumeClaim.ClaimName != IssueClaimName(controllerToken) {
 		t.Errorf("its volume %+v, want the claim of its own Sandbox, %s", v.VolumeSource, IssueClaimName(controllerToken))
 	}
-	if secret := volumes[roleVolume("launcher", claim.RoleController)].Secret; secret == nil || secret.SecretName != roleSecretName(s.Name, claim.RoleController) {
+	if secret := volumes[roleVolume(claim.SlotVolumeLauncher, claim.RoleController)].Secret; secret == nil || secret.SecretName != roleSecretName(s.Name, claim.RoleController) {
 		t.Errorf("its launcher's token volume %+v, want the role Secret %s", secret, roleSecretName(s.Name, claim.RoleController))
 	}
 }
@@ -318,7 +318,7 @@ func TestAControllerWithNoOwnerRunsWithAnEmptyGhDirectory(t *testing.T) {
 	for _, v := range pod.Spec.Volumes {
 		volumes[v.Name] = v
 	}
-	if gh := volumes[roleVolume(ghVolume, claim.RoleController)]; gh.Secret != nil || gh.EmptyDir == nil {
+	if gh := volumes[roleVolume(claim.SlotVolumeGH, claim.RoleController)]; gh.Secret != nil || gh.EmptyDir == nil {
 		t.Errorf("the controller's gh volume is %+v, want an empty directory and no projection of its Secret", gh.VolumeSource)
 	}
 	l := launch{spec: spec, roles: []claim.Role{claim.RoleController}, kind: controllerPod{}, gh: g.r.tools.GH}

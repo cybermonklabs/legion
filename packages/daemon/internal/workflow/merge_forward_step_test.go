@@ -43,10 +43,13 @@ import (
 // step (startAtFirstStep), whose entry withdraws the coder's ask (withdrawStaleAsk) and then drops
 // the record's ask, since at the builder's own step the merge is the builder's work. The coder is
 // told that the merge is no longer its work, and the withdrawal is delivered (MergeForwardAt
-// gives no reason to end it) though the record holds no ask by then: the coder, whose step the
-// issue does not stand at, stops merging in the workspace the builder works. Without the
-// withdrawal the coder is told nothing; with it, but delivered only while the record holds an ask,
-// the row ends undelivered.
+// gives no reason to end it) though the record holds no ask by then: the coder, which is not the
+// agent of the step the issue stands at, stops merging in the workspace the builder works. It is
+// delivered still once the task moves on to the coder's own step, of the type testing, which is no
+// implementation step (withdrawalLeft); a withdrawal to the builder at its own step ends, since the
+// merge is its own work there. Without the withdrawal the coder is told nothing; with it, but
+// delivered only while the record holds an ask, the row ends undelivered, and so it does at the
+// coder's step under a rule that ends a withdrawal to the role of the step the issue stands at.
 func TestARestartOnAVersionThatTakesTheImplementationFromTheRoleAskedWithdrawsItsAsk(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -88,13 +91,18 @@ func TestARestartOnAVersionThatTakesTheImplementationFromTheRoleAskedWithdrawsIt
 	if asked := recordedPR(t, pool, key).MergeForward; asked != nil {
 		t.Fatalf("after the restart the record holds the ask %+v, want none at the builder's step", asked)
 	}
+	if left := queuedWithdrawalLeft(t, pool, engine.cfg.Deployment, key, "coder"); left != "" {
+		t.Errorf("the coder's withdrawal at the builder's step ends undelivered (%s), want it delivered", left)
+	}
+	if left := queuedWithdrawalLeft(t, pool, engine.cfg.Deployment, key, "builder"); left == "" {
+		t.Errorf("a withdrawal to the builder at its own implementation step is delivered, want it ended undelivered")
+	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		_, _, why, err := MergeForwardAt(t.Context(), record.NewStore(), tx, engine.cfg.Deployment, key, 42, "coder", record.MergeForwardWithdrawn, conflictHead)
-		if err == nil && why != "" {
-			t.Errorf("the coder's withdrawal is ended undelivered (%s), want it delivered", why)
-		}
-		return err
+		return record.NewStore().MoveTask(t.Context(), tx, key, generation, "a", stepPlace(2), record.TaskRunning)
 	})
+	if left := queuedWithdrawalLeft(t, pool, engine.cfg.Deployment, key, "coder"); left != "" {
+		t.Errorf("the coder's withdrawal at its own step of the type testing ends undelivered (%s), want it delivered", left)
+	}
 }
 
 func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {

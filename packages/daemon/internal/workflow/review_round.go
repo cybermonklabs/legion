@@ -62,7 +62,7 @@ import (
 func namingTheReviewRound(task string, role claim.Role, at phase.Phase, stored *record.StoredPlan, row record.PhaseRow, rows []record.PhaseRow) string {
 	if role != claim.RoleReviewer {
 		switch {
-		case at != phase.Step || !claim.IsDeploymentRole(role) || stepTypeOf(stored, row) != plan.TypeReview:
+		case !stepTypeNamesTheRound(role, at) || stepTypeOf(stored, row) != plan.TypeReview:
 			return task
 		case row.ReviewedHead != "":
 			return task + reviewround.CommitSentence(row.ReviewedHead)
@@ -77,6 +77,15 @@ func namingTheReviewRound(task string, role claim.Role, at phase.Phase, stored *
 		entry = row.Entry
 	}
 	return task + reviewround.Sentences(row.ReviewedHead, entry)
+}
+
+// stepTypeNamesTheRound says whether the type of the step a task of role runs decides the sentences
+// namingTheReviewRound adds to it while its issue stands in phase at: a role the deployment or the
+// issue's plan defines, at step, whose step of the type review is named its commit. The reviewer's
+// sentences, and the task of every other role and phase, read no type, so RoundTask reads the plan
+// in force only where this holds.
+func stepTypeNamesTheRound(role claim.Role, at phase.Phase) bool {
+	return at == phase.Step && claim.IsDeploymentRole(role)
 }
 
 // stepTypeOf is the type stored, the plan in force of an issue's run, gives the step row runs

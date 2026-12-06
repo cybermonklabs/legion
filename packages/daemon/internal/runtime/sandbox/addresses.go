@@ -353,7 +353,7 @@ func (r *Runtime) movedEnrollment(pod *corev1.Pod, role claim.Role, lacked bool)
 	if broker == nil {
 		return movedAddress{}, false
 	}
-	want, keyDir := brokerTokenProjection(broker), roleVolume(agentSecretsKeyVolume, role)
+	want, keyDir := brokerTokenProjection(broker), roleVolume(claim.SlotVolumeAgentSecretsKey, role)
 	var held *corev1.ServiceAccountTokenProjection
 	hasKeyDir := false
 	for _, volume := range pod.Spec.Volumes {
@@ -636,7 +636,7 @@ func (r *Runtime) movedGhDirs(pod *corev1.Pod, role claim.Role) (movedAddress, b
 // an owner the daemon newly serves and the pod lacks drains (runtime.DriftGhOwner), since every
 // repository the pod already works keeps its token.
 func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddress, runtime.DriftKind, bool) {
-	name := roleVolume(ghVolume, role)
+	name := roleVolume(claim.SlotVolumeGH, role)
 	projected, found := ghProjectionOf(pod, role)
 	if !found {
 		return movedAddress{}, "", false
@@ -696,7 +696,7 @@ type ghProjection struct {
 // single-role form mounts the volume at GHConfigDir and the roles-dir form under the controller's
 // directory of RolesDir.
 func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
-	name := roleVolume(ghVolume, role)
+	name := roleVolume(claim.SlotVolumeGH, role)
 	at := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == name })
 	if at < 0 {
 		return ghProjection{}, false
@@ -858,7 +858,7 @@ func carriesEnrollment(pod corev1.PodSpec, role claim.Role) bool {
 		switch volume.Name {
 		case agentSecretsTokenVolume:
 			token = volume.Projected != nil
-		case roleVolume(agentSecretsKeyVolume, role):
+		case roleVolume(claim.SlotVolumeAgentSecretsKey, role):
 			key = true
 		}
 	}

@@ -50,20 +50,14 @@ type ControllerCredential func(ctx context.Context, defaultOwner string) (ghconf
 // directory empty.
 var ErrNoGitHubOwner = errors.New("the App is installed on no account, so there is no GitHub owner to mint a lease for")
 
-// GHConfigDir is the tmux pane's bundle root (LEGION_GH_OWNERS_DIR): `<state_dir>/secrets/<claim>-gh`,
-// the directory holding the claim's gh bundle (ghconfig.WriteBundle), named for its claim token so
-// the daemon prunes it with the claim's other secret files (ClaimOwns). Its default owner's
-// directory (ghconfig.Dir) is the pane's GH_CONFIG_DIR. A pod has no use for it: there the files
-// are a Secret volume the manifest mounts.
+// GHConfigDir is the tmux pane's bundle root (LEGION_GH_OWNERS_DIR): `<state_dir>/secrets/<claim>-gh`
+// (claim.GHDirSuffix), the directory holding the claim's gh bundle (ghconfig.WriteBundle), named
+// for its claim token so the daemon prunes it with the claim's other secret files (ClaimOwns). Its
+// default owner's directory (ghconfig.Dir) is the pane's GH_CONFIG_DIR. A pod has no use for it:
+// there the files are a Secret volume the manifest mounts.
 func GHConfigDir(stateDir string, token claim.Token) string {
-	return SecretFilePath(stateDir, string(token)+GHDirSuffix)
+	return SecretFilePath(stateDir, string(token)+claim.GHDirSuffix)
 }
-
-// GHDirSuffix follows a claim's token in the name of its gh directory (GHConfigDir): the one
-// spelling of it, which the daemon's prune reads to tell a gh directory from every other
-// subdirectory of SecretsDir, and register_plan to refuse a role whose claim's file would take the
-// name of another agent's directory (plan.Validate).
-const GHDirSuffix = "-gh"
 
 // RolePromptFile follows a claim's token and a "-" in the name of the daemon's copy of the prompt of
 // the claim's role, where an owner's plan defines the role (internal/daemon's planRolePromptName).
@@ -100,7 +94,7 @@ func ClaimOwns(token claim.Token, name string, dir bool) bool {
 	case !ok:
 		return false
 	case dir:
-		return rest == GHDirSuffix
+		return rest == claim.GHDirSuffix
 	case rest == "":
 		return true
 	}

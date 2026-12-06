@@ -284,7 +284,8 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 // round (namingTheReviewRound), read from the phase the issue stands in, the role's phases row and
 // stored, the plan in force of the issue's run, as tx holds them, with the issue's other rows,
 // which the commit of another agent's review on the task is read from. A caller that holds no plan
-// passes nil, and the plan is read here. The queue names each such start it queues through it
+// passes nil, and the plan is read here, only where the step's type decides a sentence
+// (stepTypeNamesTheRound). The queue names each such start it queues through it
 // (queuedRow, with the plan of the start's scope where its caller read one), and the daemon's start
 // executor names such a start queued for news alone through it, which carries no task for the queue
 // to name and is composed only when it runs (the daemon's newsForStart).
@@ -303,7 +304,7 @@ func RoundTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string,
 			return "", err
 		}
 		standsIn, row = standing.Phase, record.PhaseRowOf(rows, role)
-		if stored == nil {
+		if stored == nil && stepTypeNamesTheRound(role, standsIn) {
 			if stored, err = store.Plan(ctx, tx, issue, standing.Generation); err != nil {
 				return "", err
 			}

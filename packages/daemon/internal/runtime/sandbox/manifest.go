@@ -37,14 +37,10 @@ import (
 const initContainer = "workspace-init"
 
 const (
-	provisionVolume = "provision"
-	stateVolume     = claim.SlotVolumeState
-	tempVolume      = "tmp"
-	configVolume    = "config"
-	providersVolume = "providers"
-	// ghVolume is the prefix of each launcher role's gh volume, which only that role sees at
-	// GHConfigDir.
-	ghVolume                    = claim.SlotVolumeGH
+	provisionVolume             = "provision"
+	tempVolume                  = "tmp"
+	configVolume                = "config"
+	providersVolume             = "providers"
 	roleHomesVolume             = "role-homes"
 	roleProbeVolume             = "role-probe"
 	testPGVolume                = "testpg"
@@ -53,7 +49,6 @@ const (
 )
 
 const (
-	agentSecretsKeyVolume      = claim.SlotVolumeAgentSecretsKey
 	agentSecretsTokenVolume    = "agent-secrets-token"
 	agentSecretsExchangeVolume = "agent-secrets-exchange"
 )
@@ -877,7 +872,7 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 				DefaultMode: new(int32(0o440)),
 			}}},
 			corev1.Volume{Name: roleVolume(claim.SlotVolumePrivate, role), VolumeSource: memory},
-			corev1.Volume{Name: roleVolume(stateVolume, role), VolumeSource: memory},
+			corev1.Volume{Name: roleVolume(claim.SlotVolumeState, role), VolumeSource: memory},
 		)
 		gh := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
 		if len(ghItems) > 0 {
@@ -887,7 +882,7 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 				DefaultMode: new(int32(0o440)),
 			}}
 		}
-		roleVolumes = append(roleVolumes, corev1.Volume{Name: roleVolume(ghVolume, role), VolumeSource: gh})
+		roleVolumes = append(roleVolumes, corev1.Volume{Name: roleVolume(claim.SlotVolumeGH, role), VolumeSource: gh})
 	}
 	_, disk := l.kind.disk(r, l)
 	volume := corev1.Volume{Name: issueVolume, VolumeSource: disk}
@@ -911,7 +906,7 @@ func (r *Runtime) agentSecretsVolumes(roles []claim.Role) []corev1.Volume {
 		Sources:     []corev1.VolumeProjection{{ServiceAccountToken: brokerTokenProjection(broker)}},
 	}}}}
 	for _, role := range roles {
-		volumes = append(volumes, corev1.Volume{Name: roleVolume(agentSecretsKeyVolume, role), VolumeSource: corev1.VolumeSource{
+		volumes = append(volumes, corev1.Volume{Name: roleVolume(claim.SlotVolumeAgentSecretsKey, role), VolumeSource: corev1.VolumeSource{
 			EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: resource.NewQuantity(1<<20, resource.BinarySI)},
 		}})
 	}
@@ -991,7 +986,7 @@ func agentSecretsMounts(broker *AgentSecrets, role claim.Role) []corev1.VolumeMo
 	}
 	return append([]corev1.VolumeMount{
 		{Name: agentSecretsTokenVolume, MountPath: AgentSecretsTokenDir, ReadOnly: true},
-		{Name: roleVolume(agentSecretsKeyVolume, role), MountPath: AgentSecretsKeyDir},
+		{Name: roleVolume(claim.SlotVolumeAgentSecretsKey, role), MountPath: AgentSecretsKeyDir},
 	}, exchangeTokenMounts(broker)...)
 }
 

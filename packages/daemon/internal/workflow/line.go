@@ -393,13 +393,15 @@ func (w Walk) implements(role claim.Role) bool {
 // it stands at (classify.MergeForwardStands): at its implementation step (implementationStart) or
 // a place after it, and, once the task's run has reached that step (implementationReached), at any
 // place, so a move back to a step before it keeps the merge forward. It reads the issue's phases
-// rows only for a place before that step, where the place alone does not decide.
-func (e *Engine) mergeForwardStands(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, place record.TaskPlace) (bool, error) {
+// rows through store only for a place before that step, where the place alone does not decide. It
+// reads through store, not an engine, since the daemon's executor judges a queued withdrawal by it
+// with no engine (MergeForwardAt, withdrawalLeft).
+func mergeForwardStands(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, w Walk, place record.TaskPlace) (bool, error) {
 	start := w.implementationStart()
 	var reached bool
 	if place.Started() && start.Started() && place.Rank() < start.Rank() {
 		var err error
-		if reached, err = e.implementationReached(ctx, tx, issue, w, start); err != nil {
+		if reached, err = implementationReached(ctx, store, tx, issue, w, start); err != nil {
 			return false, err
 		}
 	}
@@ -411,8 +413,8 @@ func (e *Engine) mergeForwardStands(ctx context.Context, tx pgx.Tx, issue record
 // step's start raises (enter). A row of this run of a stored task names the step (its StepTask
 // and StepPlace), since a new generation clears both; a run with no plan rows has one row for each
 // role, whose entry's task a new generation clears (record.Store.ClearGeneration).
-func (e *Engine) implementationReached(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, start record.TaskPlace) (bool, error) {
-	rows, err := e.store.Phases(ctx, tx, issue.Key)
+func implementationReached(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, w Walk, start record.TaskPlace) (bool, error) {
+	rows, err := store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return false, err
 	}

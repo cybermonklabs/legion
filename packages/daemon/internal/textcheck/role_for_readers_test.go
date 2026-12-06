@@ -116,12 +116,6 @@ var roleForReaders = map[readerSite]roleForReader{
 	// merge forward is asked (classify.MergeForwardStands: admitted stands on no task's line).
 	{file: "internal/record/outbox.go", fn: "MergeForwardOwedAt"}: {calls: 1, tests: []string{
 		"TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone", "TestAnAskAtTheImplementationStepIsAskedAgainOnceTheTaskMovesOn"}},
-	// The role that works the step where the issue stands, compared with the role a withdrawal goes
-	// to where the record holds no ask: the withdrawal is delivered unless that role works the step
-	// the issue stands at. No ask is made at admitted (classify.MergeForwardStands), so no withdrawal
-	// is queued there, and the architect RoleFor names at admitted is never a role asked to merge.
-	{file: "internal/workflow/merge_forward.go", fn: "leftMergeForwardAt"}: {calls: 1, tests: []string{
-		"TestARestartOnAVersionThatTakesTheImplementationFromTheRoleAskedWithdrawsItsAsk"}},
 	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}: {calls: 1, tests: []string{"TestTheArchitectTaskOfEachShape"}},
 	{file: "internal/workflow/awaiting_children.go", fn: "heldCause"}:       {calls: 1, tests: []string{"TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting"}},
 	{file: "internal/workflow/design_news.go", fn: "memberWords"}:           {calls: 1, tests: []string{"TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend"}},

@@ -5,12 +5,15 @@ package api
 // whose `type` and `model` are the role's type and model and whose text is its prompt, and a step
 // of a task names that role as it names any other; it refuses (`PLAN_REFUSED`) a role whose name or
 // type the step record cannot hold, a name the deployment or Legion holds already, a name Legion
-// gives a second or later agent of another role, a model the deployment does not list, a key whose
-// steps name roles of two models or two harnesses, a step of the key owner on a model that is not
-// the owner's, and a later version that changes a role a step of the running task names, each with
-// its reason. `GET /legion/v1/state`'s `settings` answers `models`, the models a role of a plan may
-// name (`models` of `legion.yaml`, then each model a role of `roles` names that it lacks), absent
-// while there is none. `POST /legion/v1/claims/compact` answers 500 `RECORD_UNAVAILABLE`
+// gives a second or later agent of another role, a role whose agent's slot would hold a volume of
+// the name of one of the operator's pod volumes, a name of the issue that would take the path of
+// the GitHub directory the tmux runtime keeps for another agent beside its files, a model the
+// deployment does not list, a key whose steps name roles of two models or two harnesses, a step of
+// the key owner on a model that is not the owner's, and a later version that changes a role a step
+// of the running task names, each with its reason. `GET /legion/v1/state`'s `settings` answers
+// `models`, the models a role of a plan may name (`models` of `legion.yaml`, then each model a role
+// of `roles` names that it lacks), absent while there is none. `POST /legion/v1/claims/compact`
+// answers 500 `RECORD_UNAVAILABLE`
 // where its read of the harness the claim's role runs on fails, a read that can reach the plan of
 // the claim's issue. A claim's `role`, an issue's `workers` and its `stepRole` can name a role the
 // issue's plan defines. `POST /legion/v1/handoff/complete` takes a role outside Legion's six, a

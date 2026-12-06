@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // The two checks a plan passes before Legion takes it. Both run on every plan (Refusals), and each
@@ -354,29 +353,13 @@ type planAgent struct {
 }
 
 // planAgents is each agent p gives that the deployment's settings do not: the agent of each role p
-// defines, named for the role, in the order of its role blocks; then, in task and step order, each
-// second or later agent of a role among p's steps (AgentOf, but the key owner's), named as Legion
-// names it (claim.NumberedAgentName, from claim.FirstAgentNumber), such as `implementer-2`, of a
-// role of Legion's, of the deployment's or of p's.
+// defines, named for the role, in the order of its role blocks. Legion never gives a step's agent a
+// numbered name (record.NameAgents), and Supported refuses a key but the owner's and a role at two
+// steps of a task, so p gives no second agent of a role.
 func planAgents(p Plan) []planAgent {
 	agents := make([]planAgent, 0, len(p.Roles))
 	for _, role := range p.Roles {
 		agents = append(agents, planAgent{role: role.Name, name: claim.Agent(role.Name)})
-	}
-	seen := map[AgentID]bool{}
-	count := map[string]int{}
-	for _, task := range p.Tasks {
-		for i, step := range task.Steps {
-			agent := AgentOf(task.ID, i+1, step)
-			if agent.Owner() || seen[agent.ID()] {
-				continue
-			}
-			seen[agent.ID()] = true
-			count[step.Role]++
-			if n := count[step.Role]; n >= claim.FirstAgentNumber {
-				agents = append(agents, planAgent{role: step.Role, name: claim.NumberedAgentName(claim.Role(step.Role), n)})
-			}
-		}
 	}
 	return agents
 }
@@ -405,12 +388,12 @@ func slotReasons(p Plan, d Deployment, found *reasons) {
 }
 
 // ghReasons adds to found, where d's runtime keeps a claim's GitHub directory beside the claim's
-// files as `<claim>-gh` (Deployment.GHDirBesideFiles; runtime.GHDirSuffix), a refusal for each
+// files as `<claim>-gh` (Deployment.GHDirBesideFiles; claim.GHDirSuffix), a refusal for each
 // name of the issue that would take the path of another agent's directory, since the claim of the
 // role named so writes its own file there and the later of the two to launch fails: each role p
 // defines named `<n>-gh` where `<n>` is another agent of the issue (a role of Legion's, of d's or
-// of p's, or an agent planAgents gives), in the order of its role blocks; then each agent p gives
-// `<n>` where d defines a role `<n>-gh`.
+// the agent of a role of p's, planAgents), in the order of its role blocks; then each agent p
+// gives `<n>` where d defines a role `<n>-gh`.
 func ghReasons(p Plan, d Deployment, found *reasons) {
 	if !d.GHDirBesideFiles {
 		return
@@ -421,14 +404,14 @@ func ghReasons(p Plan, d Deployment, found *reasons) {
 	for _, role := range claim.Roles {
 		others[string(role)] = true
 	}
-	for name := range RolesOf(p, d) {
+	for name := range d.Roles {
 		others[name] = true
 	}
 	for _, agent := range agents {
 		others[string(agent.name)] = true
 	}
 	for _, role := range p.Roles {
-		if n, ok := strings.CutSuffix(role.Name, runtime.GHDirSuffix); ok && others[n] {
+		if n, ok := strings.CutSuffix(role.Name, claim.GHDirSuffix); ok && others[n] {
 			found.add(ghDirectory, "", func() string {
 				return fmt.Sprintf("the plan defines the role %s, the name of the GitHub directory the tmux runtime keeps for the agent %s beside its files%s",
 					quoted(role.Name), quoted(n), fails)
@@ -436,7 +419,7 @@ func ghReasons(p Plan, d Deployment, found *reasons) {
 		}
 	}
 	for _, agent := range agents {
-		taken := string(agent.name) + runtime.GHDirSuffix
+		taken := string(agent.name) + claim.GHDirSuffix
 		if _, ok := d.Roles[taken]; ok {
 			found.add(ghDirectory, "", func() string {
 				return fmt.Sprintf("the role %s has the agent %s, whose GitHub directory the tmux runtime keeps beside its files as %s, the name of the deployment's role %s%s",

@@ -281,6 +281,9 @@ func TestValidateRefusesARoleThePlanCannotRun(t *testing.T) {
 		}
 		return d
 	}
+	// A row a pod takes carries a pod volume no slot's volume is named for, so the check reads every
+	// slot of the plan before it takes it.
+	const otherVolume = "gh-other"
 	pods := func(roles []string, volumes ...string) Deployment {
 		d := tmux(roles...)
 		d.GHDirBesideFiles, d.PodVolumes = false, volumes
@@ -331,23 +334,24 @@ func TestValidateRefusesARoleThePlanCannotRun(t *testing.T) {
 		{name: "a role named for the reviewer's GitHub directory, under tmux", plan: withRoles("implementer reviewer-gh", PlanRole{Name: "reviewer-gh", Type: TypeTesting}),
 			d: tmux(), want: ghTaken("reviewer-gh", "reviewer")},
 		{name: "a role named for the reviewer's GitHub directory, under kubernetes", plan: withRoles("implementer reviewer-gh", PlanRole{Name: "reviewer-gh", Type: TypeTesting}),
-			d: pods(nil)},
+			d: pods(nil, otherVolume)},
+		{name: "a role named for the merger's GitHub directory, under tmux", plan: withRoles("implementer merger-gh", PlanRole{Name: "merger-gh", Type: TypeTesting}),
+			d: tmux(), want: ghTaken("merger-gh", "merger")},
+		{name: "a role named for the GitHub directory of another role of the plan, under tmux", plan: withRoles("implementer cache cache-gh",
+			PlanRole{Name: "cache", Type: TypeTesting}, PlanRole{Name: "cache-gh", Type: TypeTesting}),
+			d: tmux(), want: ghTaken("cache-gh", "cache")},
+		{name: "a role named for the GitHub directory of another role of the plan, under kubernetes", plan: withRoles("implementer cache cache-gh",
+			PlanRole{Name: "cache", Type: TypeTesting}, PlanRole{Name: "cache-gh", Type: TypeTesting}),
+			d: pods(nil, otherVolume)},
 		{name: "a role named for the GitHub directory of no agent, under tmux", plan: withRoles("implementer prober-gh", PlanRole{Name: "prober-gh", Type: TypeTesting}),
 			d: tmux()},
 		{name: "a role whose GitHub directory a role of the deployment is named for, under tmux", plan: withRoles("implementer cache", PlanRole{Name: "cache", Type: TypeTesting}),
 			d: tmux("cache-gh"), want: ghOfAgent("cache", "cache")},
 		{name: "a role whose GitHub directory a role of the deployment is named for, under kubernetes", plan: withRoles("implementer cache", PlanRole{Name: "cache", Type: TypeTesting}),
-			d: pods([]string{"cache-gh"})},
-		{name: "a second agent whose GitHub directory a role of the deployment is named for, under tmux", plan: withRoles("implementer implementer:k2"),
-			d: tmux("implementer-2-gh"), want: ghOfAgent("implementer", "implementer-2")},
-		{name: "a second agent whose GitHub directory a role of the deployment is named for, under kubernetes", plan: withRoles("implementer implementer:k2"),
-			d: pods([]string{"implementer-2-gh"})},
+			d: pods([]string{"cache-gh"}, otherVolume)},
 		{name: "a role whose slot takes an operator's pod volume", plan: withRoles("implementer cache", PlanRole{Name: "cache", Type: TypeTesting}),
 			d: pods(nil, "gh-cache"), want: slotTaken("cache", "cache", "gh-cache")},
-		{name: "a second agent whose slot takes an operator's pod volume", plan: withRoles("implementer implementer:k2"),
-			d: pods(nil, "state-implementer-2"), want: slotTaken("implementer", "implementer-2", "state-implementer-2")},
-		{name: "control: the role with no operator's pod volume", plan: withRoles("implementer cache", PlanRole{Name: "cache", Type: TypeTesting}), d: pods(nil)},
-		{name: "control: the second agent with no operator's pod volume", plan: withRoles("implementer implementer:k2"), d: pods(nil)},
+		{name: "control: the role beside an operator's pod volume of another name", plan: withRoles("implementer cache", PlanRole{Name: "cache", Type: TypeTesting}), d: pods(nil, otherVolume)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := tc.d

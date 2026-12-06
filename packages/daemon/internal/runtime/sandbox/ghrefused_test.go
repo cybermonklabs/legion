@@ -100,7 +100,7 @@ func withProjectTokensOf(tokens appauth.Tokens, planned func(context.Context, st
 // over that pod would be opened for (PodDrift, driftedInPod, movedGhDirs).
 func ghDriftReasons(t *testing.T, g *rig, loc runtime.Locator, role claim.Role) []string {
 	t.Helper()
-	name := roleVolume(ghVolume, role)
+	name := roleVolume(claim.SlotVolumeGH, role)
 	var named []string
 	for _, reason := range driftOf(t, g, g.r, loc) {
 		if strings.Contains(reason, name) {
@@ -115,7 +115,7 @@ func ghDriftReasons(t *testing.T, g *rig, loc runtime.Locator, role claim.Role) 
 // movedGhDirs). PodDrift answers nothing for the project controller's pod, so this is the
 // reading that reaches it.
 func ghVolumeDrift(g *rig, loc runtime.Locator, role claim.Role) []string {
-	name := roleVolume(ghVolume, role)
+	name := roleVolume(claim.SlotVolumeGH, role)
 	var named []string
 	for _, moved := range g.r.driftedInPod(g.pod(loc.Sandbox.Name), role) {
 		if strings.Contains(moved.String(), name) {

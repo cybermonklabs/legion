@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -128,7 +129,7 @@ func removeSecretFiles(dir string, log *slog.Logger, remove func(name string, di
 	}
 	for _, entry := range entries {
 		isDir := entry.IsDir()
-		if (isDir && !strings.HasSuffix(entry.Name(), runtime.GHDirSuffix)) || !remove(entry.Name(), isDir) {
+		if (isDir && !strings.HasSuffix(entry.Name(), claim.GHDirSuffix)) || !remove(entry.Name(), isDir) {
 			continue
 		}
 		path := filepath.Join(resolved, entry.Name())
