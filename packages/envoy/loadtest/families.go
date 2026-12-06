@@ -430,6 +430,7 @@ var familyTable = []struct {
 		"DELETE /api/v2/me/signins/{id}",
 		"GET /api/v1/me/state",
 		"PUT /api/v1/me/threads/{id}/read",
+		"GET /api/v1/merge-window/repos/{owner}/{name}/tail",
 		"DELETE /api/v1/messages/{id}",
 		"DELETE /api/v2/messages/{id}",
 		"GET /api/v1/messages/{id}",
