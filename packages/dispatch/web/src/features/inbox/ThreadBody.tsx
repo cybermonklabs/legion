@@ -417,15 +417,30 @@ function CommentThreadBody({
           />
         )
       }
-      markNewest={markNewest}
-      openAtFirstUnread={openAtFirstUnread}
-      replies={replies}
-      root={rootTurn}
-      threadId={thread.thread_id}
-      threadOn={threadOwner(thread)}
-      unread={unreadWrites(thread, [...(rootTurn === undefined ? [] : [rootTurn]), ...replies])}
+      {...issueThreadTurns(thread, rootTurn, replies, markNewest, openAtFirstUnread)}
     />
   );
+}
+
+/** What the thread of an issue comment and of an issue message both hand `ThreadTurns` beside
+ *  the composer: the root turn and its replies, the read mark's watch, where the thread opens,
+ *  what it is on and which of its writes are unread. */
+function issueThreadTurns(
+  thread: MyReplyThreadRow,
+  rootTurn: ThreadTurn | undefined,
+  replies: readonly ThreadTurn[],
+  markNewest: DwellRef,
+  openAtFirstUnread: boolean
+): Omit<Parameters<typeof ThreadTurns>[0], "composer"> {
+  return {
+    markNewest,
+    openAtFirstUnread,
+    replies,
+    root: rootTurn,
+    threadId: thread.thread_id,
+    threadOn: threadOwner(thread),
+    unread: unreadWrites(thread, [...(rootTurn === undefined ? [] : [rootTurn]), ...replies]),
+  };
 }
 
 function commentTurn(comment: CommentWithTrees): ThreadTurn {
@@ -531,13 +546,7 @@ function MessageThreadBody({
           />
         )
       }
-      markNewest={markNewest}
-      openAtFirstUnread={openAtFirstUnread}
-      replies={replies}
-      root={rootTurn}
-      threadId={thread.thread_id}
-      threadOn={threadOwner(thread)}
-      unread={unreadWrites(thread, [...(rootTurn === undefined ? [] : [rootTurn]), ...replies])}
+      {...issueThreadTurns(thread, rootTurn, replies, markNewest, openAtFirstUnread)}
     />
   );
 }

@@ -16,6 +16,7 @@ import {
   decisionChanges,
   inReviewList,
 } from "./decision-review";
+import type { HistoryTurn } from "./history-model";
 import { artifactsBySlug } from "./issue-artifacts";
 import type {
   IssueTreeReads,
@@ -479,23 +480,12 @@ export function askState(ask: Ask): AskState | undefined {
 }
 
 /** One turn of the conversation as the tree holds it: a comment and a message are the same row
- *  here, told apart by the kind they are drawn as and by the address they carry. */
-interface Turn {
-  /** When it was made, which is the order the conversation is read in. */
-  readonly at: string;
-  readonly author: Actor;
-  readonly body: string;
-  /** The server's reading of `body`. */
-  readonly bodyTree?: DisplayTree;
-  /** Its author's delete of it (`postDeletion`), null for a turn nobody deleted. */
-  readonly deleted: PostDeletion | null;
-  /** When its author last replaced its body, null for a turn nobody edited. */
-  readonly editedAt: string | null;
-  readonly id: string;
-  readonly kind: "comment" | "message";
-  /** The document a `#id` in its body resolves against for this reader, as the read named it
-   *  (`question_document`, `TextSource.document`). */
-  readonly questionDocument: string | null | undefined;
+ *  here, told apart by the kind they are drawn as and by the address they carry. It holds what a
+ *  turn of the history holds (`HistoryTurn`: when it was made, which is the order the
+ *  conversation is read in, its body and the server's reading of it, its author's edit and
+ *  delete of it, and the document a `#id` in its body resolves against for this reader), and the
+ *  node it answers. */
+interface Turn extends HistoryTurn {
   /** The node it answers, `null` for a root turn under the issue. */
   readonly replyTo: string | null;
 }

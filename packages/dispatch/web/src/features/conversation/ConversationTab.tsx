@@ -967,6 +967,7 @@ function TargetedMessageTurn({
       answeredBy={item.answer?.author}
       body={
         <>
+          {/* jscpd:ignore-start: kept on purpose: this head and body repeat MessageTurn's on a reading surface of their own, and surface-lists.test.ts needs each PostBody mount to name its surface itself, so no shared component may draw both */}
           <p className={`flex flex-wrap items-center gap-x-2 text-sm ${textSecondaryOnSurface}`}>
             <AgentName actor={asker} className="font-semibold" inline />
             <span>
@@ -983,6 +984,7 @@ function TargetedMessageTurn({
             surface="conversation-targeted-message"
             tree={item.root.body_tree}
           />
+          {/* jscpd:ignore-end */}
         </>
       }
       canAside={capabilities?.includes("aside") !== false}
