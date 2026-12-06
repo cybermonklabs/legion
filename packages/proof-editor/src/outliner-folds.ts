@@ -20,9 +20,9 @@ interface FoldRange {
 interface FoldState {
   /** Each of the reader's folds, by the position of its heading or list item. A heading's fold
    *  holds the blocks it hides, by ID: those its section held when it was folded. A block that
-   *  enters the section later is never one of them, and a change that takes one of them away
-   *  opens the fold. A list item's fold holds no IDs: it hides the item's blocks after its first
-   *  paragraph. */
+   *  enters the section later is never one of them: the reader's own stays drawn, and another
+   *  reader's opens the fold. A change that takes one of them away opens the fold. A list item's
+   *  fold holds no IDs: it hides the item's blocks after its first paragraph. */
   folds: ReadonlyMap<number, ReadonlySet<string> | undefined>;
   decorations: DecorationSet;
 }
@@ -87,6 +87,47 @@ function hiddenBlocks(
     });
   }
   return blocks;
+}
+
+/** The span of `before` that a change to `after` rewrote, from the first position where the two
+ *  differ to the last; undefined where they do not differ. */
+function changedSpan(before: Node, after: Node): FoldRange | undefined {
+  const from = before.content.findDiffStart(after.content);
+  if (from === null) return undefined;
+  const end = before.content.findDiffEnd(after.content);
+  return { from, to: Math.max(from, end?.a ?? from) };
+}
+
+/** Whether `span` of `doc` reaches the fold at `pos`: its heading's or list item's own line, a
+ *  block it covers, or the edge after them, where a block can enter. */
+function reaches(doc: Node, pos: number, span: FoldRange): boolean {
+  if (span.to < pos) return false;
+  const range = foldRange(doc, pos);
+  return range !== undefined && span.from <= range.to;
+}
+
+/** Whether another reader's change from `before` to `after` put a block in the fold that stood at
+ *  `was` in `before` and stands at `pos` in `after`, or took one from a list item's fold: a
+ *  block in a heading's section that the section did not hold before and the fold does not hold
+ *  (`holds`), or a list item's blocks after its first paragraph that are not the same. Typing
+ *  changes no block ID, and a block put inside a hidden block is hidden with it. */
+function changedUnder(
+  before: Node,
+  was: number,
+  after: Node,
+  pos: number,
+  holds: ReadonlySet<string> | undefined
+): boolean {
+  if (holds) {
+    const had = new Set(sectionBlocks(before, was).map(({ node }) => blockIdOf(node)));
+    return sectionBlocks(after, pos).some(({ node }) => {
+      const id = blockIdOf(node);
+      return !had.has(id) && (id === null || !holds.has(id));
+    });
+  }
+  const had = hiddenBlocks(before, was, undefined).map(({ node }) => blockIdOf(node));
+  const has = hiddenBlocks(after, pos, undefined).map(({ node }) => blockIdOf(node));
+  return has.length !== had.length || has.some((id, index) => id !== had[index]);
 }
 
 function decorations(
@@ -197,11 +238,24 @@ export const outlinerFoldsPlugin = $prose(
           // Each fold by position, with the block IDs a heading's fold holds.
           const folds = new Map<number, ReadonlySet<string> | undefined>(restoring);
           const missing = new Map<string, ReadonlySet<string> | undefined>();
+          // Another reader's change, as y-prosemirror brings it from the room. The shared undo's
+          // own Yjs writes come back the same way, marked as an undo or redo: they are the
+          // reader's own, as is every transaction without the mark.
+          const sync = tr.getMeta(ySyncPluginKey) as
+            | { isChangeOrigin?: boolean; isUndoRedoOperation?: boolean }
+            | undefined;
+          const span =
+            tr.docChanged && sync?.isChangeOrigin && !sync.isUndoRedoOperation
+              ? changedSpan(oldState.doc, tr.doc)
+              : undefined;
+          // Each fold that change reaches, by block ID, with its position before the change.
+          const touched = new Map<string, number>();
           for (const [pos, holds] of previous.folds) {
             if (restoring) break;
             const mapped = tr.mapping.mapResult(pos, 1);
             const at = mapped.pos;
             const id = oldState.doc.nodeAt(pos)?.attrs.blockId as string | null | undefined;
+            if (id && span && reaches(oldState.doc, pos, span)) touched.set(id, pos);
             if (id && tr.doc.nodeAt(at)?.attrs.blockId !== id) missing.set(id, holds);
             else if (!mapped.deletedAcross) folds.set(at, holds);
             else if (id) missing.set(id, holds);
@@ -240,14 +294,20 @@ export const outlinerFoldsPlugin = $prose(
           const hidden: [number, OutlineNode[]][] = [];
           for (const [pos, holds] of folds) {
             const blocks = hiddenBlocks(tr.doc, pos, holds);
+            const was =
+              touched.size > 0 ? touched.get(tr.doc.nodeAt(pos)?.attrs.blockId) : undefined;
             // A fold that hides no block any more is gone. A heading's fold that no longer finds
             // every block it holds in its section opens whole: another reader's change, a move's
-            // cut among them, took that block away. The reader's own move puts its folds back
-            // after its paste (`restoreFolds`). A fold that would hide the caret or a find match
-            // opens too.
+            // cut among them, took that block away. Another reader's change that puts a block in
+            // a heading's section, or puts one in or takes one from a list item's fold, opens it
+            // whole too, so no block they add stands drawn inside a closed fold; their typing
+            // keeps it. The reader's own new block stays drawn, and their own move puts its
+            // folds back after its paste (`restoreFolds`). A fold that would hide the caret or a
+            // find match opens too.
             if (
               blocks.length === 0 ||
               (holds !== undefined && blocks.length !== holds.size) ||
+              (was !== undefined && changedUnder(oldState.doc, was, tr.doc, pos, holds)) ||
               blocks.some(
                 ({ node, pos: at }) =>
                   (reveal !== undefined && reveal >= at && reveal < at + node.nodeSize) ||

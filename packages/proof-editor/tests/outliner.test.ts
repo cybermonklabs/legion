@@ -1161,7 +1161,7 @@ test("a drop after a folded heading lands above a block between the heading and 
   );
 });
 
-test("a block moved up twice from below the next heading stops below a block between a folded heading and its hidden blocks", async () => {
+test("a block moved up twice from below the next heading stops above a block between a folded heading and its hidden blocks", async () => {
   await withMarksEditor(
     "# Heading\n\nFirst hidden\n\nSecond hidden\n\n# Next\n\nMoved\n",
     ({ view }) => {
@@ -1195,7 +1195,7 @@ test("a block moved up twice from below the next heading stops below a block bet
   );
 });
 
-test("a heading moved up past a fold's hidden heading of its own level stops below a block between the folded heading and its hidden blocks", async () => {
+test("a heading moved up past a fold's hidden heading of its own level stops above a block between the folded heading and its hidden blocks", async () => {
   await withMarksEditor(
     "# Heading\n\n## First hidden\n\nSecond hidden\n\n# Next\n",
     ({ view }) => {
@@ -1274,37 +1274,60 @@ function peerParagraph(text: string): Y.XmlElement {
   return element;
 }
 
-test("a block a peer added below a fold's hidden blocks moves up past them to below the peer's block above them", async () => {
+/** Applies `change`, which a peer makes in its own copy of the shared document, to `ydoc` as the
+ *  room brings it: one update, which y-prosemirror puts in the editor as another reader's. */
+function fromPeer(ydoc: Y.Doc, change: (fragment: Y.XmlFragment, peer: Y.Doc) => void): void {
+  const peer = new Y.Doc();
+  try {
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+    peer.transact(() => change(peer.getXmlFragment("prosemirror"), peer));
+    Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+  } finally {
+    peer.destroy();
+  }
+}
+
+test("a block moved up from below a fold's hidden blocks lands above the reader's own block above them, and a peer's block added there opens the fold", async () => {
   await withMarksEditor(
-    "# Folded\n\nHidden one\n\nHidden two\n\n# Next\n\nNext body\n",
+    "# Heading\n\nFirst hidden\n\nSecond hidden\n\n# Next\n\nNext body\n",
     ({ view, ydoc }) => {
-      caretIn(view, "Next body", 0);
-      expect(toggleFold(view, paragraph(view.state.doc, "Folded").pos)).toBe(true);
-      const peer = new Y.Doc();
-      try {
-        Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
-        const fragment = peer.getXmlFragment("prosemirror");
-        // One block right after the heading, and one after the blocks the fold hides.
-        fragment.insert(3, [peerParagraph("Below new")]);
-        fragment.insert(1, [peerParagraph("Peer new")]);
-        Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
-      } finally {
-        peer.destroy();
-      }
-      expect(hiddenTexts(view)).toEqual(["Hidden one", "Hidden two"]);
+      insertBelowFoldedHeading(view);
+      // The reader's own block below the blocks the fold hides is drawn, and the fold stays.
+      const { schema } = view.state;
+      view.dispatch(
+        view.state.tr.insert(
+          paragraph(view.state.doc, "Next").pos,
+          schema.nodes.paragraph.create(null, schema.text("Below new"))
+        )
+      );
+      expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
       caretIn(view, "Below new", 2);
       expect(press(view, "ArrowUp", { altKey: true, shiftKey: true })).toBe(true);
       expect(blockTexts(view.state.doc)).toEqual([
-        "Folded",
+        "Heading",
         "Below new",
-        "Peer new",
-        "Hidden one",
-        "Hidden two",
+        "Inserted",
+        "First hidden",
+        "Second hidden",
         "Next",
         "Next body",
       ]);
-      expect(hiddenTexts(view)).toEqual(["Hidden one", "Hidden two"]);
-      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Folded").pos]);
+      expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Heading").pos]);
+      // A peer's block in the same place opens the fold whole.
+      fromPeer(ydoc, (fragment) => fragment.insert(5, [peerParagraph("Peer new")]));
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Heading",
+        "Below new",
+        "Inserted",
+        "First hidden",
+        "Second hidden",
+        "Peer new",
+        "Next",
+        "Next body",
+      ]);
+      expect(foldedAt(view)).toEqual([]);
+      expect(hiddenTexts(view)).toEqual([]);
     },
     { undo: "shared" }
   );
@@ -1399,6 +1422,185 @@ for (const { name, from, to, at, result } of [
     );
   });
 }
+
+/** Fold the heading reading "Folded" in `peerFoldDocument`, with the caret in the next heading. */
+function foldPeerSection(view: EditorView): void {
+  caretIn(view, "Next", 0);
+  expect(toggleFold(view, paragraph(view.state.doc, "Folded").pos)).toBe(true);
+  expect(hiddenTexts(view)).toEqual(["Hidden one", "Hidden two", "Hidden three"]);
+}
+
+test("a peer's Enter inside a hidden paragraph opens the fold whole", async () => {
+  await withMarksEditor(
+    peerFoldDocument,
+    ({ view, ydoc }) => {
+      foldPeerSection(view);
+      // The peer splits "Hidden two" after "Hidden ": its second half is a new block.
+      fromPeer(ydoc, (fragment, peer) => {
+        peerText(peer, 2).delete(7, 3);
+        fragment.insert(3, [peerParagraph("two")]);
+      });
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Folded",
+        "Hidden one",
+        "Hidden ",
+        "two",
+        "Hidden three",
+        "Next",
+        "Next body",
+      ]);
+      expect(foldedAt(view)).toEqual([]);
+      expect(hiddenTexts(view)).toEqual([]);
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a peer's new block right after a folded heading opens the fold whole", async () => {
+  await withMarksEditor(
+    peerFoldDocument,
+    ({ view, ydoc }) => {
+      foldPeerSection(view);
+      fromPeer(ydoc, (fragment) => fragment.insert(1, [peerParagraph("Peer new")]));
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Folded",
+        "Peer new",
+        "Hidden one",
+        "Hidden two",
+        "Hidden three",
+        "Next",
+        "Next body",
+      ]);
+      expect(foldedAt(view)).toEqual([]);
+      expect(hiddenTexts(view)).toEqual([]);
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a peer's key move of a block into a folded section opens the fold whole after its paste", async () => {
+  await withMarksEditor(
+    peerFoldDocument,
+    ({ view, ydoc }) => {
+      foldPeerSection(view);
+      // The peer moves "Next body" up past "Next", to the end of the folded section: the cut
+      // takes it from the next section, and the paste puts it in the folded one.
+      let moved: Y.XmlElement[] = [];
+      fromPeer(ydoc, (fragment) => {
+        moved = fragment.slice(5, 6).map((element) => {
+          if (!(element instanceof Y.XmlElement)) throw new Error("Missing peer block");
+          return element.clone();
+        });
+        fragment.delete(5, 1);
+      });
+      expect(hiddenTexts(view)).toEqual(["Hidden one", "Hidden two", "Hidden three"]);
+      fromPeer(ydoc, (fragment) => fragment.insert(4, moved));
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Folded",
+        "Hidden one",
+        "Hidden two",
+        "Hidden three",
+        "Next body",
+        "Next",
+      ]);
+      expect(foldedAt(view)).toEqual([]);
+      expect(hiddenTexts(view)).toEqual([]);
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a peer's typing inside a hidden paragraph keeps the fold closed", async () => {
+  await withMarksEditor(
+    peerFoldDocument,
+    ({ view, ydoc }) => {
+      foldPeerSection(view);
+      fromPeer(ydoc, (_fragment, peer) => peerText(peer, 2).insert(10, " typed"));
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Folded").pos]);
+      expect(hiddenTexts(view)).toEqual(["Hidden one", "Hidden two typed", "Hidden three"]);
+    },
+    { undo: "shared" }
+  );
+});
+
+const peerItemDocument = "- Parent\n\n  First child\n\n  Second child\n\n- Next item\n";
+
+/** Fold the list item reading "Parent" in `peerItemDocument`, with the caret in the next item. */
+function foldPeerItem(view: EditorView): void {
+  caretIn(view, "Next item", 0);
+  expect(toggleFold(view, listItem(view.state.doc, "Parent").pos)).toBe(true);
+  expect(hiddenTexts(view)).toEqual(["First child", "Second child"]);
+}
+
+/** The list item reading "Parent" in a peer's copy of `peerItemDocument`. */
+function peerItem(fragment: Y.XmlFragment): Y.XmlElement {
+  const list = fragment.get(0);
+  const item = list instanceof Y.XmlElement ? list.get(0) : undefined;
+  if (!(item instanceof Y.XmlElement)) throw new Error("Missing peer list item");
+  return item;
+}
+
+test("a peer's new child inside a folded list item opens the fold whole", async () => {
+  await withMarksEditor(
+    peerItemDocument,
+    ({ view, ydoc }) => {
+      foldPeerItem(view);
+      fromPeer(ydoc, (fragment) => peerItem(fragment).insert(3, [peerParagraph("Third child")]));
+      expect(listItem(view.state.doc, "Parent").node.textContent).toBe(
+        "ParentFirst childSecond childThird child"
+      );
+      expect(foldedAt(view)).toEqual([]);
+      expect(hiddenTexts(view)).toEqual([]);
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a peer's deletion of a hidden child of a folded list item opens the fold whole", async () => {
+  await withMarksEditor(
+    peerItemDocument,
+    ({ view, ydoc }) => {
+      foldPeerItem(view);
+      fromPeer(ydoc, (fragment) => peerItem(fragment).delete(1));
+      expect(listItem(view.state.doc, "Parent").node.textContent).toBe("ParentSecond child");
+      expect(foldedAt(view)).toEqual([]);
+      expect(hiddenTexts(view)).toEqual([]);
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a peer's typing inside a hidden child of a folded list item keeps the fold closed", async () => {
+  await withMarksEditor(
+    peerItemDocument,
+    ({ view, ydoc }) => {
+      foldPeerItem(view);
+      fromPeer(ydoc, (fragment) => {
+        const child = peerItem(fragment).get(1);
+        const text = child instanceof Y.XmlElement ? child.get(0) : undefined;
+        if (!(text instanceof Y.XmlText)) throw new Error("Missing peer child text");
+        text.insert(11, " typed");
+      });
+      expect(foldedAt(view)).toEqual([listItem(view.state.doc, "Parent").pos]);
+      expect(hiddenTexts(view)).toEqual(["First child typed", "Second child"]);
+    },
+    { undo: "shared" }
+  );
+});
+
+test("the reader's own Enter at the end of a folded heading's line keeps the fold closed with the new block visible", async () => {
+  await withMarksEditor(
+    "# Heading\n\nFirst hidden\n\nSecond hidden\n\n# Next\n",
+    ({ view }) => {
+      insertBelowFoldedHeading(view);
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Heading").pos]);
+      const inserted = view.nodeDOM(paragraph(view.state.doc, "Inserted").pos);
+      if (!(inserted instanceof window.Element)) throw new Error("Missing inserted block");
+      expect(inserted.closest("[hidden]")).toBeNull();
+    },
+    { undo: "shared" }
+  );
+});
 
 /** The text of each top-level block, in order. */
 function blockTexts(doc: Node): string[] {

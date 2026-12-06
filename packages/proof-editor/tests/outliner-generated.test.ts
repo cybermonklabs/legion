@@ -35,7 +35,7 @@ import {
   sectionEnd,
 } from "../src/outliner-structure";
 import { dispatchAsOwnUndoStep } from "../src/shared-undo";
-import { type MarksEditor, withMarksEditor } from "./marks-editor";
+import { type MarksEditor, press, withMarksEditor } from "./marks-editor";
 
 /** Seeds of the generator, each with `casesPerSeed` cases. */
 const seedGroups = [
@@ -278,7 +278,13 @@ function keyMove(
   const tr = moveSelectedOutline(view.state, direction, visibleSiblings(view.state));
   if (passed === undefined) {
     expect(tr).toBeUndefined();
-    expect(undoStackLength(view)).toBe(0);
+    // The key itself: the editor takes it, and it moves nothing and records nothing.
+    const depth = undoStackLength(view);
+    view.focus();
+    const key = direction === 1 ? "ArrowDown" : "ArrowUp";
+    expect(press(view, key, { altKey: true, shiftKey: true })).toBe(true);
+    expect(view.state.doc.toJSON()).toEqual(before.toJSON());
+    expect(undoStackLength(view)).toBe(depth);
     tally.stays++;
     return;
   }
