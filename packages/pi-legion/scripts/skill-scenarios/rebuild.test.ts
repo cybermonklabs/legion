@@ -2818,7 +2818,11 @@ for (const { name, commit, served } of WITHOUT_RENDERINGS_CASES) {
           parser: served,
           glue: "writeHandlerError(w, err)",
           docsGlue: "SeedText's and ReplaceText's steps",
-          declares: { fileUnderRoleNameRefusal: false, specWriter: false },
+          declares: {
+            fileUnderRoleNameRefusal: false,
+            specWriter: false,
+            roleFileConversion: false,
+          },
         }
       );
     },

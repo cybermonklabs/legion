@@ -264,10 +264,13 @@ const PARSER_DOCS_GLUE_FORMS = [
 ] as const;
 export const parserDocsGlue = z.enum(PARSER_DOCS_GLUE_FORMS);
 export type ParserDocsGlue = z.infer<typeof parserDocsGlue>;
-/** Checks declared by the served checkout, read when its parser is built. */
+/** What the served checkout's api package declares, read when its parser is built
+ * (dispatch-blocks.ts parserDeclarations): its refusal of a file under a role document's name,
+ * its spec-writer check, and its conversion of a file at a role's slug into that role's document. */
 export const ParserDeclarations = z.strictObject({
   fileUnderRoleNameRefusal: z.boolean(),
   specWriter: z.boolean(),
+  roleFileConversion: z.boolean(),
 });
 export type ParserDeclarations = z.infer<typeof ParserDeclarations>;
 /** What a run's record names of its case's Dispatch parser: the commit it was built from

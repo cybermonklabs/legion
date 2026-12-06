@@ -13,6 +13,7 @@ import type { CapturedRead } from "./owner-cases-contracts";
 import { type HeldDocument, parsedText, RunMemory } from "./replay-memory";
 import { isJson, type Json } from "./replay-values";
 import { ReplayWrites } from "./replay-writes";
+import type { ParserDeclarations } from "./scored-runs-contracts";
 import { Refused, refusal } from "./write-route";
 
 const parser = repositoryParser();
@@ -749,16 +750,23 @@ test("a blank role-name upload is refused before its missing-document token", as
   expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
 });
 
+/** The tests' parser handed `declares` in place of what this repository's api package declares: a
+ *  fixture of a declaration, through which a row tests the choice the stand-in makes by it, and no
+ *  served commit's build. */
+function declaring(declares: Partial<ParserDeclarations>): DispatchBlocks {
+  return new DispatchBlocks(parser.binary, parser.commit, parser.glue, parser.docsGlue, {
+    ...parser.declares,
+    ...declares,
+  });
+}
+
 for (const [fileRefusal, specWriter] of [
   [false, false],
   [false, true],
   [true, true],
 ]) {
-  test(`uploads and spec-writer marks follow served declarations ${fileRefusal}/${specWriter}`, async () => {
-    const served = new DispatchBlocks(parser.binary, parser.commit, parser.glue, parser.docsGlue, {
-      fileUnderRoleNameRefusal: fileRefusal,
-      specWriter,
-    });
+  test(`uploads and spec-writer marks follow the declarations handed to the parser ${fileRefusal}/${specWriter}`, async () => {
+    const declared = declaring({ fileUnderRoleNameRefusal: fileRefusal, specWriter });
     const roleDocument = {
       ...artifact,
       id: "plan",
@@ -770,7 +778,7 @@ for (const [fileRefusal, specWriter] of [
       const writes = new ReplayWrites(
         reads({ artifacts: held ? [artifact, roleDocument] : [artifact] }),
         { at },
-        served
+        declared
       );
       const answer = await send(
         writes,
@@ -791,10 +799,12 @@ for (const [fileRefusal, specWriter] of [
       if (!fileRefusal && !held) {
         expect(answer.body.artifact).toMatchObject({ kind: "file", slug: "plan-md" });
         expect(isJson(answer.body.artifact) && answer.body.artifact.role).toBeUndefined();
-        expect(writes.memory.known(key, "test").plan_artifact_id).toBeUndefined();
+        expect(writes.memory.known(key, "test").plan_artifact_id).toBe(
+          isJson(answer.body.artifact) ? answer.body.artifact.id : "no artifact"
+        );
       }
     }
-    const writes = new ReplayWrites(reads(), { at, filed: ["DEMO-22"] }, served);
+    const writes = new ReplayWrites(reads(), { at, filed: ["DEMO-22"] }, declared);
     for (const [method, route, input] of [
       ["POST", "/api/v1/issues", { project: "DEMO", title: "Child", parent: key, actor }],
       ["PATCH", issuePath, { title: "After", actor }],
@@ -811,6 +821,212 @@ for (const [fileRefusal, specWriter] of [
     }
   });
 }
+
+/** A file an earlier upload stored at the slug of the issue's `role` document, as a capture
+ *  lists it: no role of its own, and one version. */
+function roleFile(role: "plan" | "verification", name = `${role}.md`) {
+  return {
+    ...artifact,
+    id: `${role}-file`,
+    primary: false,
+    name,
+    slug: `${role}-md`,
+    kind: "file",
+    versions: [
+      {
+        number: 1,
+        named: false,
+        summary: null,
+        mime: "application/octet-stream",
+        sha256: "b".repeat(64),
+        size: 5,
+        token: `sha256:${"b".repeat(64)}`,
+      },
+    ],
+  };
+}
+
+// Catches: a Markdown upload over a held file at a role's slug refused where the parser declares
+// Dispatch's conversion (storeArtifact), or converted where it does not; or a conversion that
+// leaves out what Dispatch sets: the artifact's kind `doc`, its role, its next version beside the
+// file's, the uploaded text as its live text, and the issue's member naming its role's document.
+// Each declaration is the other's control.
+for (const role of ["plan", "verification"] as const) {
+  test(`a Markdown upload over a held ${role} file converts it only where the parser declares the conversion`, async () => {
+    const file = roleFile(role);
+    for (const converts of [true, false]) {
+      const writes = new ReplayWrites(
+        reads({ artifacts: [artifact, file] }),
+        { at },
+        declaring({ roleFileConversion: converts })
+      );
+      const answer = await send(writes, "POST", `${issuePath}/artifacts`, upload(false, file.name));
+      if (!converts) {
+        expect([answer.status, answer.dispatchRefusal?.code]).toEqual([
+          400,
+          "ARTIFACT_KIND_MISMATCH",
+        ]);
+        expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
+        continue;
+      }
+      expect([answer.status, answer.dispatchRefusal]).toEqual([201, undefined]);
+      expect(answer.body.artifact).toMatchObject({
+        id: file.id,
+        kind: "doc",
+        role,
+        slug: file.slug,
+      });
+      expect(answer.body.version).toMatchObject({ number: 2, named: false });
+      expect(isJson(answer.body.artifact) && answer.body.artifact.versions).toHaveLength(2);
+      const text = writes.memory.read(`/api/v1/artifacts/${file.id}/text`, new URLSearchParams());
+      expect(JSON.parse(String(text?.body)).markdown).toContain("The uploaded rule.");
+      expect(writes.memory.known(key, "test")[`${role}_artifact_id`]).toBe(file.id);
+    }
+  });
+}
+
+// Catches: a conversion made of a change of kind Dispatch refuses 400 ARTIFACT_KIND_MISMATCH
+// where it declares the conversion: a Markdown upload over a file at a slug no role plays, one
+// with no content over a role file, a file over a role document, and an image over a role file.
+// The control is the conversion row above, whose nonblank Markdown upload over a role file the
+// same declaration converts.
+test("every other change of kind stays refused where the parser declares the conversion", async () => {
+  const notes = { ...roleFile("plan"), id: "notes-file", name: "notes.bin", slug: "notes-bin" };
+  const planDocument = {
+    ...artifact,
+    id: "plan",
+    primary: false,
+    name: "plan.md",
+    slug: "plan-md",
+  };
+  const blank = { name: "plan.md", actor };
+  for (const [held, input] of [
+    [notes, upload(false, notes.name)],
+    [roleFile("plan"), blank],
+    [planDocument, upload(true, "plan.md", undefined, "file")],
+    [roleFile("plan"), upload(true, "plan.md", undefined, "image")],
+  ] as const) {
+    const writes = new ReplayWrites(
+      reads({ artifacts: [artifact, held] }),
+      { at },
+      declaring({ fileUnderRoleNameRefusal: false, roleFileConversion: true })
+    );
+    const answer = await send(writes, "POST", `${issuePath}/artifacts`, input);
+    expect([answer.status, answer.dispatchRefusal?.code]).toEqual([400, "ARTIFACT_KIND_MISMATCH"]);
+    expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
+  }
+});
+
+/** A name with a control character, whose Go quoting (`%q`) differs from JSON's. */
+const CONTROL_NAME = "plan\u0001.md";
+
+/** Asserts that `answer` quotes CONTROL_NAME as Go's `%q` does, and not as JSON does. */
+function quotesTheNameAsGo(answer: Sent): void {
+  expect(String(answer.body.error)).toContain('"plan\\x01.md"');
+  expect(String(answer.body.error)).not.toContain(JSON.stringify(CONTROL_NAME));
+}
+
+// Catches: an upload refusal that quotes its name as JSON does (`"plan\u0001.md"`) where Dispatch
+// quotes it as Go's `%q` does (`"plan\x01.md"`): the blank create at a role slug and the blank
+// write under a held name, which Dispatch's own functions make in the parser (`dispatchRefusal`),
+// and the missing-token refusals of a new upload and of a conversion and the file precondition's
+// refusal, which the stand-in words. A quote JSON's way fails the negated assertion.
+test("each upload refusal quotes a name with a control character as Go does", async () => {
+  const writes = replay();
+  const token = { document: `sha256:${"0".repeat(64)}` };
+  const route = `${issuePath}/artifacts`;
+  const blankCreate = await send(writes, "POST", route, { name: CONTROL_NAME, actor });
+  expect([blankCreate.status, blankCreate.dispatchRefusal?.code]).toEqual([
+    400,
+    "ARTIFACT_ROLE_NAME",
+  ]);
+  quotesTheNameAsGo(blankCreate);
+  const noToken = await send(writes, "POST", route, {
+    ...upload(false, CONTROL_NAME),
+    precondition: token,
+  });
+  expect([noToken.status, noToken.body.code]).toEqual([409, "PRECONDITION_FAILED"]);
+  quotesTheNameAsGo(noToken);
+  expect((await send(writes, "POST", route, upload(false, CONTROL_NAME))).status).toBe(201);
+  const blankWrite = await send(writes, "POST", route, { name: CONTROL_NAME, actor });
+  expect([blankWrite.status, blankWrite.dispatchRefusal?.code]).toEqual([400, "ARTIFACT_INPUT"]);
+  quotesTheNameAsGo(blankWrite);
+
+  const files = new ReplayWrites(
+    reads(),
+    { at },
+    declaring({ fileUnderRoleNameRefusal: false, roleFileConversion: true })
+  );
+  expect(
+    (await send(files, "POST", route, upload(true, CONTROL_NAME, undefined, "file"))).status
+  ).toBe(201);
+  const stale = upload(true, CONTROL_NAME, undefined, "file");
+  if (!(stale instanceof FormData)) throw new Error("the fixture is not multipart");
+  stale.set("precondition", JSON.stringify(token));
+  const fileBase = await send(files, "POST", route, stale);
+  expect([fileBase.status, fileBase.body.code]).toEqual([409, "PRECONDITION_FAILED"]);
+  quotesTheNameAsGo(fileBase);
+  const converted = await send(files, "POST", route, {
+    ...upload(false, CONTROL_NAME),
+    precondition: token,
+  });
+  expect([converted.status, converted.body.code]).toEqual([409, "PRECONDITION_FAILED"]);
+  quotesTheNameAsGo(converted);
+});
+
+// Catches: a new file stored at a role's slug, where the parser declares no role-name refusal,
+// left unnamed by the stand-in's issue read, which Dispatch's names it by whatever its kind
+// (documentRolePredicate: no role, an issue's slug of the role's), or named under another role's
+// member. The control: a new file at a slug no role plays is the issue's document of no role.
+test("a new file at a role slug is the issue's document of that role, and one at another slug is none", async () => {
+  for (const [name, member] of [
+    ["plan.md", "plan_artifact_id"],
+    ["verification.md", "verification_artifact_id"],
+    ["notes.bin", undefined],
+  ] as const) {
+    const writes = new ReplayWrites(
+      reads(),
+      { at },
+      declaring({ fileUnderRoleNameRefusal: false })
+    );
+    const answer = await send(
+      writes,
+      "POST",
+      `${issuePath}/artifacts`,
+      upload(true, name, undefined, "file")
+    );
+    expect(answer.status).toBe(201);
+    const id = isJson(answer.body.artifact) ? answer.body.artifact.id : "no artifact";
+    const issue = writes.memory.known(key, "test");
+    expect([issue.plan_artifact_id, issue.verification_artifact_id]).toEqual([
+      member === "plan_artifact_id" ? id : undefined,
+      member === "verification_artifact_id" ? id : undefined,
+    ]);
+  }
+});
+
+// Catches: an upload over a held document that carries no role answered and held without the
+// role Dispatch's storeArtifact repairs it with under its next version (its own documentRole of
+// the document's kind and slug), or a role given to one at a slug no role plays. The control: a
+// held document at a slug no role plays keeps none.
+test("an upload over a held document that carries no role repairs the role its slug gives, and only that", async () => {
+  for (const [slug, role] of [
+    ["plan-md", "plan"],
+    ["decisions-md", "decisions"],
+    ["notes-md", undefined],
+  ] as const) {
+    const held = { ...artifact, id: `held-${slug}`, primary: false, name: `${slug} (old)`, slug };
+    const writes = replay(reads({ artifacts: [artifact, held] }));
+    const answer = await send(writes, "POST", `${issuePath}/artifacts`, upload(false, slug));
+    expect([answer.status, isJson(answer.body.artifact) && answer.body.artifact.id]).toEqual([
+      201,
+      held.id,
+    ]);
+    expect(isJson(answer.body.artifact) ? answer.body.artifact.role : "no artifact").toBe(role);
+    const read = writes.memory.read(`/api/v1/artifacts/${held.id}`, new URLSearchParams());
+    expect(JSON.parse(String(read?.body)).role).toBe(role);
+  }
+});
 
 test("routes count each accepted write once across every storing operation", async () => {
   const writes = replay();

@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -45,23 +45,21 @@ import {
   runPass,
   Score,
 } from "./scored-runs-contracts";
-import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
+import { SCRIPT_RUN } from "./test-limit";
 import type { RanCall } from "./transcript";
 
 // Each row plants an owner-cases run's directory as the launcher, rebuild.ts's stand-ins and Oh
-// My Pi leave one (the design's "run directory of one owner-cases run"), and scores it. The CLI
-// rows run score.ts as a bun process of its own: they get the limit test-limit.ts computes.
-setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "score.ts runs --run" }));
+// My Pi leave one (the design's "run directory of one owner-cases run"), and scores it.
 
 const fresh = temporaryDirectories("skill-scenarios-owner-cases");
 /** The commit the planted runs' case.json names their case's commit and their Dispatch parser
  * built from, a parser built at the case's own commit. */
 const PARSER_COMMIT = "4fdfda006c95d028c13c2801a42d8f1cef3e5e31";
-/** The forms of the glue and of the docs glue the planted runs' parser was built with, and the
- * checks its commit declares. */
+/** The forms of the glue and of the docs glue the planted runs' parser was built with, and what
+ * its commit declares. */
 const GLUE = "writeHandlerError(w, r, err)";
 const DOCS_GLUE = "SeedRendering and ReplacementRendering";
-const DECLARES = { fileUnderRoleNameRefusal: true, specWriter: true };
+const DECLARES = { fileUnderRoleNameRefusal: true, specWriter: true, roleFileConversion: true };
 
 /** One event of the replay's logs, in time order: a Dispatch read, or a plan written through
  * `dispatch artifact --content` (as the CLI's client sends it), or any other write. A write is
@@ -1250,7 +1248,7 @@ describe("the parser's record and the writes stored without a check of Dispatch'
         parser: PARSER_COMMIT,
         glue: "writeHandlerError(w, err)",
         docsGlue: "SeedText's and ReplaceText's steps",
-        declares: { fileUnderRoleNameRefusal: false, specWriter: false },
+        declares: { fileUnderRoleNameRefusal: false, specWriter: false, roleFileConversion: false },
       },
     });
     const result = spawnWithin(
@@ -1269,7 +1267,7 @@ describe("the parser's record and the writes stored without a check of Dispatch'
       parser: PARSER_COMMIT,
       glue: "writeHandlerError(w, err)",
       docsGlue: "SeedText's and ReplaceText's steps",
-      declares: { fileUnderRoleNameRefusal: false, specWriter: false },
+      declares: { fileUnderRoleNameRefusal: false, specWriter: false, roleFileConversion: false },
       uncheckedFilings: 2,
       uncheckedCheckBlockWrites: 2,
       capturedBlockReads: 2,

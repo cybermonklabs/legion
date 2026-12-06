@@ -15,7 +15,6 @@ import { spawnWithin, spawnWithinAsync } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import {
-  BUILD_ENVIRONMENT,
   buildDispatchBlocks,
   DispatchBlocks,
   docsGlueForm,
@@ -25,13 +24,16 @@ import {
   openDispatchBlocks,
   parserDeclarations,
   ROLE_NAME_GLUE_SOURCES,
+  roleNameGlue,
 } from "./dispatch-blocks";
+import { BUILD_ENVIRONMENT } from "./dispatch-blocks-environment";
 import { repositoryParser } from "./dispatch-fixtures";
 import { SCRIPT_RUN } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");
 
-/** The tests' parser, built from this repository's envoy module or opened where a build is kept. */
+/** The tests' parser, built from this repository's envoy module, or opened where a build is kept
+ *  or where SKILL_SCENARIOS_DISPATCH_BLOCKS names one (repositoryParser). */
 const built = repositoryParser();
 
 /** A module of Dispatch's name whose api package holds `declarations`, one Go file of them. */
@@ -75,7 +77,7 @@ test("a module the program does not build against is a rig error naming the buil
     "writeHandlerError(w, r, err)",
     "SeedRendering and ReplacementRendering",
   ]);
-}, 120_000);
+});
 
 // Catches: a glue's form chosen by anything but the declaration of writeHandlerError the module's
 // api package holds, so a module that declares it without the request gets the call with the
@@ -155,7 +157,8 @@ test("the docs glue's form is the one whose names the module's docs package decl
 // of a test run, or two runs of a case, would without the lock; a call that opens a build before
 // it is whole; or a waiting call that answers another parser than the one built. Each call here
 // is a process of its own, whose build stands in for go's: it notes itself, waits, then writes a
-// program that prints the commit and the glue's form, as `dispatch-blocks built` does.
+// program that prints the commit, the glues' forms and the declarations, as `dispatch-blocks
+// built` does.
 test("two calls of one commit at once give one kept build, which both open", async () => {
   const directory = fresh();
   const builds = path.join(fresh(), "builds");
@@ -183,10 +186,10 @@ test("two calls of one commit at once give one kept build, which both open", asy
   expect(opened[0]).toEqual(opened[1]);
   expect(opened[0]?.[1]).toBe(commit);
   expect(readFileSync(builds, "utf8")).toBe("built\n");
-}, 60_000);
+});
 
 /** A build that stands in for go's: it notes itself in `builds` and writes a program that names
- *  `commit` and the glue's forms, as `dispatch-blocks built` does. */
+ *  `commit`, the glues' forms and the declarations, as `dispatch-blocks built` does. */
 function fakeBuild(builds: string[], commit: string) {
   return (binary: string) => {
     builds.push(binary);
@@ -194,7 +197,7 @@ function fakeBuild(builds: string[], commit: string) {
       commit,
       glue: "writeHandlerError(w, r, err)",
       docsGlue: "SeedRendering and ReplacementRendering",
-      declares: { fileUnderRoleNameRefusal: true, specWriter: true },
+      declares: { fileUnderRoleNameRefusal: true, specWriter: true, roleFileConversion: true },
     };
     writeFileSync(binary, `#!/bin/sh\necho '${JSON.stringify(built)}'\n`, { mode: 0o755 });
   };
@@ -259,7 +262,7 @@ test("a kept build's lock whose holder is gone is taken over at once, and one a 
     );
   }
   expect(builds.length).toBe(2);
-}, 60_000);
+});
 
 // Catches: kept builds, which every later call runs, kept where another
 // user can put a program of their own: a kept builds' directory left writable by others, or a
@@ -289,9 +292,9 @@ test("the kept builds' directory is made 0700, and a kept build that another use
   expect(builds.length).toBe(1);
 });
 
-// Catches a launcher credential reaching either child, or a named build input being dropped.
-// Each stand-in notes its environment: the parser must see PATH alone, the build the allowlist,
-// and neither the planted credential nor GOAUTH, even where the allowlist itself took one in.
+// Catches a launcher credential reaching either child. Each stand-in notes its environment: the
+// parser must see PATH alone, the build each name of the allowlist and no other, and neither the
+// planted credential nor GOAUTH, so adding either name to the allowlist fails it.
 test("the parser runs with PATH alone, and its build keeps only the configuration allowlist", () => {
   const restore = captureEnvironment([
     ...BUILD_ENVIRONMENT,
@@ -359,28 +362,46 @@ test("the parser runs with PATH alone, and its build keeps only the configuratio
   }
 });
 
-test("the served checkout's production declarations choose its refusals and checks", () => {
-  const names = ["fileUnderRoleNameRefusal", "refuseSpecWriter"];
-  for (const declares of [false, true]) {
-    const module = apiModule(...(declares ? names.map((name) => `func ${name}() {}`) : []));
+/** Each name parserDeclarations reads, as a Go file of a planted api package declares it. */
+const DECLARATIONS = {
+  fileUnderRoleNameRefusal: "func fileUnderRoleNameRefusal() {}",
+  specWriter: "func refuseSpecWriter() {}",
+  roleFileConversion:
+    "const conversion = `update artifacts set kind = 'doc', role = $2 where id = $1 and kind <> 'doc'`",
+} as const;
+
+// Catches: one name's lookup answering for another's, which a module that plants each name alone
+// tells apart; or a declaration read from a test file of the api package. The modules are planted
+// here, none a served commit's; the control is this repository's envoy module, the tests' parser's,
+// which declares all three.
+test("parserDeclarations reads each name from the api package's own Go files, each alone", () => {
+  const names = Object.keys(DECLARATIONS) as (keyof typeof DECLARATIONS)[];
+  for (const planted of [[], ...names.map((name) => [name]), names]) {
+    const module = apiModule(...planted.map((name) => DECLARATIONS[name]));
     writeFileSync(
       path.join(module, "internal", "dispatch", "api", "checks_test.go"),
-      `package api\n${names.map((name) => `func ${name}() {}`).join("\n")}\n`
+      `package api\n${Object.values(DECLARATIONS).join("\n")}\n`
     );
     expect(parserDeclarations(module)).toEqual({
-      fileUnderRoleNameRefusal: declares,
-      specWriter: declares,
+      fileUnderRoleNameRefusal: planted.includes("fileUnderRoleNameRefusal"),
+      specWriter: planted.includes("specWriter"),
+      roleFileConversion: planted.includes("roleFileConversion"),
     });
   }
-  expect(built.declares).toEqual({ fileUnderRoleNameRefusal: true, specWriter: true });
+  expect(built.declares).toEqual({
+    fileUnderRoleNameRefusal: true,
+    specWriter: true,
+    roleFileConversion: true,
+  });
   expect(openDispatchBlocks(built.binary).declares).toEqual(built.declares);
 });
 
-/** A module of Dispatch's name whose api package declares, where `declares`, Dispatch's
- *  fileUnderRoleNameRefusal with its signature, planted to answer the arguments it is given, and
- *  holds the form of the role-name glue `form` names at the path a build places it, beside a
- *  probe that calls the glue once for a new artifact and once for one the name finds. */
-function roleNameModule(declares: boolean, form: keyof typeof ROLE_NAME_GLUE_SOURCES): string {
+/** A module of Dispatch's name, planted here and no served commit's, whose api package declares,
+ *  where `declares`, a fileUnderRoleNameRefusal of Dispatch's signature that answers the arguments
+ *  it is given, and holds the role-name glue's form `form`, else the form its declarations choose
+ *  (roleNameGlue), at the path a build places it, beside a probe that calls that form once for a
+ *  new artifact and once for one the name finds. */
+function roleNameModule(declares: boolean, form?: string): string {
   const module = fresh();
   const write = (file: string, lines: readonly string[]) => {
     mkdirSync(path.dirname(path.join(module, file)), { recursive: true });
@@ -400,16 +421,10 @@ function roleNameModule(declares: boolean, form: keyof typeof ROLE_NAME_GLUE_SOU
   write("internal/dispatch/api/artifacts.go", [
     "package api",
     "",
-    `import "${dispatch}/model"`,
-    "",
     "type artifactTarget struct {",
     "\tIssueKey *string",
     "\tProject  string",
     "\tSession  string",
-    "}",
-    "",
-    "func Probe(key, kind, name string, found *model.Artifact, minted string) error {",
-    "\treturn skillScenariosFileUnderRoleNameRefusal(key, kind, name, found, minted)",
     "}",
   ]);
   if (declares)
@@ -425,7 +440,7 @@ function roleNameModule(declares: boolean, form: keyof typeof ROLE_NAME_GLUE_SOU
     ]);
   writeFileSync(
     path.join(module, "internal/dispatch/api/skill_scenarios_role_name.go"),
-    readFileSync(path.join(import.meta.dir, ROLE_NAME_GLUE_SOURCES[form]))
+    readFileSync(path.join(import.meta.dir, form ?? roleNameGlue(parserDeclarations(module))))
   );
   write("cmd/probe/main.go", [
     "package main",
@@ -437,7 +452,7 @@ function roleNameModule(declares: boolean, form: keyof typeof ROLE_NAME_GLUE_SOU
     "\tanswers := []*string{}",
     '\tfor _, found := range []*model.Artifact{nil, {IssueKey: &key, Slug: "plan-md", Role: "plan"}} {',
     "\t\tvar answer *string",
-    '\t\tif err := api.Probe(key, "file", "plan.md", found, "plan-md"); err != nil {',
+    '\t\tif err := api.SkillScenariosRoleNameRefusal(key, "file", "plan.md", found, "plan-md"); err != nil {',
     "\t\t\ttext := err.Error()",
     "\t\t\tanswer = &text",
     "\t\t}",
@@ -465,15 +480,15 @@ function runRoleNameProbe(module: string) {
 }
 
 // Catches: a role-name glue's form chosen by anything but the module's declaration of
-// fileUnderRoleNameRefusal; the declaring form passing that function other arguments than the
-// upload's issue (a target naming it alone, the one member the function reads), kind, name, the
-// artifact the name finds and the minted slug; the form for a module that declares none refusing
-// anything; or the declaring form building where the function is absent, so that no form need be
-// chosen at all. Each module plants the declaration, or not, as glueForm's rows plant theirs.
-test("each role-name glue's form builds against the module whose declaration chooses it, and the declaring one calls Dispatch's refusal with the upload's arguments", () => {
-  const declaring = roleNameModule(true, "declared");
-  expect(parserDeclarations(declaring).fileUnderRoleNameRefusal).toBe(true);
-  const called = runRoleNameProbe(declaring);
+// fileUnderRoleNameRefusal (roleNameGlue), so a module that declares none gets the form that calls
+// it, which does not build there (the control: that form placed in such a module by hand fails,
+// naming the function), or a module that declares it gets the form that refuses nothing; the
+// declaring form passing that function other arguments than the upload's issue (a target naming
+// it alone, the one member the function reads), kind, name, the artifact the name finds and the
+// minted slug; or the form for a module that declares none refusing anything. The modules are
+// planted, as glueForm's rows plant theirs.
+test("the role-name glue's form a module's declaration chooses builds there, and the declaring one calls Dispatch's refusal with the upload's arguments", () => {
+  const called = runRoleNameProbe(roleNameModule(true));
   expect(called.exitCode, called.stderr).toBe(0);
   const asked = {
     issue: "DEMO-21",
@@ -493,13 +508,11 @@ test("each role-name glue's form builds against the module whose declaration cho
     { ...asked, found: { issue_key: "DEMO-21", slug: "plan-md", role: "plan" } },
   ]);
 
-  const undeclaring = roleNameModule(false, "undeclared");
-  expect(parserDeclarations(undeclaring).fileUnderRoleNameRefusal).toBe(false);
-  const none = runRoleNameProbe(undeclaring);
+  const none = runRoleNameProbe(roleNameModule(false));
   expect(none.exitCode, none.stderr).toBe(0);
   expect(JSON.parse(none.stdout)).toEqual([null, null]);
 
-  const mismatched = runRoleNameProbe(roleNameModule(false, "declared"));
+  const mismatched = runRoleNameProbe(roleNameModule(false, ROLE_NAME_GLUE_SOURCES.declared));
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("undefined: fileUnderRoleNameRefusal");
-}, 300_000);
+});

@@ -4,7 +4,7 @@
 // score.ts scores it. Each row runs rig.sh's own functions, owner-cases-run.ts, score.ts, the
 // dispatch CLI or scored-job.sh as real processes, with stand-ins for the label's composer and the
 // RPC session alone, or, in the whole run, a script in place of the owner's session.
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   cpSync,
   existsSync,
@@ -31,9 +31,7 @@ import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 import { OWNER_CASES } from "./run-names";
 import { sha256 } from "./scored-run-fixtures";
 import { RunRow } from "./scored-runs-contracts";
-import { fileRowLimit, RIG_STEP, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
-
-setDefaultTimeout(fileRowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP));
+import { RIG_STEP, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 const scenarios = import.meta.dir;
 const root = path.resolve(scenarios, "../../../..");

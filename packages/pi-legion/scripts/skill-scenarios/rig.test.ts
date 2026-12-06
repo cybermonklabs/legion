@@ -4502,7 +4502,7 @@ function plantOwnerCasesRun(work: string, label: string, kase: string): string {
     parser: "a".repeat(40),
     glue: "writeHandlerError(w, r, err)",
     docsGlue: "SeedRendering and ReplacementRendering",
-    declares: { fileUnderRoleNameRefusal: true, specWriter: true },
+    declares: { fileUnderRoleNameRefusal: true, specWriter: true, roleFileConversion: true },
     ownerTextReads: [],
     brokenPointers: [],
     uncheckedFilings: 0,

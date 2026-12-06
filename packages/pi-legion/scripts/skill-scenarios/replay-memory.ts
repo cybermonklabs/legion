@@ -33,6 +33,7 @@ import {
   progressWith,
   ROLE_MEMBERS,
   ROLE_SLUGS,
+  rolePlayed,
 } from "./dispatch-model";
 import { goPathSegments } from "./go-request-path";
 import { openApprovalNames } from "./issue-entries";
@@ -590,12 +591,15 @@ export class RunMemory {
     };
   }
 
-  /** Holds `doc`, a new document (`newDocument`), among its issue's documents (`store`), as its
-   *  role's where it has one. */
+  /** Holds `doc`, a new document or file (`newDocument`), one an upload converted into its role's
+   *  document (replay-writes.ts convertedRole) or one whose role an upload repaired, among its
+   *  issue's documents (`store`), named as the issue's document of the role it plays: its role,
+   *  else the role its slug names, as Dispatch's issue read names it whatever its kind
+   *  (api/issue_queries.go, documentRolePredicate: a role, or none and an issue's slug of the
+   *  role's), at every commit Dispatch served a case. */
   hold(doc: HeldDocument): void {
     this.store(doc);
-    const role = text(doc.artifact.role);
-    const member = role === undefined ? undefined : ROLE_MEMBERS[role];
+    const member = ROLE_MEMBERS[rolePlayed(doc.artifact)];
     if (member !== undefined) this.#state(doc.issueKey).patch[member] = String(doc.artifact.id);
   }
 

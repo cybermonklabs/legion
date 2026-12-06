@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { bearerCredential } from "@legion/envoy-client/bearer";
@@ -24,11 +24,7 @@ import {
   type ReplayWriteLine,
 } from "./owner-cases-contracts";
 import { OWNER_CASES, runFields } from "./run-names";
-import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
-
-// The CLI rows run owner-cases.ts as a bun process of its own: each test gets the limit
-// test-limit.ts computes from the bounds of what it waits for.
-setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "owner-cases.ts" }));
+import { SCRIPT_RUN } from "./test-limit";
 
 const script = path.join(import.meta.dir, "owner-cases.ts");
 /** The scenario's own case list, worlds/owner-cases/cases.json: every other row takes the tests'

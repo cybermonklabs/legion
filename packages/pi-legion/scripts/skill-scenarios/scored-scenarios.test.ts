@@ -1,15 +1,10 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { SCORED, SCORED_SCENARIOS, scoredScenario } from "./scored-scenarios";
-import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
-
-// The CLI rows run scored-scenarios.ts and scored-job.sh as processes of their own, a start a
-// loaded machine stretches: each test gets the limit test-limit.ts computes from the bounds of
-// what it waits for.
-setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "scored-scenarios.ts" }));
+import { SCRIPT_RUN } from "./test-limit";
 
 const here = import.meta.dir;
 /** ARGV, a program and its arguments, run within WAIT's bound with the caller's PATH and bun's

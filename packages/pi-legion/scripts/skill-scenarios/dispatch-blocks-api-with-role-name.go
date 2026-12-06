@@ -4,18 +4,18 @@
 // commit whose api package declares fileUnderRoleNameRefusal(target artifactTarget, kind, name
 // string, found *model.Artifact, minted string) error. dispatch-blocks.ts reads that declaration
 // in the checkout it builds the program in (parserDeclarations) and adds this form to the api
-// package (`go build -overlay`), beside dispatch-blocks-api.go, whose
-// SkillScenariosRoleNameRefusal calls it; dispatch-blocks-api-without-role-name.go is the other
-// form. It holds the call of Dispatch's own refusal alone.
+// package (`go build -overlay`); dispatch-blocks-api-without-role-name.go is the other form. It
+// holds the call of Dispatch's own refusal alone.
 
 package api
 
 import "github.com/sjawhar/envoy/internal/dispatch/model"
 
-// skillScenariosFileUnderRoleNameRefusal is fileUnderRoleNameRefusal's answer for an upload of
-// kind under name on issue key, given found, the artifact the name or the slug finds, or nil, and
-// minted, the slug a new artifact takes. Its target names the issue alone: of artifactTarget,
-// fileUnderRoleNameRefusal and documentRole read IssueKey and no other member.
-func skillScenariosFileUnderRoleNameRefusal(key, kind, name string, found *model.Artifact, minted string) error {
+// SkillScenariosRoleNameRefusal is fileUnderRoleNameRefusal's answer for an upload of kind under
+// name on issue key, given found, the artifact the name or the slug finds, or nil, and minted, the
+// slug a new artifact takes: the refusal, or nil where the route refuses nothing. Its target names
+// the issue alone: of artifactTarget, fileUnderRoleNameRefusal and documentRole read IssueKey and
+// no other member.
+func SkillScenariosRoleNameRefusal(key, kind, name string, found *model.Artifact, minted string) error {
 	return fileUnderRoleNameRefusal(artifactTarget{IssueKey: &key}, kind, name, found, minted)
 }

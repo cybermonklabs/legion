@@ -3354,7 +3354,7 @@ test("a case that builds no parser keeps a round trip it cannot read and a fault
     ],
   ]);
   expect(readFileSync(join(directory, "dispatch-reads.jsonl"), "utf8")).toBe("");
-}, 60_000);
+});
 
 // Catches: the pointers a write named left off its line of dispatch-writes.jsonl, a line that
 // names them twice, or a line of a write that introduced none given the record.

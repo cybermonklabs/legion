@@ -28,8 +28,10 @@
  *   `--content-file`, multipart for `--path`): 201 `{artifact, version, advice}`; an upload over a
  *   held name writes its next version, and one naming a token that is not the document's
  *   (`--force --precondition-json`) is 409 PRECONDITION_FAILED (artifacts.go uploadArtifact,
- *   writeUploadDocumentError); an upload to a closed issue is 409 ISSUE_CLOSED before its body is
- *   read, naming no Idempotency-Key (refuseUploadToAClosedIssue).
+ *   writeUploadDocumentError); a Markdown upload over a file or an image at a role's slug makes it
+ *   that role's document, where the served checkout holds that conversion (`convertedRole`); an
+ *   upload to a closed issue is 409 ISSUE_CLOSED before its body is read, naming no
+ *   Idempotency-Key (refuseUploadToAClosedIssue).
  * - `POST /api/v1/artifacts/{id}/edits` (`dispatch doc-edit`): 200 `{applied, changed, version,
  *   token, written, unchanged_ops, lost_ops, advice}` (route_api_v1_artifacts_{id}_edits+post.go),
  *   its body read and its ops applied by Dispatch's own code (dispatch-blocks.ts `editOps`,
@@ -118,8 +120,8 @@ import { chosenComponents, filedIssue } from "./filed-issue";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
-import { type AnsweredWorld, parsedText, RunMemory } from "./replay-memory";
-import { isJson, type Json, text, tokenOf } from "./replay-values";
+import { type AnsweredWorld, type HeldDocument, parsedText, RunMemory } from "./replay-memory";
+import { goQuote, isJson, type Json, text, tokenOf } from "./replay-values";
 import type { ApprovalPath, DispatchCodeRefusal } from "./scored-runs-contracts";
 import { notCapturedAnswer, recordedWriteRefusal } from "./stand-in-answers";
 import { uploadInput } from "./upload-input";
@@ -215,6 +217,44 @@ function refuseFileUnderRoleName(
 /** Records a check only when the served Dispatch declares it. */
 function markSpecWriter(parser: DispatchParser, met: MetPaths): void {
   if (parser.build.declares.specWriter) met.add("spec-writer");
+}
+
+/** The role a Markdown upload of `kind` under `name` on issue `key` makes `artifact`, a file or an
+ *  image the name finds whose kind is another, play as that role's document, as Dispatch's upload
+ *  route converts such a file (api/artifacts.go storeArtifact) where the case's parser was built at
+ *  a checkout that holds that conversion (dispatch-blocks.ts parserDeclarations
+ *  `roleFileConversion`): the role Dispatch's own documentRole gives the artifact's slug for the
+ *  upload's kind, for an upload that is not `blank`. Every other change of kind is refused 400
+ *  ARTIFACT_KIND_MISMATCH by Dispatch's own artifactKindMismatch: a document never becomes a file,
+ *  an artifact at any other slug keeps its kind, a write with no content makes no document of one
+ *  that exists, and a checkout that holds no such conversion refuses each. */
+function convertedRole(
+  parser: DispatchParser,
+  key: string,
+  name: string,
+  artifact: Json,
+  kind: string,
+  blank: boolean
+): string {
+  const role =
+    parser.build.declares.roleFileConversion && !blank
+      ? parser.documentRole(key, kind, text(artifact.slug) ?? "")
+      : undefined;
+  if (role === undefined) throw parserRefused(parser.kindMismatch(name, artifact, kind));
+  return role;
+}
+
+/** Dispatch's refusal of an upload under `name` that names a token where the artifact has none for
+ *  it to name: a first upload under a name the issue holds nothing under, or one a conversion makes
+ *  a document (api/artifacts.go storeArtifact, writeUploadNoTokenError). Some served checkouts word
+ *  it inside that method, which writes the answer, and later ones in uploadNoTokenRefusal, in the
+ *  same words, so the stand-in words it, quoting the name as Go's `%q` does (goQuote). */
+function noTokenRefusal(name: string): Refused {
+  return refusal(
+    409,
+    "PRECONDITION_FAILED",
+    `${goQuote(name)} has no token for an upload to name: send it again naming no token`
+  );
 }
 
 /** issue_patch.go's members: a pointer member ignores null, a raw tri-state member counts even as
@@ -520,21 +560,10 @@ export class ReplayWrites {
         slug,
         role ?? ""
       );
-      if (input.blank && role !== undefined) {
-        throw refusal(
-          400,
-          "ARTIFACT_ROLE_NAME",
-          `${JSON.stringify(name)} gives the slug ${slug}, the slug of the issue's ${role} document, which Dispatch makes itself; give this document another name`
-        );
-      }
+      if (input.blank && role !== undefined)
+        throw parserRefused(this.#parser.createRoleName(name, slug, role));
       if (role === "verification") markSpecWriter(this.#parser, met);
-      if (precondition !== undefined) {
-        throw refusal(
-          409,
-          "PRECONDITION_FAILED",
-          `${JSON.stringify(name)} has no token for an upload to name: send it again naming no token`
-        );
-      }
+      if (precondition !== undefined) throw noTokenRefusal(name);
       // A new document is seeded from its text (docs/mutation.go SeedText, seedRendering).
       const content =
         "markdown" in input.content ? this.#parser.seed(input.content.markdown) : input.content;
@@ -556,21 +585,37 @@ export class ReplayWrites {
         "bytes" in content ? [] : this.#uncheckedCheckBlocks(undefined, content)
       );
     }
-    const artifact = holder.artifact;
+    const held = holder.artifact;
     // The file-role check reaches the writer check before kind comparison.
-    const role = rolePlayed(artifact);
-    refuseFileUnderRoleName(this.#parser, met, key, input.kind, name, artifact, "", role);
-    if (artifact.kind !== input.kind)
-      throw parserRefused(this.#parser.kindMismatch(name, artifact, input.kind));
-    if (input.blank) {
-      throw refusal(
-        400,
-        "ARTIFACT_INPUT",
-        `${JSON.stringify(name)} names artifact ${artifact.slug} (${artifact.name}), which exists; a write with no content makes no document and writes no version: edit it with dispatch doc-edit, or give the new document another name`
-      );
-    }
+    refuseFileUnderRoleName(this.#parser, met, key, input.kind, name, held, "", rolePlayed(held));
+    const converted =
+      held.kind === input.kind
+        ? undefined
+        : convertedRole(this.#parser, key, name, held, input.kind, input.blank);
+    if (input.blank) throw parserRefused(this.#parser.blankWrite(name, held));
+    // A converted file is its role's document from here on, which keeps every version the file
+    // held and seeds its next one from the upload's text, as a new document's is (storeArtifact).
+    // A held document that carries no role takes the one Dispatch's own documentRole gives its
+    // kind and slug, as storeArtifact repairs a row a rolling deploy left with none under its next
+    // version (`!created && artifact.Role == ""`), at every commit Dispatch served a case.
+    const role =
+      converted ??
+      (text(held.role)
+        ? undefined
+        : this.#parser.documentRole(key, text(held.kind) ?? "", text(held.slug) ?? ""));
+    const doc: HeldDocument =
+      role === undefined
+        ? holder
+        : {
+            ...holder,
+            artifact: converted === undefined ? { ...held, role } : { ...held, kind: "doc", role },
+            versions: [...holder.versions],
+          };
+    const artifact = doc.artifact;
     if (specWriterHolds(artifact)) markSpecWriter(this.#parser, met);
     if (precondition !== undefined) {
+      // A converted file has no document state yet, so no token for an upload to name.
+      if (converted !== undefined) throw noTokenRefusal(name);
       if (holder.token === undefined)
         throw new NotCaptured(
           `the token of ${artifact.name} on ${key}`,
@@ -586,7 +631,7 @@ export class ReplayWrites {
           "PRECONDITION_FAILED",
           artifact.kind === "doc"
             ? `document edit precondition failed: document changed; ${advice}`
-            : `${what} upload precondition failed: ${JSON.stringify(name)} stands at version ${version}, whose token is not the one this upload names; ${advice}`,
+            : `${what} upload precondition failed: ${goQuote(name)} stands at version ${version}, whose token is not the one this upload names; ${advice}`,
           {
             current: { blocks: [], document: holder.token, version },
             mismatches: [{ current: holder.token, expected: precondition, scope: "document" }],
@@ -598,27 +643,32 @@ export class ReplayWrites {
     // block id the document already names twice is no refusal (docs/mutation.go ReplaceText,
     // pmdoc.ParseForWrite); one whose text the stand-in does not hold, or its parser does not read,
     // is replaced as the most permissive replacement answers (docs.SkillScenariosReplacement).
-    const live = parsedText(holder);
+    const live = converted === undefined ? parsedText(holder) : undefined;
     const content =
       "markdown" in input.content
-        ? this.#parser.replace(live, input.content.markdown)
+        ? converted === undefined
+          ? this.#parser.replace(live, input.content.markdown)
+          : this.#parser.seed(input.content.markdown)
         : input.content;
     if (isRefusal(content)) throw parserRefused(content);
     // A document whose text the capture lacks has no prior text to tell its new pointers by; one
     // whose captured text the parser refuses holds no pointer (block-pointers.ts WritingDocument),
-    // so each pointer of the replacement is introduced, as Dispatch reads it.
+    // so each pointer of the replacement is introduced, as Dispatch reads it, and so is each of
+    // the seeded text of a converted file, which held no text.
     const broken =
-      holder.markdown === undefined || "bytes" in content
+      "bytes" in content || (converted === undefined && holder.markdown === undefined)
         ? []
-        : this.memory.brokenPointers(holder, content, live);
-    // The upload's storing step: each of its refusals is above (`store`).
-    const version = this.memory.writeVersion(holder, input.actor, content, input.summary, met);
-    this.memory.store(holder);
+        : this.memory.brokenPointers(doc, content, live);
+    // The upload's storing step: each of its refusals is above (`store`). A converted file, or a
+    // document whose role the upload repaired, is held as its role's document (`hold`).
+    const version = this.memory.writeVersion(doc, input.actor, content, input.summary, met);
+    if (doc === holder) this.memory.store(doc);
+    else this.memory.hold(doc);
     this.memory.countWrite(key);
     return new Answer(
       201,
       {
-        artifact: this.memory.artifact(holder),
+        artifact: this.memory.artifact(doc),
         version: version.listed,
         ...this.memory.advice(key, askBlocks("bytes" in content ? undefined : content)),
       },

@@ -8,15 +8,18 @@
  * Dispatch's refusal of a file under a role document's name chooses, ROLE_NAME_GLUE_SOURCES;
  * dispatch-blocks-routes.go, SOURCES), which is how it reaches the steps Dispatch keeps internal.
  * The Dispatch replay stand-in (replay-writes.ts) asks it for every read and write of a
- * document's blocks rather than restating Dispatch's parser, so the stand-in answers as the build
- * it is compiled from answers. A run builds it at the commit the case's block
+ * document's blocks, and for the upload's refusals and choices Dispatch makes by pure functions of
+ * its own, rather than restating Dispatch's code, so the stand-in answers as the build it is
+ * compiled from answers. A run builds it at the commit the case's block
  * schema is staged from, the one production Dispatch served at the case's time where the case's
  * world names it (`world.served`), else the case's own, so the case's schema and its parser come
  * from one commit (rebuild.ts runStagedCase); the tests build it from this repository's
- * packages/envoy, at this repository's commit (dispatch-fixtures.ts repositoryParser). A build is
+ * packages/envoy, at this repository's commit, or open the build SKILL_SCENARIOS_DISPATCH_BLOCKS
+ * names (dispatch-fixtures.ts repositoryParser). A build is
  * kept, one per commit and per digest of the program's sources (keptDispatchBlocks), so the runs of
  * one commit and the test processes of one commit share one build. Its build environment is the
- * explicit configuration allowlist BUILD_ENVIRONMENT, not the launcher's whole environment.
+ * explicit configuration allowlist BUILD_ENVIRONMENT (dispatch-blocks-environment.ts), not the
+ * launcher's whole environment.
  *
  * Each call runs the built program once, with `PATH` alone in its environment
  * (PROGRAM_ENVIRONMENT), its request as JSON on stdin and its answer as JSON on stdout: a call
@@ -47,6 +50,11 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import type { BlockSchemaFile } from "./block-schema";
+import {
+  BUILD_ENVIRONMENT,
+  environmentOf,
+  PROGRAM_ENVIRONMENT,
+} from "./dispatch-blocks-environment";
 import { withGoOverlay } from "./go-overlay";
 import { parsedJson } from "./json-text";
 import {
@@ -142,15 +150,21 @@ const ROLE_NAME_GLUE_PLACED = "internal/dispatch/api/skill_scenarios_role_name.g
 /** Each form of the role-name glue, the program's call of Dispatch's own refusal of a file or an
  *  image an upload stores under the name of an issue's document that plays a role, by whether a
  *  commit's api package declares that refusal, `fileUnderRoleNameRefusal` (parserDeclarations):
- *  for a package that declares it, its source holds that call alone
- *  (skillScenariosFileUnderRoleNameRefusal, which dispatch-blocks-api.go's
- *  SkillScenariosRoleNameRefusal calls); for one that does not, its source refuses nothing, as
- *  Dispatch at such a commit refuses no such upload. A build takes the form its declarations
- *  choose, so the refusal and its words are Dispatch's own, never a copy of its code. */
+ *  for a package that declares it, its source holds that call alone (SkillScenariosRoleNameRefusal,
+ *  which dispatch-blocks.go's `role-name` calls); for one that does not, its source refuses
+ *  nothing, as Dispatch at such a commit refuses no such upload. A build takes the form its
+ *  declarations choose, so the refusal and its words are Dispatch's own, never a copy of its code. */
 export const ROLE_NAME_GLUE_SOURCES = {
   declared: "dispatch-blocks-api-with-role-name.go",
   undeclared: "dispatch-blocks-api-without-role-name.go",
 } as const;
+
+/** The role-name glue's form (ROLE_NAME_GLUE_SOURCES) that `declares`, what a module's api package
+ *  declares (parserDeclarations), chooses: the one that calls Dispatch's refusal where it declares
+ *  `fileUnderRoleNameRefusal`, else the one that refuses nothing. */
+export function roleNameGlue(declares: ParserDeclarations): string {
+  return ROLE_NAME_GLUE_SOURCES[declares.fileUnderRoleNameRefusal ? "declared" : "undeclared"];
+}
 
 /** The paths of the program's sources in this checkout, each form of its glue, of its docs glue
  *  and of its role-name glue among them. */
@@ -167,107 +181,6 @@ export const SOURCE_FILES = [
 const KEPT_BUILD_WAIT_MS = 900_000;
 /** How often a call that waits for another's build looks for it. */
 const KEPT_BUILD_POLL_MS = 250;
-
-/** Explicit build configuration: tool paths, homes, caches, modules, toolchain, workspace,
- *  compiler and cgo flags, architecture, Go runtime limits, HTTP proxies and trust roots.
- *  No launcher credential variable or GOAUTH authentication command is forwarded. */
-export const BUILD_ENVIRONMENT = [
-  "PATH",
-  "HOME",
-  "GOCACHE",
-  "GOPATH",
-  "GOMODCACHE",
-  "GOFLAGS",
-  "GOTMPDIR",
-  "GOMAXPROCS",
-  "GOPROXY",
-  "GOSUMDB",
-  "GONOSUMDB",
-  "GOPRIVATE",
-  "GOTOOLCHAIN",
-  "CGO_ENABLED",
-  "TMPDIR",
-  "HTTP_PROXY",
-  "HTTPS_PROXY",
-  "NO_PROXY",
-  "http_proxy",
-  "https_proxy",
-  "no_proxy",
-  "SSL_CERT_FILE",
-  "SSL_CERT_DIR",
-  "GONOPROXY",
-  "GOINSECURE",
-  "GOENV",
-  "GOWORK",
-  "XDG_CACHE_HOME",
-  "XDG_CONFIG_HOME",
-  "GOMEMLIMIT",
-  "GOGC",
-  "CC",
-  "CXX",
-  "FC",
-  "AR",
-  "PKG_CONFIG",
-  "CGO_CFLAGS",
-  "CGO_CFLAGS_ALLOW",
-  "CGO_CFLAGS_DISALLOW",
-  "CGO_CPPFLAGS",
-  "CGO_CPPFLAGS_ALLOW",
-  "CGO_CPPFLAGS_DISALLOW",
-  "CGO_CXXFLAGS",
-  "CGO_CXXFLAGS_ALLOW",
-  "CGO_CXXFLAGS_DISALLOW",
-  "CGO_FFLAGS",
-  "CGO_FFLAGS_ALLOW",
-  "CGO_FFLAGS_DISALLOW",
-  "CGO_LDFLAGS",
-  "CGO_LDFLAGS_ALLOW",
-  "CGO_LDFLAGS_DISALLOW",
-  "GCCGO",
-  "GCCGOTOOLDIR",
-  "GO111MODULE",
-  "GOARCH",
-  "GOOS",
-  "GOROOT",
-  "GOCACHEPROG",
-  "GODEBUG",
-  "GOEXPERIMENT",
-  "GOFIPS140",
-  "GO_EXTLINK_ENABLED",
-  "GOVCS",
-  "GIT_ALLOW_PROTOCOL",
-  "GO386",
-  "GOAMD64",
-  "GOARM",
-  "GOARM64",
-  "GOMIPS",
-  "GOMIPS64",
-  "GOPPC64",
-  "GORISCV64",
-  "GOWASM",
-  "TMP",
-  "TEMP",
-  "APPDATA",
-  "LOCALAPPDATA",
-  "USERPROFILE",
-  "SystemRoot",
-];
-
-/** The variables of the caller's environment the program runs with: `PATH` alone. It reads none:
- *  dispatch-blocks.go reads its arguments and stdin, and the packages it links read a variable
- *  only on the way of a call it never makes (a bus's connection, a credential's lookup), so no
- *  credential of the launcher's reaches it. */
-const PROGRAM_ENVIRONMENT = ["PATH"];
-
-/** Each of `names` that the caller's environment sets, with its value. */
-function environmentOf(names: readonly string[]): Record<string, string> {
-  return Object.fromEntries(
-    names.flatMap((name) => {
-      const value = process.env[name];
-      return value === undefined ? [] : [[name, value]];
-    })
-  );
-}
 
 /** A typed block's attribute as Dispatch's blocks read lists it (model.BlockAttributeValue): its
  *  name, its value unescaped and unquoted, and the kind the block schema declares it. */
@@ -384,6 +297,8 @@ const Positioned = z.strictObject({ position: AnchorPosition });
 const EditOps = z.strictObject({ ops: z.array(z.string()).default([]) });
 /** An answer that refuses nothing: a body its route reads, or an upload no role name refuses. */
 const Read = z.strictObject({});
+/** The role a document takes at a slug, absent where it takes none. */
+const DocumentRole = z.strictObject({ role: z.string().optional() });
 /** An edit's answer: the text it leaves and what the edit route reports of it. */
 const Edited = z.strictObject({
   text: ParsedText,
@@ -493,31 +408,38 @@ export function docsGlueForm(module: string, commit: string): ParserDocsGlue {
   return form;
 }
 
-/** The checks the api package of `module`, a checkout's envoy module, declares, read from its Go
- *  files and never from a test's: Dispatch's refusal of a file under a role document's name
+/** storeArtifact's statement that makes a file or an image at a role's slug that role's document,
+ *  by a Markdown upload over it (api/artifacts.go): no function of Dispatch's holds that
+ *  conversion, so its statement is what a read of the api package finds it by. */
+const ROLE_FILE_CONVERSION = /update artifacts set kind = 'doc', role = /;
+
+/** What the api package of `module`, a checkout's envoy module, declares, read from its Go files
+ *  and never from a test's: Dispatch's refusal of a file under a role document's name
  *  (`fileUnderRoleNameRefusal`), which chooses the role-name glue's form (ROLE_NAME_GLUE_SOURCES),
- *  and its check of who writes an issue's spec (`refuseSpecWriter`). */
+ *  its check of who writes an issue's spec (`refuseSpecWriter`), and its conversion of a file or
+ *  an image at a role's slug into that role's document (ROLE_FILE_CONVERSION). */
 export function parserDeclarations(module: string): ParserDeclarations {
   const sources = goSources(path.join(module, "internal", "dispatch", "api"));
   return {
     fileUnderRoleNameRefusal: declaresFunction(sources, "fileUnderRoleNameRefusal"),
     specWriter: declaresFunction(sources, "refuseSpecWriter"),
+    roleFileConversion: sources.some((source) => ROLE_FILE_CONVERSION.test(source)),
   };
 }
 
 /**
  * Builds dispatch-blocks.go in `module`, a checkout's envoy module at `commit`, into `binary`,
- * stamped with that commit and with the checks the module's api package declares
- * (parserDeclarations), with the form of its glue that calls `writeHandlerError` as the module
- * declares it (glueForm), the form of its docs glue that matches what the module's docs package
- * declares (docsGlueForm) and the form of its role-name glue those declarations choose
- * (ROLE_NAME_GLUE_SOURCES), which the program names (`dispatch-blocks built` prints the commit,
- * the two forms and the declarations, all four), with its overlay file beside it until the build
- * ends, and answers the parser it is. `-trimpath` keeps the checkout's path out of the build, so
- * Go's cache serves a build of the same sources in another checkout. A module that matches no one
- * form of the glue or the docs glue throws as glueForm and docsGlueForm do, and one the program
- * does not build against with the forms it takes throws, naming the forms and the build's error: a
- * rig error, never a fall back to another parser or another form.
+ * stamped with that commit and with what the module's api package declares (parserDeclarations),
+ * with the form of its glue that calls `writeHandlerError` as the module declares it (glueForm),
+ * the form of its docs glue that matches what the module's docs package declares (docsGlueForm)
+ * and the form of its role-name glue those declarations choose (ROLE_NAME_GLUE_SOURCES); the
+ * program names the commit, the two glues' forms and the declarations (`dispatch-blocks built`),
+ * and the role-name glue's form follows from the declarations. Its overlay file stands beside it
+ * until the build ends, and it answers the parser it is. `-trimpath` keeps the checkout's path out
+ * of the build, so Go's cache serves a build of the same sources in another checkout. A module that
+ * matches no one form of the glue or the docs glue throws as glueForm and docsGlueForm do, and one
+ * the program does not build against with the forms it takes throws, naming the forms and the
+ * build's error: a rig error, never a fall back to another parser or another form.
  */
 export function buildDispatchBlocks(
   module: string,
@@ -537,13 +459,7 @@ export function buildDispatchBlocks(
       path.join(module, DOCS_GLUE_PLACED),
       path.join(import.meta.dir, DOCS_GLUE_SOURCES[docsGlue].source),
     ],
-    [
-      path.join(module, ROLE_NAME_GLUE_PLACED),
-      path.join(
-        import.meta.dir,
-        ROLE_NAME_GLUE_SOURCES[declares.fileUnderRoleNameRefusal ? "declared" : "undeclared"]
-      ),
-    ],
+    [path.join(module, ROLE_NAME_GLUE_PLACED), path.join(import.meta.dir, roleNameGlue(declares))],
   ]);
   const result = withGoOverlay(
     replace,
@@ -554,7 +470,10 @@ export function buildDispatchBlocks(
         "-trimpath",
         "-buildvcs=false",
         "-ldflags",
-        `-X main.builtFrom=${commit} -X main.fileUnderRoleNameRefusal=${declares.fileUnderRoleNameRefusal} -X main.specWriter=${declares.specWriter}`,
+        [
+          `-X main.builtFrom=${commit}`,
+          ...Object.entries(declares).map(([name, declared]) => `-X main.${name}=${declared}`),
+        ].join(" "),
       ];
       return Bun.spawnSync(
         ["go", "-C", module, "build", ...flags, "-o", binary, "./cmd/dispatch-blocks"],
@@ -577,7 +496,7 @@ export function buildDispatchBlocks(
 }
 
 /** What `dispatch-blocks built` prints: the commit the program was built from, the form of its
- *  glue, the form of its docs glue and the checks the module's api package declares. */
+ *  glue, the form of its docs glue and what the module's api package declares. */
 const Built = z.strictObject({
   commit: commitId,
   glue: parserGlue,
@@ -632,16 +551,16 @@ function keptBuild(directory: string, commit: string): string {
  * waits for the build meanwhile, at most `waitMs`, then throws naming the lock and its holder; a
  * lock whose holder is gone, a call on this host whose process no longer runs (the run's bound
  * reached during a build, an OOM kill), it takes over at once (`clearGoneHolder`). The lock names
- * its holder rather than being bounded by an age because a build has no bound of its own (one
- * from an empty Go cache took 592 s, KEPT_BUILD_WAIT_MS) and a live build's lock must never be
+ * its holder rather than being bounded by an age because a build has no bound of its own (a Go
+ * build from an empty cache took 592 s, KEPT_BUILD_WAIT_MS) and a live build's lock must never be
  * taken: a dead holder's lock goes at once, a live one's never. A holder on another host, where
  * `directory` is shared with another machine, is one this host cannot see the process of, so a
  * call waits for it as long as for a live one. A build that failed is no build, and the next call
  * builds again.
  *
- * A kept build is a program every later call runs with its whole environment, so `directory` is
- * this process's user's and no other user's: it is made 0700, and one another user owns is
- * refused, as is a kept build, or the directory it stands in, that another user owns or can write
+ * A kept build is a program every later call runs, so `directory` is this process's user's and no
+ * other user's: it is made 0700, and one another user owns is refused, as is a kept build, or the
+ * directory it stands in, that another user owns or can write
  * (`refuseForeign`), naming why. A run's processes share `directory`, as they run as one user.
  */
 export function keptDispatchBlocks(
@@ -784,7 +703,7 @@ function refuseForeign(entry: string, what: string): void {
 
 /**
  * One build of dispatch-blocks.go: its program, the commit it was built from, the form of its
- * glue, the form of its docs glue and the checks its module's api package declares. It answers no
+ * glue, the form of its docs glue and what its module's api package declares. It answers no
  * read or write of blocks itself: Dispatch's parser is the build under a block schema (`under`,
  * DispatchParser), the one a case's bundle holds, so no call of the program runs under a schema
  * nobody chose.
@@ -797,7 +716,7 @@ export class DispatchBlocks {
     readonly glue: ParserGlue,
     /** The form of the docs glue the program was built with (DOCS_GLUE_SOURCES). */
     readonly docsGlue: ParserDocsGlue,
-    /** Checks the served api package declares (parserDeclarations). */
+    /** What the module's api package declares (parserDeclarations). */
     readonly declares: ParserDeclarations
   ) {}
 
@@ -889,6 +808,26 @@ export class DispatchParser {
         kind,
       })
     ).refusal;
+  }
+
+  /** The upload's refusal of a create with no content under `name`, whose minted `slug` is the
+   *  slug of the issue's `role` document: Dispatch's own createRoleNameRefusal. */
+  createRoleName(name: string, slug: string, role: string): ParserRefusal {
+    return Refused.parse(this.#call("create-role-name", { name, slug, role })).refusal;
+  }
+
+  /** The upload's refusal of a write with no content under `name`, which names `artifact`, a
+   *  document that exists: Dispatch's own blankWriteToADocumentThatExists. */
+  blankWrite(name: string, artifact: Record<string, unknown>): ParserRefusal {
+    return Refused.parse(
+      this.#call("blank-write", { name, artifact: { slug: artifact.slug, name: artifact.name } })
+    ).refusal;
+  }
+
+  /** The role a document of `kind` at `slug` on issue `key` takes, as the upload route reads it
+   *  (Dispatch's own documentRole), or undefined where it takes none. */
+  documentRole(key: string, kind: string, slug: string): string | undefined {
+    return DocumentRole.parse(this.#call("document-role", { issue: key, kind, slug })).role;
   }
 
   /** The upload's refusal of a file or an image, `kind`, it stores under `name` on issue `key`
