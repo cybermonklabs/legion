@@ -67,8 +67,6 @@ import (
 // without their owner, and the census refuses it with one difference in each direction for each
 // of the three, `census: issue_resolved REFUSED (6 difference(s))`.
 func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 3)
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
 	resolved := builds.startCurrent(t, nil)
