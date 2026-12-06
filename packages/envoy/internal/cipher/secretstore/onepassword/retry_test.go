@@ -190,4 +190,12 @@ func TestReloadJitterDoesNotSkipTheNextRetry(t *testing.T) {
 		t.Error("the value read bypassed the backoff")
 	}
 	t.Logf("offsets (ms)=%v; calls after each five-minute tick=%v; earlier value read added %d calls", offsets, calls, client.calls-before)
+	before = client.calls
+	if _, err := s.Describe(ctx, testPrefix+"not-known", secretstore.ReadOptions{}); err == nil {
+		t.Fatal("a backed-off Describe answered success")
+	}
+	if client.calls != before {
+		t.Error("Describe bypassed the backoff")
+	}
+	t.Logf("earlier Describe added %d calls", client.calls-before)
 }
