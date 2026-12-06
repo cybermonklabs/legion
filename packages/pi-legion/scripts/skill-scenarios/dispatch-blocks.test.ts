@@ -401,7 +401,10 @@ test("parserDeclarations reads each name from the api package's own Go files, ea
  *  it is given, and holds the role-name glue's form `form`, else the form its declarations choose
  *  (roleNameGlue), at the path a build places it, beside a probe that calls that form once for a
  *  new artifact and once for one the name finds. */
-function roleNameModule(declares: boolean, form?: string): string {
+function roleNameModule(
+  declares: boolean,
+  form?: (typeof ROLE_NAME_GLUE_SOURCES)[keyof typeof ROLE_NAME_GLUE_SOURCES]
+): string {
   const module = fresh();
   const write = (file: string, lines: readonly string[]) => {
     mkdirSync(path.dirname(path.join(module, file)), { recursive: true });

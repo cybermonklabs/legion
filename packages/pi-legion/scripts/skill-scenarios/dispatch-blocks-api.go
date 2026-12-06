@@ -53,14 +53,11 @@ func SkillScenariosBlankWrite(name string, artifact model.Artifact) error {
 }
 
 // SkillScenariosDocumentRole is the role a document of kind at slug on issue key takes, as the
-// upload route reads it (documentRole), or "" where it takes none: a role file's conversion
-// (storeArtifact) asks it of the held file's slug and the upload's kind. Its target names the
-// issue alone: of artifactTarget, documentRole reads IssueKey and no other member.
-func SkillScenariosDocumentRole(key, kind, slug string) string {
-	if role := documentRole(artifactTarget{IssueKey: &key}, kind, slug); role != nil {
-		return *role
-	}
-	return ""
+// upload route reads it (documentRole), or nil where it takes none: a role file's conversion and
+// the role repair of a held document (storeArtifact) ask it. Its target names the issue alone: of
+// artifactTarget, documentRole reads IssueKey and no other member.
+func SkillScenariosDocumentRole(key, kind, slug string) *string {
+	return documentRole(artifactTarget{IssueKey: &key}, kind, slug)
 }
 
 // skillScenariosMarkdownRoundTrip and skillScenariosFileRoundTrip are the server's handlers of

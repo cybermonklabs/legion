@@ -162,7 +162,9 @@ export const ROLE_NAME_GLUE_SOURCES = {
 /** The role-name glue's form (ROLE_NAME_GLUE_SOURCES) that `declares`, what a module's api package
  *  declares (parserDeclarations), chooses: the one that calls Dispatch's refusal where it declares
  *  `fileUnderRoleNameRefusal`, else the one that refuses nothing. */
-export function roleNameGlue(declares: ParserDeclarations): string {
+export function roleNameGlue(
+  declares: ParserDeclarations
+): (typeof ROLE_NAME_GLUE_SOURCES)[keyof typeof ROLE_NAME_GLUE_SOURCES] {
   return ROLE_NAME_GLUE_SOURCES[declares.fileUnderRoleNameRefusal ? "declared" : "undeclared"];
 }
 
@@ -746,6 +748,11 @@ export class DispatchBlocks {
  * (ParserRefusal).
  */
 export class DispatchParser {
+  /** Each role `documentRole` answered, by its issue, kind and slug: Dispatch's documentRole is a
+   *  pure function of those for one build, and the role repair asks it of every upload over a held
+   *  document that carries no role. A call that fails throws, and keeps nothing. */
+  readonly #roles = new Map<string, string | undefined>();
+
   constructor(
     readonly build: DispatchBlocks,
     readonly schema: BlockSchemaFile
@@ -827,7 +834,13 @@ export class DispatchParser {
   /** The role a document of `kind` at `slug` on issue `key` takes, as the upload route reads it
    *  (Dispatch's own documentRole), or undefined where it takes none. */
   documentRole(key: string, kind: string, slug: string): string | undefined {
-    return DocumentRole.parse(this.#call("document-role", { issue: key, kind, slug })).role;
+    const asked = JSON.stringify([key, kind, slug]);
+    if (!this.#roles.has(asked))
+      this.#roles.set(
+        asked,
+        DocumentRole.parse(this.#call("document-role", { issue: key, kind, slug })).role
+      );
+    return this.#roles.get(asked);
   }
 
   /** The upload's refusal of a file or an image, `kind`, it stores under `name` on issue `key`

@@ -490,10 +490,7 @@ func blankWrite(req request) (answer, error) {
 }
 
 func documentRole(req request) (answer, error) {
-	if role := api.SkillScenariosDocumentRole(req.Issue, req.Kind, req.Slug); role != "" {
-		return answer{Role: &role}, nil
-	}
-	return answer{}, nil
+	return answer{Role: api.SkillScenariosDocumentRole(req.Issue, req.Kind, req.Slug)}, nil
 }
 
 func roleName(req request) (answer, error) {

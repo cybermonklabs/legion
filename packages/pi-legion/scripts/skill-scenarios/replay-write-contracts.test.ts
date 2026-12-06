@@ -493,6 +493,9 @@ test("events do not invent ownership, issue-level asks or a partial document", a
   expect(partial.status).toBe(404);
 });
 
+/** The issue's plan document as a capture lists it, which plays the plan by its slug. */
+const planDocument = { ...artifact, id: "plan", primary: false, name: "plan.md", slug: "plan-md" };
+
 for (const role of ["plan", "verification", "decisions"] as const) {
   const roleDocument = {
     ...artifact,
@@ -767,13 +770,7 @@ for (const [fileRefusal, specWriter] of [
 ]) {
   test(`uploads and spec-writer marks follow the declarations handed to the parser ${fileRefusal}/${specWriter}`, async () => {
     const declared = declaring({ fileUnderRoleNameRefusal: fileRefusal, specWriter });
-    const roleDocument = {
-      ...artifact,
-      id: "plan",
-      primary: false,
-      name: "plan.md",
-      slug: "plan-md",
-    };
+    const roleDocument = planDocument;
     for (const held of [false, true]) {
       const writes = new ReplayWrites(
         reads({ artifacts: held ? [artifact, roleDocument] : [artifact] }),
@@ -824,12 +821,12 @@ for (const [fileRefusal, specWriter] of [
 
 /** A file an earlier upload stored at the slug of the issue's `role` document, as a capture
  *  lists it: no role of its own, and one version. */
-function roleFile(role: "plan" | "verification", name = `${role}.md`) {
+function roleFile(role: "plan" | "verification") {
   return {
     ...artifact,
     id: `${role}-file`,
     primary: false,
-    name,
+    name: `${role}.md`,
     slug: `${role}-md`,
     kind: "file",
     versions: [
@@ -892,13 +889,6 @@ for (const role of ["plan", "verification"] as const) {
 // same declaration converts.
 test("every other change of kind stays refused where the parser declares the conversion", async () => {
   const notes = { ...roleFile("plan"), id: "notes-file", name: "notes.bin", slug: "notes-bin" };
-  const planDocument = {
-    ...artifact,
-    id: "plan",
-    primary: false,
-    name: "plan.md",
-    slug: "plan-md",
-  };
   const blank = { name: "plan.md", actor };
   for (const [held, input] of [
     [notes, upload(false, notes.name)],

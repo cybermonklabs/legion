@@ -276,7 +276,7 @@ export type ParserDeclarations = z.infer<typeof ParserDeclarations>;
 /** What a run's record names of its case's Dispatch parser: the commit it was built from
  * (dispatch-blocks.ts), the one production Dispatch served at the case's time where the case's
  * world names it (`world.served`), else the case's own, the form of its glue (parserGlue), the
- * form of its docs glue (parserDocsGlue) and the checks that commit declares
+ * form of its docs glue (parserDocsGlue) and what that commit's api package declares
  * (ParserDeclarations). */
 export const ParserBuilt = z.strictObject({
   parser: commitId,
@@ -305,8 +305,8 @@ export type ParserBuilt = z.infer<typeof ParserBuilt>;
  * name a `dispatchRefusal`, DispatchCodeRefusedWrite), in log order; `commit`, the case's commit,
  * and `parser`, the commit the case's parser was built from (dispatch-blocks.ts), the one
  * production Dispatch served at the turn's start, with `glue`, the form of the glue it was built
- * with (parserGlue), `docsGlue`, the form of its docs glue (parserDocsGlue), and `declares`, the
- * checks that commit declares (ParserDeclarations), as the run's case.json names each;
+ * with (parserGlue), `docsGlue`, the form of its docs glue (parserDocsGlue), and `declares`, what
+ * that commit's api package declares (ParserDeclarations), as the run's case.json names each;
  * `ownerTextReads`, each
  * read of the arm's texts in the case's checkout (owner-cases.ts OWNER_TEXTS) that a tool call of
  * the run made, each once in the order first made: a path of one of them that it named, or the
