@@ -1155,7 +1155,7 @@ export interface Refusal {
   /** Text the model streamed before the refusal, committed by the time it came. The host sends a
    * refusal that follows no output to the same model up to two more times and then walks its own
    * fallback chain, and ends the turn where it is for one that follows text
-   * (`coding-agent/src/session/turn-recovery.ts:2173-2207` and `:3535-3545` at the pinned tag:
+   * (`coding-agent/src/session/turn-recovery.ts:2190-2224` and `:3562-3572` at the pinned tag:
    * committed text is replay-unsafe), so this is the one thing that decides which of the two
    * walks a case proves. */
   readonly text?: string;
@@ -1502,10 +1502,13 @@ export interface LegionPaneOptions {
   /**
    * Flags omp starts with in every life, after the harness's own (`spawnRpc`'s) and before a
    * resume's `--resume <session>`: what the daemon adds to a launch, such as
-   * `--append-system-prompt <file>`, or a `--model <selector>` that names a selection no model
-   * role can, such as an aggregator's `@upstream` pin (a configured role resolves within
-   * `enabledModels` to the model of its provider and id, `main.ts:1812-1830` of Oh My Pi at the
-   * pinned tag). A life `resume` names flags for (`PaneLife.args`) starts with those instead.
+   * `--append-system-prompt <file>`, or a `--model <selector>` that names a selection the
+   * profile's model roles do not, such as an aggregator's `@upstream` pin. A configured role
+   * resolves within `enabledModels`, is held to that scope by its provider and id, and starts the
+   * session on the role's own model, its `@upstream` pin included (`main.ts:1830-1851` of Oh My
+   * Pi at the pinned tag); the build `18.18.6-sami.20261204-164134` started such a role on the
+   * scoped model, without the pin. A life `resume` names flags for (`PaneLife.args`) starts with
+   * those instead.
    */
   readonly args?: readonly string[];
   /**
