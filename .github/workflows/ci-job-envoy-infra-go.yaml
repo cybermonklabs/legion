@@ -96,7 +96,7 @@ jobs:
             packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/testpg/testpg.go Image
       - name: Live tests of envoy-infra against nats-server (natslive)
-        # why: ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
+        # why: ci-job-envoy-infra-go.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
         run: scripts/natslive.sh ./core ./seed ./gcp
         working-directory: packages/envoy/infra
       # Keep each Go run's test2json events, including on failure.

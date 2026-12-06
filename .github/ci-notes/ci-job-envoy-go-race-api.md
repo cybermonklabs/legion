@@ -1,7 +1,7 @@
+# Notes for the envoy-go-race-api job's steps
+
 [References in passages copied from ci.md: “this file” / “this workflow” → ci.yaml](ci.md#notes-for-the-ci-router-and-its-filters)
 [Source context for “The race lane: what it runs, why it is three jobs, and what is not in it” copied from ci.md](ci.md#the-race-lane-what-it-runs-why-it-is-three-jobs-and-what-is-not-in-it)
-
-# Notes for the envoy-go-race-api job's steps
 
 The derivations and the history of `.github/workflows/ci-job-envoy-go-race-api.yaml`, which points
 into this file. Each `# why:` line of that workflow names the section below that holds the

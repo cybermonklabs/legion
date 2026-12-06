@@ -59,9 +59,6 @@ No browser row compiles a Go test file, so a change to one of the packages above
 that touches only its tests starts no preview. The changes job's some-with-excludes
 quantifier reads a `!` pattern per changed file.
 
-The sections from here on are `.github/workflows/ci.yaml`'s own, the router's, in the order
-their comment blocks stood in it.
-
 ## The jobs outside ci-ok's accounting
 `dispatch-references` runs a slice of the browser suite on
 a pull request for feedback alone: the merge queue's full lane gates every row of it already,

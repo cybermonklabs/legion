@@ -45,7 +45,7 @@ this head runs them, to the frozen shell script's verdicts case for case
 (.github/scripts/check-private-names-port.test.sh). It left the test job in
 dispatch://INFRA-1413: the harness builds ./cmd/legion, so that job's filter had to name the
 whole closure of that build, and a change to any package of the daemon ran thirty-odd shell
-harnesses and the Bun suites of scripts/ that could not see it. Fail-open with typecheck,
-test, daemon-go and plugin-pack, for the reason ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken gives, and as this step
+harnesses and the Bun suites of scripts/ that could not see it. Fail-open with the other
+callers whose conditions contain `needs.changes.result != 'success' ||`, for the reason ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken gives, and as this step
 ran while it was one of the test job's.
 

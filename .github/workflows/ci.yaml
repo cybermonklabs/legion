@@ -158,7 +158,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: .github/scripts/cancel-started-act.sh
 
-  # why: ci.md#the-jobs-outside-ci-oks-accounting
+  # why: ci-job-changelog-fragments.md#the-jobs-outside-ci-oks-accounting
   changelog-fragments:  # ci-ok: outside its accounting
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04-arm
@@ -680,7 +680,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
+  # why: ci-job-envoy-infra-build.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
   envoy-infra-build:
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').envoy_infra_build && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').envoy_infra_build) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -694,7 +694,7 @@ jobs:
       job: envoy-infra-build
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
+  # why: ci-job-envoy-infra-go.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
   envoy-infra-go:
     needs: changes
     # why: ci.md#what-the-changes-job-selects-and-the-two-terms-each-job-carries

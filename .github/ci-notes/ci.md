@@ -209,12 +209,15 @@ another that does not exist. Each job carries a gate of its own in
 Each job holds its steps in a called file of its own, which this list names beside
 ci.yaml, where both jobs keep their gate.
 
+The sections from here on are `.github/workflows/ci.yaml`'s own, the router's, in the order
+their comment blocks stood in it.
+
 ## The router: every check a pull request or the merge queue runs
 
 `lint` and `priority-conflicts` run on every change.
 Callers whose conditions contain `needs.changes.result != 'success' ||` also run when `changes` fails.
 A pull request runs the fast jobs its paths select, and the merge queue runs the jobs its generator selects against the queue's base.
-Pull-request-only jobs (`dispatch-browser-pr`, `dispatch-references` and `worker-image`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+Pull-request-only jobs (those whose `if:` is `github.event_name == 'pull_request'`, alone or before `&&`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
 alone, and runs that job on the daily run under the name `private-names (schedule)`
@@ -391,6 +394,12 @@ ubuntu-24.04, each a reason of its own machine and not of the job's code:
     docs (Playwright's Chromium on the runner's own libraries);
   * an image of this repository built for linux/amd64: worker-image, browser-image, and
     envoy-smoke;
+  * envoy-go-build, whose pack step builds the release's listener archives with no
+    CGO_ENABLED, as release-envoy-listener.yaml does on ubuntu-24.04: Go's default turns cgo on
+    for a native build and off for a cross build, so only an x86_64 runner builds the release's
+    own pair (ci-job-envoy-go-build.yaml says what the arm64 runner built instead);
+  * envoy-go-checks, whose script tests drive this image's own Compose plugin and its en_US.UTF-8
+    locale, which the job generates only where the image lacks it, and have run on no other image;
   * tool-fallback, which is the x86_64 half of the tool proof; tool-fallback-arm is its arm64
     half.
 Every Go cache family carries the runner's architecture in its key, as the paragraph above
@@ -1380,13 +1389,9 @@ A job that started anyway ends the verdict red as well, naming the job.
 `.github/scripts/check-workflow-files.sh` limits each workflow to 46 unique reusable workflows, including indirect calls, below GitHub's limit of 50.
 `large-pr-lanes.yaml` calls `ci.yaml` and counts one more workflow than it does, so `ci.yaml` can call at most 45.
 `ci.yaml` already calls 45, so a new job must use a workflow `ci.yaml` already calls or put its steps in `ci.yaml`.
-test and tooling-checks call ci-job-test.yaml,
-pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
-call ci-job-envoy-infra-go.yaml,
-envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
-ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
+Some called workflow files are named in the `uses:` of exactly two ci.yaml jobs: envoy-e2e-local and envoy-refill, for example, which build the same listener and natsd, both call ci-job-envoy-e2e-local.yaml.
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
-`if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
+`if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job but `changes` ends with the
 ci-ok-report step under its own id. A call runs the one job named for its caller, and the other
 reads `skipped` under it.
 
@@ -1620,46 +1625,12 @@ to one area's code can run that area's legs:
   (`.github/go-legs/packages/envoy/internal/dispatch/store.yaml`), the last of which also runs the
   forced-order steps.
 
-envoy-go-alone runs the rows whose assertion is a bound on how long something takes, on a runner
-nothing else loads, since beside a leg's other packages such a row measures the load as much as the
-product. Two kinds, each built from a list in `.github/scripts/ci_job_reads.py`, which the steps'
-texts and the legs' `-skip` are both built from:
-
-- the unit packages' rows whose bound, measured from the test's own clock, is under twice its
-  slowest reading (`UNIT_ALONE_TESTS`, forty-five tests in twelve packages, by the rule of
-  dispatch://INFRA-1075 that #2733 applied over its paired runs), one package and one test at a
-  time (`-parallel 1`); the legs skip each by its name, which `hold_unit_alone_tests` holds to one
-  package of the module. Each line of the step "Test the rows whose bound is on time, alone" is
-  its package's own `-run`, built from that list, so a row added there and missing from the step
-  fails the ci-filters job naming the step;
-- the rows of the plain run the race build cannot make that a load on the runner can fail
-  (`RACE_IMPOSSIBLE_ALONE_*`): every xid window test, which judges the statement-free gaps of a
-  window against a bound; the xid rig's own tests, which read the thread clocks those gaps come
-  from; the API's 200 ms bound on the issue list; and the auth service's restart storm, whose five
-  hundred connections must all be admitted within the callout's deadline. The documents package's
-  line runs under Go's cleanup detector and with `-v`, as its line in envoy-go-race-impossible
-  does, and each line's `-run` is derived from the race lane's packages and their files'
-  `//go:build !race` and `raceEnabled`, as that step's are.
-
-It pulls no test image ([ci-job-envoy-go.md](ci-job-envoy-go.md#why-envoy-go-alone-pulls-no-test-image)).
-
 Measured with these legs on their own ubuntu-24.04-arm runners, each with its job's setup
 (throwaway run 45676312472): the unit legs took 607, 532, 398, 413 and 233 s as jobs, setup 76-90 s
 each; the race legs, with the listener whole in one, 1,057, 577, 671 and 362 s, before the
 forced-order steps' minute in the last. cmd/listener ran 902 s alone, 226 serial tests summing
 781 s and 698 parallel ones 824 s at its -parallel 8, so its tests are split in two groups,
 modelled at 442 s each.
-
-The Dispatch store and delivery then shared a leg, and the store set the job's time: in the 12
-green merge groups of 2026-11-27 10:48Z-16:49Z that leg was the longest of the five every time,
-639-715 s as a job, the store's package 583-654 s and delivery's 511-537 s beside it. Both
-packages spend most of that in their serial tests, which wait rather than compute: in throwaway
-run 46045787549 (main 45c293ad, vmstat every 2 s and each test process's CPU time) the store's
-serial tests took 362 s of its 630 s with its process using 0.38 of a core, and delivery's 459 s
-of its 530 s at 0.09 of a core; the listener's legs and the bus's are the same shape, their
-serial tests at 0.03-0.11 of a core. Serial tests of one package cannot run beside each other, so
-the store's are split in two groups, each a leg of its own, and delivery moves beside the NATS
-auth service, whose leg was idle as well.
 
 The rules the legs keep are the daemon's
 ([ci-job-daemon-go.md](ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs)): each package
@@ -1759,32 +1730,7 @@ its own go.work binds it and packages/envoy, so Pulumi's requirements never move
 the Envoy binaries and the daemon build with, and every go command of ci-job-envoy-infra-go.yaml runs in that
 workspace. Two jobs call that file
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
-envoy-infra-go runs the natslive files against real
-nats-server and Postgres, on testnats.Image, testnats.HubImage and testpg.Image, pulled first
-for the reason .github/actions/pull-test-images gives: a slow suite (14.0 minutes at the 90th
-percentile as the one job it was), held back behind its caller's `envoy_infra_go` selection
-(.github/ci-notes/ci.md#requesting-a-held-back-slow-suite-on-a-pull-request). That step runs only
-the tests the tag adds, one call per package: envoy-infra-build's "Unit test envoy-infra" step
-runs every untagged test of core, seed and gcp, so each call takes its -run from
-.github/scripts/go-tagged-tests.sh, which reads the names off the source at run time, and
-the TAG_RUNS entry of .github/ci-gates/envoy-infra-go.py holds envoy-infra-build's filter to every
-file the natslive step reads, so a change that starts the tagged run starts the untagged one with
-it. The step runs
-packages/envoy/infra/scripts/natslive.sh with those three packages as its arguments, and it runs
-them at once: each waits on real servers rather than computing (core 0.44 of one core, gcp 0.66
-of one, of the runner's four), so in series they took 239, 1 and 400 seconds with three cores
-idle (run 45950904157, job 140346269806), and together the step took 291 (run 45994063273, job
-140489290342, whose packages were 256, 2.5 and 268 seconds). Every
-pattern is read before any run starts, so a refused list fails the step with no run to orphan;
-each run's output is printed whole under its own heading as that run ends, and the script fails
-naming each package that failed. Each go test's -timeout is 25m, which fires before the runner
-cancels this job at its 32 minutes, so a hung test prints the dump that names it. A script and
-not a run: block, because what a script runs cannot be read line by line: one reading of it is
-pinned by its SHA-256 in audited_scripts.AUDITED_SCRIPTS, as envoy-infra-build's race-unit.sh is,
-and both go-test-step-expansion.py and check-ci-filters.sh's TAG_RUNS rule read the step through
-that one reading. The gcp natslive tests pull no image: they install helm,
-nats-server, the config reloader and the exporter with go install, at the versions the clustered
-hub runs, and render the bundled chart from the path in the hub's registration.
+
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 
 The race lane: delivery (its intake handler reads the routing settings the poll loop

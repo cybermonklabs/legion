@@ -107,7 +107,7 @@ AUDITED_SCRIPTS = {
     "packages/envoy/infra/scripts/natslive.sh": AuditedScript(
         module="packages/envoy/infra",
         commands={},
-        sha256="df97eb8affaed1e18bf1f94b9be30917d479c27f92f6f4566d759f1274fc2781",
+        sha256="133fde13cb3e077a84c5ef424e7d853c647ab4bc3f69a731f4a7c7289ea59fb8",
     ),
 }
 

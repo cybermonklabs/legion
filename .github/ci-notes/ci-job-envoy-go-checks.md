@@ -1,9 +1,8 @@
 # Notes for the envoy-go-checks job's steps
 
 [References in passages copied from ci.md: “this file” / “this workflow” → ci.yaml](ci.md#notes-for-the-ci-router-and-its-filters)
-[Source context for “The router: every check a pull request or the merge queue runs” copied from ci.md](ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs)
 [Source context for “The harness pool” copied from ci.md](ci.md#the-harness-pool)
-[Source context for “The CPU time of each envoy-go test binary” copied from ci.md](ci-job-envoy-go.md#the-cpu-time-of-each-envoy-go-test-binary)
+[Source context for “The CPU time of each envoy-go test binary” copied from ci-job-envoy-go.md](ci-job-envoy-go.md#the-cpu-time-of-each-envoy-go-test-binary)
 
 The derivations and the history of the `envoy-go-checks` job in `.github/workflows/ci.yaml` are recorded here.
 Each `# why:` line that points here names the section explaining its job or step.
@@ -17,10 +16,6 @@ the scripts, fixtures and compose files beside it, so the filter names that tree
 workspace install the job's Bun step reads and .github/actions/install-helm, the helm the
 cluster suite's render of nats.yaml runs. No step's `run:` starts a go command, so the
 workspace's module files are not on it.
-
-## The router: every check a pull request or the merge queue runs
-  * envoy-go-checks, whose script tests drive this image's own Compose plugin and its en_US.UTF-8
-    locale, which the job generates only where the image lacks it, and have run on no other image;
 
 ## The harness pool
 In envoy-go-checks they are queued right after the Go cache restore and the helm install

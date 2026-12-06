@@ -1,7 +1,6 @@
 # Notes for the envoy-go-build job's steps
 
 [References in passages copied from ci.md: “this file” / “this workflow” → ci.yaml](ci.md#notes-for-the-ci-router-and-its-filters)
-[Source context for “The router: every check a pull request or the merge queue runs” copied from ci.md](ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs)
 
 The derivations and the history of the `envoy-go-build` job in `.github/workflows/ci.yaml` are recorded here.
 Each `# why:` line that points here names the section explaining its job or step.
@@ -63,12 +62,6 @@ Those two steps judge the files at the actions' default paths,
 .dispatch/architecture and .dispatch/spec. The pattern names .dispatch whole:
 main holds no spec file yet, and check-ci-filters.sh refuses a pattern that
 matches no file (its rule 9).
-
-## The router: every check a pull request or the merge queue runs
-  * envoy-go-build, whose pack step builds the release's listener archives with no
-    CGO_ENABLED, as release-envoy-listener.yaml does on ubuntu-24.04: Go's default turns cgo on
-    for a native build and off for a cross build, so only an x86_64 runner builds the release's
-    own pair (ci-job-envoy-go-build.yaml says what the arm64 runner built instead);
 
 ## Why envoy-go's build and checks come back on every push
 

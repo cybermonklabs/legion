@@ -8,7 +8,7 @@ A value's own arithmetic stays beside the value.
 
 ## The router: every check a pull request or the merge queue runs
 pr-title, another check that ruleset requires, is
-the `pr-title` job at the end of this file, in the same shape and for the same reason: it runs
+the `pr-title` job of this file, in the same shape and for the same reason: it runs
 check-pr-text.sh on a pull request that is not a draft and on the merge queue's group, the two
 events this workflow runs that carry a pull request's text, and its own check run is the report,
 so it posts nothing. pr-title.yaml carries that same check when the pull request is edited, the

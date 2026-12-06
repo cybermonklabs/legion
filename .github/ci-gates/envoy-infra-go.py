@@ -15,7 +15,7 @@ AUDITED_COMMANDS = {
 # the pin below holds the step's packages as it held them when the step ran them itself; the
 # script's own text is pinned by its SHA-256 in audited_scripts.AUDITED_SCRIPTS, and both readers
 # of what this step runs take that entry's reading
-# (.github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests).
+# (.github/ci-notes/ci-job-envoy-infra-go.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests).
 INFRA_NATSLIVE_STEP = "Live tests of envoy-infra against nats-server (natslive)"
 INFRA_NATSLIVE_PACKAGES = ["./core", "./seed", "./gcp"]
 INFRA_NATSLIVE_SCRIPT = f"scripts/natslive.sh {' '.join(INFRA_NATSLIVE_PACKAGES)}"

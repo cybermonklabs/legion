@@ -21,7 +21,7 @@
 # .github/scripts/audited_scripts.py's AUDITED_SCRIPTS holds a person's reading of this file,
 # pinned by its SHA-256, and .github/scripts/ci_job_reads.py pins the step to this script and the
 # packages it passes. Why the packages run at once, with the measurements:
-# .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
+# .github/ci-notes/ci-job-envoy-infra-go.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
 set -euo pipefail
 
 if [ "$#" -eq 0 ]; then
