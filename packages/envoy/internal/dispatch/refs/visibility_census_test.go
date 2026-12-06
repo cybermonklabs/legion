@@ -275,8 +275,10 @@ var readsWithoutAViewer = map[string]string{
 	"ReadBlockIndex":     serverWork + " - a version write's read phase reads the document's block index it plans against",
 	"ReadIndexedVersion": serverWork + " - a version write's read phase reads the document's address and the version's writer",
 	"ReadItemIndex":      serverWork + " - a write's read phase reads the item's block index it plans against",
-	"RecordExcerpts":     serverWork,
-	"RemovedBlockNode":   nodeDetail,
+	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
+		"of the map for its reader put there",
+	"RecordExcerpts":   serverWork,
+	"RemovedBlockNode": nodeDetail,
 	"RemovedDocumentBlocks": serverWork + " - the test hook's removal reads the store's statement of the document's blocks " +
 		"to state each block gone and retract each link out of it",
 	"ScopeSources": serverWork,
@@ -602,9 +604,21 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			})
 		}
 	})
+	// QuestionMap reads a document's own map; the copies it leaves pending are read by
+	// QuestionMapCopies, here over one copy of an ask, the statement it sends for one.
 	family("QuestionMap", func(recorder *recordingQueryer, record recordCall) {
 		record("QuestionMap", "QuestionMap of a document", func() error {
-			_, err := QuestionMap(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")
+			_, err := QuestionMap(ctx, recorder, who, "00000000-0000-4000-8000-000000000001", NewQuestionBlocksCache())
+			return err
+		})
+	})
+	family("QuestionMapCopies", func(recorder *recordingQueryer, record recordCall) {
+		record("QuestionMapCopies", "QuestionMapCopies of a map holding one copy", func() error {
+			_, err := QuestionMapCopies(ctx, recorder, who, QuestionMapMeta{
+				Questions:     map[string]text.Ref{},
+				document:      "00000000-0000-4000-8000-000000000001",
+				pendingCopies: []pendingCopy{{ask: "00000000-0000-4000-8000-000000000003", blocks: []string{"b1"}}},
+			})
 			return err
 		})
 	})
