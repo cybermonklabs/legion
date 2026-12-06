@@ -333,8 +333,9 @@ func (c Counts) Lines() []string {
 	return lines
 }
 
-// ServerBuild is the build the server at url says it is (/healthz's commit), which its Legion facts
-// consumer records against the project it reads whole.
+// ServerBuild is the build the server at url says it is (/healthz's commit), which its consumers
+// record against what they write: the Legion facts consumer against the project it reads whole,
+// and the eval refresher against every day row and figure it writes.
 func ServerBuild(ctx context.Context, url string) (string, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/healthz", nil)
 	if err != nil {

@@ -101,7 +101,7 @@ func drop(t *testing.T, database *store.Store, tables ...string) {
 // build named it is refused as this head's mode refuses one, before it writes a row.
 func TestTheBaseModeLoadsABaseOfEveryDerivedTableInThisHeadsMode(t *testing.T) {
 	database := storetest.Open(t)
-	if _, _, err := load(t, database, small(true, "")); err == nil || !strings.Contains(err.Error(), "build") {
+	if _, _, err := load(t, database, small(true, "")); err == nil || !strings.Contains(err.Error(), "name the build") {
 		t.Fatalf("-base with no build named into a base of every derived table answered %v, want the refusal that asks for the build", err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `insert into eval_rebuild_moved (rebuild_id, project_key, eval_id, day)

@@ -717,12 +717,12 @@ func (c *headChecks) fallback(measured []measuredCase, catalog map[int64]bool) {
 // served read meets after a boot that gave up its fold (fallback). Each read
 // of the paint is compared with the paint's own read of the stored figures; each read one window
 // back (pastCase) with the same read made first, with no mark, from the stored figures, its line
-// named with -past. The first paint is folded as the server's build (serverBuild), as the server's
-// own refresher would fold it. A project that publishes another default, or a move that names no
-// eval of the cut, fails beside the first mark, which then states no read.
+// named with -past. The first paint is folded as the server's build (legionbench.ServerBuild), as
+// the server's own refresher would fold it. A project that publishes another default, or a move
+// that names no eval of the cut, fails beside the first mark, which then states no read.
 func (c *headChecks) staleReads(ctx context.Context, measured []measuredCase, catalog map[int64]bool) {
 	repo := legionbench.Repos[0]
-	build, err := serverBuild(ctx, c.o.url)
+	build, err := legionbench.ServerBuild(ctx, c.o.url)
 	if err != nil {
 		c.r.fail("k16 fallback: read the server's build, which the first paint is folded as: %v", err)
 		return
@@ -1528,7 +1528,7 @@ func (c *headChecks) holdWrite(ctx context.Context, catalog map[int64]bool, writ
 	mergedAfter := time.Since(released)
 	merge.close(ctx, c.pool, released.Add(mergedAfter))
 	c.r.result("%s", cacheWindowLine(fmt.Sprintf("write=held-%s phase=merge", write.name), "write", merge))
-	build, err := serverBuild(ctx, c.o.url)
+	build, err := legionbench.ServerBuild(ctx, c.o.url)
 	if err != nil {
 		c.r.fail("k16 held write=%s: read the server's build, which the wait before the reads after the merge holds the consumers to: %v", write.name, err)
 		return 0, false

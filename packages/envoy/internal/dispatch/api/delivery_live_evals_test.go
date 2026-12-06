@@ -184,9 +184,9 @@ func TestAnEvalChangeTouchesTheEvalsViewsOfItsProjectAlone(t *testing.T) {
 	rewritten := evalsChange(delivery.ChangeKindEvalDays, "INFRA", evals.SlugDeployFrequency, &today, &today)
 	rewritten.RunKind = delivery.EvalDaysWrittenBySettingsRewrite
 	cause, immediate := delivery.EvalDaysImmediate(applied)
-	if !delivery.SettingsApplied(applied) || !immediate || cause != deliveryCauseSettingsRewrite {
+	if !delivery.SettingsApplied(applied) || !immediate || cause != delivery.EvalDaysCauseSettingsRewrite {
 		t.Errorf("an eval_days change of no eval with the settings rewrite's mark is the settings applied %t, immediate %t, cause %q; want both and %q",
-			delivery.SettingsApplied(applied), immediate, cause, deliveryCauseSettingsRewrite)
+			delivery.SettingsApplied(applied), immediate, cause, delivery.EvalDaysCauseSettingsRewrite)
 	}
 	for _, view := range views {
 		evalsPage := view.view.spec.kind == evalsView
@@ -570,8 +570,8 @@ func TestASettingsSaveRecomputesTheEvalsViewsItMoves(t *testing.T) {
 				continue
 			}
 			recomputed[sub]++
-			if note.cause != deliveryCauseSettingsRewrite {
-				t.Errorf("%s: %s was recomputed for %s, want %s", what, sub, note.cause, deliveryCauseSettingsRewrite)
+			if note.cause != delivery.EvalDaysCauseSettingsRewrite {
+				t.Errorf("%s: %s was recomputed for %s, want %s", what, sub, note.cause, delivery.EvalDaysCauseSettingsRewrite)
 			}
 		}
 		return changes, recomputed
@@ -1040,8 +1040,8 @@ func TestASettingsRewriteIsRecomputedAtOnce(t *testing.T) {
 			if ok {
 				t.Errorf("%s: due %s after the first step (%s), want nowhere while the view is computed", c.name, at.Sub(start), cause)
 			}
-		case !ok || !at.Equal(start.Add(c.due)) || cause != deliveryCauseSettingsRewrite:
-			t.Errorf("%s: due %t, %s after the first step (%s), want %s after it (%s)", c.name, ok, at.Sub(start), cause, c.due, deliveryCauseSettingsRewrite)
+		case !ok || !at.Equal(start.Add(c.due)) || cause != delivery.EvalDaysCauseSettingsRewrite:
+			t.Errorf("%s: due %t, %s after the first step (%s), want %s after it (%s)", c.name, ok, at.Sub(start), cause, c.due, delivery.EvalDaysCauseSettingsRewrite)
 		default:
 			last := c.steps[len(c.steps)-1].after
 			t.Logf("%s: due %s after the first step, its last step %s after it, cause %s", c.name, at.Sub(start), last, cause)
@@ -1067,31 +1067,31 @@ func TestAFirstPaintFoldIsRecomputedAtOnce(t *testing.T) {
 		computing bool
 	}{
 		{"the project's own cut", []evalsMarkStep{{time.Second, paint, ""}},
-			time.Second, deliveryCauseFirstPaint, "first-paint:1", false},
+			time.Second, delivery.EvalDaysCauseFirstPaint, "first-paint:1", false},
 		{"a repository's cut", []evalsMarkStep{{time.Second, paint, "acme/widgets"}},
-			time.Second, deliveryCauseFirstPaint, "first-paint:1", false},
+			time.Second, delivery.EvalDaysCauseFirstPaint, "first-paint:1", false},
 		{"two cuts in one burst", []evalsMarkStep{{time.Second, paint, ""}, {time.Second, paint, "acme/widgets"}},
-			time.Second, deliveryCauseFirstPaint, "first-paint:2", false},
+			time.Second, delivery.EvalDaysCauseFirstPaint, "first-paint:2", false},
 		{"inside a day write's quiet", []evalsMarkStep{{0, days, ""}, {gap, paint, ""}},
-			0, deliveryCauseFirstPaint, "eval_days:1,first-paint:1", false},
+			0, delivery.EvalDaysCauseFirstPaint, "eval_days:1,first-paint:1", false},
 		{"a day write after the fold's mark", []evalsMarkStep{{0, paint, ""}, {gap, days, ""}},
-			0, deliveryCauseFirstPaint, "eval_days:1,first-paint:1", false},
+			0, delivery.EvalDaysCauseFirstPaint, "eval_days:1,first-paint:1", false},
 		{"behind a failed read's retry", []evalsMarkStep{{0, evalsRetryHeld, ""}, {time.Second, paint, ""}},
-			deliveryLiveRetry, deliveryCauseFirstPaint, "first-paint:1", false},
+			deliveryLiveRetry, delivery.EvalDaysCauseFirstPaint, "first-paint:1", false},
 		{"while a recompute is running", []evalsMarkStep{{0, days, ""}, {viewQuiet, evalsReadHeld, ""}, {time.Second, paint, ""}},
-			0, deliveryCauseFirstPaint, "first-paint:1", true},
+			0, delivery.EvalDaysCauseFirstPaint, "first-paint:1", true},
 		{"once that recompute ends", []evalsMarkStep{{0, days, ""}, {viewQuiet, evalsReadHeld, ""}, {time.Second, paint, ""}, {time.Second + gap, evalsRecomputed, ""}},
-			time.Second, deliveryCauseFirstPaint, "first-paint:1", false},
+			time.Second, delivery.EvalDaysCauseFirstPaint, "first-paint:1", false},
 		{"a day write after the fold was answered", []evalsMarkStep{{0, paint, ""}, {0, evalsAnswered, ""}, {gap, days, ""}},
 			gap + viewQuiet, deliveryCauseChange, "eval_days:1", false},
 		{"a fold after a settings rewrite", []evalsMarkStep{{0, evalsRewrite, ""}, {gap, paint, ""}},
-			0, deliveryCauseFirstPaint, "first-paint:1,settings-rewrite:1", false},
+			0, delivery.EvalDaysCauseFirstPaint, "first-paint:1,settings-rewrite:1", false},
 		{"a settings rewrite after a fold", []evalsMarkStep{{0, paint, ""}, {gap, evalsRewrite, ""}},
-			0, deliveryCauseSettingsRewrite, "first-paint:1,settings-rewrite:1", false},
+			0, delivery.EvalDaysCauseSettingsRewrite, "first-paint:1,settings-rewrite:1", false},
 		{"a rebuild after a fold", []evalsMarkStep{{0, paint, ""}, {gap, evalsRebuild, ""}},
-			0, deliveryCauseRebuild, "first-paint:1,rebuild:1", false},
+			0, delivery.EvalDaysCauseRebuild, "first-paint:1,rebuild:1", false},
 		{"a defaults publishing after a fold", []evalsMarkStep{{0, paint, ""}, {gap, evalsDefaults, ""}},
-			0, deliveryCauseDefaults, "defaults:1,first-paint:1", false},
+			0, delivery.EvalDaysCauseDefaults, "defaults:1,first-paint:1", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			view := markEvalsView(start, c.steps)
@@ -1129,7 +1129,7 @@ func TestAFirstPaintChangeLogsItsOwnRecomputeCause(t *testing.T) {
 	page.rig.settle(t)
 	page.rig.stop()
 	page.conn.empty(t, "a first-paint recompute whose body did not move")
-	if n := page.rig.count(mark, recomputeBegin(deliveryCauseFirstPaint)); n != 1 {
+	if n := page.rig.count(mark, recomputeBegin(delivery.EvalDaysCauseFirstPaint)); n != 1 {
 		t.Errorf("first-paint recomputes = %d, want one without moving the clock", n)
 	}
 	lines := slices.Collect(strings.Lines(logged.Lines("marks=first-paint:1")))
@@ -1403,12 +1403,12 @@ func TestASettingsChangeAndItsRewriteSendTheEvalsPageOneDeltaAtOnce(t *testing.T
 			page.apply(t, delta, page.route(t))
 			page.rig.clock.Advance(viewMaxWait)
 			page.rig.requireNothingSent(t, page.conn, "the rewrite's one delta, past every quiet")
-			begun, rewrites := page.rig.count(mark, recomputeBegin("")), page.rig.count(mark, recomputeBegin(deliveryCauseSettingsRewrite))
+			begun, rewrites := page.rig.count(mark, recomputeBegin("")), page.rig.count(mark, recomputeBegin(delivery.EvalDaysCauseSettingsRewrite))
 			if begun != 1 || rewrites != 1 {
-				t.Fatalf("the rewrite began %d recomputes, %d of them %s, want the one", begun, rewrites, deliveryCauseSettingsRewrite)
+				t.Fatalf("the rewrite began %d recomputes, %d of them %s, want the one", begun, rewrites, delivery.EvalDaysCauseSettingsRewrite)
 			}
 			t.Logf("the rewrite's eval_days changes were recomputed once (%s) on a clock standing at their mark, and its one delta upserts %v and lands on the route's body",
-				deliveryCauseSettingsRewrite, dayRowEvals)
+				delivery.EvalDaysCauseSettingsRewrite, dayRowEvals)
 		})
 	}
 }
@@ -1433,10 +1433,10 @@ func TestADayWriteAfterASettingsChangeThatMovedNoDayRowWaitsItsQuiet(t *testing.
 	delta := page.dayRowsDelta(t, "the day write")
 	page.apply(t, delta, page.route(t))
 	page.rig.requireNothingSent(t, page.conn, "the day write's one delta")
-	changes, rewrites := page.rig.count(mark, recomputeBegin(deliveryCauseChange)), page.rig.count(mark, recomputeBegin(deliveryCauseSettingsRewrite))
+	changes, rewrites := page.rig.count(mark, recomputeBegin(deliveryCauseChange)), page.rig.count(mark, recomputeBegin(delivery.EvalDaysCauseSettingsRewrite))
 	if changes != 1 || rewrites != 0 {
 		t.Fatalf("the day write began %d %s recomputes and %d %s recomputes, want one %s alone",
-			changes, deliveryCauseChange, rewrites, deliveryCauseSettingsRewrite, deliveryCauseChange)
+			changes, deliveryCauseChange, rewrites, delivery.EvalDaysCauseSettingsRewrite, deliveryCauseChange)
 	}
 	t.Logf("the day write, 2 s after a settings change that moved no day row, sent nothing until its quiet passed, and then one delta upserting %v from one %s recompute",
 		dayRowEvals, deliveryCauseChange)
@@ -1456,7 +1456,7 @@ func TestASettingsRewritesDeltaIsWholeWhenAChangeLandsDuringItsRecompute(t *test
 	page := newSettingsRewritePage(t, func(hub *deliveryHub) { pause = pauseNotes(hub) })
 	page.saveSettings(t)
 	point := pause.at(func(note deliveryHubNote) bool {
-		return note.what == "recompute read" && note.cause == deliveryCauseSettingsRewrite
+		return note.what == "recompute read" && note.cause == delivery.EvalDaysCauseSettingsRewrite
 	})
 	mark, rewritten := page.writeDays(t, time.Second, true)
 	note := point.wait(t, "the read of the rewrite's recompute")
@@ -1502,10 +1502,10 @@ func TestASettingsRewritesDeltaIsWholeWhenAChangeLandsDuringItsRecompute(t *test
 	}
 	page.apply(t, second, page.route(t))
 	page.rig.requireNothingSent(t, page.conn, "the reading's delta")
-	rewrites, changes := page.rig.count(mark, recomputeBegin(deliveryCauseSettingsRewrite)), page.rig.count(mark, recomputeBegin(deliveryCauseChange))
+	rewrites, changes := page.rig.count(mark, recomputeBegin(delivery.EvalDaysCauseSettingsRewrite)), page.rig.count(mark, recomputeBegin(deliveryCauseChange))
 	if rewrites != 1 || changes != 1 {
 		t.Fatalf("since the rewrite: %d %s recomputes and %d %s recomputes, want one of each",
-			rewrites, deliveryCauseSettingsRewrite, changes, deliveryCauseChange)
+			rewrites, delivery.EvalDaysCauseSettingsRewrite, changes, deliveryCauseChange)
 	}
 	t.Logf("the rewrite's read held position %d; its one delta upserts %v and lands on the route's body before the reading; the reading, marked while the view was computed, waited its quiet and its delta upserts %v",
 		note.through, dayRowEvals, liveUpsertIDs(t, second, "items"))
@@ -1533,8 +1533,8 @@ func TestARebuildIsRecomputedAtOnce(t *testing.T) {
 	}
 	for _, c := range cases {
 		at, cause, ok := markEvalsView(start, c.steps).dueAt()
-		if !ok || !at.Equal(start.Add(c.due)) || cause != deliveryCauseRebuild {
-			t.Errorf("%s: due %t, %s after the start (%s), want %s after it (%s)", c.name, ok, at.Sub(start), cause, c.due, deliveryCauseRebuild)
+		if !ok || !at.Equal(start.Add(c.due)) || cause != delivery.EvalDaysCauseRebuild {
+			t.Errorf("%s: due %t, %s after the start (%s), want %s after it (%s)", c.name, ok, at.Sub(start), cause, c.due, delivery.EvalDaysCauseRebuild)
 			continue
 		}
 		t.Logf("%s: due %s after the start, cause %s", c.name, at.Sub(start), cause)
@@ -1562,8 +1562,8 @@ func TestADefaultsPublishIsRecomputedAtOnce(t *testing.T) {
 		{"a publishing behind a failed read's retry", []evalsMarkStep{{0, evalsRetryHeld, ""}, {time.Second, evalsDefaults, ""}}, deliveryLiveRetry},
 	} {
 		at, cause, ok := markEvalsView(start, c.steps).dueAt()
-		if !ok || !at.Equal(start.Add(c.due)) || cause != deliveryCauseDefaults {
-			t.Errorf("%s: due %t, %s after the start (%s), want %s after it (%s)", c.name, ok, at.Sub(start), cause, c.due, deliveryCauseDefaults)
+		if !ok || !at.Equal(start.Add(c.due)) || cause != delivery.EvalDaysCauseDefaults {
+			t.Errorf("%s: due %t, %s after the start (%s), want %s after it (%s)", c.name, ok, at.Sub(start), cause, c.due, delivery.EvalDaysCauseDefaults)
 			continue
 		}
 		t.Logf("%s: due %s after the start, cause %s", c.name, at.Sub(start), cause)
@@ -1586,12 +1586,12 @@ func TestARebuildsCommitSendsTheEvalsPageOneDeltaAtOnce(t *testing.T) {
 	page.apply(t, delta, page.route(t))
 	page.rig.clock.Advance(viewMaxWait)
 	page.rig.requireNothingSent(t, page.conn, "the rebuild's one delta, past every quiet")
-	begun, rebuilds := page.rig.count(mark, recomputeBegin("")), page.rig.count(mark, recomputeBegin(deliveryCauseRebuild))
+	begun, rebuilds := page.rig.count(mark, recomputeBegin("")), page.rig.count(mark, recomputeBegin(delivery.EvalDaysCauseRebuild))
 	if begun != 1 || rebuilds != 1 {
-		t.Fatalf("the rebuild began %d recomputes, %d of them %s, want the one", begun, rebuilds, deliveryCauseRebuild)
+		t.Fatalf("the rebuild began %d recomputes, %d of them %s, want the one", begun, rebuilds, delivery.EvalDaysCauseRebuild)
 	}
 	t.Logf("the rebuild's eval_days changes were recomputed once (%s) on a clock standing at their mark, and its one delta upserts %v and lands on the route's body",
-		deliveryCauseRebuild, dayRowEvals)
+		delivery.EvalDaysCauseRebuild, dayRowEvals)
 }
 
 // refreshedEvalsPage is a page subscribed to the main project's evals over the 28 days ending on

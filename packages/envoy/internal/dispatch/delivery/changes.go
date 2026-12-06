@@ -107,6 +107,19 @@ const EvalDaysWrittenByDefaults = "defaults"
 // (EvalDaysImmediate).
 const EvalDaysWrittenByFirstPaint = "first_paint"
 
+// The cause a live view's recompute counts for an immediate eval_days change (EvalDaysImmediate),
+// one for each run kind such a change carries: EvalDaysCauseSettingsRewrite for
+// EvalDaysWrittenBySettingsRewrite, EvalDaysCauseRebuild for EvalDaysWrittenByRebuild,
+// EvalDaysCauseDefaults for EvalDaysWrittenByDefaults and EvalDaysCauseFirstPaint for
+// EvalDaysWrittenByFirstPaint. The Delivery page's live hub marks a view by it (api's
+// markChangesLocked) and prints it in each recompute's log line (api's finishRecompute).
+const (
+	EvalDaysCauseSettingsRewrite = "settings-rewrite"
+	EvalDaysCauseRebuild         = "rebuild"
+	EvalDaysCauseDefaults        = "defaults"
+	EvalDaysCauseFirstPaint      = "first-paint"
+)
+
 // DefaultsJudgingRef is the Ref of the change that says the project whose published default is
 // the deploy repository moved (EvalDaysWrittenByDefaults).
 const DefaultsJudgingRef = "judging"
@@ -150,13 +163,13 @@ func EvalDaysImmediate(change Change) (string, bool) {
 	if change.Kind == ChangeKindEvalDays {
 		switch change.RunKind {
 		case EvalDaysWrittenBySettingsRewrite:
-			return "settings-rewrite", true
+			return EvalDaysCauseSettingsRewrite, true
 		case EvalDaysWrittenByRebuild:
-			return "rebuild", true
+			return EvalDaysCauseRebuild, true
 		case EvalDaysWrittenByDefaults:
-			return "defaults", true
+			return EvalDaysCauseDefaults, true
 		case EvalDaysWrittenByFirstPaint:
-			return "first-paint", true
+			return EvalDaysCauseFirstPaint, true
 		}
 	}
 	return "", false

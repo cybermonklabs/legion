@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
@@ -68,10 +69,10 @@ func TestARestartThatMovesValuesSendsTheEvalsPageOneDeltaAtItsFlip(t *testing.T)
 	}
 	page.rig.clock.Advance(viewMaxWait)
 	page.rig.requireNothingSent(t, page.conn, "the release's one delta, past every quiet")
-	begun, rebuilds := page.rig.count(mark, recomputeBegin("")), page.rig.count(mark, recomputeBegin(deliveryCauseRebuild))
+	begun, rebuilds := page.rig.count(mark, recomputeBegin("")), page.rig.count(mark, recomputeBegin(delivery.EvalDaysCauseRebuild))
 	if begun != 1 || rebuilds != 1 {
-		t.Fatalf("the release began %d recomputes of the page's view, %d of them %s, want the one", begun, rebuilds, deliveryCauseRebuild)
+		t.Fatalf("the release began %d recomputes of the page's view, %d of them %s, want the one", begun, rebuilds, delivery.EvalDaysCauseRebuild)
 	}
 	t.Logf("the write that moved three days sent %d deltas; the release's flip was recomputed once (%s) on a clock standing still, and its one delta upserts %v and lands on the route's body",
-		moved, deliveryCauseRebuild, liveUpsertIDs(t, delta, "items"))
+		moved, delivery.EvalDaysCauseRebuild, liveUpsertIDs(t, delta, "items"))
 }

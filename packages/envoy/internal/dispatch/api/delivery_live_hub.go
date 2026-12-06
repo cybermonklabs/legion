@@ -479,25 +479,22 @@ const (
 	// names them stale: freshness.ts's three missed five-minute intervals.
 	deliveryStaleAfter = 3 * delivery.ReconcileInterval
 
-	deliveryCauseSubscribe       = "subscribe"
-	deliveryCauseChange          = "change"
-	deliveryCauseSettingsRewrite = "settings-rewrite"
-	deliveryCauseRebuild         = "rebuild"
-	deliveryCauseDefaults        = "defaults"
-	deliveryCauseFirstPaint      = "first-paint"
-	deliveryCauseExpiry          = "expiry"
+	deliveryCauseSubscribe = "subscribe"
+	deliveryCauseChange    = "change"
+	deliveryCauseExpiry    = "expiry"
 )
 
 // What marked a view, as a recompute's line counts it (deliveryView.marks), beside a subscribe
 // (deliveryCauseSubscribe) and a delivery change, which counts by its own kind (delivery.Change's
 // Kind, issue_facts among them) but for an immediate eval_days change, which counts by its cause
-// (settings-rewrite, rebuild, defaults or first-paint: delivery.EvalDaysImmediate,
-// markChangesLocked): an event the relay delivered (applyEventLocked, and the events a read
-// heard, recheckHeardLocked); a record the Legion intake made of a project's daemon, a batch of
-// its state events or a whole read, or a write of the project's Legion setting
-// (dirtyLegionProject); a write of an issue's run (dirtyLegionIssue); a connection of the listener
-// (dirtyLegionViews); the event feed taken (applyFeed); a lost change cursor (catchUpChanges); and
-// the retry of a read that failed (recompute).
+// (delivery.EvalDaysCauseSettingsRewrite, EvalDaysCauseRebuild, EvalDaysCauseDefaults or
+// EvalDaysCauseFirstPaint: delivery.EvalDaysImmediate, markChangesLocked): an event the relay
+// delivered (applyEventLocked, and the events a read heard, recheckHeardLocked); a record the
+// Legion intake made of a project's daemon, a batch of its state events or a whole read, or a
+// write of the project's Legion setting (dirtyLegionProject); a write of an issue's run
+// (dirtyLegionIssue); a connection of the listener (dirtyLegionViews); the event feed taken
+// (applyFeed); a lost change cursor (catchUpChanges); and the retry of a read that failed
+// (recompute).
 const (
 	deliveryMarkEvent       = "event"
 	deliveryMarkLegionState = "legion_state"

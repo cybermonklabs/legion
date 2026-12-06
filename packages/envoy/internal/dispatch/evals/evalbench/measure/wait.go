@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -66,31 +64,6 @@ type walk struct {
 	next                     *time.Time
 }
 
-// serverBuild is the build the server at url says it is (/healthz's commit), which its consumers
-// record against every row they write.
-func serverBuild(ctx context.Context, url string) (string, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/healthz", nil)
-	if err != nil {
-		return "", err
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		return "", fmt.Errorf("read the server's health: %w", err)
-	}
-	defer response.Body.Close()
-	var health struct {
-		Commit string `json:"commit"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
-		return "", fmt.Errorf("read the server's health: %w", err)
-	}
-	// /healthz answers the stamped commit, and an empty one where the binary carries none.
-	if health.Commit == "" {
-		return "", fmt.Errorf("the server answers no commit: a binary with no stamped commit draws a new build at each start, so its restart would rebuild every family; build it with -ldflags \"-X main.buildCommit=<commit>\"")
-	}
-	return health.Commit, nil
-}
-
 // wait polls until the consumers have caught up (awaitConsumers), and fails once o.timeout has
 // passed. Where the server runs the keyword fill (this head, and the base where its catalog holds
 // the fill's table) it prints, at the first poll that finds the fill's cursor at the newest event,
@@ -104,9 +77,9 @@ func wait(ctx context.Context, r *report, o options) error {
 		return err
 	}
 	defer database.Pool.Close()
-	build, err := serverBuild(ctx, o.url)
+	build, err := legionbench.ServerBuild(ctx, o.url)
 	if err != nil {
-		return err
+		return fmt.Errorf("read the server's build, which its consumers record against every row they write: %w", err)
 	}
 	filled := false
 	fill := func(state consumerState, since time.Duration) {
