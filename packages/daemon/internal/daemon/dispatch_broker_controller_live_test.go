@@ -365,7 +365,10 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		t.Fatalf("the controller_p0 boot left registration %q, read error=%v, want %s still registered", got.Session, err, rollback.session)
 	}
 	requireSession("")
-	tryP0(rollback, r.createIssue(rigP, "A controller cannot set P0 with controller_p0 off", ""), false)
+	// The title shares no word with "Retired controller cannot set P0" above: Dispatch refuses a
+	// create whose words another open issue of the project holds as a near copy (409
+	// POSSIBLE_DUPLICATE).
+	tryP0(rollback, r.createIssue(rigP, "Flag off: the binding stays cleared", ""), false)
 
 	sharedCfg := cfg
 	sharedCfg.DispatchTokenBroker = false
