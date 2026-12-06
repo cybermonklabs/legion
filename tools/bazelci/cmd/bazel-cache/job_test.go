@@ -512,9 +512,9 @@ func TestTakeInvocationsRemovesRefusedDirectories(t *testing.T) {
 	if err := os.WriteFile(src, zipDir(t, art.cache), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	named := map[string]bool{}
+	inCache := map[string]bool{}
 	dst := filepath.Join(t.TempDir(), "payload")
-	plan, err := extractArchive(src, dst, maxRunPayloadFiles, payloadExtraction(archiveUsage{bytes: maxRunBlobBytes, files: maxRunPayloadFiles}, named))
+	plan, err := extractArchive(src, dst, maxRunPayloadFiles, payloadExtraction(archiveUsage{bytes: maxRunBlobBytes, files: maxRunPayloadFiles}, inCache))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +533,7 @@ func TestTakeInvocationsRemovesRefusedDirectories(t *testing.T) {
 		dir:         dst,
 	}
 	u := &uploader{att: &github.Run{Conclusion: "success"}}
-	if err := u.takeInvocations(j, named, plan.members); err != nil {
+	if err := u.takeInvocations(j, inCache, plan.members); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{executed.invocation, ghost} {

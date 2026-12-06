@@ -47,13 +47,13 @@ func TestRanDiffNamesTheDifferingValue(t *testing.T) {
 	}{
 		{"argument", "argument[", []string{`"--mode=a"`, `"--mode=b"`}},
 		{"environment", `environment["CAPTURE_VARIANT"]`, []string{fmt.Sprintf("%x", sha256.Sum256([]byte("a"))), fmt.Sprintf("%x", sha256.Sum256([]byte("b")))}},
-		{"platform", `platform["capture-variant"]`, []string{`"a"`, `"b"`}},
-		{"source-content", "inputs_test.sh", []string{`"file"`}},
-		{"symlink-target", "/_main/dangling", []string{`"symlink"`, `"target-a"`, `"target-b"`}},
-		{"runfiles-mapping", "/_main/mapped.txt", []string{`"runfiles_symlink"`, `"link_a.txt"`, `"link_b.txt"`}},
-		{"data-file", "/_main/datadir/two.txt", []string{`"file"`, "old=null"}},
-		{"empty-directory", "/_main/emptydir", []string{`"directory"`, "old=null"}},
-		{"empty-file", "/_main/empty.txt", []string{`"file"`, execlog.EmptySHA256, "old=null"}},
+		{"platform", `platform["capture-variant"]`, []string{`["capture-variant","a"]`, `["capture-variant","b"]`}},
+		{"source-content", "inputs_test.sh", []string{`["file",`}},
+		{"symlink-target", "/_main/dangling", []string{`["symlink",`, `"target-a"`, `"target-b"`}},
+		{"runfiles-mapping", "/_main/mapped.txt", []string{`["runfiles_symlink",`, `"link_a.txt"`, `"link_b.txt"`}},
+		{"data-file", "/_main/datadir/two.txt", []string{`["file",`, "old=null"}},
+		{"empty-directory", "/_main/emptydir", []string{`["directory",`, "old=null"}},
+		{"empty-file", "/_main/empty.txt", []string{`["file",`, execlog.EmptySHA256, "old=null"}},
 	} {
 		t.Run(row.variant, func(t *testing.T) {
 			current := ranVariant(t, row.variant)
@@ -71,6 +71,14 @@ func TestRanDiffNamesTheDifferingValue(t *testing.T) {
 			for _, value := range row.values {
 				if !strings.Contains(detail, value) {
 					t.Errorf("the differing %s value omits %q:\n%s", row.part, value, detail)
+				}
+			}
+			if row.variant == "platform" {
+				// A record is a [name,value] tuple, so its value stays beside its name whatever Go
+				// calls execlog.Property's fields.
+				want := `  platform["capture-variant"] old=[["capture-variant","a"]] new=[["capture-variant","b"]]`
+				if !slices.Contains(strings.Split(r.out, "\n"), want) {
+					t.Errorf("no line is the platform record difference %s:\n%s", want, r.out)
 				}
 			}
 			if row.variant == "source-content" {

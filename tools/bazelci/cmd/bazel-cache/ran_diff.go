@@ -145,7 +145,10 @@ func reportUnmatched(out io.Writer, kind string, group map[string]*ranSpawnKey, 
 }
 
 // ranParts uses the canonical key's sorted records, whose environment values are already SHA-256
-// digests. Only invocations containing unmatched keys are reloaded.
+// digests. Only invocations containing unmatched keys are reloaded. Diagnostic values are JSON:
+// arguments are strings, properties are lists of [name,value] tuples, and inputs are lists of
+// [kind,path,value] tuples. The tuples keep values with their records, independently of Go field
+// names.
 func ranParts(s *ranSpawnKey, logs map[string]*execlog.Log) (map[string]string, error) {
 	parts := map[string]string{}
 	if s == nil {
@@ -171,19 +174,19 @@ func ranParts(s *ranSpawnKey, logs map[string]*execlog.Log) (map[string]string, 
 		name    string
 		records []execlog.Property
 	}{{"environment", records.Env}, {"platform", records.Platform}} {
-		byName := map[string][]execlog.Property{}
+		byName := map[string][][2]string{}
 		for _, r := range section.records {
 			key := section.name + "[" + ranJSON(r.Name) + "]"
-			byName[key] = append(byName[key], r)
+			byName[key] = append(byName[key], [2]string{r.Name, r.Value})
 		}
 		for key, rs := range byName {
 			parts[key] = ranJSON(rs)
 		}
 	}
-	byPath := map[string][]execlog.InputRecord{}
+	byPath := map[string][][3]string{}
 	for _, r := range records.Inputs {
 		key := "input[" + ranJSON(r.Path) + "]"
-		byPath[key] = append(byPath[key], r)
+		byPath[key] = append(byPath[key], [3]string{string(r.Kind), r.Path, r.Value})
 	}
 	for key, rs := range byPath {
 		parts[key] = ranJSON(rs)

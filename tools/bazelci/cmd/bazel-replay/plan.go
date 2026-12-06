@@ -63,7 +63,7 @@ type ShardPlan struct {
 // planFile is the --shard-plan JSON envelope. Shard, Browser and Lint hold the ordered job
 // matrices. The remaining fields record planning provenance and timing, not replayed work.
 // All fields are declared so the strict decoder can refuse unknown fields.
-// Dispatch admission is versioned provenance, opaque to the replay. Release readers validate it.
+// The replay accepts and ignores the opaque dispatch_admission metadata.
 type planFile struct {
 	Head              string          `json:"head"`
 	CIBaseSHA         string          `json:"ci_base_sha"`

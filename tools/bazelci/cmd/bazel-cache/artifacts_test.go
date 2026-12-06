@@ -297,8 +297,8 @@ func TestPayloadExtractionCountsOnlyReadableObjects(t *testing.T) {
 	// their own invocation directories, cache directories, objects and invocation-id files. The
 	// third holds one skipped member, so it needs none.
 	want := archiveUsage{bytes: 33, files: 16}
-	named := map[string]bool{}
-	plan, err := checkArchive(r, payloadExtraction(want, named))
+	inCache := map[string]bool{}
+	plan, err := checkArchive(r, payloadExtraction(want, inCache))
 	if err != nil || plan.usage != want || len(plan.refusals) != 0 {
 		t.Fatalf("checkArchive = %+v, %q, %v; want %+v within its exact bounds", plan.usage, plan.refusals, err, want)
 	}
@@ -322,10 +322,10 @@ func TestPayloadExtractionCountsOnlyReadableObjects(t *testing.T) {
 	if paths != want.files {
 		t.Errorf("extraction created %d files and directories, want %d", paths, want.files)
 	}
-	if wantNamed := map[string]bool{"ci-0000": true, "ci-0001": true, "ci-0002": true}; !maps.Equal(named, wantNamed) {
-		t.Errorf("the extraction named the invocation directories %v, want %v", named, wantNamed)
+	if wantInCache := map[string]bool{"ci-0000": true, "ci-0001": true, "ci-0002": true}; !maps.Equal(inCache, wantInCache) {
+		t.Errorf("the cache archive holds the invocation directories %v, want %v", inCache, wantInCache)
 	}
-	for name := range named {
+	for name := range inCache {
 		wantWritten := name != "ci-0002"
 		if _, err := os.Lstat(filepath.Join(dst, name)); (err == nil) != wantWritten {
 			t.Errorf("the invocation directory %s is on the disk %v (%v), want %v", name, err == nil, err, wantWritten)

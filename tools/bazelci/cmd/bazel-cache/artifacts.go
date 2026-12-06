@@ -348,12 +348,12 @@ func payloadSkip(name string, size uint64) (skip bool, refusal string) {
 
 // payloadExtraction is the extraction of a job's cache archive within room, what the run's bounds
 // leave: it writes the members payloadSkip keeps, and counts the bytes of entries and blobs alone.
-// It records in named each invocation directory the skip hook sees.
-func payloadExtraction(room archiveUsage, named map[string]bool) extraction {
+// inCache records each invocation directory the skip hook sees in the cache archive.
+func payloadExtraction(room archiveUsage, inCache map[string]bool) extraction {
 	return extraction{
 		skip: func(name string, size uint64) (bool, string) {
 			if invocation, _, ok := invocationMember(name); ok {
-				named[invocation] = true
+				inCache[invocation] = true
 			}
 			return payloadSkip(name, size)
 		},

@@ -1349,9 +1349,7 @@ func (p KeyParts) Records() (KeyRecords, error) {
 		sum := sha256.Sum256([]byte(e.Value))
 		r.Env = append(r.Env, Property{Name: e.Name, Value: hex.EncodeToString(sum[:])})
 	}
-	for _, prop := range p.Platform {
-		r.Platform = append(r.Platform, prop)
-	}
+	r.Platform = append(r.Platform, p.Platform...)
 	for _, section := range [][]Property{r.Env, r.Platform} {
 		slices.SortFunc(section, func(a, b Property) int {
 			return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Value, b.Value))

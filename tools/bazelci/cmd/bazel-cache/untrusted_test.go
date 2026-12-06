@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -338,6 +339,90 @@ func TestUploadDoesNotChargeAnInvalidCacheArchive(t *testing.T) {
 	h.object(bucket.Shared.Marker(825, 1))
 	writes := h.fake.Writes()
 	if last := writes[len(writes)-1]; last.Name != bucket.Shared.Marker(825, 1) || last.Kind != bucket.KindMarker {
+		t.Errorf("the last write is %+v, want the completion marker", last)
+	}
+}
+
+// A valid archive charges the shared room before the next job's archive is checked. Headers of a
+// later job that claim one byte beyond that room are refused before extraction. No blob or pass
+// of either job is written, but both jobs' failure records, their results' rows and the marker are.
+func TestUploadChargesAValidCacheArchive(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 826, event: "merge_group", branch: "gh-readonly-queue/main/pr-46-" + strings.Repeat("d", 40), attempts: oneAttempt("success")})
+	good, _, _ := twoInvocationJob(t, 826)
+	goodArchive := zipDir(t, good.cache)
+	r, err := zip.NewReader(bytes.NewReader(goodArchive), int64(len(goodArchive)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var goodBytes uint64
+	for _, f := range r.File {
+		if payloadMember(f.Name) {
+			goodBytes += f.UncompressedSize64
+		}
+	}
+	if goodBytes == 0 || goodBytes > maxRunBlobBytes {
+		t.Fatalf("the valid fixture claims %d payload bytes, want a nonzero amount within the run's bound", goodBytes)
+	}
+	over := newJob(t, "shard-y", 1)
+	overInvocation := over.add(t, uploads, "flip-fail", 826)
+	// Each forged blob holds eleven bytes, not the size its header claims. The claims fit only
+	// if the upload forgets to charge the valid archive, in which case extraction is attempted.
+	claims := map[string]uint64{}
+	for left, i := uint64(maxRunBlobBytes)-goodBytes+1, 0; left > 0; i++ {
+		size := min(left, uint64(maxBlobBytes))
+		claims[fmt.Sprintf("%s/bazel-new/cas/ab/ab%062x", overInvocation.invocation, i)] = size
+		left -= size
+	}
+	h.gh.addArtifact(826, good.resultsName(), t0.Add(10*time.Minute), good.results)
+	h.gh.addArchive(826, good.cacheName(), t0.Add(10*time.Minute), goodArchive)
+	h.gh.addArtifact(826, over.resultsName(), t0.Add(11*time.Minute), over.results)
+	h.gh.addArchive(826, over.cacheName(), t0.Add(11*time.Minute), zipWith(t, t.TempDir(), claims))
+	var goodFiles, overFiles int
+	create := createArtifactFile
+	t.Cleanup(func() { createArtifactFile = create })
+	createArtifactFile = func(dst string) (io.WriteCloser, error) {
+		switch {
+		case strings.Contains(dst, string(filepath.Separator)+good.cacheName()+string(filepath.Separator)):
+			goodFiles++
+		case strings.Contains(dst, string(filepath.Separator)+over.cacheName()+string(filepath.Separator)):
+			overFiles++
+		}
+		return create(dst)
+	}
+	result := h.upload(826, 1, "workflow_run")
+	result.requireRefused(t, source{over.cacheName(), ""})
+	if downloads := h.gh.Downloads(); len(downloads) != 4 || !slices.Equal(downloads[2:], []string{good.cacheName(), over.cacheName()}) {
+		t.Errorf("the upload downloaded %v, want the valid cache archive before its over-bound neighbor", downloads)
+	}
+	if goodFiles == 0 {
+		t.Errorf("the upload extracted no file from the valid cache archive %s", good.cacheName())
+	}
+	if overFiles != 0 {
+		t.Errorf("the upload tried to extract %d files from %s, want refusal before extraction", overFiles, over.cacheName())
+	}
+	h.requireNoWriteOf(bucket.KindPass, bucket.KindBlob)
+	flaky := digestOf(t, uploads, "flip-fail", "//:flaky_test")
+	browserFailure := digestOf(t, uploads, "browser-retry", "//:browser_retry_test")
+	h.requireFailure(bucket.Shared.AC(flaky))
+	h.requireFailure(bucket.Shared.AC(browserFailure))
+	for _, d := range []string{flaky, browserFailure} {
+		if rows := rowsOf(t, h, bucket.Shared, d); len(rows) != 1 || rows[0].Status != statusFailure {
+			t.Errorf("the failure's index rows for %s are %+v, want one failure row", d, rows)
+		}
+	}
+	pass := digestOf(t, artifacts, "executed", "//:pass_test")
+	if rows := rowsOf(t, h, bucket.Shared, pass); len(rows) != 1 {
+		t.Errorf("the valid archive's results wrote %d index rows for %s, want one", len(rows), pass)
+	}
+	h.object(bucket.Shared.Marker(826, 1))
+	writes := h.fake.Writes()
+	for i, w := range writes {
+		if w.Kind == bucket.KindFailure && i >= 2 {
+			t.Errorf("a failure record followed another write: %v", h.kinds())
+		}
+	}
+	if last := writes[len(writes)-1]; last.Name != bucket.Shared.Marker(826, 1) || last.Kind != bucket.KindMarker {
 		t.Errorf("the last write is %+v, want the completion marker", last)
 	}
 }
