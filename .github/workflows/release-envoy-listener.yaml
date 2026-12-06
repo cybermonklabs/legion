@@ -391,7 +391,7 @@ jobs:
               break
             fi
             cat "$RUNNER_TEMP/inspect.err" >&2
-            if grep -q -i -E 'NAME_UNKNOWN|BLOB_UNKNOWN|name unknown|blob unknown|: denied("|$)|DENIED:|unauthorized|invalid status code from registry 40[013]|unexpected status (code |from [A-Z]+ request to .*: )40[013]\b|does not match requested digest|verification failed for digest' "$RUNNER_TEMP/inspect.err"; then
+            if grep -q -i -E 'NAME_UNKNOWN|BLOB_UNKNOWN|name unknown|blob unknown|: denied("|$)|DENIED:|unauthorized|repository name not known to registry|authentication required|requested access to the resource is denied|invalid status code from registry 40[013]|unexpected status (code |from [A-Z]+ request to .*: )40[013]\b|does not match requested digest|verification failed for digest' "$RUNNER_TEMP/inspect.err"; then
               exit 1
             fi
             if [ $(($(date +%s) - started + wait)) -ge 120 ]; then
@@ -516,7 +516,7 @@ jobs:
               break
             fi
             cat "$RUNNER_TEMP/inspect.err" >&2
-            if grep -q -i -E 'NAME_UNKNOWN|BLOB_UNKNOWN|name unknown|blob unknown|: denied("|$)|DENIED:|unauthorized|invalid status code from registry 40[013]|unexpected status (code |from [A-Z]+ request to .*: )40[013]\b|does not match requested digest|verification failed for digest' "$RUNNER_TEMP/inspect.err"; then
+            if grep -q -i -E 'NAME_UNKNOWN|BLOB_UNKNOWN|name unknown|blob unknown|: denied("|$)|DENIED:|unauthorized|repository name not known to registry|authentication required|requested access to the resource is denied|invalid status code from registry 40[013]|unexpected status (code |from [A-Z]+ request to .*: )40[013]\b|does not match requested digest|verification failed for digest' "$RUNNER_TEMP/inspect.err"; then
               exit 1
             fi
             if [ $(($(date +%s) - started + wait)) -ge 120 ]; then

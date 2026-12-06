@@ -1719,6 +1719,23 @@ net_wrong=$(tr ' ' '\n' <<<"$net_answers" | grep -v '^$' | grep -v '=network$' |
 check "every captured 502, reset and timeout reads network" "$(is "$net_wrong" '')"
 rm -f "$work/reg-reset.stderr" "$work/reg-timeout.stderr"
 
+# skopeo 1.13.3 prints NAME_UNKNOWN, UNAUTHORIZED and DENIED whose message is the code's default as
+# that message alone, with no code (containers/image v5.26.2's registryHTTPResponseToError). Each
+# written-skopeo-* fixture is its line for one of them, an answer a retry cannot change, after a
+# write too.
+echo "case: gh_read_registry_answer reads skopeo's line for NAME_UNKNOWN, UNAUTHORIZED and DENIED as their default messages alone as permanent, after a write too"
+default_answers=$(
+  for f in written-skopeo-name-unknown.stderr written-skopeo-unauthorized.stderr written-skopeo-denied.stderr; do
+    drive -- "gh_read_registry_answer $(printf '%q' "$reg_fixtures/$f")"
+    printf '%s=%s ' "$f" "$out"
+    drive -- "gh_read_registry_answer $(printf '%q' "$reg_fixtures/$f") written"
+    printf '%s,written=%s ' "$f" "$out"
+  done
+)
+default_wrong=$(tr ' ' '\n' <<<"$default_answers" | grep -v '^$' | grep -v '=permanent$' || true)
+check "each of the three reads permanent, plain and with written: six in all" \
+  "$(is "$(tr ' ' '\n' <<<"$default_answers" | grep -c '=permanent$' || true)|$default_wrong" '6|')"
+
 echo "case: on a GitHub runner, the job's start is read off the real Runner.Worker"
 if [ "${GITHUB_ACTIONS:-}" = true ]; then
   # This harness's step runs inside ci.yaml's test job, whose limit is 30 minutes, so a job still

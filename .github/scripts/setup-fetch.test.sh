@@ -10,8 +10,9 @@
 #     with captured skopeo, buildx and crane stderr: each read that follows the step's own write
 #     reads again on manifest unknown (2 reads after one, and six when it never ends, the last
 #     115 stand-in seconds after the first) and makes 1 read on a denial, and each push's and
-#     index step's makes 1 read on a NAME_UNKNOWN body (a written fixture) and on a digest that
-#     does not match (crane's and Docker's captured words)
+#     index step's makes 1 read on a NAME_UNKNOWN body (a written fixture), on a digest that
+#     does not match (crane's and Docker's captured words) and on skopeo's line for NAME_UNKNOWN,
+#     UNAUTHORIZED and DENIED as each code's default message alone (written fixtures)
 #   - pull-test-images.sh (an EOF pulled again, a 60-s outage outlasted, a fault that never ends
 #     stopped within 120 s, manifest unknown, a denial and a digest mismatch one pull) with
 #     captured Docker stderr, under a stand-in docker and clock
@@ -42,6 +43,10 @@
 # (this checkout's by default), so that they can run against another copy, such as main's:
 #   git show main:.github/workflows/image-candidate.yaml > "$TMPDIR/image-candidate.yaml"
 #   IMAGE_CANDIDATE_WORKFLOW="$TMPDIR/image-candidate.yaml" .github/scripts/setup-fetch.test.sh
+# RELEASE_LISTENER_WORKFLOW names, the same way, the release-envoy-listener.yaml whose push and
+# index steps the listener cases run (this checkout's by default):
+#   git show main:.github/workflows/release-envoy-listener.yaml > "$TMPDIR/release-envoy-listener.yaml"
+#   RELEASE_LISTENER_WORKFLOW="$TMPDIR/release-envoy-listener.yaml" .github/scripts/setup-fetch.test.sh
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -227,12 +232,13 @@ PY
 
 workflows="$repo_root/.github/workflows"
 candidate_wf=${IMAGE_CANDIDATE_WORKFLOW:-$workflows/image-candidate.yaml}
+listener_wf=${RELEASE_LISTENER_WORKFLOW:-$workflows/release-envoy-listener.yaml}
 candidate_run=$(step_field "$candidate_wf" listener "Push the candidate" run)
 candidate_merge=$(step_field "$candidate_wf" listener actions/download-artifact with.merge-multiple)
-listener_push_run=$(step_field "$workflows/release-envoy-listener.yaml" docker_push "Push the archive by its digest" run)
-merge_push_run=$(step_field "$workflows/release-envoy-listener.yaml" merge_window_push "Push the archive by its digest" run)
-index_run=$(step_field "$workflows/release-envoy-listener.yaml" image_index "Create the image index" run)
-merge_index_run=$(step_field "$workflows/release-envoy-listener.yaml" merge_window_index "Create the image index" run)
+listener_push_run=$(step_field "$listener_wf" docker_push "Push the archive by its digest" run)
+merge_push_run=$(step_field "$listener_wf" merge_window_push "Push the archive by its digest" run)
+index_run=$(step_field "$listener_wf" image_index "Create the image index" run)
+merge_index_run=$(step_field "$listener_wf" merge_window_index "Create the image index" run)
 record_run=$(step_field "$workflows/browser-image.yaml" build record run)
 
 # Stand-in frozen clock + stand-in skopeo/docker/crane for the workflow step tests.
@@ -1232,5 +1238,33 @@ check "hands curl --proto =https and --proto-redir =https for that package, in i
 check "asks the pool nothing" "$(is "$(noble_requests "$d")" '')"
 check "runs dpkg only to read the architecture, so nothing is installed" \
   "$(is "$(cat "$d/state/dpkg.log")" '--print-architecture')"
+
+# containers/image v5.26.2, which skopeo 1.13.3 vendors, prints a registry error whose message is
+# its code's default message as that message alone, with no code, so skopeo's line for
+# NAME_UNKNOWN, UNAUTHORIZED or DENIED from a registry that gives the default message holds none
+# of the words the cases above replay. Each written-skopeo-* fixture is that line for one of them
+# (the fixtures' README says how it was written). The index steps' inspect reads its stderr with
+# the same list, so their rows replay skopeo's lines too.
+echo "case: each push's manifest read answered a code's default message alone after its copy makes one read"
+for answer in written-skopeo-name-unknown written-skopeo-unauthorized written-skopeo-denied; do
+  for step in candidate docker_push merge_window_push; do
+    d="$work/push-$answer-$step"
+    setup_step_harness "$d"
+    printf 'err %s\n' "$fixtures/$answer.stderr" > "$d/state/inspect.plan"
+    run_push "$d" "$step"
+    check "$step, $answer: fails after one read with no wait" "$(is "$rc|$(reads "$d")|$(waits "$d")" '1|1|')"
+  done
+done
+
+echo "case: each index step's inspect answered a code's default message alone after its create makes one read"
+for answer in written-skopeo-name-unknown written-skopeo-unauthorized written-skopeo-denied; do
+  for step in image_index merge_window_index; do
+    d="$work/index-$answer-$step"
+    setup_step_harness "$d"
+    printf 'err %s\n' "$fixtures/$answer.stderr" > "$d/state/inspect.plan"
+    run_index "$d" "$step"
+    check "$step, $answer: fails after one read with no wait" "$(is "$rc|$(reads "$d")|$(waits "$d")" '1|1|')"
+  done
+done
 
 summary "setup-fetch.test.sh"

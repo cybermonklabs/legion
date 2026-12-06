@@ -1,7 +1,7 @@
 # Captured registry stderr fixtures for setup-fetch tests
 
 Each `.stderr` file in this directory but the `docker-pull-job-*`, `bun-install-*` and `written-*` ones is the verbatim stderr of the named tool captured on a GitHub `ubuntu-24.04` runner (Ubuntu 24.04.5, Docker 28.0.4, skopeo 1.13.3, crane 0.22.1 from `.github/actions/install-crane`, buildx v0.39.1) on 2026-12-04 in scratch pull request cybermonklabs/legion#7139.
-The `docker-pull-job-*` ones come from the logs of CI jobs (the last section), the `bun-install-*` ones from Bun in a Legion pod (the section before it), and the `written-*` one was written by hand, not captured (the section after Docker's answer to a digest that does not match).
+The `docker-pull-job-*` ones come from the logs of CI jobs (the last section), the `bun-install-*` ones from Bun in a Legion pod (the section before it), and the `written-*` ones were written by hand, not captured (the section after Docker's answer to a digest that does not match).
 
 In the commands below, `<zero>` is `sha256:0000000000000000000000000000000000000000000000000000000000000000`, `<ci>` is `ghcr.io/cybermonklabs/legion/ci`, and `<nopkg>` is `ghcr.io/cybermonklabs/no-such-package-infra-7846`.
 The 502 stand-in is a Python `http.server` listening on `127.0.0.1:5502` that answers every request with `502 Bad Gateway`.
@@ -46,11 +46,27 @@ Each command below exited 1, on the same kind of runner (Docker 28.0.4), against
 
 ## Written, not captured
 
-No captured file holds this answer, so it was written by hand from the exact text that `.github/scripts/gh-read.sh#gh_read_registry_answer`'s list for a read after a write matches, and the loops of the push and index steps match.
+No captured file holds these answers, so each was written by hand.
+
+`written-name-unknown.stderr` was written from the exact text that `.github/scripts/gh-read.sh#gh_read_registry_answer`'s list for a read after a write matches, and the loops of the push and index steps match.
 
 | File | Text |
 | --- | --- |
 | `written-name-unknown.stderr` | the registry's JSON error body for a repository name it does not know, as the OCI distribution spec gives it: the code `NAME_UNKNOWN` with that spec's message, `repository name not known to registry`. skopeo 1.13.3 prints a body it parses as that message alone, or as `name unknown: <message>` where the registry's message differs, so the file stands for a tool or a registry that hands the code on as the registry wrote it |
+
+Each `written-skopeo-*` file is the one line skopeo 1.13.3 writes to stderr when `skopeo inspect --raw docker://<image>@<zero>`, the push steps' read, is answered with a registry error whose message is its code's default message.
+Its `time` and its image are chosen; the rest is the text that skopeo v1.13.3's source and the code its `go.mod` pins, containers/image v5.26.2, docker/distribution v2.8.2 and logrus v1.9.3, write, read from skopeo's tag and its `vendor/` directory:
+
+- containers/image's `fetchManifest` (`docker/docker_client.go`, line 891) returns `reading manifest <tag or digest> in <name>: <error>` for an answer that is no 200, the error from `registryHTTPResponseToError` (`docker/errors.go`), which writes an `errcode.Error` whose message equals its code's default message as that message alone, with no code (`err = fmt.Errorf("%s%.0w", e.Message, e)`).
+- Its `newImageSource` (`docker/docker_image_src.go`, line 105) returns that error as it is where no mirror is configured, and skopeo's `(*inspectOptions).run` (`cmd/skopeo/inspect.go`, line 100) wraps the image source's failure as `Error parsing image name "<image name>": <error>`.
+- skopeo's `main` (`cmd/skopeo/main.go`, line 132) hands the error to `logrus.Fatal`, whose text formatter writes `time="<time>" level=fatal msg="<message>"` with each `"` of the message escaped, as the captured `skopeo-manifest-unknown.stderr` shows.
+- docker/distribution v2.8.2 registers the default messages: `repository name not known to registry` for `NAME_UNKNOWN` (`ErrorCodeNameUnknown` in `registry/api/v2/errors.go`), and `authentication required` for `UNAUTHORIZED` and `requested access to the resource is denied` for `DENIED` (`ErrorCodeUnauthorized` and `ErrorCodeDenied` in `registry/api/errcode/register.go`).
+
+| File | Code | Image |
+| --- | --- | --- |
+| `written-skopeo-name-unknown.stderr` | `NAME_UNKNOWN` | `<nopkg>` |
+| `written-skopeo-unauthorized.stderr` | `UNAUTHORIZED` | `<ci>` |
+| `written-skopeo-denied.stderr` | `DENIED` | `<ci>` |
 
 ## Bun's answers
 

@@ -188,8 +188,10 @@
 # for a manifest its own write acknowledged a moment before (skopeo does, as
 # .github/ci-notes/release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main
 # says), so a read that follows a write of the same step names --after-write, and reads again on
-# those answers within the window; a denial, an unauthorized answer or a digest that does not
-# match still stops it at once. A read before any write keeps them permanent. Its callers:
+# those answers within the window; a name the registry does not know, a denial, an unauthorized
+# answer (each by its code or by that code's default message, as gh_read_registry_answer lists
+# them) and a digest that does not match still stop it at once. A read before any write reads
+# manifest unknown and not found as permanent too. Its callers:
 # browser-image.yaml's decide step and its record step (after its `crane tag`, --after-write),
 # mirror-ci-images.sh's crane config and digest reads (the digest read after its `crane copy`,
 # --after-write), and release-push.sh's registry-read command (release-envoy-listener.yaml's
@@ -463,16 +465,22 @@ gh_read_git_answer() {
 # gh_read_registry_answer <stderr file> [read|written]: `permanent` or `network`, what a failed
 # registry read's stderr (crane, docker buildx imagetools inspect, skopeo) says of the registry's
 # answer. Name or blob unknown, denied, unauthorized, a 400/401/403 status, or a digest that does
-# not match (captured from real tools in testdata/setup-fetch/) are permanent; a 5xx, a 408, a
-# 429, a connection reset, an EOF or a timeout is a fault of the network. Manifest unknown, not
-# found and a 404 status are permanent for a read (`read`, the default) and a fault of the network
-# for a read after this run's own write (`written`, registry_read's --after-write). buildx prints
-# `<reference>: not found` for a login the registry refused as well
+# not match (captured from real tools in testdata/setup-fetch/) are permanent. So are the default
+# messages of NAME_UNKNOWN, UNAUTHORIZED and DENIED, which skopeo 1.13.3 prints alone, with no
+# code, where the registry's message is that default (containers/image v5.26.2's
+# registryHTTPResponseToError writes such an answer as its message alone):
+# `repository name not known to registry`, `authentication required` and
+# `requested access to the resource is denied` (testdata/setup-fetch/written-skopeo-*.stderr).
+# A 5xx, a 408, a 429, a connection reset, an EOF or a timeout is a fault of the network. Manifest
+# unknown, not found and a 404 status are permanent for a read (`read`, the default) and a fault of
+# the network for a read after this run's own write (`written`, registry_read's --after-write).
+# buildx prints `<reference>: not found` for a login the registry refused as well
 # (testdata/setup-fetch/buildx-badlogin.stderr), so after a write that refusal is read again until
 # the window ends.
 gh_read_registry_answer() {
   local -a permanent=(
     -e 'NAME_UNKNOWN|BLOB_UNKNOWN|name unknown|blob unknown|: denied("|$)|DENIED:|unauthorized'
+    -e 'repository name not known to registry|authentication required|requested access to the resource is denied'
     -e 'invalid status code from registry 40[013]|unexpected status (code |from [A-Z]+ request to .*: )40[013]\b'
     -e 'does not match requested digest|verification failed for digest'
   )
