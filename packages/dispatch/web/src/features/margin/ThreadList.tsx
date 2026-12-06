@@ -1,3 +1,4 @@
+import { foldAnchor } from "@legion/proof-editor/display";
 import { type ReactNode, useCallback, useMemo } from "react";
 
 import type { SaveCommentEdit } from "../conversation/send-request";
@@ -123,7 +124,8 @@ export function ThreadList({
     [threads]
   );
   // A thread wants its mark's height in the document, or its block's for one whose mark is
-  // gone; one whose placement has not been measured yet stacks below the card before it.
+  // gone; one whose mark or block a fold hides wants its fold's place, and one whose placement
+  // has not been measured yet stacks below the card before it.
   const wantedTop = useCallback(
     (thread: Thread, origin: number) => {
       const placement = placementFor(thread, markPlacements, blockPlacements);
@@ -134,7 +136,7 @@ export function ThreadList({
       if (mark === null) {
         return placement.top;
       }
-      return mark.getBoundingClientRect().top - origin;
+      return foldAnchor(mark).getBoundingClientRect().top - origin;
     },
     [blockPlacements, markPlacements]
   );

@@ -1,8 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { Node } from "@milkdown/kit/prose/model";
 import { EditorState, Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyDomWindow } from "happy-dom";
+import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
 import {
   prosemirrorToYXmlFragment,
   yDocToProsemirrorJSON,
@@ -10,6 +11,7 @@ import {
   yUndoPluginKey,
 } from "y-prosemirror";
 import * as Y from "yjs";
+import { OUTLINE_HIDDEN_ATTR } from "../src/fold-anchor";
 import { constructProofEditor } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless";
 import { linkAddress } from "../src/outliner-actions";
@@ -229,6 +231,68 @@ test("a synthetic beforematch reveals all containing folds without changing docu
     }
   );
 });
+
+for (const nested of [false, true]) {
+  for (const target of ["mark", "block"] as const) {
+    test(`focus${target === "mark" ? "Mark" : "Block"} opens ${nested ? "a section and its folded list item" : "a folded section"} and keeps ${nested ? "them" : "it"} open after its pulse`, async () => {
+      await withMarksEditor(
+        nested
+          ? "# Heading\n\n- Parent\n  - Target words\n\n# Next\n\nVisible\n"
+          : "# Heading\n\nTarget words\n\n# Next\n\nVisible\n",
+        ({ handle, view, ydoc, depths }) => {
+          const block = paragraph(view.state.doc, "Target words");
+          const blockId = block.node.attrs.blockId;
+          if (typeof blockId !== "string") throw new Error("the target block has no ID");
+          const mark = comment(view, "Target words", "bob", "", {
+            from: block.pos + 1,
+            to: block.pos + 1 + block.node.content.size,
+          });
+          if (nested) expect(toggleFold(view, listItem(view.state.doc, "Parent").pos)).toBe(true);
+          expect(toggleFold(view, paragraph(view.state.doc, "Heading").pos)).toBe(true);
+          expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(nested ? 2 : 1);
+          const element =
+            target === "mark"
+              ? view.dom.querySelector<HTMLElement>(`[data-id="${mark.id}"]`)
+              : view.dom.querySelector<HTMLElement>(`[data-block-id="${blockId}"]`);
+          if (element === null) throw new Error("the target element is not drawn");
+          expect(element.closest(`[${OUTLINE_HIDDEN_ATTR}]`)).not.toBeNull();
+          const before = Y.encodeStateAsUpdate(ydoc);
+          const history = depths();
+          const scroll = spyOn(element, "scrollIntoView").mockImplementation(() => {
+            expect(element.closest(`[${OUTLINE_HIDDEN_ATTR}]`) === null).toBe(true);
+          });
+          const posAtDOM = spyOn(view, "posAtDOM");
+          const pulseEnds: (() => void)[] = [];
+          const timer = spyOn(window, "setTimeout").mockImplementation(((callback: () => void) => {
+            pulseEnds.push(callback);
+            return 0;
+          }) as typeof window.setTimeout);
+          try {
+            for (let pulse = 0; pulse < 2; pulse++) {
+              if (target === "mark") handle.focusMark(mark.id);
+              else handle.focusBlock(blockId);
+              expect(scroll).toHaveBeenCalledTimes(pulse + 1);
+              expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(0);
+              expect(view.dom.querySelector(`[${OUTLINE_HIDDEN_ATTR}]`)).toBeNull();
+              expect(pulseEnds).toHaveLength(pulse + 1);
+              pulseEnds[pulse]?.();
+            }
+            // Neither ending the pulse nor selecting the now-visible card closes its folds.
+            expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(0);
+            expect(view.dom.querySelector(`[${OUTLINE_HIDDEN_ATTR}]`)).toBeNull();
+            expect(Y.encodeStateAsUpdate(ydoc)).toEqual(before);
+            expect(depths()).toEqual(history);
+            expect(posAtDOM).toHaveBeenCalledTimes(1);
+          } finally {
+            timer.mockRestore();
+            scroll.mockRestore();
+            posAtDOM.mockRestore();
+          }
+        }
+      );
+    });
+  }
+}
 
 for (const access of ["comment", "read"] as const) {
   test(`${access} access refuses every new content action and still permits local folds`, async () => {

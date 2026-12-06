@@ -149,7 +149,7 @@ import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
 import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
 import { outlinerControlsPlugin } from "./outliner-controls";
-import { outlinerFoldsPlugin } from "./outliner-folds";
+import { outlinerFoldsPlugin, revealFoldsAt } from "./outliner-folds";
 import {
   afterTheComposition,
   buildTheDocumentInBatches,
@@ -1083,6 +1083,7 @@ async function theConstruction(
       // has run, records the box it moved as the page's own (`focusInEditor` in
       // `features/doc/ProofDocument.tsx`, `thePageLeftIt` after `refocus()` in
       // `features/doc/refocus-when-settled.ts`).
+      revealFoldsAt(view, elements[0]);
       elements[0].scrollIntoView(FOCUS_SCROLL);
       pulseHighlight(view, "mark", markId);
     },
@@ -1091,6 +1092,7 @@ async function theConstruction(
       const element = view.dom.querySelector<HTMLElement>(`[${BLOCK_ID_DOM_ATTR}="${escaped}"]`);
       if (element === null) return;
       // The editor's own focus scroll again, for a block.
+      revealFoldsAt(view, element);
       element.scrollIntoView(FOCUS_SCROLL);
       pulseHighlight(view, "block", blockId);
     },

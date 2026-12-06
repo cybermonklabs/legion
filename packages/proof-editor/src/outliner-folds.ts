@@ -409,6 +409,17 @@ export function restoreFolds(view: EditorView, captured: CapturedFolds): void {
   );
 }
 
+/** Opens every fold that hides `element`, including nested folds, without writing an undo step. */
+export function revealFoldsAt(view: EditorView, element: Element): void {
+  if (!element.closest(`[${OUTLINE_HIDDEN_ATTR}]`)) return;
+  const pos = view.posAtDOM(element, 0);
+  view.dispatch(
+    view.state.tr
+      .setMeta(outlineFoldsKey, { reveal: pos } satisfies FoldChange)
+      .setMeta("addToHistory", false)
+  );
+}
+
 export function toggleFold(view: EditorView, pos: number): boolean {
   if (view.isDestroyed) return false;
   const range = foldRange(view.state.doc, pos);

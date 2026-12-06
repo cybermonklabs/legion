@@ -193,7 +193,7 @@
 +import type { MermaidDrawer } from "./mermaid-svg";
 +import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
 +import { outlinerControlsPlugin } from "./outliner-controls";
-+import { outlinerFoldsPlugin } from "./outliner-folds";
++import { outlinerFoldsPlugin, revealFoldsAt } from "./outliner-folds";
 +import {
 +  afterTheComposition,
 +  buildTheDocumentInBatches,
@@ -969,7 +969,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +933,203 @@ export async function createProofEditor(
+@@ -354,91 +933,205 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1159,6 +1159,7 @@
 +      // has run, records the box it moved as the page's own (`focusInEditor` in
 +      // `features/doc/ProofDocument.tsx`, `thePageLeftIt` after `refocus()` in
 +      // `features/doc/refocus-when-settled.ts`).
++      revealFoldsAt(view, elements[0]);
 +      elements[0].scrollIntoView(FOCUS_SCROLL);
 +      pulseHighlight(view, "mark", markId);
      },
@@ -1170,6 +1171,7 @@
 -      element.classList.add(PULSE_CLASS);
 -      window.setTimeout(() => element.classList.remove(PULSE_CLASS), PULSE_DURATION_MS);
 +      // The editor's own focus scroll again, for a block.
++      revealFoldsAt(view, element);
 +      element.scrollIntoView(FOCUS_SCROLL);
 +      pulseHighlight(view, "block", blockId);
 +    },
@@ -1212,7 +1214,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1139,147 @@ export async function createProofEditor(
+@@ -448,16 +1141,147 @@ export async function createProofEditor(
        }
        return null;
      },

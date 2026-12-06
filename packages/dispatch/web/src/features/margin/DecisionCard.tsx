@@ -1,3 +1,4 @@
+import { foldAnchor } from "@legion/proof-editor/display";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo } from "react";
 
@@ -213,8 +214,8 @@ export function DecisionList({
     : decisionsDocumentId(issue.data?.artifacts, decisionsRead.data);
   const drawn = useMemo(() => decisions.map((item) => item.decision), [decisions]);
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(drawn);
-  // A card wants its block's height in the document; one whose block has no placement yet
-  // stacks below the card before it.
+  // A card wants its block's height in the document; one whose block a fold hides wants its
+  // fold's place, and one whose block has no placement yet stacks below the card before it.
   const wantedTop = useCallback(
     (item: DecisionMarginItem, origin: number) => {
       const placement = blockPlacements.get(item.blockId);
@@ -222,7 +223,9 @@ export function DecisionList({
       const block = document.querySelector<HTMLElement>(
         `[data-block-id="${CSS.escape(item.blockId)}"]`
       );
-      return block === null ? placement.top : block.getBoundingClientRect().top - origin;
+      return block === null
+        ? placement.top
+        : foldAnchor(block).getBoundingClientRect().top - origin;
     },
     [blockPlacements]
   );
