@@ -27,7 +27,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { isGatedStep, STEP_LABELS } from "../issue/gated-steps";
+import { isDesignGateStep, STEP_LABELS } from "../issue/gated-steps";
 import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priority";
 import { PriorityBars, UrgentSquare } from "../issue/PriorityControl";
 import { useAgentText } from "../refs/AgentName";
@@ -191,7 +191,8 @@ export function RowApprovalMark({
   if (line === undefined) return null;
   const { changed, state, words } = approvalWords(line);
   const stepWord = gate.length > 1 ? line.step : undefined;
-  const step = stepWord !== undefined && isGatedStep(stepWord) ? STEP_LABELS[stepWord] : stepWord;
+  const step =
+    stepWord !== undefined && isDesignGateStep(stepWord) ? STEP_LABELS[stepWord] : stepWord;
   return (
     <span className="shrink-0 text-xs font-medium whitespace-nowrap" data-inbox-approval={state}>
       {step === undefined ? null : <span className={textMutedOnSurface}>{`${step} · `}</span>}

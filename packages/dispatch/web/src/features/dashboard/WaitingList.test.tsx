@@ -6,7 +6,9 @@ import { MemoryRouter } from "react-router-dom";
 
 import { asksWithNoReplies } from "../../__tests__/waiting-reads";
 import type { IssueAskRow, IssueDetails } from "../../api/types";
+import { decision } from "../decision-card/decision-fixture";
 import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
+import { entryOf } from "../issue-page/decisions-filter/decisions-fixtures";
 import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { NODE_STATE_WORDS, PRESET_NAMES } from "../issue-page/page-words";
@@ -62,7 +64,6 @@ function drawList(items: readonly WaitingItem[], page: DashboardPage) {
         <FocusedNodeProvider>
           <NoTooltips>
             <WaitingList
-              decisionsDocument={undefined}
               drawn={5}
               issue={ISSUE}
               items={items}
@@ -110,7 +111,6 @@ test("a stale approval draws the chip with the version approved and the newer on
       <AppProviders client={client}>
         <NoTooltips>
           <WaitingList
-            decisionsDocument={undefined}
             drawn={5}
             issue={ISSUE}
             items={[item]}
@@ -196,6 +196,59 @@ test("on today's page an ask item that takes the focus sets no focused node", ()
     if (answer === null) throw new Error("the question's item draws no answer box");
     act(() => answer.focus());
     expect(screen.getByTestId("focused-probe").textContent).toBe("");
+  } finally {
+    view.unmount();
+  }
+});
+
+// The conversion of a decisions document writes a section's heading as the first paragraph of the
+// decision it becomes, and the server names the decision by that paragraph. The card's heading
+// shows all of it, so the body below the heading starts with the section's own words, as the
+// Decisions tab draws it.
+test("a converted decision waiting on the reader is named by its first paragraph, which its body does not repeat", async () => {
+  const entry = entryOf(
+    decision("d-1", {
+      heading: "Files stay out of the corpus",
+      text: ":::decision{#d-1}\nFiles stay out of the corpus\n\nWe write no file beside the database.\n:::\n",
+    })
+  );
+  const item: WaitingItem = {
+    at: entry.changed_at ?? "",
+    decision: entry,
+    id: "d-1",
+    kind: "decision",
+  };
+  const view = drawList([item], "today");
+  try {
+    const drawn = screen.getByTestId("dashboard-item-decision-d-1");
+    expect(await within(drawn).findByText("We write no file beside the database.")).toBeDefined();
+    expect(within(drawn).getAllByText("Files stay out of the corpus")).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A decision whose text opens with its heading: the card draws that heading above the text, so the
+// text below it leaves the heading out and the title stands once (the design's Part 5, 21.2 rule
+// 8; step 9's review, fix 27), by the rule the Decisions tab and the margin draw it by.
+test("a decision waiting on the reader whose text opens with its heading draws that heading once", async () => {
+  const entry = entryOf(
+    decision("d-2", {
+      heading: "Store notices in a table",
+      text: ":::decision{#d-2}\n## Store notices in a table\n\nA table keeps them queryable.\n:::\n",
+    })
+  );
+  const item: WaitingItem = {
+    at: entry.changed_at ?? "",
+    decision: entry,
+    id: "d-2",
+    kind: "decision",
+  };
+  const view = drawList([item], "today");
+  try {
+    const drawn = screen.getByTestId("dashboard-item-decision-d-2");
+    expect(await within(drawn).findByText("A table keeps them queryable.")).toBeDefined();
+    expect(within(drawn).getAllByText("Store notices in a table")).toHaveLength(1);
   } finally {
     view.unmount();
   }

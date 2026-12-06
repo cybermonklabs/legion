@@ -1,14 +1,16 @@
-import { GATED_STEPS } from "@legion/contracts/legion-roles";
+import { DESIGN_GATE_STEPS } from "@legion/contracts/legion-roles";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
-import type { ArtifactWithTrees, GatedStep, IssueDetails, Project } from "../../api/types";
+import type { ArtifactWithTrees, IssueDetails, Project } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
+
+/** A design-gate step this build draws: the steps a deployment gates. */
+type DesignGateStep = (typeof DESIGN_GATE_STEPS)[number];
 
 /** What the page calls the document each design-gate step reviews: Dispatch's own name for that
  *  document, so a reader is told which document waits rather than the enumeration's word for the
  *  step (`criteria` names the Verification document). */
-export const STEP_LABELS: Record<GatedStep, string> = {
-  decisions: "Decisions",
+export const STEP_LABELS: Record<DesignGateStep, string> = {
   criteria: "Verification",
   spec: "Spec",
 };
@@ -19,7 +21,7 @@ export const STEP_LABELS: Record<GatedStep, string> = {
  *  document is the issue details' own row, so its approval carries the tree of its review
  *  reason. */
 export interface StepEntry {
-  step: GatedStep;
+  step: DesignGateStep;
   label: string;
   document: ArtifactWithTrees | undefined;
   /** Whether the daemon's gate holds the tree on this step (the issue read's `design_gates`,
@@ -32,14 +34,12 @@ export interface StepEntry {
 
 /** The document the issue holds for `step`, by the id the issue names for it, never by the
  *  document's role or name among `issue.artifacts`. */
-function stepDocument(issue: IssueDetails, step: GatedStep): ArtifactWithTrees | undefined {
+function stepDocument(issue: IssueDetails, step: DesignGateStep): ArtifactWithTrees | undefined {
   switch (step) {
     case "spec":
       return primarySpec(issue);
     case "criteria":
       return roleDocument(issue, "verification");
-    case "decisions":
-      return roleDocument(issue, "decisions");
   }
 }
 
@@ -65,8 +65,9 @@ export function isProjectRoot(issue: { parent: string | null; project: string })
  * design's 11.2, Review). The project's published steps are the root's alone: they say what a
  * tree is gated on, and a child that stands in none of them is in no gate.
  *
- * A step word this build does not know is left out rather than drawn without a name: a Dispatch
- * newer than this build may gate a fourth step, and the page draws the steps it knows.
+ * A step word this build does not draw is left out rather than drawn without a name: a Dispatch
+ * newer than this build may gate another step, and a Dispatch of the release before may still
+ * answer `decisions`, a step that is gone.
  */
 export function gatedStepEntries(
   project: Project | undefined,
@@ -84,14 +85,14 @@ export function gatedStepEntries(
   if (gates.length > 0) {
     return specFirst(
       gates
-        .filter((gate) => isGatedStep(gate.step))
+        .filter((gate) => isDesignGateStep(gate.step))
         .map((gate) => ({
           document:
             issue.artifacts?.find((artifact) => artifact.id === gate.artifact_id) ??
-            stepDocument(issue, gate.step as GatedStep),
+            stepDocument(issue, gate.step as DesignGateStep),
           holds: gate.holds === true,
-          label: STEP_LABELS[gate.step as GatedStep],
-          step: gate.step as GatedStep,
+          label: STEP_LABELS[gate.step as DesignGateStep],
+          step: gate.step as DesignGateStep,
         }))
     );
   }
@@ -102,7 +103,7 @@ export function gatedStepEntries(
     return [];
   }
   return specFirst(
-    steps.filter(isGatedStep).map((step) => ({
+    steps.filter(isDesignGateStep).map((step) => ({
       document: stepDocument(issue, step),
       holds: false,
       label: STEP_LABELS[step],
@@ -114,10 +115,10 @@ export function gatedStepEntries(
 /** The steps in the order the Review group draws them: the spec's approval first, then each
  *  other gated document in the order the read answers them (the design's 11.2, Review: "The
  *  spec's approval … On a gated issue, each other gated document by name"). The read answers
- *  them in the route's own step order, `decisions`, `criteria`, `spec`, which put Verification
- *  above Spec on every sidebar of the second picture round
- *  (`sidebar-1196-new-1440x900-whole-2.png`). The rest keep that order, so the list is stable
- *  for a Dispatch that gates a step this build draws after the spec. */
+ *  them in the route's own step order, `criteria` then `spec`, which put Verification above Spec
+ *  on every sidebar of the second picture round (`sidebar-1196-new-1440x900-whole-2.png`). The
+ *  rest keep that order, so the list is stable for a Dispatch that gates a step this build draws
+ *  after the spec. */
 function specFirst(entries: StepEntry[]): StepEntry[] {
   const spec = entries.filter((entry) => entry.step === "spec");
   return spec.length === 0
@@ -125,11 +126,11 @@ function specFirst(entries: StepEntry[]): StepEntry[] {
     : [...spec, ...entries.filter((entry) => entry.step !== "spec")];
 }
 
-/** Whether `step` is a step word this build knows: one of `GATED_STEPS`, so a key of
- *  `STEP_LABELS`. A step word can be one this build does not know, because a Dispatch newer than
- *  this build may gate a fourth step: `Project.gated_steps` is a list of plain strings in the
- *  generated document, and an Inbox row's gate names each step as a plain string
- *  (`ApprovalGateLine`). */
-export function isGatedStep(step: string): step is GatedStep {
-  return (GATED_STEPS as readonly string[]).includes(step);
+/** Whether `step` is a step word this build draws: one of `DESIGN_GATE_STEPS`, so a key of
+ *  `STEP_LABELS`. A step word can be one this build does not draw, because a Dispatch newer than
+ *  this build may gate another step and one of the release before may still answer
+ *  `decisions`: `Project.gated_steps` is a list of plain strings in the generated document, and
+ *  an Inbox row's gate names each step as a plain string (`ApprovalGateLine`). */
+export function isDesignGateStep(step: string): step is DesignGateStep {
+  return (DESIGN_GATE_STEPS as readonly string[]).includes(step);
 }

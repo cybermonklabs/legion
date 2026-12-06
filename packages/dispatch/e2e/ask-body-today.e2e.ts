@@ -108,6 +108,19 @@ function block(page: Page | Locator): Locator {
   return page.locator(`[data-dispatch-ask-block="${ASK_TODAY.blockId}"]`);
 }
 
+/** The elements carrying `attribute` - its body, `data-ask-body`, or its byline,
+ *  `data-ask-byline` - of the record `ask-<id>` under `scope`, and no other record's. A card that
+ *  draws a document - a block ask's card in the Inbox's reading column - holds that document's
+ *  other ask blocks, each a record (`data-testid="ask-<id>"` on the `article` of
+ *  `inbox/AskCard.tsx`, or of `ask-body/AskCompletionCard.tsx` for a settled ask) with its own
+ *  body and byline. A part is this record's where the nearest record around it is this one, so a
+ *  second such part of this record still fails a strict read. */
+function recordPart(scope: Page | Locator, id: string, attribute: string): Locator {
+  return ask(scope, id).locator(
+    `xpath=.//*[@${attribute}][ancestor::article[starts-with(@data-testid, "ask-")][1][@data-testid="ask-${id}"]]`
+  );
+}
+
 function answerRow(page: Page, id: string): Locator {
   return page.locator(`[data-answer-row="${id}"]`).filter({
     has: page.getByRole("button", { exact: true, name: "Change answer" }),
@@ -843,10 +856,8 @@ test("in today's comments margin an agent's decision keeps each word of its head
     title: "Whole words",
   });
   const shaped = specBlockRef(issue.key, "r1");
-  // The decision written through `writeDecision` in `dashboard-seed.ts`, as the seed writes its own
-  // on each main R27 names: a `decision` block of the spec that shapes r1 where decisions are
-  // nodes, and else a new `decisions.md` whose section ties r1 by `Shapes <address>` in its words.
-  const nodes = holds.decisionsAreNodes;
+  // The decision written through `writeDecision` in `dashboard-seed.ts`: a `decision` block of
+  // the spec that shapes r1.
   await writeDecision(
     issue.key,
     { spec: issue.primary_artifact_id ?? "" },
@@ -854,13 +865,10 @@ test("in today's comments margin an agent's decision keeps each word of its head
     { heading, id: "d-whole", shaped, words: `${why} Shapes ${shaped}.` },
     WHOLE_WORDS_AGENT
   );
-  // The read holds the decision once the document service has indexed its tie: on a bare main
-  // the member waiting for review with a link, and where decisions are nodes the entry of the
+  // The read holds the decision once the document service has indexed its tie: the entry of the
   // `decision` block.
   await awaitDecisions(issue.key, holds, "the seeded decision with its tie", (decisions) =>
-    decisions.some((decision) =>
-      nodes ? decision.id === "d-whole" : decision.heading === heading && decision.waiting
-    )
+    decisions.some((decision) => decision.id === "d-whole")
   );
   await wide(page);
   await page.goto(`/issues/${issue.key}/spec`);
@@ -909,19 +917,48 @@ test("the reading pane draws its approval in the card and the block draws the bo
   await expect(frame.getByText(ASK_TODAY.blockQuestion, { exact: true })).toBeVisible();
   // The urgency stands in the card's head now, once: the card around the document draws the
   // kind and the urgency, so the block inside it draws neither a second time
-  // (dispatch://INFRA-6758; the design's Part 2, 9.6 row 3, and c-fixes rows 11 and 13).
-  await expect(
-    pane.locator(`[data-ask-card="${data.records.block}"] [data-ask-urgency]`)
-  ).toHaveText("High");
+  // (dispatch://INFRA-6758; the design's Part 2, 9.6 row 3, and c-fixes rows 11 and 13). The
+  // document inside the card also draws the spec's other ask blocks - the seed's answered
+  // decision among them - each with that ask's own urgency in its own header, so the marks are
+  // read per record: this ask's one in the card's head, none in this ask's own block, and every
+  // other mark in the card inside another ask's block.
+  const blockCard = pane.locator(`[data-ask-card="${data.records.block}"]`);
+  await expect(blockCard.locator("[data-ask-card-head] [data-ask-urgency]")).toHaveText("High");
+  await expect(frame.locator("[data-ask-urgency]")).toHaveCount(0);
+  // One read of the card per poll: each urgency mark in it, less one whose nearest ask block
+  // inside the card is another block's, so a block landing mid-read cannot mix two frames.
+  await expect
+    .poll(
+      () =>
+        blockCard.evaluate((card, own) => {
+          let marks = 0;
+          for (const mark of card.querySelectorAll("[data-ask-urgency]")) {
+            const block = mark.closest("[data-dispatch-ask-block]");
+            const foreign =
+              block !== null &&
+              card.contains(block) &&
+              block.getAttribute("data-dispatch-ask-block") !== own;
+            if (!foreign) marks += 1;
+          }
+          return marks;
+        }, ASK_TODAY.blockId),
+      { message: "the block ask's card draws its urgency other than once, in its head" }
+    )
+    .toBe(1);
   // The card around the document draws the question, who asked and the answer, so the block
   // inside that document draws no card of its own (dispatch://INFRA-6758; the design's Part 2,
   // 9.6 row 3, and c-fixes row 11).
   await expect(ask(frame, data.records.block)).toHaveCount(0);
-  const body = ask(pane, data.records.block).locator(BODY);
+  // The card's own body and byline: the document inside it holds the spec's other ask blocks,
+  // the seed's answered decision among them, each with a body and a byline of its own
+  // (`recordPart`).
+  const body = recordPart(pane, data.records.block, "data-ask-body");
   await expect(body).toBeVisible();
   await expect(body.getByText(KIND)).toHaveCount(0);
-  await expect(body.getByText(data.plannerName, { exact: true }).first()).toBeVisible();
-  await expect(body.locator("time").first()).toHaveAttribute("datetime", /.+/);
+  const byline = recordPart(pane, data.records.block, "data-ask-byline");
+  await expect(byline).toBeVisible();
+  await expect(byline.getByText(data.plannerName, { exact: true }).first()).toBeVisible();
+  await expect(byline.locator("time").first()).toHaveAttribute("datetime", /.+/);
 
   // The card of the row the drawer opens names the kind in its head, and the request's earlier
   // approval and Show diff are drawn on that card in the drawer, not duplicated under the
@@ -1210,7 +1247,10 @@ test("today's Decisions tab and the margin draw every decision with the one card
       .getByRole("link", { name: ASK_TODAY.blockQuestion, exact: false })
   ).toBeVisible();
   await expect(panel.locator(BODY)).toHaveCount(0);
-  await expect(panel.locator(CARD)).toHaveCount(5);
+  // A person's decision is the ask they answered, so beside the five cases the tab draws the
+  // seed's two other answered asks as cards of "Your decisions": "Where does a person answer a
+  // question on this issue?" and "Which batch should run first?". Seven in all.
+  await expect(panel.locator(CARD)).toHaveCount(7);
   for (const entry of data.decisionCases)
     await expectDecision(markedCard(decisionRoots(page, entry, false)), entry, data);
   await page.goto(spec(data));
@@ -1232,21 +1272,8 @@ function changePost(page: Page, key: string) {
 
 async function readKept(seed: AskTodaySeed): Promise<boolean> {
   const read = await getIssueDecisions(seed.key);
-  if (!seed.holds.decisionsAreNodes) {
-    return (read.decisions ?? []).some(
-      (item) =>
-        item.block_id === seed.decisions.first.id &&
-        item.kept?.kept_by === READER &&
-        !item.waiting_review
-    );
-  }
-  return (
-    "entries" in read &&
-    Array.isArray(read.entries) &&
-    read.entries.some(
-      (entry) =>
-        entry.document?.block_id === seed.decisions.first.id && entry.kept_by?.id === READER
-    )
+  return (read.entries ?? []).some(
+    (entry) => entry.document?.block_id === seed.decisions.first.id && entry.kept_by === READER
   );
 }
 
@@ -1347,7 +1374,9 @@ test("each surface sends main's reads and no other", async ({ context }) => {
       const reads = getPaths(traffic);
       expectReads(traffic, data, where);
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
-      expect(reads).not.toContain(text);
+      // The decisions are blocks of the spec, whose text the spec surface reads on its load to
+      // draw it, so only the Decisions tab leaves the read to the Change that sends.
+      if (where !== "spec") expect(reads).not.toContain(text);
       await button(card, "Change").click();
       // The click leaves the pointer on Change. `fill` then focuses the box by script, and the
       // browser scrolls the page under the pointer to show the box. A reference link that comes to
@@ -1373,19 +1402,28 @@ test("each surface sends main's reads and no other", async ({ context }) => {
 
 // SLOW(>=2s): seed the real records, then load today's Decisions tab and its Spec tab, whose
 // margin draws the cards beside the document.
-test("today's Decisions tab and Spec margin read every statement's first line in one batch", async ({
+test("today's Decisions tab and Spec margin draw every statement's first line from the Decisions read alone", async ({
   context,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   const data = await seed();
+  // R21's batch reads the first lines the Decisions read does not carry. The read names each
+  // statement a decision shaped by its node's text (`shaped[].to.text`), so a card reads none,
+  // and the tab and the margin send no batch of the statements' lines.
+  const entries = (await getIssueDecisions(data.key)).entries ?? [];
+  const unnamed = entries.flatMap((entry) => (entry.shaped ?? []).filter((link) => !link.to.text));
+  expect(
+    unnamed,
+    "the Decisions read names a statement a decision shaped without its text"
+  ).toEqual([]);
   for (const where of ["decisions", "spec"] as const) {
     const page = await context.newPage();
     try {
       await wide(page);
       const traffic = watchApiRequests(page);
       await page.goto(`/issues/${data.key}/${where}`);
-      // A card draws a statement by its first line once the batch has answered for it, and by
-      // the card's word for a statement it shaped before, so each line drawn here is the batch's.
+      // A card draws a statement by its first line once its words are read, and by the card's
+      // word for a statement it shaped before, so each line drawn here is the read's or the batch's.
       for (const entry of data.decisionCases) {
         if (where === "spec" && entry.case === "replaced") continue;
         const statements = decisionRoots(page, entry, where === "spec")
@@ -1400,8 +1438,8 @@ test("today's Decisions tab and Spec margin read every statement's first line in
       await expectLoadSettled(traffic);
       expect(
         referenceTargetReads(traffic),
-        `today's ${where} tab read its statements' lines other than in one batch of them all`
-      ).toEqual([shapedStatements(data)]);
+        `today's ${where} tab read its statements' lines, which the Decisions read names`
+      ).toEqual([]);
     } finally {
       await page.close();
     }
@@ -1410,7 +1448,7 @@ test("today's Decisions tab and Spec margin read every statement's first line in
 
 /** Main's shell reads and the issue, Inbox, Conversation, answer and document reads its surfaces
  *  already use, and the one read R21 adds. In particular a document read here must be for the
- *  document actually drawn, never decisions.md on a surface that shows only a decision card. */
+ *  document actually drawn, never another document on a surface that shows only a decision card. */
 function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
@@ -1466,6 +1504,15 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
+  // The person's decision is an answered ask block of the spec (the seed's `person` case), which
+  // the Conversation and the reader's Answers draw with its answer. That answer cites the ask it
+  // settles and the statement it shaped, so each link reads its target as main's `RefLink` does
+  // for any answer that cites them.
+  const citedByPersonAnswer = (sent: URL, path: string) =>
+    path === askRead(data.asks.answered) ||
+    (sent.pathname === `${api}/references` &&
+      sent.searchParams.get("to") === specBlockRef(data.key, "r2") &&
+      !sent.searchParams.has("kind"));
   const allowed = (path: string) => {
     const sent = new URL(path, "http://ask-body.test");
     if (shell.has(sent.pathname)) return true;
@@ -1490,13 +1537,15 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     }
     // Done, which `/answers` opens (the panels design, 6.3): the answers read and the dismissed
     // threads' read, which make its rows, the Inbox's own read of the asks, which says which of
-    // them the Inbox lists ("In Inbox"), and the read of each ask its reading column opens.
+    // them the Inbox lists ("In Inbox"), the read of each ask its reading column opens, and the
+    // targets the person's answer cites (`citedByPersonAnswer`).
     if (answers) {
       return (
         sent.pathname === `${api}/me/answers` ||
         (sent.pathname === `${api}/me/replies` && sent.searchParams.get("state") === "dismissed") ||
         sent.pathname === `${api}/inbox` ||
-        askReads.has(path)
+        askReads.has(path) ||
+        citedByPersonAnswer(sent, path)
       );
     }
     // The header's pull request, with its state and its checks, which today's issue page draws
@@ -1513,11 +1562,11 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     // The header's count of what waits on the reader, which today's page draws on every tab as
     // the new page's does (spec R5, the reviewed design's Part 2, 11.1 row 6, root R45), where
     // `main`'s page counted the open asks the issue read already carries and read none of
-    // these: the issue's decisions, its coverage, and the comments of its decisions document,
-    // which hold the Changes among those items (`features/dashboard/useWaitingItems.ts`). The
-    // reader's unread replies are allowed above, beside the shell's own read of them, and the
-    // issue's asks are the page's own read, which the count takes the open ones from (the
-    // architect's ruling of 2026-12-04,
+    // these: the issue's decisions, its coverage, and the comments of the document its decisions
+    // stand in, the spec, which hold the Changes among those items
+    // (`features/dashboard/useWaitingItems.ts`). The reader's unread replies are allowed above,
+    // beside the shell's own read of them, and the issue's asks are the page's own read, which
+    // the count takes the open ones from (the architect's ruling of 2026-12-04,
     // dispatch://INFRA-6758/comment/b80ff95e-b8cb-40db-a07c-5b8c98966c66).
     if (
       path === `${issue}/decisions` ||
@@ -1529,6 +1578,9 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (issuePage.has(path) || (data.holds.treeRead && path === `${issue}/tree`)) return true;
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;
+    // The person's decision is an ask block of the spec's `## Decisions` part, so the spec reads
+    // that ask as it reads each ask block it draws.
+    if (specSurface && path === askRead(data.decisions.person)) return true;
     if (specSurface || decisionsTab) {
       if (path === `${issue}/decisions`) return true;
       // R21's one new read, which the count below holds to one batch of every statement.
@@ -1549,6 +1601,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
         return true;
       }
     }
+    if (conversationTab && citedByPersonAnswer(sent, path)) return true;
     return (
       conversationTab &&
       (path === `${issue}/asks?state=all&thread=1` ||

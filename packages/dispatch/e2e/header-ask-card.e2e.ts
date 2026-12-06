@@ -9957,8 +9957,8 @@ test("row 43: today's sidebar draws the claim as the row's value, uncut, with no
 
 // Step 9's review, fix 13: the sidebar's Review group names every gated document of the tree,
 // not the spec alone, and says what the tree waits on. The group drew one approval, so a reader
-// of a gated issue could not see that its Verification and its Decisions stand in the gate too,
-// nor that the tree under it is held (the design's 11.2, Review).
+// of a gated issue could not see that its Verification stands in the gate too, nor that the
+// tree under it is held (the design's 11.2, Review).
 test("row 44: the sidebar's Review group names each gated document and the step the tree waits on", async ({
   page,
 }) => {
@@ -9975,24 +9975,20 @@ test("row 44: the sidebar's Review group names each gated document and the step 
       const review = await landedReviewGroup(page, named);
       // One line for each step of the issue's own gates: the spec's approval first, then each
       // other gated document in the order the read answers them - the route's step order,
-      // `decisions`, `criteria` - by the name the page draws for the document that step
-      // reviews. The read answers the spec last, and drawn in that order the group put
-      // Verification above Spec, which 11.2 Review puts the other way about
-      // (`sidebar-1196-new-1440x900-whole-2.png`; `issue/gated-steps.ts`'s `specFirst`).
+      // `criteria` - by the name the page draws for the document that step reviews. The read
+      // answers the spec last, and drawn in that order the group put Verification above Spec,
+      // which 11.2 Review puts the other way about (`sidebar-1196-new-1440x900-whole-2.png`;
+      // `issue/gated-steps.ts`'s `specFirst`).
       expect(
         await review
           .locator("[data-approval-step]")
           .evaluateAll((steps) => steps.map((step) => step.getAttribute("data-approval-step"))),
         `${named}: the gated documents the group names, the spec's step first`
-      ).toEqual(["spec", "decisions", "criteria"]);
+      ).toEqual(["spec", "criteria"]);
       await expect(
         review.locator('[data-approval-step="criteria"]'),
         `${named}: the Verification step names its document`
       ).toContainText("Verification");
-      await expect(
-        review.locator('[data-approval-step="decisions"]'),
-        `${named}: the Decisions step names its document`
-      ).toContainText("Decisions");
       // The tree is held on `criteria` alone, and that document is not approved, so the sentence
       // stands under it and under no other step.
       await expect(
@@ -11724,7 +11720,7 @@ test("row 70: the Review group names each gated document of an issue that is not
           .locator("[data-approval-step]")
           .evaluateAll((steps) => steps.map((step) => step.getAttribute("data-approval-step"))),
         `${named}: the gated documents the group names, the spec's step first`
-      ).toEqual(["spec", "decisions", "criteria"]);
+      ).toEqual(["spec", "criteria"]);
       await expect(
         review.locator('[data-approval-step="criteria"]'),
         `${named}: the Verification step names its document`
@@ -11950,8 +11946,7 @@ test("row 75: the Review group's chip says the state alone, and every step's chi
       await gotoIssuePage(page, address);
       await page.waitForLoadState("networkidle");
       const review = await landedReviewGroup(page, named);
-      // The two documents the one request covers each draw a chip; the third step's document
-      // has no approval, so it says "Not requested" and is no chip (row 34).
+      // The two documents the one request covers, which are the gate's two, each draw a chip.
       const chips = review.locator('[data-approval-step] button[aria-haspopup="dialog"]');
       await expect(chips, `${named}: the chips the group draws`).toHaveCount(2);
       expect(

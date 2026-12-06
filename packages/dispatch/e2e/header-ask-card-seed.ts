@@ -2982,30 +2982,24 @@ export async function seedLongClaim(): Promise<{ holder: string; issueKey: strin
   return { holder: holder.title, issueKey: issue.key };
 }
 
-/** Gives `issue` a Verification and a Decisions document and puts its three design gates - its
- *  spec, its Verification and its Decisions - with the tree held on the `criteria` step alone,
- *  then reads the issue back. */
+/** Gives `issue` a Verification document and puts its two design gates - its spec and its
+ *  Verification - with the tree held on the `criteria` step alone, then reads the issue back. */
 async function holdOnCriteria(issue: { key: string; primary_artifact_id: string }) {
   const verification = await createIssueArtifact(issue.key, {
     content: "# Verification\n\nThe mirror answers within a minute of the cutover.\n",
     name: "verification.md",
   });
-  const decisions = await createIssueArtifact(issue.key, {
-    content: "# Decisions\n\nThe cutover runs after the drain.\n",
-    name: "decisions.md",
-  });
   await putIssueDesignGates(issue.key, [
     { artifact_id: issue.primary_artifact_id, holds: false, step: "spec" },
     { artifact_id: verification.artifact.id, holds: true, step: "criteria" },
-    { artifact_id: decisions.artifact.id, holds: false, step: "decisions" },
   ]);
   return getIssue(issue.key);
 }
 
-/** A root issue the deployment's design gate holds, as the Legion daemon records it: its spec,
- *  its Verification and its Decisions documents, each named by a gate of the issue
+/** A root issue the deployment's design gate holds, as the Legion daemon records it: its spec
+ *  and its Verification document, each named by a gate of the issue
  *  (`PUT /api/v1/issues/{key}/design-gates`), with the gate holding the tree on the `criteria`
- *  step alone and no document approved. The sidebar's Review group names each of the three and
+ *  step alone and no document approved. The sidebar's Review group names each of the two and
  *  says "The tree waits on its approval." under the step that holds (step 9's review, fix 13;
  *  the design's 11.2, Review). */
 export async function seedGatedTree(): Promise<{ issueKey: string }> {
@@ -3013,13 +3007,13 @@ export async function seedGatedTree(): Promise<{ issueKey: string }> {
   const stored = await holdOnCriteria(issue);
   expect(
     (stored.design_gates ?? []).map((gate) => gate.step).sort(),
-    `${issue.key} records its three gates`
-  ).toEqual(["criteria", "decisions", "spec"]);
+    `${issue.key} records its two gates`
+  ).toEqual(["criteria", "spec"]);
   return { issueKey: issue.key };
 }
 
 /** A gated issue that is not a root of its project, as INFRA-481 is: it sits under another
- *  issue of the same project and carries its own three gates, with the tree held on its
+ *  issue of the same project and carries its own two gates, with the tree held on its
  *  Verification. Its Review group named no gated document and never said "The tree waits on
  *  its approval", because only a project's root drew any step at all (the triage's item 10;
  *  `issue-481-today-1440x900.png`). */
@@ -3032,8 +3026,8 @@ export async function seedGatedChild(): Promise<{ issueKey: string; parentKey: s
   expect(stored.parent, `${issue.key} sits under ${parent.key}, so it is no root`).toBe(parent.key);
   expect(
     (stored.design_gates ?? []).map((gate) => gate.step).sort(),
-    `${issue.key} records its three gates`
-  ).toEqual(["criteria", "decisions", "spec"]);
+    `${issue.key} records its two gates`
+  ).toEqual(["criteria", "spec"]);
   return { issueKey: issue.key, parentKey: parent.key };
 }
 

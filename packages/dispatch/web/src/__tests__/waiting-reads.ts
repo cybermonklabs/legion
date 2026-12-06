@@ -5,7 +5,7 @@ import type { IssueCoverage, IssueDecisions, IssueDetails } from "../api/types";
 
 /** The issue's decisions read with none of them, as a fresh answer for each read. */
 export function noDecisions(): IssueDecisions {
-  return { decisions: [], document: null, open_questions: [] };
+  return { decisions: [], document: null, entries: [], open_questions: [] };
 }
 
 /** The coverage read of issue `key` with no requirement and no plan. */
