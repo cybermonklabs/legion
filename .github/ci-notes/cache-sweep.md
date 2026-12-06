@@ -25,12 +25,14 @@ it.
 The job's token is its `GITHUB_TOKEN` with `actions: write`, which starts the upload with
 `workflow_dispatch` and reads the runs and their artifacts, and `contents: read` for the checkout.
 It holds no identity of the bucket and reads no secret: each upload it starts signs in as the
-upload's one writer, so the bucket's trust condition admits no second workflow. The job runs only
-where `github.ref` is `refs/heads/main` (its `if:`): a schedule always runs there, and a dispatch on
-any other ref skips the job, so no other ref's code runs with `actions: write`. Its checkout is
-therefore main's head, sparse to `tools/` and the root's files, and it builds `bazel-sweep` from it:
-a program of GitHub's REST API alone, which imports no client of the bucket, so the job builds none
-every ten minutes.
+upload's one writer, so the bucket's trust condition admits no second workflow. The job's `if:`
+runs it only where `github.ref` is `refs/heads/main`. A schedule always runs main's copy of this
+file. A `workflow_dispatch` runs the copy of the file on the ref it names, so the guard holds only
+where that copy keeps it: a dispatch on a ref whose copy keeps the guard skips the job, so the
+sweep's own steps run only from main, and a dispatch on a ref whose copy dropped it runs that
+copy's steps. On main, the checkout is main's head, sparse to `tools/` and the root's files, and
+the job builds `bazel-sweep` from it: a program of GitHub's REST API alone, which imports no client
+of the bucket, so the job builds none every ten minutes.
 
 ## What the sweep brings, and what it leaves
 
@@ -48,12 +50,16 @@ upload runs that started, and brings each of those that ended without success.
 
 It leaves a run and attempt an upload of which succeeded after its latest failure, or is queued or
 running. Before it dispatches one, it reads the source run and its attempt and never dispatches an
-input the upload refuses whole: a run GitHub does not have, another workflow's run, a fork's run
-(the upload copies nothing of a fork's run) and an attempt the run does not have are each named once
-in its log and left, and an attempt that has not ended is left for a later sweep. A refusal inside
-an upload (an orphan cache artifact, a pair of two invocations, an artifact outside its attempt's
-window) ends that upload in success with a warning, so the sweep never sees it as one to bring
-again: a red upload, and a red sweep, mean only what a new try can change.
+input the upload refuses whole, by the one rule both programs call (`github.Client.Source`): a run
+GitHub does not have, another workflow's run, a fork's run and an attempt the run does not have are
+each named once in its log and left, and an attempt that has not ended is left for a later sweep.
+A refusal inside an upload (an orphan cache artifact, a pair of two invocations, an artifact
+outside its attempt's window, a run named for main whose head commit is no commit of main) ends
+that upload in success with a warning, so the sweep never sees it as one to bring again. A red
+upload then means a failure a new try can change: a read of GitHub, a write of the bucket, the
+sign-in or the runner's disk that failed. A red sweep means an upload it could not bring within its
+limit, or a failed upload run whose title names no run and attempt, which stays red until a person
+deletes that run (above).
 
 It brings a source while that attempt keeps an unexpired `bazel-results-*` artifact, since the
 upload writes the failure records from the results alone; it prints the state of the attempt's
@@ -65,13 +71,15 @@ whose results have expired is printed and left.
 GitHub lists at most 1,000 runs for one query that filters by status, event, branch or creation
 time, and says nothing of the rest. The program reads every list in windows of creation time, and
 halves a window that holds 1,000 runs or more, so no failure and no success falls past the cap. The
-lookback is 90 days: with the windows, a failure older than the artifacts' 30 days costs one read
-of its artifacts a sweep and prints that they expired. It looks for a later success among the
-upload's `workflow_dispatch` runs alone: the run `workflow_run` starts is each attempt's first
-upload, so a success after a failure of the same attempt is always a dispatched one, by the sweep
-or by a person. Listing every success of 90 days would take about 300 requests a sweep, at roughly a
-ci.yaml attempt an upload, against the job token's 1,000 an hour; the dispatched successes are a
-few.
+lookback is 90 days, and every sweep reads each failed source in it until an upload of it succeeds,
+which for some never comes: a source older than the artifacts' 30 days costs three reads a sweep,
+its run, its attempt and its artifact list, and prints that they expired; a source the upload
+refuses whole costs one read of its run, or two with its attempt, every sweep for the whole 90
+days. It looks for a later success among the upload's `workflow_dispatch` runs alone: the run
+`workflow_run` starts is each attempt's first upload, so a success after a failure of the same
+attempt is always a dispatched one, by the sweep or by a person. Listing every success of 90 days
+would take about 300 requests a sweep, at roughly a ci.yaml attempt an upload, against the job
+token's 1,000 an hour; the dispatched successes are a few.
 
 For each source it starts a new run of the upload on `refs/heads/main`, the branch's full ref, with
 only the run's id and the attempt as inputs (no re-run of the failed upload run, which GitHub stops

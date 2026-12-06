@@ -241,6 +241,29 @@ func TestDailyTwoDigestsForOneKey(t *testing.T) {
 	)
 }
 
+// A row's name gives the digest whose entry the comparison reads, so a digest that is no
+// lower-case hex SHA-256 names no entry: the comparison takes no digest from such a row, as the
+// upload takes none, and reads no object by it.
+func TestDailyTakesNoDigestThatIsNoSHA256FromARow(t *testing.T) {
+	h := newHarness(t)
+	flipRun(t, h, 656, "flip-pass", 1).require(t, 0)
+	d, key := flipDigest(t), keyOf(t, uploads, "flip-pass", "//:flaky_test")
+	forged := strings.ToUpper(d)
+	putRow(t, h, bucket.Shared, row{
+		InputKey: key, Digest: forged, DigestSize: 140, Status: statusPass, Target: "//:flaky_test",
+		Shard: 1, BazelRun: 1, Run: 657, Attempt: 1, Job: "shard-x64-0", Invocation: "flip-pass-0000",
+		InvocationID: "00000000-0000-4000-8000-000000000657", HeadSHA: strings.Repeat("e", 40),
+	})
+	r := h.daily(testdata(uploads, "daily-fail", "results"))
+	r.require(t, 1)
+	r.requireComparisons(t, "difference //:flaky_test shard 1: daily failure, cached pass for "+d)
+	for _, req := range h.fake.Requests() {
+		if strings.Contains(req.Key, forged) && !strings.Contains(req.Key, "index/") {
+			t.Errorf("the comparison sent %s %s, named by a row's digest that is no SHA-256", req.Method, req.Key)
+		}
+	}
+}
+
 // A test the daily run fails by the one failure rule is a failure, though Bazel's own status of it
 // is no failure: a TestResult with no status (NO_STATUS, as a TestResult Bazel writes with none),
 // which the upload records as a failure too. A target the build events name as tested whose test

@@ -13,7 +13,7 @@ import (
 )
 
 // facts is what one invocation directory says of its executed spawns, judged by the one failure
-// rule (analyze). The upload, the daily comparison and ran read an invocation through it alone.
+// rule (analyze). The upload, the daily comparison and ran judge an invocation's test spawns by it.
 type facts struct {
 	artifact *bep.Artifact
 	// tests are the executed test spawns, one group for each test directory (the target, its

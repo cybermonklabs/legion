@@ -19,13 +19,10 @@ import (
 // The origin's GitHub fields default to the job's own variables.
 func newBundle(stdout io.Writer) *cobra.Command {
 	var in bep.BundleInput
-	// The job's run id and attempt, each 0 where its variable holds no whole number of its type:
-	// the attempt is parsed to an int's own size, so no value is cut short.
-	runID, _ := strconv.ParseInt(os.Getenv("GITHUB_RUN_ID"), 10, 64)
-	attempt, err := strconv.Atoi(os.Getenv("GITHUB_RUN_ATTEMPT"))
-	if err != nil {
-		attempt = 0
-	}
+	// The job's run id and attempt; the attempt is parsed to an int's own size, so no value is cut
+	// short.
+	runID := envNumber("GITHUB_RUN_ID", 64)
+	attempt := int(envNumber("GITHUB_RUN_ATTEMPT", strconv.IntSize))
 	// The flags a bundle needs, in the order cobra names missing flags.
 	required := []string{"architecture", "bep", "cache", "command", "exec-log", "invocation", "job", "results"}
 	cmd := &cobra.Command{
@@ -73,4 +70,15 @@ func newBundle(stdout io.Writer) *cobra.Command {
 	f.StringVar(&in.Origin.Architecture, "architecture", "", "the runner's architecture (x64, arm64)")
 	f.StringVar(&in.Origin.Command, "command", "", "the Bazel command (build, test, run)")
 	return cmd
+}
+
+// envNumber is the whole number the variable name holds, of bits bits, and 0 where it holds none:
+// an empty or other text, or a number past the range of bits bits, which ParseInt answers with an
+// error and the range's bound.
+func envNumber(name string, bits int) int64 {
+	n, err := strconv.ParseInt(os.Getenv(name), 10, bits)
+	if err != nil {
+		return 0
+	}
+	return n
 }

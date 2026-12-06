@@ -717,17 +717,19 @@ func withReport(t *testing.T, s staged, report []byte) {
 	rehash(t, s.results, rel)
 }
 
-// End to end on the report a Dispatch browser target writes, whose Playwright configuration has a
-// project per browser, a file suite per spec file with describe suites inside it, and one retry
-// of a failed row on CI: staged in place of the browser-retry pair's report, a chromium row that
-// failed and passed on its retry makes the target's pass a failure of its digest, and no pass is
-// written for it. The same report with that row passing on its first try writes the pass.
+// End to end on a real Playwright report of the shape packages/dispatch/e2e/playwright.config.ts
+// gives one: named projects, a file suite per spec file with a describe suite inside it, and one
+// retry of a failed row (testdata/playwright-projects, captured). Staged in place of the
+// browser-retry pair's report, its chromium row that failed and passed on its retry makes the
+// target's pass a failure of its digest, and no pass is written for it; its rows that passed and
+// its skipped rows name nothing. The same report with that row passing on its first try writes the
+// pass.
 func TestUploadRecordsARetriedDispatchBrowserRowAsAFailure(t *testing.T) {
-	report, err := os.ReadFile(testdata("hand-made", "dispatch-shard-report.json"))
+	report, err := os.ReadFile(testdata("playwright-projects", "report.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	const row = "inbox.e2e.ts > the inbox > lists an ask the moment it is asked (failed on try 1)"
+	const row = "projects.e2e.ts > the describe suite > passes on its retry in chromium (failed on try 1)"
 	if rows, err := retriedRows(report); err != nil || !slices.Equal(rows, []string{row}) {
 		t.Fatalf("the report names %q (%v), want its one flaky row", rows, err)
 	}
@@ -760,6 +762,9 @@ func TestUploadRecordsARetriedDispatchBrowserRowAsAFailure(t *testing.T) {
 	}
 	spec := r["suites"].([]any)[0].(map[string]any)["suites"].([]any)[0].(map[string]any)["specs"].([]any)[0].(map[string]any)
 	flaky := spec["tests"].([]any)[0].(map[string]any)
+	if flaky["projectName"] != "chromium" || flaky["status"] != "flaky" {
+		t.Fatalf("the report's first test is %v of %v, want the flaky chromium one", flaky["status"], flaky["projectName"])
+	}
 	flaky["status"] = "expected"
 	flaky["results"] = flaky["results"].([]any)[1:]
 	flaky["results"].([]any)[0].(map[string]any)["retry"] = float64(0)

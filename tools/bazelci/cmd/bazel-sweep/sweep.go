@@ -37,9 +37,9 @@ import (
 //     or running. Such a success is a dispatched run: the upload workflow_run starts is each
 //     attempt's first upload run, so it never comes after one of the same source.
 //  3. It reads the source run and its attempt, and never dispatches an input the upload refuses
-//     whole: a run GitHub does not have, another workflow's run, a fork's run, an attempt the run
-//     does not have, each named once and left, and an attempt that has not ended, left for a later
-//     sweep.
+//     whole, by the rule the upload calls itself (github.Client.Source): a run GitHub does not
+//     have, another workflow's run, a fork's run, an attempt the run does not have, each named
+//     once and left, and an attempt that has not ended, left for a later sweep.
 //  4. It reads the source run's artifacts: a source is brought while its attempt keeps an
 //     unexpired bazel-results-* artifact, since the failure records come from the results alone; the
 //     bazel-cache-* artifacts' state is read and printed apart, and decides nothing.
@@ -298,43 +298,21 @@ func failure(unnamed, failed []string) error {
 }
 
 // dispatchable reads the source run and its attempt, and says whether the upload takes a dispatch
-// of it: it names once and leaves a run GitHub does not have, another workflow's run, a fork's run
-// and an attempt the run does not have, which the upload refuses whole, and leaves an attempt that
-// has not ended to a later sweep. It answers an error where GitHub did not answer.
+// of it, by the upload's own rule (github.Client.Source): it names once and leaves an input the
+// upload refuses whole, and leaves an attempt that has not ended to a later sweep. It answers an
+// error where GitHub did not answer, or answered with another error.
 func (o sweepOptions) dispatchable(ctx context.Context, gh *github.Client, logf func(string, ...any), s source) (bool, error) {
-	run, err := gh.Run(ctx, s.run)
-	if errors.Is(err, github.ErrNotFound) {
-		logf("%s: GitHub has no run %d: never dispatched", s, s.run)
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
+	_, _, err := gh.Source(ctx, s.run, s.attempt)
+	var refusal *github.Refusal
 	switch {
-	case run.Path != github.CIWorkflow:
-		logf("%s: run %d is a run of %s, and the upload takes runs of %s alone: never dispatched", s, s.run, run.Path, github.CIWorkflow)
-		return false, nil
-	case run.Fork():
-		head := "none"
-		if run.HeadRepository != nil {
-			head = run.HeadRepository.FullName
-		}
-		logf("%s: run %d is a fork's run (head repository %s), of which the upload copies nothing: never dispatched", s, s.run, head)
-		return false, nil
-	}
-	att, err := gh.Attempt(ctx, s.run, s.attempt)
-	if errors.Is(err, github.ErrNotFound) {
-		logf("%s: run %d has no attempt %d: never dispatched", s, s.run, s.attempt)
-		return false, nil
-	}
-	if err != nil {
+	case errors.As(err, &refusal) && refusal.Unended:
+		logf("%s: %s: left for a later sweep", s, refusal.Why)
+	case errors.As(err, &refusal):
+		logf("%s: %s: never dispatched", s, refusal.Why)
+	case err != nil:
 		return false, err
 	}
-	if att.Status != "completed" {
-		logf("%s: the attempt is %s, not completed: left for a later sweep", s, att.Status)
-		return false, nil
-	}
-	return true, nil
+	return err == nil, nil
 }
 
 // recovered says a source needs no new upload: an upload run of it succeeded after its latest

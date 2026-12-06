@@ -6,9 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/crc32"
+	"io/fs"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,21 +27,60 @@ import (
 // The upload's refusals of what a run's own code controls: the run's ref, the action digests its
 // compact log names, the sizes and counts its artifacts claim, and the text it prints.
 
-// GitHub names a run of a tag by the tag's name, so a pushed run of a tag named main reads as a
-// run on main. Its head commit is no commit of refs/heads/main, so the upload writes nothing of it,
-// names it in a warning and succeeds; a run on main whose head commit is one of main's takes every
-// entry, build actions' among them.
-func TestUploadRefusesARunOfATagNamedMain(t *testing.T) {
+// GitHub names a run of a tag by the tag's name, so a dispatched run of a tag named main reads as
+// a run on main. Its head commit is no commit of refs/heads/main, so the upload names it in one
+// warning and takes of it what it takes of a run of a branch's own code: its failure records, and
+// on a first attempt the entries of test actions alone, no build action's. A compare that answers
+// 404, as GitHub answers for a commit that shares no history with main or that is gone, is an
+// answer and gives the same; a compare GitHub does not answer fails the upload, which then writes
+// nothing. A run on main whose head commit is one of main's takes every entry, build actions'
+// among them.
+func TestUploadTakesARunOfATagNamedMainAsABranchsOwnCode(t *testing.T) {
 	gen := executedDigest(t, uploads, "build", "//:gen", "Genrule")
-	t.Run("tag", func(t *testing.T) {
+	test := digestOf(t, uploads, "build", "//:pass_test")
+	failed := digestOf(t, uploads, "flip-fail", "//:flaky_test")
+	tag := func(t *testing.T, id int64, sha string) (*harness, staged) {
 		h := newHarness(t)
-		h.gh.addRun(runSpec{id: 801, event: "push", branch: "main", sha: strings.Repeat("7", 40), attempts: oneAttempt("success")})
-		h.gh.addPair(801, stage(t, uploads, "build", 801, 1), t0.Add(10*time.Minute))
-		h.upload(801, 1, "workflow_run").require(t, 0,
-			"::warning::upload of run 801 attempt 1: run 801 is a push run named for main, and its head commit "+strings.Repeat("7", 40)+" is no commit of refs/heads/main (GitHub compares it as diverged with main): nothing written")
+		h.gh.addRun(runSpec{id: id, event: "workflow_dispatch", branch: "main", sha: sha, attempts: oneAttempt("failure")})
+		s := stage(t, uploads, "build", id, 1)
+		h.gh.addPair(id, s, t0.Add(10*time.Minute))
+		h.gh.addPair(id, stage(t, uploads, "flip-fail", id, 1), t0.Add(11*time.Minute))
+		return h, s
+	}
+	for _, c := range []struct {
+		name   string
+		status int
+		why    string
+	}{
+		{"diverged", 0, "GitHub compares it as diverged with main"},
+		{"unknown to main", http.StatusNotFound, "GitHub's compare of it with main answers 404"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sha := strings.Repeat("7", 40)
+			h, s := tag(t, 801, sha)
+			if c.status != 0 {
+				h.gh.answerCompare(sha, c.status)
+			}
+			r := h.upload(801, 1, "workflow_dispatch")
+			r.require(t, 0,
+				"::warning::upload of run 801 attempt 1: run 801 is a workflow_dispatch run named for main, and its head commit "+sha+" is no commit of refs/heads/main ("+c.why,
+				"takes test entries only")
+			if n := strings.Count(r.out, "::warning::"); n != 1 {
+				t.Errorf("the upload printed %d warnings, want the one that names the run", n)
+			}
+			h.requireFailure(bucket.Shared.AC(failed))
+			h.requirePass(bucket.Shared.AC(test), cacheEntry(t, s.cache, "ac", test))
+			h.absent(bucket.Shared.AC(gen))
+		})
+	}
+	t.Run("unanswered compare", func(t *testing.T) {
+		sha := strings.Repeat("9", 40)
+		h, _ := tag(t, 803, sha)
+		h.gh.answerCompare(sha, http.StatusBadGateway)
+		h.upload(803, 1, "workflow_dispatch").require(t, 1, "upload of run 803 attempt 1: GET /repos/"+testRepo+"/compare/refs/heads/main..."+sha, "502 Bad Gateway", "nothing written")
 		h.requireNoRequest()
 		if got := h.gh.Downloads(); len(got) != 0 {
-			t.Errorf("the upload of a tag's run downloaded %v", got)
+			t.Errorf("the upload downloaded %v before GitHub answered its compare", got)
 		}
 	})
 	t.Run("main", func(t *testing.T) {
@@ -47,7 +89,11 @@ func TestUploadRefusesARunOfATagNamedMain(t *testing.T) {
 		h.gh.addMainCommit(strings.Repeat("8", 40))
 		s := stage(t, uploads, "build", 802, 1)
 		h.gh.addPair(802, s, t0.Add(10*time.Minute))
-		h.upload(802, 1, "workflow_run").require(t, 0, "(a run on main)", "takes every first-attempt entry")
+		r := h.upload(802, 1, "workflow_run")
+		r.require(t, 0, "(a run on main)", "takes every first-attempt entry")
+		if strings.Contains(r.out, "::warning::") {
+			t.Errorf("the upload of a run on main printed a warning")
+		}
 		h.requirePass(bucket.Shared.AC(gen), cacheEntry(t, s.cache, "ac", gen))
 		compared := slices.ContainsFunc(h.gh.Requests(), func(r string) bool {
 			return strings.HasPrefix(r, "/repos/"+testRepo+"/compare/refs/heads/main..."+strings.Repeat("8", 40))
@@ -207,20 +253,47 @@ func TestUploadRefusesARunsCacheArtifactsOverTheBoundFromTheListing(t *testing.T
 }
 
 // A cache archive whose headers claim more than 20 GiB of entries and blobs, though GitHub lists a
-// small archive, is refused before it is extracted: no blob or pass of the run is written, and its
-// results' failure records and rows are.
+// small archive, is refused before it is extracted, here with one more header whose size would
+// wrap a sum that counted it: no blob or pass of the run is written, and its results' failure
+// records and rows are.
 func TestUploadRefusesARunsCacheArtifactsOverTheBoundFromTheHeaders(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 822, event: "merge_group", branch: "gh-readonly-queue/main/pr-32-" + strings.Repeat("c", 40), attempts: oneAttempt("success")})
 	s := stage(t, artifacts, "executed", 822, 1)
 	h.gh.addArtifact(822, s.resultsName(), t0.Add(10*time.Minute), s.results)
-	blob := strings.Repeat("ab", 32)
-	h.gh.addArchive(822, s.cacheName(), t0.Add(10*time.Minute), zipWith(t, s.cache, map[string]uint64{"bazel-new/cas/ab/" + blob: 21 << 30}))
+	// Eleven blobs of 2 GiB each by their headers, and one more whose header claims nearly 2^64
+	// bytes: over the 2 GiB one blob may hold, so the extraction skips it, and a sum that counted
+	// it would wrap to nothing and pass the bound.
+	claims := map[string]uint64{"bazel-new/cas/cd/" + strings.Repeat("cd", 32): ^uint64(0) - 22<<30 + 1}
+	for i := range 11 {
+		claims[fmt.Sprintf("bazel-new/cas/ab/ab%060x%02x", 0, i)] = maxBlobBytes
+	}
+	h.gh.addArchive(822, s.cacheName(), t0.Add(10*time.Minute), zipWith(t, s.cache, claims))
 	h.upload(822, 1, "workflow_run").require(t, 0, "::warning::upload of run 822 attempt 1: the run's cache artifacts hold more than the 21474836480 bytes of entries and blobs a run may bring, "+s.cacheName())
 	h.requireNoWriteOf(bucket.KindPass, bucket.KindBlob)
 	if len(rowsOf(t, h, bucket.Shared, digestOf(t, artifacts, "executed", "//:pass_test"))) != 1 {
 		t.Errorf("the results' index row was not written")
 	}
+}
+
+// A blob whose header claims more than the 2 GiB one blob may hold is skipped and named, and
+// counts nothing against the run's 20 GiB, since it is never written: here one of 21 GiB leaves
+// the run's other entries and blobs to be written.
+func TestUploadLeavesABlobOverItsBoundOutOfTheRunsSum(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 823, event: "merge_group", branch: "gh-readonly-queue/main/pr-37-" + strings.Repeat("c", 40), attempts: oneAttempt("success")})
+	s := stage(t, artifacts, "executed", 823, 1)
+	h.gh.addArtifact(823, s.resultsName(), t0.Add(10*time.Minute), s.results)
+	blob := strings.Repeat("ab", 32)
+	h.gh.addArchive(823, s.cacheName(), t0.Add(10*time.Minute), zipWith(t, s.cache, map[string]uint64{"bazel-new/cas/ab/" + blob: 21 << 30}))
+	r := h.upload(823, 1, "workflow_run")
+	r.require(t, 0, "refused the blob "+blob+": 22548578304 bytes, over the 2147483648 one blob may hold in "+s.cacheName())
+	if strings.Contains(r.out, "::warning::") {
+		t.Errorf("the upload refused a source, and the one blob over its bound is all it refuses")
+	}
+	test := digestOf(t, artifacts, "executed", "//:pass_test")
+	h.requirePass(bucket.Shared.AC(test), cacheEntry(t, s.cache, "ac", test))
+	h.absent(bucket.Shared.CAS(blob))
 }
 
 // A results artifact that GitHub lists as an archive of more than 2 GiB is refused before it is
@@ -239,9 +312,26 @@ func TestUploadRefusesAResultsArtifactOverTheBoundFromTheListing(t *testing.T) {
 	h.requireNoWriteOf(bucket.KindFailure, bucket.KindPass, bucket.KindBlob, bucket.KindRow)
 }
 
-// A results archive whose headers claim more than 2 GiB of files, or that holds more than 50,000
-// files, is refused before any file of it is written: nothing of the pair is written, and the
-// upload names it in a warning and succeeds.
+// A download that ends short of the size GitHub lists is a read of GitHub that did not complete,
+// which a new try can change: the upload fails, naming it, and writes nothing, rather than taking
+// the cut archive as a refused artifact and dropping the failure records of its results.
+func TestUploadFailsOnADownloadThatEndsShort(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 861, event: "merge_group", branch: "gh-readonly-queue/main/pr-36-" + strings.Repeat("a", 40), attempts: oneAttempt("failure")})
+	s := stage(t, uploads, "flip-fail", 861, 1)
+	archive := zipDir(t, s.results)
+	h.gh.addArchive(861, s.resultsName(), t0.Add(10*time.Minute), archive)
+	h.gh.addArtifact(861, s.cacheName(), t0.Add(10*time.Minute), s.cache)
+	h.gh.listSize(s.resultsName(), int64(len(archive))+100)
+	h.upload(861, 1, "workflow_run").require(t, 1,
+		"download of artifact "+s.resultsName(),
+		fmt.Sprintf("its download ended after %d of the %d bytes its listing gives", len(archive), len(archive)+100))
+	h.requireNoWriteOf(bucket.KindFailure, bucket.KindPass, bucket.KindBlob, bucket.KindRow, bucket.KindMarker)
+}
+
+// A results archive whose headers claim more than 2 GiB of files, or claim sizes whose sum would
+// wrap past 2^64 to less, or that holds more than 50,000 files, is refused before any file of it is
+// written: nothing of the pair is written, and the upload names it in a warning and succeeds.
 func TestUploadBoundsTheResultsExtraction(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -250,6 +340,9 @@ func TestUploadBoundsTheResultsExtraction(t *testing.T) {
 	}{
 		{"bytes", func(t *testing.T, dir string) []byte {
 			return zipWith(t, dir, map[string]uint64{"testlogs/huge.bin": 3 << 30})
+		}, "the archive's files hold more than the 2147483648 bytes an artifact may hold"},
+		{"bytes that wrap", func(t *testing.T, dir string) []byte {
+			return zipWith(t, dir, map[string]uint64{"testlogs/a.bin": 1 << 30, "testlogs/b.bin": ^uint64(0) - 1<<30 + 1})
 		}, "the archive's files hold more than the 2147483648 bytes an artifact may hold"},
 		{"files", func(t *testing.T, dir string) []byte { return zipWithFiles(t, dir, maxResultsFiles) }, "the archive holds more than the 50000 files an artifact may hold"},
 	} {
@@ -262,6 +355,54 @@ func TestUploadBoundsTheResultsExtraction(t *testing.T) {
 			h.upload(841, 1, "workflow_run").require(t, 0, "::warning::upload of run 841 attempt 1: the results artifact "+s.resultsName(), c.why)
 			h.requireNoWriteOf(bucket.KindFailure, bucket.KindPass, bucket.KindBlob, bucket.KindRow)
 		})
+	}
+}
+
+// A directory member of an archive makes nothing, so an archive of directory members spends no
+// inode before its bounds are checked: one of three directory members and a file more than the
+// bound allows is refused with nothing made under the extraction's directory. Within its bounds
+// the archive writes each file under the directories its path names, and no directory of its own.
+func TestExtractMakesNoDirectoryBeforeItsBounds(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for i := range 3 {
+		if _, err := zw.Create(fmt.Sprintf("empty%d/", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"testlogs/one.txt", "testlogs/two.txt"} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "archive.zip")
+	if err := os.WriteFile(src, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "out")
+	if _, err := extract(src, dst, extraction{maxFiles: 1}); err == nil || !strings.Contains(err.Error(), "more than the 1 files an artifact may hold") {
+		t.Errorf("an archive of two files under a bound of one extracted with %v, want its refusal", err)
+	}
+	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the refused extraction made %s (%v)", dst, err)
+	}
+	if _, err := extract(src, dst, extraction{maxFiles: 2}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"testlogs/one.txt", "testlogs/two.txt"} {
+		if data, err := os.ReadFile(filepath.Join(dst, filepath.FromSlash(name))); err != nil || string(data) != name {
+			t.Errorf("%s holds %q (%v), want its member's bytes", name, data, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(dst, "empty0")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the extraction made the directory member empty0 (%v)", err)
 	}
 }
 

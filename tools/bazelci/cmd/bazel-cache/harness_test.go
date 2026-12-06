@@ -128,15 +128,17 @@ type githubFake struct {
 	archives  map[int64][]byte
 	// mainCommits are the commits of refs/heads/main: the compare of one with main is behind.
 	mainCommits map[string]bool
-	requests    []string
-	downloads   []string
-	nextID      int64
+	// compareStatus is the HTTP status the compare of a commit with main answers in place of 200.
+	compareStatus map[string]int
+	requests      []string
+	downloads     []string
+	nextID        int64
 }
 
 func newGitHub(t *testing.T) *githubFake {
 	g := &githubFake{
 		t: t, runs: map[int64]map[string]any{}, attempts: map[string]map[string]any{},
-		artifacts: map[int64][]map[string]any{}, archives: map[int64][]byte{}, mainCommits: map[string]bool{}, nextID: 9000,
+		artifacts: map[int64][]map[string]any{}, archives: map[int64][]byte{}, mainCommits: map[string]bool{}, compareStatus: map[string]int{}, nextID: 9000,
 	}
 	g.srv = httptest.NewServer(g)
 	t.Cleanup(g.srv.Close)
@@ -148,6 +150,14 @@ func (g *githubFake) addMainCommit(sha string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.mainCommits[sha] = true
+}
+
+// answerCompare makes the compare of sha with main answer the HTTP status given: 404 as GitHub
+// answers it, any other with a short body.
+func (g *githubFake) answerCompare(sha string, status int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.compareStatus[sha] = status
 }
 
 // addRun adds a run, from GitHub's answer for a pull request's run (testdata/github), with the
@@ -328,10 +338,21 @@ func (g *githubFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case archivePath.MatchString(r.URL.Path):
 		http.Redirect(w, r, "/download/"+archivePath.FindStringSubmatch(r.URL.Path)[1], http.StatusFound)
 	case comparePath.MatchString(r.URL.Path):
+		sha := comparePath.FindStringSubmatch(r.URL.Path)[1]
+		switch status := g.compareStatus[sha]; status {
+		case 0:
+		case http.StatusNotFound:
+			notFound()
+			return
+		default:
+			w.WriteHeader(status)
+			_, _ = fmt.Fprintf(w, `{"message":"the case's answer %d"}`, status)
+			return
+		}
 		// GitHub's own answer of a compare of an older commit of main with main (behind), its
 		// status set where the commit is no commit of main.
 		cmp := jsonFile(g.t, "github", "compare-main-behind.json")
-		if !g.mainCommits[comparePath.FindStringSubmatch(r.URL.Path)[1]] {
+		if !g.mainCommits[sha] {
 			cmp["status"], cmp["ahead_by"] = "diverged", float64(1)
 		}
 		answer(cmp)

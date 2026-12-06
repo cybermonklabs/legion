@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,5 +80,27 @@ func TestBundleRefusesAMissingFlagAsAUsageError(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Errorf("the bundle wrote %v (%v)", entries, err)
+	}
+}
+
+// The run id and the attempt default to the job's GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, each 0
+// where its variable holds no whole number of its type: empty, another text, or a number past the
+// type's range, which ParseInt answers with the range's bound.
+func TestBundleTakesNoRunOrAttemptAVariableDoesNotHold(t *testing.T) {
+	for _, c := range []struct{ runID, attempt, wantRunID, wantAttempt string }{
+		{"47573041552", "3", "47573041552", "3"},
+		{"99999999999999999999", "99999999999999999999", "0", "0"},
+		{"-99999999999999999999", "x", "0", "0"},
+		{"", "", "0", "0"},
+	} {
+		t.Setenv("GITHUB_RUN_ID", c.runID)
+		t.Setenv("GITHUB_RUN_ATTEMPT", c.attempt)
+		f := newBundle(io.Discard).Flags()
+		if got := f.Lookup("run-id").DefValue; got != c.wantRunID {
+			t.Errorf("GITHUB_RUN_ID %q gives --run-id %s by default, want %s", c.runID, got, c.wantRunID)
+		}
+		if got := f.Lookup("attempt").DefValue; got != c.wantAttempt {
+			t.Errorf("GITHUB_RUN_ATTEMPT %q gives --attempt %s by default, want %s", c.attempt, got, c.wantAttempt)
+		}
 	}
 }

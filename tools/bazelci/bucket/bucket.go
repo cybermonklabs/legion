@@ -47,7 +47,10 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
 // ErrNotExist is the answer for an object the bucket does not hold.
@@ -198,6 +201,18 @@ func (n Namespace) IndexKey(inputKey string) string { return string(n) + "index/
 // digest, the GitHub run and attempt, the Bazel invocation id and Bazel's shard number.
 func (n Namespace) IndexRow(inputKey, hash string, run int64, attempt int, invocation string, shard int32) string {
 	return fmt.Sprintf("%s%s/%d-%d-%s-%d.json", n.IndexKey(inputKey), hash, run, attempt, invocation, shard)
+}
+
+// IndexDigest is the action digest the name of an index row of the input key holds, and false
+// where the name holds none that is a lower-case hex SHA-256, so a digest read from a listing of
+// the index names an entry (AC) and no other object.
+func (n Namespace) IndexDigest(inputKey, name string) (string, bool) {
+	rest, ok := strings.CutPrefix(name, n.IndexKey(inputKey))
+	if !ok {
+		return "", false
+	}
+	digest, _, ok := strings.Cut(rest, "/")
+	return digest, ok && execlog.IsSHA256Hex(digest)
 }
 
 // Marker is the name of the marker the upload of a run's attempt writes last.

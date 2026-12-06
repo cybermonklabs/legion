@@ -642,11 +642,11 @@ func TestSweepNeverDispatchesAnInputTheUploadRefuses(t *testing.T) {
 		t.Errorf("the sweep dispatched %v, want 696/1 alone", got)
 	}
 	for _, line := range []string{
-		"run 691 attempt 1: run 691 is a fork's run (head repository a-contributor/legion), of which the upload copies nothing: never dispatched",
+		"run 691 attempt 1: run 691 is a fork's run (head repository a-contributor/legion): never dispatched",
 		"run 692 attempt 3: run 692 has no attempt 3: never dispatched",
-		"run 693 attempt 1: GitHub has no run 693: never dispatched",
+		"run 693 attempt 1: " + testRepo + " has no run 693: never dispatched",
 		"run 694 attempt 1: run 694 is a run of .github/workflows/large-pr-label.yaml, and the upload takes runs of .github/workflows/ci.yaml alone: never dispatched",
-		"run 695 attempt 1: the attempt is in_progress, not completed: left for a later sweep",
+		"run 695 attempt 1: attempt 1 of run 695 is in_progress, not completed: left for a later sweep",
 	} {
 		if n := strings.Count(r.out, line); n != 1 {
 			t.Errorf("the sweep's log names %q %d times, want once:\n%s", line, n, r.out)

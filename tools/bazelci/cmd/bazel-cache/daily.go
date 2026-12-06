@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -43,8 +42,9 @@ import (
 //
 // A row of the index is no cached pass: a D with no entry is a missing comparison. A build-only
 // target has no test spawn and no comparison. It names each object through bucket.Namespace, takes
-// D from each row's name, and writes nothing: the upload reads the same run and records a failure
-// for D where the daily run failed and the cache held a pass (upload.go, step 1).
+// D from each row's name (bucket.Namespace.IndexDigest, which takes none that is no SHA-256), and
+// writes nothing: the upload reads the same run and records a failure for D where the daily run
+// failed and the cache held a pass (upload.go, step 1).
 
 // dailyOptions are the daily comparison's flags.
 type dailyOptions struct {
@@ -96,21 +96,11 @@ func newDaily(stdout io.Writer) *cobra.Command {
 	return cmd
 }
 
-// dailyTest is one test spawn of the daily run (the tries of --flaky_test_attempts are one): its
-// target, Bazel's run and shard, its input key, and its status by the failure rule.
-type dailyTest struct {
-	label      string
-	run, shard int32
-	key        string
-	keyErr     error
-	// status is pass or failure, or "" where a try matches no single TestResult.
-	status string
-}
-
-// dailyInvocation is what the comparison reads of one invocation of the job.
+// dailyInvocation is what the comparison reads of one invocation of the job: each executed test
+// spawn (the tries of --flaky_test_attempts are one), judged by the failure rule.
 type dailyInvocation struct {
 	name  string
-	tests []*dailyTest
+	tests []*testGroup
 	// untested are the targets its build events name as tested whose test never ran in it: one
 	// that failed to build, or that Bazel halted before it ran.
 	untested []string
@@ -155,13 +145,13 @@ func readDailyInvocation(dir string) *dailyInvocation {
 		inv.problem = err.Error()
 		return inv
 	}
+	inv.tests = analyze(a).tests
 	spawned := map[string]bool{}
-	for _, g := range analyze(a).tests {
+	for _, g := range inv.tests {
 		spawned[g.label] = true
-		inv.tests = append(inv.tests, &dailyTest{label: g.label, run: g.bazelRun, shard: g.shard, key: g.key, keyErr: g.keyErr, status: g.result()})
 	}
-	slices.SortFunc(inv.tests, func(a, b *dailyTest) int {
-		return cmp.Or(cmp.Compare(a.label, b.label), cmp.Compare(a.shard, b.shard), cmp.Compare(a.run, b.run))
+	slices.SortFunc(inv.tests, func(a, b *testGroup) int {
+		return cmp.Or(cmp.Compare(a.label, b.label), cmp.Compare(a.shard, b.shard), cmp.Compare(a.bazelRun, b.bazelRun))
 	})
 	tested := map[string]bool{}
 	for _, r := range a.Stream.TestResults {
@@ -212,7 +202,7 @@ func (o dailyOptions) compare(ctx context.Context, out io.Writer) error {
 	d := &dailyComparison{lineLog: lineLog{out: out}, ns: namespaceOf(o.event, o.branch)}
 	d.logf("daily comparison in namespace %s of the %d invocations under %s", d.ns, len(dirs), o.events)
 	invocations := make([]*dailyInvocation, len(dirs))
-	var tests []*dailyTest
+	var tests []*testGroup
 	for i, dir := range dirs {
 		invocations[i] = readDailyInvocation(dir)
 		tests = append(tests, invocations[i].tests...)
@@ -246,19 +236,18 @@ func (o dailyOptions) compare(ctx context.Context, out io.Writer) error {
 // upload writes each row's name and bytes from the one input key and digest (writeRows), so a read
 // of each row would learn nothing the listing does not give, at the cost of a GET for each run
 // executed on the key and a third phase of reads between the lists and the entries.
-func (d *dailyComparison) read(ctx context.Context, readers int, tests []*dailyTest) error {
+func (d *dailyComparison) read(ctx context.Context, readers int, tests []*testGroup) error {
 	d.keys = map[string]*dailyKey{}
 	for _, t := range tests {
-		if t.status != "" && t.keyErr == nil && d.keys[t.key] == nil {
+		if t.result() != "" && t.keyErr == nil && d.keys[t.key] == nil {
 			d.keys[t.key] = &dailyKey{key: t.key, digests: map[string]bool{}}
 		}
 	}
 	keys := slices.Collect(maps.Values(d.keys))
 	err := parallel(ctx, readers, keys, func(ctx context.Context, k *dailyKey) error {
-		prefix := d.ns.IndexKey(k.key)
-		list, err := d.b.List(ctx, prefix)
+		list, err := d.b.List(ctx, d.ns.IndexKey(k.key))
 		for _, a := range list {
-			if digest, _, ok := strings.Cut(strings.TrimPrefix(a.Name, prefix), "/"); ok {
+			if digest, ok := d.ns.IndexDigest(k.key, a.Name); ok {
 				k.digests[digest] = true
 			}
 		}
@@ -304,8 +293,9 @@ func (d *dailyComparison) report(inv *dailyInvocation, differences, missing int)
 		missing++
 	}
 	for _, t := range inv.tests {
+		status := t.result()
 		switch k := d.keys[t.key]; {
-		case t.status == "":
+		case status == "":
 			d.logf("missing comparison %s: no daily result", t.label)
 			missing++
 		case t.keyErr != nil:
@@ -320,11 +310,11 @@ func (d *dailyComparison) report(inv *dailyInvocation, differences, missing int)
 				case !e.found:
 					d.logf("missing comparison %s: no cache entry for %s", t.label, digest)
 					missing++
-				case e.status != t.status:
-					d.logf("difference %s shard %d: daily %s, cached %s for %s", t.label, t.shard, t.status, e.status, digest)
+				case e.status != status:
+					d.logf("difference %s shard %d: daily %s, cached %s for %s", t.label, t.shard, status, e.status, digest)
 					differences++
 				default:
-					d.logf("same %s shard %d: daily %s, cached %s for %s", t.label, t.shard, t.status, e.status, digest)
+					d.logf("same %s shard %d: daily %s, cached %s for %s", t.label, t.shard, status, e.status, digest)
 				}
 			}
 		}

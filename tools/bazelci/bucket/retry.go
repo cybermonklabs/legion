@@ -7,8 +7,6 @@ import (
 	"io"
 	"net/http"
 	"time"
-
-	"github.com/aws/smithy-go"
 )
 
 // Retry is the tries of one call of the bucket: each call is tried until it succeeds or the
@@ -20,7 +18,7 @@ import (
 // key, such as a lifecycle expiration, that finished while the write was in flight, and S3's guide
 // says to write again (https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html).
 // So is S3's 400 with the code RequestTimeout, its answer to a request whose body stopped
-// arriving for a while (https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html).
+// arriving for a while (errRequestTimeout).
 type Retry struct {
 	Initial    time.Duration
 	Max        time.Duration
@@ -36,7 +34,11 @@ type Retry struct {
 // beside the time its bytes take, which the upload sets as Rate. A write the bucket does not answer
 // is tried again, so a try needs a limit of its own, or one hung request would hold the whole
 // 15-minute deadline; 2 minutes covers a request with no body, and leaves the deadline room for
-// several tries.
+// several tries. A large blob's try takes much of the deadline: at the upload's Rate, 50 MB/s
+// shared by 16 writers, a 1 GiB blob's try waits about 7.7 minutes and a 2 GiB blob's about 13.5.
+// So a write of a blob over about 1 GiB that S3 does not answer gets no second try of its whole
+// limit within the deadline, and one near 2 GiB a minute and a half at most: the upload then fails,
+// naming the run, and the sweep starts a new upload of the run, which writes the blob again.
 var UploadRetry = Retry{Initial: time.Second, Max: 30 * time.Second, TryTimeout: 2 * time.Minute}
 
 // WithRetry is b with each call tried as r says.
@@ -61,12 +63,9 @@ func (e localError) Unwrap() error { return e.err }
 func final(err error) bool {
 	var status *HTTPError
 	var local localError
-	var api smithy.APIError
 	switch {
 	case errors.Is(err, ErrNotExist), errors.Is(err, ErrExists), errors.As(err, &local):
 		return true
-	case errors.As(err, &api) && api.ErrorCode() == "RequestTimeout":
-		return false
 	case errors.As(err, &status):
 		return status.Code < 500 && status.Code != http.StatusTooManyRequests && status.Code != http.StatusRequestTimeout && status.Code != http.StatusConflict
 	}
@@ -81,17 +80,31 @@ func (r *retrying) limit(size int64) time.Duration {
 	return r.r.TryTimeout + time.Duration(float64(size)/float64(r.r.Rate)*float64(time.Second))
 }
 
+// open opens a write's bytes at their start and answers their length; a failure is a localError,
+// since no try of the bucket can change it.
+func (body Body) open() (io.ReadSeekCloser, int64, error) {
+	r, err := body()
+	if err != nil {
+		return nil, 0, localError{err}
+	}
+	size, err := r.Seek(0, io.SeekEnd)
+	if err == nil {
+		_, err = r.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		r.Close()
+		return nil, 0, localError{err}
+	}
+	return r, size, nil
+}
+
 // sizeOf is the length of a write's bytes.
 func sizeOf(body Body) (int64, error) {
-	f, err := body()
+	r, size, err := body.open()
 	if err != nil {
-		return 0, localError{err}
+		return 0, err
 	}
-	size, err := f.Seek(0, io.SeekEnd)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
+	if err := r.Close(); err != nil {
 		return 0, localError{err}
 	}
 	return size, nil

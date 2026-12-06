@@ -85,8 +85,8 @@ func EnvironmentCredentials() (aws.CredentialsProvider, error) {
 // a request's body once the response's headers are in, and its body's WriteTo then answers io.EOF,
 // which net/http's HTTP/1.1 transport, reading the body once more after its Content-Length bytes,
 // takes as a failed write: it closes the connection while the answer is read, and an answered
-// write fails (aws/smithy-go#719). S3 answers over HTTP/1.1. packages/envoy/awsbody holds the
-// whole account and a test that reproduces it.
+// write fails. S3 answers over HTTP/1.1. packages/envoy/awsbody holds the whole account and a test
+// that reproduces it.
 type plainBodies struct {
 	client *http.Client
 }
@@ -100,9 +100,15 @@ func (p plainBodies) Do(req *http.Request) (*http.Response, error) {
 	return p.client.Do(req)
 }
 
+// errRequestTimeout is S3's 400 with the code RequestTimeout, its answer to a request whose body
+// stopped arriving for a while (https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html):
+// another try can change it, so WithRetry tries the call again.
+var errRequestTimeout = errors.New("S3 timed out the request's body (400 RequestTimeout)")
+
 // answer maps the client's error to the package's: ErrNotExist for a key S3 does not hold,
-// ErrExists for 412, an *HTTPError for another status, and the error as it is where no answer
-// came, which the SDK also gives as a response error, of status 0.
+// ErrExists for 412, errRequestTimeout for S3's RequestTimeout, an *HTTPError for another status,
+// and the error as it is where no answer came, which the SDK also gives as a response error, of
+// status 0.
 func answer(err error) error {
 	if err == nil {
 		return nil
@@ -110,8 +116,12 @@ func answer(err error) error {
 	var noKey *types.NoSuchKey
 	var notFound *types.NotFound
 	var api smithy.APIError
-	if errors.As(err, &noKey) || errors.As(err, &notFound) || errors.As(err, &api) && api.ErrorCode() == "NoSuchKey" {
+	isAPI := errors.As(err, &api)
+	switch {
+	case errors.As(err, &noKey) || errors.As(err, &notFound) || isAPI && api.ErrorCode() == "NoSuchKey":
 		return fmt.Errorf("%w: %v", ErrNotExist, err)
+	case isAPI && api.ErrorCode() == "RequestTimeout":
+		return fmt.Errorf("%w: %v", errRequestTimeout, err)
 	}
 	switch status := statusOf(err); status {
 	case 0:
@@ -179,18 +189,11 @@ func (c *S3) Create(ctx context.Context, name string, body Body, meta Meta) erro
 // write puts the object in one request, as a conditional create (If-None-Match: *) where create
 // is set.
 func (c *S3) write(ctx context.Context, name string, body Body, meta Meta, create bool) error {
-	r, err := body()
+	r, size, err := body.open()
 	if err != nil {
-		return localError{err}
+		return err
 	}
 	defer r.Close()
-	size, err := r.Seek(0, io.SeekEnd)
-	if err == nil {
-		_, err = r.Seek(0, io.SeekStart)
-	}
-	if err != nil {
-		return localError{err}
-	}
 	read := &bodyReader{r: r}
 	in := &s3.PutObjectInput{
 		Bucket: &c.bucket, Key: &name, Body: read, ContentLength: aws.Int64(size),

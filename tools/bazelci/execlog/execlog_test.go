@@ -523,14 +523,12 @@ func TestExpandNestedInputSets(t *testing.T) {
 	}
 }
 
-// control is one pair of structured inputs from the table of the key's controls.
+// control is one pair of structured inputs from the key's controls.
 type control struct {
 	name          string
 	first, second execlog.KeyParts
-	// firstKey and secondKey are the SHA-256 values of the table, except for an input with an
-	// environment entry: its value enters the key as its SHA-256, so the key's form holds no raw
-	// value, and (MODE, x) keys to envModeX in place of
-	// f1a809746ad8427863a567dd3a24f84d790b2be14ebb6cbced8b2940860276d1, the key of its raw value.
+	// firstKey and secondKey are the keys the encoding gives first and second. An environment
+	// entry's value enters the key as its SHA-256, so the key's form holds no raw value.
 	firstKey, secondKey string
 	equal               bool
 }
@@ -555,12 +553,10 @@ func TestInputKeyGolden(t *testing.T) {
 			secondKey: "5f0b3675209ac4c2562e8e0b8225e616ef720ba63622afc1bd6ce3057fcda191",
 		},
 		{
-			name:     "platform_input_boundary",
-			first:    execlog.KeyParts{Args: []string{"runner"}, Platform: []execlog.Property{{Name: "k", Value: "v\x00" + empty}}},
-			second:   execlog.KeyParts{Args: []string{"runner"}, Inputs: []execlog.Input{{Kind: execlog.InputFile, Path: "k=v", Digest: &execlog.Digest{Hash: empty}}}},
-			firstKey: "713685a8827c379e498cc4a9952d85f83793d17b6fc40e3b0c21398fd2293b2a",
-			// An input record without its kind keys this one to
-			// 64e4b6f9212dcd584aa58c1cac17f1e1cff8943e0b5626175cfbe12fb97a6161.
+			name:      "platform_input_boundary",
+			first:     execlog.KeyParts{Args: []string{"runner"}, Platform: []execlog.Property{{Name: "k", Value: "v\x00" + empty}}},
+			second:    execlog.KeyParts{Args: []string{"runner"}, Inputs: []execlog.Input{{Kind: execlog.InputFile, Path: "k=v", Digest: &execlog.Digest{Hash: empty}}}},
+			firstKey:  "713685a8827c379e498cc4a9952d85f83793d17b6fc40e3b0c21398fd2293b2a",
 			secondKey: "b18e0e70283bbb58d745d49756cde83272bfa35a0b2221fd31a13d60e59c0e61",
 		},
 		{

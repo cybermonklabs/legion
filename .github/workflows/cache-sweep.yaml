@@ -15,7 +15,8 @@ permissions: {}
 
 jobs:
   sweep:
-    # A dispatch on another ref would check out and run that ref's code with actions: write.
+    # A dispatch runs the copy of this file on the ref it names: each copy that keeps this guard
+    # skips the job on any other ref than main, so the sweep's own steps run only from main.
     # why: .github/ci-notes/cache-sweep.md#what-the-sweep-holds-and-reads
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04

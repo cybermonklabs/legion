@@ -22,17 +22,20 @@ No ruleset requires the upload, so no merge waits on it.
 
 ## What the upload writes, in which order
 
-The program reads the run, the attempt and the artifacts from GitHub's API, takes only runs of `.github/workflows/ci.yaml`, writes nothing for a fork's run, and refuses, failing and writing nothing, a dispatched upload of a missing attempt, of an attempt that has not ended, of another workflow's run or of a fork's run; the sweep never dispatches one.
+The program reads the run, the attempt and the artifacts from GitHub's API, takes only runs of `.github/workflows/ci.yaml`, writes nothing for a fork's run, and refuses, failing and writing nothing, a dispatched upload of a missing run or attempt, of an attempt that has not ended, of another workflow's run or of a fork's run; the sweep never dispatches one, since both programs hold a source to one rule (`github.Client.Source`).
 It pairs each `bazel-results-*` artifact with its `bazel-cache-*` partner of the same attempt, by name and by the time GitHub made it.
 What it cannot trust it refuses, writes nothing of, names in one `::warning::` line for each refused source, and goes on with the other pairs: an orphan cache payload, a partner whose `invocation-id.txt` is not the results' Bazel UUID, an artifact outside its attempt's window, a results artifact that does not validate or passes its bound, and a run's cache artifacts over theirs.
 A refused cache artifact gives no blob and no pass, and its results' failure records and index rows are still written, since a failure is always safe to record.
-No new try changes a refusal, so none fails the upload: it fails only where the bucket or GitHub did not answer within its deadline, so a red upload means what the sweep's new try can change.
+No new try changes such a refusal, so none fails the upload.
+The upload fails where a read of GitHub, a write of the bucket, the sign-in or the runner's disk failed, and where its input names a run or an attempt it refuses whole, as above; the sweep never dispatches such an input, so a red upload means what a new try can change, but for a person's dispatch of such an input.
 
 It writes the failure records first: each digest whose test failed on any try of any attempt, a Playwright row that failed on its retry included, over any entry.
 Then, on a first attempt alone, the blobs and the pass entries of the spawns the compact log shows executed, each blob checked against its SHA-256 name first, and each pass a conditional create (`If-None-Match: *`, which S3 answers with 412 where the key exists), so it never replaces a failure.
 Then one index row per executed test spawn, and last its marker.
 A merge group's run and a run on main take every entry; a pull-request run and any other run of a branch's own code take the entries of test actions alone, and the log names each entry left out by that scope apart from each one refused; a drill's dispatched run of a `scratch/` branch writes under the bucket's `scratch/` prefix.
-GitHub names a run of a tag by the tag's name, so a run named for main takes every entry only once GitHub's compare of its head commit with `refs/heads/main` answers `identical` or `behind`; a run of a tag named `main` at any other commit writes nothing, and the upload says so in a warning.
+GitHub names a run of a tag by the tag's name, so a run named for main takes every entry only once GitHub's compare of its head commit with `refs/heads/main` answers `identical` or `behind`.
+A run named for main at any other commit, such as a run of a tag named `main`, takes what a run of a branch's own code takes: its failure records, index rows and marker on every attempt, and on a first attempt the entries of test actions alone and their blobs; the upload says so in one warning.
+A compare that GitHub answers 404, as for a commit that shares no history with main or that is gone, gives the same, since no new try changes that answer; a compare GitHub does not answer, or answers with another error, fails the upload, and the sweep's new try reads it again.
 
 It writes bazel-remote's S3 names in its `uncompressed` mode, `ac/<2 hex>/<hash>` and `cas/<2 hex>/<hash>`, so a bazel-remote in that mode, pointed at the bucket, reads what it writes.
 Each object carries the metadata `legion-kind`, `legion-run` and `legion-attempt`, which `HeadObject` reads: with the object listing, which carries no metadata, that is the bucket's write log.
@@ -41,7 +44,8 @@ Those rules count days from an object's creation, so a blob that a new pass entr
 In the shared namespace the blob then expires no earlier than the entry, 31 days against 30; under `scratch/` both fall under the one 7-day rule, so a blob copied just before a midnight UTC can expire a day before an entry written just after it.
 
 It tries each write again, waiting 1 s doubling to 30 s, until its own deadline of 15 minutes, and then fails naming the run; the job's 20 minutes cover that deadline, the build and the sign-in.
-A try that S3 does not answer within 2 minutes, plus its bytes at a sixteenth of 50 MB/s (the 16 writers' share of the least bandwidth the program takes a runner to have), counts as failed and is tried again, and so is S3's `400 RequestTimeout`, its answer to a body that stopped arriving.
+A try that S3 does not answer within 2 minutes, plus its bytes at a sixteenth of 50 MB/s (the 16 writers' share of the least bandwidth the program takes a runner to have), counts as failed and is tried again within the deadline, and so is S3's `400 RequestTimeout`, its answer to a body that stopped arriving.
+A large blob's try takes much of the deadline, about 7.7 minutes for 1 GiB and 13.5 for 2 GiB, so a write of a blob over about 1 GiB that S3 does not answer gets no second try of its whole limit, and one near 2 GiB a minute and a half at most: the upload then fails, naming the run, and the sweep's new upload writes the blob again.
 
 ## The upload's identity and its names
 
@@ -71,5 +75,5 @@ A record names the object's key and never the bucket, and keeps no header value 
 The program writes the record into `s3-requests/bazel-cache-upload.jsonl` under the job's results directory, and the job keeps that directory as its results artifact, `cache-upload-results-<run>-<attempt>-<upload attempt>`, for 30 days, as long as the run's own results artifacts.
 The name holds the upload run's own attempt beside the uploaded run's, so a re-run of the upload keeps the first try's record beside its own.
 The step runs after a failed upload too, since the requests of a failed upload were sent, and cost, all the same.
-An upload that stops before it opens the bucket leaves no record and keeps no artifact: one that stops at the run, its attempt or its artifact list (a fork's run, a run or attempt it refuses, a run of a tag named `main`, an attempt with no invocation artifacts), and one that finds no AWS credentials.
+An upload that stops before it opens the bucket leaves no record and keeps no artifact: one that stops at the run, its attempt, its compare with main or its artifact list (a fork's run, a run or attempt it refuses, a compare GitHub did not answer, an attempt with no invocation artifacts), and one that finds no AWS credentials.
 An upload that opens the bucket keeps its record, an empty one where it sent no request, as when it refused every invocation artifact of the attempt.

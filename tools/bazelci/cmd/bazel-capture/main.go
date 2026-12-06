@@ -1,8 +1,8 @@
 // Command bazel-capture writes the fixtures of tools/bazelci/testdata from the real programs:
 // Bazel 8.9.0 on the workspace capture-ws, bazel-remote in front of a recording stand-in of its
-// HTTP proxy backend, and Playwright on the one spec of capture-playwright. Each fixture
-// directory holds command.txt, the exact commands that made it; tools/bazelci/testdata/README.md
-// lists the bazel-capture commands themselves.
+// HTTP proxy backend, and Playwright on the specs of capture-playwright and
+// capture-playwright-projects. Each fixture directory holds command.txt, the exact commands that
+// made it; tools/bazelci/testdata/README.md lists the bazel-capture commands themselves.
 //
 // Exit codes: 0 done, 1 a failure, 2 a usage error.
 package main
@@ -98,7 +98,7 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	flags.IntVar(&opts.grpcPort, "grpc-port", 19092, "the 127.0.0.1 port of bazel-remote's gRPC listener")
 	flags.IntVar(&opts.httpPort, "http-port", 19093, "the 127.0.0.1 port of bazel-remote's HTTP listener")
 	flags.StringVar(&opts.bazelVersion, "bazel-version", defaultBazelVersion, "USE_BAZEL_VERSION; another version than "+defaultBazelVersion+" captures the shapes cold, disk-hit, audit and expanded into bazel-<version>/")
-	root.AddCommand(newBazel(opts, stdout, stderr), newPlaywright(opts, stdout, stderr), newArtifact(opts, stdout, stderr), newUploads(opts, stdout, stderr))
+	root.AddCommand(newBazel(opts, stdout, stderr), newPlaywright(opts, stdout, stderr), newPlaywrightProjects(opts, stdout, stderr), newArtifact(opts, stdout, stderr), newUploads(opts, stdout, stderr))
 	return root
 }
 

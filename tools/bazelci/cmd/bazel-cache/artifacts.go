@@ -19,11 +19,12 @@ import (
 
 // The upload's bounds on what a run's artifacts bring, each refused and named at its bound: a
 // blob over maxBlobBytes; every blob and pass of a run whose cache archives (as GitHub lists them)
-// or whose entries and blobs (as the archives' headers give them) pass maxRunBlobBytes; and a
-// results artifact whose archive, or whose files, pass maxResultsBytes, or that holds more than
-// maxResultsFiles files. The upload reads resultsAtOnce results artifacts at once and removes each
-// once judged, so the results take at most resultsAtOnce times twice maxResultsBytes of the
-// runner's disk, and the cache payloads at most maxRunBlobBytes beside one archive.
+// or whose entries and blobs of up to maxBlobBytes each (as the archives' headers give them) pass
+// maxRunBlobBytes; and a results artifact whose archive, or whose files, pass maxResultsBytes, or
+// that holds more than maxResultsFiles files. The upload reads resultsAtOnce results artifacts at
+// once and removes each once judged, so the results take at most resultsAtOnce times twice
+// maxResultsBytes of the runner's disk, and the cache payloads at most maxRunBlobBytes beside one
+// archive.
 const (
 	maxBlobBytes    = 2 << 30
 	maxRunBlobBytes = 20 << 30
@@ -112,7 +113,9 @@ type extraction struct {
 // extract writes the regular files of the zip archive src under dst, each with mode 0644, so no
 // file of an artifact is executable, and answers the members it skipped. It refuses a member whose
 // name leaves dst, a symlink, a member longer than its header says, and an archive whose headers
-// pass the extraction's bounds: an artifact is data that a run's own code made.
+// pass the extraction's bounds: an artifact is data that a run's own code made. A directory member
+// makes nothing, since each file's directories are made as it is written, so the archive makes no
+// file or directory before its bounds hold.
 func extract(src, dst string, x extraction) ([]string, error) {
 	r, err := zip.OpenReader(src)
 	if err != nil {
@@ -131,35 +134,37 @@ func extract(src, dst string, x extraction) ([]string, error) {
 		name := f.Name
 		clean := path.Clean(name)
 		rel := filepath.FromSlash(clean)
-		if path.IsAbs(name) || strings.Contains(name, `\`) || clean == ".." || strings.HasPrefix(clean, "../") || !filepath.IsLocal(rel) {
+		if strings.Contains(name, `\`) || !filepath.IsLocal(rel) {
 			return nil, fmt.Errorf("the archive's member %q leaves the artifact", name)
 		}
 		mode := f.Mode()
 		switch {
 		case mode.IsDir() || strings.HasSuffix(name, "/"):
-			if err := os.MkdirAll(filepath.Join(dst, rel), 0o755); err != nil {
-				return nil, err
-			}
 			continue
 		case !mode.IsRegular():
 			return nil, fmt.Errorf("the archive's member %q is no regular file (%s)", name, mode)
 		}
+		size := f.UncompressedSize64
 		if x.skip != nil {
-			if why := x.skip(clean, f.UncompressedSize64); why != "" {
+			if why := x.skip(clean, size); why != "" {
 				skipped = append(skipped, why)
 				continue
 			}
 		}
 		write = append(write, member{f, rel})
-		total += f.UncompressedSize64
 		switch {
 		case x.maxFiles > 0 && len(write) > x.maxFiles:
 			return nil, fmt.Errorf("the archive holds more than the %d files an artifact may hold", x.maxFiles)
-		case x.maxBytes > 0 && total > x.maxBytes:
+		// total stays within maxBytes, so maxBytes-total does not wrap, and neither does the sum.
+		case x.maxBytes > 0 && size > x.maxBytes-total:
 			return nil, fmt.Errorf("the archive's files hold more than the %d bytes an artifact may hold", x.maxBytes)
 		}
+		total += size
 	}
 	for _, m := range write {
+		// The first loop's check again, on the path the file is written at: CodeQL's zip-slip query
+		// loses that check where the path goes through the member slice, and takes this one as the
+		// write's guard.
 		if !filepath.IsLocal(m.rel) {
 			return nil, fmt.Errorf("the archive's member %q leaves the artifact", m.f.Name)
 		}
@@ -196,21 +201,34 @@ func extractFile(f *zip.File, dst string) error {
 	return nil
 }
 
+// payloadMember says the member name, cleaned, is one of a cache artifact's action-cache entries
+// or blobs (bazel-new/ac/ and bazel-new/cas/), the members the upload takes from it.
+func payloadMember(name string) bool {
+	return strings.HasPrefix(name, "bazel-new/ac/") || strings.HasPrefix(name, "bazel-new/cas/")
+}
+
 // payloadBytes is the sum of the sizes the zip archive's headers give the action-cache entries and
-// the blobs a cache artifact holds (bazel-new/ac/ and bazel-new/cas/).
-func payloadBytes(src string) (uint64, error) {
+// the blobs a cache artifact holds (payloadMember), but for a member over maxBlobBytes, which the
+// upload skips and never writes. over says the sum passed room: it stops at the member that passed
+// it, so no header's size wraps the sum.
+func payloadBytes(src string, room uint64) (sum uint64, over bool, err error) {
 	r, err := zip.OpenReader(src)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer r.Close()
-	var total uint64
 	for _, f := range r.File {
-		if name := path.Clean(f.Name); (strings.HasPrefix(name, "bazel-new/ac/") || strings.HasPrefix(name, "bazel-new/cas/")) && f.Mode().IsRegular() {
-			total += f.UncompressedSize64
+		size := f.UncompressedSize64
+		if !payloadMember(path.Clean(f.Name)) || !f.Mode().IsRegular() || size > maxBlobBytes {
+			continue
 		}
+		// sum stays within room, so room-sum does not wrap.
+		if size > room-sum {
+			return sum, true, nil
+		}
+		sum += size
 	}
-	return total, nil
+	return sum, false, nil
 }
 
 var errNoEntry = errors.New("no such entry in the cache payload")

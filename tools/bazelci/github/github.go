@@ -1,7 +1,8 @@
 // Package github is GitHub's REST API as the remote cache's two CI programs use it:
 // bazel-cache upload reads a ci.yaml run, one of its attempts, its artifacts and whether its head
 // commit is a commit of main, and bazel-sweep lists the upload workflow's runs, reads a source
-// run, its attempts and its artifacts, and dispatches the upload.
+// run, its attempts and its artifacts, and dispatches the upload. Both hold a source run to the one
+// rule of what the upload refuses whole (Client.Source).
 // tools/bazelci/testdata/github holds GitHub's own answers.
 package github
 
@@ -167,6 +168,54 @@ func (c *Client) Attempt(ctx context.Context, id int64, attempt int) (*Run, erro
 	return &run, nil
 }
 
+// Refusal is why the upload takes no upload of a run's attempt at all, whoever asks for it: the
+// upload refuses such an input, and the sweep never dispatches one.
+type Refusal struct {
+	// Why names the run and what the upload refuses of it, on one line.
+	Why string
+	// Fork says the run is a fork's, of which the upload copies nothing.
+	Fork bool
+	// Unended says the attempt has not ended, so a later read can find it ended.
+	Unended bool
+}
+
+func (r *Refusal) Error() string { return r.Why }
+
+// Source reads the run id and its attempt as the upload takes them, and answers a *Refusal for an
+// input the upload refuses whole: a run GitHub does not have, a run of another workflow than
+// CIWorkflow, a fork's run, an attempt the run does not have, and an attempt that has not ended.
+// Any other error is a read GitHub did not answer, or answered with another error.
+func (c *Client) Source(ctx context.Context, id int64, attempt int) (run, att *Run, err error) {
+	run, err = c.Run(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil, &Refusal{Why: fmt.Sprintf("%s has no run %d", c.repo, id)}
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	switch {
+	case run.Path != CIWorkflow:
+		return nil, nil, &Refusal{Why: fmt.Sprintf("run %d is a run of %s, and the upload takes runs of %s alone", run.ID, run.Path, CIWorkflow)}
+	case run.Fork():
+		head := "none"
+		if run.HeadRepository != nil {
+			head = run.HeadRepository.FullName
+		}
+		return nil, nil, &Refusal{Why: fmt.Sprintf("run %d is a fork's run (head repository %s)", run.ID, head), Fork: true}
+	}
+	att, err = c.Attempt(ctx, id, attempt)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil, &Refusal{Why: fmt.Sprintf("run %d has no attempt %d", id, attempt)}
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if att.Status != "completed" {
+		return nil, nil, &Refusal{Why: fmt.Sprintf("attempt %d of run %d is %s, not completed", attempt, id, att.Status), Unended: true}
+	}
+	return run, att, nil
+}
+
 // Artifacts lists every artifact of the run, of every attempt: GitHub lists them for the run.
 func (c *Client) Artifacts(ctx context.Context, id int64) ([]Artifact, error) {
 	var all []Artifact
@@ -272,8 +321,9 @@ func (c *Client) Dispatch(ctx context.Context, workflow, ref string, inputs map[
 	return nil
 }
 
-// Download writes the artifact's zip archive into the file dst. It writes no more than the
-// SizeInBytes the listing gave: an archive longer than that fails, named.
+// Download writes the artifact's zip archive into the file dst. It takes exactly the SizeInBytes
+// the listing gave: an archive longer than that fails, named, and so does one that ends short of
+// it, a read of GitHub that did not complete, which a new read can change.
 func (c *Client) Download(ctx context.Context, a Artifact, dst string) error {
 	resp, err := c.get(ctx, fmt.Sprintf("/actions/artifacts/%d/zip", a.ID))
 	if err != nil {
@@ -285,8 +335,12 @@ func (c *Client) Download(ctx context.Context, a Artifact, dst string) error {
 		return err
 	}
 	n, err := io.Copy(f, io.LimitReader(resp.Body, a.SizeInBytes+1))
-	if err == nil && n > a.SizeInBytes {
+	switch {
+	case err != nil:
+	case n > a.SizeInBytes:
 		err = fmt.Errorf("its archive holds more than the %d bytes its listing gives", a.SizeInBytes)
+	case n < a.SizeInBytes:
+		err = fmt.Errorf("its download ended after %d of the %d bytes its listing gives", n, a.SizeInBytes)
 	}
 	if err != nil {
 		f.Close()

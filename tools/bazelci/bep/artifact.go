@@ -123,14 +123,14 @@ type Report struct {
 
 // Artifact is an invocation directory that ReadArtifact or ReadInvocation validated: a results
 // directory, or, from ReadInvocation alone, the invocation's two native files as Bazel left them
-// on the runner, whose Manifest is empty.
+// on the runner.
 type Artifact struct {
-	Dir      string
-	Manifest Manifest
+	Dir string
+	// Manifest is the results directory's manifest.json, which names the copy of each report; nil
+	// for a directory of the native files, which has none.
+	Manifest *Manifest
 	Stream   *Stream
 	Log      *execlog.Log
-	// results says Dir is a results directory, whose manifest names the copy of each report.
-	results bool
 }
 
 // ReadArtifact reads the results directory dir and validates it: the schema and origin; a compact
@@ -148,13 +148,13 @@ func ReadArtifact(dir string) (*Artifact, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &Artifact{Dir: root, results: true}
+	m := &Manifest{}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&a.Manifest); err != nil {
+	if err := dec.Decode(m); err != nil {
 		return nil, fmt.Errorf("manifest.json: %w", err)
 	}
-	m := &a.Manifest
+	a := &Artifact{Dir: root, Manifest: m}
 	if m.SchemaVersion != SchemaVersion {
 		return nil, fmt.Errorf("manifest.json: schema version %d, and this reader reads %d", m.SchemaVersion, SchemaVersion)
 	}
@@ -229,7 +229,7 @@ func (a *Artifact) ReadReport(r TestResult, output int) ([]byte, error) {
 		return nil, fmt.Errorf("%s has no reference %d", describe(r), output)
 	}
 	ref := r.Outputs[output]
-	if a.results {
+	if a.Manifest != nil {
 		for _, rr := range a.Manifest.Results {
 			if rr.Event != r.Event {
 				continue

@@ -10,9 +10,13 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/bytehours"
 )
 
+// pricesRead is the day the prices below were read from AWS's Price List API, which the cost
+// table prints beside them.
+const pricesRead = "2026-12-06"
+
 // The cache's own cost: the bucket's storage, its requests and the bytes the runners download
 // from it, at AWS's list prices for S3 Standard in the bucket's region, us-east-1 (AWS Price List
-// API, read 2026-12-06).
+// API, on the day pricesRead names).
 const (
 	// storagePerGBMonth is Standard storage, the first 50 TB a month; a GB is 2^30 bytes and a
 	// month the hours of its calendar month (bytehours).
@@ -188,6 +192,6 @@ func printCostRows(w io.Writer, rows []costRow) {
 
 // printPrices writes the list prices the tables take.
 func printPrices(w io.Writer) {
-	fmt.Fprintf(w, "  prices: S3 Standard in us-east-1 (AWS Price List API, read 2026-12-06): storage $%g a GB-month, from byte-hours over 2^30 bytes and the hours of each calendar month; S3 requests $%g per 1,000 PUT, COPY, POST and LIST and $%g per 1,000 GET and others, a 404 or 412 answer billed too; downloaded bytes $%g a GB of internet egress after the window's share of the first %d GB a month\n",
-		storagePerGBMonth, putPerThousand, getPerThousand, egressPerGB, freeEgressGBPerMonth)
+	fmt.Fprintf(w, "  prices: S3 Standard in us-east-1 (AWS Price List API, read %s): storage $%g a GB-month, from byte-hours over 2^30 bytes and the hours of each calendar month; S3 requests $%g per 1,000 PUT, COPY, POST and LIST and $%g per 1,000 GET and others, a 404 or 412 answer billed too; downloaded bytes $%g a GB of internet egress after the window's share of the first %d GB a month\n",
+		pricesRead, storagePerGBMonth, putPerThousand, getPerThousand, egressPerGB, freeEgressGBPerMonth)
 }
