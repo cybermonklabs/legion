@@ -3,11 +3,11 @@ import type { MessageDelivery } from "../../api/types";
 import { withdrawnFromSession } from "./attempts";
 import { messageDeliveryFields } from "./delivery-fixture";
 
-// A stop marks the message's newest attempt that names the session
-// or, when the message's target is a role the session holds, that is queued and names no session
-// (`recordWithdrawals` in packages/envoy/internal/dispatch/api/agent_interrupts.go). The view reads
-// the same attempt, taking a role target as one the session holds, since it cannot know which
-// roles the session holds.
+// A stop marks the message's newest attempt that names the session or, when the message's target
+// is a role the session holds, that is queued and names no session (`recordWithdrawals` in
+// packages/envoy/internal/dispatch/api/agent_interrupts.go). The view cannot know which roles the
+// session holds, so it reads an attempt that names no session only where it carries the mark, and
+// otherwise the newest attempt that names the session.
 
 /** Attempt `number` of one message, to `sessionId` ("" for none), in `state`, and carrying the
  *  mark of a stop when `withdrawn`. */
@@ -63,13 +63,6 @@ test("an unmarked attempt that names no session leaves the decision to the marke
 // does, which no stop marked.
 test("an unmarked attempt queued for the role beside an unmarked attempt to the session was not withdrawn", () => {
   const deliveries = [attempt(1, "X", "sent"), attempt(2, "", "queued")];
-  expect(withdrawnFromSession(deliveries, "X", "role:R")).toBe(false);
-});
-
-// A stop marks an attempt that names no session only while it is queued, so a failed one with no
-// mark is one no stop marked, and it does not decide: attempt 1 to X does, and no stop marked it.
-test("an attempt that names no session, is no longer queued and carries no withdrawal does not decide", () => {
-  const deliveries = [attempt(1, "X", "sent"), attempt(2, "", "failed")];
   expect(withdrawnFromSession(deliveries, "X", "role:R")).toBe(false);
 });
 
