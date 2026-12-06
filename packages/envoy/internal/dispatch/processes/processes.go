@@ -434,11 +434,12 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // and stamps the earlier build's mark (migration 20261115200014), which a registration of this
 // build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
-// (EarlierLegionIntake). And it writes id's row in server_process_excerpts_owed_by_document, which
-// no Instance carries either, where it is not there already: a process with none is of an earlier
-// build, which a version that owes its document reads (ExcerptsOwedByRow). That table, not a
-// column of server_processes, holds the fact, so that the migration that made it took no lock on
-// server_processes, which every page reads (migration 20261205112557).
+// (EarlierLegionIntake). And, in the same statement, after that row, it writes id's row in
+// server_process_excerpts_owed_by_document, which no Instance carries either, where it is not
+// there already: a process with none is of an earlier build, which a version that owes its
+// document reads (ExcerptsOwedByRow). That table, not a column of server_processes, holds the
+// fact, so that the migration that made it took no lock on server_processes, which every page
+// reads (migration 20261205112557).
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -454,19 +455,20 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		}
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys,
-			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-			legion_state_intake)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		on conflict (instance) do update set heartbeat_at = now()`,
+		with registered as (
+			insert into server_processes (instance, commit, dashboard_build, signing_keys,
+				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
+				legion_state_intake)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			on conflict (instance) do update set heartbeat_at = now()
+			returning instance
+		)
+		insert into server_process_excerpts_owed_by_document (instance)
+		select instance from registered
+		on conflict (instance) do nothing`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
 		store.OwnerLockProtocol, LegionStateIntake); err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into server_process_excerpts_owed_by_document (instance) values ($1)
-		on conflict (instance) do nothing`, id); err != nil {
 		return nil, err
 	}
 	return nil, nil

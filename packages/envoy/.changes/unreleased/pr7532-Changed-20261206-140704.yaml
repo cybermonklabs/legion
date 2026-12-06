@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Migration `20261206134926_server_process_excerpts_owed_by_document` creates an empty
+  `server_process_excerpts_owed_by_document` table for databases that ran the original
+  `20261205112557_reference_excerpt_owed` text. That text added the column
+  `server_processes.excerpts_owed_by_document` instead. The unused column stays, with no backfill.
+  A process that registered only the column counts as an earlier build.
+
+  The migration takes no lock on `server_processes`. Its census answers `0`.
+time: 2026-12-06T14:07:04Z
+custom:
+    Issue: pr7532

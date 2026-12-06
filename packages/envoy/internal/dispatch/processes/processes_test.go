@@ -334,8 +334,8 @@ func TestARowAtTheDefaultsPredatesTheFleetColumns(t *testing.T) {
 // process of this build, which writes that row in admit, leaves it false, and so does a row of an
 // earlier build whose heartbeat has lapsed; a live row of an earlier build makes it true.
 //
-// Negative control: with selectExcerptsOwedByRow omitting the not-exists check or heartbeat window,
-// either the earlier build's live row is missed or the lapsed row makes it true.
+// Negative control: with selectExcerptsOwedByRow omitting the not-exists check, this build's own
+// live process makes it true; with it reading no heartbeat window, the lapsed row makes it true.
 func TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -357,21 +357,10 @@ func TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive(
 			t.Errorf("ExcerptsOwedByRow with %s = %t, want %t", fleet, byRow, want)
 		}
 	}
-	// insertReleaseBefore writes a row as an earlier build's registration writes it, with no row
-	// in server_process_excerpts_owed_by_document, its heartbeat age before the database's now().
-	insertReleaseBefore := func(age time.Duration) {
-		t.Helper()
-		if _, err := database.Pool.Exec(ctx, `
-			insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol, heartbeat_at)
-			values (gen_random_uuid(), 'the-release-before', $1, 3, 3, $2, now() - make_interval(secs => $3))`,
-			fingerprints(t, "K0"), store.OwnerLockProtocol, age.Seconds()); err != nil {
-			t.Fatalf("insert a row as the release before writes it: %v", err)
-		}
-	}
 	requireByRow("a process of this build alone", false)
-	insertReleaseBefore(time.Hour)
+	insertEarlierBuildProcess(t, database, time.Hour)
 	requireByRow("a process of this build and a lapsed row of the release before", false)
-	insertReleaseBefore(0)
+	insertEarlierBuildProcess(t, database, 0)
 	requireByRow("a live row of the release before as well", true)
 }
 
@@ -763,18 +752,14 @@ func lapse(t *testing.T, tx pgx.Tx, id string) {
 	}
 }
 
-// prunedRow deletes both rows of id, as the prune loop does once its heartbeat is PruneAge old.
+// prunedRow deletes both rows of id with Deregister's statement, as the prune loop does once its
+// heartbeat is PruneAge old. The statement's outer delete is of the registration row, through the
+// server_processes row the inner one deleted, so it deletes one row only where both were there.
 func prunedRow(t *testing.T, tx pgx.Tx, id string) {
 	t.Helper()
-	if err := deregister(context.Background(), tx, id); err != nil {
-		t.Fatalf("delete process %s's rows: %v", id, err)
-	}
-	var stillThere bool
-	if err := tx.QueryRow(context.Background(), `
-		select exists (select 1 from server_processes where instance = $1)
-			or exists (select 1 from server_process_excerpts_owed_by_document where instance = $1)`,
-		id).Scan(&stillThere); err != nil || stillThere {
-		t.Fatalf("process %s still has rows after prune delete: stillThere=%t err=%v", id, stillThere, err)
+	tag, err := tx.Exec(context.Background(), deregisterStatement, id)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("delete process %s's rows: %v (%d rows)", id, err, tag.RowsAffected())
 	}
 }
 

@@ -1,6 +1,7 @@
-// Package processestest builds and inspects databases upgraded from main's original
-// 20261205112557_reference_excerpt_owed migration (the column-adding text replaced in place),
-// with a process registered by that build before the head's carry migration runs.
+// Package processestest builds and inspects databases that rebuild the shape and identity of one
+// that ran main's original 20261205112557_reference_excerpt_owed text (the column-adding text
+// replaced in place), with a process registered by that build before the head's carry migration
+// runs.
 //
 // It imports neither processes nor storetest, so internal tests of processes import it without an
 // import cycle and non-test environment-read guards see no storetest import outside storetest.
@@ -8,9 +9,7 @@ package processestest
 
 import (
 	"context"
-	"crypto/sha256"
 	_ "embed"
-	"encoding/hex"
 	"fmt"
 	"testing"
 	"time"
@@ -55,13 +54,17 @@ const (
 	CarryMigrationVersion = 20261206134926
 )
 
-// MigrateUpgradedFromOriginal brings an empty database through main 8684184e's migrations using
-// the verbatim original 20261205112557_reference_excerpt_owed.up.sql and its real pgmigrate
-// identity, registers MainProcessID with excerpts_owed_by_document = true as main's admit did, and
-// then runs the head's store.Migrate over it. It is passed to storetest.OpenFrom.
+// MigrateUpgradedFromOriginal rebuilds, from an empty database, the shape and pgmigrate identity
+// of a database that ran main 8684184e's original 20261205112557_reference_excerpt_owed text. It
+// applies this build's migrations through 20261205103102, main 8684184e's last version below
+// 20261205112557, then the verbatim original text recorded under its original identity, then this
+// build's migrations through 20261206023337, main 8684184e's newest version. Those are this
+// build's files, not main 8684184e's whole set: a later main adds versions below 20261206023337
+// (20261205141619, #7274). It then registers MainProcessID with excerpts_owed_by_document = true
+// as main's admit did, and runs this build's store.Migrate over it. It is passed to
+// storetest.OpenFrom.
 func MigrateUpgradedFromOriginal(databaseURL string) error {
-	sum := sha256.Sum256([]byte(originalMigrationSQL))
-	if got := hex.EncodeToString(sum[:]); got != OriginalMigrationChecksum {
+	if got := pgmigrate.Checksum([]byte(originalMigrationSQL)); got != OriginalMigrationChecksum {
 		return fmt.Errorf("embedded original %s has sha256 %s, want %s", OriginalMigrationName, got, OriginalMigrationChecksum)
 	}
 	keys, err := auth.ParseSigningKeys(MainProcessSigningKey)
@@ -76,7 +79,7 @@ func MigrateUpgradedFromOriginal(databaseURL string) error {
 	}
 	defer database.Pool.Close()
 
-	// Every migration strictly before 20261205112557 on main 8684184e.
+	// This build's migrations through main 8684184e's last version below 20261205112557.
 	if err := database.MigrateThrough(ctx, 20261205103102); err != nil {
 		return fmt.Errorf("migrate through 20261205103102: %w", err)
 	}
@@ -103,8 +106,8 @@ func MigrateUpgradedFromOriginal(databaseURL string) error {
 		return fmt.Errorf("commit original %s: %w", OriginalMigrationName, err)
 	}
 
-	// Apply the remaining migrations of main 8684184e; this also verifies head's Reconcile
-	// accepts the replaced 20261205112557 identity.
+	// This build's migrations through 20261206023337, main 8684184e's newest version; their
+	// judgment of the recorded rows also accepts the original 20261205112557 identity.
 	if err := database.MigrateThrough(ctx, 20261206023337); err != nil {
 		return fmt.Errorf("migrate through main 8684184e tip (20261206023337): %w", err)
 	}
@@ -165,17 +168,6 @@ func HasColumnExcerptsOwedByDocument(t testing.TB, database *store.Store) bool {
 				and column_name = 'excerpts_owed_by_document'
 		)`).Scan(&exists); err != nil {
 		t.Fatalf("check server_processes.excerpts_owed_by_document column: %v", err)
-	}
-	return exists
-}
-
-// ProcessRowExists reports whether server_processes holds a row for instance.
-func ProcessRowExists(t testing.TB, database *store.Store, instance string) bool {
-	t.Helper()
-	var exists bool
-	if err := database.Pool.QueryRow(context.Background(),
-		`select exists (select 1 from server_processes where instance = $1)`, instance).Scan(&exists); err != nil {
-		t.Fatalf("check server_processes row for %s: %v", instance, err)
 	}
 	return exists
 }

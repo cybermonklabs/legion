@@ -112,11 +112,11 @@
 # write it runs the registration check: where the database holds
 # server_process_excerpts_owed_by_document, it fails if a server process whose heartbeat is within
 # 15 s (processes.LiveWindow) has no row there, since the head would then also set every mention
-# row null, as a roll beside the base does. After each write, and after the
-# create, it waits, at most EXCERPT_WRITES_DRAIN_BOUND seconds and printing what is still owed
-# once a minute, until the drains have recorded the version: document_block_versions holds the
-# document at that version with no store mark (store_owed_at null), no mention row of the document
-# holds a null excerpt_version, no refs_forms_owed row names it, and, where the table exists, no
+# row null, as a roll beside the base does. After each write, and after the create, it waits, at
+# most EXCERPT_WRITES_DRAIN_BOUND seconds and printing what is still owed once a minute, until the
+# drains have recorded the version: document_block_versions holds the document at that version
+# with no store mark (store_owed_at null), no mention row of the document holds a null
+# excerpt_version, no refs_forms_owed row names it, and, where the table exists, no
 # reference_excerpt_owed row of it is above its freshness (reference_excerpt_freshness, missing
 # read as 0); then it waits for the counters to hold still, so each reading spans the write and its
 # drains. Its lines name the side base-large and head-large. It waits for no marking line, and

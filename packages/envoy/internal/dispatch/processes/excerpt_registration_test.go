@@ -1,6 +1,6 @@
 package processes
 
-//ci:reads packages/envoy/scripts/excerpt-writes.sh TestExcerptWritesRegistrationCheckScript runs bash ../../../scripts/excerpt-writes.sh --registration-check against fresh, upgraded, unmigrated-original and pre-owed test databases
+//ci:reads packages/envoy/scripts/excerpt-writes.sh TestExcerptWritesRegistrationCheckScript runs bash ../../../scripts/excerpt-writes.sh --registration-check against fresh head, upgraded-from-original, pre-owed and original-owed-migration test databases
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
@@ -96,6 +97,36 @@ func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Dur
 		t.Fatalf("insert earlier-build server_processes row: %v", err)
 	}
 	return id
+}
+
+// registryRows reports, in one read through q, whether server_processes and
+// server_process_excerpts_owed_by_document each hold a row for id.
+func registryRows(t *testing.T, q rowQuerier, id string) (process, registration bool) {
+	t.Helper()
+	if err := q.QueryRow(context.Background(), `
+		select exists (select from server_processes where instance = $1),
+			exists (select from server_process_excerpts_owed_by_document where instance = $1)`,
+		id).Scan(&process, &registration); err != nil {
+		t.Fatalf("read process %s's registry rows: %v", id, err)
+	}
+	return process, registration
+}
+
+// rolledBack runs change in a transaction of database's pool and rolls the transaction back, also
+// when change fails the test. It returns only once the rollback ran, so what the caller reads
+// after it is the committed state.
+func rolledBack(t *testing.T, database *store.Store, change func(tx pgx.Tx)) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the transaction to roll back: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	change(tx)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("roll back: %v", err)
+	}
 }
 
 // TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas checks Live and
@@ -215,33 +246,20 @@ func TestExcerptRegistrationAtomicAdmitDeregisterAndPruneWithRollback(t *testing
 
 			// 1. Admission transaction rollback writes neither server_processes nor registration row.
 			rolledBackID := uuid.NewString()
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin admit rollback tx: %v", err)
-			}
-			if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
-				_ = tx.Rollback(ctx)
-				t.Fatalf("lock registry in admit rollback tx: %v", err)
-			}
-			refusal, err := admit(ctx, tx, rolledBackID, instanceHolding(t, "rolled-back", processestest.MainProcessSigningKey, nil))
-			if refusal != nil || err != nil {
-				_ = tx.Rollback(ctx)
-				t.Fatalf("admit in rollback tx: refusal=%v err=%v", refusal, err)
-			}
-			var bothInTx bool
-			if err := tx.QueryRow(ctx, `
-				select exists (select 1 from server_processes where instance = $1)
-					and exists (select 1 from server_process_excerpts_owed_by_document where instance = $1)`,
-				rolledBackID).Scan(&bothInTx); err != nil || !bothInTx {
-				_ = tx.Rollback(ctx)
-				t.Fatalf("admit inside uncommitted tx wrote both rows = %t (err=%v), want true", bothInTx, err)
-			}
-			if err := tx.Rollback(ctx); err != nil {
-				t.Fatalf("rollback admit tx: %v", err)
-			}
-			if processestest.ProcessRowExists(t, database, rolledBackID) || processestest.RegistrationRowExists(t, database, rolledBackID) {
-				t.Fatalf("rolled-back admit left rows for %s: process=%t registration=%t",
-					rolledBackID, processestest.ProcessRowExists(t, database, rolledBackID), processestest.RegistrationRowExists(t, database, rolledBackID))
+			rolledBack(t, database, func(tx pgx.Tx) {
+				if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+					t.Fatalf("lock registry in admit rollback tx: %v", err)
+				}
+				refusal, err := admit(ctx, tx, rolledBackID, instanceHolding(t, "rolled-back", processestest.MainProcessSigningKey, nil))
+				if refusal != nil || err != nil {
+					t.Fatalf("admit in rollback tx: refusal=%v err=%v", refusal, err)
+				}
+				if process, registration := registryRows(t, tx, rolledBackID); !process || !registration {
+					t.Fatalf("admit inside uncommitted tx wrote process=%t registration=%t, want both", process, registration)
+				}
+			})
+			if process, registration := registryRows(t, database.Pool, rolledBackID); process || registration {
+				t.Fatalf("rolled-back admit left rows for %s: process=%t registration=%t", rolledBackID, process, registration)
 			}
 
 			// 2. Register two head processes on a held fake clock so heartbeats do not race aging.
@@ -249,90 +267,62 @@ func TestExcerptRegistrationAtomicAdmitDeregisterAndPruneWithRollback(t *testing
 			procA := mustRegisterHolding(t, database, "head-a", processestest.MainProcessSigningKey, heldClock)
 			procB := mustRegisterHolding(t, database, "head-b", processestest.MainProcessSigningKey, heldClock)
 			for _, id := range []string{procA.ID, procB.ID} {
-				if !processestest.ProcessRowExists(t, database, id) || !processestest.RegistrationRowExists(t, database, id) {
-					t.Fatalf("registered process %s missing row: process=%t registration=%t",
-						id, processestest.ProcessRowExists(t, database, id), processestest.RegistrationRowExists(t, database, id))
+				if process, registration := registryRows(t, database.Pool, id); !process || !registration {
+					t.Fatalf("registered process %s missing row: process=%t registration=%t", id, process, registration)
 				}
 			}
 
 			// 3. Deregister rollback preserves both rows; real Deregister deletes both rows.
-			tx, err = database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin deregister rollback tx: %v", err)
-			}
-			if err := deregister(ctx, tx, procA.ID); err != nil {
-				_ = tx.Rollback(ctx)
-				t.Fatalf("deregister in rollback tx: %v", err)
-			}
-			var anyInTx bool
-			if err := tx.QueryRow(ctx, `
-				select exists (select 1 from server_processes where instance = $1)
-					or exists (select 1 from server_process_excerpts_owed_by_document where instance = $1)`,
-				procA.ID).Scan(&anyInTx); err != nil || anyInTx {
-				_ = tx.Rollback(ctx)
-				t.Fatalf("deregister inside uncommitted tx left rows = %t (err=%v), want false", anyInTx, err)
-			}
-			if err := tx.Rollback(ctx); err != nil {
-				t.Fatalf("rollback deregister tx: %v", err)
-			}
-			if !processestest.ProcessRowExists(t, database, procA.ID) || !processestest.RegistrationRowExists(t, database, procA.ID) {
-				t.Fatalf("deregister rollback lost rows for %s: process=%t registration=%t",
-					procA.ID, processestest.ProcessRowExists(t, database, procA.ID), processestest.RegistrationRowExists(t, database, procA.ID))
+			rolledBack(t, database, func(tx pgx.Tx) {
+				if err := deregister(ctx, tx, procA.ID); err != nil {
+					t.Fatalf("deregister in rollback tx: %v", err)
+				}
+				if process, registration := registryRows(t, tx, procA.ID); process || registration {
+					t.Fatalf("deregister inside uncommitted tx left process=%t registration=%t, want neither", process, registration)
+				}
+			})
+			if process, registration := registryRows(t, database.Pool, procA.ID); !process || !registration {
+				t.Fatalf("deregister rollback lost rows for %s: process=%t registration=%t", procA.ID, process, registration)
 			}
 
 			if err := procA.Deregister(ctx); err != nil {
 				t.Fatalf("Deregister procA: %v", err)
 			}
-			if processestest.ProcessRowExists(t, database, procA.ID) || processestest.RegistrationRowExists(t, database, procA.ID) {
-				t.Fatalf("Deregister left rows for %s: process=%t registration=%t",
-					procA.ID, processestest.ProcessRowExists(t, database, procA.ID), processestest.RegistrationRowExists(t, database, procA.ID))
+			if process, registration := registryRows(t, database.Pool, procA.ID); process || registration {
+				t.Fatalf("Deregister left rows for %s: process=%t registration=%t", procA.ID, process, registration)
 			}
-			if !processestest.ProcessRowExists(t, database, procB.ID) || !processestest.RegistrationRowExists(t, database, procB.ID) {
-				t.Fatalf("Deregister of procA affected procB %s: process=%t registration=%t",
-					procB.ID, processestest.ProcessRowExists(t, database, procB.ID), processestest.RegistrationRowExists(t, database, procB.ID))
+			if process, registration := registryRows(t, database.Pool, procB.ID); !process || !registration {
+				t.Fatalf("Deregister of procA affected procB %s: process=%t registration=%t", procB.ID, process, registration)
 			}
 
 			// 4. Prune rollback preserves both rows; real prune deletes both rows.
 			ageHeartbeat(t, database, procB.ID, PruneAge+time.Second)
 
-			tx, err = database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin prune rollback tx: %v", err)
-			}
-			prunedCount, err := prune(ctx, tx)
-			if err != nil {
-				_ = tx.Rollback(ctx)
-				t.Fatalf("prune in rollback tx: %v", err)
-			}
-			if prunedCount != 1 {
-				_ = tx.Rollback(ctx)
-				t.Fatalf("prune in rollback tx pruned %d processes, want 1", prunedCount)
-			}
-			if err := tx.QueryRow(ctx, `
-				select exists (select 1 from server_processes where instance = $1)
-					or exists (select 1 from server_process_excerpts_owed_by_document where instance = $1)`,
-				procB.ID).Scan(&anyInTx); err != nil || anyInTx {
-				_ = tx.Rollback(ctx)
-				t.Fatalf("prune inside uncommitted tx left rows = %t (err=%v), want false", anyInTx, err)
-			}
-			if err := tx.Rollback(ctx); err != nil {
-				t.Fatalf("rollback prune tx: %v", err)
-			}
-			if !processestest.ProcessRowExists(t, database, procB.ID) || !processestest.RegistrationRowExists(t, database, procB.ID) {
-				t.Fatalf("prune rollback lost rows for %s: process=%t registration=%t",
-					procB.ID, processestest.ProcessRowExists(t, database, procB.ID), processestest.RegistrationRowExists(t, database, procB.ID))
+			rolledBack(t, database, func(tx pgx.Tx) {
+				prunedCount, err := prune(ctx, tx)
+				if err != nil {
+					t.Fatalf("prune in rollback tx: %v", err)
+				}
+				if prunedCount != 1 {
+					t.Fatalf("prune in rollback tx pruned %d processes, want 1", prunedCount)
+				}
+				if process, registration := registryRows(t, tx, procB.ID); process || registration {
+					t.Fatalf("prune inside uncommitted tx left process=%t registration=%t, want neither", process, registration)
+				}
+			})
+			if process, registration := registryRows(t, database.Pool, procB.ID); !process || !registration {
+				t.Fatalf("prune rollback lost rows for %s: process=%t registration=%t", procB.ID, process, registration)
 			}
 
-			prunedCount, err = prune(ctx, database.Pool)
+			prunedCount, err := prune(ctx, database.Pool)
 			if err != nil {
 				t.Fatalf("prune procB: %v", err)
 			}
 			if prunedCount != 1 {
 				t.Fatalf("prune procB pruned %d processes, want 1", prunedCount)
 			}
-			if processestest.ProcessRowExists(t, database, procB.ID) || processestest.RegistrationRowExists(t, database, procB.ID) {
-				t.Fatalf("prune left rows for %s: process=%t registration=%t",
-					procB.ID, processestest.ProcessRowExists(t, database, procB.ID), processestest.RegistrationRowExists(t, database, procB.ID))
+			if process, registration := registryRows(t, database.Pool, procB.ID); process || registration {
+				t.Fatalf("prune left rows for %s: process=%t registration=%t", procB.ID, process, registration)
 			}
 		})
 	}
@@ -412,8 +402,10 @@ func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
 	t.Run("original owed migration predates registration table", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
-		if _, err := database.Pool.Exec(ctx, `drop table server_process_excerpts_owed_by_document`); err != nil {
-			t.Fatalf("drop server_process_excerpts_owed_by_document: %v", err)
+		if _, err := database.Pool.Exec(ctx, `
+			drop table server_process_excerpts_owed_by_document;
+			alter table server_processes add column excerpts_owed_by_document boolean`); err != nil {
+			t.Fatalf("restore the original 20261205112557 schema: %v", err)
 		}
 		requireScript(t, database, "base build with original owed migration", 0)
 	})

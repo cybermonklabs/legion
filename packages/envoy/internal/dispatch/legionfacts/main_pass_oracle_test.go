@@ -4,19 +4,18 @@ package legionfacts
 // main's pass under test"). testdata/main-6fe28d84-pass.json is what main's own code, commit
 // 6fe28d84 of cybermonklabs/legion, wrote over legiontest.SeedOneTree's history and
 // legiontest.WriteOneTreeCases' cases: every issue_facts and issue_filings row after its whole read
-// and after its narrow pass (TestAPassWritesMainsFactsAndFilings). It was recorded in a copy of
-// that commit, not in a workspace, into which only this file and legion/legiontest/legiontest.go
-// were copied, so no production file of 6fe28d84 changed:
+// and after its narrow pass (passes, which TestAPassWritesMainsFactsAndFilings compares). It was
+// recorded in a copy of that commit, not in a workspace, into which only an earlier text of this
+// file, legion/legiontest/legiontest.go and four statements of main's own text were copied, so no
+// production file of 6fe28d84 changed; two recordings wrote the same bytes. That earlier text also
+// recorded the statements of main's narrow pass (statements), which a test since removed compared.
+// The file keeps them as that test last held them, two of them rewritten from 6fe28d84's text by
+// later changes (legionProjects' read in #7062, dispatch://INFRA-7788, and processes.Live's in
+// dispatch://INFRA-7808), and no test reads them now.
 //
-//	d=$(mktemp -d "$TMPDIR/main-6fe28d84.XXXXXX") && git archive 6fe28d84 | tar -x -C "$d"
-//	cp packages/envoy/internal/dispatch/legion/legiontest/legiontest.go "$d/packages/envoy/internal/dispatch/legion/legiontest/"
-//	cp packages/envoy/internal/dispatch/legionfacts/main_pass_oracle_test.go "$d/packages/envoy/internal/dispatch/legionfacts/"
-//	cd "$d/packages/envoy" && LEGIONFACTS_RECORD_MAIN_PASS=1 go test -count=1 \
-//		-run '^TestAPassWritesMainsFactsAndFilings$' ./internal/dispatch/legionfacts/
-//
-// run from the root of a workspace of this change, and the file that wrote under
-// "$d/packages/envoy/internal/dispatch/legionfacts/testdata/" copied here. Two recordings wrote the
-// same bytes.
+// With LEGIONFACTS_RECORD_MAIN_PASS=1 (recordMainPass), TestAPassWritesMainsFactsAndFilings writes
+// passes over what mainPassFile holds and keeps its statements (recordMainPassPart). A copy of
+// 6fe28d84 holds no mainPassFile, and a recording there without one writes no statements.
 
 import (
 	"bytes"
@@ -78,7 +77,8 @@ func treeIssue(fixture legiontest.Fixture, tree, place int) string {
 }
 
 // mainPass is mainPassFile: the commit it was recorded at, every issue_facts and issue_filings row
-// after each pass (TestAPassWritesMainsFactsAndFilings), and any recorded statements kept intact.
+// after each pass (TestAPassWritesMainsFactsAndFilings), and the statements of main's narrow pass
+// that an earlier text of this file recorded, which no test reads (the header says more).
 type mainPass struct {
 	Commit     string       `json:"commit"`
 	Passes     []passTables `json:"passes"`
@@ -402,9 +402,9 @@ func readMainPass(t *testing.T) mainPass {
 	return pass
 }
 
-// recordMainPassPart writes one test's part of mainPassFile, set, over what the file already
-// holds, so the two tests of a recording each write their own part of one file whichever runs
-// first.
+// recordMainPassPart writes TestAPassWritesMainsFactsAndFilings's part of mainPassFile, set, over
+// what the file already holds, so a recording keeps the statements the file holds, and writes none
+// where there is no file.
 func recordMainPassPart(t *testing.T, set func(pass *mainPass)) {
 	t.Helper()
 	var pass mainPass

@@ -518,21 +518,6 @@ func owedVersionOfDocument(t *testing.T, database *store.Store, document string)
 	return version
 }
 
-// blockIndexServiceOn seeds project CORE and issues CORE-1 and CORE-2 on database and returns a
-// document service on it whose settle delay is an hour.
-func blockIndexServiceOn(t *testing.T, database *store.Store) *Service {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
-		insert into issues (key, project_key, number, title, created_by, rank) values
-			('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U'),
-			('CORE-2', 'CORE', 2, 'Two', '{"kind":"user","id":"alice"}', 'V');
-	`); err != nil {
-		t.Fatalf("seed project CORE: %v", err)
-	}
-	return blockIndexProcess(t, database, "")
-}
-
 // signingKeyFingerprints parses processestest.MainProcessSigningKey for process registrations in
 // docs tests so head processes and staged peers share one key set.
 func signingKeyFingerprints(t *testing.T) []string {
@@ -546,7 +531,7 @@ func signingKeyFingerprints(t *testing.T) []string {
 
 // registerHeadProcess registers a real server process of this build through processes.Register and
 // deregisters it when the test ends.
-func registerHeadProcess(t *testing.T, database *store.Store) *processes.Registration {
+func registerHeadProcess(t *testing.T, database *store.Store) {
 	t.Helper()
 	registration, err := processes.Register(context.Background(), database.Pool, processes.Instance{
 		Commit:          "",
@@ -561,7 +546,6 @@ func registerHeadProcess(t *testing.T, database *store.Store) *processes.Registr
 	if !processestest.RegistrationRowExists(t, database, registration.ID) {
 		t.Fatalf("head process %s registered without a row in server_process_excerpts_owed_by_document", registration.ID)
 	}
-	return registration
 }
 
 // registerProcessOwingExcerptsByRow writes the registry row of a live server process of an earlier
@@ -584,14 +568,15 @@ func registerProcessOwingExcerptsByRow(t *testing.T, database *store.Store) {
 // docs), on both a fresh head database (absent server_processes.excerpts_owed_by_document) and a
 // database upgraded from main 8684184e's original 20261205112557 migration where main's code
 // registered a process before the head's carry migration ran. On each schema, one database is
-// served by a real registered head process alone; the other databases hold a live earlier build
-// beside it (including, on the upgraded schema, main's pre-upgrade process whose old column is
-// true and which has no registration-table row). On each, a document of 2,052 blocks, 50 of them
-// each citing one issue, is written through the upload path (writeIndexedDocument) and drained,
-// then two more versions of more than 2,000 blocks are uploaded (uploadDocumentVersion), each
-// followed by both drains: version 2 changes no excerpt, its drains the reconciliation and then
-// the block-index pass; version 3 rewrites the paragraph citing CORE-107, its drains in the other
-// order. The updates of refs are the rows a clone-local trigger records (installRefsUpdateTrigger).
+// served by a real registered head process alone; the other holds a live earlier build beside it:
+// on the fresh schema a process that registers no server_process_excerpts_owed_by_document row,
+// on the upgraded schema main's pre-upgrade process, whose old column is true and which has no
+// registration-table row. On each, a document of 2,052 blocks, 50 of them each citing one issue,
+// is written through the upload path (writeIndexedDocument) and drained, then two more versions of
+// more than 2,000 blocks are uploaded (uploadDocumentVersion), each followed by both drains:
+// version 2 changes no excerpt, its drains the reconciliation and then the block-index pass;
+// version 3 rewrites the paragraph citing CORE-107, its drains in the other order. The updates of
+// refs are the rows a clone-local trigger records (installRefsUpdateTrigger).
 //
 // Alone, each upload updates no row of refs and holds the document's owed row at its version;
 // version 2's drains update none, and version 3's update the one row, once, with its excerpt.
@@ -601,11 +586,13 @@ func registerProcessOwingExcerptsByRow(t *testing.T, database *store.Store) {
 // between an upload and its drains, and the cut of the version once they ran, every row holding it
 // (assertStoredExcerptsEqualCut), the freshness at the version and the owed row gone.
 //
-// Negative control: with admit writing no server_process_excerpts_owed_by_document row, the alone
-// side sees a live unregistered head process and updates 50 rows on each upload; with
-// replaceVersionRefs queuing refs.ClearExcerpts whatever the fleet holds, the uploads on the
-// database served alone update 50 rows each; with fleetOwesExcerptsByRow answering false whatever
-// the fleet holds, the uploads beside an earlier build update none and leave every row stamped.
+// Negative control: with admit writing no server_process_excerpts_owed_by_document row, the head
+// process's registration fails on that missing row (registerHeadProcess) before any upload, and
+// without that check the check of fleetOwesExcerptsByRow fails on the database served alone, also
+// before any upload; with replaceVersionRefs queuing refs.ClearExcerpts whatever
+// fleetOwesExcerptsByRow answers, the uploads on the database served alone update 50 rows each;
+// with it never queuing refs.ClearExcerpts, the uploads beside an earlier build update none and
+// leave every row stamped.
 func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -691,15 +678,6 @@ func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testin
 						stage: func(t *testing.T, database *store.Store) {
 							processestest.SetMainProcessHeartbeat(t, database, time.Hour)
 							registerHeadProcess(t, database)
-						},
-					},
-					{
-						name:  "beside a process of the release before",
-						byRow: true,
-						stage: func(t *testing.T, database *store.Store) {
-							processestest.DeregisterMainProcess(t, database)
-							registerHeadProcess(t, database)
-							registerProcessOwingExcerptsByRow(t, database)
 						},
 					},
 				}

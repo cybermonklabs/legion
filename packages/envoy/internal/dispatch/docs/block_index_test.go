@@ -25,11 +25,18 @@ import (
 )
 
 // blockIndexService is a document service whose settle delay is an hour, so no timer settles a
-// document during a test, on a database holding project CORE and its issues CORE-1, where the
-// documents live unless a test puts one on CORE-2, and CORE-2, which they cite.
+// document during a test, on a database of its own (blockIndexServiceOn).
 func blockIndexService(t *testing.T) (*store.Store, *Service) {
 	t.Helper()
 	database := storetest.Open(t)
+	return database, blockIndexServiceOn(t, database)
+}
+
+// blockIndexServiceOn is a document service whose settle delay is an hour, so no timer settles a
+// document during a test, on database, which it seeds with project CORE and its issues CORE-1,
+// where the documents live unless a test puts one on CORE-2, and CORE-2, which they cite.
+func blockIndexServiceOn(t *testing.T, database *store.Store) *Service {
+	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank) values
@@ -38,7 +45,7 @@ func blockIndexService(t *testing.T) (*store.Store, *Service) {
 	`); err != nil {
 		t.Fatalf("seed project CORE: %v", err)
 	}
-	return database, blockIndexProcess(t, database, "")
+	return blockIndexProcess(t, database, "")
 }
 
 // blockIndexProcess is one process's document service on database, serving the build of commit
