@@ -1,8 +1,8 @@
 /**
  * prosemirror-tables' `tableEditing`, as `@milkdown/preset-gfm`'s `tableEditingPlugin` registers
  * it (`allowTableNodeSelection: true`, so a whole table can stay node-selected), whose repair
- * waits for this reader's first edit of a table rather than running on a load or on another
- * writer's change.
+ * waits for this reader's first edit of a table rather than running on a load, or on another
+ * writer's change that leaves the table lacking nothing but cells.
  *
  * `tableEditing` runs `fixTables` after every transaction that changes a table, and a table with a
  * header row alone reads, in the headless engine and in Go's parse
@@ -26,7 +26,11 @@
  * write the same repair, each as a version nobody made. y-prosemirror marks a local undo or redo
  * `isChangeOrigin` too, with `isUndoRedoOperation` beside it, so the skip reads both: a table a
  * local undo or redo brings back, such as one the reader deleted, is repaired as after any local
- * change.
+ * change. Another writer's change waits for this reader's edit only where each table it touched
+ * lacks nothing but cells, in which `TableMap` finds no problem but a `missing` slot: a table it
+ * leaves broken otherwise, with no column or with two cells in one slot, is repaired as it
+ * arrives, as `tableEditing` alone repairs it, which ./table-repair.ts relies on to remove a
+ * table whose columns concurrent deletes took.
  *
  * ProseMirror calls `appendTransaction` again with only the transactions appended since its last
  * call, each naming the transaction it was appended to as `appendedTransaction`
@@ -49,7 +53,7 @@
 
 import { $prose } from "@milkdown/kit/utils";
 import { keydownHandler } from "@milkdown/prose/keymap";
-import type { ResolvedPos } from "@milkdown/prose/model";
+import type { Node as ProseMirrorNode, ResolvedPos } from "@milkdown/prose/model";
 import {
   type Command,
   Plugin,
@@ -69,15 +73,46 @@ import { ySyncPluginKey } from "y-prosemirror";
  *  get their ids. */
 export const DOCUMENT_LOAD_META = "proof-editor:document-load";
 
-/** Whether `transaction`, or the transaction it was appended to, is a document load or another
- *  writer's change, after either of which the repair waits for this reader's first edit. */
-function waitsForAnEdit(transaction: Transaction): boolean {
-  const root: Transaction = transaction.getMeta("appendedTransaction") ?? transaction;
-  if (root.getMeta(DOCUMENT_LOAD_META) === true) return true;
-  const sync = root.getMeta(ySyncPluginKey) as
-    | { isChangeOrigin?: boolean; isUndoRedoOperation?: boolean }
-    | undefined;
-  return sync?.isChangeOrigin === true && sync.isUndoRedoOperation !== true;
+/** Whether each table between the first and the last position where `doc` differs from `before`
+ *  lacks nothing but cells: prosemirror-tables' `TableMap` finds in it no problem but a `missing`
+ *  slot, which `fixTables` would fill. That range holds each table another writer's change
+ *  touched, though y-prosemirror brings the change as a whole new document, as
+ *  ./table-repair.ts's `changedTables` reads it. */
+function lacksOnlyCells(before: ProseMirrorNode, doc: ProseMirrorNode): boolean {
+  const start = before.content.findDiffStart(doc.content);
+  const end = before.content.findDiffEnd(doc.content);
+  if (start === null || end === null) return true;
+  let lacksOnly = true;
+  doc.nodesBetween(start, end.b + Math.max(0, start - Math.min(end.a, end.b)), (node) => {
+    if (node.type.spec.tableRole !== "table") return lacksOnly;
+    lacksOnly &&= TableMap.get(node).problems?.every(({ type }) => type === "missing") ?? true;
+    return false;
+  });
+  return lacksOnly;
+}
+
+/** Whether the repair waits for this reader's first edit after `transactions`, which took the
+ *  document from `before` to `doc`, read off each one or off the transaction it was appended to:
+ *  after a document load it waits, and after another writer's change it waits only where each
+ *  table that change touched lacks nothing but cells (`lacksOnlyCells`), so that a table it
+ *  leaves broken otherwise, with no column or with two cells in one slot, is repaired as
+ *  `tableEditing` alone repairs it, which ./table-repair.ts relies on to remove a table whose
+ *  columns concurrent deletes took. */
+function waitsForAnEdit(
+  transactions: readonly Transaction[],
+  before: ProseMirrorNode,
+  doc: ProseMirrorNode
+): boolean {
+  let anotherWriters = false;
+  for (const transaction of transactions) {
+    const root: Transaction = transaction.getMeta("appendedTransaction") ?? transaction;
+    if (root.getMeta(DOCUMENT_LOAD_META) === true) return true;
+    const sync = root.getMeta(ySyncPluginKey) as
+      | { isChangeOrigin?: boolean; isUndoRedoOperation?: boolean }
+      | undefined;
+    anotherWriters ||= sync?.isChangeOrigin === true && sync.isUndoRedoOperation !== true;
+  }
+  return anotherWriters && lacksOnlyCells(before, doc);
 }
 
 /** What prosemirror-tables' `TableMap` holds for a slot of the table's grid that no cell fills,
@@ -190,9 +225,10 @@ const missingSlotArrows = keydownHandler({
 });
 
 /** `tableEditing({ allowTableNodeSelection: true })` with its key, state and props, whose
- *  `appendTransaction` does nothing after a load or another writer's change, and whose
- *  `handleKeyDown` offers each key to `missingSlotArrows` first, so that a key it answers reaches
- *  neither prosemirror-tables nor the browser. */
+ *  `appendTransaction` does nothing after a load, or after another writer's change whose tables
+ *  lack nothing but cells (`waitsForAnEdit`), and whose `handleKeyDown` offers each key to
+ *  `missingSlotArrows` first, so that a key it answers reaches neither prosemirror-tables nor
+ *  the browser. */
 export const proofTableEditingPlugin = $prose(() => {
   const tables = tableEditing({ allowTableNodeSelection: true });
   const repair = tables.spec.appendTransaction;
@@ -207,7 +243,9 @@ export const proofTableEditingPlugin = $prose(() => {
       },
     },
     appendTransaction(transactions, oldState, newState) {
-      if (repair === undefined || transactions.some(waitsForAnEdit)) return null;
+      if (repair === undefined || waitsForAnEdit(transactions, oldState.doc, newState.doc)) {
+        return null;
+      }
       return repair.call(this, transactions, oldState, newState);
     },
   });
