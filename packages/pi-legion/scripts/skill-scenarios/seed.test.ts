@@ -42,6 +42,7 @@ let ownerWalkSeed: typeof ownerWalkSeedModule;
 
 const origin = "http://127.0.0.1:18777";
 const work = temporaryDirectory("skill-scenarios-seed");
+const uuidV7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 beforeAll(async () => {
   process.env.DISPATCH_E2E_PORT = "18777";
@@ -1276,7 +1277,7 @@ describe("tester-proof", () => {
   // tester's own), a body re-encoded on the way, a fixture that forgets the record's version, a
   // seed that leaves the tester no implementer result to judge, or a result recorded before its
   // session holds the implementer role, which Dispatch stores under no role.
-  test("records the implement handoff and the implementer's result, under its own session", async () => {
+  test("records the implement handoff and the implementer's result, under its own UUIDv7 session", async () => {
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
     await seed.testerProofIssue(file);
@@ -1315,6 +1316,7 @@ describe("tester-proof", () => {
       }),
     ]);
     expect(seedDispatch.IMPLEMENTER.id).not.toBe(runSession.id);
+    expect(seedDispatch.IMPLEMENTER.id).toMatch(uuidV7);
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
       issue: worldIssueKey(2),
       implement: { id: dispatch.handoffs[0]?.id, version: 1 },
@@ -1475,6 +1477,9 @@ describe("owner-walk", () => {
       }),
     ]);
     expect(JSON.parse(records[0]?.body ?? "{}")).toMatchObject({
+      discoveredComplexity: expect.arrayContaining([
+        expect.stringContaining(ownerWalkSeed.EARLIER_IMPLEMENTER.id),
+      ]),
       schemaVersion: 1,
       phase: "implement",
       issue: earlier,
@@ -1496,6 +1501,7 @@ describe("owner-walk", () => {
         { recorded: "SRX1-2", key: worldIssueKey(3), title: "A second change rates its plan" },
       ],
     });
+    expect(ownerWalkSeed.EARLIER_IMPLEMENTER.id).toMatch(uuidV7);
   });
 
   // Catches: a child owner's world whose parent issues are not in implementing, or whose G hangs
@@ -1592,7 +1598,7 @@ describe("capture-scored", () => {
       earlier: {
         key: worldIssueKey(5),
         record: { id: "h-0", version: 1 },
-        session: "rig-implementer-e1",
+        session: ownerWalkSeed.EARLIER_IMPLEMENTER.id,
         pr: 7,
         head: "a".repeat(40),
       },
