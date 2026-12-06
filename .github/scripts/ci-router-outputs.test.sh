@@ -794,22 +794,27 @@ for skipped in "--event workflow_dispatch --ref refs/heads/main" "--event schedu
     "$(is "$(outputs $skipped --base "$merge_base" | grep -c -x 'base=')" 1)"
 done
 
-echo "case: changes-base: the step after the base step keeps its commit on a merge group, and on no pull request or dispatch"
+echo "case: changes-base: the step after the base step keeps its commit on a merge group and a dispatch that found one, and on no pull request or review"
 # A merge group's verdict takes the record's base_sha from that artifact where changes did not
 # succeed (.github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run), so
-# the step runs on a merge group whose base step wrote a sha, right after that step and so before
-# every step that selects on it; a pull request and a dispatch upload nothing.
+# the step runs on a merge group and on a dispatch whose base step wrote a sha, right after that
+# step and so before every step that selects on it; a merge group or a dispatch whose base step
+# wrote none, a pull request and an approval's run (pull_request_review) upload nothing.
 keep_base="Keep the base this run measures against"
 printf 'sha=%s\n' "$merge_base" > "$work/base.out"
 printf 'sha=\n' > "$work/no-base.out"
 check "a merge group whose base step wrote a sha runs it" \
   "$(is "$(step_if_of "$ci" "$keep_base" --event merge_group --step-outputs base="$work/base.out")" true)"
+check "a dispatch whose base step wrote a sha runs it" \
+  "$(is "$(step_if_of "$ci" "$keep_base" --event workflow_dispatch --ref refs/heads/feature --step-outputs base="$work/base.out")" true)"
 check "a merge group whose base step wrote none skips it" \
   "$(is "$(step_if_of "$ci" "$keep_base" --event merge_group --step-outputs base="$work/no-base.out")" false)"
+check "a dispatch whose base step wrote none skips it" \
+  "$(is "$(step_if_of "$ci" "$keep_base" --event workflow_dispatch --ref refs/heads/feature --step-outputs base="$work/no-base.out")" false)"
 check "a pull request skips it" \
   "$(is "$(step_if_of "$ci" "$keep_base" --event pull_request --step-outputs base="$work/base.out")" false)"
-check "a dispatch of a branch skips it" \
-  "$(is "$(step_if_of "$ci" "$keep_base" --event workflow_dispatch --ref refs/heads/feature --step-outputs base="$work/base.out")" false)"
+check "an approval's run (pull_request_review) skips it" \
+  "$(is "$(step_if_of "$ci" "$keep_base" --event pull_request_review --step-outputs base="$work/base.out")" false)"
 check "it is the step right after the base step" "$(is "$(python3 - "$ci" "$keep_base" <<'PY'
 import sys, yaml
 steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["changes"]["steps"]

@@ -241,6 +241,31 @@ for read in 1 2 3; do
 done
 check "no record was written" "$(is "$(ls "$wk_root/state")" replace)"
 
+for form in empty missing; do
+  wk_case "record: changes succeeded with no base output ($form)"
+  # The run before's changes succeeded and its changes-outputs selects test, but its base output
+  # is empty or missing (stated mutations). Neither proves which base changes measured against.
+  wk_before small
+  wk_serve $wk_fa
+  mkdir -p "$wk_root/gh/outputs"
+  wk_writer "$wk_root/gh/outputs/900001.json" test=true base=
+  if [ "$form" = missing ]; then
+    jq -c 'del(.base)' "$wk_root/gh/outputs/900001.json" > "$wk_root/gh/outputs/next.json"
+    mv "$wk_root/gh/outputs/next.json" "$wk_root/gh/outputs/900001.json"
+  fi
+  wk_listed "$wk_run_id" 900001 changes-outputs 2026-12-04T02:38:01Z "$wk_root/gh/outputs/900001.json" changes-outputs.json
+  wk_answer 1 200 $wk_r1
+  cause="changes succeeded on run $wk_run_id with no base output, so the base it measured against is unknown"
+  for read in 1 2; do
+    wk_verdict "$([ "$read" = 1 ] || echo success)"
+    check "$form base, read $read: exits 0, no-replacement naming the unknown base, and no dispatch" \
+      "$(is "$wk_status|$(wk_lines no-replacement)|$(wk_line 'test / test')|$(wk_posts)" "0|$wk_test_jobs|no-replacement	$cause|0")"
+    wk_tick
+  done
+  check "$form base: no record was written" \
+    "$([ ! -e "$wk_root/state/merge-group-work/merge-group-work.json" ] && echo true || echo false)"
+done
+
 wk_case "work: WK4 an artifact of a later attempt of the run before is not read"
 wk_before small
 wk_serve $wk_fa
@@ -755,15 +780,24 @@ check "the record holds the committed base, read from changes-base, the event's 
 wk_verdict success
 check "one dispatch, of the work changes" "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=changes ')" '1 true')"
 
-wk_case "record: a changes-base made after the changes job ended counts as none"
-# The run before's changes-base was made at 22:04:12Z, a second after F-b's changes ended (a stated
-# mutation): listed, but made by no step of that job, so it is no base of the group's own run.
-wk_changes_lost
+wk_case "record: a listed changes-base is the committed base, whatever its capture step concluded"
+# changes lost its runner (wk_changes_lost) in the step that uploads changes-base: F-b's step 2,
+# which the shutdown left `cancelled`, is that step of ci.yaml by its name (a stated mutation). The
+# run before lists a changes-base holding wk_committed_base, made at 22:04:12Z, a second after
+# F-b's changes ended (a stated mutation). The list is the boundary: the script reads neither the
+# capture step's conclusion nor the artifact's time, so the listed changes-base is the base.
+capture=$(yq '.jobs.changes.steps[] | select(.with.name == "changes-base") | .name' "$wk_checkout")
+wk_changes_lost 'set("changes"; .steps |= map(if .number == 2 then .name = $capture else . end))' --arg capture "$capture"
 wk_base_artifact 900201 2026-12-01T22:04:12Z "$wk_committed_base"
+wk_answer 1 200 $wk_r1
 wk_verdict
-check "upload for every judged job, and the record holds no base, its source none" \
-  "$(is "$(wk_lines upload)|$(jq -c '[.base_sha, .base_source]' "$wk_root/state/merge-group-work/merge-group-work.json")" "$(wk_owed_all)|[null,\"none\"]")"
-check "and its zip was never fetched" "$(is "$(grep -c 'artifacts/900201/zip' "$wk_root/gh/calls" || true)" 0)"
+check "changes is a lost runner whose capture step is listed cancelled, and one work, changes: upload for every judged job" \
+  "$(is "$wk_status|$(wk_is_class changes CL8)|$(jq -r --arg c "$capture" '.[] | select(.name == "changes") | .steps[] | select(.name == $c) | .conclusion' "$wk_jobs")|$(wk_lines upload)" \
+    "0|true|cancelled|$(wk_owed_all)")"
+check "the record holds the listed base, read from changes-base" \
+  "$(is "$(jq -c '[.base_sha, .base_source]' "$wk_root/state/merge-group-work/merge-group-work.json")" "[\"$wk_committed_base\",\"changes-base\"]")"
+wk_verdict success
+check "one dispatch, of the work changes" "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=changes ')" '1 true')"
 
 # wk_base_unknown <cause>: the case's two reads, the second after an upload that succeeded, of a
 # run before whose changes-base proves nothing: each exits 0 and gives every judged job the line
@@ -785,20 +819,41 @@ wk_changes_lost
 touch "$wk_root/gh/artifacts/$wk_run_id.refused"
 wk_base_unknown "the read of run $wk_run_id's artifacts failed, so whether changes committed its base is unknown"
 
-wk_case "record: a failed read of the changes-base zip gives the work changes no replacement"
-# The run before's changes-base, made inside changes, whose zip GitHub serves at no attempt (a
+wk_case "record: a listed changes-base whose download fails at every attempt gives the work changes no replacement"
+# The run before lists its changes-base, made inside changes, as expired, and GitHub serves its zip
+# at no attempt (stated mutations). A listed changes-base counts whether or not it expired, so its
+# download is tried, and fails.
+wk_changes_lost
+wk_base_artifact 900201 2026-12-01T22:04:08Z "$wk_committed_base"
+jq -c 'map(if .id == 900201 then .expired = true else . end)' "$wk_root/gh/artifacts/$wk_run_id.json" > "$wk_root/gh/artifacts.next"
+mv "$wk_root/gh/artifacts.next" "$wk_root/gh/artifacts/$wk_run_id.json"
+rm "$wk_root/gh/zips/900201.zip"
+wk_base_unknown "the download of run $wk_run_id's changes-base artifact failed, so the base changes committed is unknown"
+check "its zip was asked for" "$(is "$(($(grep -c 'artifacts/900201/zip' "$wk_root/gh/calls" || true) > 0))" 1)"
+
+wk_case "record: a changes-base whose zip is no zip gives the work changes no replacement"
+# GitHub serves the run before's changes-base, made inside changes, as bytes that are no zip (a
 # stated mutation).
 wk_changes_lost
 wk_base_artifact 900201 2026-12-01T22:04:08Z "$wk_committed_base"
-rm "$wk_root/gh/zips/900201.zip"
-wk_base_unknown "the read of run $wk_run_id's artifacts failed, so whether changes committed its base is unknown"
+printf 'no zip\n' > "$wk_root/gh/zips/900201.zip"
+wk_base_unknown "the download of run $wk_run_id's changes-base artifact failed, so the base changes committed is unknown"
 
-wk_case "record: a changes-base that holds no valid commit gives the work changes no replacement"
+wk_case "record: a changes-base whose zip holds no base file gives the work changes no replacement"
+# The run before's changes-base, made inside changes, holds wk_committed_base in a file of another
+# name, base.txt, and no changes-base.txt (a stated mutation).
+wk_changes_lost
+mkdir -p "$wk_root/gh/bases"
+printf '%s\n' "$wk_committed_base" > "$wk_root/gh/bases/900201.txt"
+wk_listed "$wk_run_id" 900201 changes-base 2026-12-01T22:04:08Z "$wk_root/gh/bases/900201.txt" base.txt
+wk_base_unknown "run $wk_run_id's changes-base artifact holds no changes-base.txt, so the base changes committed is unknown"
+
+wk_case "record: a changes-base whose base file holds no commit sha gives the work changes no replacement"
 # The run before's changes-base, made inside changes, holds wk_committed_base in upper case (a
 # stated mutation): not 40 lower-case hex digits, so no commit the base step wrote.
 wk_changes_lost
 wk_base_artifact 900201 2026-12-01T22:04:08Z "${wk_committed_base^^}"
-wk_base_unknown "the changes-base artifact of run $wk_run_id holds no valid commit"
+wk_base_unknown "the changes-base.txt of run $wk_run_id holds no commit sha, so the base changes committed is unknown"
 
 wk_case "work: WK13b a replacement whose changes succeeded with no changes-outputs artifact"
 wk_changes_dispatched
@@ -1169,17 +1224,19 @@ check "a job with two producers by needs, or by needs and the map, is named with
   "$(is "$(wk_source replace_work_two_producers | sort | tr '\n' '|')" 'tool-fallback-arm: ci-images, test|tool-fallback: ci-images, typecheck|')"
 
 wk_case "inventory: every cause of R2 has its own words"
-# The six causes of a no-replacement line that the group's own facts give (the inputs, the upload,
-# the changes-outputs artifact, a failed read of the run's artifacts for changes-base, a
-# changes-base with no valid commit, a refused dispatch) and the third cancel: each has a line of
-# its own, naming its own fact.
+# The nine causes of a no-replacement line that the group's own facts give (the inputs, the
+# upload, the changes-outputs artifact, its missing base output, the four unknown states of
+# changes-base: a failed read of the run's artifact list, a failed download, no base file, no commit
+# sha in it; a refused dispatch) and the third cancel: each names its own fact.
 causes=$(wk_source replace_work_cause inputs replaces-run; wk_source replace_work_cause upload
   wk_source replace_work_cause outputs $wk_run_id; wk_source replace_work_cause base-read $wk_run_id
-  wk_source replace_work_cause base-invalid $wk_run_id; wk_source replace_work_cause refused 422 'Unexpected inputs'
+  wk_source replace_work_cause outputs-base $wk_run_id
+  wk_source replace_work_cause base-download $wk_run_id; wk_source replace_work_cause base-file $wk_run_id
+  wk_source replace_work_cause base-sha $wk_run_id; wk_source replace_work_cause refused 422 'Unexpected inputs'
   wk_source replace_work_cause third test)
-check "seven causes, seven lines, no two alike" "$(is "$(grep -c . <<<"$causes") $(sort -u <<<"$causes" | grep -c .)" '7 7')"
-check "each names its own fact" "$(is "$(contains "$causes" 'no workflow_dispatch input replaces-run') $(contains "$causes" 'upload of merge-group-work failed') $(contains "$causes" "run $wk_run_id with no changes-outputs artifact") $(contains "$causes" "read of run $wk_run_id's artifacts failed") $(contains "$causes" "changes-base artifact of run $wk_run_id holds no valid commit") $(contains "$causes" 'refused the dispatch: 422 Unexpected inputs') $(contains "$causes" 'third cancel from outside of test')" \
-  'true true true true true true true')"
+check "ten causes, ten lines, no two alike" "$(is "$(grep -c . <<<"$causes") $(sort -u <<<"$causes" | grep -c .)" '10 10')"
+check "each names its own fact" "$(is "$(contains "$causes" 'no workflow_dispatch input replaces-run') $(contains "$causes" 'upload of merge-group-work failed') $(contains "$causes" "run $wk_run_id with no changes-outputs artifact") $(contains "$causes" "run $wk_run_id with no base output") $(contains "$causes" "read of run $wk_run_id's artifacts failed") $(contains "$causes" "download of run $wk_run_id's changes-base artifact failed") $(contains "$causes" "changes-base artifact holds no changes-base.txt") $(contains "$causes" "changes-base.txt of run $wk_run_id holds no commit sha") $(contains "$causes" 'refused the dispatch: 422 Unexpected inputs') $(contains "$causes" 'third cancel from outside of test')" \
+  'true true true true true true true true true true')"
 set +e
 unknown=$(wk_source replace_work_cause no-such-cause)
 unknown_status=$?

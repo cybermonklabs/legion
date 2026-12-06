@@ -781,6 +781,19 @@ echo "case: class: CL8 form 2 of the probe's capture F-q"
 fq_served
 expect probe CL8 outside
 
+echo "case: class: a lost runner whose log the cold cache must read is CL8 through the real reader"
+# F-q as corrected (fq_served), classed by the real `classify` with a RUNNER_SHUTDOWN_CACHE of the
+# case's own that starts empty, as the verdict job's cache does on a run with no wait. Form 2 needs
+# the log, so runner-shutdown.sh reads it through gh-read.sh's gh_read, once, into that cache.
+fq_served
+cold=$work/cold-cache
+rm -rf "$cold"
+mkdir "$cold"
+RUNNER_SHUTDOWN_CACHE=$cold expect probe CL8 outside
+check "the stand-in served the log read exactly once" "$(is "$(calls 'actions/jobs/145804728034/logs')" 1)"
+check "and the cache holds the log as GitHub served it" \
+  "$(cmp -s "$cold/145804728034.log" "$fixtures/f-q-job-145804728034.log" && echo true || echo false)"
+
 echo "case: class: a form-2 lost runner after a failing Bun summary is a failure"
 # Stated mutation: a Bun summary ` 1 fail` in F-q's step 3 before its shutdown line (194): a test
 # that failed before the runner was lost failed of itself.

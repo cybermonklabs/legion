@@ -1519,6 +1519,18 @@ no_replacement_case "GitHub refused the dispatch" \
   'GitHub refused the dispatch: 422 Unexpected inputs provided: ["replaces-run"]'
 no_replacement_case "changes succeeded with no changes-outputs artifact" \
   'changes succeeded and run 41 has no changes-outputs artifact'
+no_replacement_case "changes succeeded with no base output" \
+  'changes succeeded on run 41 with no base output, so the base it measured against is unknown'
+# The four unknown states of the run's changes-base (WK4), each a cause of its own in
+# ci-ok-replace-work.sh's replace_work_cause, in its words for run 41.
+no_replacement_case "the read of the run's artifact list failed" \
+  "the read of run 41's artifacts failed, so whether changes committed its base is unknown"
+no_replacement_case "a listed changes-base failed to download at every attempt" \
+  "the download of run 41's changes-base artifact failed, so the base changes committed is unknown"
+no_replacement_case "the changes-base holds no base file" \
+  "run 41's changes-base artifact holds no changes-base.txt, so the base changes committed is unknown"
+no_replacement_case "the changes-base's base file holds no commit sha" \
+  "the changes-base.txt of run 41 holds no commit sha, so the base changes committed is unknown"
 # WK13b: the run before lost changes, and its replacement's changes succeeded with no
 # changes-outputs artifact, so every judged job's line is `no-replacement` and no replaced-changes
 # file is written.

@@ -397,21 +397,6 @@ _runner_shutdown_annotations() {
   cat "$file"
 }
 
-# _runner_shutdown_log_read <job id> <file>: one read of the job's log into the file, for
-# gh_read's ladder to repeat. GitHub's 404 is its answer that it holds no log, and no refusal: the
-# read prints `404` and succeeds, so the ladder takes it at once.
-_runner_shutdown_log_read() {
-  local status=0
-  gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$1/logs" \
-    > "$2" 2> "$2.err" || status=$?
-  cat "$2.err" >&2
-  if [ "$status" -ne 0 ] && grep -q 'HTTP 404' "$2.err"; then
-    echo 404
-    return 0
-  fi
-  return "$status"
-}
-
 # _runner_shutdown_log_file <job id>: prints the path of the job's log in the cache, read once, and
 # returns 0; returns 2 when GitHub answered 404.
 _runner_shutdown_log_file() {
@@ -423,7 +408,22 @@ _runner_shutdown_log_file() {
       echo "::warning::runner-shutdown.sh could not keep the log of job $id in $RUNNER_SHUTDOWN_CACHE, so its failure cannot be read as a lost runner; it stands as a failure" >&2
       return 1
     fi
-    if ! answer=$(gh_read _runner_shutdown_log_read "$id" "$part"); then
+    # One read of the log into the file, for gh_read's ladder to repeat, as a constant program that
+    # bash runs with the repository, the job id and the file as its positional arguments, and with
+    # no variable of this shell in its text: any runner of gh_read's command can start a program,
+    # a `timeout` among them, which cannot run a shell function. Its stderr is kept in <file>.err
+    # and copied to its own stderr. GitHub's 404 is its answer that it holds no log, and no
+    # refusal: the read prints `404` and succeeds, so the ladder takes it at once. The gh it runs is
+    # the first gh on PATH, gh-read.sh's own under gh_wait_reset, so the ladder still reads each
+    # answer for a rate limit.
+    if ! answer=$(gh_read bash -c 'status=0
+      gh api --allow-escape-sequences "repos/$1/actions/jobs/$2/logs" > "$3" 2> "$3.err" || status=$?
+      cat "$3.err" >&2
+      if [ "$status" -ne 0 ] && grep -q "HTTP 404" "$3.err"; then
+        echo 404
+        exit 0
+      fi
+      exit "$status"' runner-shutdown-log-read "$GITHUB_REPOSITORY" "$id" "$part"); then
       rm -f "$part" "$part.err"
       echo "::warning::GitHub refused the log of job $id at every attempt gh-read.sh made, so its failure cannot be read as a lost runner; it stands as a failure" >&2
       return 1
