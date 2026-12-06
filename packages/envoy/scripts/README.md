@@ -951,12 +951,9 @@ the refusal's text is proved in process only. It needs uv, curl, python3 and go.
 
 ## airlock-lean-axioms.sh
 
-Holds the airlock model's theorems to the axioms Lean's own kernel admits, and is the
-one copy of that check: `ci.yaml`'s `airlock-lean` job runs it, and so does `k15` of
-`airlock-check.sh`, so what the model must rest on is written once, in this script.
-How many theorems there are is written nowhere: this script and `k15` both count the
-`#print axioms` lines of `Axioms.lean`, so a theorem added there is one both hold the
-model to.
+This script holds the airlock model's theorems to the axioms Lean's own kernel admits.
+The `formal-models` job and `k15` of `airlock-check.sh` both run it.
+Both count the `#print axioms` lines of `Axioms.lean`, so both check each theorem added there.
 
 ```bash
 packages/envoy/scripts/airlock-lean-axioms.sh packages/envoy/internal/cipher/proxyrules/lean
