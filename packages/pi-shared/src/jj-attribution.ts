@@ -116,6 +116,10 @@ const JJ_REVERT_PARTS = [
   `"\\n"`,
   `"This reverts commit " ++ commit_id ++ ".\\n"`,
 ];
+/** The duplicate template's test for a source that holds an `Omp-Session` or a `Legion-Role`
+ * line, whatever its value. It is the same whatever the pane's own pair is: a pane with no role
+ * must still treat a source holding another role's `Legion-Role` line as Legion's. */
+const HOLDS_LEGION_LINE = `trailers.any(|t| t.key() == "Omp-Session" || t.key() == "Legion-Role")`;
 
 /** A trailer the overlay writes: its key, then a value the writer checked. */
 type Trailer = readonly [key: string, value: string];
@@ -180,9 +184,9 @@ function commitTrailers(trailers: readonly Trailer[]): string {
 
 /** The unscoped `[templates]` table: the three templates that give `pair` to `jj commit`,
  * `jj describe`, `jj split`, `jj revert`, and `jj duplicate` of a commit of Legion's: one holding
- * an `Omp-Session` or a `Legion-Role` trailer, whatever its value, or, given `email` (a
- * `PANE_EMAIL`: the pane's own identity), one whose author's email is `email`. The two multi-line
- * templates are TOML `'''` literals, because jj's own revert text holds `'`. */
+ * an `Omp-Session` or a `Legion-Role` trailer, whatever its value (`HOLDS_LEGION_LINE`), or, given
+ * `email` (a `PANE_EMAIL`: the pane's own identity), one whose author's email is `email`. The two
+ * multi-line templates are TOML `'''` literals, because jj's own revert text holds `'`. */
 function templatesTable(pair: readonly Trailer[], email: string | undefined): string {
   const revert = [
     ...JJ_REVERT_PARTS,
@@ -195,9 +199,10 @@ function templatesTable(pair: readonly Trailer[], email: string | undefined): st
   // anyone else's commit keeps its source's description as it is: the push sets a commit's author
   // from its first Legion-Role line, so a line added here would push that person's work as the
   // role's. An empty description stays empty.
-  const heldPair = `trailers.any(|t| t.key() == "Omp-Session" || t.key() == "Legion-Role")`;
   const legionSource =
-    email === undefined ? heldPair : `(${heldPair} || author.email() == "${email}")`;
+    email === undefined
+      ? HOLDS_LEGION_LINE
+      : `(${HOLDS_LEGION_LINE} || author.email() == "${email}")`;
   const missing = pair.map(([key, value]) => {
     const held = `trailers.any(|t| t.key() == "${key}" && t.value() == "${value}")`;
     return `    if(!${held}, "${key}: ${value}\\n"),\n`;

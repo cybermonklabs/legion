@@ -22,7 +22,7 @@ const ROOT_ID = "01a050c7-b4a9-7000-a539-240e20271441";
 /** Another session's id, for a commit that already carries that session's pair. */
 const OTHER_ID = ROOT_ID.replace("b4a9", "dead");
 /** The duplicate template's test for a source that holds a line of a pair, whatever its value. */
-const LEGION_SOURCE = 'trailers.any(|t| t.key() == "Omp-Session" || t.key() == "Legion-Role")';
+const HOLDS_LEGION_LINE = 'trailers.any(|t| t.key() == "Omp-Session" || t.key() == "Legion-Role")';
 /** The real jj on PATH, if any, and whether this run is on GitHub Actions (`GITHUB_ACTIONS`, not
  * `CI`, which agent harnesses on the devbox export), as `ompNatsGuard` reads them. */
 const JJ = Bun.which("jj");
@@ -87,7 +87,7 @@ describe("exportJjSessionAttribution", () => {
   /** Checks that the overlay under `dir` gives the session line alone: each of the three templates
    * holds the session line, the `commit_trailers` line holds nothing more, no line names
    * `Legion-Role` or `Dispatch` other than the duplicate template's test of its source
-   * (`LEGION_SOURCE`), and there is no scope. */
+   * (`HOLDS_LEGION_LINE`), and there is no scope. */
   async function expectSessionLineAlone(dir: string): Promise<void> {
     const [unscoped, scope] = await overlayTables(dir);
     expect(scope).toBeUndefined();
@@ -97,7 +97,7 @@ describe("exportJjSessionAttribution", () => {
     expect(lines).toContain(
       `    if(!trailers.any(|t| t.key() == "Omp-Session" && t.value() == "${ROOT_ID}"), "Omp-Session: ${ROOT_ID}\\n"),`
     );
-    expect(unscoped.replace(LEGION_SOURCE, "")).not.toContain("Legion-Role");
+    expect(unscoped.replace(HOLDS_LEGION_LINE, "")).not.toContain("Legion-Role");
     expect(unscoped).not.toContain("Dispatch");
   }
   /** A real directory named `name`, as its real path, under a scratch directory the afterEach
@@ -148,7 +148,7 @@ describe("exportJjSessionAttribution", () => {
         "duplicate_description = '''",
         "concat(",
         "  description,",
-        `  if(description && ${LEGION_SOURCE}, concat(`,
+        `  if(description && ${HOLDS_LEGION_LINE}, concat(`,
         `    if(!trailers, "\\n"),`,
         `    if(!trailers.any(|t| t.key() == "Omp-Session" && t.value() == "${ROOT_ID}"), "Omp-Session: ${ROOT_ID}\\n"),`,
         `    if(!trailers.any(|t| t.key() == "Legion-Role" && t.value() == "tester"), "Legion-Role: tester\\n"),`,
@@ -184,7 +184,7 @@ describe("exportJjSessionAttribution", () => {
         resolveBase: async () => "/u/base.toml",
       });
       const text = await overlayText(dir);
-      expect(text.split("\n")).toContain(`  if(description && ${LEGION_SOURCE}, concat(`);
+      expect(text.split("\n")).toContain(`  if(description && ${HOLDS_LEGION_LINE}, concat(`);
       expect(text).not.toContain("author.email()");
     }
   );
@@ -199,7 +199,7 @@ describe("exportJjSessionAttribution", () => {
       resolveBase: async () => "/u/base.toml",
     });
     expect((await overlayText(dir)).split("\n")).toContain(
-      `  if(description && (${LEGION_SOURCE} || author.email() == "${email}"), concat(`
+      `  if(description && (${HOLDS_LEGION_LINE} || author.email() == "${email}"), concat(`
     );
   });
 
@@ -533,7 +533,7 @@ describe("exportJjSessionAttribution", () => {
   /** The jj commands the templates row below runs. The row checks the commands it ran (`ran`)
    *  against this count. A command added past the count fails the row naming that command. A
    *  command lost fails the count check at the row's end. */
-  const TEMPLATE_ROW_JJ_COMMANDS = 55;
+  const TEMPLATE_ROW_JJ_COMMANDS = 52;
   /** Runs real jj in `cwd` under `env` and returns its standard output. `ran` counts the
    *  commands. A command past `limit` or one that exits with a nonzero code throws, naming it. */
   function countedJj(jj: string, env: NodeJS.ProcessEnv, limit: number) {
@@ -624,7 +624,9 @@ describe("exportJjSessionAttribution", () => {
       // Each source is made with no trailer template, so its description is the one given, and
       // its duplicate is the one commit the duplicate adds. A source given an `author` is the
       // commit of a person outside Legion, as a contributor's pull request commit or a person's
-      // commit from main is, and the row reads that the duplicate keeps that author.
+      // commit from main is. jj alone keeps a duplicate's author, which the overlay cannot change,
+      // so the row reads each duplicate's description alone. One that takes no pair shows its
+      // source's author is not the pane's own JJ_EMAIL.
       const changes = async () =>
         (await jj("log", "--no-graph", "-r", "all()", "-T", 'change_id ++ "\\n"'))
           .split("\n")
@@ -642,11 +644,6 @@ describe("exportJjSessionAttribution", () => {
         const [duplicate, ...more] = (await changes()).filter((change) => !before.has(change));
         expect(more).toEqual([]);
         if (duplicate === undefined) throw new Error("jj duplicate added no commit");
-        if (author !== undefined) {
-          expect(await jj("log", "--no-graph", "-r", duplicate, "-T", "author.email()")).toBe(
-            author
-          );
-        }
         return await description(duplicate);
       };
       const other = `Omp-Session: ${OTHER_ID}\nLegion-Role: implementer\n`;

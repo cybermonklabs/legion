@@ -8,4 +8,4 @@ body: |-
     or a `Legion-Role` line, or when that commit's author is the role's own identity (`JJ_EMAIL`).
 time: 2026-12-06T01:39:39Z
 custom:
-    Issue: INFRA-7836
+    Issue: pr7412
