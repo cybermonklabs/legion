@@ -1321,7 +1321,6 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const shell = new Set([
     `${api}/agents`,
     `${api}/credential-requests`,
-    `${api}/inbox`,
     `${api}/issues`,
     `${api}/me/agents/state`,
     `${api}/priorities`,
@@ -1378,10 +1377,20 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const allowed = (path: string) => {
     const sent = new URL(path, "http://ask-body.test");
     if (shell.has(sent.pathname)) return true;
-    if (sent.pathname === `${api}/me/replies`) {
+    // openAsksQuery() reads every project's open asks without query parameters.
+    if (path === `${api}/asks/open`) return true;
+    if (sent.pathname === `${api}/me/inbox`) {
+      // meInboxQuery, meInboxCountQuery and meInboxOwnerQuery in api/queries.ts:
+      // the shell's rows and count, and only the seeded issue's bounded unread set.
+      const query = sent.searchParams;
+      const keys = [...query.keys()].sort().join(",");
       return (
-        sent.searchParams.get("kind") === "reply,agent" ||
-        sent.searchParams.get("issue") === data.key
+        (keys === "state" && query.get("state") === "inbox") ||
+        (keys === "limit,state" && query.get("limit") === "1" && query.get("state") === "unread") ||
+        (keys === "issue,limit,state" &&
+          query.get("issue") === data.key &&
+          query.get("limit") === "200" &&
+          query.get("state") === "unread")
       );
     }
     if (inbox) {
