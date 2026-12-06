@@ -154,16 +154,21 @@ func TestAPublishOnATopicASubjectAddedInsideTheRereadGapCapturesIsNotRefused(t *
 // Before that rule, a read that failed left the topic judged on the subjects the pod held, and the
 // route refused the publish 400 for a topic the stream stores.
 //
-// The read the relay leaves unanswered ends only at its own bound (firstStreamSubjectsRead in
-// internal/bus, nats.go's wait), and the publish waits for that end inside the route's budget. So
-// the route's budget (onStillClock) and the client's own publish bound (heldClient) are held: on
-// the machine's clock a loaded runner could spend the budget on that wait and fail the publish
-// before its flush, and here the row waits for the read's end and the server's answers alone.
+// The read the relay leaves unanswered ends at its own bound, and the publish waits for that end
+// inside the route's budget. The client keeps the bus's own request wait (bus.WithRequestWait(0)
+// after heldClient's options), since that wait bounds the read (subjectsRereadWait in
+// internal/bus): the read ends at the bus's 2 s (firstStreamSubjectsRead), where with the give-up's
+// wait it would end only at the test's give-up and the publish would wait that long. The row's
+// other requests of this client are its connect's stream ensure, which the bus sends again until
+// the server answers (readAgain), so it needs no give-up wait. The route's budget (onStillClock)
+// and the client's own publish bound (heldClient) are held: on the machine's clock a loaded runner
+// could spend the budget on the read's wait and fail the publish before its flush, and here the
+// row waits for the read's end and the server's answers alone.
 func TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
-	rig, js := rollWindowRig(t, url, relay.URL(), heldClient(t)...)
+	rig, js := rollWindowRig(t, url, relay.URL(), heldClient(t, bus.WithRequestWait(0))...)
 	onStillClock(rig.deps, clocktest.New(time.Now()))
 	addStreamSubject(t, js, rollNewerSubject)
 	if rig.deps.client.DeployedStreamCaptures(rollTopic) {
