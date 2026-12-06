@@ -283,77 +283,77 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_holder" }
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast" }
         },
         {
           "name": "holderEventuallyReleased",
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_holder" }
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast" }
         },
         {
           "name": "readyReachesQueue",
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_holder" }
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast" }
         },
         {
           "name": "topReachesQueue",
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_top" }
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast" }
         },
         {
           "name": "orderHolderEventuallyReleased",
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_order" }
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast" }
         },
         {
           "name": "staleWithoutEvaluator",
           "kind": "violate",
           "temporal": true,
           "stage": "exhaustive",
-          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_holder" }
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast" }
         },
         {
           "name": "staleWithoutReconcile",
           "kind": "violate",
           "temporal": true,
           "stage": "exhaustive",
-          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_holder" }
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast" }
         },
         {
           "name": "holderWithoutEvaluator",
           "kind": "violate",
           "temporal": true,
           "stage": "exhaustive",
-          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_holder" }
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast" }
         },
         {
           "name": "readyWithoutMerger",
           "kind": "violate",
           "temporal": true,
           "stage": "exhaustive",
-          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_holder" }
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast" }
         },
         {
           "name": "topWithoutMerger",
           "kind": "violate",
           "temporal": true,
           "stage": "exhaustive",
-          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_holder" }
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast" }
         },
         {
           "name": "orderHolderWithoutEvaluator",
           "kind": "violate",
           "temporal": true,
           "stage": "exhaustive",
-          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_order" }
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast" }
         },
         { "name": "noRace", "kind": "violate", "depths": ["deep"] },
         { "name": "noRaceInTwoTransitions", "kind": "violate", "depths": ["deep"] },
@@ -2993,7 +2993,7 @@
             "workers": 1,
             "heap": "3G",
             "main": "merge_window_fast.qnt",
-            "module": "merge_window_fast_holder",
+            "module": "merge_window_fast",
             "timeout": "240s"
           }
         },
