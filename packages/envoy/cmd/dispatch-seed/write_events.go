@@ -535,6 +535,14 @@ func (r *seedRun) writeEvents(ctx context.Context) error {
 // statement's rows and time are printed, and runSteps prints the step's checkpoint apart, so a
 // run's log says which of the four statements or the checkpoint the step spent its time in.
 func (r *seedRun) settleEventCounters(ctx context.Context) error {
+	_, err := r.settleEventCounterRows(ctx)
+	return err
+}
+
+// settleEventCounterRows is settleEventCounters, answering the rows its four statements rewrote,
+// which a --counts shape's step states (settleShapeEventCounters).
+func (r *seedRun) settleEventCounterRows(ctx context.Context) (int64, error) {
+	var rewritten int64
 	for _, statement := range []struct{ what, sql string }{
 		{"issues' last_seq and newest event", `update issues i set last_seq = e.seq, last_event_at = e.created_at, last_event_at_seq = e.seq
 		   from (select distinct on (issue_key) issue_key, seq, created_at
@@ -558,10 +566,11 @@ func (r *seedRun) settleEventCounters(ctx context.Context) error {
 		started := time.Now()
 		written, err := r.database.Pool.Exec(ctx, statement.sql)
 		if err != nil {
-			return fmt.Errorf("settle the %s: %w", statement.what, err)
+			return rewritten, fmt.Errorf("settle the %s: %w", statement.what, err)
 		}
+		rewritten += written.RowsAffected()
 		fmt.Fprintf(r.out, "  event counters: %s, %d rows in %s\n", statement.what, written.RowsAffected(),
 			time.Since(started).Round(time.Millisecond))
 	}
-	return nil
+	return rewritten, nil
 }

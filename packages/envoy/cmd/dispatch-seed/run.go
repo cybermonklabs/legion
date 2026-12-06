@@ -108,20 +108,47 @@ func newRunRandom() *rand.Rand {
 }
 
 // runStep is one step of a run: its name, which its report line and its failure carry, and what
-// it writes.
+// it writes. A step of a --counts shape is counted in place of run: it answers the rows it wrote
+// or settled, which its line states with its seconds and its milliseconds per row (stepFigures), so
+// a seed's log gives each step's cost by the rows it took; the default data set's steps state none.
 type runStep struct {
-	name string
-	run  func(context.Context) error
+	name    string
+	run     func(context.Context) error
+	counted func(context.Context) (int64, error)
+}
+
+// rowsOf is a counted step that writes rows rows, which the plan sets before the step runs.
+func rowsOf(rows int, write func(context.Context) error) func(context.Context) (int64, error) {
+	return func(ctx context.Context) (int64, error) { return int64(rows), write(ctx) }
+}
+
+// stepFigures is what a counted step's line states of it (runStep.counted), each as `name=value`
+// so a log is read by its fields: the seconds it took, the rows it wrote or settled, and the
+// milliseconds each row took, `-` for a step of no row.
+func stepFigures(took time.Duration, rows int64) string {
+	perRow := "-"
+	if rows > 0 {
+		perRow = fmt.Sprintf("%.3f", float64(took.Microseconds())/1000/float64(rows))
+	}
+	return fmt.Sprintf("seconds=%.3f rows=%d ms_per_row=%s", took.Seconds(), rows, perRow)
 }
 
 // runSteps runs steps in order, reporting how long each took, and stops at the first that fails,
 // naming it. After each step it checkpoints the server (checkpoint), and the step's line says how
 // much of its time that checkpoint took, so a slow step's log tells its own statements from the
-// write-ahead log they left.
+// write-ahead log they left. A counted step's line then states its figures (stepFigures), which
+// leave the checkpoint out.
 func (r *seedRun) runSteps(ctx context.Context, steps []runStep) error {
 	for _, step := range steps {
 		started := time.Now()
-		if err := step.run(ctx); err != nil {
+		var rows int64
+		var err error
+		if step.counted != nil {
+			rows, err = step.counted(ctx)
+		} else {
+			err = step.run(ctx)
+		}
+		if err != nil {
 			return fmt.Errorf("%s: %w", step.name, err)
 		}
 		checkpointed := time.Now()
@@ -133,7 +160,11 @@ func (r *seedRun) runSteps(ctx context.Context, steps []runStep) error {
 		if !r.checkpointRefused {
 			checkpoint = fmt.Sprintf(" (its checkpoint %s)", done.Sub(checkpointed).Round(time.Millisecond))
 		}
-		fmt.Fprintf(r.out, "%s: done in %s%s\n", step.name, done.Sub(started).Round(time.Millisecond), checkpoint)
+		figures := ""
+		if step.counted != nil {
+			figures = ": " + stepFigures(checkpointed.Sub(started), rows)
+		}
+		fmt.Fprintf(r.out, "%s: done in %s%s%s\n", step.name, done.Sub(started).Round(time.Millisecond), checkpoint, figures)
 	}
 	return nil
 }
@@ -205,23 +236,23 @@ func (r *seedRun) do(ctx context.Context) error {
 		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))
 
 	if err := r.runSteps(ctx, []runStep{
-		{"projects", r.writeProjects},
-		{"architecture", r.writeArchitecture},
-		{"issues", r.writeIssues},
-		{"issue links", r.writeIssueLinks},
-		{"issue components", r.writeIssueComponents},
-		{"priorities", r.writePriorities},
-		{"documents", r.writeDocuments},
-		{"asks", r.writeAsks},
-		{"comments", r.writeComments},
-		{"messages", r.writeMessages},
-		{"events", r.writeEvents},
-		{"deliveries", r.writeDeliveries},
-		{"event counters", r.settleEventCounters},
-		{"owed work", r.settleOwedWork},
-		{"embeddings", r.writeEmbeddings},
-		{"term statistics", r.buildTermStatistics},
-		{"vacuum", r.vacuum},
+		{name: "projects", run: r.writeProjects},
+		{name: "architecture", run: r.writeArchitecture},
+		{name: "issues", run: r.writeIssues},
+		{name: "issue links", run: r.writeIssueLinks},
+		{name: "issue components", run: r.writeIssueComponents},
+		{name: "priorities", run: r.writePriorities},
+		{name: "documents", run: r.writeDocuments},
+		{name: "asks", run: r.writeAsks},
+		{name: "comments", run: r.writeComments},
+		{name: "messages", run: r.writeMessages},
+		{name: "events", run: r.writeEvents},
+		{name: "deliveries", run: r.writeDeliveries},
+		{name: "event counters", run: r.settleEventCounters},
+		{name: "owed work", run: r.settleOwedWork},
+		{name: "embeddings", run: r.writeEmbeddings},
+		{name: "term statistics", run: r.buildTermStatistics},
+		{name: "vacuum", run: r.vacuum},
 	}); err != nil {
 		return err
 	}

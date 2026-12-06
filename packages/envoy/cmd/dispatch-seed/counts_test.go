@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
 
@@ -802,18 +801,13 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		want(t, "bytes of the spec's markdown", len(got.Markdown), variant.SubjectIssue.SpecBytes)
 	})
 
-	// Last, since the fill writes the keyword table, which no row above reads as the seed left it,
-	// and into first alone, which the two seeds' comparison above holds to second.
 	t.Run("the keyword fill starts every issue's first version at its issue.created", func(t *testing.T) {
-		// The fill reads the seeded log to its newest event, as a server started on the database
-		// runs it. An issue whose log holds its create starts its first version there, from the
-		// event (body_from 'event'), naming version 1 of its primary document; one whose first
-		// event is another reads the issue's rows instead (textversions' seedIssue), from its title
-		// where that event is an artifact.version (body_from 'row'), and warns that the log never
-		// created it.
-		if err := textversions.FillToHorizon(t.Context(), first, events.NewHorizon(first.Pool)); err != nil {
-			t.Fatalf("the keyword fill refused the seeded log: %v", err)
-		}
+		// The seed runs the fill (textversions.FillToHorizon, initialFills), which reads the
+		// seeded log to its newest event, as a server started on the database would. An issue
+		// whose log holds its create starts its first version there, from the event (body_from
+		// 'event'), naming version 1 of its primary document; one whose first event is another
+		// reads the issue's rows instead (textversions' seedIssue), from its title where that
+		// event is an artifact.version (body_from 'row'), and warns that the log never created it.
 		newest := count(t, first, `select coalesce(max(id), 0)::integer from events`)
 		if cursor := textversionstest.Cursor(t, first); newest == 0 || cursor != int64(newest) {
 			t.Fatalf("the keyword fill's cursor stands at event %d, want the newest event %d", cursor, newest)
@@ -953,13 +947,14 @@ type leftOutValue struct {
 // documents the document service wrote (those holding a doc_updates row) with their keys and the
 // people who wrote them, the block asks its settlement opened with the issues that hold them, and,
 // by column (updated_at, last_event_at), the issues whose column holds the time of an event the
-// service appended on them; and the issues whose spec the service wrote in their create
+// service appended on them; the issues whose spec the service wrote in their create
 // (liveSpecIssues), with those whose updated_at holds the time of the issue.created that create
-// appended (createDated).
+// appended (createDated); and the events, by id, whose created_at the comparison leaves out
+// (serviceTimed).
 type shapeReading struct {
 	live, liveRefKeys, liveAuthors, blockAsks, blockAskIssues map[string]bool
 	serviceDated                                              map[string]map[string]bool
-	liveSpecIssues, createDated                               map[string]bool
+	liveSpecIssues, createDated, serviceTimed                 map[string]bool
 }
 
 // leftOutMark stands in a kept value for the part of it a writer makes.
@@ -1018,6 +1013,8 @@ var leftOut = []leftOutValue{
 		writer: "the block index's statements of a document's blocks (refs.IndexBlocks, the server's own), and the document service's of a block ask and of the person who first writes through it, at their statements' now()"},
 	{table: "graph_tuples", column: "seq",
 		writer: "the bigserial's sequence at each append's insert, which numbers the tuples in the order the appends of the issue and document batches, committing on several connections at once, run (inPreparedBatches, shapeBatchWriters)"},
+	{table: "issue_resolved_fill", column: "completed_at",
+		writer: "the fill's last batch, which records it finished at its transaction's now() (store.Store.FillIssueResolved, store.CursorFill)"},
 	{table: "issues", column: "updated_at", rows: issueDatedByTheDocumentService("updated_at"),
 		writer: "the trigger that dates an issue's row at now() when the document service's append moves its last_seq: an issue holding a block ask, or one whose updated_at is the time of an event the document service appended on it"},
 	{table: "issues", column: "updated_at", rows: issueDatedByItsLiveCreate,
@@ -1025,6 +1022,10 @@ var leftOut = []leftOutValue{
 	{table: "issues", column: "last_event_at", rows: issueDatedByTheDocumentService("last_event_at"),
 		writer: "the trigger that moves an issue's last_event_at to its newest event, where that event is one the document service appended (a version's artifact.version, a block ask's ask.opened) at its transaction's now(): the time of such an event, which a grow row's issue, holding no event of the seed's own, reads"},
 	{table: "message_blocks", column: "created_at", writer: "the column's default, now()"},
+	{table: "priority_members_fields_fill", column: "completed_at",
+		writer: "the fill's last batch, which records it finished at its transaction's now() (store.Store.FillPriorityMembersFields, store.CursorFill)"},
+	{table: "priority_members_fill", column: "completed_at",
+		writer: "the fill's last batch, which records it finished at its transaction's now() (store.Store.FillPriorityMembers, store.CursorFill)"},
 	{table: "question_document_revisions", column: "xid",
 		writer: "the column's default, pg_current_xact_id(), the id of the transaction whose trigger bumped the document's question-map revision (20261203165018_question_map_revisions)"},
 	{table: "question_owner_revisions", column: "xid",
@@ -1039,6 +1040,8 @@ var leftOut = []leftOutValue{
 	{table: "refs_grammar_owed", column: "enqueued_at", writer: "the grammar queue's trigger, now()"},
 	{table: "search_coverage_deltas", column: "id",
 		writer: "the identity at each insert of search_coverage_count_rows and the coverage triggers, which numbers the deltas in the order the statements of the issue and document batches, committing on several connections at once, run (inPreparedBatches, shapeBatchWriters)"},
+	{table: "search_coverage_filled", column: "done_at",
+		writer: "the coverage counts fill's record that it ended, at its last transaction's now() (embedqueue.FillCoverage, markFilled)"},
 	{table: "search_coverage_issues", column: "waited_since", writer: "the coverage counts' trigger, now()"},
 	{table: "search_coverage_issues", column: "inputs", part: "the xmin of the issue's embedding row and of its spec's version",
 		keep: withoutCoverageXmins, writer: "search_coverage_issue_inputs (20261124011834), which reads the rows' xmin"},
@@ -1049,6 +1052,12 @@ var leftOut = []leftOutValue{
 	{table: "search_term_totals", column: "refreshed_at", writer: "the related-terms build's now() (api.RefreshEverySearchTermStats)"},
 	{table: "search_term_totals", column: "snapshot_at", writer: "the related-terms build's now() (api.RefreshEverySearchTermStats)"},
 	{table: "search_term_totals", column: "snapshot", writer: "the related-terms build, the transaction snapshot (txids) it read"},
+	{table: "search_text_versions", column: "started_at", rows: startedByAServiceTimedEvent,
+		writer: "the keyword fill, which starts a version at the time of its event (textversions.FillToHorizon): an event whose created_at the events entries above leave out, which the document service's append or a live subject issue's create dated at its transaction's now()"},
+	{table: "search_text_versions_fill", column: "reach",
+		writer: "the keyword fill's reach, the moment through which it has read the event log whole, which each batch takes from the database's clock (textversions.FillToHorizon, advanceCursorQuery)"},
+	{table: "search_text_versions_fill", column: "updated_at",
+		writer: "the keyword fill's batch, which writes the cursor row at its transaction's now() (textversions.FillToHorizon, advanceCursorQuery)"},
 	{table: "text_trees", column: "created_at", writer: "the column's default, now()"},
 	{table: "user_threads", column: "read_through", rows: ofBlockAsk("thread_id"),
 		writer: "the Replies trigger on a block ask the settlement opens, at its transaction's now()"},
@@ -1087,6 +1096,12 @@ func createdWithItsLiveSpec(row map[string]any, reading *shapeReading) bool {
 func holdingAServiceTime(row map[string]any, _ *shapeReading) bool {
 	payload, _ := row["payload"].(map[string]any)
 	return row["type"] == "artifact.version" || (strings.HasPrefix(fmt.Sprint(row["type"]), "ask.") && payload["block_id"] != nil)
+}
+
+// startedByAServiceTimedEvent picks the keyword fill's versions that start at an event whose
+// created_at the comparison leaves out (shapeReading.serviceTimed).
+func startedByAServiceTimedEvent(row map[string]any, reading *shapeReading) bool {
+	return reading.serviceTimed[fmt.Sprint(row["event_id"])]
 }
 
 // withoutServiceTimes is an event's payload with the times the document service chose taken out.
@@ -1178,7 +1193,7 @@ func readShape(t *testing.T, database *store.Store) *shapeReading {
 	reading := &shapeReading{live: map[string]bool{}, liveRefKeys: map[string]bool{}, liveAuthors: map[string]bool{},
 		blockAsks: map[string]bool{}, blockAskIssues: map[string]bool{},
 		serviceDated:   map[string]map[string]bool{"updated_at": {}, "last_event_at": {}},
-		liveSpecIssues: map[string]bool{}, createDated: map[string]bool{}}
+		liveSpecIssues: map[string]bool{}, createDated: map[string]bool{}, serviceTimed: map[string]bool{}}
 	rows, err := database.Pool.Query(context.Background(), `
 		select 'live', a.id::text, a.ref_key, a.created_by->>'id' from artifacts a
 		where exists (select 1 from doc_updates u where u.artifact_id = a.id)
@@ -1236,6 +1251,29 @@ func readShape(t *testing.T, database *store.Store) *shapeReading {
 		return nil
 	}); err != nil {
 		t.Fatalf("read the issues whose spec the document service wrote in their create: %v", err)
+	}
+	// The events whose created_at the comparison leaves out, picked by the same rules as those
+	// rows of events (appendedByTheDocumentService, createdWithItsLiveSpec), read whole.
+	timed, err := database.Pool.Query(context.Background(), `
+		select row_to_json(e)::text from events e where e.type in ('artifact.version', 'ask.opened', 'issue.created')
+	`)
+	if err != nil {
+		t.Fatalf("read the events the document service dated: %v", err)
+	}
+	var text string
+	if _, err := pgx.ForEachRow(timed, []any{&text}, func() error {
+		decoder := json.NewDecoder(strings.NewReader(text))
+		decoder.UseNumber()
+		var row map[string]any
+		if err := decoder.Decode(&row); err != nil {
+			return err
+		}
+		if appendedByTheDocumentService(row, reading) || createdWithItsLiveSpec(row, reading) {
+			reading.serviceTimed[fmt.Sprint(row["id"])] = true
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read the events the document service dated: %v", err)
 	}
 	return reading
 }
@@ -1563,11 +1601,13 @@ func onlyIn(a, b []string) []string {
 // events are the one set of rows dated in it, with what is read off them: an event whose actor is
 // a session of roster is one of them, since no other event of the shape has one as its actor; a
 // row that names a roster session is one a trigger writes from them (issue_sessions,
-// events_session_actor's projection); and an issue's last_event_at is the time of its newest
-// event, which settleEventCounters reads off the events, the day's among them. A row template
-// holds as it stands, template being a database of the same migrated template that holds no
-// shape, is one the migrations wrote at their own time (schema_migrations, the store's attribute
-// nodes), and is passed over too.
+// events_session_actor's projection); an issue's last_event_at is the time of its newest
+// event, which settleEventCounters reads off the events, the day's among them; and the keyword
+// fill's search_text_versions_fill.event_at is the time of the event at its cursor, the newest
+// event, which the fill reads off it. Those two columns, and the cursor the seed opens the display
+// tree fill at, are passed over (cursorColumns). A row template holds as it stands, template being
+// a database of the same migrated template that holds no shape, is one the migrations wrote at
+// their own time (schema_migrations, the store's attribute nodes), and is passed over too.
 func timesOnOrAfter(t *testing.T, database, template *store.Store, day time.Time, roster []string) []string {
 	t.Helper()
 	tables, _ := shapeRows(t, database, nil)
@@ -1592,7 +1632,7 @@ func timesOnOrAfter(t *testing.T, database, template *store.Store, day time.Time
 			if !strings.HasPrefix(table.types[column], "timestamp") && table.types[column] != "date" {
 				continue
 			}
-			if name == "issues" && column == "last_event_at" {
+			if slices.Contains(cursorColumns, name+"."+column) {
 				continue
 			}
 		rows:
@@ -1627,3 +1667,11 @@ func timesOnOrAfter(t *testing.T, database, template *store.Store, day time.Time
 	}
 	return late
 }
+
+// cursorColumns are the timestamp columns timesOnOrAfter passes over, each by its table and its
+// column: the time of an issue's newest event (issues.last_event_at) and of the event at the
+// keyword fill's cursor (search_text_versions_fill.event_at), each the time of a day's event
+// where that is the newest, and the cursor the seed opens the display tree fill at
+// (text_tree_rebuild.through, shapeTextTreeCursor), past every stored text and the database's
+// clock, which no row of the shape is dated at.
+var cursorColumns = []string{"issues.last_event_at", "search_text_versions_fill.event_at", "text_tree_rebuild.through"}

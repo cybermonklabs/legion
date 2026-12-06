@@ -267,6 +267,74 @@ func TestTheFillEndsDoneAndTakesNoFurtherBatch(t *testing.T) {
 	}
 }
 
+// A seed's fill (FillThrough) opens the version's pass at the cursor it is handed, not at the
+// moment its row is written, so two fills of the same rows write the same row: a text dated past
+// the moment of the fill but before the cursor - a seed dates its rows by its own clock - gets its
+// tree, and a text at or past the cursor gets none. It fills on the caller's pool itself, takes the
+// texts in batches as Run's pass does, records the pass done at that cursor, and a second call,
+// as a server's first tick on the seeded database, takes no text.
+func TestFillThroughStoresEveryTextBeforeItsCursorAndEndsDone(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	withFillBatch(t, 2)
+	through := time.Date(2099, time.January, 1, 0, 0, 0, 0, time.UTC)
+	before := seedBroadcasts(t, database, 3)
+	const ahead, past = "A broadcast dated past the fill, before its cursor.", "A broadcast dated at the cursor."
+	if _, err := database.Pool.Exec(ctx, `
+		insert into broadcasts (author, body, delivery, created_at)
+		values ('{"kind":"user","id":"alice"}', $1, 'all', now() + interval '1 day'),
+		       ('{"kind":"user","id":"alice"}', $2, 'all', $3)
+	`, ahead, past, through); err != nil {
+		t.Fatalf("seed the broadcasts past the fill: %v", err)
+	}
+	before = append(before, ahead)
+	version := pmdoc.DisplayTreeVersionNow()
+
+	texts, err := FillThrough(ctx, database.Pool, through)
+	if err != nil {
+		t.Fatalf("fill through %s: %v", through, err)
+	}
+	if texts != len(before) {
+		t.Errorf("the fill took %d texts, want the %d written before its cursor", texts, len(before))
+	}
+	for _, body := range before {
+		if _, held := storedTreeOf(t, database.Pool, pmdoc.DisplayBody, body); !held {
+			t.Errorf("no tree of %q, written before the cursor", body)
+		}
+	}
+	if _, held := storedTreeOf(t, database.Pool, pmdoc.DisplayBody, past); held {
+		t.Errorf("the fill stored the tree of %q, written at its cursor", past)
+	}
+	var cursor time.Time
+	var finished bool
+	if err := database.Pool.QueryRow(ctx,
+		`select through, done from text_tree_rebuild where version = $1`, version).Scan(&cursor, &finished); err != nil {
+		t.Fatalf("read the cursor row of version %d: %v", version, err)
+	}
+	if !cursor.Equal(through) || !finished {
+		t.Errorf("text_tree_rebuild holds through %s and done %v for version %d, want %s and true", cursor, finished, version, through)
+	}
+
+	again, err := FillThrough(ctx, database.Pool, through.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("fill again: %v", err)
+	}
+	if again != 0 {
+		t.Errorf("the fill after the pass finished took %d texts, want none", again)
+	}
+	if rows := versionCounts(t, database); rows[version] != len(before) || len(rows) != 1 {
+		t.Errorf("text_trees holds %v by version after a second fill, want %d rows at version %d alone", rows, len(before), version)
+	}
+	var stood time.Time
+	if err := database.Pool.QueryRow(ctx,
+		`select through from text_tree_rebuild where version = $1`, version).Scan(&stood); err != nil {
+		t.Fatalf("read the cursor row again: %v", err)
+	}
+	if !stood.Equal(through) {
+		t.Errorf("a second fill moved the cursor to %s, want it kept at %s", stood, through)
+	}
+}
+
 // A deploy that raises the display parser version is a deploy whose reads miss every stored tree,
 // because a tree is served only at the version that read it. The pass keys on the version this
 // build runs at, finds no finished row for it, and stores the new version's trees beside the old

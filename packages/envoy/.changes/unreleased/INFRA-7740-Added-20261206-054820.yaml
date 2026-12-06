@@ -31,6 +31,17 @@ body: |-
   serial 250-comment transactions, preserving edited-comment history and resolving mentions
   against earlier comments in the batch. Event-counter updates skip unchanged rows and report
   each statement's rows and time; each step also reports its checkpoint time when permitted.
+  A `--counts` seed, `empty` included, then settles what a server's start runs on stored data,
+  through the server's own calls, so a server started on a clone of the shape's template finds
+  none of it owed: every blocking pass `cmd/dispatch` runs before it listens (the decisions
+  step's backfill and the `session_titles` fill among them), every finite fill it starts (the
+  `project_key`, search items, priority members and `issue_resolved` fills, the display tree
+  fill, the reference forms drain, the task count reconciliation, the keyword fill and the
+  coverage counts fill), and the compaction of every document `doc_compaction_owed` names, a
+  grown document included. The new `texttreefill.FillThrough` is the display tree fill on its
+  caller's own pool at a cursor the caller sets, which it keeps, so two seeds write one
+  `text_tree_rebuild` row and the seed's pools stay within one slot. Each step of a shape, and
+  each pass and fill of its start, states its seconds, rows and milliseconds per row.
 time: 2026-12-06T05:48:20Z
 custom:
   Issue: INFRA-7740

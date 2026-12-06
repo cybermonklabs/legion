@@ -41,6 +41,13 @@ type editingRoomSpan struct{ first, last int64 }
 // writes itself, the creation and the settlement's stamp of the ids the updates' blocks lack, are
 // compared in their decoded content, as the repeat row compares every document's (leftOut's
 // doc_updates entry), since the service draws their client ids and mints those ids.
+//
+// Last, the seed's compaction step (compactOwedDocuments, which a --counts seed runs after its
+// start's settlement) folds each grow's stored history into its newest row, as the compaction
+// sweep's start tick of a server would: doc_compaction_owed then holds no row, the grown document
+// reads back whole from its one row, and the two grows compare equal again in every value of every
+// table. The editing-room updates are compared before the compaction, which folds them into a
+// state that keeps no update apart.
 func TestCountsGrowsADocumentPastTheNewDocumentLimit(t *testing.T) {
 	ctx := context.Background()
 	const number = 1037
@@ -56,6 +63,7 @@ func TestCountsGrowsADocumentPastTheNewDocumentLimit(t *testing.T) {
 
 	type grown struct {
 		database *store.Store
+		run      *seedRun
 		document documentPlan
 		line     documentLine
 	}
@@ -89,7 +97,7 @@ func TestCountsGrowsADocumentPastTheNewDocumentLimit(t *testing.T) {
 		}
 		line := requireDocumentLine(t, attempt+1, out.String(), document)
 		requireGrownDocumentStored(t, attempt+1, f.database, document, line)
-		grows[attempt] = grown{database: f.database, document: document, line: line}
+		grows[attempt] = grown{database: f.database, run: f.run, document: document, line: line}
 	}
 
 	spans := [2]map[string]editingRoomSpan{}
@@ -108,6 +116,59 @@ func TestCountsGrowsADocumentPastTheNewDocumentLimit(t *testing.T) {
 		first := strings.Split(updates[0][0], "\n")
 		t.Logf("the two grows stored the same %d editing-room updates and the same rows of every table; the first update holds %d structs, beginning:\n%s",
 			len(updates[0]), len(first)-1, strings.Join(first[:min(len(first), 5)], "\n"))
+	}
+
+	for attempt, each := range grows {
+		compacted, err := each.run.compactOwedDocuments(ctx)
+		if err != nil {
+			t.Fatalf("grow %d: compact the documents doc_compaction_owed names: %v", attempt+1, err)
+		}
+		if compacted == 0 {
+			t.Errorf("grow %d: the compaction compacted no document, and the grown one owed one", attempt+1)
+		}
+		requireGrownDocumentCompacted(t, attempt+1, each.database, each.document)
+	}
+	assertSameShapeRows(t, grows[0].database, grows[1].database, nil, nil)
+}
+
+// requireGrownDocumentCompacted holds database, once its compaction ran, to no row of
+// doc_compaction_owed, and the grown document of attempt to one row of stored history, whose state
+// reads back as the service decodes it (PgVersioned.LoadDocument) with the plan's blocks, each with
+// an id, and the document's markdown as its rendering.
+func requireGrownDocumentCompacted(t *testing.T, attempt int, database *store.Store, document documentPlan) {
+	t.Helper()
+	ctx := context.Background()
+	var owed, rows int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from doc_compaction_owed), (select count(*) from doc_updates where artifact_id = $1::uuid)
+	`, document.ID).Scan(&owed, &rows); err != nil {
+		t.Fatalf("grow %d: count doc_compaction_owed and the stored history of %s: %v", attempt, document.RefKey, err)
+	}
+	if owed != 0 {
+		t.Errorf("grow %d: doc_compaction_owed holds %d rows after the compaction, want 0", attempt, owed)
+	}
+	if rows != 1 {
+		t.Errorf("grow %d: %s stores %d rows of history after the compaction, want 1", attempt, document.RefKey, rows)
+	}
+	loaded, err := docs.NewPgVersioned(database).LoadDocument(ctx, document.ID)
+	if err != nil {
+		t.Fatalf("grow %d: load %s after the compaction: %v", attempt, document.RefKey, err)
+	}
+	tree, err := pmdoc.Read(loaded.Doc.GetXmlFragment(liveFragment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendering, err := pmdoc.Render(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch {
+	case len(tree.Children) != document.LiveSpec.Blocks:
+		t.Errorf("grow %d: %s reads back %d blocks after the compaction, not the %d it wrote", attempt, document.RefKey, len(tree.Children), document.LiveSpec.Blocks)
+	case rendering != document.LiveSpec.Markdown:
+		t.Errorf("grow %d: %s's compacted state renders %d bytes, not its %d-byte markdown", attempt, document.RefKey, len(rendering), len(document.LiveSpec.Markdown))
+	case pmdoc.BlockIDRepairCount(tree) != 0:
+		t.Errorf("grow %d: %s's compacted state holds %d blocks with no id or a repeated one", attempt, document.RefKey, pmdoc.BlockIDRepairCount(tree))
 	}
 }
 

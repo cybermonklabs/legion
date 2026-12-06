@@ -131,8 +131,9 @@ func refuseUnmigratedDatabase(ctx context.Context, database *store.Store, databa
 
 // seedCounts fills an open, migrated, empty database with the shape counts names (shape.go), through
 // the writers of the default data set where a row of the shape is one of theirs, settles the work
-// the writes owe, and writes the --subjects file when subjectsPath is not empty. At the `empty`
-// shape it writes the harness's people alone, and the subjects file says the shape is empty.
+// the writes owe and what a server's start would run on them (startSteps), and writes the
+// --subjects file when subjectsPath is not empty. At the `empty` shape it writes the harness's
+// people alone, settles a server's start on them, and the subjects file says the shape is empty.
 // shapeName is the shape's name, which each shape-seed-document line names (growLiveDocument), or
 // "" where the caller was handed none.
 //
@@ -145,18 +146,27 @@ func refuseUnmigratedDatabase(ctx context.Context, database *store.Store, databa
 // the service appends through (createLiveDocument). The seed then answers the INFRA-1196-shaped
 // spec's question-block asks in the document service's ledger and settles and drains again, and
 // only then shuts the service down. The asks, comments, messages, files and priorities follow,
-// then the day's events, which take the newest ids, and last the event publication, the counters
-// and the owed work.
+// then the day's events, which take the newest ids, the event publication and the counters, and
+// last a server's start (startSteps), the owed work and the compaction, the term statistics and
+// the vacuum. Each step's line states its seconds, its rows and its milliseconds per row
+// (runStep.counted): the rows the plan sets for a step that writes them, and those a step that
+// settles counted as it settled them.
 func seedCounts(ctx context.Context, database *store.Store, shapeName string, counts ShapeCounts, subjectsPath string, out io.Writer) error {
 	if err := counts.validate(); err != nil {
 		return err
 	}
 	if counts.isEmpty() {
-		run := &seedRun{database: database, out: out, started: time.Now(), plan: &seedPlan{}}
-		if err := run.inTransaction(ctx, run.writeShapePeople); err != nil {
+		run := &seedRun{database: database, out: out, started: time.Now(), plan: &seedPlan{},
+			broker: events.NewBroker(), editingRoom: docs.NewPgVersioned(database)}
+		if err := run.readSchemaTables(ctx); err != nil {
 			return err
 		}
-		fmt.Fprintln(out, "dispatch-seed: the empty shape writes the harness's people, alice and bob, and no other row")
+		if err := run.runSteps(ctx, append([]runStep{{name: "people", counted: rowsOf(len(shapePeople), func(ctx context.Context) error {
+			return run.inTransaction(ctx, run.writeShapePeople)
+		})}}, run.startSteps()...)); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "dispatch-seed: the empty shape writes the harness's people, alice and bob, and no other row, and settles a server's start on them")
 		return writeJSONFile(subjectsPath, "the subjects file", emptySubjects())
 	}
 
@@ -202,39 +212,56 @@ func seedCounts(ctx context.Context, database *store.Store, shapeName string, co
 	if err := run.readSchemaTables(ctx); err != nil {
 		return err
 	}
-	if err := run.runSteps(ctx, []runStep{
-		{"people and projects", run.writeShapeProjects},
-		{"issues", run.writeIssues},
-		{"pull request link", func(ctx context.Context) error { return run.writeShapePullRequest(ctx, shape) }},
-		{"documents", run.writeDocuments},
-		{"issue events", run.writeShapeIssueEvents},
-		{"rows' block index", run.drainRowsBlockIndex},
-		{"subject spec", func(ctx context.Context) error { return run.writeShapeSpec(ctx, shape) }},
-		{"subject issues' documents", func(ctx context.Context) error { return run.writeShapeDocuments(ctx, shape) }},
-		{"question answers", func(ctx context.Context) error {
+	// The documents written as rows (writeDocuments) and the issues whose issue.created the issue
+	// events step writes (writeShapeIssueEvents): every document but the document service's, and
+	// every issue but the live subject issues, whose creates append their own.
+	rowDocuments, issueEvents := 0, 0
+	for _, document := range shape.plan.documents {
+		if document.LiveSpec == nil {
+			rowDocuments++
+		}
+	}
+	for index := range shape.plan.issues {
+		if !isLiveSubjectIssue(index) {
+			issueEvents++
+		}
+	}
+	steps := []runStep{
+		{name: "people and projects", counted: rowsOf(len(shapePeople)+len(shape.plan.projects), run.writeShapeProjects)},
+		{name: "issues", counted: rowsOf(len(shape.plan.issues), run.writeIssues)},
+		{name: "pull request link", counted: rowsOf(1, func(ctx context.Context) error { return run.writeShapePullRequest(ctx, shape) })},
+		{name: "documents", counted: rowsOf(rowDocuments, run.writeDocuments)},
+		{name: "issue events", counted: rowsOf(issueEvents, run.writeShapeIssueEvents)},
+		{name: "rows' block index", counted: run.drainRowsBlockIndex},
+		{name: "subject spec", counted: rowsOf(1, func(ctx context.Context) error { return run.writeShapeSpec(ctx, shape) })},
+		{name: "subject issues' documents", counted: rowsOf(len(shape.liveDocuments), func(ctx context.Context) error { return run.writeShapeDocuments(ctx, shape) })},
+		{name: "question answers", counted: rowsOf(len(shape.questions), func(ctx context.Context) error {
 			if err := run.answerShapeQuestions(ctx, shape); err != nil {
 				return err
 			}
 			shutDown = true
 			return documents.Shutdown(ctx)
-		}},
-		{"asks", func(ctx context.Context) error {
+		})},
+		{name: "asks", counted: rowsOf(len(shape.plan.asks), func(ctx context.Context) error {
 			if err := run.numberShapeAskEvents(ctx); err != nil {
 				return err
 			}
 			return run.writeAsks(ctx)
-		}},
-		{"comments", run.writeComments},
-		{"messages", run.writeMessages},
-		{"files", func(ctx context.Context) error { return run.writeShapeFiles(ctx, shape) }},
-		{"priorities", run.writePriorities},
-		{"day's events", func(ctx context.Context) error { return run.writeShapeDayEvents(ctx, shape) }},
-		{"event publication", run.publishShapeEvents},
-		{"event counters", run.settleShapeEventCounters},
-		{"owed work", run.settleOwedWork},
-		{"term statistics", run.buildTermStatistics},
-		{"vacuum", run.vacuum},
-	}); err != nil {
+		})},
+		{name: "comments", counted: rowsOf(len(shape.plan.comments), run.writeComments)},
+		{name: "messages", counted: rowsOf(len(shape.plan.messages), run.writeMessages)},
+		{name: "files", counted: rowsOf(len(shape.files), func(ctx context.Context) error { return run.writeShapeFiles(ctx, shape) })},
+		{name: "priorities", counted: rowsOf(counts.Priorities, run.writePriorities)},
+		{name: "day's events", counted: rowsOf(counts.DayEvents, func(ctx context.Context) error { return run.writeShapeDayEvents(ctx, shape) })},
+		{name: "event publication", counted: run.publishShapeEvents},
+		{name: "event counters", counted: run.settleShapeEventCounters},
+	}
+	steps = append(steps, run.startSteps()...)
+	steps = append(steps,
+		runStep{name: "term statistics", counted: rowsOf(len(shape.plan.projects), run.buildTermStatistics)},
+		runStep{name: "vacuum", counted: run.vacuumRows},
+	)
+	if err := run.runSteps(ctx, steps); err != nil {
 		return err
 	}
 	if err := writeJSONFile(subjectsPath, "the subjects file", shape.subjects); err != nil {
@@ -244,11 +271,15 @@ func seedCounts(ctx context.Context, database *store.Store, shapeName string, co
 	return nil
 }
 
-// writeShapePeople writes the harness's people, alice (the reader) and bob (the other person,
-// resetLogins of e2e/api.ts), as people who have signed in, so a write naming one is not refused
-// (api/issue_assignee.go's allowedLogin). Every shape writes them, the empty one included.
+// shapePeople are the harness's people every shape writes (writeShapePeople): alice, the reader,
+// and bob, the other person (resetLogins of e2e/api.ts).
+var shapePeople = []string{shapeReaderLogin, shapeOtherLogin}
+
+// writeShapePeople writes the harness's people (shapePeople) as people who have signed in, so a
+// write naming one is not refused (api/issue_assignee.go's allowedLogin). Every shape writes them,
+// the empty one included.
 func (r *seedRun) writeShapePeople(ctx context.Context, tx pgx.Tx) error {
-	for _, login := range []string{shapeReaderLogin, shapeOtherLogin} {
+	for _, login := range shapePeople {
 		if _, err := tx.Exec(ctx, `
 			insert into people (email, signed_in_at) values ($1, $2) on conflict (email) do nothing
 		`, login, baseTime); err != nil {
@@ -351,15 +382,25 @@ func (r *seedRun) settleShapeDocuments(ctx context.Context, bound time.Duration,
 // for at most bound: the documents' blocks, their block asks' parts, and the windows of both. A
 // document above deferBlockIndexBlocks blocks leaves its whole index to this tick.
 func (r *seedRun) drainBlockIndex(ctx context.Context, bound time.Duration) error {
+	_, err := drainBlockIndexOf(ctx, r.documents, bound)
+	return err
+}
+
+// drainBlockIndexOf is drainBlockIndex on documents, answering the work its ticks did: the
+// documents, items, item blocks and texts they indexed, the windows they wrote, and the rows they
+// retired, marked, stated or took away.
+func drainBlockIndexOf(ctx context.Context, documents *docs.Service, bound time.Duration) (int64, error) {
 	var cursors docs.BlockIndexCursors
-	return waitFor(ctx, "the block index to drain", bound, func() (bool, error) {
-		tick, err := r.documents.ReconcileBlockIndex(ctx, cursors, nil)
+	var done int64
+	err := waitFor(ctx, "the block index to drain", bound, func() (bool, error) {
+		tick, err := documents.ReconcileBlockIndex(ctx, cursors, nil)
 		if err != nil {
 			return false, fmt.Errorf("run the block index tick: %w", err)
 		}
 		cursors = tick.Cursor
 		worked := tick.Documents + tick.Items + tick.ItemBlocks + tick.Texts + tick.Windows + tick.Retired +
 			tick.Marked + tick.ObjectNodes + tick.OrphansGone
+		done += int64(worked)
 		if tick.Full || worked > 0 {
 			return false, nil
 		}
@@ -369,6 +410,7 @@ func (r *seedRun) drainBlockIndex(ctx context.Context, bound time.Duration) erro
 		}
 		return true, nil
 	})
+	return done, err
 }
 
 // rowsBlockIndexBound is how long the seed waits for the block index tick to drain the work the
@@ -389,17 +431,17 @@ func rowsBlockIndexBound(owed, events int) time.Duration {
 // the tick reads 1,000 to a tick. That work grows with the documents and the issues, not with the
 // subject spec, so it is a step of its own, bounded by what it waits on (rowsBlockIndexBound), and
 // the subject spec's drain (writeShapeSpec) waits on the spec's own work alone, which its bound
-// counts.
-func (r *seedRun) drainRowsBlockIndex(ctx context.Context) error {
+// counts. It answers the sources the block index owed when it began, the rows its step states.
+func (r *seedRun) drainRowsBlockIndex(ctx context.Context) (int64, error) {
 	var owed, events int
 	if err := r.database.Pool.QueryRow(ctx, `
 		select (select count(*) from refs_grammar_owed)
 		       + (select count(*) from document_block_versions where version is null),
 		       (select count(*) from events)
 	`).Scan(&owed, &events); err != nil {
-		return fmt.Errorf("count the block index's owed work: %w", err)
+		return 0, fmt.Errorf("count the block index's owed work: %w", err)
 	}
-	return r.drainBlockIndex(ctx, rowsBlockIndexBound(owed, events))
+	return int64(owed), r.drainBlockIndex(ctx, rowsBlockIndexBound(owed, events))
 }
 
 // waitFor runs done until it answers true, or fails with its error, or with what it waited on once
@@ -471,24 +513,26 @@ func (r *seedRun) issueSeqs(ctx context.Context) (map[string]int, error) {
 
 // publishShapeEvents marks every event the document service appended as published, as every
 // event the seed writes is (`notify` false, `published_at` set), so a server started on the
-// database finds no backlog for its outbox.
-func (r *seedRun) publishShapeEvents(ctx context.Context) error {
-	if _, err := r.database.Pool.Exec(ctx, `
+// database finds no backlog for its outbox. It answers how many it marked.
+func (r *seedRun) publishShapeEvents(ctx context.Context) (int64, error) {
+	published, err := r.database.Pool.Exec(ctx, `
 		update events set notify = false, published_at = created_at where published_at is null
-	`); err != nil {
-		return fmt.Errorf("mark the settlement's events published: %w", err)
+	`)
+	if err != nil {
+		return 0, fmt.Errorf("mark the settlement's events published: %w", err)
 	}
-	return nil
+	return published.RowsAffected(), nil
 }
 
 // settleShapeEventCounters is settleEventCounters, then the events sequence set past the newest
 // event whoever wrote it: the settlements' events drew their ids from it, the asks' and the day's
-// were numbered past them.
-func (r *seedRun) settleShapeEventCounters(ctx context.Context) error {
-	if err := r.settleEventCounters(ctx); err != nil {
-		return err
+// were numbered past them. It answers the rows the counters' statements rewrote.
+func (r *seedRun) settleShapeEventCounters(ctx context.Context) (int64, error) {
+	rewritten, err := r.settleEventCounterRows(ctx)
+	if err != nil {
+		return rewritten, err
 	}
-	return r.setEventsSequencePastNewest(ctx)
+	return rewritten, r.setEventsSequencePastNewest(ctx)
 }
 
 // setEventsSequencePastNewest sets the events sequence to the newest event's id, so the next id

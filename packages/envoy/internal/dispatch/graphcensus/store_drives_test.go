@@ -510,8 +510,10 @@ func seedShapeDrive(t *testing.T) StoreDrive {
 		// their project; their authors' person nodes; the blocks the block index states of every
 		// document, with the requirements the Verification document's checks serve; the block asks
 		// the settlement opens, part of and anchored to their spec, with who wrote them; the answers
-		// to the question blocks (answerQuestion's settle); and the comments' authors and the
-		// anchors of the text comments.
+		// to the question blocks (answerQuestion's settle); the comments' authors and the anchors of
+		// the text comments; and what the decisions step's backfill states of the asks and their
+		// followers the seed wrote as rows (docs.DecisionStep.Boot, which the seed runs as a
+		// server's start runs it): each resolved ask's resolution, and each follower's session node.
 		Counts: map[StoredKind][]string{
 			{graphstore.KindIssue, graphstore.AttributeVisibility}:    {graphstore.KindIssue},
 			{graphstore.KindIssue, graphstore.AttributeState}:         {graphstore.KindIssue},
@@ -537,6 +539,7 @@ func seedShapeDrive(t *testing.T) StoreDrive {
 			{graphstore.KindAsk, graphstore.TupleAnsweredAt}:          {"answer"},
 			{graphstore.KindAsk, graphstore.TupleAnsweredBy}:          {"answer"},
 			{graphstore.KindAsk, graphstore.TupleDecidedBy}:           {"answer"},
+			{graphstore.KindAsk, graphstore.TupleResolution}:          {"ask_resolved"},
 			{graphstore.KindComment, graphstore.AttributeVisibility}:  {"comment"},
 			{graphstore.KindComment, graphstore.AttributeState}:       {"comment"},
 			{graphstore.KindComment, graphstore.AttributeProject}:     {"comment"},
@@ -547,6 +550,8 @@ func seedShapeDrive(t *testing.T) StoreDrive {
 			{graphstore.KindMessage, graphstore.AttributeProject}:     {graphstore.KindMessage},
 			{graphstore.KindPerson, graphstore.AttributeVisibility}:   {graphstore.KindPerson},
 			{graphstore.KindPerson, graphstore.AttributeState}:        {graphstore.KindPerson},
+			{graphstore.KindSession, graphstore.AttributeVisibility}:  {graphstore.KindSession},
+			{graphstore.KindSession, graphstore.AttributeState}:       {graphstore.KindSession},
 		},
 	}
 }
