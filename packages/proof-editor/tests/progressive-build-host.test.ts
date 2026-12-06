@@ -1308,3 +1308,57 @@ describe("a focus of the editable while the build runs", () => {
     });
   });
 });
+
+// Once the binding has adopted the document, another person's change reaches the editor through
+// it, and `src/caret-through-their-changes.ts` puts the page's selection in the place of the one
+// the binding restores where ProseMirror has not read the page's yet. Right after the editable
+// takes the focus a browser may put the caret at the document's start, and ProseMirror, reading
+// that caret, writes its own selection back over it (`DOMObserver.flush`): there the plugin leaves
+// the binding's selection as it is (`proseMirrorTakesThePagesSelection` in
+// `src/progressive-build.ts`).
+describe("another person's change right after a focus of the built editor", () => {
+  test("keeps the editor's caret where it was when the browser put the page's at the document's start for the focus", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      const ydoc = new Y.Doc();
+      Y.applyUpdate(ydoc, update);
+      const { building, letGo, view } = await startTheHeldBuild(window, ydoc, {
+        onBatch: undefined,
+        resumesOn: (released) => released,
+      });
+      await theReaderClicksIn(view);
+      letGo();
+      const handle = await building;
+      try {
+        expect(holds(view, ySyncPluginKey), "the binding never adopted").toBe(true);
+        expect(
+          view.state.selection.head,
+          "the editor's caret is not where the reader clicked"
+        ).toBe(1 + CLICKED_AT);
+        // The reader leaves the editable and comes back to it, the browser puts the caret at the
+        // document's start as the editable takes the focus, and their change arrives before the
+        // browser reports that caret, in a task of its own.
+        reports.holdBack();
+        view.dom.blur();
+        view.dom.focus();
+        const text = firstBlocksText(view);
+        text.ownerDocument.getSelection()?.collapse(text, 0);
+        anotherPersonWritesAtTheStartOfTheFirstBlock(ydoc);
+        // Their words went in ahead of the editor's caret, which moves along with them.
+        const kept = 1 + THEIRS.length + CLICKED_AT;
+        expect(
+          view.state.selection.head,
+          "their change put the editor's caret at the document's start, where the browser put the page's for the focus"
+        ).toBe(kept);
+        reports.letThrough();
+        expect(
+          view.state.selection.head,
+          "once the browser's report arrived, the editor's caret is not where it was"
+        ).toBe(kept);
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+});
