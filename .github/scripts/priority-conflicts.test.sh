@@ -533,4 +533,76 @@ check "it fails" "$(is "$status" 1)"
 check "it names the ref" "$(contains "$err" "^::error::merge_group.head_ref 'refs/heads/main' names no queued pull request ")"
 check "it reads no route" "$(is "$(gh_calls)" "")"
 
+# The merge queue's replacement run (plan of INFRA-7844, D2 "The merge-group terms", and decision
+# 9): a workflow_dispatch on the group's queue branch, whose ci.yaml job hands the script
+# MERGE_GROUP_BASE, the event base the group's merge-group-work record gives (the scope step's second
+# output beside merge_group_base). When MERGE_GROUP_BASE is set, the script reads the group from
+# GITHUB_REF and that base, as it reads a merge group from its event, so the replacement checks what
+# the replaced group's run checks. With MERGE_GROUP_BASE empty a dispatch lands nothing, as today.
+# run_replacement <number> <base> <sha> [<GITHUB_REF>] [<script>]: the script (or a control's copy)
+# on a workflow_dispatch at <sha>, GITHUB_REF the queue branch of #<number> on <base> unless one is
+# given, MERGE_GROUP_BASE <base>; sets out, err and status, as run_check does.
+run_replacement() {
+  local ref=${4:-refs/heads/gh-readonly-queue/main/pr-$1-$2}
+  jq -n --arg ref "$ref" '{inputs: {job: "priority-conflicts", "replaces-run": "47251097814", attempt: "1"}, ref: $ref}' \
+    > "$work/event.json"
+  rm -rf "$work/gh-calls" "$work/temp"/*
+  set +e
+  out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GH_RETRY_SECONDS=0 GITHUB_REPOSITORY=o/r \
+    GITHUB_SERVER_URL="file://$server" RUNNER_TEMP="$work/temp" GITHUB_EVENT_NAME=workflow_dispatch \
+    GITHUB_EVENT_PATH="$work/event.json" GITHUB_SHA="$3" GITHUB_REF="$ref" MERGE_GROUP_BASE="$2" \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.file.allow \
+    GIT_CONFIG_VALUE_0=always timeout 120 "${5:-$script}" 2> "$work/err")
+  status=$?
+  set -e
+  err=$(cat "$work/err")
+  answer "${standard[@]}"
+  rm -f "$work"/answer-c*.json "$work/gh-refuses"
+}
+# The control of each case below: the script with MERGE_GROUP_BASE unset, a copy that reads no
+# recorded base and so takes the replacement for a dispatch that lands nothing.
+printf '#!/usr/bin/env bash\nunset MERGE_GROUP_BASE\nexec %q "$@"\n' "$script" > "$work/no-merge-group-base"
+chmod +x "$work/no-merge-group-base"
+
+echo "case: a replacement of the merge group of #20 checks its queue branch against MERGE_GROUP_BASE, and fails as that group does"
+# Negative control: the copy that reads no MERGE_GROUP_BASE, which passes it as a dispatch.
+run_replacement 20 "$main" "$g20"
+replacement_fails=$( [ "$status" -eq 1 ] && [ "$(has_line "$err" "$(group_line 11 s.txt)")" = true ] && echo true || echo false)
+check "it fails" "$(is "$status" 1)"
+check "it names the group's pull request, the priority one, the file and the remedy" "$(has_line "$err" "$(group_line 11 s.txt)")"
+check "it reads the priority pull requests once" "$(is "$(gh_calls)" "$read_once")"
+run_replacement 20 "$main" "$g20" "" "$work/no-merge-group-base"
+check "negative control: the copy that reads no MERGE_GROUP_BASE passes it" \
+  "$( [ "$replacement_fails" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
+
+echo "case: a replacement of #21's group passes over #11, queued in a group in front"
+# The queue's branches say which group stands in front, as for the merge group itself. Negative
+# control: the copy that reads no MERGE_GROUP_BASE, which says the dispatch lands nothing.
+answer "$(pull 11 "$p11" '"APPROVED"' true)" "${standard[@]:1}"
+run_replacement 21 "$q11" "$g21"
+front_says=$(has_line "$out" "#11 stands in a group in front of the merge group of #21, so it lands first.")
+check "it passes" "$(is "$status" 0)"
+check "it says why" "$front_says"
+answer "$(pull 11 "$p11" '"APPROVED"' true)" "${standard[@]:1}"
+run_replacement 21 "$q11" "$g21" "" "$work/no-merge-group-base"
+check "negative control: the copy that reads no MERGE_GROUP_BASE does not say it" \
+  "$( [ "$front_says" = true ] && [ "$(has_line "$out" "#11 stands in a group in front of the merge group of #21, so it lands first.")" = false ] && echo true || echo false)"
+
+echo "case: a replacement whose GITHUB_REF names no queued pull request fails before any read"
+# Negative control: the copy that reads no MERGE_GROUP_BASE, which passes it as a dispatch.
+run_replacement 20 "$main" "$g20" refs/heads/feature
+ref_refused=$( [ "$status" -eq 1 ] && [ "$(contains "$err" "^::error::.*'refs/heads/feature' names no queued pull request")" = true ] && echo true || echo false)
+check "it fails" "$(is "$status" 1)"
+check "it names the ref" "$(contains "$err" "^::error::.*'refs/heads/feature' names no queued pull request")"
+check "it reads no route" "$(is "$(gh_calls)" "")"
+run_replacement 20 "$main" "$g20" refs/heads/feature "$work/no-merge-group-base"
+check "negative control: the copy that reads no MERGE_GROUP_BASE passes it" \
+  "$( [ "$ref_refused" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
+
+echo "case: a dispatch with an empty MERGE_GROUP_BASE lands nothing, on a queue branch too"
+run_replacement 20 "" "$g20" "refs/heads/gh-readonly-queue/main/pr-20-$main"
+check "it passes" "$(is "$status" 0)"
+check "it says why" "$(has_line "$out" "A workflow_dispatch run lands nothing on a branch, so it cannot land ahead of a priority pull request: nothing to check.")"
+check "it reads no route" "$(is "$(gh_calls)" "")"
+
 summary "the priority pull request conflict check"

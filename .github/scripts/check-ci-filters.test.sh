@@ -9069,6 +9069,207 @@ root=$(rules_root producers-unreadable)
 echo '{' > "$root/$producers_file"
 refused_by "$root" unreadable "$producers_file is refused by rule 28: it cannot be read"
 
+# Rule 30 (plan of INFRA-7844, D2 "The rule that holds the terms", departure 4): in ci.yaml and each
+# workflow it calls, a job ci-ok judges (none CI_OK_EXEMPT names), or a step of one, whose condition
+# runs it only on a positive `github.event_name == 'merge_group'` test without the replacement term,
+# and a read of github.event.merge_group.base_sha with no fallback to the recorded base, are refused,
+# naming the job, the step and the term: needs.changes.outputs.merge_group_base in ci.yaml, the
+# input merge-group-base in a called workflow. The rerun guard
+# `(github.event_name != 'merge_group' || github.run_attempt == '1')` is true on a replacement and
+# needs no term. Its exceptions: the jobs CI_OK_EXEMPT names, ci-ok's own steps, the ci-ok-report
+# action, and the step INFRA-7845 adds to the test job of ci-job-test.yaml, by that job and its step
+# name alone. The rule runs alone here, as rules 28 and 29 do, as
+# ci_workflow_rules.check_merge_group_terms(documents, problems), over a tree of rules_root with the
+# changes each case makes; its terms are the forms INFRA-7838's wait steps write
+# (`github.event.merge_group.base_sha || inputs.merge-group-base`, `inputs.merge-group-base != ''`).
+# Each case's negative control is named in its comment; until T3 writes the rule, every case here
+# fails.
+# merge_group_rule <root>: rule 30 over the tree at <root>; `out` holds its annotations, `status` 1
+# when it refused anything.
+merge_group_rule() {
+  set +e
+  out=$(cd "$1" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import ci_filter_coverage as engine
+import ci_workflow_rules as rules
+
+problems = []
+documents = engine.workflow_documents(problems)
+rules.check_merge_group_terms(documents, problems)
+for problem in problems:
+    engine.print_annotation(problem)
+raise SystemExit(1 if problems else 0)
+' 2>&1)
+  status=$?
+  set -e
+}
+# own_copy <root> <file>: the root's <file> under .github/workflows a copy, not a link.
+own_copy() {
+  rm "$1/.github/workflows/$2"
+  cp "$repository/.github/workflows/$2" "$1/.github/workflows/$2"
+}
+# step_at <root> <file> <job> <index> <step as JSON>: <file> of the root (a copy) with the step
+# inserted at <index> of <job>'s steps.
+step_at() {
+  if [ -L "$1/.github/workflows/$2" ]; then own_copy "$1" "$2"; fi
+  STEP=$5 yq -i ".jobs[\"$3\"].steps |= (.[:$4] + [env(STEP)] + .[$4:])" "$1/.github/workflows/$2"
+}
+group_step="Read the group's base"
+probe_step="End this runner when the group adds the probe line"
+# The steps the cases add: a merge-group-only condition, with and without its term, and a read of
+# the group's base, with and without its fallback, in ci.yaml (the step needs changes) and in a
+# called workflow (the input).
+step_json() { jq -nc --arg name "$1" --arg cond "$2" --arg base "$3" '{name: $name} + (if $cond != "" then {if: $cond} else {} end)
+  + (if $base != "" then {env: {BASE: $base}} else {} end) + {run: "echo \"$BASE\""}'; }
+ci_term="github.event_name == 'merge_group' || needs.changes.outputs.merge_group_base != ''"
+called_term="github.event_name == 'merge_group' || inputs.merge-group-base != ''"
+ci_fallback="\${{ github.event.merge_group.base_sha || needs.changes.outputs.merge_group_base }}"
+called_fallback="\${{ github.event.merge_group.base_sha || inputs.merge-group-base }}"
+bare_base="\${{ github.event.merge_group.base_sha }}"
+# term_refused <case> <job> <step or ''> <term pattern>: rule 30 over the last root refuses, naming
+# the job, the step and the term.
+term_refused() {
+  check "$1: fails" "$(is "$status" 1)"
+  check "$1: names job $2" "$(has "$out" "$2")"
+  [ -z "$3" ] || check "$1: names its step" "$(has "$out" "$3")"
+  check "$1: names the term" "$(contains "$out" "$4")"
+}
+
+echo "case: rule 30 passes ci.yaml and every workflow it calls"
+# The real tree, its rerun guards among them, the jobs CI_OK_EXEMPT names (private-names and
+# cancel-started run on a positive merge-group test) and ci-ok's own steps left out. Negative
+# control: the copies of the cases below, each of which it refuses.
+root=$(rules_root merge-group-ci)
+merge_group_rule "$root"
+check "passes" "$(is "$status" 0)"
+check "  and refuses nothing" "$(is "$out" "")"
+
+echo "case: rule 30 accepts the terms on a job, a step of ci.yaml and a step of a called workflow, and the fallbacks of a base read"
+# Negative control: the same tree without each term, which the cases below refuse one at a time.
+root=$(rules_root merge-group-terms)
+with_jobs "$root" "$(job_block mg-job changes "\${{ ($ci_term) && $rerun }}")"
+step_at "$root" ci.yaml priority-conflicts 1 "$(step_json "$group_step" "$ci_term" "$ci_fallback")"
+step_at "$root" ci-job-tool-fallback.yaml tool-fallback 1 "$(step_json "$group_step" "$called_term" "$called_fallback")"
+merge_group_rule "$root"
+check "passes" "$(is "$status" 0)"
+check "  and refuses nothing" "$(is "$out" "")"
+
+echo "case: rule 30 refuses a judged job that runs only on a merge group, without the term"
+# Negative control: the rule as it stands at the base (none), which passes it.
+root=$(rules_root merge-group-job)
+with_jobs "$root" "$(job_block mg-job changes "\${{ github.event_name == 'merge_group' && $rerun }}")"
+merge_group_rule "$root"
+term_refused "a job" mg-job "" 'merge_group_base'
+
+echo "case: rule 30 refuses a step of a job of ci.yaml that runs only on a merge group, without the term"
+# Negative control: a rule that reads job conditions alone, which passes it.
+root=$(rules_root merge-group-step)
+step_at "$root" ci.yaml priority-conflicts 1 "$(step_json "$group_step" "github.event_name == 'merge_group'" "")"
+merge_group_rule "$root"
+term_refused "a step of priority-conflicts" priority-conflicts "$group_step" 'merge_group_base'
+
+echo "case: rule 30 refuses a step of a called workflow that runs only on a merge group, without the term"
+# The term there is the input merge-group-base. Negative control: a rule that reads ci.yaml alone.
+root=$(rules_root merge-group-called)
+step_at "$root" ci-job-tool-fallback.yaml tool-fallback 1 "$(step_json "$group_step" "github.event_name == 'merge_group'" "")"
+merge_group_rule "$root"
+term_refused "a step of ci-job-tool-fallback.yaml" tool-fallback "$group_step" 'merge-group-base'
+
+echo "case: rule 30 refuses a read of the group's base with no fallback, in ci.yaml and in a called workflow"
+# Negative control: a rule that reads conditions alone, which passes both.
+root=$(rules_root merge-group-read)
+step_at "$root" ci.yaml priority-conflicts 1 "$(step_json "$group_step" "" "$bare_base")"
+merge_group_rule "$root"
+term_refused "a read in priority-conflicts" priority-conflicts "$group_step" 'merge_group_base'
+root=$(rules_root merge-group-called-read)
+step_at "$root" ci-job-tool-fallback.yaml tool-fallback 1 "$(step_json "$group_step" "" "$bare_base")"
+merge_group_rule "$root"
+term_refused "a read in ci-job-tool-fallback.yaml" tool-fallback "$group_step" 'merge-group-base'
+
+echo "case: rule 30 needs no term beside the rerun guard"
+# The guard is true on a replacement. Negative control: a rule that reads any test of merge_group
+# as positive, which refuses it.
+root=$(rules_root merge-group-rerun)
+with_jobs "$root" "$(job_block rerun-only changes "\${{ needs.changes.outputs.typecheck == 'true' && $rerun }}")"
+merge_group_rule "$root"
+check "passes" "$(is "$status" 0)"
+
+echo "case: rule 30's exceptions: a job CI_OK_EXEMPT names, ci-ok's own steps, and INFRA-7845's probe by its job and step name"
+# Negative controls: the same job not exempt (the case of the job above, refused); and the probe's
+# step name in another job, and another step name in the test job, each refused below, which a rule
+# that excuses the step by its name alone, or the test job whole, passes.
+root=$(rules_root merge-group-exempt)
+with_jobs "$root" "$(job_block mg-job changes "\${{ github.event_name == 'merge_group' && $rerun }}")" \
+  "$exempt_text" "$exempt_text"$'      "mg-job",\n'
+step_at "$root" ci.yaml private-names 0 "$(step_json "$group_step" "github.event_name == 'merge_group'" "$bare_base")"
+step_at "$root" ci.yaml ci-ok 0 "$(step_json "$group_step" "github.event_name == 'merge_group'" "$bare_base")"
+step_at "$root" ci-job-test.yaml test 1 "$(jq -nc --arg name "$probe_step" --arg cond "github.event_name == 'merge_group'" \
+  '{name: $name, if: $cond, env: {GH_TOKEN: "${{ github.token }}", PROBE_BASE: "${{ github.event.merge_group.base_sha }}",
+    PROBE_HEAD: "${{ github.event.merge_group.head_sha }}"}, run: ".github/scripts/ci-probe-end-runner.sh"}')"
+merge_group_rule "$root"
+check "an exempt job, a step of ci-ok and of private-names, and the probe in test: passes" "$(is "$status" 0)"
+root=$(rules_root merge-group-probe-elsewhere)
+step_at "$root" ci-job-tool-fallback.yaml tool-fallback 1 "$(step_json "$probe_step" "github.event_name == 'merge_group'" "")"
+merge_group_rule "$root"
+term_refused "the probe's step name in tool-fallback" tool-fallback "$probe_step" 'merge-group-base'
+root=$(rules_root merge-group-test-other)
+step_at "$root" ci-job-test.yaml test 1 "$(step_json "$group_step" "github.event_name == 'merge_group'" "")"
+merge_group_rule "$root"
+term_refused "another step of the test job" test "$group_step" 'merge-group-base'
+
+echo "case: rule 23 still refuses a read of the group's base from the ci-ok-changes payload"
+# A called workflow reads the recorded base from its own input, never from the payload: rule 23
+# refuses every read of the payload but its presence test. Negative control: the rule without the
+# payload among what it reads, which passes the step.
+root=$(fixture carrier-payload-base)
+list_gate "$root"
+add_called_step "$root" $'      - name: Read the group\'s base\n        if: fromJSON(inputs.ci-ok-changes).outputs.merge_group_base != \'\'\n        run: echo base'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step and what it reads" \
+  "$(contains "$out" "job called step \"Read the group's base\" reads the changes job's verdicts other than as the list of matched filters in its one shape")"
+
+# The output merge_group_base (plan of INFRA-7844, D2 "One output for the merge-group terms" and
+# "Rule 19, rules 2 and 3, and the classes"): the scope step's value alone, held by rule 19 to it,
+# and read by rules 2 and 3 as no filter's verdict.
+# group_base_output <root> [<value>]: the fixture's changes job with the output merge_group_base,
+# its value the scope step's (or <value>), in place of any merge_group_base output it holds.
+group_base_value="\${{ steps.scope.outputs.merge_group_base }}"
+group_base_output() {
+  python3 - "$1/.github/workflows/ci.yaml" "${2:-$group_base_value}" <<'PY'
+import re
+import sys
+
+path, value = sys.argv[1:]
+lines = [line for line in open(path).read().split("\n") if not re.match(r"\s{6}merge_group_base:", line)]
+lines.insert(lines.index("    outputs:") + 1, f"      merge_group_base: {value}")
+open(path, "w").write("\n".join(lines))
+PY
+}
+echo "case: merge_group_base is the scope step's value alone"
+# Negative control: the rule without its exact-value entry, which refuses its one value as an
+# output that opens with no flag.
+root=$(fixture group-base-value)
+group_base_output "$root"
+run_check "$root"
+check "merge_group_base with its one value passes" "$(is "$status" 0)"
+root=$(fixture group-base-other)
+group_base_output "$root" "\${{ steps.scope.outputs.merge_group_base || github.event.merge_group.base_sha }}"
+run_check "$root"
+check "merge_group_base with a value of its own beside the step's fails" "$(is "$status" 1)"
+check "  naming the one value" \
+  "$(has "$out" "the changes job's output merge_group_base is \${{ steps.scope.outputs.merge_group_base || github.event.merge_group.base_sha }}, and it must be exactly $group_base_value")"
+
+echo "case: a job testing the scope step's merge_group_base is gated on no filter"
+# The term on app, a job of the fixture gated on its filter. Negative control: the rules without
+# merge_group_base among the request outputs, which name it as a filter the gates do not declare.
+root=$(fixture group-base-no-filter)
+group_base_output "$root"
+replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' && " \
+  "    if: needs.changes.outputs.app == 'true' && (github.event_name == 'merge_group' || needs.changes.outputs.merge_group_base != '') && "
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "  and names merge_group_base as no filter" "$(is "$(contains "$out" "gated on filter merge_group_base")" false)"
+
 # The router harness's --steps, --all-steps and --concurrency read the jobs of each workflow a job
 # of ci.yaml calls, so a change to one alone must start that harness's step: its gate reads them.
 # The list is read off ci.yaml's uses: here, so a workflow a later pull request calls is in it.

@@ -2730,4 +2730,772 @@ else
   check "yq_copy gave ci.yaml the base's concurrency" false
 fi
 
+# R2 (plan of INFRA-7844, D2, and its Trace rows): the merge queue's replacement run. Its scope step
+# runs the replacement selector (ci-replacement.test.sh holds what it accepts and refuses) over the
+# stand-in gh of testdata/ci-replacement, serving the replaced run 47251097814, a jobs file and a
+# merge-group-work record, and the stand-in classifier (--classifier). An accepted job=<J> starts J
+# and its consumers and no other job, each flag and step gate as the record gives it, the recorded
+# matched_filters and no new selection; an accepted job=changes runs the paths filter over the
+# record's base_sha..head_sha, so its jobs and steps are a merge group's over that range. Every step
+# that reads the group's base reads what a merge_group run at this head gives that step for that
+# record: the record's base_sha for a step that checks the change, the event base (event_base_sha)
+# for priority-conflicts' read of the group's own entry (decision 9). Each record a case needs is
+# built in $work from the hand-made one (testdata/ci-replacement/README.md). What each case expects
+# is read here: the consumers and the flags with this harness's own walk of ci.yaml (r2_facts), the
+# jobs and steps of a merge group by the model's merge_group run. Until T3 declares replaces-run
+# and attempt, the model refuses each replacement's inputs as undeclared, so these cases fail.
+r2_fixtures="$script_dir/testdata/ci-replacement"
+r2_run_file="$r2_fixtures/run-47251097814.json"
+r2_branch=$(jq -r .head_branch "$r2_run_file")
+r2_head=$(jq -r .head_sha "$r2_run_file")
+r2_bot='github-actions[bot]'
+# The two bases of a record in which they differ, as they will once INFRA-6699 lands: base_sha, the
+# group's selector's base (run 47251097814's), and the event's merge_group.base_sha.
+r2_base=$(jq -r .base_sha "$r2_fixtures/zip-15805860071/merge-group-work.json")
+r2_event_base=4c4b5987a486877e83a03d4c0b89911be30f8096
+yq -o=json '.' "$ci" > "$work/r2-ci.json"
+yq -o=json '.' "$repo/.github/wait-in-place-producers.yaml" > "$work/r2-producers.json"
+# r2_facts <job> [<workflow JSON> <producers JSON>]: this harness's reading of the graph, as
+# ci-replacement.test.sh reads it: {members: the job and its consumers (each job whose needs: names
+# a member, or whose producers entry does, until nothing is added, ci-ok aside), flags: the flags
+# the if: of a member tests, gates: the step gates, all: every flag of changes}.
+r2_facts() {
+  python3 - "${2:-$work/r2-ci.json}" "${3:-$work/r2-producers.json}" "$1" <<'PY'
+import json
+import re
+import sys
+
+ci = json.load(open(sys.argv[1]))
+producers = json.load(open(sys.argv[2])) or {}
+job = sys.argv[3]
+jobs = ci.get("jobs") or {}
+
+
+def listed(value):
+    return [] if value is None else [value] if isinstance(value, str) else list(value)
+
+
+flags = [name for name, text in (jobs["changes"].get("outputs") or {}).items()
+         if re.search(r"steps\.filter\.outputs\." + re.escape(name) + r"(?![A-Za-z0-9_-])", str(text))]
+
+
+def named(text):
+    return {m for m in re.findall(r"needs\.changes\.outputs\.([A-Za-z0-9_-]+)", text) if m in flags}
+
+
+members = {job}
+grown = True
+while grown:
+    grown = False
+    for other, body in jobs.items():
+        if other in members or other == "ci-ok":
+            continue
+        if set(listed((body or {}).get("needs"))) & members or set(listed(producers.get(other))) & members:
+            members.add(other)
+            grown = True
+tested = set()
+for member in members:
+    tested |= named(str((jobs.get(member) or {}).get("if", "")))
+gates = set()
+for body in jobs.values():
+    gates |= named(json.dumps({key: value for key, value in (body or {}).items() if key != "if"}))
+print(json.dumps({"members": sorted(members), "flags": sorted(tested), "gates": sorted(gates), "all": flags}))
+PY
+}
+r2_flags=$(r2_facts changes | jq -c .all)
+# r2_words <text>: its words, sorted and unique, a space after each.
+r2_words() { tr ' ' '\n' <<<"$1" | grep -v '^$' | sort -u | tr '\n' ' ' || true; }
+# r2_record <name> <jq update>: an artifacts list beside a zip-15805860071 directory whose
+# merge-group-work.json is the hand-made record with <jq update> made, in which $flags is every flag
+# of changes and $base and $event_base the two bases above; echoes the list's path.
+r2_record() {
+  local dir=$work/r2-records/$1
+  mkdir -p "$dir/zip-15805860071"
+  cp "$r2_fixtures/artifacts-one.json" "$dir/artifacts.json"
+  jq --argjson flags "$r2_flags" --arg base "$r2_base" --arg event_base "$r2_event_base" "$2" \
+    "$r2_fixtures/zip-15805860071/merge-group-work.json" > "$dir/zip-15805860071/merge-group-work.json"
+  echo "$dir/artifacts.json"
+}
+# The record of a group whose changes selected every job, its base_sha and event base apart; and of
+# a group whose changes was cancelled, which holds no outputs.
+r2_all_true='.base_sha = $base | .event_base_sha = $event_base
+  | .changes.outputs |= with_entries(if (.key | IN($flags[])) then .value = "true" else . end)'
+r2_all_record=$(r2_record all-true "$r2_all_true")
+r2_cancelled_record=$(r2_record cancelled '.base_sha = $base | .event_base_sha = $event_base | .changes = {result: "cancelled"}')
+r2_mf=$(jq -r .changes.outputs.matched_filters "$r2_fixtures/zip-15805860071/merge-group-work.json")
+# r2_lost <name> <job name>...: a jobs file of those jobs of run 47251097814, each cancelled, and a
+# classes map that classes each outside; sets r2_jobs_file and r2_classes_file.
+r2_lost() {
+  local name=$1
+  shift
+  r2_jobs_file=$work/r2-jobs-$name.json
+  r2_classes_file=$work/r2-classes-$name.json
+  jq -n '[$ARGS.positional | to_entries[] | {id: (146000000000 + .key), run_id: 47251097814, name: .value,
+    status: "completed", conclusion: "cancelled", steps: []}]' --args "$@" > "$r2_jobs_file"
+  jq -n '[$ARGS.positional[] | {key: ., value: "outside"}] | from_entries' --args "$@" > "$r2_classes_file"
+}
+# r2_args <job> <artifacts list> <jobs file> <classes file>: sets r2_argv, the model's arguments of
+# the queue's replacement of <job>: github-actions[bot] on run 47251097814's queue branch at its
+# commit, naming that run, attempt 1, the record that list serves, that jobs file and that map.
+r2_args() {
+  r2_argv=(--event workflow_dispatch --ref "refs/heads/$r2_branch" --sha "$r2_head" --actor "$r2_bot"
+    --run-id 47600000300 --replaced-run "$r2_run_file" --replaced-jobs "$3" --work-record "$2" --classifier "$4"
+    --input "job=$1" --input replaces-run=47251097814 --input attempt=1)
+}
+# r2_replacement <job> [<artifacts list>]: r2_args for a job lost alone (r2_lost), over the record
+# of every flag true unless another is given.
+r2_replacement() {
+  r2_lost "$1" "$1"
+  r2_args "$1" "${2:-$r2_all_record}" "$r2_jobs_file" "$r2_classes_file"
+}
+r2_changes_replacement() {
+  r2_lost changes changes
+  r2_args changes "${1:-$r2_cancelled_record}" "$r2_jobs_file" "$r2_classes_file"
+}
+# r2_scope_wrapped <dir> <lines>: a copy of .github/scripts under <dir> whose ci-scope.sh runs the
+# real one (as ci-scope.real.sh beside it) and then writes <lines> to GITHUB_OUTPUT, as a selector
+# that writes those outputs too; echoes the copy's ci_router_outputs.py.
+r2_scope_wrapped() {
+  mkdir -p "$1/.github/scripts"
+  cp -a "$script_dir/." "$1/.github/scripts/"
+  mv "$1/.github/scripts/ci-scope.sh" "$1/.github/scripts/ci-scope.real.sh"
+  printf '#!/usr/bin/env bash\nstatus=0\n"$(dirname "$0")/ci-scope.real.sh" || status=$?\nprintf %%s %q >> "$GITHUB_OUTPUT"\nexit "$status"\n' \
+    "$2" > "$1/.github/scripts/ci-scope.sh"
+  chmod +x "$1/.github/scripts/ci-scope.sh"
+  echo "$1/.github/scripts/ci_router_outputs.py"
+}
+# r2_graph_appended <dir> <text>: a copy of .github/scripts under <dir> whose ci-job-graph.jq ends
+# with <text>, a definition that shadows the library's own for a program that includes it; echoes
+# the copy's ci_router_outputs.py.
+r2_graph_appended() {
+  mkdir -p "$1/.github/scripts"
+  cp -a "$script_dir/." "$1/.github/scripts/"
+  printf '\n%s\n' "$2" >> "$1/.github/scripts/ci-job-graph.jq"
+  echo "$1/.github/scripts/ci_router_outputs.py"
+}
+# r2_model_jobs <model> <workflow> <argument>...: the jobs that start, as jobs_of prints them.
+r2_model_jobs() {
+  local out rc=0
+  out=$("$1" "$2" --filters "$filters" --jobs "${@:3}") || rc=$?
+  [ "$rc" -eq 0 ] && { printf '%s\n' "$out" | sort | tr '\n' ' '; } || echo "ERROR(exit $rc) "
+}
+# r2_eval <model> <mode> <step name> <workflow> <argument>...: ci_router_outputs.py run as its main()
+# runs, through its own evaluator, with one reader pointed elsewhere, printing one JSON object:
+#   with:<caller>  the `with:` of the step of the job of the file <caller> calls, where --caller with
+#                  --step-env reads its `env:` (the fallback checkout's ref);
+#   inline:<job>   the `env:` of the step of <job>, a job of the workflow that calls none, its job's
+#                  `env:` under it, the job's needs and `if:` read as --jobs reads them and its
+#                  earlier steps as --steps reads them (priority-conflicts' MERGE_GROUP_BASE);
+#   cache          {key: ...}: the key of the changes job's restore of the base's filters, each
+#                  runner.* expression in it read as RUNNER, which the model does not model.
+r2_eval() {
+  python3 - "$@" <<'PY' 2>&1 || true
+import importlib.util
+import re
+import sys
+
+model, mode, step_name, *argv = sys.argv[1:]
+# No bytecode beside the script, as the case "a run over the computed header" holds of every run.
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("ci_router_outputs_r2", model)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+original = m.caller_step
+
+
+def with_of(*args):
+    step, at_start, ran = original(*args)
+    return dict(step, env=step.get("with") or {}), at_start, ran
+
+
+def inline_of(workflow, document, caller_id, outputs, context, result, name):
+    job = (document.get("jobs") or {}).get(caller_id) or {}
+    if "uses" in job:
+        raise m.Refused(f"job {caller_id} calls a workflow: read its step with --caller")
+    needs, job_ran = m.inline_needs(document, caller_id, context, True, result, outputs)
+
+    def named(step):
+        return str((step or {}).get("name", "")).strip() == name
+
+    walked = m.walk_steps(job, dict(context, needs=needs), job_ran, f"job {caller_id}", stop=named)
+    if not walked or not named(walked[-1][0]):
+        raise m.Refused(f"job {caller_id} holds no step named {name!r}")
+    step, at_start, ran = walked[-1]
+    env = dict(job.get("env") or {})
+    env.update(step.get("env") or {})
+    return dict(step, env=env), at_start, ran
+
+
+def cache_key(started, chosen, what):
+    found = [entry for entry in started if str(entry[0].get("uses", "")).startswith("actions/cache/restore")
+             and "ci-filters-base" in str((entry[0].get("with") or {}).get("path", ""))]
+    if len(found) != 1:
+        raise m.Refused(f"the changes job holds {len(found)} restores of the base's filters, not one")
+    step, at_start, ran = found[0]
+    if not ran:
+        raise m.Refused("the restore of the base's filters is skipped")
+    evaluator = m.Evaluator(at_start)
+    key = re.sub(r"\$\{\{(.*?)\}\}", lambda found: "RUNNER" if "runner." in found.group(1)
+                 else m.text_of(evaluator.evaluate(found.group(1))), str(step["with"]["key"]))
+    return {"key": key}
+
+
+if mode.startswith("with:"):
+    m.caller_step = with_of
+    extra = ["--caller", mode[5:], "--step-env", step_name]
+elif mode.startswith("inline:"):
+    m.caller_step = inline_of
+    extra = ["--caller", mode[7:], "--step-env", step_name]
+else:
+    m.step_env = cache_key
+    extra = ["--step-env", step_name]
+sys.argv = [model, argv[0], *extra, *argv[1:]]
+sys.exit(m.main())
+PY
+}
+# r2_json_field <JSON or error text> <name>: one field of the object, or ERROR and the text.
+r2_json_field() { jq -r --arg name "$2" '.[$name] // empty' <<<"$1" 2>/dev/null || echo "ERROR ${1:0:200}"; }
+r2_exempt=$(yq -r '.env.CI_OK_EXEMPT' "$ci" | jq -r '.[]' | tr '\n' ' ')
+
+echo "case: an accepted job=ci-images replacement starts ci-images, tool-fallback and tool-fallback-arm"
+# The queue's replacement is the one dispatch off main that runs more than one job: ci-images and
+# its consumers, which need it. Negative control: a ci-job-graph.jq copy whose consumers finds
+# none, which starts ci-images alone.
+r2_replacement ci-images
+r2_images=$(jobs_ci "${r2_argv[@]}")
+r2_images_held=$(is "$r2_images" "changes ci-images ci-ok tool-fallback tool-fallback-arm ")
+check "it starts changes, ci-images, ci-ok, tool-fallback and tool-fallback-arm${r2_images:+ (got: $r2_images)}" "$r2_images_held"
+r2_copy=$(r2_graph_appended "$work/r2-graph-no-consumers" 'def consumers($job): [];')
+check "negative control: the copy whose consumers finds none fails it" \
+  "$(r3_held "$r2_images_held" "$(is "$(r2_model_jobs "$r2_copy" "$ci" "${r2_argv[@]}")" "changes ci-images ci-ok tool-fallback tool-fallback-arm ")")"
+
+echo "case: job=J starts J and its consumers and no other job, each with its recorded flag value and the recorded matched_filters"
+# For every job a merge group starts (the f3f6e061 merge-group row above, base_mg_jobs) that ci-ok
+# judges, changes aside: a record whose every flag is true, a jobs file in which J was cancelled
+# from outside. It starts changes, ci-ok, J and J's consumers (r2_facts' walk); it writes true
+# exactly the flags the if: of those jobs tests and the step gates; matched_filters is the recorded
+# one and merge_group_base the record's base_sha. Negative control: the copy that selects anew from
+# the head's verdicts, a filter step that runs on the replacement, whose every verdict here is true,
+# which starts another job beside test.
+r2_inventory_bad='' r2_inventory_count=0
+for r2_job in $base_mg_jobs; do
+  case " changes ci-ok $r2_exempt" in *" $r2_job "*) continue ;; esac
+  r2_inventory_count=$((r2_inventory_count + 1))
+  r2_replacement "$r2_job"
+  r2_job_facts=$(r2_facts "$r2_job")
+  r2_want_jobs=$(r2_words "changes ci-ok $(jq -r '.members | join(" ")' <<<"$r2_job_facts")")
+  r2_got_jobs=$(r2_words "$(jobs_ci "${r2_argv[@]}")")
+  [ "$r2_got_jobs" = "$r2_want_jobs" ] || r2_inventory_bad+="$r2_job starts ($r2_got_jobs), want ($r2_want_jobs); "
+  r2_got=$(outputs "${r2_argv[@]}")
+  r2_want_on=$(r2_words "$(jq -r '.flags + .gates | join(" ")' <<<"$r2_job_facts")")
+  r2_got_on=$(r2_words "$(on_of "$r2_got")")
+  [ "$r2_got_on" = "$r2_want_on" ] || r2_inventory_bad+="$r2_job writes true ($r2_got_on), want ($r2_want_on); "
+  [ "$(value "$r2_got" matched_filters)" = "$r2_mf" ] || r2_inventory_bad+="$r2_job: matched_filters is not the recorded one; "
+  [ "$(value "$r2_got" merge_group_base)" = "$r2_base" ] || r2_inventory_bad+="$r2_job: merge_group_base is not the record's base_sha; "
+done
+check "walked all $r2_inventory_count jobs a merge group starts that ci-ok judges" "$(is "$((r2_inventory_count >= 40))" 1)"
+check "each starts itself and its consumers alone, with its recorded flags, matched_filters and base${r2_inventory_bad:+ (but: $r2_inventory_bad)}" \
+  "$(is "$r2_inventory_bad" "")"
+r2_replacement test
+r2_test_jobs=$(r2_words "changes ci-ok $(r2_facts test | jq -r '.members | join(" ")')")
+if r2_copy=$(copy_with "$work/r2-selects-anew" ci.yaml "!steps.scope.outputs.two_builds_alone && !steps.scope.outputs.requested_jobs && " \
+  "!steps.scope.outputs.two_builds_alone && "); then
+  check "negative control: the copy that selects anew from the head's verdicts fails job=test" \
+    "$(r3_held "$(is "$(r2_words "$(jobs_ci "${r2_argv[@]}")")" "$r2_test_jobs")" \
+      "$(is "$(r2_words "$(jobs_of "$r2_copy" "${r2_argv[@]}")")" "$r2_test_jobs")")"
+else
+  check "copy_with found the requested_jobs term of the filter step" false
+fi
+
+echo "case: a recorded false flag of a consumer is not written, nor a step gate recorded false"
+# job=ci-images over a record whose ci_images is true and whose tool_fallback, go_notices and
+# dispatch_two_builds_go are false: ci_images alone is written true, and the fallbacks do not start.
+# Negative controls: the copy that writes every flag no if: tests (the step gates, as a request's
+# selector writes them), and the copy that writes each tested flag true whatever the record says.
+r2_false_record=$(r2_record false-flags "$r2_all_true"' | .changes.outputs.tool_fallback = "false"
+  | .changes.outputs.go_notices = "false" | .changes.outputs.dispatch_two_builds_go = "false"')
+r2_replacement ci-images "$r2_false_record"
+r2_false_holds() {
+  r3_all "$(is "$(r2_words "$(on_of "$(outputs_of "$ci" "${r2_argv[@]}" 2>/dev/null)")")" "ci_images ")" \
+    "$(is "$(jobs_ci "${r2_argv[@]}")" "changes ci-images ci-ok ")"
+}
+r2_false_with() {
+  local out rc=0
+  out=$("$1" "$ci" --filters "$filters" "${r2_argv[@]}") || rc=$?
+  [ "$rc" -eq 0 ] || out="ERROR(exit $rc)"
+  r3_all "$(is "$(r2_words "$(on_of "$(sort <<<"$out")")")" "ci_images ")" \
+    "$(is "$(r2_model_jobs "$1" "$ci" "${r2_argv[@]}")" "changes ci-images ci-ok ")"
+}
+r2_false=$(r2_false_holds)
+check "ci_images alone is written true, and ci-images starts alone" "$r2_false"
+check "negative control: the copy that writes the step gates whatever the record says fails it" \
+  "$(r3_held "$r2_false" "$(r2_false_with "$(r2_scope_wrapped "$work/r2-gates-written" $'go_notices=true\ndispatch_two_builds_go=true\n')")")"
+check "negative control: the copy that writes each tested flag true fails it" \
+  "$(r3_held "$r2_false" "$(r2_false_with "$(r2_scope_wrapped "$work/r2-tested-written" $'tool_fallback=true\n')")")"
+
+echo "case: the filter step does not run on a job=J replacement"
+# Negative control: a copy whose filter step runs on a replacement (no requested_jobs term).
+r2_replacement test
+r2_filter_of() { "$self_model" "$1" --filters "$filters" --filter-step "${r2_argv[@]}" 2>&1 | grep -v '^filters=' | tr '\n' ' '; }
+r2_skipped=$(contains "$(r2_filter_of "$ci")" '^runs=false ')
+check "a job=test replacement skips the filter step" "$r2_skipped"
+if [ -n "${r2_copy:-}" ] && [ -f "$work/r2-selects-anew/.github/workflows/ci.yaml" ]; then
+  check "negative control: the copy whose filter step runs on a replacement fails it" \
+    "$(r3_held "$r2_skipped" "$(contains "$(r2_filter_of "$work/r2-selects-anew/.github/workflows/ci.yaml")" '^runs=false ')")"
+fi
+
+echo "case: job=ci-images on a fixture copy with no needs edge from the fallbacks and a producers file naming ci-images starts both fallbacks"
+# Negative control: a ci-job-graph.jq copy whose consumers ignores the producers file.
+if r2_no_needs=$(copy_with "$work/r2-fb-no-needs" ci.yaml \
+  $'  tool-fallback:\n    needs: [changes, ci-images]\n' $'  tool-fallback:\n    needs: changes\n' \
+  $'  tool-fallback-arm:\n    needs: [changes, ci-images]\n' $'  tool-fallback-arm:\n    needs: changes\n'); then
+  printf '%s\n' 'tool-fallback: [ci-images]' 'tool-fallback-arm: [ci-images]' > "$work/r2-fb-producers.yaml"
+  r2_replacement ci-images
+  r2_producers=$(jobs_of "$r2_no_needs" --producers "$work/r2-fb-producers.yaml" "${r2_argv[@]}")
+  r2_producers_held=$(is "$r2_producers" "changes ci-images ci-ok tool-fallback tool-fallback-arm ")
+  check "it starts ci-images, tool-fallback and tool-fallback-arm${r2_producers:+ (got: $r2_producers)}" "$r2_producers_held"
+  r2_copy=$(r2_graph_appended "$work/r2-graph-needs-only" 'def consumers($job):
+  . as $g
+  | def grow: . as $m | (. + [$g.workflow.jobs | to_entries[] | select(.key != "ci-ok")
+      | select([(.value.needs // []) | if type == "string" then . else .[] end] | any(.[]; IN($m[]))) | .key]) | unique;
+    [$job] | until(grow == .; grow) | . - [$job];')
+  check "negative control: the consumers copy that ignores the producers file fails it" \
+    "$(r3_held "$r2_producers_held" "$(is "$(r2_model_jobs "$r2_copy" "$r2_no_needs" --producers "$work/r2-fb-producers.yaml" "${r2_argv[@]}")" \
+      "changes ci-images ci-ok tool-fallback tool-fallback-arm ")")"
+else
+  check "copy_with built the copy with no needs edge from the fallbacks" false
+fi
+
+echo "case: job=dispatch-browser starts dispatch-browser alone, its whole called workflow, lane full"
+# Run 46755306161's jobs and classes: dispatch-browser / shard (3) classed outside. It starts
+# dispatch-browser and its consumers, no other browser job, and every job of dispatch-browser.yaml
+# with an if: runs (lane full). Negative control: a copy whose dispatch-browser passes lane
+# pull-request, whose alone, multiprocess and visual jobs then do not run.
+r2_args dispatch-browser "$r2_all_record" "$r2_fixtures/jobs-46755306161.json" "$r2_fixtures/classes-46755306161.json"
+r2_browser_jobs=$(r2_words "$(jobs_ci "${r2_argv[@]}")")
+check "it starts changes, ci-ok, dispatch-browser and its consumers alone (got: $r2_browser_jobs)" \
+  "$(is "$r2_browser_jobs" "$(r2_words "changes ci-ok $(r2_facts dispatch-browser | jq -r '.members | join(" ")')")")"
+r2_called_ifs=$(yq -r '.jobs | to_entries[] | select(.value.if != null) | .key' "$repo/.github/workflows/dispatch-browser.yaml")
+# r2_whole <workflow>: each job of dispatch-browser.yaml with an if: runs under the caller.
+r2_whole() {
+  local got job missing=''
+  got=$("$self_model" "$1" --filters "$filters" --all-steps dispatch-browser "${r2_argv[@]}" 2>&1) || got="ERROR $got"
+  for job in $r2_called_ifs; do
+    grep -Eq "^$job/<job>\[.*\]=true\$" <<<"$got" || missing+="$job "
+  done
+  [ -n "$r2_called_ifs" ] && [ -z "$missing" ] && echo true || echo false
+}
+r2_browser_whole=$(r2_whole "$ci")
+check "every job of dispatch-browser.yaml with an if: runs: $(tr '\n' ' ' <<<"$r2_called_ifs")" "$r2_browser_whole"
+if r2_copy=$(copy_with "$work/r2-browser-lane" ci.yaml $'      lane: full\n      job: dispatch-browser\n' \
+  $'      lane: pull-request\n      job: dispatch-browser\n'); then
+  check "negative control: the copy that passes lane pull-request fails it" "$(r3_held "$r2_browser_whole" "$(r2_whole "$r2_copy")")"
+else
+  check "copy_with found dispatch-browser's lane" false
+fi
+
+# The fixture history B, H1, H2: B holds a file of the docs filter (the file of the computed
+# filters' docs patterns the fewest filters match), H1 edits it, H2 restores it, so H2's tree is
+# B's; main stands at B, and the queue's branch gh-readonly-queue/main/pr-1-<B> at H2. The run
+# object is run 47251097814's at that branch and head.
+r2_x=$(python3 - "$filters" "$repo" "$script_dir" <<'PY'
+import subprocess
+import sys
+
+import yaml
+
+sys.path.insert(0, sys.argv[3])
+from ci_filter_coverage import PathsFilter  # noqa: E402
+
+filters = yaml.safe_load(open(sys.argv[1]))
+files = subprocess.run(["git", "-C", sys.argv[2], "ls-files"], capture_output=True, text=True).stdout.split()
+matchers = {name: PathsFilter(patterns, "some-with-excludes") for name, patterns in filters.items() if isinstance(patterns, list)}
+best = None
+for path in files:
+    if "docs" in matchers and matchers["docs"].covers(path):
+        count = sum(1 for matcher in matchers.values() if matcher.covers(path))
+        if best is None or count < best[0]:
+            best = (count, path)
+print(best[1] if best else "")
+PY
+)
+r2_hist=$work/r2-history
+r2_git() { git -C "$r2_hist" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false "$@"; }
+mkdir -p "$r2_hist"
+r2_git init -q -b main
+mkdir -p "$(dirname "$r2_hist/${r2_x:-docs-file}")"
+printf 'b\n' > "$r2_hist/${r2_x:-docs-file}"
+r2_git add -A
+r2_git commit -q -m B
+r2_B=$(r2_git rev-parse HEAD)
+printf 'h1\n' > "$r2_hist/${r2_x:-docs-file}"
+r2_git commit -q -am H1
+r2_H1=$(r2_git rev-parse HEAD)
+printf 'b\n' > "$r2_hist/${r2_x:-docs-file}"
+r2_git commit -q -am H2
+r2_H2=$(r2_git rev-parse HEAD)
+r2_git checkout -q --detach
+r2_git branch -f main "$r2_B"
+r2_git branch "gh-readonly-queue/main/pr-1-$r2_B" "$r2_H2"
+r2_hist_branch="gh-readonly-queue/main/pr-1-$r2_B"
+jq --arg sha "$r2_H2" --arg branch "$r2_hist_branch" '.head_sha = $sha | .head_branch = $branch' "$r2_run_file" > "$work/r2-history-run.json"
+check "the history's docs file, $r2_x, is one the docs filter of the computed filters matches" "$(is "$([ -n "$r2_x" ] && echo yes)" yes)"
+# r2_history_args <base_sha> <event base>: r2_argv of a job=changes replacement at H2 over a record
+# of a cancelled changes with those bases, the verdicts from the history (--history).
+r2_history_args() {
+  local list
+  list=$(r2_record "history-$1-$2" ".base_sha = \"$1\" | .event_base_sha = \"$2\" | .head_sha = \"$r2_H2\" | .changes = {result: \"cancelled\"}")
+  r2_lost history changes
+  r2_argv=(--event workflow_dispatch --ref "refs/heads/$r2_hist_branch" --sha "$r2_H2" --actor "$r2_bot" --run-id 47600000301
+    --replaced-run "$work/r2-history-run.json" --replaced-jobs "$r2_jobs_file" --work-record "$list" --classifier "$r2_classes_file"
+    --history "$r2_hist" --input job=changes --input replaces-run=47251097814 --input attempt=1)
+}
+# The jobs a job=changes replacement and a merge group of the same range may start apart, each with
+# its reason: cancel-started, the queue's own control, and private-names, whose check is posted on
+# a merge group alone; CI_OK_EXEMPT names both, and neither carries the replacement term.
+r2_mg_only='cancel-started private-names'
+# r2_selecting <outputs>: the outputs a merge group of the range also writes, compared whole: every
+# output but ref_is_main, requested_jobs, refusal, same_head_run, merge_group_base and any other
+# output the replacement alone writes (one whose value is a base of the record).
+r2_selecting() { grep -Ev "^(ref_is_main|requested_jobs|refusal|same_head_run|merge_group_base)=|=($r2_H1|$r2_B)\$" <<<"$1" || true; }
+
+echo "case: when changes was cancelled, job=changes diffs the record's base_sha..head_sha, never a merge base with main"
+# The record's base_sha is H1 and so is its event base: the filter step's base is H1 and its ref the
+# run's commit H2; CI_FILTERS_BASE and the base-cache key are H1; the verdicts that git diff H1 H2
+# gives through PathsFilter select docs; the outputs and the jobs equal a merge_group run's over
+# H1..H2 (r2_mg_only aside). Negative control: a copy whose filter step diffs H2 from its merge base
+# with main (base main), B, which selects no job of the docs filter.
+r2_history_args "$r2_H1" "$r2_H1"
+check "the filter step runs with base H1 and ref H2" \
+  "$(is "$("$self_model" "$ci" --filters "$filters" --filter-step "${r2_argv[@]}" 2>&1 | grep -v '^filters=' | tr '\n' ' ')" \
+    "runs=true base=$r2_H1 ref=$r2_H2 ")"
+check "CI_FILTERS_BASE is H1" "$(is "$(generate_step_of "$ci" "${r2_argv[@]}")" "filters-base=$r2_H1")"
+check "the base-cache key ends with H1" \
+  "$(contains "$(r2_json_field "$(r2_eval "$self_model" cache unused "$ci" --filters "$filters" "${r2_argv[@]}")" key)" "-$r2_H1\$")"
+r2_h1_outputs=$(outputs "${r2_argv[@]}")
+r2_h1_docs=$(is "$(value "$r2_h1_outputs" docs)" true)
+check "docs is selected" "$r2_h1_docs"
+r2_mg_h1=$(outputs --event merge_group --base "$r2_H1" --sha "$r2_H2" --history "$r2_hist")
+check "the outputs equal a merge_group run's over H1..H2" "$(is "$(r2_selecting "$r2_h1_outputs")" "$(r2_selecting "$r2_mg_h1")")"
+r2_mg_h1_jobs=$(r2_words "$(jobs_ci --event merge_group --base "$r2_H1" --sha "$r2_H2" --history "$r2_hist")")
+check "the jobs equal a merge_group run's over H1..H2, $r2_mg_only aside" \
+  "$(is "$(r2_words "$(jobs_ci "${r2_argv[@]}") $r2_mg_only")" "$(r2_words "$r2_mg_h1_jobs $r2_mg_only")")"
+if r2_copy=$(yq_copy "$work/r2-merge-base" ci.yaml '(.jobs.changes.steps[] | select(.id == "filter") | .with) |= (.base = "main" | .ref = "")'); then
+  check "negative control: the copy that diffs from the merge base with main selects no docs" \
+    "$(r3_held "$r2_h1_docs" "$(is "$(value "$(outputs_of "$r2_copy" "${r2_argv[@]}")" docs)" true)")"
+else
+  check "yq_copy set the filter step's base to main" false
+fi
+
+echo "case: a record whose base_sha is B and whose event base is H1 diffs B..H2, as a merge group of that range"
+# As the record reads once the selection against main lands: the filter step's base and
+# CI_FILTERS_BASE are B, nothing of B..H2 selects docs, and the outputs equal a merge_group run's
+# over B..H2. Negative control: a copy whose filter step diffs from the event base, H1, selects docs.
+r2_history_args "$r2_B" "$r2_H1"
+check "the filter step runs with base B and ref H2" \
+  "$(is "$("$self_model" "$ci" --filters "$filters" --filter-step "${r2_argv[@]}" 2>&1 | grep -v '^filters=' | tr '\n' ' ')" \
+    "runs=true base=$r2_B ref=$r2_H2 ")"
+check "CI_FILTERS_BASE is B" "$(is "$(generate_step_of "$ci" "${r2_argv[@]}")" "filters-base=$r2_B")"
+r2_b_outputs=$(outputs "${r2_argv[@]}")
+r2_b_docs=$(is "$(value "$r2_b_outputs" docs)" false)
+check "docs is not selected" "$r2_b_docs"
+check "the outputs equal a merge_group run's over B..H2" \
+  "$(is "$(r2_selecting "$r2_b_outputs")" "$(r2_selecting "$(outputs --event merge_group --base "$r2_B" --sha "$r2_H2" --history "$r2_hist")")")"
+if r2_copy=$(export R2_H1=$r2_H1 && yq_copy "$work/r2-event-base-filter" ci.yaml \
+  '(.jobs.changes.steps[] | select(.id == "filter") | .with) |= (.base = strenv(R2_H1) | .ref = "")'); then
+  check "negative control: the copy that diffs from the event base fails it" \
+    "$(r3_held "$r2_b_docs" "$(is "$(value "$(outputs_of "$r2_copy" "${r2_argv[@]}")" docs)" false)")"
+else
+  check "yq_copy set the filter step's base to H1" false
+fi
+
+echo "case: --all-steps: every job and step a merge group runs runs on a job=changes replacement, but the named exceptions"
+# Over every job a merge group starts that ci-ok judges, changes aside (its own steps run the
+# selector's course: the scope step, the merge-base step skipped), with every verdict true and the
+# record's base_sha the merge group's base. The exceptions, each with its reason: the jobs
+# CI_OK_EXEMPT names (cancel-started, the queue's control and its cancel of a replaced group;
+# ci-ok, whose merge-group steps judge and post the group's verdict; pr-title, whose text check
+# reads a pull request; private-names; the report jobs, which post a report), skipped whole; and
+# the step INFRA-7845 adds to the test job, which ends its runner on a merge group alone and is
+# rule 30's named exception. A step that runs on a dispatch alone is no exception here, since only
+# the steps a merge group runs are read. Negative control: ci-job-dispatch-two-builds.yaml with
+# dispatch-two-builds-same's if: as it stands at the base, with no replacement term.
+r2_step_exceptions=("test/End this runner when the group adds the probe line")
+# r2_missing_steps <workflow> <job>: the rows of --all-steps <job> true on a merge group and not on
+# the replacement, their assignments cut, one a line.
+r2_missing_steps() {
+  python3 - "$self_model" "$1" "$filters" "$2" "$r2_base" "${r2_argv[@]}" <<'PY' 2>&1
+import subprocess
+import sys
+
+model, workflow, filters, job, base, *replacement = sys.argv[1:]
+
+
+def rows(args):
+    done = subprocess.run([sys.executable, model, workflow, "--filters", filters, "--verdicts", "true", "--all-steps", job,
+                           *args], capture_output=True, text=True)
+    if done.returncode != 0:
+        print(f"ERROR {done.stderr.strip()[:300]}")
+        sys.exit()
+    return dict(line.rsplit("=", 1) for line in done.stdout.splitlines() if "=" in line)
+
+
+group = rows(["--event", "merge_group", "--base", base])
+mine = rows(replacement)
+for row in sorted({key.rsplit("[", 1)[0] for key, value in group.items() if value == "true" and mine.get(key) != "true"}):
+    print(row)
+PY
+}
+r2_changes_replacement
+r2_steps_bad='' r2_steps_count=0
+for r2_job in $base_mg_jobs; do
+  case " changes ci-ok $r2_exempt" in *" $r2_job "*) continue ;; esac
+  r2_steps_count=$((r2_steps_count + 1))
+  while IFS= read -r r2_row; do
+    [ -n "$r2_row" ] || continue
+    r2_allowed=no
+    for r2_exception in "${r2_step_exceptions[@]}"; do [ "$r2_row" != "$r2_exception" ] || r2_allowed=yes; done
+    [ "$r2_allowed" = yes ] || r2_steps_bad+="$r2_job:$r2_row; "
+  done <<<"$(r2_missing_steps "$ci" "$r2_job")"
+done
+check "read all $r2_steps_count jobs a merge group starts that ci-ok judges" "$(is "$((r2_steps_count >= 40))" 1)"
+check "no job or step a merge group runs is missed, the named exceptions aside${r2_steps_bad:+ (but: $r2_steps_bad)}" \
+  "$(is "$r2_steps_bad" "")"
+check "the jobs equal a merge group's, $r2_mg_only aside" \
+  "$(is "$(r2_words "$(jobs_ci "${r2_argv[@]}" --verdicts true) $r2_mg_only")" \
+    "$(r2_words "$(jobs_ci --event merge_group --base "$r2_base" --verdicts true) $r2_mg_only")")"
+r2_dtb_base_if="(github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule' || inputs.request != '') && inputs.dispatch_two_builds_go == 'true'"
+if r2_dtb_copy=$(export R2_IF=$r2_dtb_base_if && yq_copy "$work/r2-dtb-base" ci-job-dispatch-two-builds.yaml \
+  '.jobs["dispatch-two-builds-same"].if = strenv(R2_IF)'); then
+  r2_dtb_copy=${r2_dtb_copy%/*}/ci.yaml
+  check "negative control: dispatch-two-builds-same with no replacement term fails it, naming that job" \
+    "$(r3_held "$(is "$(r2_missing_steps "$ci" dispatch-two-builds)" "")" "$(is "$(r2_missing_steps "$r2_dtb_copy" dispatch-two-builds)" "")")"
+else
+  check "yq_copy set dispatch-two-builds-same's if" false
+fi
+
+echo "case: the recorded dispatch_two_builds_go decides dispatch-two-builds-same, on job=dispatch-two-builds and on job=changes"
+# job=dispatch-two-builds over a record whose dispatch_two_builds_go is true, and over one where it
+# is false; job=changes with the verdict of dispatch_two_builds_go true, and false. Negative
+# controls: the copy that writes the step gate true whatever the record says, which fails the false
+# row of job=dispatch-two-builds; and dispatch-two-builds-same with its if: as it stands at the
+# base, which fails the true row of job=changes.
+r2_same() { "$1" "$2" --filters "$filters" --steps dispatch-two-builds "${@:3}" 2>&1 | grep '^job dispatch-two-builds-same=' || echo none; }
+r2_go_false=$(r2_record go-false "$r2_all_true"' | .changes.outputs.dispatch_two_builds_go = "false"')
+r2_replacement dispatch-two-builds
+r2_same_true=$(is "$(r2_same "$self_model" "$ci" "${r2_argv[@]}")" "job dispatch-two-builds-same=true")
+check "job=dispatch-two-builds, recorded true: it runs" "$r2_same_true"
+r2_replacement dispatch-two-builds "$r2_go_false"
+r2_same_false=$(is "$(r2_same "$self_model" "$ci" "${r2_argv[@]}")" "job dispatch-two-builds-same=false")
+check "job=dispatch-two-builds, recorded false: it does not" "$r2_same_false"
+check "negative control: the copy that writes the step gate true fails the false row" \
+  "$(r3_held "$r2_same_false" "$(is "$(r2_same "$(r2_scope_wrapped "$work/r2-go-written" $'dispatch_two_builds_go=true\n')" "$ci" "${r2_argv[@]}")" \
+    "job dispatch-two-builds-same=false")")"
+r2_changes_replacement
+r2_changes_true=$(is "$(r2_same "$self_model" "$ci" "${r2_argv[@]}" --verdicts true)" "job dispatch-two-builds-same=true")
+check "job=changes, the verdict true: it runs" "$r2_changes_true"
+check "job=changes, the verdict false: it does not" \
+  "$(is "$(r2_same "$self_model" "$ci" "${r2_argv[@]}" --verdicts true --verdict dispatch_two_builds_go=false)" "job dispatch-two-builds-same=false")"
+if [ -n "${r2_dtb_copy:-}" ]; then
+  check "negative control: dispatch-two-builds-same with no replacement term fails the true row" \
+    "$(r3_held "$r2_changes_true" "$(is "$(r2_same "$self_model" "$r2_dtb_copy" "${r2_argv[@]}" --verdicts true)" "job dispatch-two-builds-same=true")")"
+fi
+
+# The steps that read the group's base, each with its name, the job of ci.yaml that runs it, and
+# the env name it reads the base in.
+r2_shellcheck='Check every shell file the change adds or edits with ShellCheck at error severity'
+r2_contract="Check the daemon API contract: no numbered entry is added or renumbered, an entry and its fixture stay, and no file commits a number"
+r2_migrations='Check that no migration a database may have run is edited without its replaces line'
+r2_origin_main="Point origin/main at the commit this run's tree lands onto"
+r2_priority='Check this change against every approved or queued priority pull request'
+r2_checkout='Check out the merge base the negative control installs from'
+# r2_env_of <workflow> <caller> <step> <env name> <argument>...: the value that step reads in that
+# env name, through --caller --step-env; ERROR and the model's words when it cannot read it.
+r2_env_of() {
+  local out rc=0
+  out=$("$self_model" "$1" --filters "$filters" --caller "$2" --step-env "$3" "${@:5}" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] && r2_json_field "$out" "$4" || echo "ERROR ${out:0:200}"
+}
+
+echo "case: the recorded base reaches each step that reads the group's base, the record's base_sha where it checks the change, its event base in priority-conflicts"
+# A record whose base_sha (B) and event base (E) differ, on the replacement of the job that runs each
+# step: ShellCheck's BASE and DAEMON_API_CONTRACT_BASE (lint), both migration checks'
+# MIGRATION_BASE (envoy-go-build, text-checks), the fallback checkout's ref, read through the
+# model's evaluator (tool-fallback), all B; priority-conflicts' MERGE_GROUP_BASE, E. Negative
+# controls: each step, or its caller's with:, as it stands at the base (no replacement term, no
+# fallback), and a priority-conflicts that reads the record's base_sha.
+r2_replacement lint
+r2_lint_base=$(r2_env_of "$ci" lint "$r2_shellcheck" BASE "${r2_argv[@]}")
+check "ShellCheck's BASE is the record's base_sha${r2_lint_base:+ (got $r2_lint_base)}" "$(is "$r2_lint_base" "$r2_base")"
+r2_contract_base=$(r2_env_of "$ci" lint "$r2_contract" DAEMON_API_CONTRACT_BASE "${r2_argv[@]}")
+check "the daemon API contract check's DAEMON_API_CONTRACT_BASE is the record's base_sha${r2_contract_base:+ (got $r2_contract_base)}" \
+  "$(is "$r2_contract_base" "$r2_base")"
+r2_lint_base_copy=$(export R2_STEP=$r2_shellcheck R2_IF="\${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}" \
+  R2_BASE="\${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}" &&
+  yq_copy "$work/r2-shellcheck-base" ci-job-lint.yaml \
+    '(.jobs[].steps[] | select(.name == strenv(R2_STEP))) |= (.if = strenv(R2_IF) | .env.BASE = strenv(R2_BASE))') || r2_lint_base_copy=
+if [ -n "$r2_lint_base_copy" ]; then
+  check "negative control: ShellCheck's step as it stands at the base fails it" \
+    "$(r3_held "$(is "$r2_lint_base" "$r2_base")" "$(is "$(r2_env_of "${r2_lint_base_copy%/*}/ci.yaml" lint "$r2_shellcheck" BASE "${r2_argv[@]}")" "$r2_base")")"
+fi
+r2_contract_copy=$(export R2_STEP=$r2_contract R2_IF="github.event_name == 'pull_request' || github.event_name == 'merge_group'" &&
+  yq_copy "$work/r2-contract-base" ci-job-lint.yaml \
+    '(.jobs[].steps[] | select(.name == strenv(R2_STEP))) |= (.if = strenv(R2_IF) | del(.env))') || r2_contract_copy=
+if [ -n "$r2_contract_copy" ]; then
+  check "negative control: the contract step as it stands at the base fails it" \
+    "$(r3_held "$(is "$r2_contract_base" "$r2_base")" \
+      "$(is "$(r2_env_of "${r2_contract_copy%/*}/ci.yaml" lint "$r2_contract" DAEMON_API_CONTRACT_BASE "${r2_argv[@]}")" "$r2_base")")"
+fi
+for r2_entry in "envoy-go-build|$r2_migrations" "text-checks|$r2_origin_main"; do
+  r2_job=${r2_entry%%|*}
+  r2_replacement "$r2_job"
+  r2_got_base=$(r2_env_of "$ci" "$r2_job" "${r2_entry#*|}" MIGRATION_BASE "${r2_argv[@]}")
+  check "$r2_job's step \"${r2_entry#*|}\" reads MIGRATION_BASE, the record's base_sha${r2_got_base:+ (got $r2_got_base)}" \
+    "$(is "$r2_got_base" "$r2_base")"
+  if r2_copy=$(export R2_JOB=$r2_job && yq_copy "$work/r2-migration-$r2_job" ci.yaml \
+    '.jobs[strenv(R2_JOB)].with["migration-base"] = "${{ inputs.migration-base }}"'); then
+    check "negative control: $r2_job's with: as it stands at the base fails it" \
+      "$(r3_held "$(is "$r2_got_base" "$r2_base")" "$(is "$(r2_env_of "$r2_copy" "$r2_job" "${r2_entry#*|}" MIGRATION_BASE "${r2_argv[@]}")" "$r2_base")")"
+  else
+    check "yq_copy set $r2_job's migration-base" false
+  fi
+done
+r2_replacement tool-fallback
+r2_ref=$(r2_json_field "$(r2_eval "$self_model" with:tool-fallback "$r2_checkout" "$ci" --filters "$filters" "${r2_argv[@]}")" ref)
+check "the fallback checkout's ref is the record's base_sha${r2_ref:+ (got $r2_ref)}" "$(is "$r2_ref" "$r2_base")"
+if r2_copy=$(export R2_STEP=$r2_checkout R2_REF="\${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}" &&
+  yq_copy "$work/r2-checkout-base" ci-job-tool-fallback.yaml \
+    '(.jobs[].steps[] | select(.name == strenv(R2_STEP)) | .with.ref) = strenv(R2_REF)'); then
+  check "negative control: the checkout's ref as it stands at the base fails it" \
+    "$(r3_held "$(is "$r2_ref" "$r2_base")" "$(is "$(r2_json_field "$(r2_eval "$self_model" with:tool-fallback "$r2_checkout" "${r2_copy%/*}/ci.yaml" \
+      --filters "$filters" "${r2_argv[@]}")" ref)" "$r2_base")")"
+else
+  check "yq_copy set the checkout's ref" false
+fi
+r2_replacement priority-conflicts
+r2_priority_of() { r2_json_field "$(r2_eval "$self_model" inline:priority-conflicts "$r2_priority" "$1" --filters "$filters" "${@:2}")" MERGE_GROUP_BASE; }
+r2_priority_base=$(r2_priority_of "$ci" "${r2_argv[@]}")
+r2_priority_held=$(is "$r2_priority_base" "$r2_event_base")
+check "priority-conflicts reads MERGE_GROUP_BASE, the record's event base${r2_priority_base:+ (got $r2_priority_base)}" "$r2_priority_held"
+if r2_copy=$(yq_copy "$work/r2-priority-none" ci.yaml 'del(.jobs["priority-conflicts"].env.MERGE_GROUP_BASE)
+  | del(.jobs["priority-conflicts"].steps[].env.MERGE_GROUP_BASE)'); then
+  check "negative control: a priority-conflicts with no MERGE_GROUP_BASE fails it" \
+    "$(r3_held "$r2_priority_held" "$(is "$(r2_priority_of "$r2_copy" "${r2_argv[@]}")" "$r2_event_base")")"
+fi
+if r2_copy=$(export R2_STEP=$r2_priority && yq_copy "$work/r2-priority-base-sha" ci.yaml 'del(.jobs["priority-conflicts"].env.MERGE_GROUP_BASE)
+  | (.jobs["priority-conflicts"].steps[] | select(.name == strenv(R2_STEP)) | .env.MERGE_GROUP_BASE) = "${{ needs.changes.outputs.merge_group_base }}"'); then
+  check "negative control: a priority-conflicts that reads the record's base_sha fails it" \
+    "$(r3_held "$r2_priority_held" "$(is "$(r2_priority_of "$r2_copy" "${r2_argv[@]}")" "$r2_event_base")")"
+fi
+# The same bases on a job=changes replacement, whose lint and priority-conflicts run as a merge
+# group's do.
+r2_changes_replacement
+check "job=changes: ShellCheck's BASE is the record's base_sha" \
+  "$(is "$(r2_env_of "$ci" lint "$r2_shellcheck" BASE "${r2_argv[@]}" --verdicts true)" "$r2_base")"
+check "job=changes: priority-conflicts' MERGE_GROUP_BASE is the record's event base" \
+  "$(is "$(r2_priority_of "$ci" "${r2_argv[@]}" --verdicts true)" "$r2_event_base")"
+
+echo "case: with no replacement, each of those steps reads what it reads today (the empty default)"
+# A merge group (its event base E), a pull request (its base), and an ordinary request of each job,
+# whose merge-group base is the empty default: ShellCheck's BASE the event's base; the contract
+# check, the migration checks and priority-conflicts handed no recorded base; the checkout's ref the
+# event's base, the pull request's base, or the run's commit on a request.
+check "a merge group: ShellCheck's BASE is its base_sha" \
+  "$(is "$(r2_env_of "$ci" lint "$r2_shellcheck" BASE --event merge_group --base "$r2_event_base")" "$r2_event_base")"
+check "a pull request: ShellCheck's BASE is its base" \
+  "$(is "$(r2_env_of "$ci" lint "$r2_shellcheck" BASE --event pull_request --pull-base "$r2_event_base")" "$r2_event_base")"
+check "a merge group: DAEMON_API_CONTRACT_BASE is empty, so the check reads the event" \
+  "$(is "$(r2_env_of "$ci" lint "$r2_contract" DAEMON_API_CONTRACT_BASE --event merge_group --base "$r2_event_base")" "")"
+for r2_entry in "envoy-go-build|$r2_migrations" "text-checks|$r2_origin_main"; do
+  check "a merge group: ${r2_entry%%|*}'s MIGRATION_BASE is empty" \
+    "$(is "$(r2_env_of "$ci" "${r2_entry%%|*}" "${r2_entry#*|}" MIGRATION_BASE --event merge_group --base "$r2_event_base")" "")"
+  check "a request of ${r2_entry%%|*}: MIGRATION_BASE is empty" \
+    "$(is "$(r2_env_of "$ci" "${r2_entry%%|*}" "${r2_entry#*|}" MIGRATION_BASE --event workflow_dispatch --ref refs/heads/feature --input "job=${r2_entry%%|*}")" "")"
+done
+check "a merge group: priority-conflicts' MERGE_GROUP_BASE is empty" \
+  "$(is "$(r2_priority_of "$ci" --event merge_group --base "$r2_event_base")" "")"
+check "a merge group: the checkout's ref is its base_sha" \
+  "$(is "$(r2_json_field "$(r2_eval "$self_model" with:tool-fallback "$r2_checkout" "$ci" --filters "$filters" --event merge_group --base "$r2_event_base")" ref)" "$r2_event_base")"
+check "a pull request: the checkout's ref is its base" \
+  "$(is "$(r2_json_field "$(r2_eval "$self_model" with:tool-fallback "$r2_checkout" "$ci" --filters "$filters" --event pull_request --pull-base "$r2_event_base")" ref)" "$r2_event_base")"
+check "a request of tool-fallback: the checkout's ref is the run's commit" \
+  "$(is "$(r2_json_field "$(r2_eval "$self_model" with:tool-fallback "$r2_checkout" "$ci" --filters "$filters" --event workflow_dispatch \
+    --ref refs/heads/feature --sha "$r2_head" --input job=tool-fallback)" ref)" "$r2_head")"
+
+echo "case: a replacement's run name is CI replacement: run <id>, work <job>, attempt <n>, head <sha>"
+# Word for word as INFRA-7845 writes it (its plan, "The run name, the key and the input attempt"),
+# first in the expression, so it is the replacement's though it names job; a request keeps
+# INFRA-7843's run name and a pull request none. Negative control: ci.yaml's run-name as it stands
+# at the base, which titles a replacement as a request.
+r2_title() {
+  run_name_of "$1" --event workflow_dispatch --ref "refs/heads/$r2_branch" --sha "$r2_head" \
+    --input "job=$2" --input replaces-run=47251097814 --input "attempt=$3"
+}
+r2_titled=$(is "$(r2_title "$ci" test 1)" "CI replacement: run 47251097814, work test, attempt 1, head $r2_head")
+check "job=test, attempt 1" "$r2_titled"
+check "job=changes, attempt 2" \
+  "$(is "$(r2_title "$ci" changes 2)" "CI replacement: run 47251097814, work changes, attempt 2, head $r2_head")"
+check "a request keeps INFRA-7843's run name" \
+  "$(is "$(run_name_of "$ci" --event workflow_dispatch --ref refs/heads/feature --input job=test --input pull-request=7154 \
+    --input head-sha="$pr_head" --input issue=INFRA-7843 --input check=c-test-at-head)" \
+    "CI request job=test pull-request=7154 head-sha=$pr_head issue=INFRA-7843 check=c-test-at-head")"
+check "a pull request keeps none" "$(is "$(run_name_of "$ci" --event pull_request)" "")"
+r2_base_title="\${{ github.event_name == 'workflow_dispatch' && inputs.job && format('CI request job={0} pull-request={1} head-sha={2} issue={3} check={4}', inputs.job, inputs.pull-request, inputs.head-sha, inputs.issue, inputs.check) || '' }}"
+if r2_copy=$(export R2_TITLE=$r2_base_title && yq_copy "$work/r2-title-base" ci.yaml '.["run-name"] = strenv(R2_TITLE)'); then
+  check "negative control: the run-name as it stands at the base fails it" "$(r3_held "$r2_titled" "$(is "$(r2_title "$r2_copy" test 1)" \
+    "CI replacement: run 47251097814, work test, attempt 1, head $r2_head")")"
+else
+  check "yq_copy set the base's run-name" false
+fi
+
+echo "case: a replacement's group is its own run id, and two replacements with the same inputs have two groups"
+# Two replacements of test with the same inputs, and one of attempt 2, each never cancelling.
+# Negative control: a copy without the request's arm of the group (r3-no-request-arm, above), whose
+# replacements key on their branch.
+r2_group() {
+  concurrency_of "$1" --event workflow_dispatch --ref "refs/heads/$r2_branch" --sha "$r2_head" --run-id "$2" \
+    --input job=test --input replaces-run=47251097814 --input "attempt=$3"
+}
+# r2_groups_held <workflow>: the three groups each hold their own run id, differ, and never cancel.
+r2_groups_held() {
+  local one two three
+  one=$(r2_group "$1" 47600000311 1)
+  two=$(r2_group "$1" 47600000312 1)
+  three=$(r2_group "$1" 47600000313 2)
+  r3_all "$(contains "$(field_of "$one" group)" '47600000311')" "$(contains "$(field_of "$two" group)" '47600000312')" \
+    "$(contains "$(field_of "$three" group)" '47600000313')" "$([ "$(field_of "$one" group)" != "$(field_of "$two" group)" ] && echo true || echo false)" \
+    "$(is "$(field_of "$one" cancel-in-progress)|$(field_of "$two" cancel-in-progress)|$(field_of "$three" cancel-in-progress)" "false|false|false")"
+}
+r2_groups=$(r2_groups_held "$ci")
+check "each replacement's group holds its own run id, the two with one set of inputs have two groups, and none cancels" "$r2_groups"
+if [ -f "$work/r3-no-request-arm/.github/workflows/ci.yaml" ]; then
+  check "negative control: the copy without the request's arm fails it" \
+    "$(r3_held "$r2_groups" "$(r2_groups_held "$work/r3-no-request-arm/.github/workflows/ci.yaml")")"
+fi
+
+echo "case: the merge-base step is skipped on an accepted replacement, and still runs on a pull request and on an ordinary dispatch"
+# Decision 7: a merge base with main is the wrong base for a replacement, which uses the record's
+# base_sha. It runs on a pull request and on the release comparison of a branch, the dispatch that
+# measures its change, as today. Negative control: the step's if: as it stands at the base, which
+# runs it on a job=changes replacement.
+r2_base_step="Find the commit this run's change is measured against"
+r2_step_if() { "$self_model" "$1" --filters "$filters" --step-if "$r2_base_step" "${@:2}" 2>&1 || true; }
+r2_changes_replacement
+r2_skips=$(is "$(r2_step_if "$ci" "${r2_argv[@]}")" false)
+check "a job=changes replacement skips it" "$r2_skips"
+r2_changes_argv=("${r2_argv[@]}")
+r2_replacement test
+check "a job=test replacement skips it" "$(is "$(r2_step_if "$ci" "${r2_argv[@]}")" false)"
+check "a pull request runs it" "$(is "$(r2_step_if "$ci" --event pull_request)" true)"
+check "the release comparison of a branch runs it" \
+  "$(is "$(r2_step_if "$ci" --event workflow_dispatch --ref refs/heads/feature --input two-builds-previous="$old")" true)"
+r2_base_if="\${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs) }}"
+if r2_copy=$(export R2_STEP=$r2_base_step R2_IF=$r2_base_if && yq_copy "$work/r2-base-step" ci.yaml \
+  '(.jobs.changes.steps[] | select(.name == strenv(R2_STEP)) | .if) = strenv(R2_IF)'); then
+  check "negative control: the step's if: as it stands at the base fails it" \
+    "$(r3_held "$r2_skips" "$(is "$(r2_step_if "$r2_copy" "${r2_changes_argv[@]}")" false)")"
+else
+  check "yq_copy set the merge-base step's if" false
+fi
+
 summary "ci.yaml's router outputs, jobs, run-name, concurrency, statement step, filter generation, step limits and step gates"

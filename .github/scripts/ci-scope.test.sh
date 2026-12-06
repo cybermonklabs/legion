@@ -942,4 +942,170 @@ check "a selector that reads the commit's pull requests without --paginate fails
   "$(is "$(out refusal)" "the read of the open pull requests whose head is commit $pr_tip failed")"
 QUIET=''
 
+# The two functions of ci-job-graph.jq the replacement selector reads (plan of INFRA-7844, D2 "What
+# an accepted job=<J> writes" and "What it accepts"), which T3 adds: consumers($job), every job
+# whose `needs:` names the job or a consumer, or whose entry of the producers file does, until
+# nothing is added, without ci-ok; and work_of($name), the top-level job id J of ci.yaml whose name
+# is the name or of which the name starts with `J / `, null for a name of no such job. What each
+# should give is read here: a walk of the edges edges_of_workflow lists, and names written here.
+# graph_of <scripts dir> <workflow> <producers or ''> <program> [<jq argument>]...: the program,
+# compact, over {workflow, producers} with that directory's ci-job-graph.jq included; ERROR and
+# jq's words when it fails.
+graph_of() {
+  local producers_json='{}' result
+  [ -z "$3" ] || producers_json=$(yq -o=json '.' "$3")
+  if ! result=$(jq -c -n -L "$1" --argjson workflow "$(yq -o=json '.' "$2")" --argjson producers "$producers_json" \
+    "${@:5}" "include \"ci-job-graph\"; {workflow: \$workflow, producers: \$producers} | $4" 2>&1); then
+    result="ERROR $result"
+  fi
+  printf '%s' "$result"
+}
+# all_held <on the real file> <on the copy>: the case passes on the file and fails on the copy.
+all_held() { [ "$1" = true ] && [ "$2" = false ] && echo true || echo false; }
+# consumers_walk <workflow> <producers or ''>: {each job of the workflow: its consumers, sorted} as
+# compact JSON, walked here over edges_of_workflow's lines, ci-ok aside.
+consumers_walk() {
+  edges_of_workflow "$1" "$2" | python3 -c '
+import json, sys
+edges = [line.split() for line in sys.stdin.read().splitlines() if line != "end"]
+jobs = {job for job, _ in edges} | {need for _, need in edges}
+result = {}
+for start in sorted(jobs):
+    found, grown = {start}, True
+    while grown:
+        grown = False
+        for job, need in edges:
+            if need in found and job not in found and job != "ci-ok":
+                found.add(job)
+                grown = True
+    result[start] = sorted(found - {start})
+print(json.dumps(result, separators=(",", ":"), sort_keys=True))'
+}
+# appended <dir> <file> <text>: a directory of links to every file of this one, but <file>, a copy
+# that ends with <text>; echoes the directory. A jq definition appended to ci-job-graph.jq shadows
+# the one of that name before it for a program that includes the library.
+appended() {
+  local dir=$1 file=$2 entry
+  mkdir -p "$dir"
+  for entry in "$script_dir"/*; do
+    [ "${entry##*/}" = "$file" ] || ln -s "$entry" "$dir/${entry##*/}"
+  done
+  cp "$script_dir/$file" "$dir/$file"
+  printf '\n%s\n' "$3" >> "$dir/$file"
+  echo "$dir"
+}
+# The copies: consumers that reads `needs:` alone; consumers that keeps ci-ok; work_of that takes
+# the text before the first ` / ` as the job; and work_of that takes the first job id the name
+# starts with, ` / ` or not.
+consumers_needs_only=$(appended "$work/graph-consumers-needs-only" ci-job-graph.jq 'def consumers($job):
+  . as $g
+  | def grow: . as $m | (. + [$g.workflow.jobs | to_entries[] | select(.key != "ci-ok")
+      | select([(.value.needs // []) | if type == "string" then . else .[] end] | any(.[]; IN($m[]))) | .key]) | unique;
+    [$job] | until(grow == .; grow) | . - [$job];')
+consumers_with_ci_ok=$(appended "$work/graph-consumers-ci-ok" ci-job-graph.jq 'def consumers($job):
+  . as $g
+  | def grow: . as $m | (. + [$g.workflow.jobs | to_entries[]
+      | select(([(.value.needs // []) | if type == "string" then . else .[] end]
+          + [($g.producers // {})[.key] // [] | if type == "string" then . else .[] end]) | any(.[]; IN($m[]))) | .key]) | unique;
+    [$job] | until(grow == .; grow) | . - [$job];')
+work_of_split=$(appended "$work/graph-work-split" ci-job-graph.jq 'def work_of($name): $name | split(" / ")[0];')
+work_of_prefix=$(appended "$work/graph-work-prefix" ci-job-graph.jq \
+  'def work_of($name): first(.workflow.jobs | keys[] | select(. as $j | $name | startswith($j))) // null;')
+
+echo "case: consumers(ci-images) is [tool-fallback, tool-fallback-arm] on both graphs, and never holds ci-ok"
+# ci.yaml, whose fallbacks need ci-images, and the copy with no needs edge from them and the
+# producers file naming ci-images (no_needs, fallback-producers.yaml, above). ci-ok needs every job.
+# Negative controls: the consumers copy that reads needs: alone, which finds none on the second
+# graph, and the copy that keeps ci-ok.
+# fallback_consumers <scripts dir>: consumers(ci-images) on both graphs, joined by `|`.
+fallback_consumers() {
+  printf '%s|%s' "$(graph_of "$1" "$ci" "$PRODUCERS" 'consumers("ci-images") | sort')" \
+    "$(graph_of "$1" "$no_needs" "$work/fallback-producers.yaml" 'consumers("ci-images") | sort')"
+}
+fallbacks='["tool-fallback","tool-fallback-arm"]'
+got_consumers=$(fallback_consumers "$script_dir")
+consumers_held=$(is "$got_consumers" "$fallbacks|$fallbacks")
+check "ci.yaml, and the copy with the producers file alone, each give [tool-fallback, tool-fallback-arm]${got_consumers:+ (got $got_consumers)}" \
+  "$consumers_held"
+check "the harness's own walk gives the same on both graphs" \
+  "$(is "$(consumers_walk "$ci" "$PRODUCERS" | jq -c '.["ci-images"]')|$(consumers_walk "$no_needs" "$work/fallback-producers.yaml" | jq -c '.["ci-images"]')" "$fallbacks|$fallbacks")"
+check "negative control: the consumers copy that reads needs: alone fails it" \
+  "$(all_held "$consumers_held" "$(is "$(fallback_consumers "$consumers_needs_only")" "$fallbacks|$fallbacks")")"
+check "negative control: the consumers copy that keeps ci-ok fails it" \
+  "$(all_held "$consumers_held" "$(is "$(fallback_consumers "$consumers_with_ci_ok")" "$fallbacks|$fallbacks")")"
+
+echo "case: consumers of every job of ci.yaml is the harness's walk of needs: and the producers file, and never holds ci-ok"
+# An inventory over every job, on both graphs. Negative control: the copy that keeps ci-ok, which
+# every job's consumers then hold.
+every_consumers() {
+  graph_of "$1" "$2" "$3" '. as $g | [$g.workflow.jobs | keys[] | . as $j | {key: $j, value: ($g | consumers($j) | sort)}] | from_entries'
+}
+consumers_differ() {
+  python3 -c '
+import json, sys
+try:
+    got = json.loads(sys.argv[1])
+except ValueError:
+    print(f"unread: {sys.argv[1][:200]}")
+    sys.exit()
+want = json.loads(sys.argv[2])
+bad = [f"{job}: got {got.get(job, None)}, want {want.get(job, [])}" for job in sorted(set(got) | set(want))
+       if got.get(job) != want.get(job, [])]
+bad += [f"{job} holds ci-ok" for job, members in got.items() if "ci-ok" in members]
+print("; ".join(bad))' "$1" "$2" || echo "the comparison failed"
+}
+differ_ci=$(consumers_differ "$(every_consumers "$script_dir" "$ci" "$PRODUCERS")" "$(consumers_walk "$ci" "$PRODUCERS")")
+differ_copy=$(consumers_differ "$(every_consumers "$script_dir" "$no_needs" "$work/fallback-producers.yaml")" \
+  "$(consumers_walk "$no_needs" "$work/fallback-producers.yaml")")
+check "every job of ci.yaml${differ_ci:+ (but: $differ_ci)}" "$(is "$differ_ci" "")"
+check "every job of the copy with the producers file alone${differ_copy:+ (but: $differ_copy)}" "$(is "$differ_copy" "")"
+check "negative control: the consumers copy that keeps ci-ok fails it" \
+  "$(all_held "$(is "$differ_ci" "")" "$(is "$(consumers_differ "$(every_consumers "$consumers_with_ci_ok" "$ci" "$PRODUCERS")" \
+    "$(consumers_walk "$ci" "$PRODUCERS")")" "")")"
+
+echo "case: work_of names the top-level job a name is, or the caller a called job's name starts with"
+# The names as GitHub lists them (run 47251097814's and 46755306161's jobs): a job of ci.yaml by its
+# id, a job of a called workflow as `<caller> / <name>`, a matrix leg with its values. A name whose
+# first word is a job id that another id starts with names that one alone, and a name of no job of
+# ci.yaml is null. Negative controls: the copy that takes the text before ` / ` as the job, which
+# reads shard as a job, and the copy that takes the first job id the name starts with, which reads
+# dispatch-browser-pr's shard as dispatch-browser's.
+work_rows=(
+  "changes=changes" "lint=lint" "lint / lint=lint" "test / test=test" "test / tooling-checks=test"
+  "dispatch-browser / shard (3)=dispatch-browser" "dispatch-browser / alone (webkit-alone)=dispatch-browser"
+  "dispatch-browser-pr / shard (1)=dispatch-browser-pr" "dispatch-browser=dispatch-browser"
+  "envoy-go-race-api / envoy-go-race-api (leg 1)=envoy-go-race-api" "envoy-go-race / envoy-go-race (leg 2)=envoy-go-race"
+  "tool-fallback-arm=tool-fallback-arm" "shard=null" "shard (3)=null" "no-such-job / x=null" "dispatch-browser/shard=null"
+)
+# work_bad <scripts dir>: the rows work_of gets wrong, `name: got g, want w`, joined by `; `.
+work_bad() {
+  local row name want got bad=''
+  for row in "${work_rows[@]}"; do
+    name=${row%=*}
+    want=${row##*=}
+    got=$(graph_of "$1" "$ci" "$PRODUCERS" 'work_of($name) // "null"' --arg name "$name")
+    got=$(jq -r . <<<"$got" 2>/dev/null || printf '%s' "$got")
+    [ "$got" = "$want" ] || bad+="$name: got $got, want $want; "
+  done
+  printf '%s' "$bad"
+}
+work_rows_bad=$(work_bad "$script_dir")
+check "each of the ${#work_rows[@]} names${work_rows_bad:+ (but: $work_rows_bad)}" "$(is "$work_rows_bad" "")"
+check "negative control: the copy that takes the text before / as the job fails it" \
+  "$(all_held "$(is "$work_rows_bad" "")" "$(is "$(work_bad "$work_of_split")" "")")"
+check "negative control: the copy that takes the first job id the name starts with fails it" \
+  "$(all_held "$(is "$work_rows_bad" "")" "$(is "$(work_bad "$work_of_prefix")" "")")"
+
+echo "case: work_of of every job id of ci.yaml, and of a job of the workflow it calls, is that job"
+# An inventory over every job id J: work_of(J) and work_of("J / x") are J. Negative control: the
+# copy that takes the first job id the name starts with.
+every_work() {
+  graph_of "$1" "$ci" "$PRODUCERS" '. as $g | [$g.workflow.jobs | keys[] | . as $j
+    | select(($g | work_of($j)) != $j or ($g | work_of("\($j) / x")) != $j)] | join(" ")'
+}
+every_work_bad=$(every_work "$script_dir")
+check "every job id of ci.yaml${every_work_bad:+ (but: $every_work_bad)}" "$(is "$every_work_bad" '""')"
+check "negative control: the copy that takes the first job id the name starts with fails it" \
+  "$(all_held "$(is "$every_work_bad" '""')" "$(is "$(every_work "$work_of_prefix")" '""')")"
+
 summary "the scope step's selector"

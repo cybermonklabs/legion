@@ -1,1 +1,7 @@
-{ "test / test": "outside", "lint / lint": "success", "changes": "success" }
+{
+  "test / test": "outside",
+  "lint / lint": "success",
+  "changes": "success",
+  "test / tooling-checks": "failure",
+  "lint / private-names": "success"
+}

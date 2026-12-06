@@ -58,16 +58,18 @@ Biome check requires; formatting changes no value.
 ## Hand-made
 
 - `zip-15805860071/merge-group-work.json`: the plan's `merge-group-work.json`, the record of
-  INFRA-7845's plan, section "The record": `{"base_sha", "head_sha", "changes": {"result",
-  "outputs"}}`. It lies in `zip-15805860071/` because the stand-in `gh` answers the zip of artifact
-  15805860071, the one `artifacts-one.json` renames, with the files of that directory. Its values
-  are run 47251097814's: `base_sha` is `6fe28d84…`, the `CI_FILTERS_BASE` its `changes` log prints
-  and the base its `head_branch` names; `head_sha` is the run's; `changes.result` is `success`, the
-  conclusion of its `changes` job in `jobs-47251097814.json`. The API returns no job's outputs, so
-  `changes.outputs` is what `ci_router_outputs.py` (at `4c4b5987`, before this branch changed it)
-  computes over `ci.yaml` at the run's commit with the paths-filter step's own outputs from that
-  run's `changes` log, the `FILTER` value (`toJSON(steps.filter.outputs)`) its lane-verdicts step
-  prints:
+  INFRA-7845's plan, section "The record", with the field decision 9 of this issue's plan adds:
+  `{"base_sha", "event_base_sha", "head_sha", "changes": {"result", "outputs"}}`. It lies in
+  `zip-15805860071/` because the stand-in `gh` answers the zip of artifact 15805860071, the one
+  `artifacts-one.json` renames, with the files of that directory. Its values are run 47251097814's:
+  `base_sha` is `6fe28d84…`, the `CI_FILTERS_BASE` its `changes` log prints and the base its
+  `head_branch` names; `event_base_sha` is the same commit, the event's `merge_group.base_sha`,
+  since the two are equal until INFRA-6699 lands; `head_sha` is the run's; `changes.result` is
+  `success`, the conclusion of its `changes` job in `jobs-47251097814.json`. The API returns no
+  job's outputs, so `changes.outputs` is what `ci_router_outputs.py` (at `4c4b5987`, before this
+  branch changed it) computes over `ci.yaml` at the run's commit with the paths-filter step's own
+  outputs from that run's `changes` log, the `FILTER` value (`toJSON(steps.filter.outputs)`) its
+  lane-verdicts step prints:
 
   ```bash
   gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/144766717418/logs > changes.log
@@ -90,11 +92,26 @@ Biome check requires; formatting changes no value.
   exactly those 55 outputs, and wrote the record with `json.dumps(record, indent=2)`. T3 step 6
   replaces this file with the record INFRA-7845's writer produces (its case `work: WK5`).
 
+  `event_base_sha` was added by hand, on 2026-12-06, as the line after `base_sha`, with the value
+  of `base_sha`. Every other record a case needs (another base, event base or head, a
+  `changes.result` that is not `success`, every flag `true`, a record that is no JSON, a zip
+  without the file) the case builds in its own temporary directory from this one: an artifacts
+  list copied from `artifacts-one.json` and a `zip-15805860071/` directory beside it, which the
+  stand-in `gh` answers as it answers this directory. So no such variant is a file here.
+
 - `classes-47251097814.json` and `classes-46755306161.json`: maps for `ci_router_outputs.py
-  --classifier`, the stand-in classifier's answers. They follow INFRA-7845's plan, "Proof on the
-  real surface": on run 47251097814 `test / test` gives `outside`, on run 46755306161
-  `dispatch-browser / shard (3)` gives `outside`; `lint / lint` and `changes` are classed `success`,
-  their conclusions in `jobs-47251097814.json`.
+  --classifier` and for `ci-replacement.test.sh`, the stand-in classifier's answers. They follow
+  INFRA-7845's plan, "Proof on the real surface": on run 47251097814 `test / test` gives
+  `outside`, on run 46755306161 `dispatch-browser / shard (3)` gives `outside`. Each map classes
+  every job of each work the cases name, since a selector may class each job of a work and a job
+  the map leaves out makes the stand-in exit 1. On run 47251097814 those are the jobs of `test`,
+  `lint` and `changes`: `lint / lint`, `lint / private-names` and `changes` are classed `success`,
+  their conclusions in `jobs-47251097814.json`, and `test / tooling-checks`, which that file gives
+  `skipped`, `failure`, the answer of `classify` for a skipped job (its row CL3). On run
+  46755306161 they are the jobs of `dispatch-browser`: every one that `jobs-46755306161.json` gives
+  `success` is classed `success`, and `dispatch-browser / merge`, which failed after the lost shard
+  alone, `outside`, as INFRA-7845's plan classes it (its row CL9b, from that very job). Both were
+  completed by hand on 2026-12-06 from those two files.
 
 - `history/`: no file. The case of a cancelled `changes` (plan, Trace, "when `changes` was
   cancelled") builds the commits B, H1 and H2 in a temporary repository itself and hands it to

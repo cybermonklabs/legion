@@ -1101,4 +1101,70 @@ ci_ok=$script_dir/ci-ok.sh
 check "negative control: a ci-ok.sh that passes the skip run whatever that run's ci-ok says passes it" \
   "$( [ "$skip_refused" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
 
+# The queue's replacement run (plan of INFRA-7844, D2 "The replacement's own verdict"): ci-ok.sh
+# judges a job=<J> replacement in request mode, as a request, and a job=changes replacement as a
+# merge group of its outputs, the jobs that run only on a pull request unselected. The outputs are
+# those its scope step writes (ci-replacement.test.sh holds them): for job=test, requested_jobs,
+# the recorded matched_filters, merge_group_base and the flags the record gives true; for
+# job=changes, the outputs a merge group of the record's range computes, beside merge_group_base.
+# The record is run 47251097814's (testdata/ci-replacement/zip-15805860071/merge-group-work.json).
+replacement_record=$(cat "$script_dir/testdata/ci-replacement/zip-15805860071/merge-group-work.json")
+replacement_test=$(jq -c '{requested_jobs: "[\"test\"]", matched_filters: .changes.outputs.matched_filters,
+  merge_group_base: .base_sha, test: "true", go_notices: "true", dispatch_two_builds_go: "true"}' <<<"$replacement_record")
+replacement_changes=$(jq -c --argjson record "$replacement_record" '. + {matched_filters: $record.changes.outputs.matched_filters,
+  merge_group_base: $record.base_sha, ref_is_main: "false"}' <<<"$main_outputs")
+
+echo "case: a job=test replacement whose test succeeded passes in request mode"
+# Negative control: the copy of ci-ok.sh that reads no request, which fails the replacement on the
+# skip of lint, a job that runs on every change.
+run_request "$(dispatch_needs success "$replacement_test" test=success)"
+replacement_passes=$( [ "$status" -eq 0 ] && echo true || echo false)
+check "passes" "$replacement_passes"
+check "prints test as requested" "$(contains "$out" '^test: success (requested)$')"
+check "says the request ran test, and that no other job started" \
+  "$(contains "$out" '^the request of test ran test, and no other job started$')"
+control no-request-replacement ci-ok.sh "$request_mode" '| false as $request'
+run_request "$(dispatch_needs success "$replacement_test" test=success)"
+check "negative control: a copy of ci-ok.sh that reads no request fails it" \
+  "$( [ "$replacement_passes" = true ] && [ "$status" -eq 1 ] && echo true || echo false)"
+ci_ok=$script_dir/ci-ok.sh
+
+echo "case: a job=test replacement whose test failed fails, naming test"
+# Negative control: the copy of ci-ok.sh that logs a requested job's error, which passes it.
+run_request "$(dispatch_needs success "$replacement_test" test=failure)"
+replacement_fails=$( [ "$status" -eq 1 ] && [ "$(contains "$out" '^::error::test ended failure')" = true ] && echo true || echo false)
+check "fails, naming test" "$replacement_fails"
+control logs-requested-replacement ci-ok.sh "$requested_error" '["info", "\($job) ended \($result), but the request named it'
+run_request "$(dispatch_needs success "$replacement_test" test=failure)"
+check "negative control: a copy of ci-ok.sh that logs a requested job's error passes it" \
+  "$( [ "$replacement_fails" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
+ci_ok=$script_dir/ci-ok.sh
+
+echo "case: a job=changes replacement is judged as a merge group of its outputs"
+# Every job its outputs select succeeded and the two that run only on a pull request, selected by
+# their outputs, were skipped: it passes with today's pass line, the pull-request-only jobs read as
+# unselected. One selected job skipped fails it, naming that job. Negative control: the copy of
+# ci-ok.sh that reads a request off the event, which judges the replacement as a request that
+# named nothing.
+run_request "$(dispatch_needs success "$replacement_changes" "${main_results[@]}")"
+changes_replacement_passes=$( [ "$status" -eq 0 ] && echo true || echo false)
+check "passes" "$changes_replacement_passes"
+check "with today's pass line" "$(contains "$out" "$today_pass")"
+for job in $(jq -r '.[]' <<<"$(jq -c .pull_request_only <<<"$real_classes")"); do
+  check "reads $job, which runs only on a pull request, as unselected" \
+    "$(contains "$out" "^$job: skipped (not selected: it runs only on pull_request, and this run is workflow_dispatch)\$")"
+done
+typecheck_skipped=()
+for result in "${main_results[@]}"; do
+  [ "$result" = typecheck=success ] && typecheck_skipped+=(typecheck=skipped) || typecheck_skipped+=("$result")
+done
+run_request "$(dispatch_needs success "$replacement_changes" "${typecheck_skipped[@]}")"
+check "a selected job skipped fails it, naming that job" \
+  "$(is "$status|$(contains "$out" '^::error::typecheck ended skipped')" "1|true")"
+control event-mode-replacement ci-ok.sh "$request_mode" '| ($event == "workflow_dispatch") as $request'
+run_request "$(dispatch_needs success "$replacement_changes" "${main_results[@]}")"
+check "negative control: a copy of ci-ok.sh that reads a request off the event fails it" \
+  "$( [ "$changes_replacement_passes" = true ] && [ "$status" -eq 1 ] && echo true || echo false)"
+ci_ok=$script_dir/ci-ok.sh
+
 summary "ci-ok.sh fails unless every job changes selected succeeded"
