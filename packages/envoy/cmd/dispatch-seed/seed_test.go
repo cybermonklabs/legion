@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -32,7 +33,12 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
+func TestMain(m *testing.M) {
+	if os.Getenv(seedBudgetChildEnv) != "" {
+		os.Exit(seedBudgetChild())
+	}
+	os.Exit(cmdtest.Run(func() int { return storetest.MainEager(m) }))
+}
 
 // seedAtOnce seeds each of databases at scale at once, a goroutine each, and answers each run.
 // Each database is its test's own (storetest.Open) and each render its own block ids

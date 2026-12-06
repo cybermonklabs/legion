@@ -1454,6 +1454,15 @@ A binary is a copy where that variable names another process that holds a slot f
 A variable left over from a binary that ended, or a pid the system gave another process, holds no lock, so it exempts nothing.
 A copy writes `testdb: a copy of pid <p>, which holds slots on <host:port>: taking none`.
 
+`testdb.TakeProcessSlot(ctx, adminURL)` takes exactly one slot for a process with no tests or registered testing flags.
+It uses the same server identity, directory, gate, kernel leases and copy rules as `TakeSlots`, keeps the slot until process exit, and returns the first result on repeated calls.
+Its discovery connection, settings read and slot wait use the caller's context rather than the test binary's deadline.
+Cancellation releases the partial take and gate, with an error naming the connection budget, requested slots and slots free at cancellation.
+`dispatch-seed`'s template and clone steps call it before their database work when `DISPATCH_TEST_DATABASE_URL` names the same Postgres server, comparing the servers' system identifiers rather than URL spelling.
+The entire step shares the reservation, including the migrated-template hold and the seed's pools; the wait spends the existing step bound, and a failure names the shape, step and budget wait without credentials.
+Private-server runs with the variable unset or naming another server take no slot.
+The template seed's shared pool (2), rooms (4), room appends (8), compaction (2) and horizon (2), plus both held template connections, fit one `SlotConnections` (20) slot.
+
 The budget does not count the broker's test binaries (`internal/cipher/...`, `BROKER_TEST_DATABASE_URL`), which take no slot, `loadtest` and, in a pod, the daemon's tests on `legion-testpg` (`LEGION_TEST_PG_DSN`), or the Dispatch server that `packages/envoy-client`'s `dispatch-stack.ts` starts.
 `testlimits.ServerConnections` stays the size every test server is started at: the largest binary's need at production's pool sizes.
 

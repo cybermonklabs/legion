@@ -1626,7 +1626,12 @@ A step past a bound prints its line, then `shape-seed: <shape> <step> over its b
 `DISPATCH_SEED_BOUND_SCALE` multiplies every bound; only a test sets it, to prove that a step past its bound fails, and the line then carries `bound_scale`.
 
 `connectServer` (`cmd/dispatch-seed/template.go`) opens each step's connection to the server's `postgres` database, on which the step takes its locks and runs its create, alter and drop statements.
-It is the one place the two steps connect to the server themselves, so it is where they will take their slot of the connection budget on a server the Go tests share, once #6818's `testdb.TakeProcessSlot` is on `main`.
+Before either step does database work, `testdb.TakeProcessSlot` reserves one slot when its server shares the Go tests' server (`DISPATCH_TEST_DATABASE_URL`).
+Discovery compares the servers' `pg_control_system()` identifiers, not URL spelling, so socket URLs, aliases and pgx query overrides still share the right budget.
+With that variable unset, or naming a different server, private-server steps take no slot.
+The reservation covers the whole process until exit, including `storetest.ServerTemplate`'s held connection and the seed's pools, and a copy uses its live holder's reservation without taking another slot.
+The seed caps its shared pool at two connections through `store.PoolConfig`: that pool, document rooms (4), room appends (8), compaction (2), horizon (2), and the two held template connections fit `testdb.SlotConnections` (20).
+The budget wait counts inside the step's bound; cancellation frees its partial reservation and gate, and failure names the shape, step, budget wait, requested slots and slots free at cancellation, without printing credentials.
 
 ## Running locally
 

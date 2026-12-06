@@ -287,12 +287,17 @@ func serverSlots(server url.URL) (int, string, error) {
 		return 0, "", fmt.Errorf("testdb: connect to the Postgres server at %s to read its connection budget: %w", server.Host, err)
 	}
 	defer conn.Close(context.Background())
+	return readServerSlots(ctx, conn, server.Host)
+}
+
+// readServerSlots reads the same budget and server identity for test binaries and other processes.
+func readServerSlots(ctx context.Context, conn *pgx.Conn, server string) (int, string, error) {
 	const read = `select current_setting('max_connections')::int, current_setting('superuser_reserved_connections')::int,
 		coalesce(current_setting('reserved_connections', true), '0')::int, system_identifier::text from pg_control_system()`
 	var connections, superuser, reserved int
 	var id string
 	if err := conn.QueryRow(ctx, read).Scan(&connections, &superuser, &reserved, &id); err != nil {
-		return 0, "", fmt.Errorf("testdb: read the connection settings and system identifier of %s: %w", server.Host, err)
+		return 0, "", fmt.Errorf("testdb: read the connection settings and system identifier of %s: %w", server, err)
 	}
 	return max(1, (connections-superuser-reserved-OtherClients)/SlotConnections), id, nil
 }
@@ -327,6 +332,13 @@ func (n need) slots() int { return n.tests + 1 + n.processes }
 // At the bound it frees what it took and answers InHelper's error and who holds the slots. It
 // answers any other failure, of a file or a lock, with an error naming it.
 func takeSlotsIn(dir, server string, count int, n need, w io.Writer) (Slots, error) {
+	return takeSlotsWaiting(dir, server, count, n, w, func(what string, holds func() bool) error {
+		return testwait.InHelper("testdb.TakeSlots", what, holds)
+	})
+}
+
+// takeSlotsWaiting shares the complete take, copy detection and ownership with a caller's wait.
+func takeSlotsWaiting(dir, server string, count int, n need, w io.Writer, wait func(string, func() bool) error) (Slots, error) {
 	started := time.Now()
 	holders, err := slotHolders(dir)
 	if err != nil {
@@ -344,7 +356,7 @@ func takeSlotsIn(dir, server string, count int, n need, w io.Writer) (Slots, err
 	what := fmt.Sprintf("%d of %d test connection slots on %s in %s", k, count, server, dir)
 	var failed error
 	waiting := false
-	err = testwait.InHelper("testdb.TakeSlots", what, func() bool {
+	err = wait(what, func() bool {
 		done, err := take.try()
 		if err != nil {
 			failed = err

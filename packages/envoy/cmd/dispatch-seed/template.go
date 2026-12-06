@@ -72,6 +72,7 @@ type templateStep struct {
 	subjectsPath string
 	outPath      string
 	executable   string
+	sharedBudget bool
 }
 
 // handOff is the file --template-out names, which the step writes whether it found or made the
@@ -139,7 +140,11 @@ func (s templateStep) run(ctx context.Context, stdout, stderr io.Writer) int {
 	bounded, cancel := context.WithDeadline(ctx, step.deadline())
 	defer cancel()
 	var template shapeTemplate
-	conn, err := connectServer(bounded, *server, "--template-on")
+	s.sharedBudget, err = takeStepSlot(bounded, *server, s.shape, stepSeed)
+	var conn *pgx.Conn
+	if err == nil {
+		conn, err = connectServer(bounded, *server, "--template-on")
+	}
 	if err == nil {
 		defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 		step.readDisk(bounded, conn)
@@ -257,7 +262,7 @@ func (s templateStep) build(ctx context.Context, conn *pgx.Conn, server *url.URL
 	if err := resetEmbeddingsAutovacuum(ctx, buildURL); err != nil {
 		return err
 	}
-	if err := seedShape(ctx, buildURL, s.shape, counts, s.subjectsPath, stdout); err != nil {
+	if err := seedShape(ctx, buildURL, s.shape, counts, s.subjectsPath, stdout, s.sharedBudget); err != nil {
 		return fmt.Errorf("seed %s: %w", building, err)
 	}
 	if _, err := conn.Exec(ctx, "alter database "+identifier(building)+" with allow_connections false"); err != nil {
@@ -431,9 +436,8 @@ func fileDigest(path string) ([sha256.Size]byte, error) {
 
 // connectServer opens the connection to server's postgres database on which a template or clone
 // step takes its locks and runs its create, alter and drop statements, whatever database the URL
-// names; setting is the flag that names the server, for an error to name. It is the one place the
-// two steps connect to the server itself, so it is where they take their slot of INFRA-7309 R2's
-// connection budget on a server the Go tests share, once #6818's testdb.TakeProcessSlot is on main.
+// names; setting is the flag that names the server, for an error to name. takeStepSlot reserves
+// the entire step first: ServerTemplate holds another connection, and the seed opens pools too.
 func connectServer(ctx context.Context, server url.URL, setting string) (*pgx.Conn, error) {
 	admin := testdb.DatabaseURL(server, "postgres")
 	config, err := pgx.ParseConfig(admin)

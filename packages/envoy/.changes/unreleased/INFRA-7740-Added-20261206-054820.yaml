@@ -21,6 +21,12 @@ body: |-
   [--replace]` makes that database a file copy of the template. Each seed of a template and each
   clone prints one `shape-seed {json}` line with its seconds, the template's bytes on disk, its
   bounds and the free disk before and after, and a step past a bound exits 1, naming it.
+  On the Go tests' Postgres server, both steps reserve one slot of the shared test connection
+  budget before their database work, inside the step's existing bound. The reservation covers
+  the migrated-template hold and the seed's bounded pools until process exit. Private servers
+  take no slot; server identity, not URL spelling, decides which budget is shared. A cancelled
+  wait frees its partial take and gate and names the shape, step, budget and free slots without
+  printing credentials.
 time: 2026-12-06T05:48:20Z
 custom:
   Issue: INFRA-7740

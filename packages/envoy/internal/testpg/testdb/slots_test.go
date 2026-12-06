@@ -42,6 +42,9 @@ type slotsOrders struct {
 	Tests, Processes, Fewest int    // the need of takeSlotsIn; Processes and Fewest TakeSlots's too
 	Hold                     bool   // once it took, hold the slots until its stdin ends
 	Server                   bool   // TakeSlots on DISPATCH_TEST_DATABASE_URL, in place of takeSlotsIn on Dir
+	Process                  bool   // TakeProcessSlot, with no registered testing flags
+	Context                  bool   // takeSlotsIn's machinery with the process context wait
+	Cancel                   bool   // cancel after one stdin byte; stay alive after an error if Hold
 	Umask                    int    // where nonzero, the umask the child sets before its take
 }
 
@@ -74,9 +77,32 @@ func TestSlotsChild(t *testing.T) {
 	}
 	var slots Slots
 	var err error
-	if orders.Server {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if orders.Cancel {
+		go func() {
+			var signal [1]byte
+			_, _ = os.Stdin.Read(signal[:])
+			cancel()
+		}()
+	}
+	switch {
+	case orders.Process:
+		flag.CommandLine = flag.NewFlagSet("slot-process", flag.ContinueOnError)
+		slots, err = TakeProcessSlot(ctx, os.Getenv("DISPATCH_TEST_DATABASE_URL"))
+		if err == nil {
+			again, repeated := TakeProcessSlot(ctx, os.Getenv("DISPATCH_TEST_DATABASE_URL"))
+			if repeated != nil || again != slots {
+				t.Fatalf("a repeated process take changed its answer")
+			}
+		}
+	case orders.Server:
 		slots, err = TakeSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), orders.Processes, orders.Fewest)
-	} else {
+	case orders.Context:
+		n := need{tests: orders.Tests, processes: orders.Processes, fewest: orders.Fewest}
+		slots, err = takeSlotsWaiting(orders.Dir, slotsServer, orders.Count, n, os.Stderr,
+			processSlotWait(ctx, orders.Dir, orders.Count, min(n.slots(), orders.Count)))
+	default:
 		slots, err = takeSlotsIn(orders.Dir, slotsServer, orders.Count, need{tests: orders.Tests, processes: orders.Processes, fewest: orders.Fewest}, os.Stderr)
 	}
 	if err != nil {
@@ -84,14 +110,23 @@ func TestSlotsChild(t *testing.T) {
 		if orders.Dir != "" {
 			fmt.Printf("testdb-slots-child: locked after the error: %s\n", strings.Join(lockedSlots(t, orders.Dir), " "))
 		}
+		if orders.Cancel && orders.Hold {
+			t.Fail()
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			return
+		}
 		t.FailNow()
 	}
 	if orders.Hold {
 		// A lock held only by a file no variable refers to would go with the file's finalizer.
 		runtime.GC()
 	}
+	parallel := "0"
+	if registered := flag.Lookup("test.parallel"); registered != nil {
+		parallel = registered.Value.String()
+	}
 	fmt.Printf("testdb-slots-child: took=%d of=%d tests=%d processes=%d copy=%t parallel=%s dir=%s\n",
-		slots.Took, slots.Of, slots.Tests, slots.Processes, slots.Copy, flag.Lookup("test.parallel").Value.String(), slots.Dir)
+		slots.Took, slots.Of, slots.Tests, slots.Processes, slots.Copy, parallel, slots.Dir)
 	if orders.Hold {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 	}

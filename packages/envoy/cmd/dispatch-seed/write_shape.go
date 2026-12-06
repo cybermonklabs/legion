@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 // settleBound is how long the seed waits for the document service to settle documents of blocks
@@ -31,9 +33,10 @@ func settleBound(blocks int) time.Duration {
 // already holds data (refuseFilledDatabase) and one the migrations of the seed's build have not
 // reached (refuseUnmigratedDatabase), then prints `dispatch-seed: the seed ran no migration`.
 // shapeName is the shape's name where the caller was handed one (the template step's --shape),
-// and "" for a counts file alone.
-func seedShape(ctx context.Context, databaseURL, shapeName string, counts ShapeCounts, subjectsPath string, out io.Writer) error {
-	database, err := store.Open(ctx, databaseURL)
+// and "" for a counts file alone. sharedBudget bounds the template seed's connections when its
+// process shares the Go tests' server.
+func seedShape(ctx context.Context, databaseURL, shapeName string, counts ShapeCounts, subjectsPath string, out io.Writer, sharedBudget bool) error {
+	database, err := openShapeStore(ctx, databaseURL, sharedBudget)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -46,6 +49,32 @@ func seedShape(ctx context.Context, databaseURL, shapeName string, counts ShapeC
 	}
 	fmt.Fprintln(out, "dispatch-seed: the seed ran no migration")
 	return seedCounts(ctx, database, shapeName, counts, subjectsPath, out)
+}
+
+// openShapeStore keeps the usual store outside the shared budget. Inside it, the shared pool
+// (2), rooms (4), room appends (8), compaction (2), horizon (2), and both template connections
+// fit one testdb.SlotConnections (20) slot. CheckVersions' direct connection closes before the
+// document service starts. Separate pools keep the store's own configuration and sizes.
+func openShapeStore(ctx context.Context, databaseURL string, sharedBudget bool) (*store.Store, error) {
+	if !sharedBudget {
+		return store.Open(ctx, databaseURL)
+	}
+	config, err := store.PoolConfig(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	config.MaxConns = 2
+	config.MinConns = min(config.MinConns, config.MaxConns)
+	config.MinIdleConns = min(config.MinIdleConns, config.MaxConns)
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		return nil, pgdsn.ConnectError("--template-on", databaseURL, err)
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, pgdsn.ConnectError("--template-on", databaseURL, err)
+	}
+	return &store.Store{Pool: store.NewPool(pool)}, nil
 }
 
 // refuseUnmigratedDatabase refuses database, which databaseURL names, where its newest applied

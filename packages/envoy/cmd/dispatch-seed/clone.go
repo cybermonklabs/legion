@@ -59,7 +59,11 @@ func (s cloneStep) run(ctx context.Context, stdout, stderr io.Writer) int {
 	bounded, cancel := context.WithDeadline(ctx, step.deadline())
 	defer cancel()
 	var made bool
-	conn, err := connectServer(bounded, *server, "--database-url")
+	_, err = takeStepSlot(bounded, *server, shape, stepClone)
+	var conn *pgx.Conn
+	if err == nil {
+		conn, err = connectServer(bounded, *server, "--database-url")
+	}
 	if err == nil {
 		defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 		step.readDisk(bounded, conn)
