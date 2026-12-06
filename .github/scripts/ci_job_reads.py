@@ -720,6 +720,26 @@ def legion_release_paths_runs():
     return out
 
 
+# lint's boundary step: golangci-lint, at the version the quality report installs
+# (`tools/quality/internal/tools/golangci.go#GolangciVersion`, the one pin), with the envoy
+# module's boundary configuration, over Dispatch's server
+# (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages). Its version read, its
+# install and its run are outside the simple form, so .github/ci-gates/lint.go_notices.py pins the
+# step whole. The install names a version, so go builds golangci-lint outside the workspace and
+# reads no file of this repository. It installs into the directory the quality report later in
+# the job installs that version into (`tools/quality/internal/tools/golangci.go#golangciInstall`),
+# so the report finds the binary there and builds none. The run loads BOUNDARY_PACKAGES without
+# their tests: BOUNDARY_CONFIG sets run.tests to false.
+BOUNDARY_STEP = "Dispatch reaches Envoy through public packages"
+BOUNDARY_CONFIG = f"{ENVOY}/.golangci-boundaries.yml"
+GOLANGCI_PIN = "tools/quality/internal/tools/golangci.go"
+BOUNDARY_PACKAGES = ["./internal/dispatch/...", "./cmd/dispatch/..."]
+BOUNDARY_SCRIPT = r"""version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
+[ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this step reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
+GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-$version" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
+"$RUNNER_TEMP/quality-cache/golangci-lint-$version/golangci-lint" run -c .golangci-boundaries.yml """ + " ".join(BOUNDARY_PACKAGES)
+
+
 # The steps whose go commands are not in the simple form, pinned whole: envoy-go-build's
 # pack step, envoy-smoke's schema step, and the tag steps below.
 PACK_STEP = "Pack envoy binaries"
@@ -2874,6 +2894,7 @@ PACKAGE_STEP = "Check the package holds every row of .github/ci-images.yaml"
 TOOL_COPY_STEP = "Fill the copy of every tool asset the package does not hold"
 # The steps of the tool-fallback job the reads below cite. The job is one long drive of
 # .github/scripts/ci-tools-proof.sh, so each file it reads is read at a step with a name.
+TOOL_BASE_STEP = "Find main's commit under this merge group"
 TOOL_BLOB_STEP = "Check the package holds the blob of every mirrored row"
 TOOL_ROWS_STEP = "Print every row beside the two call sites that read its digest"
 TOOL_NOWHERE_STEP = "Check all nine installs with nowhere to go failed, and failed in their own time"
@@ -2950,10 +2971,12 @@ GUIDE_LAYOUT_READS = reads(
     ("scripts/semantic-line-breaks.guides.test.ts", at(TOOLING_JOB, GUIDES_STEP)),
 ) + bun_test_step(TOOLING_JOB, GUIDES_STEP) + reads(
     ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.guides.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.guides.test.ts#SCRIPT`"),
-    ("AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
-    ("CONTRIBUTING.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
-    ("scripts/e2e/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
-    ("docs/kubernetes.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
+    ("AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file of `scripts/semantic-line-breaks.guides.test.ts#GUIDES`"),
+    ("CONTRIBUTING.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file of `scripts/semantic-line-breaks.guides.test.ts#GUIDES`"),
+    ("scripts/e2e/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file of `scripts/semantic-line-breaks.guides.test.ts#GUIDES`"),
+    ("docs/kubernetes.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file of `scripts/semantic-line-breaks.guides.test.ts#GUIDES`"),
+    ("docs/testing.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file of `scripts/semantic-line-breaks.guides.test.ts#GUIDES`"),
+    ("docs/testing/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#testingGuideFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#TESTING`"),
     ("docs/rollbacks/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the rollback files keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#rollbackFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#ROLLBACKS`"),
     ("packages/envoy/AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
     ("packages/envoy/cmd/dispatch/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),

@@ -1,6 +1,8 @@
 package gcp
 
 import (
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -48,6 +50,36 @@ func refuseDispatchMergeWindowRepos(repos []string, image string) error {
 		}
 	}
 	return nil
+}
+
+// refuseDispatchMergeWindowQueueCaps refuses a mergeWindowQueueCaps the app would refuse at
+// startup: a repository that is not one of repos, compared without case as the app compares them,
+// a cap below 1, or one repository named twice in two cases.
+func refuseDispatchMergeWindowQueueCaps(caps map[string]int, repos []string) error {
+	named := map[string]bool{}
+	for _, repo := range slices.Sorted(maps.Keys(caps)) {
+		lower := strings.ToLower(repo)
+		switch {
+		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
+			return core.InputErrorf("mergeWindowQueueCaps", "mergeWindowQueueCaps[%q]: %s is not a repository mergeWindowRepos names", repo, repo)
+		case caps[repo] < 1:
+			return core.InputErrorf("mergeWindowQueueCaps", "mergeWindowQueueCaps[%q] %d must be at least 1", repo, caps[repo])
+		case named[lower]:
+			return core.InputErrorf("mergeWindowQueueCaps", "mergeWindowQueueCaps names %s twice", lower)
+		}
+		named[lower] = true
+	}
+	return nil
+}
+
+// dispatchMergeWindowQueueCaps is caps as the app's DISPATCH_MERGE_WINDOW_QUEUE_CAPS: each
+// repository's `owner/name=<cap>`, in the order of the names, joined by commas.
+func dispatchMergeWindowQueueCaps(caps map[string]int) string {
+	entries := make([]string, 0, len(caps))
+	for _, repo := range slices.Sorted(maps.Keys(caps)) {
+		entries = append(entries, repo+"="+strconv.Itoa(caps[repo]))
+	}
+	return strings.Join(entries, ",")
 }
 
 // dispatchMergeWindowPod is the worker's pod: the image's own non-root user, no account token,
