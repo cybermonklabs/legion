@@ -57,7 +57,7 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
 
 ## 4. Merge the base
 
-Merge, never rebase: a merge keeps each pushed commit that reviews, CI runs and stacked branches name.
+A merge keeps each pushed commit that reviews, CI runs and stacked branches name.
 
 1. **Use the issue's bookmark, not `@`,** which may hold another role's edits.
 2. **Follow the repository's own procedure** where one applies, such as one across a structural move. Else fetch only the pull request's base branch, by its exact name, and make the merge with `jj new` from the issue's bookmark and the base at `origin`. Quote the base's name as a string in the revset. Write the merge's message in the repository's commit convention.
