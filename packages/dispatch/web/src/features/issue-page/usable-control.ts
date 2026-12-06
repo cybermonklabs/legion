@@ -45,11 +45,10 @@ function ariaHiddenBelow(control: Element, bound: Element | null): boolean {
  * and what is above it unread; it reads `aria-hidden` on the same elements, and does not ask
  * whether the control is drawn, since nothing under a hidden element is. Such a control is
  * refused when it is off the page, disabled or busy, or when it or an element between it and the
- * bound is hidden, inert or `aria-hidden`, and taken otherwise. Two readers need this. In a
- * closed Details, whose `aside` is `hidden` (`features/margin/Margin.tsx`), a reach must still
- * find its control. In a shut group its caller names, the header's `Shift+P` presses the pin,
- * as a press on it in the open menu does: the header's keys name the actions menu's group,
- * hidden while the menu is shut, as the pin's bound (`useHeaderKeys.ts`).
+ * bound is hidden, inert or `aria-hidden`, and taken otherwise. In a closed Details, whose
+ * `aside` is `hidden` (`features/margin/Margin.tsx`), a reach must still find its control; a
+ * caller that names a shut group of its own as the bound reads a control in it the same way, as
+ * a press on it in the open group would take it.
  */
 export function usableControl(control: Element | null, within?: Element | null): boolean {
   if (control === null || control.matches(BUSY)) return false;

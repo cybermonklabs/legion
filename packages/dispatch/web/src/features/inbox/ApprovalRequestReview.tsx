@@ -1,22 +1,18 @@
 import { useQueries } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
+import { artifactQueryOptions } from "../../api/queries";
 import type { Artifact, AskApproval, AskApprovalDocument } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { pageStateText, successText, textMutedOnCanvas } from "../../theme/classes";
 import { pageMutedText, pageQuietText, textSecondaryOnCanvas } from "../../theme/shell-classes";
-import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
-import { ASK_APPROVAL_WORDS } from "../ask-body/ask-body-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { approvalDocuments } from "../doc/form-refusals";
-import { artifactQueryOptions } from "./PaneDocument";
 
-/** The words of the request's documents and of its Approve. */
+/** The words of the request's documents. */
 export const APPROVAL_REQUEST_WORDS = Object.freeze({
-  approve: "Approve",
   approved: "Approved",
-  approving: "Approving…",
   awaiting: "Awaiting approval",
   /** After a count on a phone's reading strip: "2 await you". */
   await_you: "await you",
@@ -24,10 +20,6 @@ export const APPROVAL_REQUEST_WORDS = Object.freeze({
    *  title: "Verification v2 awaits you". */
   awaits_you: "awaits you",
   documents: "Documents of this request",
-  /** Dispatch's `ASK_EDITED`: a document of the request has a version the reader was not shown.
-   *  The card says the same words where the answer is refused (`ask-body/ask-body-words.ts`). */
-  edited: ASK_APPROVAL_WORDS.edited,
-  failed: "Could not send your approval.",
   /** A read of a document of the request, or of one of its versions, that failed: the panel
    *  keeps what it drew and says this over it, with Retry (the plan's states with timing). */
   read_failed: "Could not open that version of the document.",
@@ -107,7 +99,14 @@ export function useRequestDocuments(
           ? undefined
           : read.approval?.state === "approved" && read.approval.version === document.version,
       document,
-      latest: read === undefined ? undefined : versionsNewestFirst(read.versions)[0]?.number,
+      // The highest version number, read without sorting a copy of the versions.
+      latest:
+        read === undefined
+          ? undefined
+          : (read.versions ?? []).reduce<number | undefined>(
+              (top, version) => (top === undefined || version.number > top ? version.number : top),
+              undefined
+            ),
     };
   });
 }
@@ -261,10 +260,7 @@ export function ApprovalState({
         </div>
       )}
       {moved ? (
-        <p
-          className={`basis-full text-xs ${tooltips ? textMutedOnCanvas : ON_PAGE.quiet}`}
-          data-approval-moved=""
-        >
+        <p className={`basis-full text-xs ${quiet}`} data-approval-moved="">
           {`${APPROVAL_REQUEST_WORDS.moved.last_requested} ${documents
             .map(({ document }) => named(document, document.version))
             .join(" and ")}`}
@@ -280,32 +276,34 @@ export function ApprovalState({
         aria-label={APPROVAL_REQUEST_WORDS.documents}
         className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
       >
-        {documents.map(({ approved, document }) => (
-          // Inside `NoTooltips` the document's name and its version are values of the request
-          // and what it awaits is the page's own word (R21).
-          <li data-request-document={document.artifact_id} key={document.artifact_id}>
-            <span
-              className={`font-medium ${tooltips ? textSecondaryOnCanvas : ON_PAGE.name}`}
-              {...page?.authorText}
-            >
-              {document.name}
-            </span>{" "}
-            <span className={quiet} {...page?.authorText}>
-              v{document.version}
-            </span>
-            {approved === undefined ||
-            (approved
-              ? chipState === "approved" || chipState === "stale"
-              : chipState === "awaiting") ? null : (
+        {documents.map(({ approved, document }) => {
+          const sameAsChip = approved
+            ? chipState === "approved" || chipState === "stale"
+            : chipState === "awaiting";
+          return (
+            // Inside `NoTooltips` the document's name and its version are values of the request
+            // and what it awaits is the page's own word (R21).
+            <li data-request-document={document.artifact_id} key={document.artifact_id}>
               <span
-                className={approved ? (tooltips ? successText : ON_PAGE.approved) : quiet}
-                {...page?.pageChrome}
+                className={`font-medium ${tooltips ? textSecondaryOnCanvas : ON_PAGE.name}`}
+                {...page?.authorText}
               >
-                {` · ${approved ? APPROVAL_REQUEST_WORDS.approved : APPROVAL_REQUEST_WORDS.awaiting}`}
+                {document.name}
+              </span>{" "}
+              <span className={quiet} {...page?.authorText}>
+                v{document.version}
               </span>
-            )}
-          </li>
-        ))}
+              {approved === undefined || sameAsChip ? null : (
+                <span
+                  className={approved ? (tooltips ? successText : ON_PAGE.approved) : quiet}
+                  {...page?.pageChrome}
+                >
+                  {` · ${approved ? APPROVAL_REQUEST_WORDS.approved : APPROVAL_REQUEST_WORDS.awaiting}`}
+                </span>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

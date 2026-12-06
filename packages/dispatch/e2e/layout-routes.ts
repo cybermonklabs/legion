@@ -10,12 +10,10 @@
  *  the document and live sockets they draw from (`e2e/layout-sockets.ts`), on every pull request.
  *
  *  Data and locators only, as `e2e/review-routes.ts` is, so `e2e/__tests__/layout-routes.test.ts`
- *  reads it without a browser or a harness: it imports Playwright, a key builder of the app's
- *  own, and modules of data, locators and the waits built from them, none of which starts a
- *  server or reaches `./psql`. */
+ *  reads it without a browser or a harness: it imports Playwright and modules of data, locators
+ *  and the waits built from them, none of which starts a server or reaches `./psql`. */
 import type { BrowserContext, Locator, Page } from "@playwright/test";
 
-import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
 import { openIssueDetails } from "./issue-details";
 import { withIssuePage } from "./issue-page-option";
 import { hasReadingPane } from "./reading-pane";
@@ -348,20 +346,9 @@ const inboxBackToList: LayoutState = {
 const ISSUE_HEADER_GROUPS: readonly string[] = [];
 const ISSUE_DETAILS_GROUPS = ["labels", "components", "pull-requests", "links"];
 
-/** Opens today's issue header's Details as a reader does. Whether it is open is the reader's
- *  choice, kept in this browser (`issue.details`), so once Details is drawn the choice is
- *  forgotten again: the row's next fresh load reads the page as it loads for a reader who never
- *  opened it. */
+/** Opens today's issue header's Details as a reader does (`openIssueDetails`). */
 async function openIssueHeaderDetails(page: Page): Promise<void> {
   await openIssueDetails(page);
-  // Every login's choice: the key is the preference's and then the login
-  // (`userPreferenceStorageKey`).
-  const prefix = userPreferenceStorageKey("", "issue.details");
-  await page.evaluate((keyPrefix) => {
-    for (const key of Object.keys(window.localStorage)) {
-      if (key.startsWith(keyPrefix)) window.localStorage.removeItem(key);
-    }
-  }, prefix);
 }
 
 /** Today's issue header with its Details open. */

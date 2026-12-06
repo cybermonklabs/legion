@@ -86,15 +86,6 @@ export function AskThreadDisclosure({
   }
 
   const replyCount = (thread.data?.replies ?? []).length;
-  if (replyCount === 0 && !takesReply(ask) && unsentReply === "") {
-    return (
-      <>
-        {answerBox}
-        {answerControls === undefined ? null : <div className="mt-3">{answerControls}</div>}
-      </>
-    );
-  }
-
   // With replies the thread holds the box in the slot the order gives it and its controls under
   // the whole of it; with none both stand here, where the thread would.
   const boxAlone = (
@@ -103,6 +94,8 @@ export function AskThreadDisclosure({
       {answerControls === undefined ? null : <div className="mt-3">{answerControls}</div>}
     </>
   );
+  if (replyCount === 0 && !takesReply(ask) && unsentReply === "") return boxAlone;
+
   // The composer follows the control that reveals it, so the next Tab from the control lands in
   // the field and a screen reader meets the expanded panel right after its button. The control is
   // "Write a reply" so a screen reader can tell it from the form's own "Reply" submit button.

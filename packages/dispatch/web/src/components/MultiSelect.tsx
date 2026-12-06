@@ -48,6 +48,7 @@ import {
   FIELD_CHOICE,
   FIELD_NOTE,
   FieldMark,
+  FieldNote,
   FieldRowFace,
   FieldValue,
   fieldRowClass,
@@ -1054,10 +1055,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       )}
       {visibleOptions.map(optionRow)}
       {!showsEmpty ? null : inline ? (
-        <p className={`${FIELD_NOTE} ${textMutedOnSurfaceMuted}`}>
-          <span />
-          {emptyMessage}
-        </p>
+        <FieldNote className={textMutedOnSurfaceMuted}>{emptyMessage}</FieldNote>
       ) : (
         <p className={`px-3 py-2 text-sm ${tooltips ? textMutedOnSurface : ON_PAGE.empty}`}>
           {emptyMessage}

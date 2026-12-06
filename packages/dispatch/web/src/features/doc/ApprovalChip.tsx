@@ -408,10 +408,11 @@ export interface ApprovalChipProps {
    *  `layout="contents"`, which the new issue page's header uses. Off, the default, each action is
    *  its own item, as on `main`. */
   keepActionsTogether?: boolean;
-  /** `compact` draws the chip and its two actions at the size of the new issue page header's
-   *  other pills and controls (the prototype's `.pill` and `.hbtn`): 12 px type, and 24 px tall at
-   *  every width for the chip and for each action, since each is a target and a 24 px target
-   *  holds at every width. `default` is every other host's. */
+  /** `compact` draws the two actions at the size of the new issue page header's other controls
+   *  (the prototype's `.hbtn`): 12 px type, and 24 px tall at every width, since each is a target
+   *  and a 24 px target holds at every width. `default` is every other host's. The chip is a
+   *  control at every size (`approvalPillClassName`'s `control`), so `size` sizes the actions
+   *  alone. */
   size?: "compact" | "default";
   /** Whether the pill names the documents an open request covers beside "Awaiting approval"
    *  (`approvalLabel`). On by default; a host that names them itself under the pill turns it
@@ -582,6 +583,8 @@ export function ApprovalChip({
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
   const requestChangesPress = heldPress(review.isPending, () => setRequestChangesOpen(true));
+  // Approve and Request changes in the sidebar, where neither is the issue header's own.
+  const sidebarAction = `${dsGhostControl} ${page === null ? textSecondaryOnSurface : pageMutedText}`;
 
   return (
     <div
@@ -593,7 +596,7 @@ export function ApprovalChip({
         // Inside `NoTooltips`, the document whose approval this is, which an approval request's
         // own address puts the focus on.
         data-approval-artifact={page === null ? undefined : artifact.id}
-        className={approvalPillClassName(approval.state, size, page !== null, true)}
+        className={approvalPillClassName(approval.state, "control", page !== null)}
         onClick={(event) => {
           // The dialog gives the focus back to what held it as it opened, and Safari focuses no
           // button a pointer presses: so the chip takes the focus first, as `contents-frame.tsx`'s
@@ -631,7 +634,7 @@ export function ApprovalChip({
                     // in one window with the card's own (the design's Part 5, 22.5 fault 5 and
                     // 21.2 rule 3; the triage's item 31, which read it filled blue there), at
                     // the design language's one control height.
-                    `${dsGhostControl} ${page === null ? textSecondaryOnSurface : pageMutedText}`
+                    sidebarAction
               }
               {...heldPress(review.isPending, () =>
                 submitGuard.guard(() => {
@@ -670,7 +673,7 @@ export function ApprovalChip({
                 : // In the sidebar it is a ghost control beside a ghost Approve, so neither
                   // stands outlined alone among the group's other controls (the design's
                   // Part 5, 22.5 fault 5; the triage's items 28 and 31).
-                  `${dsGhostControl} ${page === null ? textSecondaryOnSurface : pageMutedText}`
+                  sidebarAction
             }
             aria-disabled={requestChangesPress["aria-disabled"]}
             onClick={(event) => {

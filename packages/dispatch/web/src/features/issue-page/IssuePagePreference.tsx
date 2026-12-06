@@ -1,12 +1,13 @@
 import type { ReactNode } from "react";
 
+import { StatusGlyph } from "../../components/StatusGlyph";
 import { checkboxAccent } from "../../theme/classes";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
-import { StatusIcon, type StatusIconSet } from "../issue/StatusIcon";
 import { issueStatuses } from "../project/board-model";
 import {
   PROTOTYPE_CHOICE_WORDS,
   PROTOTYPE_CHOICES,
+  type PrototypeChoice,
   type PrototypeChoiceName,
   usePrototypeChoice,
 } from "../prototype/prototype-choices";
@@ -77,7 +78,11 @@ function PrototypeChoiceGroup({ name }: { name: PrototypeChoiceName }): ReactNod
           {name === "statusIcons" ? (
             <span className="inline-flex gap-1">
               {issueStatuses.map((status) => (
-                <StatusIcon key={status} set={option as StatusIconSet} status={status} />
+                <StatusGlyph
+                  key={status}
+                  set={option as PrototypeChoice<"statusIcons">}
+                  status={status}
+                />
               ))}
             </span>
           ) : null}

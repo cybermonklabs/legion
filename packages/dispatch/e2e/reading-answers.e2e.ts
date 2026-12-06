@@ -1,25 +1,22 @@
 /**
  * The reading list's walk (`e2e/reading-rows.ts`) over what a person wrote on an
- * ask or in a thread and reads back on their own pages: the four texts of Done's answered asks
- * (the panels design, 6.4 and 6.5) - the question an answered ask's row names, and in the record
- * of the card it opens as the label of an option the answer chose, the answer written on it, and
- * a reply written in its thread - and the subject line the Inbox's reading column opens a Reply
- * thread under, which is where `/replies` lands. Each is a stored record, and each draws every
- * form a text names a node by through the one renderer (R6): as its node's current name, the
- * party as `@` and the session's name, and none left as the characters written. None of the
- * five hosts is a link or a button - the row's owner is a link beside its question, never around
- * it, a reply's words stand outside the press that shows it in the thread, and the reading
- * column's subject line is a heading - so each reference is a link there.
+ * ask and reads back on their own pages: the four texts of Done's answered asks (the panels
+ * design, 6.4 and 6.5) - the question an answered ask's row names, and in the record of the card
+ * it opens as the label of an option the answer chose, the answer written on it, and a reply
+ * written in its thread. Each is a stored record, and each draws every form a text names a node
+ * by through the one renderer (R6): as its node's current name, the party as `@` and the
+ * session's name, and none left as the characters written. None of the four hosts is a link or
+ * a button - the row's owner is a link beside its question, never around it, and a reply's words
+ * stand outside the press that shows it in the thread - so each reference is a link there.
  *
  * Each row writes `readingText` into the one record its surface shows and plain words into any
  * other record the surface needs: the question the reading session asks and the options it
- * offers, the answer and the reply alice writes on it, and the root of a comment thread alice
- * starts and the session answers.
+ * offers, and the answer and the reply alice writes on it.
  *
  * @stack real every row writes a record through the API and reads it back on a page the server
- * builds from that write - the Answers rows are its `/me/answers` over the asks alice answered and
- * replied on, the Reply thread is its `/me/replies` - and each key, address and party draws with
- * the title and name the server's issue summaries and agent registry answer
+ * builds from that write - its `/me/answers` over the asks alice answered and replied on - and
+ * each key, address and party draws with the title and name the server's issue summaries and
+ * agent registry answer
  */
 import { answerAsk, createAsk, createComment } from "./api";
 import { selectRow } from "./inbox-pane";

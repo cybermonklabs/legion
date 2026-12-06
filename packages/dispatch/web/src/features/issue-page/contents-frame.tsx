@@ -22,8 +22,8 @@ import { ContentsSlot } from "./slots/contents";
  *  it switches with Tailwind's `lg:` at any default font size. */
 export const CONTENTS_PANE_QUERY = "(min-width: 64rem)";
 
-/** The page's inset from the edges of its column, the prototype's: 28 px from the phone's width
- *  up, 14 px below it. The Contents pane takes none, and stands against the rail. */
+/** The page's inset from the edges of its column: 32 px from 768 px up, 16 px below it. The
+ *  Contents pane takes none, and stands against the rail. */
 export const PAGE_INSET = "px-4 md:px-8";
 
 /**

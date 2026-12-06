@@ -325,9 +325,6 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
 function InboxPage(): ReactNode {
   const done = parseInboxSearch(useLocation().search).show === "done";
   useDocumentTitle(done ? `${DONE_WORDS.name} · Dispatch` : "Inbox · Dispatch");
-  // From the split width, and below it while a row's reading view is open, the page fills the
-  // viewport (`fillsViewport` below) and the Inbox divides the height left under its head;
-  // otherwise the page scrolls as ever.
   const fillsViewport = useInboxFillsViewport();
   return (
     <section className={fillsViewport ? "flex min-h-0 flex-1 flex-col" : undefined}>

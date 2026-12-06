@@ -175,15 +175,13 @@ export function ClaimChip({
   // issue page: the sidebar's own "Claimed by" row is today's page's too (`IssueSidebarGroups`),
   // where a pill inside it read "Claimed by" after the row's label and cut the holder at
   // "Legion architect · l…", inside the issue key (step 9's review, fix 11; c-fixes row 25).
-  const inDetails = inRow;
   // Inside `NoTooltips`, in a row that draws the label, and where the host asks it to (`wraps`),
   // nothing of the claim stops its line from wrapping, in a row of Details and in the pill
   // alike, and the holder's name wraps: each part may shrink, and a long part breaks inside
   // itself only where no break between words is left, since the holder's name and the instants
   // are values, which wrap there. Elsewhere Holder holds its line and the holder's name
   // ellipsizes, and the parts of Since move to the next line whole, as Since does.
-  const wrapping = page !== null || inDetails || wraps;
-  const part = "min-w-0 [overflow-wrap:anywhere]";
+  const wrapping = page !== null || inRow || wraps;
   // The groups' own boxes where Holder holds its line; elsewhere each part is the pill's own
   // item, or a word of the sentence in a row of Details, with no box between.
   const holderGroup = wrapping
@@ -193,7 +191,7 @@ export function ClaimChip({
     ? undefined
     : "inline-flex min-w-0 max-w-full flex-wrap items-center gap-1";
   // Whether the pill takes more than one line, which its corners follow.
-  const pill = usePillWrapped(claim !== null && !inDetails);
+  const pill = usePillWrapped(claim !== null && !inRow);
   if (claim === null) {
     return null;
   }
@@ -244,11 +242,11 @@ export function ClaimChip({
   // starts with "· not running" (step 9's review, fix 11; the design's 22.9 fault 10). A line
   // still breaks between the words inside a part, which is where a value too wide for the
   // column gives way. The pill draws no space, as on `main`.
-  const space = inDetails ? "\u00a0" : null;
+  const space = inRow ? "\u00a0" : null;
   return (
     <span
       className={
-        inDetails
+        inRow
           ? // A block of text, not a flex box, so a part that does not fit breaks across lines as
             // a sentence does rather than moving whole to a line of its own. Below 1280 px the
             // holder's name, an inline link, takes 6 px of padding above and below for a finger
@@ -266,7 +264,7 @@ export function ClaimChip({
       title={tooltips ? claimTitle() : undefined}
     >
       <ChipGroup box={holderGroup}>
-        {inDetails ? null : (
+        {inRow ? null : (
           <span className="shrink-0" {...page?.pageChrome}>
             {page?.PROPERTY_LABELS.claim ?? "Claimed by"}
           </span>
@@ -280,19 +278,19 @@ export function ClaimChip({
         )}
       </ChipGroup>
       <ChipGroup box={sinceGroup}>
-        <SincePart chrome={page?.pageChrome} part={part} space={space}>
-          <Timestamp at={claim.at} className={part} exact />
+        <SincePart chrome={page?.pageChrome} space={space}>
+          <Timestamp at={claim.at} className={PART} exact />
         </SincePart>
         {lapsed ? (
-          <SincePart chrome={page?.pageChrome} part={part} space={space}>
-            <span className={part} data-testid="issue-claim-lapsed" {...page?.pageChrome}>
+          <SincePart chrome={page?.pageChrome} space={space}>
+            <span className={PART} data-testid="issue-claim-lapsed" {...page?.pageChrome}>
               {page?.CONTROL_LABELS.not_running ?? "not running"}
             </span>
           </SincePart>
         ) : null}
         {unresponsive ? (
-          <SincePart chrome={page?.pageChrome} part={part} space={space}>
-            <span className={part} data-testid="issue-claim-unresponsive" {...page?.pageChrome}>
+          <SincePart chrome={page?.pageChrome} space={space}>
+            <span className={PART} data-testid="issue-claim-unresponsive" {...page?.pageChrome}>
               {page?.CONTROL_LABELS.unresponsive ?? "unresponsive"}
               {heardAt === null ? null : (
                 <span data-testid="issue-claim-unresponsive-since">
@@ -315,7 +313,7 @@ export function ClaimChip({
                         "from", and a `Timestamp` would finish the sentence with "in 3 minutes"
                         or, inside the last minute of the wait, with "just now" - which reads as
                         free while the server still refuses the take. */}
-                      <time className={part} dateTime={takeableAt} {...page.authorText}>
+                      <time className={PART} dateTime={takeableAt} {...page.authorText}>
                         {exactTimeLabel(new Date(takeableAt))}
                       </time>
                     </>
@@ -329,8 +327,8 @@ export function ClaimChip({
           chip says it, because a claim nobody could judge is not a held one and a reader on a
           phone or on the keyboard has no other way to that. */}
         {unchecked && page !== null ? (
-          <SincePart chrome={page.pageChrome} part={part} space={space}>
-            <span className={part} data-testid="issue-claim-unchecked" {...page.pageChrome}>
+          <SincePart chrome={page.pageChrome} space={space}>
+            <span className={PART} data-testid="issue-claim-unchecked" {...page.pageChrome}>
               {page.CONTROL_LABELS.unchecked}
             </span>
           </SincePart>
@@ -339,6 +337,10 @@ export function ClaimChip({
     </span>
   );
 }
+
+/** The class each part of `ClaimChip`'s Since draws in: it may shrink, and it breaks inside
+ *  itself only where no break between words is left, since the instants are values. */
+const PART = "min-w-0 [overflow-wrap:anywhere]";
 
 /** One of `ClaimChip`'s groups, Holder or Since: a box of its own where it has one (`box`), else
  *  its parts alone. */
@@ -355,19 +357,16 @@ function ChipGroup({ box, children }: { box: string | undefined; children: React
 function SincePart({
   children,
   chrome,
-  part,
   space,
 }: {
   children: ReactNode;
   /** The page's mark for words of its own, where a page draws the chip (`pageChrome`). */
   chrome: Readonly<Record<string, string>> | undefined;
-  /** The class each part of Since draws in (`ClaimChip`'s `part`). */
-  part: string;
   /** The space that does not break, in a row of Details; none in the pill. */
   space: string | null;
 }): ReactNode {
   const divider = (
-    <span aria-hidden="true" className={part} {...chrome}>
+    <span aria-hidden="true" className={PART} {...chrome}>
       ·
     </span>
   );

@@ -92,8 +92,9 @@ function saveLabels(draft: readonly string[], labels: readonly string[]): string
 
 /** `main`'s name for the labels control: the name it answers to in every state outside
  *  `NoTooltips`, and inside while the control draws a label (`displayLabels`: the open popover's
- *  draft, else the issue's labels) and no save is in flight. */
-const editLabelsName = "Edit labels";
+ *  draft, else the issue's labels) and no save is in flight. The new page's `l` is listed under
+ *  it (`slots/sidebar.tsx`). */
+export const EDIT_LABELS_NAME = "Edit labels";
 
 /** The name the labels control answers to, which the new issue page's add menu, its `l` key and
  *  its rows find it by inside `NoTooltips` rather than drawing a second one. `inside` is
@@ -117,7 +118,7 @@ export function labelsControlName(
     readonly words: Pick<PageWords, "ANSWER_LINES" | "CONTROL_LABELS">;
   } | null
 ): string {
-  if (inside === null) return editLabelsName;
+  if (inside === null) return EDIT_LABELS_NAME;
   const { words } = inside;
   if (inside.saving) {
     const said = withoutEllipsis(words.ANSWER_LINES.saving_labels);
@@ -125,7 +126,7 @@ export function labelsControlName(
       ? said
       : `${said} ${words.CONTROL_LABELS.control_name_of} ${issueKey}`;
   }
-  if (inside.labels.length > 0) return editLabelsName;
+  if (inside.labels.length > 0) return EDIT_LABELS_NAME;
   return issueKey === undefined
     ? words.CONTROL_LABELS.add_label
     : `${words.CONTROL_LABELS.add_label} ${words.CONTROL_LABELS.control_name_to} ${issueKey}`;

@@ -9829,7 +9829,7 @@ test("a pending bulk Snooze does not advance the reading view when another devic
   // when it leaves, are the phone layout's: from the split width this part's column always shows
   // a row, so a row that leaves is followed by the next one there (`Inbox.reading-view.test.tsx`
   // reads the same hand-off at 390 px).
-  const widthWas = narrowToPhone();
+  const widthWas = setWindowWidth(390);
   const { queryClient, unmount } = renderInbox("/?group=none");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c", "ask-d"]));
@@ -11310,23 +11310,10 @@ test("the header line's search box shows its f hint, and f focuses it", async ()
   }
 });
 
-/** Narrows happy-dom's window to a phone's 390 px, as `widenToReadingPane` widens it: the page
- *  reads its width through `matchMedia`, which happy-dom answers from its own window. Answers the
- *  function that puts the width back. */
-function narrowToPhone(): () => void {
-  const window_ = window as unknown as {
-    happyDOM: { setViewport(size: { width: number }): void };
-    innerWidth: number;
-  };
-  const was = window_.innerWidth;
-  window_.happyDOM.setViewport({ width: 390 });
-  return () => window_.happyDOM.setViewport({ width: was });
-}
-
-/** The Inbox page on a phone (`narrowToPhone`), its list drawn under its one bar. Answers what
+/** The Inbox page on a phone, 390 px wide, its list drawn under its one bar. Answers what
  *  puts the page and the width back. */
 async function renderPhoneInbox(): Promise<() => void> {
-  const widthWas = narrowToPhone();
+  const widthWas = setWindowWidth(390);
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?", { urgency: "high" }),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
@@ -11507,7 +11494,7 @@ test("on a phone, a field of Inbox options opens in place: a press in it keeps t
 // #6908 read the urgency as the notch the card hung over its own top edge, which a phone's
 // reading view moved into the strip. This part's card has no notch at all: its frame head draws
 // the urgency as one word over the question, in the one place the card names it
-// (`AskFrameHead`'s `UrgencyWord`; `AskCard`'s doc), and the strip carries Back and the issue.
+// (`UrgencyWord`'s `card` place; `AskCard`'s doc), and the strip carries Back and the issue.
 test("on a phone the open item draws the question's urgency over it, beside the strip's Back", async () => {
   const user = userEvent.setup();
   const done = await renderPhoneInbox();
@@ -11534,7 +11521,7 @@ test("on a phone the open item draws the question's urgency over it, beside the 
 
 test("on a phone Mark all read is an Inbox options action, not another menu", async () => {
   const user = userEvent.setup();
-  const widthWas = narrowToPhone();
+  const widthWas = setWindowWidth(390);
   const reads = listThreads(1);
   const { unmount } = renderInbox("/?group=none");
   try {
@@ -11565,7 +11552,7 @@ function focusPlace(): string {
   return row === undefined ? what : `${what} of ${row}`;
 }
 
-/** Four asks in the drawer on a phone (`narrowToPhone`), `ask-b` and `ask-c` marked, `ask-b` last
+/** Four asks in the drawer on a phone (390 px wide), `ask-b` and `ask-c` marked, `ask-b` last
  *  and open as the card the drawer draws (the design's Part 2, 9.1: one card at a time, its own
  *  Snooze in its frame head), and the bar's Snooze picked over them with its write held, so the
  *  bar's action holds that card's own Snooze (`SnoozeControl`). `whileOut` is what the reader does
@@ -11575,7 +11562,7 @@ async function snoozeMarkedCardsOnAPhone(
   whileOut: (user: UserEvent, heldSnooze: HTMLElement) => Promise<void>
 ): Promise<string> {
   const user = userEvent.setup();
-  const widthWas = narrowToPhone();
+  const widthWas = setWindowWidth(390);
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
@@ -11657,7 +11644,7 @@ test("on a phone, a second press on a marked card's held Snooze while the bar's 
 // holds in a marked row does.
 test("on a phone, another row's own Dismiss pressed while the bar's Snooze is out ends the bar's press", async () => {
   const user = userEvent.setup();
-  const widthWas = narrowToPhone();
+  const widthWas = setWindowWidth(390);
   const asks = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),

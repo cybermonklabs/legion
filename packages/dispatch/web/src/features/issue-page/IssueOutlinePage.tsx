@@ -15,11 +15,11 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { IssueReferencedBy } from "../issue/IssueReferencedBy";
-import { SIDEBAR_GROUPS, SidebarFold } from "../issue/IssueSidebar";
+import { SIDEBAR_GROUPS, SidebarFold, useRowRefusals } from "../issue/IssueSidebar";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
-import { READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
+import { SIDEBAR_BESIDE_BODY_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, PAGE_INSET } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
@@ -78,9 +78,14 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // and below they are always drawn, and the key does nothing.
   const [sidebarBox, setSidebarBox] = useState<HTMLElement | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const besideTheBody = useMediaQuery(READING_PANE_QUERY);
+  const besideTheBody = useMediaQuery(SIDEBAR_BESIDE_BODY_QUERY);
   const afterTheBody = useMediaQuery(HEADER_SCROLLS_QUERY);
   const folded = !besideTheBody && !afterTheBody;
+  // What the sidebar's rows hold refused: the header says them under its state line while the
+  // groups are folded to their one line and shut, out of sight (the design's 11.6), as today's
+  // page does.
+  const sidebarRefusals = useRowRefusals();
+  const sidebarFolded = folded && !sidebarOpen;
   useKeymap("issue", [
     {
       // The groups open and close where they stand, above the body: no focus moves with them,
@@ -146,10 +151,17 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // names that Shift+M and a press open (`SidebarFold`); and at 760 px and below after the
   // body, so a card on Dashboard is the first thing under the header. The groups are drawn once,
   // into whichever box this is (`SidebarSlot`).
+  //
+  // Beside the body the sidebar's column stands under the band that stays at the top of the
+  // screen and is never taller than the window less that band, as the Contents pane is
+  // (`contents-frame.tsx`): a sidebar taller than that scrolls inside its own column, so a wheel
+  // over it reads its lower groups and leaves the body where the reader had it, and it stays in
+  // view beside a body scrolled deep. A shorter one keeps its own height. Folded, and after the
+  // body, it stays in the page's flow.
   const props: SlotProps = { issue: issue.data, route };
   return (
     <ProvidersSlot {...props}>
-      <HeaderSlot {...props} />
+      <HeaderSlot {...props} sidebarFolded={sidebarFolded} sidebarRefusals={sidebarRefusals.rows} />
       <ViewRowSlot {...props} />
       {folded ? (
         <div className={PAGE_INSET}>
@@ -193,8 +205,8 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
         </div>
         {folded ? null : (
           <aside
-            aria-label="Issue properties"
-            className={`order-last min-w-0 border-t pt-4 ${PAGE_INSET} ${pageLineBorder} xl:w-[22rem] xl:shrink-0 xl:border-t-0 xl:border-l xl:pt-2.5`}
+            aria-label={CONTROL_LABELS.issue_properties}
+            className={`order-last min-w-0 border-t pt-4 ${PAGE_INSET} ${pageLineBorder} xl:sticky xl:top-[var(--issue-identity-height,0px)] xl:max-h-[calc(100dvh-var(--issue-identity-height,0px))] xl:w-[22rem] xl:shrink-0 xl:overflow-y-auto xl:border-t-0 xl:border-l xl:pt-2.5`}
             data-issue-sidebar-slot=""
             ref={setSidebarBox}
           />
@@ -207,7 +219,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
           </div>
         )}
       </div>
-      <SidebarSlot {...props} place={{ box: sidebarBox, folded: folded && !sidebarOpen }} />
+      <SidebarSlot {...props} place={{ box: sidebarBox, report: sidebarRefusals.report }} />
     </ProvidersSlot>
   );
 }

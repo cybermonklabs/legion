@@ -5837,14 +5837,6 @@ test("Escape in the parent box closes the box and leaves Details open", async ()
   await escapeInFieldBox("parent", PROPERTY_LABELS.parent);
 });
 
-// Removed with the panel: "inside NoTooltips an editor's Save and Cancel keep the focus while
-// its save is out", with the `HeldSaveForm` it read it in. It read `FormActions`
-// (`IssueFieldForms.tsx`, deleted with it), the pair of buttons the panel's editors ended on,
-// which marked a busy Save `aria-disabled` rather than `disabled` so a press kept its focus.
-// No page draws that pair now: the sidebar's editors are `issue/IssueHeaderForms.tsx`'s, which
-// both issue pages draw alike and whose Save `main` disables while the save is out (the
-// design's 11.7, as below).
-
 /** The sidebar's two typed editors, each by the property's word its box is named by and the
  *  word on its Save. */
 const FIELD_EDITORS = [
@@ -6005,17 +5997,6 @@ test("an Escape that ends an IME composition leaves each open control and its dr
     }
   }
 });
-
-// Removed with the panel: "the route and parent editors draw the page's field, with a border
-// and a focus ring" and "the route and parent editors name their box without drawing the row's
-// label again", with the `formOf` and `seenWords` walks they read the form by. Both read the
-// panel's own editors (`IssueFieldForms.tsx`, deleted with it): their page-coloured box, Save
-// and Cancel, and the sr-only label each box was named by. The rows stand in the
-// sidebar now, which both issue pages draw alike (`issue/IssueHeaderForms.tsx`; the design's
-// 11.7: "R14 holds the properties in one Details panel that opens over the page. Here they
-// stand in a sidebar that is always shown"), so its editors wear the application's field and
-// name their box with `aria-label`. The sidebar's looks are read at the browser, by the audits
-// of `e2e/header-ask-card.e2e.ts`.
 
 /** An AskCard's queries, as a case reads them (`within`'s). */
 type CardScope = BoundFunctions<typeof queries>;

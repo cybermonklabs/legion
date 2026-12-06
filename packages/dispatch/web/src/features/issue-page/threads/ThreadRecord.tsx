@@ -17,10 +17,10 @@ import { postDeletion } from "../../refs/post-marks";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { takesText } from "../../shell/keymap";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
+import { useIssueRowAsk } from "../AskRowCard";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
-import { issueAskThreadsQuery } from "../useIssueTree";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
 import { depthStyle, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
@@ -188,11 +188,9 @@ export function OpenedRecord({
   const leave = () => setOpen(undefined);
   // The ask a question's record is drawn as the card from, with its thread: the one read of the
   // issue's asks with their threads that every host of the card on this page shares
-  // (`issue-page/AskRowCard.tsx` reads it under the same key), so the card reads no thread of
-  // its own, and a record of any other kind reads nothing here.
-  const askRead = useQuery({ ...issueAskThreadsQuery(issue.key), enabled: record.kind === "ask" });
-  const cardAsk =
-    record.kind === "ask" ? askRead.data?.find((row) => row.id === record.root.id) : undefined;
+  // (`useIssueRowAsk`), so the card reads no thread of its own, and a record of any other kind
+  // reads nothing here.
+  const cardRead = useIssueRowAsk(issue.key, record.kind === "ask" ? record.root.id : undefined);
   const messageTarget = record.kind === "message" ? messageThread(record, thread) : undefined;
   const link = nodeLink(record, issue.key);
 
@@ -300,13 +298,13 @@ export function OpenedRecord({
         onKeyDown={escapeTakesTheCaret}
         ref={article}
       >
-        {cardAsk === undefined ? null : (
+        {cardRead === undefined ? null : (
           // Snooze is the Inbox's write, which the head draws for a host that provides it
           // (`AskSnoozeWritesProvider`, as `issue-page/AskRowCard.tsx` does): Threads lists one
           // card per ask and folds no row away, so nothing holds a snoozed row here.
           <AskSnoozeWritesProvider>
             <AskCard
-              ask={cardAsk}
+              ask={cardRead.ask}
               // The head the Inbox's reading pane draws, without the issue line, since the page
               // is that issue (the design's 9.1): the kind, the urgency, the issue's priority,
               // Snooze and the "⋯" menu. The asks read carries no priority, so the page's issue
@@ -323,8 +321,8 @@ export function OpenedRecord({
                 },
                 snoozes: true,
               }}
-              initialThread={{ ask: cardAsk, ...cardAsk.thread }}
-              initialThreadUpdatedAt={askRead.dataUpdatedAt}
+              initialThread={{ ask: cardRead.ask, ...cardRead.ask.thread }}
+              initialThreadUpdatedAt={cardRead.updatedAt}
               variant="full"
             />
           </AskSnoozeWritesProvider>

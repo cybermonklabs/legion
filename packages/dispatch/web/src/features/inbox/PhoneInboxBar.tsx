@@ -18,8 +18,8 @@ import { PhoneShape, phoneControl } from "./phone-controls";
  *
  * The bar is the Inbox's control row's head on a phone (`ControlRow`'s `phone`): the row hands it
  * its search box (`searchBox`) and the props of Inbox options (`options`), which opens the row's
- * panel over the list - Answered by you, the Inbox section switch, Filter, Mark all read and
- * View. Its badge counts the narrowings even when the panel is closed.
+ * panel over the list - Done, the Inbox section switch, Filter, Mark all read and View. Its
+ * badge counts the narrowings even when the panel is closed.
  */
 export function PhoneInboxBar({
   count,

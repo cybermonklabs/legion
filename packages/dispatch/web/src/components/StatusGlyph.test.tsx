@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { render } from "@testing-library/react";
 
 import { issueStatuses, statusText } from "../features/project/board-model";
+import { PROTOTYPE_CHOICES, prototypeChoiceKey } from "../features/prototype/prototype-choices";
 import { pageStatusDoneText, pageStatusIdleText, pageStatusProgressText } from "../theme/classes";
 import { StatusGlyph } from "./StatusGlyph";
 import { statusGlyph, statusGlyphElement, statusTone } from "./status-glyph";
@@ -131,6 +132,46 @@ test("a shape drawn by its glyph alone is hidden, names nothing and takes its sl
       text: "",
       tone: [],
     });
+  } finally {
+    view.unmount();
+  }
+});
+
+// The prototype's three sets of status icons (dispatch://INFRA-6758 R2 and R3), which the places
+// that drew `StatusIcon` draw through `set`: each set draws one icon for each status, no two
+// alike, an image named by the status's words, and `chosen` draws the set the reader chose in
+// Settings.
+test("each prototype set draws its own icon for every status, and `chosen` draws the reader's set", () => {
+  for (const set of PROTOTYPE_CHOICES.statusIcons) {
+    const shapes = new Set<string>();
+    for (const status of issueStatuses) {
+      const view = render(<StatusGlyph set={set} status={status} />);
+      try {
+        const icon = view.getByRole("img", { name: statusText(status) });
+        shapes.add(icon.innerHTML.replace(/<title>.*?<\/title>/u, ""));
+      } finally {
+        view.unmount();
+      }
+    }
+    expect(shapes.size, `${set}: no two statuses share an icon`).toBe(issueStatuses.length);
+  }
+  window.localStorage.setItem(prototypeChoiceKey("statusIcons"), "track");
+  const chosen = render(<StatusGlyph set="chosen" status="testing" />);
+  const track = render(<StatusGlyph set="track" status="testing" />);
+  try {
+    expect(chosen.container.innerHTML).toBe(track.container.innerHTML);
+  } finally {
+    chosen.unmount();
+    track.unmount();
+    window.localStorage.removeItem(prototypeChoiceKey("statusIcons"));
+  }
+});
+
+test("a prototype set draws a status Dispatch does not know as its word", () => {
+  const view = render(<StatusGlyph set="rings" status="blocked" />);
+  try {
+    expect(view.container.querySelector("svg")).toBeNull();
+    expect(view.container.textContent).toBe("blocked");
   } finally {
     view.unmount();
   }

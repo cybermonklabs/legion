@@ -194,9 +194,11 @@ export interface OutstandingAnswerWrites {
  */
 export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
   const queryClient = useQueryClient();
-  // The surface that made or last retried each press, and the surfaces drawn for each ask.
+  // The surface that made or last retried each press, the surfaces drawn for each ask, and the
+  // newest press of each ask whose hold on the column (`outstanding`) is still on.
   const [made] = useState(() => new WeakMap<AskPress, PressSurface>());
   const [drawn] = useState(() => new Map<string, Set<PressSurface>>());
+  const [held] = useState(() => new Map<string, AskPress>());
   const surfaceOf = (press: AskPress): OutstandingAnswerWriteOptions<unknown, AskPress> => {
     const maker = made.get(press);
     if (maker === undefined) {
@@ -212,8 +214,22 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
     }
     return options;
   };
-  const writes = useAskWrites(pressAsk, outstandingAnswerWrite(queryClient, surfaceOf), (askId) =>
-    drawn.has(askId)
+  const answerWrite = outstandingAnswerWrite(queryClient, surfaceOf);
+  const writes = useAskWrites<unknown, AskPress, InboxRowsBefore>(
+    pressAsk,
+    {
+      ...answerWrite,
+      // The column lets go of the ask as its newest press lands: Dispatch has decided it. A press
+      // a newer one has taken the place of leaves the hold to that one.
+      onSuccess: (data, press, result, context) => {
+        if (held.get(press.ask.id) === press) {
+          held.delete(press.ask.id);
+          outstanding.delete(press.ask.id);
+        }
+        answerWrite.onSuccess?.(data, press, result, context);
+      },
+    },
+    (askId) => drawn.has(askId)
   );
   const { forgetLanded } = writes;
   const draw = useCallback(
@@ -233,9 +249,13 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
     () => ({
       draw,
       // The column lets go of the ask as the card lets go of the write, which is once Dispatch
-      // has decided it and the card has shown what it decided (`outstanding`).
+      // has decided it and the card has shown what it decided (`outstanding`). A press that is
+      // out stays, in the store and in the column's hold alike: it is Dispatch's to decide.
       forget: (askId: string) => {
-        outstanding.delete(askId);
+        if (writes.newest.get(askId)?.state !== "out") {
+          held.delete(askId);
+          outstanding.delete(askId);
+        }
         writes.forget(askId);
       },
       of: (askId: string): OutstandingAnswerShown => {
@@ -260,22 +280,24 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
         made.set(press, surface);
         // Held here, as the write goes: the column reads this in the commit the write's own
         // optimistic update drops the ask's row (`outstanding`).
+        held.set(press.ask.id, press);
         outstanding.add(press.ask.id);
         writes.press(press);
       },
       retry: (askId: string, surface: PressSurface) => {
         const entry = writes.newest.get(askId);
-        if (
-          entry?.state === "failed" &&
-          made.get(entry.press)?.current.scope === surface.current.scope
-        ) {
+        // Only a failed press is made again (`writes.retry`): with none, nothing goes out, and
+        // nothing holds the column on the ask.
+        if (entry?.state !== "failed") return;
+        if (made.get(entry.press)?.current.scope === surface.current.scope) {
           made.set(entry.press, surface);
         }
+        held.set(askId, entry.press);
         outstanding.add(askId);
         writes.retry(askId);
       },
     }),
-    [draw, made, writes]
+    [draw, held, made, writes]
   );
 }
 

@@ -53,14 +53,14 @@ function marginScrollport(region: HTMLElement): HTMLElement | null {
  * it would be room the reader scrolls through for nothing. What stands over the column is also
  * what keeps a port as tall as its own content, the compact sheet below 1280 px, from growing:
  * room read from such a port's height would make it taller and ask for more again, while the
- * room over its cards - its handle and its tabs - stays what it is.
+ * room over its cards - its handle and its tabs - stays what it is. `portTop` is the port's top
+ * as the pass that calls this read it (`useCardStack`'s `origin`).
  */
-function endRoom(region: HTMLElement, port: HTMLElement | null): number {
+function endRoom(region: HTMLElement, port: HTMLElement | null, portTop: number): number {
   if (port === null) {
     return 0;
   }
-  const above =
-    region.getBoundingClientRect().top - port.getBoundingClientRect().top + port.scrollTop;
+  const above = region.getBoundingClientRect().top - portTop + port.scrollTop;
   return Math.min(above, port.clientHeight);
 }
 
@@ -81,10 +81,11 @@ export interface CardStack {
 /**
  * The cards of one region of the margin - the anchored comments (`ThreadList.tsx`), the
  * decisions beside the blocks they shaped (`DecisionCard.tsx`) - stacked down it in their order:
- * each at the height it wants beside the document (`wantedTop`, read against the region's own
- * origin, `regionOrigin`), below the card before it where the two would overlap, and below the
- * card before it for one that wants no height yet. The tops and the region's height are read in
- * one pass, again whenever a card resizes, so the region follows a card the moment it changes.
+ * each at the height it wants beside the document (`wantedTop`, read against the top of the
+ * margin's scrollport, `marginScrollport`, or the region's own top where it stands in none),
+ * below the card before it where the two would overlap, and below the card before it for one
+ * that wants no height yet. The tops and the region's height are read in one pass, again
+ * whenever a card resizes, so the region follows a card the moment it changes.
  * Read at render instead, the height held a card's height from the render before: a reply
  * composer's picker that opened and closed inside a card left the region its open height, until
  * an unrelated render - the hover a pointer makes on its way to Send - read it again and the
@@ -119,7 +120,7 @@ export function useCardStack<Card>(
         ? current
         : next
     );
-    setHeight(Math.max(bottom, endRoom(region.current, port)));
+    setHeight(Math.max(bottom, endRoom(region.current, port, origin)));
   }, [cards, keyOf, wantedTop]);
   useLayoutEffect(() => {
     measure();

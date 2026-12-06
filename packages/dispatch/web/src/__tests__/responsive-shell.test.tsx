@@ -9,6 +9,7 @@ import type { Agent, InboxRow, IssueDetails, UserAgentState } from "../api/types
 import { AuthGate } from "../app";
 import { jump, onFakeClock } from "./fake-clock";
 import { answerAgentStates } from "./send-answers";
+import { noCoverage, noDecisions } from "./waiting-reads";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
 // of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on every
 // route). A module's first compile is not what a wait is for, and a load a row starts and ends
@@ -194,14 +195,8 @@ function renderShellAt(
   api.listIssueAsks = async () => [];
   // The header counts what waits on the reader from its own reads (`useWaitingItems`, the
   // design's 11.1 row 6): nothing waits on the reader here.
-  api.getIssueDecisions = async () => ({ decisions: [], document: null, open_questions: [] });
-  api.getIssueCoverage = async () => ({
-    gaps: [],
-    has_plan: false,
-    issue: "CORE-1",
-    requirements: [],
-    spec_artifact_id: "",
-  });
+  api.getIssueDecisions = async () => noDecisions();
+  api.getIssueCoverage = async () => noCoverage("CORE-1");
   api.listComments = async () => [];
   api.listAgents = async () => listedAgents;
   // The issue page under the shell reads these of its own; no test here asserts them.

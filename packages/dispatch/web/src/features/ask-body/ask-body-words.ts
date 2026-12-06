@@ -280,10 +280,11 @@ export const ASK_SNOOZE_WORDS = Object.freeze({
   refusal: Object.freeze({ after: ".", before: "Could not snooze" } as const),
   /** The control that opens the presets, and its own name, before the row's: "Snooze HAC-1". */
   snooze: "Snooze",
-  /** The empty pick of the presets. */
-  snooze_more: "Snooze…",
   /** While the write that starts a snooze is out. */
   starting: "Snoozing…",
+  /** Where a phone's head holds Snooze's clock alone, the snooze in words before its moment:
+   *  "Snoozed: back in 13 hours" (the design's Part 2, 9.2 row 3). */
+  snoozed_back: "Snoozed: back",
   /** A snooze with no moment, which only the reader ends. */
   until_cleared: "Snoozed until you clear it",
   /** The control that ends a snooze, and its own name, before the row's. */

@@ -26,6 +26,17 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
 
+The new issue page keeps its sidebar's groups mounted when the window moves them between the right
+column, the fold under the header, and the phone's foot. Folding and reopening keeps the
+history's "New since you last read" line at the visit's original read mark, even if another tab
+has since marked newer entries read. Markdown tables scroll inside their own frames, including
+the whole final column.
+
+The new issue page (`?issue_page=new`) keeps its properties beside the body from 1280 px.
+That column stays below the sticky header and scrolls independently when its groups exceed the available height; scrolling the body still scrolls the page.
+From 761 to 1279 px the properties remain in the expandable group line under the header, and at 760 px and below they remain after the body.
+The Repository row keeps its complete wrapping value above a separate Edit control, so a long repository name does not increase the control's height.
+
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
 That is the whole window the dashboard guards: a change made before the file was chosen is replaced without a refusal, since the upload names the token the document held at the choice.

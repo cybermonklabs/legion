@@ -4,8 +4,6 @@ import type { Swatch } from "./palette";
 import * as P from "./palette";
 import {
   badgeBlocking,
-  calloutDangerBg,
-  calloutWarningBg,
   focusVisibleRing,
   pageInkText,
   primaryButtonBg,
@@ -593,30 +591,10 @@ export const askUrgencyBlockingBorder = "border-l-dot-danger";
 export const askUrgencyHighBorder = "border-l-dot-warning";
 export const askUrgencyMedBorder = "border-l-accent";
 export const askUrgencyLowBorder = "border-l-ink-disabled";
-/** Reusable urgency accents for cards that need priority without adding another chip to the
- * content flow. */
-export const askUrgencyAccent = {
-  blocking: askUrgencyBlockingBorder,
-  high: askUrgencyHighBorder,
-  low: askUrgencyLowBorder,
-  med: askUrgencyMedBorder,
-} as const;
-/** A decision (`:::ask`) block rendered inside a document: the inbox card's left accent above,
- * plus a faint tint of the same hue on the card body so the block reads as a decision before its
- * pill is read. The three urgent tints are the danger/warning/info callout backgrounds; low
- * urgency has no hue of its own and sits on the recessed surface. Its muted text uses the
- * stronger `TEXT_MUTED_ON_SURFACE_MUTED` shade because plain `TEXT_MUTED` measures under AA on
- * the amber tint; its malformed notice is `dangerText`. */
-export const askBlockTint = {
-  blocking: calloutDangerBg,
-  high: calloutWarningBg,
-  low: surfaceRecessedBg,
-  med: calloutInfoBg,
-} as const;
-/** The urgency pill on that tinted card, also the composer's urgency picker. The badge tones'
- * dark backgrounds are the same `*-950` shades as the tint, so a pill built from `badge*` would
- * vanish in dark mode; these lift the pill one step to `*-900` on dark and keep the badge text.
- * Low sits on the recessed surface and keeps the plain badge. */
+/** The urgency pill of the composer's urgency picker (`Chip`), first drawn on a decision block's
+ * tinted card. The badge tones' dark backgrounds are the same `*-950` shades as that tint, so a
+ * pill built from `badge*` would vanish in dark mode; these lift the pill one step to `*-900` on
+ * dark and keep the badge text. Low sits on the recessed surface and keeps the plain badge. */
 export const ASK_BLOCK_PILL_BLOCKING_BG = THEME_COLORS["badge-danger-raised"];
 export const ASK_BLOCK_PILL_HIGH_BG = THEME_COLORS["badge-warning-raised"];
 export const ASK_BLOCK_PILL_MED_BG = THEME_COLORS["badge-info-raised"];
@@ -936,17 +914,15 @@ export const pageDecisionText = "text-page-decision";
  * reader (and, where the reader chose the coloured proposal, P1 and High).
  */
 export const dsCardFrame = "border-page-line bg-page-pane";
-export const dsCardHead = "bg-page-mark";
-export const dsGhostHover = "hover:bg-page-mark";
+export const dsCardHead = `${pageMarkBg}`;
 export const dsGhostHoverOnHead = "hover:bg-page-hair";
 export const dsStatusMovingText = "text-page-step";
-export const dsStatusDoneText = "text-page-passed";
+export const dsStatusDoneText = `${pageStatusDoneText}`;
 export const dsStatusIdleText = "text-page-quiet";
 export const dsStrokePaper = "stroke-page-paper";
-export const dsRedText = "text-page-failed";
+export const dsRedText = `${pageFailedText}`;
 export const dsOrangeText = "text-page-waiting-text";
 export const dsLinkText = "text-page-question";
-export const dsPrimaryButton = "bg-page-question text-page-paper hover:opacity-90";
 
 /** A node's row of the outline (the prototype's `.card`): its words, one step off the ink; the
  *  reader's own words in the ink itself (`.k-his .body`); the grey of what stands beside them

@@ -58,20 +58,16 @@ export function containerWidth(name: string, rem = DEFAULT_FONT): number {
 /** From this width a read-only decision block's header is one line, below it rows
  *  (`--container-ask-block-line`, 36rem). */
 const ASK_BLOCK_LINE = containerWidth("ask-block-line");
-/** From this width of the ask body the time on its first line says its long form ("59 minutes
- *  ago", `Timestamp`'s `shortUnder`), and where nothing leads the line (a decision block's card)
- *  its end stands alone at the row's right, at most three quarters of it; below it the time says
- *  its short form ("59m ago") and that end takes the row's width from its left. The body is the
- *  container (`@container/ask-body` on `web/src/features/ask-body/AskBody.tsx`'s root), and both
- *  switch at `@max-[32rem]/ask-body`: the time in `web/src/features/refs/Timestamp.tsx`'s
- *  `SHORT_FORM_UNDER`, the end in `AskHeader.tsx`'s `UNLED`. Where something leads (the kind),
- *  the line keeps one layout on both sides of it, above the question's words. */
+/** From this width of the ask body the byline's parts stand on one line, and below it they wrap
+ *  (`@max-[32rem]/ask-body` on `web/src/features/ask-body/AskBody.tsx`'s source line), above the
+ *  question's words on both sides of it; where nothing leads the line (a decision block's card)
+ *  its end takes the row's width from its left below it. The body is the container
+ *  (`@container/ask-body` on `AskBody.tsx`'s root). The time says its long form at every width. */
 export const ASK_BODY_WIDE = 32 * DEFAULT_FONT;
-/** Under this width of the ask body, where something leads the end of its first line (the kind),
- *  who asked and when stand beside the kind where every part fits on the line with the asker's
- *  name whole, and on a line of their own under it where they do not, the name whole on up to two
- *  lines; the kind's line keeps the label and the copy control (`@max-[20rem]/ask-body` in
- *  `CardAskHeader`, whose comment says why the width is there). */
+/** 20rem of ask body, a width the 20 px default font rows read just under and at
+ *  (`switchWidths` in `ask-header-sweep.e2e.ts`). No header the rows read switches at it: the
+ *  card's byline switches at `ASK_BODY_WIDE` alone, and a decision block's header at its own
+ *  container size (`ASK_BLOCK_LINE`). */
 export const ASK_BODY_STACKED = 20 * DEFAULT_FONT;
 
 /** The content edge of a card on each side (the design's Part 5, 21.2 rule 1): 16 px inside its
@@ -102,13 +98,8 @@ export async function cardBodyWidths(
  *  who asked, for whom and when"): one, at every width. The asker's avatar, their name,
  *  "· asked" and the time stand on it; the name gives up width, cut with an ellipsis
  *  (`data-one-line-name`), and the time, which may not shrink below its words, stands beside
- *  it whole.
- *
- *  `main` drew who asked and when at the end of the ask body's first line, beside the kind,
- *  the state label and the copy control, and held that end to one or two lines
- *  (`CardAskHeader`). This part draws the kind and the state in the card's own head
- *  (`CARD_HEAD`) and keeps the copy control in the head's "⋯" menu, so the line who asked and
- *  when stand on is the byline and nothing else stands on it. */
+ *  it whole. The kind and the state stand in the card's own head (`CARD_HEAD`) and the copy
+ *  control in the head's "⋯" menu, so nothing else stands on the byline. */
 const BYLINE_LINES: Lines = [[0, 1, 1]];
 
 /** A read-only decision block's header (`BlockAskHeader`): from `ASK_BLOCK_LINE` one line, with
@@ -143,8 +134,7 @@ export const CARD_HEAD: Drawn = {
 /** The card's byline, the line above the question at every place a card is drawn, settled as
  *  well as open (`ask-body/AskBody.tsx`'s `sourceLine`, handed to a record as well): the
  *  asker's avatar, their name, "· asked" and the time. Its layout follows the ask body's width,
- *  which the sweeps size, since the time's form does (`Timestamp`'s `shortUnder`,
- *  `ASK_BODY_WIDE`). */
+ *  which the sweeps size, since the line wraps under `ASK_BODY_WIDE`. */
 export const CARD_BYLINE: Drawn = {
   fields: {
     avatar: "[data-ask-avatar]",

@@ -392,7 +392,7 @@ test("AskCard exposes medium urgency to screen readers without an inline label",
 
   try {
     expect(view.getByRole("article", { name: "Urgency: Medium" })).toBeTruthy();
-    // The head names the urgency in one word (`AskFrameHead`'s `UrgencyWord`; the design's
+    // The head names the urgency in one word (`UrgencyWord`'s `card` place; the design's
     // Part 2, 9.2 row 1), and the body says it nowhere.
     expect(view.getByTestId("ask-ask-1").querySelector("[data-ask-urgency]")?.textContent).toBe(
       "Medium"
@@ -403,7 +403,7 @@ test("AskCard exposes medium urgency to screen readers without an inline label",
   }
 });
 
-test("AskCard renders a blocking urgency notch", () => {
+test("AskCard names a blocking urgency in its head", () => {
   const input = ask({ urgency: "blocking" });
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
@@ -2670,7 +2670,7 @@ test("AskCard surfaces a retryable error when asking back fails", async () => {
   }
 });
 
-test("a resolved ask keeps its question and options, carries a resolution badge, and still takes a reply", async () => {
+test("a resolved ask keeps its question and options, names how it closed once in its head with no badge, and still takes a reply", async () => {
   const input = {
     ...ask({
       options: [{ label: "Ship" }, { label: "Hold" }],

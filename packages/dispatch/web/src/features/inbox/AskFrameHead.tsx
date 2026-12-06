@@ -3,25 +3,18 @@ import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "
 import { Link } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
-import type { Ask, AskUrgency, InboxRow, IssuePriority } from "../../api/types";
+import type { Ask, InboxRow, IssuePriority } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, MoreIcon } from "../../components/design-controls";
+import { StatusGlyph } from "../../components/StatusGlyph";
 import { StripText, stripTextLine } from "../../components/strip-text";
 import { usePageWords, useTooltips } from "../../components/tooltips";
-import {
-  dsCardHead,
-  dsOrangeText,
-  dsRedText,
-  pageHairBorder,
-  pageMenu,
-  pagePaperBg,
-} from "../../theme/classes";
+import { UrgencyWord } from "../../components/UrgencyWord";
+import { dsCardHead, pageHairBorder, pageMenu, pagePaperBg } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
-import { ASK_CARD_WORDS, ASK_KIND_WORDS } from "../ask-body/ask-body-words";
+import { ASK_CARD_WORDS, ASK_KIND_WORDS, ASK_SNOOZE_WORDS } from "../ask-body/ask-body-words";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
-import { StatusIcon } from "../issue/StatusIcon";
-import { usePrototypeChoice } from "../prototype/prototype-choices";
 import { askResolutionBadge } from "../refs/actor";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
@@ -31,7 +24,8 @@ import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { AssignToMe, useAskAssign } from "./AssignToMe";
 import { isDecisionAsk } from "./ask-decision";
 import type { OwnedAsk } from "./ask-name";
-import { askUrgency, URGENCY_LABELS } from "./ask-urgency";
+import { askUrgency } from "./ask-urgency";
+import { TYPE_GLYPHS } from "./RowMarks";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
@@ -102,12 +96,6 @@ export interface AskCardHead {
 
 export type AskKind = "approval" | "decision" | "question";
 
-const KIND_GLYPHS: Record<AskKind, string> = { approval: "✓", decision: "◆", question: "?" };
-
-/** The words of a snooze where a phone's head holds Snooze's clock alone (the design's Part 2,
- *  9.2 row 3): "Snoozed: back in 13 hours", "Snoozed until you clear it". */
-const SNOOZED_WORDS = { back: "Snoozed: back", cleared: "Snoozed until you clear it" } as const;
-
 /** Which of the three kinds the card is: an approval request, a question asked in a document's
  *  decision block, or a question. */
 export function askKind(ask: OwnedAsk): AskKind {
@@ -123,7 +111,7 @@ export function KindMark({ kind }: { kind: AskKind }): ReactNode {
       className={`inline-flex size-5 shrink-0 items-center justify-center rounded-md border text-xs font-semibold ${pageHairBorder} ${pageMutedText}`}
       data-ask-glyph=""
     >
-      {KIND_GLYPHS[kind]}
+      {TYPE_GLYPHS[kind]}
     </span>
   );
 }
@@ -141,32 +129,6 @@ export function KindLabel({ kind }: { kind: AskKind }): ReactNode {
     >
       <KindMark kind={kind} />
       {ASK_KIND_WORDS[kind]}
-    </span>
-  );
-}
-
-/** The urgency as one word, 12 px weight 600: Blocking in red; High in the text colour, or in
- *  orange where the reader chose the coloured proposal; Medium and Low quiet. */
-export function UrgencyWord({ urgency }: { urgency: AskUrgency }): ReactNode {
-  const [colour] = usePrototypeChoice("colour");
-  const page = usePageWords();
-  const tone =
-    urgency === "blocking"
-      ? dsRedText
-      : urgency === "high"
-        ? colour === "coloured"
-          ? dsOrangeText
-          : pageInkText
-        : pageMutedText;
-  return (
-    <span
-      aria-label={`${ASK_CARD_WORDS.urgency} ${URGENCY_LABELS[urgency]}`}
-      className={`inline-flex h-7 shrink-0 items-center text-xs font-semibold max-md:h-9 ${tone}`}
-      data-ask-urgency={urgency}
-      role="img"
-      {...page?.pageChrome}
-    >
-      {URGENCY_LABELS[urgency]}
     </span>
   );
 }
@@ -232,8 +194,8 @@ export function IssueUnit({
 }: {
   className?: string;
   issueKey: string;
-  /** The phone strip's form: the key gives way with an ellipsis, and the title is cut on one
-   *  line rather than clamped. */
+  /** The phone strip's form: the key stays whole, and the title goes through `StripText`, cut
+   *  on one line rather than clamped. */
   onStrip?: boolean;
   status?: string | undefined;
   title: string;
@@ -255,10 +217,10 @@ export function IssueUnit({
         // with it, is what shrinks (`shrink-[999]`), so the key keeps its own floor and the
         // status is drawn wherever the line has room for it.
         <span className="flex min-w-0 shrink-[999] overflow-hidden">
-          <StatusIcon className="mr-2 shrink-0 align-[-3px]" status={status} />
+          <StatusGlyph className="mr-2 shrink-0 align-[-3px]" set="chosen" status={status} />
         </span>
       ) : (
-        <StatusIcon className="mr-2 shrink-0 align-[-3px]" status={status} />
+        <StatusGlyph className="mr-2 shrink-0 align-[-3px]" set="chosen" status={status} />
       )}
       {/* The key is drawn whole wherever the unit stands, the strip's 44 px line included: the
           strip holds the room for it (`StripTitle`'s floor is the key), and what gives way
@@ -272,6 +234,19 @@ export function IssueUnit({
       )}
     </Link>
   );
+}
+
+/** The copy handles `AskMoreMenu` draws for a question a session asked: the session's id, the
+ *  title it gave itself and its tmux target. A person's question has none. */
+export function sessionHandles(
+  author: Ask["author"]
+): { id: string; title?: string; tmux?: string } | undefined {
+  if (author.kind !== "session") return undefined;
+  return {
+    id: author.id,
+    title: author.origin?.session_title?.trim() || undefined,
+    tmux: author.origin?.tmux ?? undefined,
+  };
 }
 
 /** The "⋯" menu: Assign to me where the head's line has no room for it, Open page, and the copy
@@ -473,15 +448,7 @@ export function AskFrameHead({
           priority_from: priorityFacts.priority_from ?? null,
           resolved_priority: (priorityFacts.resolved_priority ?? null) as IssuePriority | null,
         });
-  const author = ask.author.kind === "session" ? ask.author : undefined;
-  const sessionAuthor =
-    author === undefined
-      ? undefined
-      : {
-          id: author.id,
-          title: author.origin?.session_title?.trim() || undefined,
-          tmux: author.origin?.tmux ?? undefined,
-        };
+  const sessionAuthor = sessionHandles(ask.author);
   // Snooze is named after the question it defers, as every control of a row is and as the
   // reading column's own head names it (`useControlName`): two asks on one issue are two
   // questions, and a control named after the issue alone says the same thing twice.
@@ -590,7 +557,7 @@ export function AskFrameHead({
         {/* The urgency of an open question, or the state of a settled one, in the one place the
             card names either (CR-1, CR-5). */}
         {state === undefined ? (
-          <UrgencyWord urgency={askUrgency(ask.urgency)} />
+          <UrgencyWord place="card" urgency={askUrgency(ask.urgency)} />
         ) : (
           <StateWord state={ask.state} word={state} />
         )}
@@ -621,10 +588,10 @@ export function AskFrameHead({
           data-ask-snoozed=""
         >
           {isIndefinite(snoozedUntil) ? (
-            SNOOZED_WORDS.cleared
+            ASK_SNOOZE_WORDS.until_cleared
           ) : (
             <>
-              {`${SNOOZED_WORDS.back} `}
+              {`${ASK_SNOOZE_WORDS.snoozed_back} `}
               <Timestamp at={snoozedUntil} />
             </>
           )}

@@ -1,7 +1,11 @@
-import { type RefObject, useLayoutEffect, useRef } from "react";
+import type { RefObject } from "react";
 
-import { closestMatching } from "../shell/roving";
-import { ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
+import { ROW_ATTRIBUTE } from "./inbox-row";
+import { usePendingLanding } from "./reading-view-landing";
+
+/** What a drawer landing has left to do once its `act` has found what it named: nothing, since
+ *  `act` acts as it finds. */
+function landed(): void {}
 
 /**
  * In the drawer one row is open at a time and a closed row is the short row, which draws no card
@@ -12,8 +16,8 @@ import { ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
  *
  * `act` answers whether it found what the key named. While it has not - a decision block and an
  * approval draw a skeleton before their card - the landing waits for the commit or the DOM change
- * that draws it. A reader who puts the focus somewhere of their own meanwhile keeps it there, and
- * a row opened over the one the landing waits for drops it.
+ * that draws it (`usePendingLanding`). A reader who puts the focus somewhere of their own
+ * meanwhile keeps it there, and a row opened over the one the landing waits for drops it.
  */
 export function useDrawerRowLanding({
   listRef,
@@ -27,40 +31,16 @@ export function useDrawerRowLanding({
   /** The row the drawer holds open this commit. */
   openId: string | undefined;
 }): (id: string, act: (row: HTMLElement) => boolean) => void {
-  const pending = useRef<{ act: (row: HTMLElement) => boolean; id: string } | null>(null);
-  useLayoutEffect(() => {
-    const want = pending.current;
-    const list = listRef.current;
-    if (want === null) return;
-    if (want.id !== openId) {
-      pending.current = null;
-      return;
-    }
-    if (list === null) return;
-    const land = (): boolean => {
-      const active = document.activeElement;
-      if (
-        active !== null &&
-        active !== document.body &&
-        closestMatching(active, ROW_SELECTOR) === null
-      ) {
-        pending.current = null;
-        return true;
-      }
+  const hold = usePendingLanding<(row: HTMLElement) => boolean>({
+    find: (list, want) => {
       const row = list.querySelector<HTMLElement>(`[${ROW_ATTRIBUTE}="${CSS.escape(want.id)}"]`);
-      if (row === null || !want.act(row)) return false;
-      pending.current = null;
-      return true;
-    };
-    if (land()) return;
-    const observer = new MutationObserver(() => {
-      if (land()) observer.disconnect();
-    });
-    observer.observe(list, { childList: true, subtree: true });
-    return () => observer.disconnect();
+      return row !== null && want.target(row) ? landed : null;
+    },
+    openId,
+    rootRef: listRef,
   });
   return (id, act) => {
-    pending.current = { act, id };
+    hold(id, act);
     open(id);
   };
 }

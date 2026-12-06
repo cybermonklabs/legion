@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
+import { StatusGlyph } from "../../components/StatusGlyph";
 import {
   StripText,
   StripTitle,
@@ -13,7 +14,6 @@ import {
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
-import { StatusIcon } from "../issue/StatusIcon";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { askIssueKey } from "./ask-name";
@@ -164,12 +164,20 @@ export function InboxOwnerLink({
   );
   // The issue's status as its one compact icon before the key (dispatch://INFRA-6758 R2), where
   // the row's read carries it.
-  const status = ask.issue?.status;
+  return withStatus(link, ask.issue?.status);
+}
+
+/** `link` with the issue's status before it as its one compact icon, or `link` alone where no
+ *  status is given. A thread row's marks its line (`data-thread-owner-status`). */
+function withStatus(link: ReactNode, status: string | undefined, threadRow = false): ReactNode {
   return status === undefined ? (
     link
   ) : (
-    <span className="flex min-w-0 grow items-center gap-2">
-      <StatusIcon status={status} />
+    <span
+      className="flex min-w-0 grow items-center gap-2"
+      data-thread-owner-status={threadRow ? "" : undefined}
+    >
+      <StatusGlyph set="chosen" status={status} />
       {link}
     </span>
   );
@@ -207,12 +215,5 @@ export function ThreadOwnerLine({
   if (owner === null) return null;
   const link = <AskOwnerLink className="grow" owner={owner} />;
   const status = thread.issue?.status;
-  return status === undefined || status === "" ? (
-    link
-  ) : (
-    <span className="flex min-w-0 grow items-center gap-2" data-thread-owner-status="">
-      <StatusIcon status={status} />
-      {link}
-    </span>
-  );
+  return withStatus(link, status === "" ? undefined : status, true);
 }

@@ -1,17 +1,22 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { whoAmIQuery } from "../../api/queries";
+import { artifactQueryOptions, whoAmIQuery } from "../../api/queries";
 import type { IssueAskThreadRow } from "../../api/types";
 import { approvalDocuments } from "../doc/form-refusals";
 import { ApprovalState } from "../inbox/ApprovalRequestReview";
 import { AskCard, type AskCardHead } from "../inbox/AskCard";
 import { AskAssignWritesProvider } from "../inbox/AssignToMe";
-import { artifactQueryOptions } from "../inbox/PaneDocument";
 import { AskSnoozeWritesProvider } from "../inbox/useAskSnooze";
 import { buildIssuePath } from "../refs/page-routes";
 import { type AnswerTarget, useOutlineWriter } from "./outline-writer";
 import { issueAskThreadsQuery } from "./useIssueTree";
+
+/** An ask a host of the card holds, with its thread, and when the page's read of it answered. */
+export interface RowAsk {
+  readonly ask: IssueAskThreadRow;
+  readonly updatedAt: number;
+}
 
 /** The ask a host of the card reads from `issueKey`'s asks, with its thread, or undefined while
  *  that read is out, where `askId` is undefined, or where no issue is named: the host draws its
@@ -26,7 +31,7 @@ import { issueAskThreadsQuery } from "./useIssueTree";
 export function useIssueRowAsk(
   issueKey: string | undefined,
   askId: string | undefined
-): { readonly ask: IssueAskThreadRow; readonly updatedAt: number } | undefined {
+): RowAsk | undefined {
   const read = useQuery({
     ...issueAskThreadsQuery(issueKey ?? ""),
     enabled: askId !== undefined && issueKey !== undefined,
@@ -36,9 +41,7 @@ export function useIssueRowAsk(
 }
 
 /** The same, for a row of the new issue page, which reads the issue from the page's writer. */
-export function useRowAsk(
-  askId: string | undefined
-): { readonly ask: IssueAskThreadRow; readonly updatedAt: number } | undefined {
+export function useRowAsk(askId: string | undefined): RowAsk | undefined {
   return useIssueRowAsk(useOutlineWriter()?.issueKey, askId);
 }
 
@@ -89,7 +92,7 @@ export function AskRowCard({
   priority?: AskCardHead["priority"];
   /** The ask and when the page's read of it answered (`useRowAsk`), which seeds the card's
    *  thread. */
-  read: { readonly ask: IssueAskThreadRow; readonly updatedAt: number } | undefined;
+  read: RowAsk | undefined;
   /** Whether nobody holds the issue, which the head's Assign to me asks for: a host that holds
    *  the issue hands it, and one that does not offers no Assign to me. */
   unassigned?: boolean;

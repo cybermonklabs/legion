@@ -245,6 +245,18 @@ function levelWord(decision: CardDecision, authorLine: boolean): string | undefi
   return decision.unsure || level === "high" ? DECISION_LINE_WORDS.unsure : undefined;
 }
 
+/** What the card hands its renderer: a person's answer, else the decision's text below its own
+ *  heading, which the head's line above draws: the server's text runs from that heading to the
+ *  end of the section, so drawing both said the title twice (`textBelowHeading`; the design's
+ *  Part 5, 21.2 rule 8; step 9's review, fix 27). */
+function cardText(decision: CardDecision): DecisionText {
+  if (decision.kind === "person" && decision.answer !== undefined) {
+    return { markdown: decision.answer };
+  }
+  const body = textBelowHeading(decision);
+  return { markdown: body.text, tree: body.text_tree };
+}
+
 /** One statement the decision shaped, as a link by its first line, with "Changed since" and
  *  "out of date" where they apply. Its words are the link's own (`CardLink.text`), which the
  *  caller filled from one batched read of the statements' names where the decision's read holds
@@ -352,14 +364,7 @@ export function DecisionCard({
         : decision.kept_by === undefined
           ? undefined
           : { name: agentText.author(decision.kept_by), words: DECISION_STATE_WORDS.kept_by };
-  // The decision's text below its own heading, which the head's line above draws: the server's
-  // text runs from that heading to the end of the section, so drawing both said the title twice
-  // (`textBelowHeading`; the design's Part 5, 21.2 rule 8; step 9's review, fix 27).
-  const body = textBelowHeading(decision);
-  const text: DecisionText =
-    decision.kind === "person" && decision.answer !== undefined
-      ? { markdown: decision.answer }
-      : { markdown: body.text, tree: body.text_tree };
+  const text = cardText(decision);
   const acts = decision.waiting_review && !decision.replaced;
   // The dot between two parts of the line is the card's own mark, which `Dot` takes none of: a
   // host that hands `marks` gets it inside the mark of the card's words, in an element that
@@ -447,7 +452,7 @@ export function DecisionCard({
             {author === undefined ? null : (
               // In a narrow card the author's name wraps onto a second line before it is cut,
               // as the ask body's asker does where it stands on a line of its own under the
-              // kind (`askerName` in `ask-body/AskHeader.tsx`).
+              // kind (`askerName` in `ask-body/AskBody.tsx`).
               <span
                 className="min-w-0 truncate @max-[32rem]/decision-card:line-clamp-2 @max-[32rem]/decision-card:whitespace-normal @max-[32rem]/decision-card:[overflow-wrap:anywhere]"
                 {...authorMark}

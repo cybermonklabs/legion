@@ -915,29 +915,18 @@ html:has([data-issue-page]) {
 }
 
 @media (any-pointer: coarse) {
-  .ds-control:is(a, button, label, [role]) {
-    position: relative;
-  }
-
-  .ds-control:is(a, button, label, [role])::after {
-    content: "";
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    width: max(100%, 44px);
-    height: max(100%, 44px);
-    transform: translate(-50%, -50%);
-  }
-
-  /* The box a field or a native select stands in, marked `ds-press` where no label carries it:
-     a replaced element draws no `::after`, so it took no square of its own and answered a press
-     in its 36 px line alone (the audit of `e2e/header-ask-card.e2e.ts` at 390 px: the Due date
-     and Repository boxes, and the reading column's version select). The square stands on that
-     box, as a design control's label carries it for the field inside it. */
+  /* A design control's square, and the box a field or a native select stands in, marked
+     `ds-press` where no label carries it: a replaced element draws no `::after`, so it took no
+     square of its own and answered a press in its 36 px line alone (the audit of
+     `e2e/header-ask-card.e2e.ts` at 390 px: the Due date and Repository boxes, and the reading
+     column's version select). The square stands on that box, as a design control's label
+     carries it for the field inside it. */
+  .ds-control:is(a, button, label, [role]),
   .ds-press {
     position: relative;
   }
 
+  .ds-control:is(a, button, label, [role])::after,
   .ds-press::after {
     content: "";
     position: absolute;
@@ -1059,35 +1048,6 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
   }
 }
 
-/* The height of the copy control's box (`components/copy-button-classes.ts`'s `copyBoxClassName`,
-   `min-h-11` and `md:min-h-8`), as the page draws it: 2.75rem, 2rem from `md` (Tailwind's own
-   `md:` query), and below `xl` (1280 px at a 16 px default font) under a coarse pointer the
-   44 px floor above, in the floor's own query, which is in no cascade layer and so replaces the
-   box's own layered rem height at every default font size, rather than adding a minimum beside
-   it. The floor itself is keyed to any coarse pointer of the device, so this is keyed to the
-   same condition: with a mouse alone the box below 1280 px takes the height its own classes
-   give it, and a value of 44 px here would have said a height the control does not draw. An
-   ask header's first line (`features/ask-body/AskHeader.tsx`) stands each of its parts on a
-   line of this height and centres its words on it, so the kind, who asked, the time and the
-   label share one baseline beside the box whatever its height. A change to the box's classes or
-   to the floor changes this with them. */
-
-:root {
-  --copy-box: 2.75rem;
-}
-
-@media (min-width: 48rem) {
-  :root {
-    --copy-box: 2rem;
-  }
-}
-
-@media (width < 80rem) and (any-pointer: coarse) {
-  :root {
-    --copy-box: 44px;
-  }
-}
-
 /* The primary pointer sets the bar's painted height. A coarse pointer, even a secondary
    one, needs a 44 px hit target. Portaled panels and the Inbox reading strip are outside
    the line. */
@@ -1161,7 +1121,7 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
    circle on it meets no other target
    (WCAG 2.2's 2.5.8), and a 44 px box would push every row's words off their one left edge. A
    row's `dispatch-inline-link` controls ("more", Reply, Copy reference, Keep open) and the
-   links in its words stand in a line of text, keep its line box and take the 6 px of padding
+   links in its words stand in a line of text, keep its line box and take the 8 px of padding
    above, which reaches 24 px at 12 px. An open question's option is such a control too and
    takes none of the floor, but it is no part of a line of text: it lays out its dot and its
    words side by side on their first baseline (`pageRowOption`'s `flex items-baseline`), which
@@ -1289,12 +1249,12 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
    (#7039).
 
    A table wider than the document scrolls inside itself and says so, as every other wide block
-   does (`.dispatch-markdown pre` above): its bar is drawn thin rather than hidden and its
-   gutter is held, so a reader of a seven-column table on a phone sees that the table carries
-   more than its width shows rather than reading a cut one (the triage's item 22; the design's
-   Part 5, 21.2 rule 10). The rule covers every Markdown body - a comment, an ask, a message, a
-   node's words - as well as a document's reading: a table in a card was clipped at the card's
-   edge with nothing saying it had cut anything (step 9's review, fix 28). */
+   does (`.dispatch-markdown pre` above): its bar is drawn thin, not hidden (the triage's item 22;
+   the design's Part 5, 21.2 rule 10). Unlike a code block, a table keeps no stable vertical
+   scrollbar gutter: Chromium leaves the last column past the end of its horizontal scroll
+   range by that gutter's width. The rule covers every Markdown body - a comment, an ask, a
+   message, a node's words - as well as a document's reading: a table in a card was clipped at
+   the card's edge with nothing saying it had cut anything (step 9's review, fix 28). */
 :is(.dispatch-doc .milkdown, .dispatch-markdown) table {
   display: block;
   width: max-content;
@@ -1302,7 +1262,6 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
   overflow-x: auto;
   border-collapse: collapse;
   scrollbar-width: thin;
-  scrollbar-gutter: stable;
 }
 
 /* A cell breaks between its words, and inside a word only where one word is wider than the
@@ -1337,6 +1296,7 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
 :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > p {
   margin: 0;
   width: max-content;
+  min-width: 1em;
   max-width: 24em;
   overflow-wrap: anywhere;
 }

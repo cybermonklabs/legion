@@ -1057,10 +1057,13 @@ async function expectLastWordsSeen(
   await words.scrollIntoViewIfNeeded();
   await nextFrames(page);
   // The scroll above has landed and two frames have been drawn since, so the boxes read here
-  // are the ones the reader is looking at.
-  const box = await page.getByTestId(testid).boundingBox();
-  // The same two frames settled the words' own box, which is read beside the scroller's.
-  const seen = await words.boundingBox();
+  // are the ones the reader is looking at: the scroller's, the words' own and each float's, read
+  // together, since a float is drawn with the page and nothing moves between them.
+  const [box, seen, ...overs] = await Promise.all([
+    page.getByTestId(testid).boundingBox(),
+    words.boundingBox(),
+    ...floats.map((float) => float.boundingBox()),
+  ]);
   if (box === null || seen === null) {
     throw new Error(`${testid} or the last words of what it holds have no box at ${at}`);
   }
@@ -1068,9 +1071,7 @@ async function expectLastWordsSeen(
     seen.y >= box.y - 1 && seen.y + seen.height <= box.y + box.height + 1,
     `the last words of ${testid} stood at y ${Math.round(seen.y)}-${Math.round(seen.y + seen.height)} at ${at}, outside its box at y ${Math.round(box.y)}-${Math.round(box.y + box.height)}`
   ).toBe(true);
-  for (const float of floats) {
-    // A float is drawn with the page and the scroll above has landed, so its box stands still.
-    const over = await float.boundingBox();
+  for (const over of overs) {
     if (over === null) continue;
     const meets =
       Math.min(seen.x + seen.width, over.x + over.width) - Math.max(seen.x, over.x) > 1 &&

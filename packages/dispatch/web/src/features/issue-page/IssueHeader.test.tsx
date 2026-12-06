@@ -14,7 +14,7 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -24,6 +24,7 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
+import { issueSidebarFold, sidebarRow } from "../../__tests__/issue-details";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { panelOf, pickNamed, rows } from "../../__tests__/list-picks";
@@ -48,11 +49,13 @@ import type {
   UserIssueState,
 } from "../../api/types";
 import { subsetRanges } from "../../fonts/inter/subset-script";
+import { SidebarFold, useRowRefusals } from "../issue/IssueSidebar";
 import {
   answerStatusChanges,
   fixtureAnswer,
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
+import { repoControlName, repoTextControlName } from "../issue/RepoControl";
 import { statusLabel } from "../project/board-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
@@ -71,6 +74,7 @@ import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { SidebarBeside, type SidebarReads, sidebarSlotReads } from "./sidebar-host-fixture";
 import { HeaderSlot } from "./slots/header";
+import { SidebarSlot } from "./slots/sidebar";
 
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
 
@@ -4166,6 +4170,111 @@ test("the header's priority shows the inherited P0 and links to its source", asy
     ).toHaveAttribute("href", "/issues/ACME-1");
   } finally {
     view.unmount();
+    restore();
+  }
+});
+
+// A closed issue's status is a value, read by a screen reader as the status's word, and a
+// status Dispatch does not know - one a newer server sends, or a free-text status an older one
+// kept - reads as its own word (`statusText`), as `main`'s header read it: it read "undefined".
+test("a closed issue's status Dispatch does not know is read as its own word", async () => {
+  const restore = stubHeader({ ...issue, closed_at: "2026-09-10T00:00:00Z", status: "archived" });
+  const view = renderHeader();
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    const status = document.querySelector("[data-header-status]");
+    expect(status?.querySelector(".sr-only")?.textContent).toBe("Status archived");
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+/** The header and the sidebar as the new page draws them from 761 to 1279 px
+ *  (`IssueOutlinePage`): the sidebar folded to the one line of its group names, which a press
+ *  opens and closes, and what its rows hold refused handed to the header while it is folded. */
+function FoldedPage(): ReactNode {
+  const { pathname, search } = useLocation();
+  const route = parseIssuePath(pathname, search);
+  const read = useQuery(issueQuery(route?.key));
+  const [open, setOpen] = useState(false);
+  const [box, setBox] = useState<HTMLElement | null>(null);
+  const refusals = useRowRefusals();
+  if (route === undefined || read.data === undefined) return null;
+  return (
+    <>
+      <HeaderSlot
+        issue={read.data}
+        route={route}
+        sidebarFolded={!open}
+        sidebarRefusals={refusals.rows}
+      />
+      <SidebarFold onOpenChange={setOpen} open={open} slot={setBox} />
+      <SidebarSlot issue={read.data} place={{ box, report: refusals.report }} route={route} />
+    </>
+  );
+}
+
+// From 761 to 1279 px the new page folds the sidebar to one line under the header. A write a row
+// of it refused stays with the row, and while the sidebar is folded the header says it under its
+// state line, named by its row and with no Retry, as today's header does (the design's Part 2,
+// 11.6): a write refused out of sight is never lost. Opened again, the row says it alone.
+test("the new page says a refused sidebar write under its state line while the sidebar is folded", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const reason = "repo zed/elsewhere is not allowed";
+  const patchIssue = answerIssuePatches().mockRejectedValue(
+    new ApiError(400, { code: "INVALID_ISSUE", error: reason })
+  );
+  const queryClient = headerClient();
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <IssueScope />
+          <Routes>
+            <Route path="/issues/:key/*" element={<FoldedPage />} />
+          </Routes>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    const fold = await waitFor(() => issueSidebarFold());
+    await user.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "true");
+    await user.click(
+      await screen.findByRole("button", {
+        name: repoTextControlName("CORE-1", { resolvedRepo: null, words: { CONTROL_LABELS } }),
+      })
+    );
+    await user.click(await screen.findByRole("combobox", { name: repoControlName("CORE-1") }));
+    await user.paste("zed/elsewhere");
+    await user.keyboard("{Enter}");
+    const row = sidebarRow(document.body, "Repository");
+    expect(await within(row).findByRole("alert")).toHaveTextContent(reason);
+    expect(screen.queryByTestId("issue-sidebar-refusals")).not.toBeInTheDocument();
+
+    await user.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    const refusals = await screen.findByTestId("issue-sidebar-refusals");
+    expect(refusals.textContent).toBe(`Repository: ${reason}`);
+    expect(within(refusals).queryByRole("button")).toBeNull();
+    expect(
+      screen.getByTestId("issue-state-actions").compareDocumentPosition(refusals) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      "the refusal does not stand under the header's state line"
+    ).toBeTruthy();
+
+    await user.click(fold);
+    expect(within(row).getByRole("alert")).toHaveTextContent(reason);
+    expect(screen.queryByTestId("issue-sidebar-refusals")).not.toBeInTheDocument();
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
     restore();
   }
 });

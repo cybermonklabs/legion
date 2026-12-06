@@ -14,7 +14,7 @@ import { AskCard } from "../inbox/AskCard";
 import { thread as askThread } from "../inbox/ask-card-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { AskCompletionCard } from "./AskCompletionCard";
-import { AskHeader, askStateLabel } from "./AskHeader";
+import { askStateLabel } from "./AskHeader";
 
 /** Every header here names a session, which reads the registry; no test turns on a live one. */
 const listAgents = spyOn(api, "listAgents");
@@ -117,46 +117,20 @@ test("the state label's words are one function of the state, and of a resolved a
   expect(askStateLabel("closed", undefined)).toBe("Closed");
 });
 
-test("the Inbox card draws an open ask's state label as text", () => {
-  const view = renderCard(<AskHeader ask={ask} place="card" />);
-  try {
-    const head = header(view.container);
-    expect(head.dataset.askState).toBe("open");
-    expect(labels(head)).toEqual(["Open"]);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("the card says when it was asked in one time, short under 32rem of body and long wider, and a record says it long", () => {
+test("a record says when it was asked in its long form alone", () => {
   const at = new Date(ask.created_at);
   const now = at.getTime() + 23 * 60 * 60_000;
   const nowSpy = spyOn(Date, "now").mockReturnValue(now);
-  const card = renderCard(<AskHeader ask={ask} place="card" />);
   const record = renderCard(
     <AskCompletionCard artifactSlug={undefined} ask={answeredAsk} edits={[]} />
   );
   try {
-    const times = header(card.container).querySelectorAll("time");
-    expect(times).toHaveLength(1);
-    const time = times[0];
-    // The instant is the ask's in either form, and its tooltip says it whole.
-    expect(time?.dateTime).toBe(ask.created_at);
-    expect(time?.title).toBe(at.toLocaleString());
-    const long = time?.querySelector('[data-time-form="long"]');
-    const short = time?.querySelector('[data-time-form="short"]');
-    expect(long?.textContent).toBe(relativeTimeLabel(at, now, "long"));
-    expect(short?.textContent).toBe(relativeTimeLabel(at, now, "short"));
-    // The container query of the ask body's own width shows one and takes the other out.
-    expect(long?.className).toBe("@max-[32rem]/ask-body:hidden");
-    expect(short?.className).toBe("hidden @max-[32rem]/ask-body:inline");
     // A record's own line says the long form alone: the card's head and byline say the rest
     // (`inbox/AskFrameHead.tsx`, `ask-body/AskBody.tsx`'s byline).
     const recordTime = record.container.querySelector("[data-ask-body] time");
     expect(recordTime?.textContent).toBe(relativeTimeLabel(at, now, "long"));
     expect(recordTime?.querySelector("[data-time-form]")).toBeNull();
   } finally {
-    card.unmount();
     record.unmount();
     nowSpy.mockRestore();
   }

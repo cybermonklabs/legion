@@ -10,8 +10,8 @@ import {
   pageQuietText,
 } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
-import { writePin } from "../issue/pin-write";
-import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
+import { toggleEventPin } from "../issue/pin-write";
+import { isPinnedEvent, stateForIssue } from "../issue/pins";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
@@ -131,12 +131,7 @@ export function HistoryNewest({
             issueKey={issueKey}
             item={undefined}
             key={entry.id}
-            onPin={(eventId) =>
-              writePin(queryClient, issueKey, (held) => ({
-                id: eventItemId({ id: eventId }),
-                op: isPinnedEvent(held, eventId) ? "unpin" : "pin",
-              }))
-            }
+            onPin={(eventId) => toggleEventPin(queryClient, issueKey, eventId)}
             pinned={(eventId) => isPinnedEvent(dismissed, eventId)}
           />
         ))}

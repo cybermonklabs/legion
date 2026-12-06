@@ -13,7 +13,7 @@ import { PostPreview } from "../refs/PostBody";
 import { postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { entryState, type DoneRecord as RecordEntries } from "./done";
+import { entryState, type DoneRecord as RecordEntries, requestsChanges } from "./done";
 import { DONE_WORDS } from "./done-words";
 
 /** How many of the record's entries show before the fold over the earlier ones. */
@@ -35,9 +35,7 @@ function unchangeableReason(entry: MyAnswerRow): string | undefined {
  *  of changes. */
 function answerAct(entry: MyAnswerRow): string {
   if (entry.ask_kind !== "approval") return WORDS.answered;
-  return (entry.answer?.selected ?? []).includes("Request changes")
-    ? WORDS.changes
-    : WORDS.approved;
+  return requestsChanges(entry) ? WORDS.changes : WORDS.approved;
 }
 
 /**
@@ -142,9 +140,7 @@ function Entry({
         <p className={meta}>
           {`${answerAct(entry)} `}
           <Timestamp at={entry.at} />
-          {state === undefined
-            ? null
-            : ` · ${state === "current" ? WORDS.current : state === "replaced" ? WORDS.replaced : WORDS.stale}`}
+          {state === undefined ? null : ` · ${WORDS[state]}`}
         </p>
         {changeable && !changing ? (
           <button

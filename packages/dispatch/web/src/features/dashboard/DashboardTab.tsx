@@ -4,11 +4,13 @@ import { type ReactNode, useMemo, useState } from "react";
 import { legionIssueQuery } from "../../api/legion-issue";
 import {
   handoffsQuery,
+  issueAsksQuery,
   issueCoverageQuery,
   issueQuery,
   issueResultsQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import type { IssueAskRow } from "../../api/types";
 import { pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { decisionsDocumentId } from "../decision-card/change-anchor";
@@ -23,7 +25,7 @@ import { PhaseTrack } from "./PhaseTrack";
 import { Tiles } from "./ProgressTiles";
 import { threadQuery } from "./ThreadItem";
 import { useDashboardNames } from "./useDashboardNames";
-import { openAsksQuery, useWaitingItems } from "./useWaitingItems";
+import { useWaitingItems } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 
 export interface DashboardTabProps {
@@ -48,6 +50,16 @@ function threadReads(
   };
 }
 
+/** The issue's open asks, of the asks the page reads whole (`issueAsksQuery`): Dashboard's tiles
+ *  and its references name the open asks alone. The tab, its count of what waits
+ *  (`useWaitingItems`) and the page share that one read, so a mount sends no read of the open
+ *  asks of its own (the architect's ruling of 2026-12-04,
+ *  dispatch://INFRA-6758/comment/b80ff95e-b8cb-40db-a07c-5b8c98966c66). One function for every
+ *  render, so the rows it selects are kept while the read's answer stands. */
+function openAsks(rows: readonly IssueAskRow[]): IssueAskRow[] {
+  return rows.filter((ask) => ask.state === "open");
+}
+
 /**
  * Dashboard: one screen of where the
  * issue stands for the reader, drawn from the top as R3, R4, R6 and R7 say - the phase track,
@@ -64,7 +76,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
-  const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH });
+  const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH, select: openAsks });
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH });
   const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });

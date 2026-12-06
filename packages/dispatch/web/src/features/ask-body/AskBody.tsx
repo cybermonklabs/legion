@@ -7,7 +7,7 @@ import type { Ask, AskOptionWithTrees } from "../../api/types";
 import { dsControlBox } from "../../components/design-controls";
 import { firstFocusableIn } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
+import { RefusableButton, refusableLook } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
@@ -18,20 +18,16 @@ import {
   pageKindBullet,
   pageKindTag,
   pageStateText,
-  primaryButtonDisabled,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
   borderDefault,
   linkHoverText,
   linkText,
-  pageInkFill,
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -79,9 +75,9 @@ import { EarlierApproval } from "./EarlierApproval";
  * Each colour the body's own elements draw inside `NoTooltips`, the new issue page's, by the
  * role `main`'s colour has: the question is the ink, what a reader acts on the muted grey, what
  * qualifies it the quiet grey, a link the ink, and a question that changed under the reader the
- * page's warning, its waiting orange; Ask back instead is filled with the ink, as the page's one
- * filled control is, and Cancel is its header control's rule and muted words. What the body's
- * children draw is theirs: the answer box and the sends that refuse with a reason
+ * page's warning, its waiting orange; Cancel is its header control's rule and muted words, and
+ * Ask back instead and Approve take `RefusableButton`'s `card` look (`refusableLook`). What the
+ * body's children draw is theirs: the answer box and the sends that refuse with a reason
  * (`inbox/AskAnswerArea.tsx`, `MentionField`, `RefusableButton`), the options, the earlier
  * approval, the anchor, Decline to answer and the record in the palette the host hands them
  * (`AskBodyProps.palette`), the unsent answer's box (`UnsentBox`) in its own, and the card's
@@ -95,19 +91,12 @@ import { EarlierApproval } from "./EarlierApproval";
  */
 const ON_PAGE = {
   action: `${pageLineBorder} ${pageMutedText}`,
-  filled: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
   ink: pageInkText,
   link: pageInkText,
   muted: pageMutedText,
   quiet: pageQuietText,
   warning: pageStateText.waiting,
 } as const;
-
-/** The shape of Answer, Ask back, Save answer and Cancel: the design language's one control
- *  height (`dsControlBox`). Each caller adds its weight and its look: Answer filled, the one
- *  beside it outlined. The sends that say why they refuse take the same box from
- *  `RefusableButton`'s `card` and `card-secondary` looks. */
-const ANSWER_CONTROL = dsControlBox;
 
 /** The names the body's sends know their refusals by, which the answer area is typed over: a
  *  misspelling is then a type error rather than a button whose on-screen reason goes missing
@@ -221,16 +210,17 @@ export interface AskBodyProps {
 
 /** The first control the focus can reach among those a form owns, wherever they stand: inside
  *  its element, and outside it naming it (`form="…"`), as the ask card's options and the
- *  controls that send its box do. Each list is in tree order, so the earlier of their first
- *  controls is the form's own first one - the option a change opens on, as it was when the
- *  options stood inside the form. */
+ *  controls that send its box do. Those stand inside the body's own root (`data-ask-answering`),
+ *  the sends portalled into its line of controls among them, so only that root is searched.
+ *  Each list is in tree order, so the earlier of their first controls is the form's own first
+ *  one - the option a change opens on, as it was when the options stood inside the form. */
 function firstControlOf(form: HTMLFormElement): HTMLElement | undefined {
   const inside = firstFocusableIn(form, () => true);
   const named =
     form.id === ""
       ? undefined
       : firstFocusableIn(
-          form.ownerDocument.body,
+          form.closest<HTMLElement>("[data-ask-answering]") ?? form.ownerDocument.body,
           (control) => control.getAttribute("form") === form.id
         );
   if (inside === undefined || named === undefined) return inside ?? named;
@@ -404,11 +394,6 @@ export function AskBody({
   // (`AskAnswerArea`), so the area draws them into this element.
   const [sendsInto, setSendsInto] = useState<HTMLDivElement | null>(null);
   const agentText = useAgentText();
-  // The card's word for a session with no title, in place of its short id (`AgentName`). It is
-  // the word wherever a session is drawn, not the framed card's alone: "A session with no title
-  // is never named by its id … The same rule names a session everywhere" (the design's Part 2,
-  // 9.2 row 4, root R22; step 9's review, fix 25).
-  const unnamedAs = ASK_CARD_WORDS.unnamed_agent;
   // The asker as its name's tooltip: a block ask the server indexed with no pending author has
   // an empty label and reads as "asked". A session's tooltip also carries its full id, since
   // the innermost title is the one a browser shows, and an untitled session's name is the short
@@ -473,7 +458,12 @@ export function AskBody({
                 agentNames={agentNames}
                 inline
                 marks={marks}
-                unnamedAs={unnamedAs}
+                // The card's word for a session with no title, in place of its short id
+                // (`AgentName`). It is the word wherever a session is drawn, not the framed
+                // card's alone: "A session with no title is never named by its id … The same
+                // rule names a session everywhere" (the design's Part 2, 9.2 row 4, root R22;
+                // step 9's review, fix 25).
+                unnamedAs={ASK_CARD_WORDS.unnamed_agent}
               />
             </span>
           )
@@ -481,11 +471,8 @@ export function AskBody({
       />
     ) : null;
 
-  // Inside `NoTooltips` the actions are the page's (`ON_PAGE`): filled with the ink, or its
-  // header control's rule and muted words.
-  const filledLook = tooltips
-    ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`
-    : ON_PAGE.filled;
+  // Inside `NoTooltips` the actions are the page's: filled with the ink (`refusableLook`'s
+  // `card`), or its header control's rule and muted words (`ON_PAGE`).
   const secondaryLook = tooltips
     ? `${borderDefault} ${textSecondaryOnSurface} ${cardHoverBorder}`
     : ON_PAGE.action;
@@ -540,7 +527,7 @@ export function AskBody({
         </RefusableButton>
         <button
           aria-disabled={(refusedWhileOut === true && !uploading) || undefined}
-          className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
+          className={refusableLook("card", tooltips)}
           disabled={uploading}
           form={answerFormId}
           onClick={() => {
@@ -558,7 +545,7 @@ export function AskBody({
         {changing ? (
           <button
             aria-disabled={refusedWhileOut}
-            className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
+            className={`${dsControlBox} border font-medium ${secondaryLook}`}
             form={answerFormId}
             onClick={() => {
               if (!refusing) cancelChanging();
@@ -630,7 +617,7 @@ export function AskBody({
       <div className="flex items-center gap-2">
         <button
           aria-disabled={refusedWhileOut}
-          className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
+          className={`${dsControlBox} border font-medium ${secondaryLook}`}
           form={answerFormId}
           onClick={() => {
             if (!refusing) clearSelection();
@@ -695,7 +682,7 @@ export function AskBody({
           requiresReason(option.label) ? (
             <button
               aria-disabled={refusedWhileOut}
-              className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
+              className={`${dsControlBox} border font-medium ${secondaryLook}`}
               // Each control sends this form's answer, so it names the form wherever the card
               // stands it: the focus a refused press owes comes back through it
               // (`useAnswerFormFocus`, c-fixes row 12).
@@ -716,7 +703,7 @@ export function AskBody({
           ) : (
             <button
               aria-disabled={refusedWhileOut}
-              className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
+              className={refusableLook("card", tooltips)}
               form={answerFormId}
               key={option.label}
               onClick={() => {
@@ -786,7 +773,7 @@ export function AskBody({
               markAfterName
               marks={marks}
               oneLine
-              unnamedAs={unnamedAs}
+              unnamedAs={ASK_CARD_WORDS.unnamed_agent}
             />
           </span>
         )}
@@ -801,20 +788,26 @@ export function AskBody({
       </span>
     </div>
   );
+  // What the card holds under the question in either state: the record and the document.
+  const held = (
+    <>
+      {record === undefined ? null : <div className="mt-4">{record}</div>}
+      {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
+    </>
+  );
 
   if (completed !== null) {
     return (
       <>
         <AskCompletionCard
           agentNames={agentNames}
-          answers={answers}
+          answers={record === undefined ? answers : []}
           approvalState={approvalState}
           artifactSlug={artifactSlug}
           ask={completed}
           documentLink={documentLink}
           edits={edits}
           frame={frame}
-          history={record === undefined}
           markRef={markRecord}
           onChangeAnswer={canChangeAnswer && record === undefined ? startChanging : undefined}
           palette={palette}
@@ -850,8 +843,7 @@ export function AskBody({
             question (the design's Part 2, 9.6 row 3): a decision block's ask keeps its document
             on the screen once it is answered, which is where its Reply thread reads it
             (`inbox/ThreadPane.tsx`). */}
-        {record === undefined ? null : <div className="mt-4">{record}</div>}
-        {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
+        {held}
       </>
     );
   }
@@ -1283,8 +1275,7 @@ export function AskBody({
       {framed && !isApproval && optionList !== null ? (
         <div className="mt-3">{optionList}</div>
       ) : null}
-      {record === undefined ? null : <div className="mt-4">{record}</div>}
-      {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
+      {held}
       {framedTurn}
       {/* The thread stands at the card's own level, with its own space above it, so what it
           pins at the foot of the column (`inbox/AskThread.tsx`'s `pinAnswer`) sticks over the

@@ -76,17 +76,7 @@ function AskItem({
   // The ask with its thread, from the one read every host of the card on the page shares, so
   // the card reads no thread of its own; until it answers the item draws nothing.
   const read = useIssueRowAsk(issue.key, ask.id);
-  const body = (
-    <AskRowCard
-      priority={{
-        priority: issue.priority,
-        priority_from: issue.priority_from,
-        resolved_priority: issue.resolved_priority,
-      }}
-      read={read}
-      unassigned={issue.assignee === null}
-    />
-  );
+  const body = <AskRowCard priority={issue} read={read} unassigned={issue.assignee === null} />;
   if (page === "today") return body;
   // The ask as the page's focused node reads it: the ask by its own id, its address, its words,
   // who asked it and how it stands, which is open for every ask the list holds.
@@ -245,11 +235,7 @@ function ItemBody({
           closed={issue.closed_at !== null}
           issueKey={issue.key}
           palette={PALETTES[page]}
-          priority={{
-            priority: issue.priority,
-            priority_from: issue.priority_from,
-            resolved_priority: issue.resolved_priority,
-          }}
+          priority={issue}
           row={item.row}
           unassigned={issue.assignee === null}
           viewer={viewer}

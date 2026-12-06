@@ -46,7 +46,7 @@ export const INBOX_TIGHT_HEAD_QUERY = "(min-width: 1024px) and (max-width: 1279p
  *  In `rem`, and for `MD_VIEWPORT_QUERY`'s reason: it is paired with `xl:` classes, which
  *  Tailwind declares at `80rem`, so only a `rem` query switches with them at any default font
  *  size. */
-export const READING_PANE_QUERY = "(min-width: 80rem)";
+export const SIDEBAR_BESIDE_BODY_QUERY = "(min-width: 80rem)";
 
 // Depth-counted so a picker opening inside an already-locked sheet does not unlock scroll
 // when the picker (not the sheet) closes first; only the outermost acquire/release touches

@@ -20,13 +20,10 @@ export const badgeSelectWrapper = `${badgeSelectFrame} md:min-h-8 has-focus-visi
  *  28 px from 768 px up and 36 px below it, with `ds-control`'s 44 px press square under a
  *  finger (`badgeSelectDesignTrigger`), and the keyboard focus ring. */
 export const badgeSelectDesignWrapper = `relative inline-flex h-7 shrink-0 items-center rounded-sm max-md:h-9 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
-/** The same wrapper in the new issue page's header properties line, where the controls are the
- *  line's own height, as the pictures draw them: 24 px, the least a touch target may be (WCAG
- *  2.5.8), because the header at 390 px is held to eight lines and 250 px, nine and 280 px while
- *  an approval request waits on the reader, which leaves no room for more. It is 24 px at every
- *  width, from `md` too, since a 24 px target holds at every width and not only on a phone. It
- *  holds a value - a person, a priority - so it narrows to its line rather than keep its width,
- *  and the value inside breaks anywhere (`min-w-0 max-w-full`). */
+/** The same wrapper in the new issue page's header properties line and its sidebar's rows, at
+ *  the design language's one control height: 28 px from 768 px up and 36 px below it (the
+ *  design's Part 3, 15.1). It holds a value - a person, a priority - so it narrows to its line
+ *  rather than keep its width, and the value inside breaks anywhere (`min-w-0 max-w-full`). */
 export const badgeSelectHeaderWrapper = `relative inline-flex h-7 min-w-0 max-w-full items-center rounded-sm max-md:h-9 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
 /** The visible badge; the caller appends its tone's `bg` and `text`. */
 export const badgeSelectBadge =
@@ -74,9 +71,8 @@ export const badgeSelectTrigger = `${badgeSelectTriggerFrame} md:max-xl:-my-1.5`
  *  control's height). It drew 44 px tall before, overhanging its own line by 8 px. */
 export const badgeSelectDesignTrigger = `ds-control ${badgeSelectTriggerFrame}`;
 /** The same trigger in `badgeSelectPageWrapper` and in `badgeSelectHeaderWrapper`, each of
- *  which this part's design draws (the new issue page's header line, its sidebar's rows, the
- *  Repository row of the issue header's Details): it narrows with its wrapper, so the badge
- *  inside it wraps within the line. */
+ *  which this part's design draws (the new issue page's header line, and the sidebar's rows on
+ *  both issue pages): it narrows with its wrapper, so the badge inside it wraps within the line. */
 export const badgeSelectPageTrigger = `${badgeSelectDesignTrigger} min-w-0 max-w-full`;
 
 /** The handlers a badge-select wrapper spreads. A press on the trigger, or in the list it opens

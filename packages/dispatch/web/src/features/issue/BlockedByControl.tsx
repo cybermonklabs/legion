@@ -7,8 +7,8 @@ import type { IssueDetails } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { dsGhostControlStart } from "../../components/design-controls";
 import { RefusableButton } from "../../components/RefusableButton";
+import { StatusGlyph } from "../../components/StatusGlyph";
 import { usePageWords } from "../../components/tooltips";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,
@@ -21,11 +21,11 @@ import { blockedByControlName } from "../issue-page/details-names";
 import { HELP_LINES } from "../issue-page/page-structure";
 import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "../issue-page/page-words";
 import { firstUsable } from "../issue-page/usable-control";
-import { isIssueStatus, statusLabel } from "../project/board-model";
+import { statusText } from "../project/board-model";
 import { buildIssuePath } from "../refs/page-routes";
 import { focusOnDocument } from "../shell/roving";
+import { closesOnEscape } from "./closes-on-escape";
 import { EmptyValue } from "./IssueSidebar";
-import { StatusIcon } from "./StatusIcon";
 import type { BlockedByWrite } from "./useIssueBlockedBy";
 
 /** The issues `value` names, in the order they were typed, with every repeat and blank dropped:
@@ -67,7 +67,7 @@ export function IssueKeyList({
   const [open, setOpen] = useState(false);
   const shown = open ? issueKeys : issueKeys.slice(0, max);
   const reads = useQueries({
-    queries: shown.map((key) => ({ ...issueQuery(key) })),
+    queries: shown.map((key) => issueQuery(key)),
   });
   const drawn = new Map<string, IssueDetails>();
   shown.forEach((key, at) => {
@@ -117,7 +117,9 @@ export function IssueKeyLine({
       data-sidebar-issue={issueKey}
       to={buildIssuePath({ key: issueKey, kind: "issue" })}
     >
-      {issue === undefined ? null : <StatusIcon className="mt-0.5" status={issue.status} />}
+      {issue === undefined ? null : (
+        <StatusGlyph className="mt-0.5" set="chosen" status={issue.status} />
+      )}
       <span className="min-w-0" {...page?.authorText}>
         {/* The key is one run and never breaks inside itself: the row drew "INFRA-" over
             "4869", which reads as another issue (`sidebar-1196-new-1440x900-whole-2.png`; the
@@ -129,7 +131,7 @@ export function IssueKeyLine({
         {issue === undefined ? null : (
           <>
             <span className={`mx-2 text-xs ${textMutedOnSurface}`} {...page?.pageChrome}>
-              {isIssueStatus(issue.status) ? statusLabel(issue.status) : issue.status}
+              {statusText(issue.status)}
             </span>
             <span className={textPrimaryOnSurface}>{issue.title}</span>
           </>
@@ -184,6 +186,10 @@ export function BlockedByControl({
   write: BlockedByWrite;
 }): ReactNode {
   const blockers = issue.blocked_by ?? [];
+  // Inside `NoTooltips` each text carries one of the page's two marks (R21): the help line, the
+  // page's sentences and the page's own lines are the page's words, and Dispatch's message and
+  // the key a sentence names are the author's.
+  const page = usePageWords();
   const input = useRef<HTMLInputElement>(null);
   const control = useRef<HTMLButtonElement>(null);
   const row = useRef<HTMLDivElement>(null);
@@ -246,24 +252,9 @@ export function BlockedByControl({
       {editing ? (
         <form
           className="flex min-w-0 flex-wrap items-center gap-2"
-          onKeyDown={(event) => {
-            // A press that ends an IME composition gives up what the reader was composing, not
-            // the editor: the form leaves it alone, unmarked, as the key registry does. Safari's
-            // press that ends it, after its compositionend, is the exception: the guard below
-            // marks it, so no enclosing Escape takes it either.
-            if (event.key !== "Escape") return;
-            if (inputMethodKey(event)) {
-              if (!event.nativeEvent.isComposing) event.preventDefault();
-              return;
-            }
-            // Escape anywhere in the editor, its box, its Save or its Cancel, is Cancel's, and is
-            // held as Cancel is while the save is out. It is marked taken: the page's own Escape,
-            // which closes the phone's sheets, passes over a press a control has taken
-            // (`shell/keymap.ts`, `useDialog.ts`).
-            event.preventDefault();
-            event.stopPropagation();
-            close();
-          }}
+          // Escape anywhere in the editor, its box, its Save or its Cancel, is Cancel's, and is
+          // held as Cancel is while the save is out (`close`).
+          onKeyDown={closesOnEscape(close)}
           onSubmit={save}
         >
           <input
@@ -294,7 +285,7 @@ export function BlockedByControl({
           </span>
           {/* What the box takes, drawn rather than left to a placeholder a reader on the keyboard
               never hears. */}
-          <span className="sr-only" id="issue-blocked-by-help">
+          <span className="sr-only" id="issue-blocked-by-help" {...page?.pageChrome}>
             {HELP_LINES.blocked_by}
           </span>
           {/* What Dispatch refused, where the reader is typing: the page's sentence, with the key
@@ -303,17 +294,19 @@ export function BlockedByControl({
               saved, and the page says so in its own words, as it says a save that ended in an
               error of its own, which holds no word of Dispatch's. */}
           {write.unansweredLine !== undefined ? (
-            <span className={`basis-full text-sm ${dangerText}`} role="alert">
+            <span className={`basis-full text-sm ${dangerText}`} role="alert" {...page?.pageChrome}>
               {write.unansweredLine}
             </span>
           ) : write.error === undefined ? null : typeof write.error === "string" ? (
-            <span className={`basis-full text-sm ${dangerText}`} role="alert">
+            <span className={`basis-full text-sm ${dangerText}`} role="alert" {...page?.authorText}>
               {write.error}
             </span>
           ) : (
-            <span className={`basis-full text-sm ${dangerText}`} role="alert">
+            <span className={`basis-full text-sm ${dangerText}`} role="alert" {...page?.pageChrome}>
               {BLOCKED_BY_REFUSALS[write.error.words].before}
-              {write.error.key === undefined ? null : <span>{write.error.key}</span>}
+              {write.error.key === undefined ? null : (
+                <span {...page?.authorText}>{write.error.key}</span>
+              )}
               {BLOCKED_BY_REFUSALS[write.error.words].after}
             </span>
           )}

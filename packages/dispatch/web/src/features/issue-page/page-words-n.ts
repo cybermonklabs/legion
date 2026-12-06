@@ -16,7 +16,7 @@ import type { PartWords } from "./page-words-parts";
 
 /**
  * How the issue's pull request stands, in the page's own words, drawn on the header's pull
- * request link beside its number (part N's R22, `PullRequestLink.tsx`): one word per state
+ * request link beside its number (part N's R22, `issue/GitHubLink.tsx`): one word per state
  * `IssueDetails.pull_request.state` carries (`open`, `merged`, `closed`).
  */
 export const PULL_REQUEST_STATE_WORDS = freeze({

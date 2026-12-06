@@ -7,6 +7,7 @@ import { api, issueStateRequest, type WriteBounds } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
+  Actor,
   Agent,
   Artifact,
   CommentWithTrees,
@@ -63,6 +64,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { documentItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
@@ -372,6 +374,60 @@ function TurnPin({ onPin, pinned }: { onPin: () => void; pinned: boolean }): Rea
   );
 }
 
+/** The card a message and a handoff each draw: its writer's avatar, the byline - the writer, the
+ *  turn's `time` and the unread mark - with the turn's own body (`children`) under it, and the
+ *  turn's action icons beside them, `actions` first and its pin last; then, under all of that,
+ *  `thread`, a message's replies. */
+function TurnFrame({
+  actions,
+  author,
+  children,
+  current,
+  item,
+  onPin,
+  pinned,
+  register,
+  thread,
+  time,
+}: {
+  actions?: ReactNode;
+  author: Actor;
+  children: ReactNode;
+  current: boolean;
+  item: Conversation;
+  onPin: () => void;
+  pinned: boolean;
+  register?: DwellRef;
+  thread?: ReactNode;
+  time: ReactNode;
+}): ReactNode {
+  return (
+    <li
+      aria-current={current ? "true" : undefined}
+      className={`group mt-2 rounded-lg px-2 py-1 ${surfaceMutedHoverBg}`}
+      data-turn={item.id}
+      ref={register}
+    >
+      <div className="flex gap-2">
+        <Avatar actor={author} />
+        <div className="min-w-0 flex-1">
+          <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
+            <AgentName actor={author} className="font-semibold" inline />
+            {time}
+            {item.unread ? <UnreadMark /> : null}
+          </p>
+          {children}
+        </div>
+        <TurnActions>
+          {actions}
+          <TurnPin onPin={onPin} pinned={pinned} />
+        </TurnActions>
+      </div>
+      {thread}
+    </li>
+  );
+}
+
 function MessageTurn({
   agents,
   current,
@@ -397,34 +453,10 @@ function MessageTurn({
   register?: DwellRef;
   replyDisabled: boolean;
 }): ReactNode {
-  const author = item.root.author;
   return (
-    <li
-      aria-current={current ? "true" : undefined}
-      className={`group mt-2 rounded-lg px-2 py-1 ${surfaceMutedHoverBg}`}
-      data-turn={item.id}
-      ref={register}
-    >
-      <div className="flex gap-2">
-        <Avatar actor={author} />
-        <div className="min-w-0 flex-1">
-          <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
-            <AgentName actor={author} className="font-semibold" inline />
-            <span>
-              <Timestamp at={item.root.created_at} />
-              <EditedMark at={item.root.edited_at} deleted={postDeletion(item.root)} />
-            </span>
-            {item.unread ? <UnreadMark /> : null}
-          </p>
-          <PostBody
-            deleted={postDeletion(item.root)}
-            markdown={item.root.body}
-            source={textSourceOf("message", item.root.id, issueKey)}
-            surface="conversation-message"
-            tree={item.root.body_tree}
-          />
-        </div>
-        <TurnActions>
+    <TurnFrame
+      actions={
+        <>
           <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "message" }} />
           {postDeletion(item.root) === null ? (
             <ReplyButton
@@ -432,18 +464,39 @@ function MessageTurn({
               onClick={() => onReply(replyTargetFor(item.root, item, issueKey))}
             />
           ) : null}
-          <TurnPin onPin={onPin} pinned={pinned} />
-        </TurnActions>
-      </div>
-      <Thread
-        agents={agents}
-        currentReplyId={currentReplyId}
-        issueKey={issueKey}
-        onReply={onReply}
-        replyDisabled={replyDisabled}
-        root={item}
+        </>
+      }
+      author={item.root.author}
+      current={current}
+      item={item}
+      onPin={onPin}
+      pinned={pinned}
+      register={register}
+      thread={
+        <Thread
+          agents={agents}
+          currentReplyId={currentReplyId}
+          issueKey={issueKey}
+          onReply={onReply}
+          replyDisabled={replyDisabled}
+          root={item}
+        />
+      }
+      time={
+        <span>
+          <Timestamp at={item.root.created_at} />
+          <EditedMark at={item.root.edited_at} deleted={postDeletion(item.root)} />
+        </span>
+      }
+    >
+      <PostBody
+        deleted={postDeletion(item.root)}
+        markdown={item.root.body}
+        source={textSourceOf("message", item.root.id, issueKey)}
+        surface="conversation-message"
+        tree={item.root.body_tree}
       />
-    </li>
+    </TurnFrame>
   );
 }
 
@@ -549,39 +602,29 @@ function HandoffTurn({
   const fieldsId = useId();
   const { author, phase, version } = item.handoff;
   return (
-    <li
-      aria-current={current ? "true" : undefined}
-      className={`group mt-2 rounded-lg px-2 py-1 ${surfaceMutedHoverBg}`}
-      data-turn={item.id}
-      ref={register}
+    <TurnFrame
+      author={author}
+      current={current}
+      item={item}
+      onPin={onPin}
+      pinned={pinned}
+      register={register}
+      time={<Timestamp at={item.handoff.created_at} />}
     >
-      <div className="flex gap-2">
-        <Avatar actor={author} />
-        <div className="min-w-0 flex-1">
-          <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
-            <AgentName actor={author} className="font-semibold" inline />
-            <Timestamp at={item.handoff.created_at} />
-            {item.unread ? <UnreadMark /> : null}
-          </p>
-          <p className={`font-medium ${textPrimaryOnSurface}`}>
-            {phase} handoff, version {version}
-          </p>
-          <button
-            aria-controls={expanded ? fieldsId : undefined}
-            aria-expanded={expanded}
-            className={`min-h-8 text-sm font-medium ${linkText}`}
-            onClick={() => setExpanded((open) => !open)}
-            type="button"
-          >
-            {expanded ? "Hide fields" : "Show fields"}
-          </button>
-          {expanded ? <HandoffFields handoffId={item.handoff.id} id={fieldsId} /> : null}
-        </div>
-        <TurnActions>
-          <TurnPin onPin={onPin} pinned={pinned} />
-        </TurnActions>
-      </div>
-    </li>
+      <p className={`font-medium ${textPrimaryOnSurface}`}>
+        {phase} handoff, version {version}
+      </p>
+      <button
+        aria-controls={expanded ? fieldsId : undefined}
+        aria-expanded={expanded}
+        className={`min-h-8 text-sm font-medium ${linkText}`}
+        onClick={() => setExpanded((open) => !open)}
+        type="button"
+      >
+        {expanded ? "Hide fields" : "Show fields"}
+      </button>
+      {expanded ? <HandoffFields handoffId={item.handoff.id} id={fieldsId} /> : null}
+    </TurnFrame>
   );
 }
 
@@ -1066,9 +1109,10 @@ export function ConversationTab({
   // The issue the conversation is of, for the priority its cards' heads draw (the design's
   // Part 2, 9.2 rows 1 and 2): today's Conversation drew a head with neither Snooze nor the
   // priority (`conversation-1196-today-1440x900.png`, "? Question Low ⋯" with nothing between;
-  // the triage's item 15). The page this tab stands on has already read the issue, so this
-  // reads the cache rather than the server.
-  const issue = useQuery(issueQuery(issueKey));
+  // the triage's item 15). The page this tab stands on has already read the issue, and the read
+  // is kept fresh by events, never by its age (`EVENT_FRESH`), so this reads the cache rather
+  // than the server.
+  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
   // The four reads the list is built from, each the issue's whole set: a conversation is listed
   // however old it is, which no window of the event log could promise.
   // The comments are the read the margin already holds for this issue, under the key it owns
@@ -1646,8 +1690,8 @@ export function ConversationTab({
               key={item.id}
               ref={register}
             >
-              {/* The wrapper takes the card's own top margin, which an urgent ask carries for
-                  its notch, so the corner mark sits on the card's edge either way. */}
+              {/* The wrapper takes the card's own top margin, so the corner mark sits on the
+                  card's edge either way. */}
               <div className="relative min-w-0">
                 {item.unread ? (
                   <div className={CORNER_MARK}>

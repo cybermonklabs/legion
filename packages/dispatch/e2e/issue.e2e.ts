@@ -19,13 +19,8 @@ import { needsYouCards } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames } from "./frames";
-import {
-  agentsFollowing,
-  issueDetailsButton,
-  issueDetailsRow,
-  openIssueDetails,
-} from "./issue-details";
-import { issueSidebar } from "./issue-page";
+import { agentsFollowing, issueDetailsRow, openIssueDetails } from "./issue-details";
+import { issueSidebar, sidebarFold } from "./issue-page";
 import { watchWrites } from "./keyed-writes";
 import { clearIssueCreator, resetDatabase } from "./seed";
 import { expect, type Locator, test } from "./test";
@@ -751,7 +746,7 @@ test("issue header keeps each group whole, its properties in the sidebar, and th
     // The Details panel is gone (the design's 11.4). At 390 px the sidebar's groups stand after
     // the body, always drawn, so the header carries no control that opens them: the fold, what
     // is left of Details' control, stands only from 761 to 1279 px (11.2).
-    await expect(issueDetailsButton(page)).toHaveCount(0);
+    await expect(sidebarFold(page)).toHaveCount(0);
 
     // The state line keeps the status and the priority together, and it stands before the
     // title at 760 px and below (the design's 11.1). Close is no longer the end of the
@@ -1549,15 +1544,15 @@ test("the sidebar folds for the width, not for the reader, and keeps a pull requ
     await page.setViewportSize({ height: 900, width: 1024 });
     await page.goto(`/issues/${first.key}`);
     await expect(heading("First issue")).toBeVisible();
-    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(sidebarFold(page)).toHaveAttribute("aria-expanded", "false");
     await expect(issueSidebar(page)).toBeHidden();
 
     await openIssueDetails(page);
-    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(sidebarFold(page)).toHaveAttribute("aria-expanded", "true");
     await page.goto(`/issues/${second.key}`);
     await expect(heading("Second issue")).toBeVisible();
     // The next issue starts folded again: the fold is the page's own, and no choice outlives it.
-    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(sidebarFold(page)).toHaveAttribute("aria-expanded", "false");
     await openIssueDetails(page);
     await expect(issueDetailsRow(page, "repository")).toBeVisible();
     // The pull request is a row of its own, and the plain link is under Links, as its address.
@@ -1574,11 +1569,11 @@ test("the sidebar folds for the width, not for the reader, and keeps a pull requ
     ).toHaveAttribute("href", notes);
     await expect(pullRequests.getByRole("link", { name: notes })).toHaveCount(0);
 
-    await issueDetailsButton(page).click();
+    await sidebarFold(page).click();
     await expect(issueSidebar(page)).toBeHidden();
     await page.goto(`/issues/${third.key}`);
     await expect(heading("Third issue")).toBeVisible();
-    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(sidebarFold(page)).toHaveAttribute("aria-expanded", "false");
     await expect(issueSidebar(page)).toBeHidden();
   } finally {
     await context.close();

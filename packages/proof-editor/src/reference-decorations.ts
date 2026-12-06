@@ -443,15 +443,11 @@ function titleWidget(
     if (status !== undefined) {
       head.append(statusMark(document, status), " ");
     }
-    if (KEY_WORD.test(key)) {
-      head.append(key);
-      drawn.append(head, title.slice(key.length));
-    } else {
-      // No key to hold together: the mark alone keeps the line of the word after it, which the
-      // rest of the title follows.
-      head.append(title.slice(0, space === -1 ? title.length : space + 1));
-      drawn.append(head, space === -1 ? "" : title.slice(space + 1));
-    }
+    // A key is held together whole; with no key, the mark alone keeps the line of the word after
+    // it, which the rest of the title follows.
+    const headWord = KEY_WORD.test(key) || space === -1 ? key : title.slice(0, space + 1);
+    head.append(headWord);
+    drawn.append(head, title.slice(headWord.length));
     // A press on the title neither moves the caret nor focuses the editor, so the title stays
     // drawn until the click lands and the host follows it.
     drawn.addEventListener("mousedown", (event) => event.preventDefault());

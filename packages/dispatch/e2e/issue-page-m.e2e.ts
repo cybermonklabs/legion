@@ -1,13 +1,13 @@
 /** @stack real
  *  the history reads the issue's event log and its live stream, the people rows read the fake
- *  listener's subscriptions and Legion's record, and every row signs in for real with the new
- *  page turned on, by that login's stored preference or by the issue's own address */
+ *  listener's subscriptions and the issue's role holders, and every row signs in for real with
+ *  the new page turned on, by that login's stored preference or by the issue's own address */
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { HANDOFF_BODIES_MAX_IDS, type LegionRole, roleToken } from "@legion/contracts";
+import { HANDOFF_BODIES_MAX_IDS, type LegionRole } from "@legion/contracts";
 
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { LAYOUT_GROUP_MAX } from "../web/src/components/CappedGroup";
@@ -27,13 +27,17 @@ import {
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import {
   agentRow,
+  collaboratorRowNameSelector,
+  expectCollaboratorsWhileListenerDown,
   getUnsubscribeCalls,
-  legionAgentEntry,
+  liveTester,
+  newReviewer,
+  oldImplementer,
+  oldReviewer,
+  seedCollaboratorsFixture,
   setInterests,
-  setLegionAgents,
-  setLegionRegistryState,
+  setListsState,
   setLiveSessions,
-  setSessionRecord,
 } from "./agents";
 import {
   answerAsk,
@@ -59,6 +63,7 @@ import {
   getMyState,
   patchIssue,
   putArchitectureSource,
+  putIssueRoleHolders,
   putIssueState,
   putStep,
   renameArtifact,
@@ -87,6 +92,7 @@ import {
 import { inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { focusAfterStaleness } from "./inbox-pane-scroll";
 import { COMPACT_VIEWPORT_WIDTH, replyRowId } from "./inbox-threads";
+import { issueReferencedBy } from "./issue-details";
 import { seedConversationState } from "./issue-layout-seed";
 import { asPlanner, PROJECT } from "./issue-layout-seed-support";
 import { requirementText } from "./issue-layout-seed-text";
@@ -102,6 +108,7 @@ import {
   phase,
   presetToggle,
   showWholeHistory,
+  sidebarFold,
 } from "./issue-page";
 import {
   blockNode,
@@ -117,7 +124,7 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
-import { detailsRow, filesList, marginSlot, pinsList } from "./issue-page-h";
+import { detailsRow, filesList, pinsList } from "./issue-page-h";
 import { focusedNodeId, focusInside, openEveryDeeperBranch } from "./issue-page-i";
 import {
   clearOfBox,
@@ -173,11 +180,13 @@ import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
 import { tabWalk } from "./issue-page-v";
+import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import {
@@ -777,7 +786,12 @@ test("the history draws every day open and marks where the reader stopped", asyn
     await nextFrames(page);
     expect(await order(), "a later move of the read mark moved the line").toEqual(marked);
 
-    // Details closed and opened again draws the history as the reader left it.
+    // Details closed and opened again draws the history as the reader left it. The page folds
+    // the sidebar only from 761 to 1279 px (the design's 11.2), so the reader opens, closes and
+    // opens it again at 1024 px.
+    await page.setViewportSize(viewportAt(1024));
+    await expect(sidebarFold(page), "the page draws no fold at 1024 px").toBeVisible();
+    await openDetails(page);
     await closeDetails(page);
     await showWholeHistory(page);
     await nextFrames(page);
@@ -2747,70 +2761,9 @@ test("a history turn carries the marks of a post its author corrected", async ({
 // c-people-facts (1) and (2): `collaborators.e2e.ts`.
 // ---------------------------------------------------------------------------------------------
 
-// An issue's agents stay reachable from its page once they stop: Details
-// lists everyone who worked the issue, running or not, each agent one click from its live
-// conversation.
-//
-// Fixture: a closed issue assigned to alice, which bob commented on and messaged before the close;
-// one live Legion tester, two reviewer sessions of one role token (the old one started first) and a
-// stopped implementer. Every role token is built from a Legion project token, `e2elegion`, that is
-// not the Dispatch project.
-
-const LEGION_PROJECT = "e2elegion";
-const liveTester = "e2e-live-tester";
-const oldReviewer = "e2e-old-reviewer";
-const newReviewer = "e2e-new-reviewer";
-const oldImplementer = "e2e-old-implementer";
-
-async function seedCollaborators(): Promise<string> {
-  await createProject({ key: "E2E", name: "Collaborators" });
-  const issue = await createIssue({
-    project: "E2E",
-    spec: "The quick brown fox jumps over the lazy dog.",
-    title: "Asked after it closed",
-  });
-  const issueKey = issue.key;
-  await patchIssue(issueKey, { assignee: "alice" });
-  await createComment(issueKey, { body: "Bob was here before the close" }, { login: "bob" });
-  await createMessage(issueKey, { body: "Bob's question" }, { login: "bob" });
-  await patchIssue(issueKey, { status: "done" }, { login: "bob" });
-
-  const token = (role: LegionRole) => roleToken(LEGION_PROJECT, issueKey, role);
-  const entry = (sessionId: string, role: LegionRole, startedAt: string) =>
-    legionAgentEntry({
-      issue: issueKey,
-      legionProject: LEGION_PROJECT,
-      role,
-      sessionId,
-      startedAt,
-    });
-  await setLiveSessions([
-    {
-      capabilities: ["aside", "btw", "steer"],
-      roles: [token("tester")],
-      session_id: liveTester,
-      title: `Legion tester · ${issueKey}`,
-    },
-    { session_id: oldReviewer, title: `Legion reviewer · ${issueKey}` },
-    { session_id: newReviewer, title: `Legion reviewer · ${issueKey}` },
-    { session_id: oldImplementer, title: `Legion implementer · ${issueKey}` },
-  ]);
-  for (const stopped of [oldReviewer, newReviewer, oldImplementer]) {
-    await setSessionRecord(stopped, "absent");
-  }
-  await setLegionAgents([
-    entry(oldImplementer, "implementer", "2026-10-26T00:00:00Z"),
-    entry(liveTester, "tester", "2026-10-26T01:00:00Z"),
-    entry(oldReviewer, "reviewer", "2026-10-26T02:00:00Z"),
-    entry(newReviewer, "reviewer", "2026-10-26T03:00:00Z"),
-  ]);
-  return issueKey;
-}
-
-/** The selector for an agent's own row name: the name `Row` marks `data-collaborator`
- *  (`IssueCollaboratorList.tsx`), never one that names it as another row's replacement. */
-const rowNameSelector = (sessionId: string) =>
-  `[data-collaborator] [data-agent-name="${sessionId}"]`;
+// An issue's agents stay reachable from its page once they stop: the Collaborators row of the
+// sidebar's People group lists everyone who worked the issue, running or not, each agent one click
+// from its live conversation.
 
 // No `@phone` tag: this row starts at the project's own desktop width and narrows the window
 // itself, so under `iphone` it would start from the wrong layout (packages/dispatch/AGENTS.md,
@@ -2818,7 +2771,7 @@ const rowNameSelector = (sessionId: string) =>
 test("the sidebar's People group lists an issue's people and its Legion agents, running or not", async ({
   browser,
 }) => {
-  const issueKey = await seedCollaborators();
+  const { issueKey } = await seedCollaboratorsFixture();
   const alice = await reader(browser, "alice");
 
   try {
@@ -2863,7 +2816,9 @@ test("the sidebar's People group lists an issue's people and its Legion agents, 
     ).toEqual([newReviewer, oldReviewer]);
     // Only the old reviewer's own row names its replacement; the newest row names nobody else.
     const rowOf = (sessionId: string) =>
-      reviewers.getByRole("listitem").filter({ has: page.locator(rowNameSelector(sessionId)) });
+      reviewers
+        .getByRole("listitem")
+        .filter({ has: page.locator(collaboratorRowNameSelector(sessionId)) });
     await expect(rowOf(oldReviewer).locator(`[data-replaced-by="${newReviewer}"]`)).toContainText(
       `replaced by Legion reviewer · ${issueKey}`
     );
@@ -2871,7 +2826,8 @@ test("the sidebar's People group lists an issue's people and its Legion agents, 
 
     // Each agent's running state, as the agents registry has it: the tester is live, and every
     // session the listener has lost reads as stopped.
-    const agentRowName = (sessionId: string) => legion.locator(rowNameSelector(sessionId));
+    const agentRowName = (sessionId: string) =>
+      legion.locator(collaboratorRowNameSelector(sessionId));
     await expect(agentRowName(liveTester)).toHaveAttribute("data-agent-state", "running");
     await expect(agentRowName(liveTester).getByRole("img", { name: "Running" })).toBeVisible();
     for (const stopped of [oldReviewer, newReviewer, oldImplementer]) {
@@ -2903,40 +2859,30 @@ test("the sidebar's People group lists an issue's people and its Legion agents, 
   }
 });
 
-// A registry the listener cannot read is an answer of its own, never a list that failed:
-// Dispatch answers `legion_registry: "unavailable"` and still names the issue's people and the
-// sessions its own events hold. So Details says the record could not be read, and alice and bob
-// stand where they did.
-test("the sidebar says so when Legion's record of the issue cannot be read", async ({
+// The sidebar asks no listener for the issue's Legion agents: they are Dispatch's own record of
+// its role holders. So a listener that answers none of its list reads takes none of them away:
+// the read answers `legion_registry: "ok"` and every pair the daemon published, by role in
+// workflow order and each role's newest first, the old reviewer replaced by the new one at the new
+// one's start; and the sidebar lists them under their roles, with no notice that Legion's record
+// could not be read. Whether a session runs is the listener's to say, so this row reads no running
+// state.
+test("the sidebar lists the issue's Legion agents while the Envoy listener is unreachable", async ({
   browser,
 }) => {
-  const issueKey = await seedCollaborators();
-  await setLegionRegistryState("unreadable");
+  const { issueKey } = await seedCollaboratorsFixture();
+  await setListsState("down");
   const alice = await reader(browser, "alice");
 
   try {
     const page = await alice.newPage();
-    const collaborators = page.waitForResponse(
-      (response) =>
-        response.request().method() === "GET" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${issueKey}/collaborators`
-    );
+    const collaborators = answerTo(page, "GET", `/api/v1/issues/${issueKey}/collaborators`);
     await gotoIssue(page, `/issues/${issueKey}/collaborators`);
-    // What the sidebar is showing is the server's answer: the read itself succeeded, and it
-    // named the registry unavailable and held no agent.
-    const answer = await collaborators;
-    expect(answer.status()).toBe(200);
-    expect(await answer.json()).toMatchObject({ agents: [], legion_registry: "unavailable" });
-
     const panel = issueSidebar(page).getByRole("region", {
       exact: true,
       name: PROPERTY_LABELS.collaborators,
     });
-    await expect(panel.getByRole("status")).toHaveText(
-      "Legion's record of this issue's agents could not be read."
-    );
+    await expectCollaboratorsWhileListenerDown(collaborators, issueKey, panel);
 
-    // The people are Dispatch's own, so the notice takes none of them with it.
     const people = panel.getByRole("region", { name: "People" });
     await expect(people.getByRole("listitem").filter({ hasText: "alice" })).toContainText(
       CONTROL_LABELS.collaborator_reasons.assignee
@@ -2944,8 +2890,6 @@ test("the sidebar says so when Legion's record of the issue cannot be read", asy
     await expect(people.getByRole("listitem").filter({ hasText: "bob" })).toContainText(
       CONTROL_LABELS.collaborator_reasons.posted
     );
-    // And nothing stands in for the agents.
-    await expect(panel.getByRole("region", { name: "Legion agents" })).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -2985,7 +2929,7 @@ function bandHeadings(page: Page): Locator {
  *  128 px the head is held to (spec R2 v12; `Inbox.tsx`'s `tightPage`). The bands under it keep
  *  their headings at every width. */
 function headingsAt(width: number, bands: readonly string[]): string[] {
-  return width >= 1024 && width < COMPACT_VIEWPORT_WIDTH ? [...bands.slice(1)] : [...bands];
+  return width >= SPLIT_WIDTH && width < COMPACT_VIEWPORT_WIDTH ? [...bands.slice(1)] : [...bands];
 }
 
 /** Takes the reader's hand - the focus and the pointer - off the list they read, the Inbox list
@@ -3692,9 +3636,7 @@ test("t v and t o open Details at the history and at the collaborators, and an a
 
     // Every group of the sidebar shows, with no fold of its own (the design's 11.2), so the
     // collaborators' control is read in the sidebar's People group.
-    const collaborators = marginSlot(page)
-      .locator('[data-sidebar-row="Collaborators"]')
-      .locator("[data-sidebar-collaborators]");
+    const collaborators = collaboratorsControl(page);
 
     // `/collaborators` opens it, with the list open and the focus on its control.
     await gotoIssue(page, `/issues/${seeded.key}/collaborators`);
@@ -4008,12 +3950,7 @@ test("t o and a load of /collaborators keep the focused Collaborators control in
     });
     // The sidebar's Blocked by draws each issue by its own read (`IssueKeyList`, the design's
     // 11.2), so the read held back is each blocker's, as the titles' read was in Details.
-    const blockerKeys = new Set(blockers);
-    await page.route(/\/api\/v1\/issues\/[^/?]+$/, async (route) => {
-      const read = new URL(route.request().url()).pathname.split("/").pop() ?? "";
-      if (blockerKeys.has(read)) await titles.promise;
-      await route.continue();
-    });
+    await holdIssueReads(page, new Set(blockers), () => titles.promise);
     const collaborators = collaboratorsControl(page);
     const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
     // Where the focused control stands against the box Details scrolls in, once the titles are in.
@@ -4091,9 +4028,9 @@ const TABLET = { height: 1024, width: 768 } as const;
  *  one a row can wait for wherever it reads. */
 const LAST_DRAWN_BLOCKER = "Blocker 2:";
 
-/** An issue whose Blocked by names `blockers` issues with titles long enough to wrap over
- *  several lines of Details, five as the `t o` row above seeds it; with `waiting`, five more
- *  such issues wait on it, which Blocks lists once Details has read them.
+/** An issue whose Blocked by names five issues with titles long enough to wrap over several
+ *  lines of Details; with `waiting`, five more such issues wait on it, which Blocks lists once
+ *  Details has read them.
  *
  *  Nothing seeded here moves Blocked by's foot against Details' view. Probes of 2026-12-05 read
  *  that foot at 70 px of a view from 42 with three blockers and with five alike, and at 94 px
@@ -4101,18 +4038,12 @@ const LAST_DRAWN_BLOCKER = "Blocker 2:";
  *  foot, so taking one away moves the foot and the wheel the row turns by the same pixels, and
  *  the children moved the row's foot not at all. What the rows that need the foot above the view
  *  are short of is the view's own height, not the issue's rows. */
-async function seedHeldRows({
-  blockers: wanted = 5,
-  waiting,
-}: {
-  blockers?: number;
-  waiting: boolean;
-}): Promise<string> {
+async function seedHeldRows({ waiting }: { waiting: boolean }): Promise<string> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "An issue that waits on five others" });
   const wrapped = "a title long enough to wrap over several lines of Details ".repeat(3);
   const blockers: string[] = [];
-  for (let index = 0; index < wanted; index += 1) {
+  for (let index = 0; index < 5; index += 1) {
     // `force`: the titles are alike on purpose, and the duplicate check would refuse them.
     const blocker = await createIssue({
       force: true,
@@ -4143,6 +4074,26 @@ interface HeldReads {
   readonly log?: Promise<void>;
   readonly titles: Promise<void>;
   readonly waiting?: Promise<void>;
+}
+
+/** Routes the page's reads of one issue each (`GET /api/v1/issues/{key}`): a read of an issue
+ *  `keys` names waits until `until()` settles, and a read of any other issue waits for what
+ *  `others` gives for its key, if it gives anything. */
+async function holdIssueReads(
+  page: Page,
+  keys: ReadonlySet<string>,
+  until: () => Promise<void>,
+  others: (read: string) => Promise<void> | undefined = () => undefined
+): Promise<void> {
+  await page.route(/\/api\/v1\/issues\/[^/?]+$/, async (route) => {
+    const read = new URL(route.request().url()).pathname.split("/").pop() ?? "";
+    if (keys.has(read)) await until();
+    else {
+      const held = others(read);
+      if (held !== undefined) await held;
+    }
+    await route.continue();
+  });
 }
 
 /** A reader's page at `size` on `key`, loaded with the sidebar's History group folded to its
@@ -4187,12 +4138,12 @@ async function afterKey(
   // Blocks draws the issues waiting on this one the same way, and their reads are what make it
   // grow: an issue read that is neither this issue's nor a blocker's is one of theirs, and is
   // held with the read of what waits, so the issues and their titles land together.
-  await page.route(/\/api\/v1\/issues\/[^/?]+$/, async (route) => {
-    const read = new URL(route.request().url()).pathname.split("/").pop() ?? "";
-    if (blockerKeys.has(read)) await held.titles;
-    else if (read !== key && held.waiting !== undefined) await held.waiting;
-    await route.continue();
-  });
+  await holdIssueReads(
+    page,
+    blockerKeys,
+    () => held.titles,
+    (read) => (read !== key ? held.waiting : undefined)
+  );
   await gotoIssue(page, `/issues/${key}/conversation`);
   // The issue holds no node, so its tree is drawn empty: the page is drawn once it is there.
   await expectIssuePageDrawn(page);
@@ -4350,17 +4301,17 @@ test("t v, then a wheel that leaves Blocked by partly in view above the focused 
       const view = await settledView(page);
       const blocked = await boxOf(blockedBy, "Blocked by");
       // What the wheel has to turn to leave Blocked by across the view's top with its last 80 px
-      // in it. Under this part's group order `t v` can land the page there already, and a wheel
-      // of no pixels is no act of the reader's: it would wait for a scroll that cannot come.
+      // in it. Under the sidebar's group order (the design's 11.2) `t v` can land the page there
+      // already, and a wheel of no pixels is no act of the reader's: it would wait for a scroll
+      // that cannot come.
       //
       // Nor is a wheel the page has no room for. `t v` lands the history's heading - the
-      // sidebar's last group under this part's order (the design's 11.2) - at the top of the
-      // view, which leaves the page at its own end: a probe of 2026-12-05 read the page at
-      // 695 px of the 695 it scrolls with 8 px asked of it, and the wheel waited out a scroll
-      // that could never come. Where the room the wheel asks for is not there, the reader
-      // turns it the other way instead, by half the room Blocked by has above the view's top,
-      // which is a real scroll of theirs and keeps the row's premise: Blocked by across that
-      // top, the focused history below it.
+      // sidebar's last group (the design's 11.2) - at the top of the view, which leaves the page
+      // at its own end: a probe of 2026-12-05 read the page at 695 px of the 695 it scrolls with
+      // 8 px asked of it, and the wheel waited out a scroll that could never come. Where the
+      // room the wheel asks for is not there, the reader turns it the other way instead, by half
+      // the room Blocked by has above the view's top, which is a real scroll of theirs and keeps
+      // the row's premise: Blocked by across that top, the focused history below it.
       const room = await historyScrollRange(page);
       const asked = Math.round(blocked.y + blocked.height - 80 - view.top);
       const by =
@@ -4448,6 +4399,11 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
   const titles = Promise.withResolvers<void>();
   const { context, page } = await afterKey(browser, key, PHONE, { titles: titles.promise });
   try {
+    // The key focuses the Collaborators control before its read opens the list. That list
+    // stands above Blocked by now (design 11.2), so wait for it before measuring the wheel:
+    // its arrival otherwise changes the distance after the row has already read it.
+    await expect(collaboratorsControl(page)).toHaveAttribute("aria-expanded", "true");
+    await detailsStandStill(page, "the collaborators' list");
     const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
     const view = await historyViewport(page);
     const blocked = await boxOf(blockedBy, "Blocked by");
@@ -4492,16 +4448,15 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
 // the heading stays where the wheel left it. The window holds Blocks, the three groups the
 // design draws between it and the history (Review, Code and About, 11.2) and the heading at
 // once, and no more, so Blocked by stands wholly above the view while the heading is below it
-// and Blocks reaches into the view once the wheel comes back (rule 2). `main` read this of the
-// Collaborators control, which `t o` focuses; the design puts the People group above Where it
-// sits (11.2), so the history, the one place a key lands below both rows, is what their growth
-// can move (rule 2).
+// and Blocks reaches into the view once the wheel comes back (rule 2). The design puts the
+// People group, whose Collaborators control `t o` focuses, above Where it sits (11.2), so the
+// history, the one place a key lands below both rows, is what their growth can move (rule 2).
 //
-// Under this part's group order Blocked by stands two groups higher, so in `main`'s 768 px window
-// what lies between the row's foot and the history's heading is 52 px short of Details' view and
-// the wheel's own 24 px, and no wheel meets both of the row's bounds at once. Nothing seeded
-// moves that: probes of 2026-12-05 read the foot at 94 px of a view from 42 with one, two, three
-// and four children alike, and at 70 px with three blockers and with five alike
+// In the sidebar's group order Blocked by stands two groups above the history, so in a 768 px
+// window what lies between the row's foot and the history's heading is 52 px short of Details'
+// view and the wheel's own 24 px, and no wheel meets both of the row's bounds at once. Nothing
+// seeded moves that: probes of 2026-12-05 read the foot at 94 px of a view from 42 with one,
+// two, three and four children alike, and at 70 px with three blockers and with five alike
 // (`seedHeldRows`). The view's own height is what the scenario is short of, so the row reads it
 // in a shorter window (below).
 test("t v, then a wheel that takes the focused history out of Details' view: the hold yields as Blocked by grows, and keeps the history again once a wheel brings it back", async ({
@@ -4514,7 +4469,7 @@ test("t v, then a wheel that takes the focused history out of Details' view: the
   const { context, page } = await afterKey(
     browser,
     key,
-    // A shorter window than `main`'s 768 px: the distance between Blocked by's foot and the
+    // A shorter window than 768 px: the distance between Blocked by's foot and the
     // history's heading is the sidebar's, 698 px at 1440 px, and no count of blockers, waiters
     // or children moves it (`seedHeldRows`). The wheel below takes the heading 24 px past the
     // view's foot, so the growth stands wholly above the view only where the view and those
@@ -4625,14 +4580,15 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
   const log = Promise.withResolvers<void>();
   const titles = Promise.withResolvers<void>();
   // The window the sidebar's one column needs for both: short enough that a wheel to the end of
-  // the page takes Blocked by wholly above the view - every group of 11.2 stands between it and
-  // the history, so a taller window shows the whole of both - and tall enough that the history's
-  // entries stand in the view there. Measured at the end of the page: Blocked by's foot 51 px
-  // above the view, the first entry 56 px clear of its foot.
+  // the sidebar takes Blocked by wholly above the view - every group of 11.2 stands between it
+  // and the history, so a taller window shows the whole of both - and tall enough that the
+  // history's entries stand in the view there. From 1280 px the sidebar scrolls in a box of its
+  // own (`IssueOutlinePage.tsx`), and at 820 px the end of that box left Blocked by's foot 10 px
+  // inside the view; the box is 30 px shorter at 790 px, so its end takes the foot 20 px above.
   const { context, page } = await afterKey(
     browser,
     key,
-    { height: 820, width: 1440 },
+    { height: 790, width: 1440 },
     { log: log.promise, titles: titles.promise }
   );
   try {
@@ -4749,18 +4705,15 @@ async function seedCollaboratorsOverLongHistory(): Promise<{ events: number; key
     LONG_HISTORY_NOTES,
     "Older message"
   );
+  // The daemon's publications, each the issue's whole set: every round a new session in each of
+  // the four roles, so each role's sessions succeed one another and the view lists every pair.
   const roles: readonly LegionRole[] = ["implementer", "tester", "reviewer", "planner"];
-  await setLegionAgents(
-    Array.from({ length: MANY_AGENTS }, (_, index) =>
-      legionAgentEntry({
-        issue: issue.key,
-        legionProject: LEGION_PROJECT,
-        role: roles[index % roles.length] ?? "implementer",
-        sessionId: `e2e-agent-${index}`,
-        startedAt: `2026-10-26T${String(index).padStart(2, "0")}:00:00Z`,
-      })
-    )
-  );
+  for (let round = 0; round < MANY_AGENTS / roles.length; round += 1) {
+    await putIssueRoleHolders(
+      issue.key,
+      roles.map((role, place) => ({ role, session: `e2e-agent-${round * roles.length + place}` }))
+    );
+  }
   return { events: (await allEvents(issue.key)).length, key: issue.key };
 }
 
@@ -6417,10 +6370,10 @@ test("each list of the page shows what its place allows and a control for the re
  *  (`seedHeldRows`) and a history of thirty of the Legion daemon's notes, each a thread the
  *  history holds, so Details scrolls past every one of its sections to the history's entries.
  *
- *  Under this part's group order (the design's 11.2) Blocked by stands two groups higher, so
- *  what lies between its foot and the history's heading is short of Details' view, and no wheel
- *  meets both bounds at once. Nothing the seed can add moves it (`seedHeldRows`'s probes), so
- *  the sweep below still fails at the history's top of 75 % of the view. */
+ *  In the sidebar's group order (the design's 11.2) Blocked by stands two groups above the
+ *  history, so what lies between its foot and the history's heading is fixed by the sidebar,
+ *  and nothing the seed can add moves it (`seedHeldRows`'s probes). The sweep reads it in
+ *  `SWEEP_WINDOW`, the window where both of its bounds can be met. */
 async function seedHeldHistory(): Promise<string> {
   const key = await seedHeldRows({ waiting: false });
   for (let index = 0; index < 30; index += 1) {
@@ -6496,17 +6449,17 @@ async function restThePointer(page: Page, point: { x: number; y: number }): Prom
 }
 
 /** The window the sweep reads Details in: 1440 px wide as every other row, and shorter than the
- *  desktop's 900 px. Under this part's group order what lies between Blocked by's foot and the
- *  history's heading is fixed by the sidebar, not by the window - 626 px at 1440 px, which no
- *  count of blockers, waiters or children moves (`seedHeldRows`'s probes of 2026-12-05) - and
- *  the wheel the sweep turns brings the history's top to 75 % of the view, so the growth stands
- *  wholly above the view only where three quarters of the view are within that distance. At
- *  900 px the view asks for 643 px of it and the row's two bounds could not both be met; a
- *  840 px window asks for 598 and leaves the scenario the row reads. */
+ *  desktop's 900 px. In the sidebar's group order (the design's 11.2) what lies between Blocked
+ *  by's foot and the history's heading is fixed by the sidebar, not by the window - 626 px at
+ *  1440 px, which no count of blockers, waiters or children moves (`seedHeldRows`'s probes of
+ *  2026-12-05) - and the wheel the sweep turns brings the history's top to 75 % of the view, so
+ *  the growth stands wholly above the view only where three quarters of the view are within
+ *  that distance. At 900 px the view asks for 643 px of it and the row's two bounds could not
+ *  both be met; a 840 px window asks for 598 and leaves the scenario the row reads. */
 const SWEEP_WINDOW = { height: 840, width: DESKTOP.width } as const;
 
 /** A reader's page on `key` at 1440 px, loaded with Details shut, then `opener`: `t o`, as
- *  `afterTo` has it, or `t v`, which opens Details at the history with the focus on it. The
+ *  `afterKey` has it, or `t v`, which opens Details at the history with the focus on it. The
  *  titles of the issues Blocked by names are held until `titles` settles. */
 async function afterOpener(
   browser: Browser,
@@ -6523,13 +6476,8 @@ async function afterOpener(
     await route.continue();
   });
   // The sidebar's Blocked by draws each issue by its own read (`IssueKeyList`, the design's
-  // 11.2), so those reads are held with the titles, as `afterTo` holds them.
-  const blockerKeys = new Set((await getIssue(key)).blocked_by ?? []);
-  await page.route(/\/api\/v1\/issues\/[^/?]+$/, async (route) => {
-    const read = new URL(route.request().url()).pathname.split("/").pop() ?? "";
-    if (blockerKeys.has(read)) await titles;
-    await route.continue();
-  });
+  // 11.2), so those reads are held with the titles, as `afterKey` holds them.
+  await holdIssueReads(page, new Set((await getIssue(key)).blocked_by ?? []), () => titles);
   await gotoIssue(page, `/issues/${key}/conversation`);
   await expectIssuePageDrawn(page);
   await expect(marginShell(page)).toBeHidden();
@@ -8773,7 +8721,7 @@ async function expectLinkInWordsInk(link: Locator, where: string): Promise<void>
  *  returns its control and the panel it opens. Details' own section is gone with the panel
  *  (11.4). */
 async function openReferencedBy(page: Page): Promise<{ control: Locator; panel: Locator }> {
-  const control = page.locator("[data-issue-references]").getByRole("button", {
+  const control = issueReferencedBy(page).getByRole("button", {
     name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
   });
   await control.click();
@@ -8912,7 +8860,7 @@ test('the new page draws "Referenced by" at its foot as a button for a nonzero c
         await page.setViewportSize(viewportAt(width));
         // "Referenced by (N)" stands at the foot of the page now (the design's 11.3), not in a
         // section of Details (11.4).
-        const references = page.locator("[data-issue-references]");
+        const references = issueReferencedBy(page);
         const control = references.getByRole("button", {
           name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
         });

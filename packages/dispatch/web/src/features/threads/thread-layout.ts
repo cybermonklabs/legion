@@ -26,6 +26,7 @@ import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 
 import type { MyReplyRow } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
+import { repliesWord } from "../ask-body/ask-body-words";
 import type { ThreadOrder } from "./thread-order";
 
 /** How many of the newest replies a collapsing surface always shows. */
@@ -38,7 +39,7 @@ const MOST_SHOWN = 5;
 /** The label of the control that opens a thread's fold, naming what it holds: "(M new)" after it
  *  where `unread` of them are unread. */
 export function earlierRepliesLabel(count: number, unread = 0): string {
-  const label = `Show ${count} earlier ${count === 1 ? "reply" : "replies"}`;
+  const label = `Show ${count} earlier ${repliesWord(count)}`;
   return unread === 0 ? label : `${label} (${unread} new)`;
 }
 
@@ -100,7 +101,10 @@ export function threadLayout<Reply extends { readonly id: string }>({
   const foldedCount = collapse ? replies.length - shownCount : 0;
   const folded = foldedCount === 0 ? NOTHING : replies.slice(0, foldedCount);
   const shown = foldedCount === 0 ? replies : replies.slice(foldedCount);
-  const foldedUnread = folded.filter((reply) => unread?.has(reply.id) === true).length;
+  let foldedUnread = 0;
+  for (const reply of folded) {
+    if (unread?.has(reply.id) === true) foldedUnread += 1;
+  }
   const newestFirst = composerFirst(order);
   return {
     composerFirst: newestFirst,

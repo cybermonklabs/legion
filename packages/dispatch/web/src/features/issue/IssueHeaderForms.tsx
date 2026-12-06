@@ -1,17 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import {
-  type FormEvent,
-  type KeyboardEvent,
-  type ReactNode,
-  type Ref,
-  useEffect,
-  useRef,
-} from "react";
+import { type FormEvent, type ReactNode, type Ref, useEffect, useRef } from "react";
 
 import { issueQuery } from "../../api/queries";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -28,10 +20,12 @@ import {
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { sessionOfAddress } from "../refs/party-mention";
 import { IssueKeyLine } from "./BlockedByControl";
+import { closesOnEscape } from "./closes-on-escape";
 import type { IssueDrafts } from "./useIssueDrafts";
 
-/** What the issue's message route is, said under its value in Details, with the id
- *  `routeHintId`, which the route's control and its editor each name. */
+/** What the issue's message route is, said for a screen reader under the sidebar's Messages go
+ *  to row (`IssueRouteDetails`), with the id `routeHintId`, which the route's control and its
+ *  editor each name. */
 export const routeHint =
   "New asks, comments, and messages on this issue wake this agent or role; replies inside a thread reach their participants directly. It is where messages go, not who is working the issue — that is the claim.";
 export const routeHintId = "issue-route-hint";
@@ -66,34 +60,9 @@ function useFocusOnOpen() {
   return input;
 }
 
-/** What closes an editor on Escape, wherever in it the press lands: the box, Save or Cancel. On
- *  a phone the editor sits in Details, a sheet that closes on Escape through the key registry's
- *  dialog binding (`useDialog`), which takes a press inside a field and passes over one already
- *  `defaultPrevented` (`keymap.ts`); unmarked, one Escape would close the editor and the whole
- *  sheet with it, so every press the editor takes is marked and goes no further.
- *
- *  The Escape that drops an input method's composition is no key of the reader's - it gives up
- *  the composition, not the edit - so it closes nothing. Safari sends it after its
- *  compositionend, with `isComposing` false and keyCode 229 (`inputMethodKey`): that press is
- *  marked all the same, so an enclosing Escape that passes over a press already taken leaves it
- *  alone too, as the key registry does with every input method's key. A press still composing
- *  is the input method's alone. */
-function closesOnEscape(onCancel: () => void) {
-  return (event: KeyboardEvent<HTMLFormElement>) => {
-    if (event.key !== "Escape") return;
-    if (inputMethodKey(event)) {
-      if (!event.nativeEvent.isComposing) event.preventDefault();
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    onCancel();
-  };
-}
-
 /**
- * The focus of an editor of Details that the reader closes. Save route or Save parent, Enter in
- * the editor's field, Cancel and Escape each take the form away with the focus inside it, and
+ * The focus of an editor of the sidebar that the reader closes. Save route or Save parent, Enter
+ * in the editor's field, Cancel and Escape each take the form away with the focus inside it, and
  * the close draws the control that opened the editor again in its place: that control takes the
  * focus (`useFocusHandOff`), so a keyboard reader goes on from the row they were in rather than
  * from the page's body. Only a close the reader made hands it on: a close made elsewhere - the
@@ -242,7 +211,8 @@ export function IssueParentForm({
   );
 }
 
-/** Whether an editor of Details is open, held by the header, which closes it with Details. */
+/** Whether an editor of a sidebar row is open, held by the page that draws the sidebar, so its
+ *  header's "⋯" can open one. */
 interface DetailsEditorProps extends Omit<HeaderFormProps, "onSaved" | "ref"> {
   editing: boolean;
   onEditingChange: (editing: boolean) => void;

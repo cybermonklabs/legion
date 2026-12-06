@@ -12,6 +12,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { InboxDrawer } from "./InboxDrawer";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import { setWindowWidth } from "./inbox-page-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -255,12 +256,7 @@ test("at 1440 px the drawer is still today's Inbox: the card in the row, no read
   const user = userEvent.setup();
   // A peek is a strip over the page it covers, so `Inbox pane={false}` holds at every width;
   // happy-dom answers `matchMedia` from the window, which is how a width is set here.
-  const window_ = window as unknown as {
-    happyDOM: { setViewport(size: { width: number }): void };
-    innerWidth: number;
-  };
-  const was = window_.innerWidth;
-  window_.happyDOM.setViewport({ width: 1440 });
+  const restoreWidth = setWindowWidth(1440);
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
   const getAsk = mockAskReads([issueAsk()]);
   const view = renderDrawer();
@@ -278,7 +274,7 @@ test("at 1440 px the drawer is still today's Inbox: the card in the row, no read
     expect(screen.getByTestId("location").textContent).toBe("");
   } finally {
     view.unmount();
-    window_.happyDOM.setViewport({ width: was });
+    restoreWidth();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
