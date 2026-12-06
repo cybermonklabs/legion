@@ -6,6 +6,9 @@ import { blockReferencesRows } from "./rows/block-references";
 import { emphasisBesideATildeRows } from "./rows/emphasis-beside-a-tilde";
 import { externalLinksRows } from "./rows/external-links";
 import { hoverPreviewRows } from "./rows/hover-preview";
+import { inboxDrawerRows } from "./rows/inbox-drawer";
+import { inboxGroupingRows } from "./rows/inbox-grouping";
+import { inboxReadingPaneRows } from "./rows/inbox-reading-pane";
 import { indentedCodeWhitespaceLinesRows } from "./rows/indented-code-whitespace-lines";
 import { layoutRows } from "./rows/layout";
 import { leafMarksRows } from "./rows/leaf-marks";
@@ -50,6 +53,9 @@ export const rows: readonly RowSpec[] = [
   ...searchRows,
   ...projectRows,
   ...machinesRows,
+  ...inboxDrawerRows,
+  ...inboxGroupingRows,
+  ...inboxReadingPaneRows,
 ];
 
 /** Lookup key for one row by spec file basename and exact test title. */

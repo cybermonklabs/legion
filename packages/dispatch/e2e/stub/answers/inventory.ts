@@ -6,6 +6,9 @@ import { blockReferencesInventory } from "./inventory/block-references";
 import { emphasisBesideATildeInventory } from "./inventory/emphasis-beside-a-tilde";
 import { externalLinksInventory } from "./inventory/external-links";
 import { hoverPreviewInventory } from "./inventory/hover-preview";
+import { inboxDrawerInventory } from "./inventory/inbox-drawer";
+import { inboxGroupingInventory } from "./inventory/inbox-grouping";
+import { inboxReadingPaneInventory } from "./inventory/inbox-reading-pane";
 import { indentedCodeWhitespaceLinesInventory } from "./inventory/indented-code-whitespace-lines";
 import { layoutInventory } from "./inventory/layout";
 import { leafMarksInventory } from "./inventory/leaf-marks";
@@ -52,6 +55,9 @@ export const inventory: readonly InventoryEntry[] = [
   ...searchInventory,
   ...projectInventory,
   ...machinesInventory,
+  ...inboxDrawerInventory,
+  ...inboxGroupingInventory,
+  ...inboxReadingPaneInventory,
 ];
 
 function buildInventoryIndex(

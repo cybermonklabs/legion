@@ -1,7 +1,7 @@
-/** The Inbox's reading column as its rows read it: the questions the column is seeded with, the
- *  two columns it draws, and where a block stands in the scrolled one. Shared by
- *  `inbox-reading-pane.e2e.ts` and the rows of that family which run against a recording
- *  (`inbox-reading-pane.stub.e2e.ts`).
+/** The Inbox's reading column as its real-stack rows read it: the seeds that make its questions,
+ *  and where a block stands in the scrolled column. Shared by `inbox-reading-pane.e2e.ts`. What
+ *  `seedInbox` writes is data in `inbox-reading-pane-texts.ts`, which the stubbed rows
+ *  (`inbox-reading-pane.stub.e2e.ts`) and their state read too.
  *
  *  Every document here is made up: this repository is public, so nothing names a real person,
  *  host or project.
@@ -28,80 +28,29 @@ import {
   withOpenedAsk,
 } from "./api";
 import { blockId } from "./editor";
-import { inboxList, inboxPane } from "./inbox-pane";
+import {
+  ANCHORED_ASK,
+  ANCHORED_ISSUE,
+  APPROVAL_ISSUE,
+  APPROVE,
+  BASELINE_EDIT,
+  DECISION_BLOCK,
+  DECISION_ISSUE,
+  DOCUMENT_BLOCK,
+  LEASE_ISSUE,
+  LEASE_REQUEST,
+  LEDGER_FIRST_REQUEST,
+  MIRROR_FIRST_EDIT,
+  MIRROR_FIRST_REQUEST,
+  PANE_PROJECT,
+  PLACEHOLDER_EDIT,
+  PLAIN_ASK,
+  PLAIN_ISSUE,
+  RUNBOOK_DOCUMENT,
+  type Seed,
+  session,
+} from "./inbox-reading-pane-texts";
 import { replyRowId } from "./inbox-threads";
-
-export const session = {
-  actor: { id: "e2e-reading-pane", kind: "session" as const },
-  as: "agent" as const,
-};
-
-/** The list the whole file reads: the cleared assignee filter, so the project document's own
- *  question - which nobody holds, a document having no assignee - is listed beside the rest. */
-export const INBOX = "/?assignee=everyone";
-
-export { inboxAt } from "./inbox-pane-scroll";
-
-// ---------------------------------------------------------------------------
-// The first spec: one section of 36 lines above the decision block.
-// ---------------------------------------------------------------------------
-
-export const SECTION_HEADING = "Rollout order";
-export const DECISION_BLOCK = "rollout-order";
-export const DECISION_QUESTION = "Which service moves first?";
-const sectionLines = Array.from(
-  { length: 36 },
-  (_, index) =>
-    `Rollout note ${index + 1}: the ledger and the mirror each keep a clock of their own.`
-);
-const decisionSpec = [
-  `# ${SECTION_HEADING}`,
-  "",
-  ...sectionLines.flatMap((line) => [line, ""]),
-  `:::ask{#${DECISION_BLOCK} urgency="med" multiple="false" state="open"}`,
-  DECISION_QUESTION,
-  "",
-  "- Ledger first",
-  "- Mirror first",
-  ":::",
-  "",
-].join("\n");
-
-// ---------------------------------------------------------------------------
-// The second spec: versions 3 and 4, 22 blocks apart, approved at 3.
-// ---------------------------------------------------------------------------
-
-export const APPROVAL_HEADING = "Ledger rollout";
-export const PLACEHOLDER = "Placeholder for the rollout body.";
-/** The two paragraphs both versions hold, which the removed block sat between. */
-export const SCOPE_ANCHOR = "Scope anchor: the ledger keeps a clock of its own in both versions.";
-export const WINDOW_ANCHOR = "Window anchor: the mirror keeps its retry budget in both versions.";
-/** The block version 4 no longer holds. */
-export const RETIRED_BLOCK = "Retired note: the nightly mirror job runs at 02:00 every day.";
-/** The one changed paragraph that kept all but one of its words. */
-export const WORDS_BEFORE = "The retry budget is three attempts per lease.";
-export const WORDS_AFTER = "The retry budget is seven attempts per lease.";
-export const REMOVED_WORD = "three";
-export const ADDED_WORD = "seven";
-/** How many blocks version 4 changed since version 3. */
-export const CHANGED_BLOCKS = 22;
-/** Which of them is the one that changed only some of its words. */
-export const WORD_LEVEL_STEP = 10;
-const changedParagraphs = Array.from({ length: CHANGED_BLOCKS }, (_, index) =>
-  index === WORD_LEVEL_STEP
-    ? { after: WORDS_AFTER, before: WORDS_BEFORE }
-    : {
-        after: `Step ${index + 1}: the mirror reads the clock before the ledger writes it.`,
-        before: `Step ${index + 1}: the ledger writes the clock before the mirror reads it.`,
-      }
-);
-/** Version 3's body, inserted under the heading in one edit. */
-const baselineBody = `${[
-  SCOPE_ANCHOR,
-  RETIRED_BLOCK,
-  WINDOW_ANCHOR,
-  ...changedParagraphs.map(({ before }) => before),
-].join("\n\n")}\n`;
 
 /** The four classes `features/doc/change-marks.ts` draws an approval's marks with. */
 export const CHANGE_CLASSES = [
@@ -110,41 +59,6 @@ export const CHANGE_CLASSES = [
   "dispatch-change-removed",
   "dispatch-change-removed-words",
 ];
-
-// ---------------------------------------------------------------------------
-// The project document's own decision, and the two questions that are cards.
-// ---------------------------------------------------------------------------
-
-export const DOCUMENT_BLOCK = "mirror-window";
-const documentContent = [
-  "# Mirror runbook",
-  "",
-  "The mirror replays what the ledger wrote while it was away.",
-  "",
-  `:::ask{#${DOCUMENT_BLOCK} urgency="med" multiple="false" state="open"}`,
-  "Which window does the mirror replay?",
-  "",
-  "- The last hour",
-  "- The last day",
-  ":::",
-  "",
-].join("\n");
-
-export const ANCHOR_QUOTE = "replays the ledger";
-export const ANCHORED_QUESTION = "Does a cold start replay the whole ledger?";
-export const PLAIN_QUESTION = "Should the mirror keep retrying after a refused lease?";
-
-export interface Seed {
-  anchoredAskId: string;
-  approvalArtifactId: string;
-  approvalAskId: string;
-  decisionAskId: string;
-  decisionIssueKey: string;
-  documentAskId: string;
-  firstApprovalArtifactId: string;
-  firstApprovalAskId: string;
-  plainAskId: string;
-}
 
 /** The block index lands about 150 ms after the write that asks for it (measured), which falls
  *  inside Playwright's own 100/250/500 ladder: that ladder would not look again until a
@@ -173,7 +87,7 @@ async function indexedRow(match: (row: InboxRow) => boolean): Promise<InboxRow> 
  * the decision block of a project document, which no issue priority orders.
  */
 export async function seedInbox(): Promise<Seed> {
-  await createProject({ key: "PANE", name: "Pane rollout" });
+  await createProject(PANE_PROJECT);
 
   // Every question is its own issue or document, and the Inbox orders them by the priorities set
   // here rather than by the order they were made, so each chain goes out beside the others
@@ -183,109 +97,68 @@ export async function seedInbox(): Promise<Seed> {
     await Promise.all([
       (async () => {
         const issue = await createIssue({
-          project: "PANE",
-          spec: decisionSpec,
-          title: "Rollout order",
+          project: PANE_PROJECT.key,
+          spec: DECISION_ISSUE.spec,
+          title: DECISION_ISSUE.title,
         });
-        await patchIssue(issue.key, { priority: 0 });
+        await patchIssue(issue.key, { priority: DECISION_ISSUE.priority });
         const row = await indexedRow((indexed) => indexed.block_id === DECISION_BLOCK);
         return { issueKey: issue.key, row };
       })(),
       (async () => {
         const issue = await createIssue({
-          project: "PANE",
-          spec: `# ${APPROVAL_HEADING}\n\n${PLACEHOLDER}\n`,
-          title: "Ledger rollout",
+          project: PANE_PROJECT.key,
+          spec: APPROVAL_ISSUE.spec,
+          title: APPROVAL_ISSUE.title,
         });
-        await patchIssue(issue.key, { priority: 1 });
+        await patchIssue(issue.key, { priority: APPROVAL_ISSUE.priority });
         const artifactId = issue.primary_artifact_id;
-        await editArtifact(
-          artifactId,
-          {
-            ops: [{ after: "end", markdown: baselineBody, op: "insert" }],
-            summary: "The rollout body",
-          },
-          session
-        );
-        await editArtifact(
-          artifactId,
-          { ops: [{ find: PLACEHOLDER, op: "delete" }], summary: "Drop the placeholder" },
-          session
-        );
+        await editArtifact(artifactId, BASELINE_EDIT, session);
+        await editArtifact(artifactId, PLACEHOLDER_EDIT, session);
         const atThree = withOpenedAsk(
-          await requestApproval(artifactId, { summary: "The ledger-first rollout." }, session)
+          await requestApproval(artifactId, LEDGER_FIRST_REQUEST, session)
         );
         expect(atThree.version).toBe(3);
-        await answerAsk(
-          atThree.ask.id,
-          { expected_edited_at: null, selected: ["Approve"] },
-          { login: "alice" }
-        );
-        await editArtifact(
-          artifactId,
-          {
-            ops: [
-              { find: RETIRED_BLOCK, op: "delete" as const },
-              ...changedParagraphs.map(({ after, before }) => ({
-                find: before,
-                op: "replace" as const,
-                with: after,
-              })),
-            ],
-            summary: "The mirror-first rollout",
-          },
-          session
-        );
+        await answerAsk(atThree.ask.id, APPROVE, { login: "alice" });
+        await editArtifact(artifactId, MIRROR_FIRST_EDIT, session);
         const atFour = withOpenedAsk(
-          await requestApproval(artifactId, { summary: "The mirror-first rollout." }, session)
+          await requestApproval(artifactId, MIRROR_FIRST_REQUEST, session)
         );
         expect(atFour.version).toBe(4);
         return { artifactId, askId: atFour.ask.id };
       })(),
       (async () => {
         const issue = await createIssue({
-          project: "PANE",
-          spec: "# Lease handover\n\nThe lease moves with the ledger, never with the mirror.\n",
-          title: "Lease handover",
+          project: PANE_PROJECT.key,
+          spec: LEASE_ISSUE.spec,
+          title: LEASE_ISSUE.title,
         });
-        await patchIssue(issue.key, { priority: 2 });
+        await patchIssue(issue.key, { priority: LEASE_ISSUE.priority });
         return {
           ...withOpenedAsk(
-            await requestApproval(
-              issue.primary_artifact_id,
-              { summary: "The first handover draft." },
-              session
-            )
+            await requestApproval(issue.primary_artifact_id, LEASE_REQUEST, session)
           ),
           artifactId: issue.primary_artifact_id,
         };
       })(),
       (async () => {
         const anchoredIssue = await createIssue({
-          project: "PANE",
-          spec: "The mirror replays the ledger on a cold start.\n",
-          title: "Cold start",
+          project: PANE_PROJECT.key,
+          spec: ANCHORED_ISSUE.spec,
+          title: ANCHORED_ISSUE.title,
         });
-        await patchIssue(anchoredIssue.key, { priority: 3 });
-        const anchored = await createAsk(
-          anchoredIssue.key,
-          { anchor: { artifact: "spec", quote: ANCHOR_QUOTE }, question: ANCHORED_QUESTION },
-          session
-        );
-        const plainIssue = await createIssue({ project: "PANE", title: "Retry budget" });
-        await patchIssue(plainIssue.key, { priority: 3 });
-        const plain = await createAsk(
-          plainIssue.key,
-          { options: [{ label: "Yes" }, { label: "No" }], question: PLAIN_QUESTION },
-          session
-        );
+        await patchIssue(anchoredIssue.key, { priority: ANCHORED_ISSUE.priority });
+        const anchored = await createAsk(anchoredIssue.key, ANCHORED_ASK, session);
+        const plainIssue = await createIssue({
+          project: PANE_PROJECT.key,
+          title: PLAIN_ISSUE.title,
+        });
+        await patchIssue(plainIssue.key, { priority: PLAIN_ISSUE.priority });
+        const plain = await createAsk(plainIssue.key, PLAIN_ASK, session);
         return { anchored, plain };
       })(),
       (async () => {
-        await createProjectDocument("PANE", {
-          content: documentContent,
-          name: "mirror-runbook.md",
-        });
+        await createProjectDocument(PANE_PROJECT.key, RUNBOOK_DOCUMENT);
         return indexedRow((indexed) => indexed.block_id === DOCUMENT_BLOCK);
       })(),
     ]);
@@ -508,19 +381,6 @@ export async function seedOpenPage(): Promise<OpenPageSeed> {
     talkDecision: talkDecision.id,
     talkSlug: talk.slug,
   };
-}
-
-/** The reading column's two columns, as rendered boxes: the list and the pane beside it. */
-export async function expectTwoColumns(page: Page): Promise<void> {
-  const list = inboxList(page);
-  const pane = inboxPane(page);
-  await expect(list).toBeVisible();
-  await expect(pane).toBeVisible();
-  const [listBox, paneBox] = await Promise.all([list.boundingBox(), pane.boundingBox()]);
-  if (listBox === null || paneBox === null) {
-    throw new Error("the Inbox drew no box for one of its two columns");
-  }
-  expect(paneBox.x).toBeGreaterThanOrEqual(listBox.x + listBox.width);
 }
 
 /**

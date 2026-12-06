@@ -3,35 +3,37 @@
  *  and the address that drive the selection, the row the narrow widths read in place of the
  *  list, and the card the drawer keeps.
  *
- *  Each reads what the page draws, so each runs against a recording rather than against a
- *  harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rows that answer
- *  or approve, the two the server withdraws a question under, the refusal that reads the Inbox
+ *  Each reads what the page draws over fixed answers - the six questions, the documents and
+ *  versions the column and the drawer open, each a builder's - so each runs against typed
+ *  answers from the builders in `e2e/stub/answers/` rather than against a harness
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rows that answer or
+ *  approve, the two the server withdraws a question under, the refusal that reads the Inbox
  *  back, and the two that read a decision block out of the live document editor stayed in
  *  `inbox-reading-pane.e2e.ts`.
  */
 import { expect, type Page } from "@playwright/test";
 
 import { peekTrigger } from "./inbox-drawer";
-import { inboxList, inboxPane, selectedRow } from "./inbox-pane";
+import { expectTwoColumns, inboxList, inboxPane, selectedRow } from "./inbox-pane";
 import {
   ADDED_WORD,
   ANCHOR_QUOTE,
   ANCHORED_QUESTION,
   CHANGED_BLOCKS,
-  expectTwoColumns,
   INBOX,
   inboxAt,
   PLAIN_QUESTION,
   REMOVED_WORD,
   RETIRED_BLOCK,
   SCOPE_ANCHOR,
-  seedInbox,
+  type Seed,
   WINDOW_ANCHOR,
-} from "./inbox-reading-pane";
+} from "./inbox-reading-pane-texts";
 import { navigateInApp } from "./sends";
 import { stubbed } from "./stub/stub-test";
 
-const test = stubbed(seedInbox);
+/** The six questions of `inbox-reading-pane.ts#seedInbox` (`states/inbox-reading-pane.ts`). */
+const test = stubbed<Seed>();
 
 test("the reading pane shows an anchored question and a question in no document as cards @pr", async ({
   page,

@@ -21,6 +21,7 @@ import { listTrigger, pickFromList } from "./filters";
 import { handTo } from "./hand-on";
 import {
   askControls,
+  expectTwoColumns,
   headControls,
   inboxList,
   inboxPane,
@@ -29,15 +30,7 @@ import {
   selectRow,
 } from "./inbox-pane";
 import {
-  ADDED_WORD,
-  ANCHORED_QUESTION,
   CHANGE_CLASSES,
-  CHANGED_BLOCKS,
-  DECISION_BLOCK,
-  DECISION_QUESTION,
-  expectTwoColumns,
-  INBOX,
-  inboxAt,
   OPEN_BEFORE_HEADING,
   OPEN_PROJECT,
   OPEN_RUNBOOK_HEADING,
@@ -45,14 +38,23 @@ import {
   OPEN_TALK_DECISION,
   OPEN_TALK_HEADING,
   paneOffsets,
+  seedInbox,
+  seedOpenPage,
+} from "./inbox-reading-pane";
+import {
+  ADDED_WORD,
+  ANCHORED_QUESTION,
+  CHANGED_BLOCKS,
+  DECISION_BLOCK,
+  DECISION_QUESTION,
+  INBOX,
+  inboxAt,
   REMOVED_WORD,
   RETIRED_BLOCK,
   SCOPE_ANCHOR,
-  seedInbox,
-  seedOpenPage,
   session,
   WINDOW_ANCHOR,
-} from "./inbox-reading-pane";
+} from "./inbox-reading-pane-texts";
 import { answerTo, pendingWrites, watchWrites } from "./keyed-writes";
 import {
   expectReadWhileHeld,

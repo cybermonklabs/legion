@@ -10,6 +10,9 @@ import {
 import { emphasisBesideATildeState } from "./states/emphasis-beside-a-tilde";
 import { externalLinksState } from "./states/external-links";
 import { hoverPreviewState } from "./states/hover-preview";
+import { inboxDrawerShortcutState, inboxDrawerState } from "./states/inbox-drawer";
+import { inboxGroupingState } from "./states/inbox-grouping";
+import { inboxReadingPaneState } from "./states/inbox-reading-pane";
 import { indentedCodeWhitespaceLinesState } from "./states/indented-code-whitespace-lines";
 import { layoutState } from "./states/layout";
 import { leafMarksState } from "./states/leaf-marks";
@@ -90,6 +93,10 @@ export const states: readonly RegisteredState[] = [
   projectLongTitleState,
   machinesState,
   machinesOneState,
+  inboxDrawerState,
+  inboxDrawerShortcutState,
+  inboxGroupingState,
+  inboxReadingPaneState,
 ];
 
 export const statesById: ReadonlyMap<string, RegisteredState> = new Map(

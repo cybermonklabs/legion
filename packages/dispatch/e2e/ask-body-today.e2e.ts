@@ -49,7 +49,7 @@ import {
   selectedRow,
   selectRow,
 } from "./inbox-pane";
-import { inboxAt } from "./inbox-pane-scroll";
+import { inboxAt } from "./inbox-reading-pane-texts";
 import { replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";

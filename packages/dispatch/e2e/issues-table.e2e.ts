@@ -52,7 +52,8 @@ import {
 } from "./foot-probe";
 import { nextFrames } from "./frames";
 import { inboxPane, selectedRow } from "./inbox-pane";
-import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
+import { APPROVAL_FOOT, seedApprovalPlace } from "./inbox-pane-scroll";
+import { inboxAt } from "./inbox-reading-pane-texts";
 import { distinctKeys, dropFirstAnswer, pendingWrites, watchWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
 import {

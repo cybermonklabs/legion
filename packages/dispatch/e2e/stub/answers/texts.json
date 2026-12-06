@@ -421,5 +421,130 @@
     "name": "project-source-excerpt",
     "markdown": "See dispatch://CORE/artifact/design-notes",
     "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-drawer-question",
+    "markdown": "Which label for the drawer?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-drawer-shortcut-question",
+    "markdown": "Is the shortcut listed?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-drawer-option-yes",
+    "markdown": "Yes",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-drawer-option-no",
+    "markdown": "No",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-grouping-urgent-question",
+    "markdown": "Urgent ask",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-grouping-steady-first-question",
+    "markdown": "Steady first",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-grouping-steady-second-question",
+    "markdown": "Steady second",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-grouping-handed-question",
+    "markdown": "Handed back",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-grouping-document-question",
+    "markdown": "Document ask",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-grouping-reply-body",
+    "markdown": "Which widths matter?",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "inbox-reading-pane-decision-spec",
+    "markdown": "# Rollout order\n\nRollout note 1: the ledger and the mirror each keep a clock of their own.\n\nRollout note 2: the ledger and the mirror each keep a clock of their own.\n\nRollout note 3: the ledger and the mirror each keep a clock of their own.\n\nRollout note 4: the ledger and the mirror each keep a clock of their own.\n\nRollout note 5: the ledger and the mirror each keep a clock of their own.\n\nRollout note 6: the ledger and the mirror each keep a clock of their own.\n\nRollout note 7: the ledger and the mirror each keep a clock of their own.\n\nRollout note 8: the ledger and the mirror each keep a clock of their own.\n\nRollout note 9: the ledger and the mirror each keep a clock of their own.\n\nRollout note 10: the ledger and the mirror each keep a clock of their own.\n\nRollout note 11: the ledger and the mirror each keep a clock of their own.\n\nRollout note 12: the ledger and the mirror each keep a clock of their own.\n\nRollout note 13: the ledger and the mirror each keep a clock of their own.\n\nRollout note 14: the ledger and the mirror each keep a clock of their own.\n\nRollout note 15: the ledger and the mirror each keep a clock of their own.\n\nRollout note 16: the ledger and the mirror each keep a clock of their own.\n\nRollout note 17: the ledger and the mirror each keep a clock of their own.\n\nRollout note 18: the ledger and the mirror each keep a clock of their own.\n\nRollout note 19: the ledger and the mirror each keep a clock of their own.\n\nRollout note 20: the ledger and the mirror each keep a clock of their own.\n\nRollout note 21: the ledger and the mirror each keep a clock of their own.\n\nRollout note 22: the ledger and the mirror each keep a clock of their own.\n\nRollout note 23: the ledger and the mirror each keep a clock of their own.\n\nRollout note 24: the ledger and the mirror each keep a clock of their own.\n\nRollout note 25: the ledger and the mirror each keep a clock of their own.\n\nRollout note 26: the ledger and the mirror each keep a clock of their own.\n\nRollout note 27: the ledger and the mirror each keep a clock of their own.\n\nRollout note 28: the ledger and the mirror each keep a clock of their own.\n\nRollout note 29: the ledger and the mirror each keep a clock of their own.\n\nRollout note 30: the ledger and the mirror each keep a clock of their own.\n\nRollout note 31: the ledger and the mirror each keep a clock of their own.\n\nRollout note 32: the ledger and the mirror each keep a clock of their own.\n\nRollout note 33: the ledger and the mirror each keep a clock of their own.\n\nRollout note 34: the ledger and the mirror each keep a clock of their own.\n\nRollout note 35: the ledger and the mirror each keep a clock of their own.\n\nRollout note 36: the ledger and the mirror each keep a clock of their own.\n\n:::ask{#rollout-order urgency=\"med\" multiple=\"false\"}\nWhich service moves first?\n\n- Ledger first\n- Mirror first\n:::\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-reading-pane-decision-question",
+    "markdown": "Which service moves first?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-reading-pane-option-ledger-first",
+    "markdown": "Ledger first",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-reading-pane-option-mirror-first",
+    "markdown": "Mirror first",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-reading-pane-approval-question",
+    "markdown": "Approve spec.md (version 4)? The mirror-first rollout.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-reading-pane-lease-question",
+    "markdown": "Approve spec.md (version 1)? The first handover draft.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-reading-pane-option-approve",
+    "markdown": "Approve",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-reading-pane-option-approve-description",
+    "markdown": "Approve this version of the document.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-reading-pane-option-request-changes",
+    "markdown": "Request changes",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-reading-pane-option-request-changes-description",
+    "markdown": "Say what must change before it can be approved.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-reading-pane-plain-question",
+    "markdown": "Should the mirror keep retrying after a refused lease?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-reading-pane-anchored-question",
+    "markdown": "Does a cold start replay the whole ledger?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "inbox-reading-pane-approval-version-3",
+    "markdown": "# Ledger rollout\n\nScope anchor: the ledger keeps a clock of its own in both versions.\n\nRetired note: the nightly mirror job runs at 02:00 every day.\n\nWindow anchor: the mirror keeps its retry budget in both versions.\n\nStep 1: the ledger writes the clock before the mirror reads it.\n\nStep 2: the ledger writes the clock before the mirror reads it.\n\nStep 3: the ledger writes the clock before the mirror reads it.\n\nStep 4: the ledger writes the clock before the mirror reads it.\n\nStep 5: the ledger writes the clock before the mirror reads it.\n\nStep 6: the ledger writes the clock before the mirror reads it.\n\nStep 7: the ledger writes the clock before the mirror reads it.\n\nStep 8: the ledger writes the clock before the mirror reads it.\n\nStep 9: the ledger writes the clock before the mirror reads it.\n\nStep 10: the ledger writes the clock before the mirror reads it.\n\nThe retry budget is three attempts per lease.\n\nStep 12: the ledger writes the clock before the mirror reads it.\n\nStep 13: the ledger writes the clock before the mirror reads it.\n\nStep 14: the ledger writes the clock before the mirror reads it.\n\nStep 15: the ledger writes the clock before the mirror reads it.\n\nStep 16: the ledger writes the clock before the mirror reads it.\n\nStep 17: the ledger writes the clock before the mirror reads it.\n\nStep 18: the ledger writes the clock before the mirror reads it.\n\nStep 19: the ledger writes the clock before the mirror reads it.\n\nStep 20: the ledger writes the clock before the mirror reads it.\n\nStep 21: the ledger writes the clock before the mirror reads it.\n\nStep 22: the ledger writes the clock before the mirror reads it.\n",
+    "reading": "DisplayVersion"
+  },
+  {
+    "name": "inbox-reading-pane-approval-version-4",
+    "markdown": "# Ledger rollout\n\nScope anchor: the ledger keeps a clock of its own in both versions.\n\nWindow anchor: the mirror keeps its retry budget in both versions.\n\nStep 1: the mirror reads the clock before the ledger writes it.\n\nStep 2: the mirror reads the clock before the ledger writes it.\n\nStep 3: the mirror reads the clock before the ledger writes it.\n\nStep 4: the mirror reads the clock before the ledger writes it.\n\nStep 5: the mirror reads the clock before the ledger writes it.\n\nStep 6: the mirror reads the clock before the ledger writes it.\n\nStep 7: the mirror reads the clock before the ledger writes it.\n\nStep 8: the mirror reads the clock before the ledger writes it.\n\nStep 9: the mirror reads the clock before the ledger writes it.\n\nStep 10: the mirror reads the clock before the ledger writes it.\n\nThe retry budget is seven attempts per lease.\n\nStep 12: the mirror reads the clock before the ledger writes it.\n\nStep 13: the mirror reads the clock before the ledger writes it.\n\nStep 14: the mirror reads the clock before the ledger writes it.\n\nStep 15: the mirror reads the clock before the ledger writes it.\n\nStep 16: the mirror reads the clock before the ledger writes it.\n\nStep 17: the mirror reads the clock before the ledger writes it.\n\nStep 18: the mirror reads the clock before the ledger writes it.\n\nStep 19: the mirror reads the clock before the ledger writes it.\n\nStep 20: the mirror reads the clock before the ledger writes it.\n\nStep 21: the mirror reads the clock before the ledger writes it.\n\nStep 22: the mirror reads the clock before the ledger writes it.\n",
+    "reading": "DisplayVersion"
+  },
+  {
+    "name": "inbox-reading-pane-lease-version-1",
+    "markdown": "# Lease handover\n\nThe lease moves with the ledger, never with the mirror.\n",
+    "reading": "DisplayVersion"
   }
 ]

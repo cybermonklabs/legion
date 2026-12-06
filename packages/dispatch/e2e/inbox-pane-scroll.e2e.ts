@@ -21,7 +21,6 @@ import {
   headingOffset,
   holdThreadReplies,
   INSERTED_HEADING,
-  inboxAt,
   LATE_REPLY,
   LATE_REPLY_FIRST_LINE,
   moveColumnBelow,
@@ -52,6 +51,7 @@ import {
   watchLiveGap,
   watchWhoAmI,
 } from "./inbox-pane-scroll";
+import { inboxAt } from "./inbox-reading-pane-texts";
 import { holdReadMarks } from "./inbox-threads";
 import { holdMermaidWorkers } from "./mermaid-helpers";
 import { resetDatabase } from "./seed";

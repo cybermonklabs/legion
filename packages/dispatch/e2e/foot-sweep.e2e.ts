@@ -82,7 +82,8 @@ import {
   sampleFootRest,
 } from "./foot-probe";
 import { inboxPane, selectedRow } from "./inbox-pane";
-import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
+import { APPROVAL_FOOT, seedApprovalPlace } from "./inbox-pane-scroll";
+import { inboxAt } from "./inbox-reading-pane-texts";
 import { withIssuePage } from "./issue-page-option";
 import { pendingWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";

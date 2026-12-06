@@ -598,6 +598,1288 @@
       ]
     }
   },
+  "inbox-drawer-option-no": {
+    "reading": "DisplayLatest",
+    "markdown": "No",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "No"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-drawer-option-yes": {
+    "reading": "DisplayLatest",
+    "markdown": "Yes",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Yes"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-drawer-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Which label for the drawer?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Which label for the drawer?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-drawer-shortcut-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Is the shortcut listed?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Is the shortcut listed?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-grouping-document-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Document ask",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Document ask"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-grouping-handed-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Handed back",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handed back"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-grouping-reply-body": {
+    "reading": "DisplayBody",
+    "markdown": "Which widths matter?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Which widths matter?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-grouping-steady-first-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Steady first",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Steady first"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-grouping-steady-second-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Steady second",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Steady second"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-grouping-urgent-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Urgent ask",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Urgent ask"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-reading-pane-anchored-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Does a cold start replay the whole ledger?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Does a cold start replay the whole ledger?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-reading-pane-approval-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Approve spec.md (version 4)? The mirror-first rollout.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Approve spec.md (version 4)? The mirror-first rollout."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-reading-pane-approval-version-3": {
+    "reading": "DisplayVersion",
+    "markdown": "# Ledger rollout\n\nScope anchor: the ledger keeps a clock of its own in both versions.\n\nRetired note: the nightly mirror job runs at 02:00 every day.\n\nWindow anchor: the mirror keeps its retry budget in both versions.\n\nStep 1: the ledger writes the clock before the mirror reads it.\n\nStep 2: the ledger writes the clock before the mirror reads it.\n\nStep 3: the ledger writes the clock before the mirror reads it.\n\nStep 4: the ledger writes the clock before the mirror reads it.\n\nStep 5: the ledger writes the clock before the mirror reads it.\n\nStep 6: the ledger writes the clock before the mirror reads it.\n\nStep 7: the ledger writes the clock before the mirror reads it.\n\nStep 8: the ledger writes the clock before the mirror reads it.\n\nStep 9: the ledger writes the clock before the mirror reads it.\n\nStep 10: the ledger writes the clock before the mirror reads it.\n\nThe retry budget is three attempts per lease.\n\nStep 12: the ledger writes the clock before the mirror reads it.\n\nStep 13: the ledger writes the clock before the mirror reads it.\n\nStep 14: the ledger writes the clock before the mirror reads it.\n\nStep 15: the ledger writes the clock before the mirror reads it.\n\nStep 16: the ledger writes the clock before the mirror reads it.\n\nStep 17: the ledger writes the clock before the mirror reads it.\n\nStep 18: the ledger writes the clock before the mirror reads it.\n\nStep 19: the ledger writes the clock before the mirror reads it.\n\nStep 20: the ledger writes the clock before the mirror reads it.\n\nStep 21: the ledger writes the clock before the mirror reads it.\n\nStep 22: the ledger writes the clock before the mirror reads it.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "Ledger rollout"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Scope anchor: the ledger keeps a clock of its own in both versions."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Retired note: the nightly mirror job runs at 02:00 every day."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Window anchor: the mirror keeps its retry budget in both versions."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 1: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 2: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 3: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 4: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 5: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 6: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 7: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 8: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 9: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 10: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The retry budget is three attempts per lease."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 12: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 13: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 14: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 15: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 16: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 17: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 18: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 19: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 20: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 21: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 22: the ledger writes the clock before the mirror reads it."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-reading-pane-approval-version-4": {
+    "reading": "DisplayVersion",
+    "markdown": "# Ledger rollout\n\nScope anchor: the ledger keeps a clock of its own in both versions.\n\nWindow anchor: the mirror keeps its retry budget in both versions.\n\nStep 1: the mirror reads the clock before the ledger writes it.\n\nStep 2: the mirror reads the clock before the ledger writes it.\n\nStep 3: the mirror reads the clock before the ledger writes it.\n\nStep 4: the mirror reads the clock before the ledger writes it.\n\nStep 5: the mirror reads the clock before the ledger writes it.\n\nStep 6: the mirror reads the clock before the ledger writes it.\n\nStep 7: the mirror reads the clock before the ledger writes it.\n\nStep 8: the mirror reads the clock before the ledger writes it.\n\nStep 9: the mirror reads the clock before the ledger writes it.\n\nStep 10: the mirror reads the clock before the ledger writes it.\n\nThe retry budget is seven attempts per lease.\n\nStep 12: the mirror reads the clock before the ledger writes it.\n\nStep 13: the mirror reads the clock before the ledger writes it.\n\nStep 14: the mirror reads the clock before the ledger writes it.\n\nStep 15: the mirror reads the clock before the ledger writes it.\n\nStep 16: the mirror reads the clock before the ledger writes it.\n\nStep 17: the mirror reads the clock before the ledger writes it.\n\nStep 18: the mirror reads the clock before the ledger writes it.\n\nStep 19: the mirror reads the clock before the ledger writes it.\n\nStep 20: the mirror reads the clock before the ledger writes it.\n\nStep 21: the mirror reads the clock before the ledger writes it.\n\nStep 22: the mirror reads the clock before the ledger writes it.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "Ledger rollout"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Scope anchor: the ledger keeps a clock of its own in both versions."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Window anchor: the mirror keeps its retry budget in both versions."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 1: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 2: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 3: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 4: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 5: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 6: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 7: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 8: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 9: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 10: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The retry budget is seven attempts per lease."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 12: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 13: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 14: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 15: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 16: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 17: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 18: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 19: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 20: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 21: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Step 22: the mirror reads the clock before the ledger writes it."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-reading-pane-decision-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Which service moves first?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Which service moves first?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-reading-pane-decision-spec": {
+    "reading": "DisplayLatest",
+    "markdown": "# Rollout order\n\nRollout note 1: the ledger and the mirror each keep a clock of their own.\n\nRollout note 2: the ledger and the mirror each keep a clock of their own.\n\nRollout note 3: the ledger and the mirror each keep a clock of their own.\n\nRollout note 4: the ledger and the mirror each keep a clock of their own.\n\nRollout note 5: the ledger and the mirror each keep a clock of their own.\n\nRollout note 6: the ledger and the mirror each keep a clock of their own.\n\nRollout note 7: the ledger and the mirror each keep a clock of their own.\n\nRollout note 8: the ledger and the mirror each keep a clock of their own.\n\nRollout note 9: the ledger and the mirror each keep a clock of their own.\n\nRollout note 10: the ledger and the mirror each keep a clock of their own.\n\nRollout note 11: the ledger and the mirror each keep a clock of their own.\n\nRollout note 12: the ledger and the mirror each keep a clock of their own.\n\nRollout note 13: the ledger and the mirror each keep a clock of their own.\n\nRollout note 14: the ledger and the mirror each keep a clock of their own.\n\nRollout note 15: the ledger and the mirror each keep a clock of their own.\n\nRollout note 16: the ledger and the mirror each keep a clock of their own.\n\nRollout note 17: the ledger and the mirror each keep a clock of their own.\n\nRollout note 18: the ledger and the mirror each keep a clock of their own.\n\nRollout note 19: the ledger and the mirror each keep a clock of their own.\n\nRollout note 20: the ledger and the mirror each keep a clock of their own.\n\nRollout note 21: the ledger and the mirror each keep a clock of their own.\n\nRollout note 22: the ledger and the mirror each keep a clock of their own.\n\nRollout note 23: the ledger and the mirror each keep a clock of their own.\n\nRollout note 24: the ledger and the mirror each keep a clock of their own.\n\nRollout note 25: the ledger and the mirror each keep a clock of their own.\n\nRollout note 26: the ledger and the mirror each keep a clock of their own.\n\nRollout note 27: the ledger and the mirror each keep a clock of their own.\n\nRollout note 28: the ledger and the mirror each keep a clock of their own.\n\nRollout note 29: the ledger and the mirror each keep a clock of their own.\n\nRollout note 30: the ledger and the mirror each keep a clock of their own.\n\nRollout note 31: the ledger and the mirror each keep a clock of their own.\n\nRollout note 32: the ledger and the mirror each keep a clock of their own.\n\nRollout note 33: the ledger and the mirror each keep a clock of their own.\n\nRollout note 34: the ledger and the mirror each keep a clock of their own.\n\nRollout note 35: the ledger and the mirror each keep a clock of their own.\n\nRollout note 36: the ledger and the mirror each keep a clock of their own.\n\n:::ask{#rollout-order urgency=\"med\" multiple=\"false\"}\nWhich service moves first?\n\n- Ledger first\n- Mirror first\n:::\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout order"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 1: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 2: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 3: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 4: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 5: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 6: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 7: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 8: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 9: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 10: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 11: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 12: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 13: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 14: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 15: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 16: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 17: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 18: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 19: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 20: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 21: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 22: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 23: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 24: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 25: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 26: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 27: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 28: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 29: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 30: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 31: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 32: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 33: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 34: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 35: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout note 36: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "ask",
+          "attrs": {
+            "blockId": "rollout-order",
+            "multiple": false,
+            "urgency": "med"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which service moves first?"
+                }
+              ]
+            },
+            {
+              "type": "bullet_list",
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Ledger first"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Mirror first"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-reading-pane-lease-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Approve spec.md (version 1)? The first handover draft.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Approve spec.md (version 1)? The first handover draft."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-reading-pane-lease-version-1": {
+    "reading": "DisplayVersion",
+    "markdown": "# Lease handover\n\nThe lease moves with the ledger, never with the mirror.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "Lease handover"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The lease moves with the ledger, never with the mirror."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-reading-pane-option-approve": {
+    "reading": "DisplayLatest",
+    "markdown": "Approve",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Approve"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-reading-pane-option-approve-description": {
+    "reading": "DisplayLatest",
+    "markdown": "Approve this version of the document.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Approve this version of the document."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-reading-pane-option-ledger-first": {
+    "reading": "DisplayLatest",
+    "markdown": "Ledger first",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Ledger first"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-reading-pane-option-mirror-first": {
+    "reading": "DisplayLatest",
+    "markdown": "Mirror first",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Mirror first"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-reading-pane-option-request-changes": {
+    "reading": "DisplayLatest",
+    "markdown": "Request changes",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Request changes"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-reading-pane-option-request-changes-description": {
+    "reading": "DisplayLatest",
+    "markdown": "Say what must change before it can be approved.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Say what must change before it can be approved."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-reading-pane-plain-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Should the mirror keep retrying after a refused lease?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Should the mirror keep retrying after a refused lease?"
+            }
+          ]
+        }
+      ]
+    }
+  },
   "indented-code-whitespace-lines-spec": {
     "reading": "DisplayLatest",
     "markdown": "A whitespace-only line indented code keeps is the code's, not a blank line, so it spaces no list or item.\n\n> - ```\n>   code\n>   \n>   note\n>   ```\n\nAfter.\n\n- a\n\n  ```\n      x\n    \n  ```\n- b\n\nNext.\n\n1. a\n\n   ```\n      x\n      \n   ```\n2. b\n\nNext.\n\n> - a\n>\n>   ```\n>   code\n>   ```\n> - b\n\nNext.\n\n> - ```\n>     x\n>     \n>   ```\n>   b\n\nNext.\n\n- ```\n  code\n  more\n    \n  \n  \n      \n  ```\n- b\n\nNext.\n\n- a\n  - b\n\n    ```\n    code\n    ```\n  - c\n\nEnd.\n",

@@ -62,6 +62,19 @@ export function selectedRow(page: Page): Locator {
   return inboxList(page).locator('[data-inbox-selected="true"]');
 }
 
+/** The reading column's two columns, as rendered boxes: the list and the pane beside it. */
+export async function expectTwoColumns(page: Page): Promise<void> {
+  const list = inboxList(page);
+  const pane = inboxPane(page);
+  await expect(list).toBeVisible();
+  await expect(pane).toBeVisible();
+  const [listBox, paneBox] = await Promise.all([list.boundingBox(), pane.boundingBox()]);
+  if (listBox === null || paneBox === null) {
+    throw new Error("the Inbox drew no box for one of its two columns");
+  }
+  expect(paneBox.x).toBeGreaterThanOrEqual(listBox.x + listBox.width);
+}
+
 /**
  * Picks a row the way the pointer does. The click lands on the row's age, the one part of a
  * short row that is neither the owner link nor a control, so it reaches the row itself whatever

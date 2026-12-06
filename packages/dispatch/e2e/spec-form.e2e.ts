@@ -20,7 +20,7 @@ import {
 import { type CliRun, cliSession, runDispatch } from "./dispatch-cli";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { askControls, inboxPane, inboxRow } from "./inbox-pane";
-import { inboxAt } from "./inbox-pane-scroll";
+import { inboxAt } from "./inbox-reading-pane-texts";
 import { watchWrites } from "./keyed-writes";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { expect, type Page, test } from "./test";
