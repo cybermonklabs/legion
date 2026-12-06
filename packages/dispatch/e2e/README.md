@@ -383,7 +383,7 @@ It exits 0 when both tests pass with their forced timeout fired, 1 when both fai
 
 ## Projects
 
-The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs,
+`e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
 the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
 takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
 last two projects of the list run.
@@ -476,6 +476,8 @@ publishes (`GET /__fixture/bus-frames`, 409 on a listener started with no bus). 
 server for every row of its stack, so the project sets `default: false`, `workers: 1` and
 `retries: 0`, and a run that names it beside another project is refused before anything starts.
 `bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
+`ask-card-pictures` runs `e2e/ask-card-pictures.e2e.ts`, the ask card's 25 pictures, and only
+where the command names it (above, after the harness inputs).
 `bun run e2e:install` installs all three browsers.
 
 ## The Playwright configuration

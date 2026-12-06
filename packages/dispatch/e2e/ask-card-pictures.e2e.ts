@@ -704,7 +704,7 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
           const bar = page.locator(".dispatch-action-bar").filter({ visible: true });
           await expect(bar.getByRole("button", { exact: true, name: "Define" })).toBeVisible();
           // The bar stands just above the selected words: its bottom above their top, and no
-          // more than 40 px from it (dispatch://INFRA-4741/comment/ca925227-253a-42bd-b0ea-d9ea2abe46ad).
+          // more than 40 px from it.
           await expect(async () => {
             const box = await bar.boundingBox();
             const wordsTop = await page.evaluate(

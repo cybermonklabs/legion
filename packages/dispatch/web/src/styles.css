@@ -172,7 +172,6 @@
   --color-status-done: var(--color-sky-950);
   --color-status-ink: var(--color-sky-950);
 
-  /* The translucent shadows and the details scrim, the same in both schemes. */
   --color-header-shadow: rgb(28 25 23 / 0.06); /* page-ink at 6% alpha */
   --color-composer-shadow: rgb(28 25 23 / 0.07); /* page-ink at 7% alpha */
   --color-margin-shadow: rgb(28 25 23 / 0.14); /* page-ink at 14% alpha */

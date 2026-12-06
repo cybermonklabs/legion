@@ -266,7 +266,6 @@ const SCRIPT_READ_TOKENS: readonly TokenRow[] = [
   ["presence-6", "#4338ca"],
 ];
 
-/** The tint tokens: the translucent shadows and the scrim, fixed in both schemes, in `@theme`. */
 const TINT_TOKENS: readonly TokenRow[] = [
   ["header-shadow", "rgb(28 25 23 / 0.06)"],
   ["composer-shadow", "rgb(28 25 23 / 0.07)"],
@@ -1779,7 +1778,7 @@ describe("the colour tokens of the web app's classes", () => {
     expect(problems).toEqual([]);
   });
 
-  test("every script-read, shadow/scrim, prose, and CSS-rule token matches styles.css light and dark declarations", () => {
+  test("every script-read, tint, prose, and CSS-rule token matches styles.css light and dark declarations", () => {
     expect(
       [SCRIPT_READ_TOKENS, TINT_TOKENS, PROSE_TOKENS, RULE_TOKENS].map(({ length }) => length)
     ).toEqual([25, 9, 12, 18]);
@@ -1829,7 +1828,7 @@ describe("the colour tokens of the web app's classes", () => {
     expect(problems).toEqual([]);
   });
 
-  test("each tint consumer draws its assigned shadow or scrim token", () => {
+  test("each tint consumer draws its assigned tint token", () => {
     expect(TINT_CONSUMERS).toHaveLength(14);
     const problems: string[] = [];
     for (const [consumer, token, mark, exportClasses] of TINT_CONSUMERS) {
