@@ -41,8 +41,12 @@ It opens `/proc/<pid>/fd/1` and checks with `fstat` before every write that the 
 A caller's command substitution, stderr file or `--stderr` option therefore does not capture the record line.
 A container job cannot see that runner process, and a descriptor that is no longer a pipe or a failed write leaves that record in the journal for the post part.
 The post part prints only the log-mode records the channel did not print, then the close.
+Each record line, including its newline, must be fewer than 4,096 bytes and is sent in one write; a short write fails.
+A longer record is never written to the pipe or printed: a small `collection_error` with reason `record_too_long`, the refused `observation_id` and its line's `bytes` takes its place.
+In log mode the close lists that refused id in `unacknowledged_ids`, so the job reads incomplete.
+The post part follows the same size and one-write rules; in log mode an oversized close is not written, a `close_too_long` error stands for it, and the job reads incomplete.
 The channel passed its real-run proof on 2026-12-06 (run 47649752299): a call inside `$(…)` with its stderr sent to a file, a force-cancel after a known response, and a forged record line printed from a response body.
-A force-cancelled job reads incomplete in every mode, because it writes no close.
+A force-cancel before the job writes its close leaves its coverage incomplete in either mode.
 The isolated listener writes its own `api-inline:` observations as each call is made, with a contract close from its EXIT trap.
 
 **Table mode is Stage B.**
@@ -51,6 +55,7 @@ An eligible job then receives `id-token: write` and the three recorder inputs fr
 No private setting value is checked into this public repository or read from a repository variable.
 The writer sends observations through `tabledata.insertAll` as they are made and acknowledges each row only after checking the service's per-row result.
 The post part prints a log copy in table mode.
+A row too long for one pipe write still goes to the table and is acknowledged as any row; only its log copy is left out, with its `record_too_long` or `close_too_long` error in the copy.
 Jobs whose rules forbid secrets or writer grants remain in log mode.
 Stage A does not implement or authorize the Stage B grants.
 
