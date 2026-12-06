@@ -2,6 +2,7 @@ package cistore
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"sync"
@@ -294,6 +295,90 @@ func TestARequestWrittenAgainIsNotReachedByAnAnswerToTheOldOne(t *testing.T) {
 	z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
 	if pub.count() != 1 {
 		t.Fatalf("an answer to the request written again published %d settlements, want 1", pub.count())
+	}
+}
+
+// Dispatch answers the claim's first verify request only after the listener wrote the request
+// again, as it does when its read of the head takes longer than verifyTimeout. The answer lands
+// within the same claim, on the record the claim was taken on, and settles the head, whose newest
+// run is the merge window's own `merge-window` check run, whether that run succeeded or failed:
+// the settlement names both runs, each with GitHub's conclusion of it. A head with a run still in
+// progress when the same late answer lands gets no settlement from it.
+func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		mergeWindow string // merge-window's conclusion
+		inProgress  bool   // a run still in progress is recorded before the late answer lands
+		want        int
+		failed      []string
+	}{
+		{"merge-window succeeded", "success", false, 1, nil},
+		{"merge-window failed", "failure", false, 1, []string{"merge-window"}},
+		{"a run still in progress", "success", true, 0, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			fake := verifyFake()
+			s := openVerifyingStore(t, conn, fake)
+			writer := dispatchWriter(t, conn)
+			mergeWindow := recordRunsCheck("merge-window", 2, "completed", tc.mergeWindow, "2026-11-22T00:06:00Z")
+			mergeWindow.AppID = "5341305"
+			for _, run := range []contracts.CIObservation{
+				recordRunsCheck("changes", 1, "completed", "success", "2026-11-22T00:05:00Z"),
+				mergeWindow,
+			} {
+				if err := s.Record(context.Background(), run); err != nil {
+					t.Fatalf("record %s: %v", run.CheckName, err)
+				}
+			}
+			waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 2)
+			z, pub := testSummarizer(s, 0), &recPub{}
+
+			z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+			first := asked(t, z)
+			if pub.count() != 0 {
+				t.Fatalf("published %d settlements before any answer", pub.count())
+			}
+
+			fake.Advance(verifyTimeout)
+			z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+			again := asked(t, z)
+			if again <= first {
+				t.Fatalf("the request written again is at %d, not past the first at %d", again, first)
+			}
+			if pub.count() != 0 {
+				t.Fatalf("published %d settlements when the request was written again, before any answer", pub.count())
+			}
+
+			if tc.inProgress {
+				if err := s.Record(context.Background(), recordRunsCheck("lint", 3, "in_progress", "", "2026-11-22T00:07:00Z")); err != nil {
+					t.Fatalf("record lint: %v", err)
+				}
+				waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 3)
+			}
+			answer(t, writer, first, s)
+			z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+			if pub.count() != tc.want {
+				t.Fatalf("%s: Dispatch's answer to the claim's first request, at %d, landing after the request was written again at %d, published %d settlements, want %d",
+					tc.name, first, again, pub.count(), tc.want)
+			}
+			if tc.want == 0 {
+				return
+			}
+
+			var sum Summary
+			if err := json.Unmarshal([]byte(pub.last().Payload), &sum); err != nil {
+				t.Fatalf("decode the settlement: %v", err)
+			}
+			wantRuns := []CheckRunRef{{Name: "changes", ID: 1, Conclusion: "success"}, {Name: "merge-window", ID: 2, Conclusion: tc.mergeWindow}}
+			if !slices.Equal(sum.CheckRuns, wantRuns) {
+				t.Fatalf("the settlement names the check runs %+v, want %+v", sum.CheckRuns, wantRuns)
+			}
+			if sum.Failed.Count != len(tc.failed) || !slices.Equal(sum.Failed.Checks, tc.failed) {
+				t.Fatalf("the settlement's failed group is %+v, want %v", sum.Failed, tc.failed)
+			}
+		})
 	}
 }
 
