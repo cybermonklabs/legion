@@ -101,6 +101,9 @@ const oldSchemaScale = 0.001
 func TestSeedAtASmallScale(t *testing.T) {
 	t.Parallel()
 	first, second := storetest.Open(t), storetest.Open(t)
+	// The HNSW indexes on embeddings of a database migrated to head and not seeded: first's, read
+	// before its seed.
+	migratedIndexes := embeddingsHNSWIndexes(t, first)
 	firstRun := seedAtOnce(t, pairScale, first, second)[0]
 	assertSeedKeepsItsShapes(t, seedShapes(t, first, firstRun))
 
@@ -131,6 +134,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 	t.Run("every other owner's first window holds a vector, and no other window does", func(t *testing.T) {
 		assertWindowVectors(t, first, firstRun)
+	})
+	t.Run("every HNSW index on embeddings is built again after the vector writes, as the migrations define it", func(t *testing.T) {
+		assertHNSWIndexesBuiltAgain(t, migratedIndexes, embeddingsHNSWIndexes(t, first))
 	})
 	t.Run("the answers read finds the seed's deliveries", func(t *testing.T) {
 		assertAnswersReadFindsTheDeliveries(t, first, firstRun)
@@ -291,6 +297,70 @@ func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 		}
 		t.Logf("%s: %d of %d window rows hold a vector, over %d owners: the %d of them the rule takes of the plan's %d",
 			kind, counted.embedded, counted.windows, counted.owners, counted.takenOwners, len(taken[kind]))
+	}
+}
+
+// embeddingsHNSWIndex is one HNSW index on embeddings as the catalog holds it: its oid, its
+// definition (pg_get_indexdef) and whether it is valid and ready.
+type embeddingsHNSWIndex struct {
+	oid        uint32
+	definition string
+	valid      bool
+}
+
+// embeddingsHNSWIndexes reads every HNSW index on embeddings of database, by name.
+func embeddingsHNSWIndexes(t *testing.T, database *store.Store) map[string]embeddingsHNSWIndex {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select c.relname::text, c.oid, pg_get_indexdef(c.oid), i.indisvalid and i.indisready
+		  from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am a on a.oid = c.relam
+		 where i.indrelid = 'embeddings'::regclass and a.amname = 'hnsw'`)
+	if err != nil {
+		t.Fatalf("read the HNSW indexes on embeddings: %v", err)
+	}
+	indexes := map[string]embeddingsHNSWIndex{}
+	var name string
+	var index embeddingsHNSWIndex
+	if _, err := pgx.ForEachRow(rows, []any{&name, &index.oid, &index.definition, &index.valid}, func() error {
+		indexes[name] = index
+		return nil
+	}); err != nil {
+		t.Fatalf("read the HNSW indexes on embeddings: %v", err)
+	}
+	return indexes
+}
+
+// assertHNSWIndexesBuiltAgain compares the HNSW indexes after a seed with those read from the same
+// database before it was seeded: identical names and definitions, each valid and ready. Each oid
+// must change too. Definitions and validity alone cannot distinguish rebuilding an index from
+// leaving it in place throughout the vector writes. The four indexes main's migrations build
+// must be present in migrated, so an empty catalog result cannot pass.
+func assertHNSWIndexesBuiltAgain(t *testing.T, migrated, seeded map[string]embeddingsHNSWIndex) {
+	t.Helper()
+	for _, name := range []string{"embeddings_cosine", "embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block"} {
+		if _, ok := migrated[name]; !ok {
+			t.Fatalf("the database migrated to head holds no HNSW index %s on embeddings; it holds %v", name, slices.Sorted(maps.Keys(migrated)))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(migrated)) {
+		before, after := migrated[name], seeded[name]
+		switch _, built := seeded[name]; {
+		case !built:
+			t.Errorf("the seed left no %s, which the database migrated to head holds as %s", name, before.definition)
+		case after.definition != before.definition:
+			t.Errorf("the seed left %s as %s, where the database migrated to head holds it as %s", name, after.definition, before.definition)
+		case !after.valid:
+			t.Errorf("the seed left %s invalid or not ready", name)
+		case after.oid == before.oid:
+			t.Errorf("%s keeps its oid %d through the seed, so the seed wrote its vectors into it rather than dropping it and building it again", name, before.oid)
+		default:
+			t.Logf("%s was built again (oid %d, then %d): %s", name, before.oid, after.oid, after.definition)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(seeded)) {
+		if _, ok := migrated[name]; !ok {
+			t.Errorf("the seed built %s (%s), which the database migrated to head does not hold", name, seeded[name].definition)
+		}
 	}
 }
 

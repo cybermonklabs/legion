@@ -1484,7 +1484,7 @@ it writes fixed keys, so a second run over the same rows would fail halfway thro
 The next set is at text version 1 and at `n` dimensions, 1 to 2,000, under the identity `seed-embed-next-v1`.
 It holds a row for every row of `embeddings`, with the same text, hash, blocks and project, so a server of that setup has nothing to write again.
 `--next-set-filled <share>`, 0 to 1 and 0.5 by default, is the share of the vectors of `embeddings` that the next set holds too, issues first, each drawn at the set's size around cluster centres of that size.
-The step builds the set's two indexes (`vectorsets.BuildIndexes`) and folds its counts, so the set is recorded marked, holding every issue and filled.
+The step builds the set's indexes (`vectorsets.BuildIndexes`) and folds its counts, so the set is recorded marked, holding every issue and filled.
 `--next-set-moved` also records a move of search from the set of `embeddings` to the next set (`embedding_set_moves`), with the counts that the rows of both sets give.
 Production moves only to a set that is whole, and the step records a move at any share, so give `--next-set-filled 1` with it.
 The three states are what `TestSearchReadsNoMoreBuffersThanMain` reads search's buffers on: no next set, a next set half filled, and after the move ([Measuring search's buffer reads beside main's](../../scripts/README.md#measuring-searchs-buffer-reads-beside-mains)).
@@ -5802,7 +5802,7 @@ The statement records the move in `embedding_set_moves` only where all of these 
 
 - The next set is filled, and neither set is dropped.
 
-- Every index that the next set's reads need is valid in `pg_index`: its HNSW index and its B-tree on kind and project.
+- Every index that the next set's reads need is valid in `pg_index`: its HNSW indexes and its B-tree on kind and project.
 
 - In the next set no item of any kind lacks a vector, and each kind has at least as many items as in the current set.
 

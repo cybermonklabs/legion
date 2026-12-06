@@ -10,6 +10,12 @@ body: |-
   once, nothing is embedded again, and Dispatch drops the old set. Set a next embedder only after
   every process of the earlier release is gone.
 
+  Each next set gets the current set's index shapes at its own vector size. This includes
+  separate HNSW indexes for issue, ask and message vectors. Search waits until all indexes
+  are valid before it moves to the next set. Runtime index builds use at least 1 GB of
+  maintenance memory, preserve a larger session setting, and use no parallel maintenance
+  workers.
+
   Each embedder has a size (`DISPATCH_EMBED_SIZE`, `DISPATCH_NEXT_EMBED_SIZE`, 1 to 2000), a text
   version (`DISPATCH_EMBED_TEXT_VERSION`, `DISPATCH_NEXT_EMBED_TEXT_VERSION`, 1 or 2) and a
   similarity floor (`DISPATCH_EMBED_FLOOR`, `DISPATCH_NEXT_EMBED_FLOOR`, 0 to 1). An Azure embedder

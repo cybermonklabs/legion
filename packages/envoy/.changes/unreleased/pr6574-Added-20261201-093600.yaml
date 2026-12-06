@@ -15,6 +15,10 @@ body: |-
   `--next-set-moved` records a move of search to it. `loadgen stub-embed` serves each deployment
   that `-deployment` names, answers vectors of 1,024 or 1,536 floats as the request asks, and
   counts the batches of each deployment and input type at `GET /calls`.
+
+  Before bulk vector writes, `dispatch-seed` saves the catalog definitions of all HNSW indexes
+  on `embeddings` and drops those indexes. It builds each index again from its saved definition
+  after the writes, including the per-kind indexes.
 time: 2026-12-01T09:36:00Z
 custom:
     Issue: pr6574

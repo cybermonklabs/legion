@@ -35,30 +35,80 @@ const (
 // text, so a larger batch would make one statement several hundred megabytes.
 const embeddingBatch = 200
 
-// hnswBuildSettings keep the index build out of the host's shared memory. A parallel maintenance
-// operation asks for a dynamic shared memory segment sized by maintenance_work_mem, which lives
-// in /dev/shm, and a container holds that to 64 MB: CI's Postgres service refused one at
-// 63,999,456 bytes ("could not resize shared memory segment … No space left on device") on two
-// runs of this seed, whose embeddings heap of 13 MB at scale 0.01 is past
-// min_parallel_table_scan_size and so earns the build its workers. A build with no maintenance
-// workers holds its graph in the backend's own memory and asks the host for nothing, which is
-// the whole of what is needed here. How much memory that graph may take is the cluster's to say
-// (maintenance_work_mem), and the measurement protocol sets it: a bound written here would
+// hnswBuildSettings keep the builds of the HNSW indexes on embeddings (writeEmbeddings) out of the
+// host's shared memory. A parallel maintenance operation asks for a dynamic shared memory segment
+// sized by maintenance_work_mem, which lives in /dev/shm, and a container holds that to 64 MB:
+// CI's Postgres service refused one at 63,999,456 bytes ("could not resize shared memory segment …
+// No space left on device") on two runs of this seed, whose embeddings heap of 13 MB at scale 0.01
+// is past min_parallel_table_scan_size and so earns each build its workers. A build with no
+// maintenance workers holds its graph in the backend's own memory and asks the host for nothing,
+// which is the whole of what is needed here. How much memory that graph may take is the cluster's
+// to say (maintenance_work_mem), and the measurement protocol sets it: a bound written here would
 // override it, and at this tool's default scale — about 285,000 vectors — too small a one puts
-// pgvector back on the per-row on-disk insertions that dropping the index exists to avoid.
+// pgvector back on the per-row on-disk insertions that dropping the indexes exists to avoid.
 var hnswBuildSettings = []string{
 	`set local max_parallel_maintenance_workers = 0`,
 }
 
+// hnswIndexesOnEmbeddings is every HNSW index on embeddings, each as its schema-qualified name and
+// its definition (pg_get_indexdef), in the order of their names: main's embeddings_cosine (0072),
+// the index of each of the issue, ask_part and message_block kinds' vectors alone (migrations
+// 20261206023335 to 20261206023337), and any other a migration adds. The definition preserves the
+// table, operator class, options and predicate. Recreating the index on that table puts it back in
+// the table's schema, as the migrations left it.
+const hnswIndexesOnEmbeddings = `
+	select pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname), pg_catalog.pg_get_indexdef(c.oid)
+	from pg_catalog.pg_index i
+	join pg_catalog.pg_class c on c.oid = i.indexrelid
+	join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+	join pg_catalog.pg_am a on a.oid = c.relam
+	where i.indrelid = 'embeddings'::regclass and a.amname = 'hnsw'
+	order by c.relname`
+
+// hnswIndex is one row of hnswIndexesOnEmbeddings: an index's schema-qualified name and its
+// definition.
+type hnswIndex struct {
+	name, definition string
+}
+
 // writeEmbeddings gives a vector to every row embeddedRows names: half the issues, and one window
-// of each of half the documents, asks, comments and messages. It drops the HNSW index first and
-// builds it again after: about 285,000 per-row insertions into an HNSW index at scale 1 would
-// dominate the run, where one build at the cluster's maintenance memory is a fraction of it (the
-// plan's Decision "The seed drops and rebuilds the HNSW index around its vector writes"). That
-// build is serial and bounded, for the reason hnswBuildSettings gives.
+// of each of half the documents, asks, comments and messages. It drops every HNSW index on
+// embeddings first (hnswIndexesOnEmbeddings, read from the catalog with its definition) and builds
+// each again after from that definition: about 285,000 per-row insertions into an HNSW index at
+// scale 1 would dominate the run, where one build at the cluster's maintenance memory is a
+// fraction of it (the plan's Decision "The seed drops and rebuilds the HNSW index around its
+// vector writes"), and a write inserts each vector of the issue, ask_part and message_block kinds
+// into the index of its kind as well as into embeddings_cosine. An index the database does not
+// hold before the drop is not built. The seed keeps no copy of any definition, so it builds again
+// whatever the database's migrations made.
+//
+// The drops are one transaction, and the builds another, serial and bounded for the reason
+// hnswBuildSettings gives: so the database holds every one of the indexes or none of them, and a
+// build that fails leaves no index of the others built beside it, where a measurement would read
+// some arms through their index and others by a sort. A run that fails there has failed, and its
+// database is no measurement's.
 func (r *seedRun) writeEmbeddings(ctx context.Context) error {
-	if _, err := r.database.Pool.Exec(ctx, `drop index if exists embeddings_cosine`); err != nil {
-		return fmt.Errorf("drop the HNSW index: %w", err)
+	rows, err := r.database.Pool.Query(ctx, hnswIndexesOnEmbeddings)
+	if err != nil {
+		return fmt.Errorf("read the HNSW indexes on embeddings: %w", err)
+	}
+	indexes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (hnswIndex, error) {
+		var index hnswIndex
+		err := row.Scan(&index.name, &index.definition)
+		return index, err
+	})
+	if err != nil {
+		return fmt.Errorf("read the HNSW indexes on embeddings: %w", err)
+	}
+	if err := pgx.BeginFunc(ctx, r.database.Pool, func(tx pgx.Tx) error {
+		for _, index := range indexes {
+			if _, err := tx.Exec(ctx, `drop index `+index.name); err != nil {
+				return fmt.Errorf("drop %s: %w", index.name, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("drop the HNSW indexes on embeddings: %w", err)
 	}
 	centres := newEmbeddingCentres(embeddingDimensions)
 	kinds, ids, err := r.embeddedRows(ctx)
@@ -91,12 +141,14 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 				return err
 			}
 		}
-		_, err := tx.Exec(ctx, `
-			create index embeddings_cosine on embeddings using hnsw (embedding vector_cosine_ops) where (embedding is not null)
-		`)
-		return err
+		for _, index := range indexes {
+			if _, err := tx.Exec(ctx, index.definition); err != nil {
+				return fmt.Errorf("build %s: %w", index.name, err)
+			}
+		}
+		return nil
 	}); err != nil {
-		return fmt.Errorf("build the HNSW index: %w", err)
+		return fmt.Errorf("build the HNSW indexes on embeddings again: %w", err)
 	}
 	r.subject.Model = embeddingModel
 	r.subject.QueryVectorRow = fmt.Sprintf("%s %s", kinds[0], ids[0])
