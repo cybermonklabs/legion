@@ -582,12 +582,9 @@ ci_tools__tempfile() {
   mktemp "$directory/ci-tools-${row//[^A-Za-z0-9._-]/-}.XXXXXX"
 }
 
-# ci_tools_curl and ci_tools__curl_held, the retry ladder every fetch of this file makes, are
-# written in .github/scripts/url-fetch.sh, which release-push.sh and
-# dispatch-browser-fetch-artifact.sh source for their own fetches too, so the ladder is written
-# once. It is read beside this file with a symbolic link followed: a test links this file into a
-# fixture whose own manifest ci_tools__manifest reads beside the link, and the ladder is no part
-# of a fixture.
+# url-fetch.sh is read beside this file with a symbolic link followed: a test links this file into
+# a fixture whose own manifest ci_tools__manifest reads beside the link, and url-fetch.sh is no
+# part of a fixture.
 # shellcheck source=.github/scripts/url-fetch.sh
 source "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/url-fetch.sh"
 

@@ -22,8 +22,7 @@
 # read in /proc, so the token reaches curl through a header file this script writes with mode
 # 0600, on curl's standard input for the read of the artifact list and by its path for each read
 # of the archive. The runner sets the other three names it reads for every step: GITHUB_API_URL,
-# GITHUB_REPOSITORY and GITHUB_RUN_ID. The list is read under the retry ladder every fetch of this
-# repository makes, in .github/scripts/url-fetch.sh beside this script, which it sources.
+# GITHUB_REPOSITORY and GITHUB_RUN_ID.
 #
 # Why a script and not the action a second time:
 # .github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script. In short:

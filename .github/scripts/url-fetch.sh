@@ -1,34 +1,16 @@
 #!/usr/bin/env bash
-# The one retry ladder this repository's scripts fetch a URL into a file under: ci_tools_curl for
-# a request that carries no credential, and ci_tools__curl_held, the same ladder less `-L`, for
-# one that carries a credential. It is a file of its own so that a fix to the ladder lands once,
-# and three files source it rather than write a ladder of their own:
-#
-#   .github/scripts/ci-tools.sh                         at load, so every fetch of a tool
-#                                                       .github/ci-tools.yaml names, and every
-#                                                       script that sources ci-tools.sh for
-#                                                       ci_tools_curl, takes this ladder.
-#   .github/scripts/release-push.sh                     in leak_engine_fetch, for the archive of
-#                                                       the leak guard's engine.
-#   .github/scripts/dispatch-browser-fetch-artifact.sh  in fetch_list, for the run's artifact
-#                                                       list, a request that carries the run's
-#                                                       token.
-#
-# THIS FILE IS SOURCED, NEVER EXECUTED. It defines these two functions and nothing else: it sets
-# no variable, reads nothing and fetches nothing at load, and it is not executable (0644). It
-# carries no `set -euo pipefail`, because that would change the shell of the caller that sourced
-# it; each function is safe under a caller that has errexit, nounset and pipefail on, as a GitHub
-# `run:` step does, and under one that has none of them.
+# THIS FILE IS SOURCED, NEVER EXECUTED. It defines ci_tools_curl and ci_tools__curl_held and
+# nothing else: it sets no variable, reads nothing and fetches nothing at load, and it is not
+# executable (0644). It carries no `set -euo pipefail`, because that would change the shell of the
+# caller that sourced it; each function is safe under a caller that has errexit, nounset and
+# pipefail on, as a GitHub `run:` step does, and under one that has none of them.
 #
 #   source "$(dirname -- "${BASH_SOURCE[0]}")/url-fetch.sh"
 #   ci_tools_curl "$archive" 60 "$url"
 
-# ci_tools_curl <file> <max_time> <url> [curl argument…]: the one fetch
-# .github/scripts/ci-tools.sh makes of a request that carries no credential, the one
-# .github/scripts/mirror-ci-tools.sh makes for the asset it copies, so the bytes a copy is filled
-# with are fetched under the ladder an install reads them under, and the one
-# .github/scripts/release-push.sh makes for the leak engine's archive. A request that carries one
-# goes through ci_tools__curl_held below, this same ladder less `-L`.
+# ci_tools_curl <file> <max_time> <url> [curl argument…]: the ladder for a request that carries no
+# credential. A request that carries one goes through ci_tools__curl_held below, this same ladder
+# less `-L`.
 #
 # No `--fail`: with `--fail --retry-all-errors`, curl repeats a 404 or a 403 too. Without `--fail`,
 # `--retry 7 --retry-all-errors --retry-max-time 120` makes curl try again after a drop, a timeout,

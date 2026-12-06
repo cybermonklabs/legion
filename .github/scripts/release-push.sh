@@ -356,9 +356,7 @@
 #            `push-tag`'s push of a tag. leak_guard below is the whole of it,
 #            and says what each write is checked over, what a refusal prints
 #            and why it prints no more, and how the engine is pinned, fetched
-#            and stood in for. The fetch is url-fetch.sh's ci_tools_curl,
-#            beside this file, which the leak guard sources and no other
-#            command does.
+#            and stood in for.
 set -euo pipefail
 # A function run in a command substitution keeps -e, so a command failing in it
 # fails the assignment, as it would outside one. bash still ignores -e in a
