@@ -735,7 +735,7 @@ export function listAnswerOf(text: string): ListAnswer {
   } catch {
     return { itemsAnswered: null };
   }
-  // listItems is this file's synchronous JSON body parser, not a Playwright page probe.
+  // This counts a captured response body, not changing page state.
   const items = listItems(body);
   return items === null ? { itemsAnswered: null } : { itemsAnswered: items };
 }
