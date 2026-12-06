@@ -23,5 +23,7 @@ GATE = gate("ci_images", "ci-images", reads=reads(
     (".github/scripts/ci-tools.sh", f"{at('ci-images', TOOL_COPY_STEP)}: the filler reads a row's fields and "
                                     "its seams the way that helper does, and the copy it fills is what the "
                                     "helper then reads"),
+    (".github/scripts/url-fetch.sh", "`.github/scripts/ci-tools.sh#url-fetch.sh` sources it, and the filler fetches "
+                                     "each asset under its ci_tools_curl"),
     (".github/actions/install-crane/**", at("ci-images", "./.github/actions/install-crane")),
 ))

@@ -605,8 +605,9 @@ BOUNDS: dict[str, dict[str, Any]] = {
                  "-timeout, + go test's minute before it signals the test binary and its minute before it kills it, "
                  "+ the module download and the compiles"),
     },
-    # dispatch-browser-fetch-artifact.sh reads the run's artifact list under ci_tools_curl's rule, a ladder with a
-    # last attempt of 30 s, before its reads of the archive, whose attempts a speed limit and not a time ends.
+    # dispatch-browser-fetch-artifact.sh reads the run's artifact list through url-fetch.sh's ci_tools__curl_held, a
+    # ladder with a last attempt of 30 s, before its reads of the archive, whose attempts a speed limit and not a time
+    # ends.
     "dispatch-browser-fetch-artifact.sh": {
         "kind": "command",
         "bound_seconds": ladder(30),
@@ -617,7 +618,7 @@ BOUNDS: dict[str, dict[str, Any]] = {
                  "last attempt, + the archive's reads and the unzip"),
     },
     # release-push.sh's release, release-section and push-tag run its leak guard, whose first run in a job fetches
-    # the scanner under ci_tools_curl's rule with a last attempt of 120 s.
+    # the scanner through url-fetch.sh's ci_tools_curl, a ladder with a last attempt of 120 s.
     "release-push.sh leak guard": {
         "kind": "command",
         "bound_seconds": ladder(120),
@@ -981,9 +982,9 @@ ACTION_SELF_RETRIES: dict[str, str] = {
 # A message naming a client passes ONLY because its row is in this table.
 FETCH_EXPLICIT_TABLE: tuple[tuple[str, str, str, str], ...] = (
     # --- The fetch implementations ---
-    (".github/scripts/ci-tools.sh", r"^\s*answer=\$\(curl\s+-sSL\s+--retry\b", "read:impl:ci_tools_curl",
+    (".github/scripts/url-fetch.sh", r"^\s*answer=\$\(curl\s+-sSL\s+--retry\b", "read:impl:ci_tools_curl",
      "ci_tools_curl implementation"),
-    (".github/scripts/ci-tools.sh", r"^\s*answer=\$\(curl\s+-q\s+-sS\s+--retry\b", "read:impl:ci_tools__curl_held",
+    (".github/scripts/url-fetch.sh", r"^\s*answer=\$\(curl\s+-q\s+-sS\s+--retry\b", "read:impl:ci_tools__curl_held",
      "ci_tools__curl_held implementation"),
     (".github/scripts/ci-tools.sh", r"^\s*curl\s+-q\s+-sS\s+-o\s+/dev/null\s+-D\b", "read:impl:ci_tools_registry_head",
      "ci_tools_registry_head HEAD probe in ci-tools.sh"),
@@ -991,13 +992,9 @@ FETCH_EXPLICIT_TABLE: tuple[tuple[str, str, str, str], ...] = (
      "ci_tools_registry_head redirected HEAD probe in ci-tools.sh"),
     (".github/scripts/pull-test-images.sh", r"^\s*docker\s+pull\b", "read:impl:pull-test-images",
      "pull-test-images.sh retry loop"),
-    (".github/scripts/release-push.sh", r"^\s*code=\$\(curl\s+--silent\s+--show-error\s+--location\s+--retry\b",
-     "read:impl:release-push-leak-engine",
-     "release-push.sh leak-engine download"),
-    (".github/scripts/dispatch-browser-fetch-artifact.sh",
-     r"^\s*(?:code=\$\()?curl\s+-sS\s+(?:--connect-timeout|--location)\b",
+    (".github/scripts/dispatch-browser-fetch-artifact.sh", r"^\s*curl\s+-sS\s+--location\b",
      "read:impl:dispatch-browser-fetch-artifact",
-     "dispatch-browser-fetch-artifact.sh download/list curl"),
+     "dispatch-browser-fetch-artifact.sh archive download curl"),
     (".github/workflows/image-candidate.yaml",
      r'^\s*if\s+skopeo\s+inspect\s+--raw\s+"docker://\$IMAGE@\$digest"\s+>\s+"\$RUNNER_TEMP/pushed-manifest\.json"\s+2>\s+"\$RUNNER_TEMP/inspect\.err";\s*then',
      "read:impl:skopeo-inspect",
@@ -1100,16 +1097,15 @@ FETCH_EXPLICIT_TABLE: tuple[tuple[str, str, str, str], ...] = (
      "no-fetch:proof-rig",
      "ci-tools-proof.sh stand-in curl rig variables, messages, and row list"),
     (".github/scripts/ci-tools.sh",
-     r"^\s*(?:ci_tools_(?:curl|fetch|fetch_primary|fetch_fallback)\(\)\s*\{|ci_tools__error\b|ci_tools__curl_report\b|printf\s+'|\"the \$scope token|\"the blob request|\"the package tarball)",
+     r"^\s*(?:ci_tools_(?:fetch|fetch_primary|fetch_fallback)\(\)\s*\{|ci_tools__error\b|ci_tools__curl_report\b|printf\s+'|\"the \$scope token|\"the blob request|\"the package tarball)",
      "no-fetch:helper-def-or-message",
      "ci-tools.sh function definitions and error-reporting messages"),
-    (".github/scripts/dispatch-browser-fetch-artifact.sh",
-     r"^\s*(?:echo\s+\"attempt \$attempt: curl exit|printf\s+'curl: \(22\) The requested URL returned error: )",
+    (".github/scripts/url-fetch.sh", r"^\s*printf\s+'curl: \(22\) The requested URL returned error: ",
      "no-fetch:message",
-     "dispatch-browser-fetch-artifact.sh progress log message, and the list read's curl 22 line it prints as curl -f did"),
-    (".github/scripts/release-push.sh", r"^\s*printf\s+'curl: \(22\) The requested URL returned error: ",
+     "url-fetch.sh ci_tools_curl's curl 22 line, printed as curl -f did"),
+    (".github/scripts/dispatch-browser-fetch-artifact.sh", r"^\s*echo\s+\"attempt \$attempt: curl exit",
      "no-fetch:message",
-     "release-push.sh leak_engine_fetch's curl 22 line, printed as curl -f did"),
+     "dispatch-browser-fetch-artifact.sh progress log message"),
     (".github/scripts/mirror-ci-images.sh", r"echo\s+\"::error file=.github/scripts/mirror-ci-images\.sh::crane is not on PATH",
      "no-fetch:message",
      "mirror-ci-images.sh error message when crane is missing from PATH"),

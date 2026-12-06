@@ -1486,6 +1486,7 @@ check "the release-section write, a passing engine: viewed the body and edited i
 mkdir -p "$work/runner" "$work/cold-runner" "$work/scanner-checkout/.github/scripts"
 leak_rules_into "$work/scanner-checkout"
 cp "$script_dir/gh-read.sh" "$work/scanner-checkout/.github/scripts/gh-read.sh"
+cp "$script_dir/url-fetch.sh" "$work/scanner-checkout/.github/scripts/url-fetch.sh"
 cp "$work/bin/leak-engine" "$work/gitleaks"
 tar -czf "$work/scanner.tar.gz" -C "$work" gitleaks
 scanner_digest=$(sha256sum "$work/scanner.tar.gz")
@@ -1501,7 +1502,7 @@ chmod +x "$scanner_script"
 cat > "$work/bin/curl" <<'CURL'
 #!/usr/bin/env bash
 set -euo pipefail
-while [[ $1 != --output ]]; do shift; done
+while [[ $1 != -o && $1 != --output ]]; do shift; done
 [[ ! -e "$GH_TEST_DIR/downloaded-scanner" ]] || exit 22
 touch "$GH_TEST_DIR/downloaded-scanner"
 cp "$GH_TEST_DIR/scanner.tar.gz" "$2"
@@ -3029,6 +3030,7 @@ le_dir="$work/leak-engine-http"
 mkdir -p "$le_dir/checkout/.github/scripts" "$le_dir/runner-404" "$le_dir/runner-500" "$le_dir/404" "$le_dir/500"
 leak_rules_into "$le_dir/checkout"
 cp "$script_dir/gh-read.sh" "$le_dir/checkout/.github/scripts/gh-read.sh"
+cp "$script_dir/url-fetch.sh" "$le_dir/checkout/.github/scripts/url-fetch.sh"
 # le_serve <dir> <route>: the setup fetches' stand-in server (setup-fetch-stand-in.py) answering
 # the scanner archive's address with <route>, a route of its routes.json, and logging each request
 # to <dir>/log; sets le_pid and le_url.

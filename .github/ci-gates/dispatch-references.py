@@ -12,6 +12,8 @@ EXCLUDED = excluded('dispatch_references', "gates ci.yaml's dispatch-references 
     '.github/scripts/dispatch-browser-reading-rows.sh',
     '.github/scripts/dispatch-browser-latest-blobs.sh',
     '.github/scripts/dispatch-browser-fetch-artifact.sh',
+    # dispatch-browser-fetch-artifact.sh sources it, and reads the run's artifact list through its ladder.
+    '.github/scripts/url-fetch.sh',
     # The dashboard job of dispatch-browser.yaml runs this script in every lane.
     '.github/scripts/install-frozen-bun.sh',
     # why: .github/ci-notes/ci.md#dispatch_references-the-eleven-spec-files-and-the-helpers-only-they-share

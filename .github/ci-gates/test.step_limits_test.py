@@ -15,5 +15,8 @@ GATE = harness("step_limits_test", "Test the step limits inventory and reading",
     (f"{SCRIPTS}/check-ci-images.sh", "a real-tree case finds ci-job-ci-images.yaml's package check in through the "
                                       "program it hands python3"),
     (f"{SCRIPTS}/release-push.sh", "a real-tree case finds release.yaml's step in through it"),
+    (f"{SCRIPTS}/url-fetch.sh", "release-push.sh and dispatch-browser-fetch-artifact.sh source it, so the real-tree "
+                                "cases read its curl lines, which `.github/scripts/step-limits.py#FETCH_EXPLICIT_TABLE` "
+                                "maps"),
     (f"{SCRIPTS}/check-pr-text.sh", "a real-tree case finds pr-title.yaml's step in through its git reads"),
 ])

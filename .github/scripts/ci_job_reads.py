@@ -345,6 +345,8 @@ def setup_bun(job, workflow=""):
         (".github/scripts/ci-tools.sh", "`.github/actions/setup-bun/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` "
                                         "source it: ci_tools_source_name reads the word for the source that served the bytes, "
                                         "ci_tools_fetch_fallback installs the npm copy and ci_tools_verify checks the installed binary"),
+        (".github/scripts/url-fetch.sh", "`.github/scripts/ci-tools.sh#url-fetch.sh` sources it, and the fetch of the "
+                                         "npm copy takes its retry ladder"),
     )
 
 
@@ -405,6 +407,8 @@ def install_jj(job, workflow=""):
         (".github/scripts/ci-tools.sh", "`.github/actions/install-jj/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` "
                                         "source it: ci_tools_fetch installs mise, ci_tools_fetch_fallback reads the jj row's "
                                         "second source and ci_tools_verify checks the binary"),
+        (".github/scripts/url-fetch.sh", "`.github/scripts/ci-tools.sh#url-fetch.sh` sources it, and every fetch of that "
+                                         "helper takes its retry ladder"),
     )
 
 
@@ -413,6 +417,8 @@ def install_omp(job, workflow=""):
         (".github/actions/install-omp/**", at(job, "./.github/actions/install-omp", workflow)),
         (".github/scripts/install-omp.sh", "`.github/actions/install-omp/action.yml#install-omp.sh` runs it"),
         (".github/scripts/ci-tools.sh", "`.github/scripts/install-omp.sh#ci-tools.sh` sources it for ci_tools_curl and ci_tools_github_url"),
+        (".github/scripts/url-fetch.sh", "`.github/scripts/ci-tools.sh#url-fetch.sh` sources it: the ci_tools_curl "
+                                         "install-omp.sh fetches the release archive with"),
         (".omp-pin", "`.github/scripts/install-omp.sh#pin=$(<.omp-pin)`"),
         (f"{DAEMON}/docker/worker.Dockerfile", "`.github/scripts/install-omp.sh#s/^ARG OMP_SHA256=//p` reads ARG OMP_SHA256, the "
                                                "sha256 the release archive is held to"),
@@ -430,12 +436,15 @@ def pull_test_images(where):
 
 def install_noble_packages(tool, where):
     """The reads of a step that uses .github/actions/install-zsh or install-tmux (`tool` names
-    which): the action, the script it runs, and ci-tools.sh, which that script fetches through."""
+    which): the action, the script it runs, ci-tools.sh, which that script fetches through, and
+    url-fetch.sh, the retry ladder ci-tools.sh sources."""
     return reads(
         (f".github/actions/install-{tool}/**", where),
         (".github/scripts/install-noble-packages.sh", f".github/actions/install-{tool} runs it for {where}"),
         (".github/scripts/ci-tools.sh", "`.github/scripts/install-noble-packages.sh#ci-tools.sh` sources it for ci_tools_curl and "
                                         "ci_tools__seamed_url"),
+        (".github/scripts/url-fetch.sh", "`.github/scripts/ci-tools.sh#url-fetch.sh` sources it: the ci_tools_curl "
+                                         "install-noble-packages.sh fetches each package with"),
     )
 
 
@@ -450,6 +459,8 @@ def install_gotestsum(job, workflow=""):
                                   "of the gotestsum row, or gotestsum-aarch64 on an arm64 runner"),
         (".github/scripts/ci-tools.sh", "`.github/actions/install-gotestsum/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` "
                                         "sources it, and ci_tools_fetch reads that row's two sources"),
+        (".github/scripts/url-fetch.sh", "`.github/scripts/ci-tools.sh#url-fetch.sh` sources it, and every fetch of that "
+                                         "helper takes its retry ladder"),
     )
 
 
@@ -458,6 +469,8 @@ def install_model_tools(job, workflow=""):
         (".github/actions/install-model-tools/**", at(job, "Install pinned Quint for model replay", workflow)),
         (".github/ci-tools.yaml", "`.github/actions/install-model-tools/install.sh#ci_tools_field` reads the Quint and evaluator pins"),
         (".github/scripts/ci-tools.sh", "`.github/actions/install-model-tools/install.sh#source` loads ci_tools_fetch to fetch and verify the assets"),
+        (".github/scripts/url-fetch.sh", "`.github/scripts/ci-tools.sh#url-fetch.sh` sources it, and every fetch of that "
+                                         "helper takes its retry ladder"),
     )
 
 
@@ -3096,6 +3109,9 @@ def browser_gate(filter, job):
          + ", ".join(at_browser(BROWSER_DASHBOARD_FETCH_STEP, job) for job in
                      (BROWSER_SHARD, BROWSER_ALONE, BROWSER_MP, BROWSER_EMBEDDER, BROWSER_VISUAL))
          + " retry the dashboard when its first download's limit cut it"),
+        (".github/scripts/url-fetch.sh",
+         "`.github/scripts/dispatch-browser-fetch-artifact.sh#url-fetch.sh` sources it, and each of those second reads "
+         "reads the run's artifact list through its ci_tools__curl_held"),
         (".github/scripts/first-try-cut.sh",
          f"{at_browser(BROWSER_BINARIES_CUT_STEP)} and {at_browser(BROWSER_BINARIES_CUT_STEP, BROWSER_ALONE)} read "
          "whether the binaries' first download was cut at its limit, and "

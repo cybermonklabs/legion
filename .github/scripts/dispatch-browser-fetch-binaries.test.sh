@@ -10,9 +10,10 @@
 # through its first answer, or end that answer short of the length it gave; serve bytes whose
 # digest is not the artifact's; the list hold only the run's other artifacts, hold the one read
 # three times as a re-run does (out of id order, the lower ids serving an older build), hold it
-# expired, hold it with no digest, or answer with every artifact of the run whatever the query
-# names. The script runs against it as a step runs it, for the caller dispatch-browser-pr, with the
-# low-speed bound shortened to the stand-in's scale.
+# expired, hold it with no digest, answer with every artifact of the run whatever the query
+# names, or answer with a redirect to another address. The script runs against it as a step runs
+# it, for the caller dispatch-browser-pr, with the low-speed bound shortened to the stand-in's
+# scale.
 #
 # The stall case has a control: the same stall with a low-speed bound longer than the case's
 # limit never completes, which shows the stand-in really stalls and the bound is what ends it.
@@ -105,6 +106,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     list_started[0] = now
                 if now - list_started[0] < 60:
                     return self.send_error(500)
+            if mode == "list-302":
+                # A list read that followed this would hand the token to the address it names.
+                self.send_response(302)
+                self.send_header("Location", f"http://localhost:{port}/moved-list")
+                self.send_header("Content-Length", "0")
+                return self.end_headers()
             if self.headers.get("Authorization") != "Bearer test-token":
                 return self.send_error(401)
             # The other caller's binaries and dashboard, and this caller's other artifact, whose
@@ -147,6 +154,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.wfile.write(body)
         if self.path == "/other-zip":
             self.note("other-zip")
+            return self.send_error(404)
+        if self.path == "/moved-list":
+            self.note("moved-list")
             return self.send_error(404)
         if self.path in ("/zip", "/old-zip"):
             self.note(self.path[1:])
@@ -397,6 +407,17 @@ start binaries list-404
 fetch_as_step 30
 check "exits non-zero ($status)" "$([ "$status" -ne 0 ] && echo true || echo false)"
 check "sends exactly one list request" "$(is "$(grep -c '^list ' "$log")" 1)"
+stop
+
+echo "case: an artifacts list that answers with a redirect is refused, and the token goes to no other address"
+start binaries list-302
+fetch_as_step 30
+check "exits 1 ($status)" "$(is "$status" 1)"
+check "says the list answered a redirect it does not follow" \
+  "$(contains "$output" "artifact list answered HTTP 302, a redirect, which this")"
+check "sends one list request and none to the redirect's address" \
+  "$(is "$(grep -c '^list ' "$log"):$(grep -c '^moved-list' "$log")" '1:0')"
+check "reads no artifact's address" "$(is "$(grep -c '^\(zip\|old-zip\|other-zip\|blob\)' "$log")" 0)"
 stop
 
 echo "case: an archive answered 404 ends the attempts after one"

@@ -20,8 +20,10 @@
 # GH_TOKEN is the run's own `${{ github.token }}`, a key of the step's `env:` and never an
 # argument: an argument is on the process's command line, which every process of the runner can
 # read in /proc, so the token reaches curl through a header file this script writes with mode
-# 0600. The runner sets the other three names it reads for every step: GITHUB_API_URL,
-# GITHUB_REPOSITORY and GITHUB_RUN_ID.
+# 0600, on curl's standard input for the read of the artifact list and by its path for each read
+# of the archive. The runner sets the other three names it reads for every step: GITHUB_API_URL,
+# GITHUB_REPOSITORY and GITHUB_RUN_ID. The list is read under the retry ladder every fetch of this
+# repository makes, in .github/scripts/url-fetch.sh beside this script, which it sources.
 #
 # Why a script and not the action a second time:
 # .github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script. In short:
@@ -53,6 +55,8 @@
 # dashboard again, after a first attempt that did not complete" of each job that serves the
 # dashboard; its tests (dispatch-browser-fetch-binaries.test.sh) run in ci.yaml's test job.
 set -euo pipefail
+# shellcheck source=.github/scripts/url-fetch.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/url-fetch.sh"
 
 if [ "$#" -ne 2 ]; then
   echo "::error::dispatch-browser-fetch-artifact.sh takes the directory to unzip into and the" \
@@ -100,44 +104,22 @@ retransmitted() {
 # the first read, given a name and no run id, lists the run's artifacts of that name and takes
 # the highest id (@actions/artifact's getArtifactInternal, "returning newest"); run 45306887784
 # held three by its attempt 3. This read takes that same artifact, and its address, size and
-# digest all come from that one selection. One read of the run's artifact list, under the curl rule
-# written above `.github/scripts/ci-tools.sh#ci_tools_curl`: no --fail, and --retry 7
-# --retry-all-errors --retry-max-time 120; a 5xx curl does not repeat (501, 505, ...) is tried
-# again here within the same 120-s window; any other status, a permanent 4xx after its one request
-# among them, prints the line curl's --fail prints for it and returns 22.
+# digest all come from that one selection. One read of the run's artifact list, through
+# `.github/scripts/url-fetch.sh#ci_tools__curl_held`, the ladder less `-L` for a request that
+# carries a credential, with 30 s for each attempt: its header, the token, goes to curl on
+# standard input. The API answers the list itself, so an answer that redirects is refused, and
+# the token goes to no other address.
 fetch_list() {
-  local url=$1 dest=$2
-  local window=120 waits=(5 10 20 40) retry=0 elapsed=0 wait before status code
-  while :; do
-    before=$SECONDS
-    status=0
-    code=$(curl -sS --connect-timeout 10 --max-time 30 --retry 7 --retry-all-errors \
-      --retry-max-time "$((window - elapsed))" -w '%{http_code}' \
-      -H @"$work/auth" -H 'Accept: application/vnd.github+json' \
-      -o "$dest" "$url") || status=$?
-    elapsed=$((elapsed + SECONDS - before))
-    if [ "$status" -ne 0 ]; then
-      rm -f -- "$dest"
-      return "$status"
-    fi
-    case $code in
-      2??) return 0 ;;
-      408 | 429 | 500 | 502 | 503 | 504) ;;
-      5??)
-        wait=${waits[retry]:-${waits[-1]}}
-        retry=$((retry + 1))
-        if [ $((elapsed + wait)) -lt "$window" ]; then
-          rm -f -- "$dest"
-          sleep "$wait"
-          elapsed=$((elapsed + wait))
-          continue
-        fi
-        ;;
-    esac
-    rm -f -- "$dest"
-    printf 'curl: (22) The requested URL returned error: %s\n' "$code" >&2
-    return 22
-  done
+  local url=$1 dest=$2 answer
+  answer=$(ci_tools__curl_held "$dest" 30 "$url" --connect-timeout 10 -H @- \
+    -H 'Accept: application/vnd.github+json' < "$work/auth") || return
+  case $answer in
+    3*)
+      echo "::error::the run's artifact list answered HTTP ${answer%% *}, a redirect, which this" \
+        "read does not follow, so the run's token goes to no other address"
+      return 1
+      ;;
+  esac
 }
 fetch_list "$api/repos/$repository/actions/runs/$run/artifacts?name=$name&per_page=100" "$work/artifacts.json"
 jq --arg name "$name" '[.artifacts[] | select(.name == $name)] | sort_by(.id) | last // empty' \

@@ -5,6 +5,9 @@ GATE = harness("release_push_test", "Test release scripts", f"{SCRIPTS}/release-
                               "helper, which their gh calls go through, and tag, restart and git-fetch for its gh_read, which "
                               "their git fetches go through; the stub gh answers the gh calls, and the git-fetch case's stand-in "
                               "GitHub the fetches"),
+    (f"{SCRIPTS}/url-fetch.sh", "`.github/scripts/release-push.sh#url-fetch.sh`: leak_engine_fetch sources it and "
+                                "fetches the scanner archive through its ci_tools_curl, and the leak engine cases "
+                                "copy it beside their copy of the script"),
     (f"{SCRIPTS}/gh-read-stand-in.py", "release-push.test.sh's git-fetch case starts it, and its git routes serve the repository "
                                        "that case fetches from"),
     (f"{SCRIPTS}/setup-fetch-stand-in.py", "`.github/scripts/release-push.test.sh#le_serve` starts it to serve the scanner archive "

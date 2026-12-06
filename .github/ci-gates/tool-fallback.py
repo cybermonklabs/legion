@@ -8,6 +8,9 @@ GATE = gate("tool_fallback", "tool-fallback", reads=reads(
                               f"and {at('tool-fallback', TOOL_ROWS_STEP)} reads every row"),
     (".github/scripts/ci-tools.sh", f"{at('tool-fallback', TOOL_STAGE_STEP)}: the rig fetches each row's correct "
                                     "bytes through it, and the two steps above source it for a row's fields"),
+    (".github/scripts/url-fetch.sh", f"{at('tool-fallback', TOOL_STAGE_STEP)}: "
+                                     "`.github/scripts/ci-tools.sh#url-fetch.sh` sources it, and the rig's fetches "
+                                     "through that helper take its retry ladder"),
     (".github/scripts/ci-tools-proof.sh", f"{at('tool-fallback', TOOL_STAGE_STEP)} runs it, as every other step "
                                           "of this job that drives the proof does; tool-fallback-arm drives it "
                                           "too, and the test job runs its ladder-report verb over logs of its "

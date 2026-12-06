@@ -8,6 +8,9 @@ GATE = harness("setup_fetch_test", "Test the setup fetches", f"{SCRIPTS}/setup-f
     (f"{SCRIPTS}/first-try-cut.sh", "tested by the first-try-cut.sh cases, against a stand-in runner"),
     (f"{SCRIPTS}/dispatch-browser-fetch-artifact.sh", "the dashboard's second read, which the guard case runs after a cut and holds to zero requests after an answer"),
     (f"{SCRIPTS}/ci-tools.sh", "install-omp.sh, install-pgdg-key.sh and install-noble-packages.sh source it for ci_tools_curl and its URL seams"),
+    (f"{SCRIPTS}/url-fetch.sh", "`.github/scripts/ci-tools.sh#url-fetch.sh` and "
+                                "`.github/scripts/dispatch-browser-fetch-artifact.sh#url-fetch.sh` source it, so the "
+                                "install cases' fetches and the dashboard's second read take its retry ladder"),
     (f"{SCRIPTS}/gh-read.sh", "browser-image.yaml's record step, which the record cases run, sources it for registry_read"),
     (f"{SCRIPTS}/ci_images.py", "browser-image.yaml's record step, which the record cases run, derives the tag with its row_tag"),
     (f"{SCRIPTS}/setup-fetch-stand-in.py", "the local HTTP stand-in server setup-fetch.test.sh starts"),

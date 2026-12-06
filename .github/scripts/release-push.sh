@@ -356,7 +356,9 @@
 #            `push-tag`'s push of a tag. leak_guard below is the whole of it,
 #            and says what each write is checked over, what a refusal prints
 #            and why it prints no more, and how the engine is pinned, fetched
-#            and stood in for.
+#            and stood in for. The fetch is url-fetch.sh's ci_tools_curl,
+#            beside this file, which the leak guard sources and no other
+#            command does.
 set -euo pipefail
 # A function run in a command substitution keeps -e, so a command failing in it
 # fails the assignment, as it would outside one. bash still ignores -e in a
@@ -422,46 +424,17 @@ leak_found=7
 leak_rules=''
 leak_engine=''
 
-# leak_engine_fetch <url> <dest>: downloads the pinned leak-engine archive under
-# the curl rule written above `.github/scripts/ci-tools.sh#ci_tools_curl`, here
-# because check-release-credentials.sh lets a credentialed job run no other
-# script: no --fail, and --retry 7 --retry-all-errors --retry-max-time 120, so
-# curl tries a fault of the network again for 2 minutes; a 5xx curl does not
-# repeat (501, 505, ...) is tried again here within the same window; any other
-# status, a permanent 4xx after its one request among them, removes <dest>,
-# prints the line curl's --fail prints for it and returns 22.
+# leak_engine_fetch <url> <dest>: downloads the pinned leak-engine archive into
+# <dest> through `.github/scripts/url-fetch.sh#ci_tools_curl`, the one retry
+# ladder this repository's fetches share, with 120 s for each attempt. Like
+# gh-read.sh, that file is sourced from beside this one where it is needed: a
+# sourced file is no program a `run:` body runs, so the publish job still runs
+# this script alone, as check-release-credentials.sh holds it to.
 leak_engine_fetch() {
   local url=$1 dest=$2
-  local window=120 waits=(5 10 20 40) retry=0 elapsed=0 wait before status code
-  while :; do
-    before=$SECONDS
-    status=0
-    code=$(curl --silent --show-error --location --retry 7 --retry-all-errors \
-      --retry-max-time "$((window - elapsed))" --max-time 120 --write-out '%{http_code}' \
-      --output "$dest" "$url") || status=$?
-    elapsed=$((elapsed + SECONDS - before))
-    if [ "$status" -ne 0 ]; then
-      rm -f -- "$dest"
-      return "$status"
-    fi
-    case $code in
-      2??) return 0 ;;
-      408 | 429 | 500 | 502 | 503 | 504) ;;
-      5??)
-        wait=${waits[retry]:-${waits[-1]}}
-        retry=$((retry + 1))
-        if [ $((elapsed + wait)) -lt "$window" ]; then
-          rm -f -- "$dest"
-          sleep "$wait"
-          elapsed=$((elapsed + wait))
-          continue
-        fi
-        ;;
-    esac
-    rm -f -- "$dest"
-    printf 'curl: (22) The requested URL returned error: %s\n' "$code" >&2
-    return 22
-  done
+  # shellcheck source=.github/scripts/url-fetch.sh
+  source "$(dirname -- "${BASH_SOURCE[0]}")/url-fetch.sh"
+  ci_tools_curl "$dest" 120 "$url"
 }
 
 # leak_guard <write> [<asset>...] -- <text>...: refuse <write>, and with it the

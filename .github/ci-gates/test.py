@@ -65,6 +65,8 @@ GATE = gate("test", "test", runs=[
                               "or of changie-aarch64 on an arm64 runner"),
     (".github/scripts/ci-tools.sh", "`.github/actions/install-changie/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` sources it, and ci_tools_fetch "
                                     "reads that row's two sources"),
+    (".github/scripts/url-fetch.sh", "`.github/scripts/ci-tools.sh#url-fetch.sh` sources it, and every fetch of that "
+                                     "helper takes its retry ladder"),
 ) + envoy_client_dep("`scripts/e2e/lib/operator-dispatch.ts#sessionDispatchSettings`, "
                      "`scripts/dispatch/ask-census.ts#DispatchClient`")
   + setup_go("test", f"{DAEMON}/go.mod") + bun_job("test", install_step="Install dependencies")

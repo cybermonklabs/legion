@@ -8,6 +8,8 @@ GATE = harness("check_legion_release_paths_test", "Test the legion release path 
      "build script its legion-targets"),
     (f"{SCRIPTS}/gh-read.sh", "release-push.sh sources it, so both harnesses reach it through the copy they "
                               "symlink into each fixture"),
+    (f"{SCRIPTS}/url-fetch.sh", "release-push.sh sources it in its leak guard, so both harnesses reach it through the "
+                                "copy they symlink into each fixture"),
     (f"{SCRIPTS}/release-bump.sh", "release-push.sh runs it for `version`, which the check's version-paths mode "
                                    "shares its parse with"),
     (f"{SCRIPTS}/release-build-legion.sh",

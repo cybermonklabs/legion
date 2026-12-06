@@ -30,6 +30,9 @@ GATE = gate("tool_fallback", "tool-fallback-arm", reads=reads(
     (".github/scripts/ci-tools.sh", f"{at('tool-fallback-arm', TOOL_ARM_READ_STEP)}: the rig reads that row "
                                     "through it, which is the PyYAML read this job proves the arm64 runner can "
                                     "make"),
+    (".github/scripts/url-fetch.sh", f"{at('tool-fallback-arm', TOOL_ARM_READ_STEP)}: "
+                                     "`.github/scripts/ci-tools.sh#url-fetch.sh` sources it, so the rig loads it "
+                                     "with that helper"),
     (".github/scripts/ci-tools-proof.sh", f"{at('tool-fallback-arm', TOOL_ARM_READ_STEP)} runs it, as the fault "
                                           "and probe steps of this job do"),
     (".github/scripts/ci-fault-proxy.py", f"{at('tool-fallback-arm', TOOL_FAULT_STEP)}: the rig starts it in "
