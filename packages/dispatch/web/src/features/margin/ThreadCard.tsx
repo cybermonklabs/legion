@@ -518,10 +518,11 @@ export function ThreadCard({
      sits next to the newest message: under the root in Newest first, at the foot of the thread
      in Oldest first. Its Cancel reply, and Escape in its field, close the thread and keep the
      draft for it, typed or refused or stopped, which the closed card says (`keptReply`). Once
-     the suggestion is decided, a reply typed and never sent is in no field of its, and the card
-     draws it, open or closed (`KeptReplyToDecided`). It answers the card's own comment alone,
-     which leaves the page with the card, so no line of it can outlive the comment it names, and
-     it is handed no `listed`. */
+     the suggestion is accepted or rejected, the card draws no composer for a reply typed and
+     never sent: it draws that reply's words instead, open or closed, with Discard my draft
+     (`KeptReplyToDecided`). The composer answers the card's own comment alone, which leaves
+     the page with the card, so no line of it can outlive the comment it names, and it is
+     handed no `listed`. */
   const replyComposer =
     expanded && rootDeleted === null && !decidedWithNoSend ? (
       <div className="contents" hidden={hideReplyComposer}>

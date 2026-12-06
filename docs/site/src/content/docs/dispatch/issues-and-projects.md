@@ -462,6 +462,25 @@ role. Start the comment with `/btw ` or `/aside ` to choose how a mentioned agen
 
 Press `Ctrl+Enter` (`⌘Enter` on a Mac) to send. `Enter` alone starts a new line.
 
+To change a comment you wrote, choose **Edit** on it.
+The editor reads the comment as it opens, and **Save** shows **Reading the comment…** until that read is in.
+If the read fails, the editor says so with **Retry**, and your text stays in the field.
+**Save** then reads the comment again rather than saving.
+Dispatch saves your edit only over the version of the comment that the editor read.
+If the comment changed after that read, Dispatch refuses the save and writes nothing.
+The editor then says **This comment changed since you wrote your edit.**
+It shows the current comment in the field, read only, with your exact edit beside it.
+**Use my edit** puts your edit back in the field, and **Save** then sends it as a new save over the version now shown.
+**Discard my edit** closes the editor without saving your edit.
+If the editor cannot read the current comment, it says so with **Retry**, and offers **Use my edit** only once that read is in.
+
+An edit that an earlier version of this page kept is never sent again.
+The page reads the comment instead.
+If the comment already holds the edit, nothing is sent.
+If it does not, the editor shows the current comment with the edit beside it.
+Choose **Use my edit** and then **Save** to save it, or **Discard my edit**.
+If that read fails, or you stop it, the editor offers **Check again**, which only reads the comment again.
+
 ## Pins
 
 Pins keep things you return to within reach.

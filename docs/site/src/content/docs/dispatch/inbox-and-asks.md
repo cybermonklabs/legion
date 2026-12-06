@@ -356,7 +356,7 @@ send to that destination. **Retry** sends the text in the editor, as **Send** do
 If you change the destination for that recipient, the editor names where each earlier unconfirmed send went, even after its key expires.
 It names each as what it was there: a comment that may have been posted, or a message that may have been delivered.
 Sending from the new destination is a new write, so your text may appear twice.
-It does not show a Dispatch refusal at another destination.
+The editor does not show a Dispatch refusal at another destination.
 For an unconfirmed send, Compose reuses the original key and request within 24 hours of the first attempt if the text and destination match.
 After that, sending the same text makes a new comment on the issue, or a new direct message.
 If the first comment was posted or the first message delivered, the same text can appear twice.
