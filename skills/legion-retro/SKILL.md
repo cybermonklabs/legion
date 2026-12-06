@@ -1,6 +1,6 @@
 ---
 name: legion-retro
-description: "Use when the Legion daemon gives you, the implementer, an issue's retro: beside its merge, or after its close."
+description: "Use when the Legion daemon gives you, the implementer, an issue's retro: before or beside its merge, or after its close."
 ---
 
 # Legion retro
