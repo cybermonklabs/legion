@@ -616,7 +616,7 @@ func TestApprovalRouteAnswersTheStandingApproval(t *testing.T) {
 		r.review(ownRoot, ownDocument, intake.DispatchArtifactApproved, 3)
 		architect := r.architect(ownRoot)
 		r.wantApproval(architect, "dispatch://ACME-2694/spec", 3, ownWords(ownRoot, 3))
-		r.serve([]record.DesignStep{record.DesignStepDecisions, record.DesignStepCriteria})
+		r.serve([]record.DesignStep{record.DesignStepCriteria})
 		r.wantNone(architect)
 	})
 	t.Run("A8 a child's architect and each phase worker", func(t *testing.T) {

@@ -881,18 +881,14 @@ What each part is for:
   lifts that refusal for a test deployment alone, such as the Claude Code test deployment in a
   Legion pod, which reaches GitHub as the implement App in both roles. Leave it unset in every
   other deployment.
-- **`gates.design`**: the design gate steps, a list naming `decisions` (the root issue's decisions
-  document), `criteria` (its Verification document) and `spec` (its primary document), in the
-  order a person approves them. No phase of the tree starts and no released child starts until a
-  person has approved the document of every step listed. A list that names
-  `spec` and not `criteria` lets a root's architect also register the root's Verification document
-  as `criteria`, and that tree then waits for that document too. The default is `[spec]`, which
-  the word `root-issues` also means; the empty list `[]` skips the
-  approval, which the word `off` also means. A list naming one step twice, and any other word,
-  is refused at load. There is no other way past the gate. `legion state --json` answers the
-  resolved list at `settings.gates.design`, and the daemon publishes it onto the project's row in
-  Dispatch, which `GET /api/v2/projects` (and the deprecated `GET /api/v1/projects`) answers as
-  `gated_steps`.
+- **`gates.design`**: the design gate steps, a list naming `criteria` (the root issue's Verification document) and `spec` (its primary document), in the order a person approves them.
+  No phase of the tree starts and no released child starts until a person has approved the document of every step listed.
+  A list that names `spec` and not `criteria` lets a root's architect also register the root's Verification document as `criteria`, and that tree then waits for that document too.
+  The default is `[spec]`, which the word `root-issues` also means; the empty list `[]` skips the approval, which the word `off` also means.
+  A list naming one step twice, and any other word, is refused at load.
+  A list naming `decisions` is refused too: that step is gone, decisions are nodes of the spec, and the spec step holds them.
+  There is no other way past the gate.
+  `legion state --json` answers the resolved list at `settings.gates.design`, and the daemon publishes it onto the project's row in Dispatch, which `GET /api/v2/projects` (and the deprecated `GET /api/v1/projects`) answers as `gated_steps`.
 - **`gates.hold`**: what a new version of an approved document of a gated step holds until the gate opens again: a person approves the version, Dispatch's digest shows the approval standing for it, Dispatch carries the approval after an exact undo, or the step opens on an ancestor's approval.
   Under both values the first phase of each issue that has not started and each merger that has not started wait.
   A merger at work (its issue in `merging` and its claim on the current entry) goes on and merges.

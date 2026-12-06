@@ -127,7 +127,7 @@ Every issue Legion admits becomes the root of a **tree**, and an **architect** o
 admission to close. The architect:
 
 1. claims the issue in Dispatch, so no other session works it alongside Legion;
-2. extends your issue's spec in place, writing each open question as a decision block for you to
+2. extends your issue's spec in place, writing each open question as an ask block for you to
    answer;
 3. asks you to approve the spec (the [design gate](#the-design-gate));
 4. decides how many pull requests deliver the work best, files any child issues that takes, and releases them with their dependencies;
@@ -458,7 +458,7 @@ Its tree stays live for its children, and `waitingOn` in `legion state` names th
 wait began. Your act on any ask of the root answers it, whichever ask the wait names: your answer,
 resolution, or reply that hands an open ask back to the agent; so does your approval or changes
 request of the root's spec, and so does the spec's design gate standing open. The wait also ends
-when nothing is asked of you any more: Dispatch retracts the question because its decision block
+when nothing is asked of you any more: Dispatch retracts the question because its ask block
 left the spec, a session closes it, or a session hands it back to the agent's turn. The answered
 root goes into the waiting line within its priority, among the issues whose work came back, oldest
 first, and so behind every issue of a higher priority and every issue of its own priority whose
@@ -508,7 +508,7 @@ no new run of the tree. A root you parked, by contrast, starts a new run when yo
 
 By default (`gates.design: [spec]`), no phase starts until a person approves the root issue's
 spec, or the ancestor's spec that the root's spec is a view on (the last paragraph of this
-section). The architect settles the spec's decision blocks with you first, then asks for approval
+section). The architect settles the spec's ask blocks with you first, then asks for approval
 with a summary of what the tree will do. Where the tree builds a page you open, or changes one a
 lot, the architect shows you that page first — pictures, or a page you can click — and gets your
 answer before it asks you to approve the spec; a small change, such as a label or a style fix,
@@ -527,15 +527,15 @@ Just before such a first phase starts, or such a merger starts or is woken, the 
 The start or the wake waits for its next try if Dispatch does not show the approval standing.
 
 With a Dispatch that sends no digest verdict, the latest version must hold the approval: approval is pinned to a version, and a later edit to the spec closes the gate again until someone approves the new version.
-Dispatch carries the approval over a few changes, which [Documents](/legion/dispatch/documents/#approvals) lists: when every change since the approved version is one of them, such as your answer to a decision block, Dispatch records the approval at the new version and the gate reopens, so the architect asks you for nothing; when the answer means the spec's text changes too, the architect rewrites it and asks you to approve again, naming what changed since your approval.
+Dispatch carries the approval over a few changes, which [Documents](/legion/dispatch/documents/#approvals) lists: when every change since the approved version is one of them, such as your answer to an ask block, Dispatch records the approval at the new version and the gate reopens, so the architect asks you for nothing; when the answer means the spec's text changes too, the architect rewrites it and asks you to approve again, naming what changed since your approval.
 
 What the closed gate holds of a tree that has already started is the deployment's `gates.hold` setting (below).
 When you approve a new version, each worker that holds an affected issue gets a task that names the sections and checks that changed, and decides whether its work still matches.
 A worker whose work is stale moves its issue back, and a planner revises its plan instead and runs the plan review again.
 The news moves no issue and stops no turn, and an issue whose pull request has merged never moves back.
-The daemon only reads approvals and Dispatch's verdict on them; nothing in Legion approves a spec on a person's behalf, and the approval Dispatch records at your answer is yours, in your name.
+The daemon only reads approvals and Dispatch's verdict on them; nothing in Legion approves a spec on a person's behalf.
 
-`gates.design` is a list, so a deployment can ask for more than one document of the root issue: `decisions` is the issue's decisions document, `criteria` its Verification document, and `spec` its primary document.
+`gates.design` is a list, so a deployment can ask for more than one document of the root issue: `criteria` is the issue's Verification document, and `spec` its primary document.
 The daemon keeps one gate record for each step listed, and the tree starts only once each of them is open on a person's approval, of its own document or of an ancestor's; each closes on its own document alone, on its next version or, where Dispatch sends a digest verdict, on Dispatch's verdict for that document.
 Under a list that names `spec` and not `criteria`, the default among them, the architect can also register the root's Verification document as `criteria`: that tree then waits for both documents, and one approval of a request made with `--include-verification` opens both.
 A deployment that does not want the gate sets `gates.design: []`, and the tree starts as soon as the architect has written its spec.
@@ -603,7 +603,7 @@ Under `work`, a released worker that is not a merger is not woken: the daemon re
 Under either value the open message says `A merge the closed gate held is released.`
 
 Dispatch records your approval of a new version in the same write as that version when the version
-holds nothing new to you: your own answer to a decision block, as above, or text that is the
+holds nothing new to you: your own answer to an ask block, as above, or text that is the
 approved text, byte for byte. Such a write closes and opens the gate at once, so under `work` the
 gate opens before the daemon makes most of the stops. An edit undone exactly is two writes: the
 edit closes the gate, and the undo opens it only when the undo is written. Under `work`, the edit
@@ -860,9 +860,10 @@ bypasses none of them and waits for a review only a person can give. The one che
 before it merges or enqueues is Dispatch's merge window, `merge-window`: the newest run of the App
 the base's rules require for it, or of any App while the rules name no App for it. Only a success,
 or no run at the head, lets the merge go on. While that run holds the head, its title starting
-`Held by` or `Not judged:`, while it is any other run, or while the merger cannot read it, the
-merger merges nothing, sends nothing back and waits; the window's success reaches it as a CI
-settlement. A pull request already in the merge queue stays there. On
+`Held by`, `Not judged:`, `Waiting for the queue cap:` or `Waiting for #` (a layer below it in its
+stack must enter the merge queue first), while it is any other run, or while the merger cannot
+read it, the merger merges nothing, sends nothing back and waits; the window's success reaches it
+as a CI settlement. A pull request already in the merge queue stays there. On
 an issue whose plan has no reviewer step and a base that requires an approving review, the merger
 also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
