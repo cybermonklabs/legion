@@ -8,8 +8,10 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -26,10 +28,8 @@ type auditRow struct {
 // and detail-shape variant, copied from the inventory table of the audit writer's plan: a table
 // row that names several kinds is one entry for each kind in each of its variants, and one that
 // names several variants is one entry for each. It is the oracle
-// TestEveryKindTheBrokerWritesIsInTheEventList holds package audit's declared forms to, so it is
-// written out here and never read from that package. The decision rows differ from the plan's
-// text, which named a launcher actor for request.granted and request.denied: no decision has one,
-// and the model judge's actor, which the plan left out, decides both.
+// TestEveryKindTheBrokerWritesIsInTheEventList holds the broker's source to, through the calls
+// that write each site (everyAuditCall), so it is written out here and never read from the code.
 var everyAuditRow = []auditRow{
 	{"launcher_credential.token_login", "enroll.Service.IssueTokenLoginTx", "with pod_uid/operator"},
 	{"launcher_credential.token_login", "enroll.Service.IssueTokenLoginTx", "without pod_uid/operator"},
@@ -70,7 +70,6 @@ var everyAuditRow = []auditRow{
 	{"request.created", "requests.Machine.insertRequest", "with project_missing"},
 	{"request.created", "requests.Machine.insertRequest", "without project_missing"},
 	{"request.judged", "requests.Machine.LogJudged", "applied absent"},
-	{"request.judged", "requests.Machine.LogJudged", "applied true"},
 	{"request.judged", "requests.Machine.LogJudged", "applied false"},
 	{"request.judged", "requests.Machine.LogJudged", `applied "unknown"`},
 	{"request.judged", "requests.Machine.LogJudged", "with applied_unknown"},
@@ -105,59 +104,409 @@ var everyAuditKind = []string{
 	"request.created", "request.judged", "request.granted", "request.denied", "request.cancelled", "request.expired",
 }
 
-// TestEveryKindTheBrokerWritesIsInTheEventList holds the forms package audit declares
-// (audit.Forms) to everyAuditRow: each inventory row is a subtest that fails by its name when no
-// event type declares it, and each declared form the inventory lacks fails in a subtest of its
-// own. It also holds the inventory to the 18 kinds, and every Event type in package audit's
-// source to a place in audit.Forms, so a type that declares forms but is left out of the list
-// fails by its name.
+// The functions of package store that write audit rows: AppendAudit, the broker's one writer, and
+// EndPendingRequests, which appends the row of each request it ends, of the kind and the reason
+// its caller's RequestEnd gives.
+const (
+	appendWriter = "AppendAudit"
+	endWriter    = "EndPendingRequests"
+)
+
+// auditCall is one call of an audit writer (appendWriter or endWriter) in the broker's source:
+// the function that makes it, as package.Function or package.Type.Method; the writer it calls;
+// the audit.Event types of the rows it writes, which that function makes (none for an endWriter
+// call, whose rows package store makes); and the sites of everyAuditRow those rows are.
+type auditCall struct {
+	caller, writer string
+	events, sites  []string
+}
+
+// everyAuditCall is every call of an audit writer in the broker's source, written out here like
+// everyAuditRow and never read from the code: it places each site of the inventory at the calls
+// that write its rows. A function that calls a writer twice has two entries, so a call added to a
+// producer, a copy of one it already makes included, changes the count its source is held to.
+var everyAuditCall = []auditCall{
+	{"enroll.Service.IssueTokenLoginTx", appendWriter, []string{"TokenLogin"}, []string{"enroll.Service.IssueTokenLoginTx"}},
+	{"enroll.Service.createAttempt", appendWriter, []string{"EnrollmentCreated"}, []string{"enroll.Service.createAttempt"}},
+	{"enroll.Service.adopt", appendWriter, []string{"EnrollmentAdopted"}, []string{"enroll.auditAdoption"}},
+	{"enroll.moveHeld", appendWriter, []string{"GrantMoved"}, []string{"enroll.moveHeld"}},
+	{"enroll.endEnrollment", appendWriter, []string{"EnrollmentEnded"}, []string{"enroll.endEnrollment, dormant branch"}},
+	{"enroll.endEnrollment", endWriter, nil, []string{"store.EndPendingRequests via enroll.endEnrollment"}},
+	{"enroll.endEnrollment", appendWriter, []string{"EnrollmentEnded"}, []string{"enroll.endEnrollment, terminal branch"}},
+	{"enroll.handOver", appendWriter, []string{"EnrollmentAdopted", "EnrollmentEnded"}, []string{"enroll.auditAdoption", "enroll.handOver"}},
+	{"enroll.Service.RetireCredential", appendWriter, []string{"CredentialRetired"}, []string{"enroll.Service.RetireCredential"}},
+	{"enroll.endCredential", appendWriter, []string{"CredentialRevoked"}, []string{"enroll.endCredential"}},
+	{"requests.withhold", appendWriter, []string{"GrantEnded"}, []string{"requests.withhold"}},
+	{"requests.Machine.Cancel", endWriter, nil, []string{"store.EndPendingRequests via requests.Machine.Cancel"}},
+	{"requests.Machine.endSignedForAnotherBroker", endWriter, nil, []string{"store.EndPendingRequests via requests.brokerMovedEnd"}},
+	{"requests.Machine.endPending", endWriter, nil, []string{
+		"store.EndPendingRequests via requests.Machine.expirePending", "store.EndPendingRequests via requests.Machine.denyUndecidable",
+	}},
+	{"store.EndPendingRequests", appendWriter, []string{"RequestEnded"}, []string{
+		"store.EndPendingRequests via requests.Machine.Cancel", "store.EndPendingRequests via requests.brokerMovedEnd",
+		"store.EndPendingRequests via enroll.endEnrollment", "store.EndPendingRequests via requests.Machine.expirePending",
+		"store.EndPendingRequests via requests.Machine.denyUndecidable",
+	}},
+	{"requests.Machine.endGrant", appendWriter, []string{"GrantEnded"}, []string{"requests.Machine.endGrant"}},
+	{"requests.Machine.insertRequest", appendWriter, []string{"RequestCreated"}, []string{"requests.Machine.insertRequest"}},
+	{"requests.Machine.LogJudged", appendWriter, []string{"RequestJudged"}, []string{"requests.Machine.LogJudged"}},
+	{"requests.Machine.applyDecisionAttempt", appendWriter, []string{"RequestDecided", "RequestJudged"}, []string{"requests.Machine.applyDecisionAttempt"}},
+	{"requests.Machine.RevokeGrant", appendWriter, []string{"GrantEnded"}, []string{"requests.Machine.RevokeGrant"}},
+	{"requests.Machine.auditGrantUsed", appendWriter, []string{"GrantUsed"}, []string{"requests.Machine.auditGrantUsed"}},
+	{"requests.Machine.revokeJudged", appendWriter, []string{"GrantEnded"}, []string{"requests.Machine.revokeJudged"}},
+}
+
+// auditEventSamples is one value of every audit.Event type, with the rule an adoption moves by:
+// a copy of each, given a row's kind and an actor, says by its own Row whether its type writes
+// rows of that kind (writesKind).
+var auditEventSamples = []audit.Event{
+	audit.TokenLogin{}, audit.CredentialRetired{}, audit.CredentialRevoked{},
+	audit.EnrollmentCreated{}, audit.EnrollmentAdopted{Rule: audit.RuleSession}, audit.EnrollmentEnded{},
+	audit.GrantMoved{}, audit.GrantEnded{}, audit.GrantUsed{},
+	audit.RequestCreated{}, audit.RequestEnded{}, audit.RequestDecided{}, audit.RequestJudged{},
+}
+
+// TestEveryKindTheBrokerWritesIsInTheEventList holds the broker's source to the inventory of rows
+// it writes (everyAuditRow) through the calls that write them (everyAuditCall). It reads the
+// syntax of every function of the envoy module's non-test Go source that calls
+// store.AppendAudit or store.EndPendingRequests (auditSourceOf): how many times it calls each,
+// and the audit.Event values it makes. Each such function, and each one everyAuditCall names, is
+// a subtest that fails by the function's name when either differs from the inventory's calls, so
+// a call added to a producer (a copy of one it already makes included), a call removed and a
+// function writing rows the inventory does not know each fail by the producer's name. Each
+// inventory row is a subtest that fails by its name when no call writes its site, or when no
+// Event type those calls make writes its kind, as that type's own Row answers. It also holds the
+// inventory to the 18 kinds, each site everyAuditCall places to a row of the inventory, and every
+// Event type package audit's source seals to a call that writes it. A row's detail-shape variant
+// is no syntax of the source: the compatibility corpus holds those, not this test.
 func TestEveryKindTheBrokerWritesIsInTheEventList(t *testing.T) {
-	declared := map[auditRow]string{}
-	for _, f := range audit.Forms() {
-		row := auditRow{string(f.Kind), f.Site, f.Variant}
-		if other, twice := declared[row]; twice {
-			t.Errorf("%s and %s both declare %+v", other, f.Event, row)
-		}
-		declared[row] = f.Event
+	events := eventTypesOf(t, filepath.Join("..", "audit"))
+	samples := map[string]audit.Event{}
+	for _, e := range auditEventSamples {
+		samples[reflect.TypeOf(e).Name()] = e
+	}
+	if got := slices.Sorted(maps.Keys(samples)); !slices.Equal(got, slices.Sorted(slices.Values(events))) {
+		t.Errorf("auditEventSamples holds values of %q; want one of each Event type package audit's source seals, %q", got, events)
 	}
 
-	inventory := map[auditRow]bool{}
-	kinds := map[string]bool{}
+	carriers := map[string][]auditCall{}
+	written := map[string]bool{}
+	for _, call := range everyAuditCall {
+		for _, site := range call.sites {
+			carriers[site] = append(carriers[site], call)
+		}
+		for _, event := range call.events {
+			written[event] = true
+		}
+	}
+	for _, event := range events {
+		if !written[event] {
+			t.Errorf("audit.%s is an Event type, but no call of the inventory (everyAuditCall) writes it", event)
+		}
+	}
+
+	kinds, sites := map[string]bool{}, map[string]bool{}
 	for _, row := range everyAuditRow {
-		inventory[row] = true
-		kinds[row.kind] = true
+		kinds[row.kind], sites[row.site] = true, true
 		t.Run("inventory/"+row.kind+"/"+row.site+"/"+row.variant, func(t *testing.T) {
-			if _, ok := declared[row]; !ok {
-				t.Errorf("no event type of package audit declares %s at %s, %s", row.kind, row.site, row.variant)
+			calls := carriers[row.site]
+			if len(calls) == 0 {
+				t.Fatalf("no call of everyAuditCall writes the rows of %s", row.site)
 			}
+			for _, call := range calls {
+				for _, event := range call.events {
+					if writesKind(samples[event], row.kind) {
+						return
+					}
+				}
+			}
+			t.Errorf("no Event type the calls that write %s make writes a %s row", row.site, row.kind)
 		})
 	}
-	for row, event := range declared {
-		if inventory[row] {
-			continue
-		}
-		t.Run("declared/"+row.kind+"/"+row.site+"/"+row.variant, func(t *testing.T) {
-			t.Errorf("%s declares %s at %s, %s, which the inventory of rows the broker writes does not hold", event, row.kind, row.site, row.variant)
-		})
-	}
-
 	if got := slices.Sorted(maps.Keys(kinds)); !slices.Equal(got, slices.Sorted(slices.Values(everyAuditKind))) {
 		t.Errorf("the inventory names the kinds %q; want the broker's 18, %q", got, everyAuditKind)
 	}
-
-	listed := map[string]bool{}
-	for _, event := range declared {
-		listed[event] = true
-	}
-	for _, event := range eventTypesOf(t, filepath.Join("..", "audit")) {
-		if !listed[event] {
-			t.Errorf("audit.%s declares forms, but audit.Forms answers none of them: it is missing from the package's list of events", event)
+	for _, site := range slices.Sorted(maps.Keys(carriers)) {
+		if !sites[site] {
+			t.Errorf("everyAuditCall places %s, which no row of the inventory names", site)
 		}
+	}
+
+	source := auditSourceOf(t, filepath.Join("..", "..", ".."), events)
+	if len(source.writes) == 0 {
+		t.Fatal("no function of the module's source names an audit writer: the scan read nothing")
+	}
+	want := auditSource{writes: map[string]map[string]int{}, makes: map[string][]string{}}
+	for _, call := range everyAuditCall {
+		want.write(call.caller, call.writer)
+		want.makes[call.caller] = append(want.makes[call.caller], call.events...)
+	}
+	producers := map[string]bool{}
+	for producer := range source.writes {
+		producers[producer] = true
+	}
+	for producer := range want.writes {
+		producers[producer] = true
+	}
+	for _, producer := range slices.Sorted(maps.Keys(producers)) {
+		t.Run("producer/"+producer, func(t *testing.T) {
+			for _, writer := range []string{appendWriter, endWriter} {
+				if got, held := source.writes[producer][writer], want.writes[producer][writer]; got != held {
+					t.Errorf("%s calls store.%s %d times; the inventory of rows the broker writes (everyAuditCall) holds %d", producer, writer, got, held)
+				}
+			}
+			got, held := slices.Sorted(slices.Values(source.makes[producer])), slices.Sorted(slices.Values(want.makes[producer]))
+			if !slices.Equal(got, held) {
+				t.Errorf("%s makes the audit events %q; the inventory of rows the broker writes (everyAuditCall) holds %q", producer, got, held)
+			}
+		})
 	}
 }
 
-// eventTypesOf is every type the non-test Go files of dir give a forms method, the method every
-// audit.Event has and no other type needs.
+// writesKind reports whether sample's type writes rows of kind, as its own Row answers for a copy
+// of sample given that kind and an actor: Row refuses a kind outside its type's family, and a type
+// with no Kind field writes its one kind.
+func writesKind(sample audit.Event, kind string) bool {
+	if sample == nil {
+		return false
+	}
+	event := reflect.New(reflect.TypeOf(sample)).Elem()
+	event.Set(reflect.ValueOf(sample))
+	if field := event.FieldByName("Kind"); field.IsValid() {
+		field.SetString(kind)
+	}
+	if field := event.FieldByName("Actor"); field.IsValid() {
+		field.SetString("broker")
+	}
+	row, err := event.Interface().(audit.Event).Row()
+	return err == nil && string(row.Kind) == kind
+}
+
+// The envoy module's import path, and the directories below it of package store, which holds the
+// audit writers, and of package audit, which holds the Event types.
+const (
+	envoyModule = "github.com/sjawhar/envoy/"
+	storeDir    = "internal/cipher/store"
+	auditDir    = "internal/cipher/audit"
+)
+
+// auditSource is what Go source does with audit rows, by the function that does it: how many
+// times it names each audit writer of package store (writes), a call and a function value alike,
+// and the audit.Event types of the values it makes (makes), one for each literal of an Event type
+// and one for each call of a function that answers one, such as enroll.auditAdoption. A function
+// is package.Function, package.Type.Method, or package.(declarations) for what a package's
+// declarations outside its functions do.
+type auditSource struct {
+	writes map[string]map[string]int
+	makes  map[string][]string
+}
+
+// write counts one naming of writer by caller.
+func (s auditSource) write(caller, writer string) {
+	if s.writes[caller] == nil {
+		s.writes[caller] = map[string]int{}
+	}
+	s.writes[caller][writer]++
+}
+
+// sourceFile is one Go file auditSourceOf reads: the directory of its package below the module's,
+// its syntax, and, by the name the file gives it, each package it imports: its directory below the
+// module's, or its import path for a package outside the module.
+type sourceFile struct {
+	dir     string
+	parsed  *ast.File
+	imports map[string]string
+}
+
+// event is the Event type expr names as audit.T, or "" when it names none of events.
+func (f sourceFile) event(expr ast.Expr, events []string) string {
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok || f.imports[pkg.Name] != auditDir || !slices.Contains(events, sel.Sel.Name) {
+		return ""
+	}
+	return sel.Sel.Name
+}
+
+// answered is the Event types a call of fun answers: the one of the function of that name in its
+// package, or those of the methods of that name in any package, that answer one.
+func (f sourceFile) answered(fun ast.Expr, funcs map[string]string, methods map[string][]string) []string {
+	switch fun := fun.(type) {
+	case *ast.Ident:
+		if event, ok := funcs[f.dir+"."+fun.Name]; ok {
+			return []string{event}
+		}
+	case *ast.SelectorExpr:
+		if pkg, ok := fun.X.(*ast.Ident); ok {
+			if dir, imported := f.imports[pkg.Name]; imported {
+				if event, ok := funcs[dir+"."+fun.Sel.Name]; ok {
+					return []string{event}
+				}
+				return nil
+			}
+		}
+		return methods[fun.Sel.Name]
+	}
+	return nil
+}
+
+// auditSourceOf reads what auditSource holds from every non-test Go file under root, the envoy
+// module's directory, that is package store's or imports package store or package audit; a
+// testdata or vendor directory holds no source. events are the Event types package audit's source
+// seals. A function or method whose one result is an Event type answers one; a call names such a
+// function by its package, and such a method by its name alone, since the scan reads syntax and
+// no types.
+func auditSourceOf(t *testing.T, root string, events []string) auditSource {
+	t.Helper()
+	fset := token.NewFileSet()
+	var files []sourceFile
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if path != root && (name == "testdata" || name == "vendor" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		head, err := parser.ParseFile(fset, path, src, parser.ImportsOnly|parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		dir, err := filepath.Rel(root, filepath.Dir(path))
+		if err != nil {
+			return err
+		}
+		f := sourceFile{dir: filepath.ToSlash(dir), imports: map[string]string{}}
+		relevant := f.dir == storeDir
+		for _, spec := range head.Imports {
+			imported, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				return err
+			}
+			local := imported[strings.LastIndex(imported, "/")+1:]
+			if spec.Name != nil {
+				local = spec.Name.Name
+			}
+			f.imports[local] = strings.TrimPrefix(imported, envoyModule)
+			relevant = relevant || f.imports[local] == storeDir || f.imports[local] == auditDir
+		}
+		if !relevant {
+			return nil
+		}
+		if f.parsed, err = parser.ParseFile(fset, path, src, parser.SkipObjectResolution); err != nil {
+			return err
+		}
+		files = append(files, f)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	funcs := map[string]string{}     // a function's package directory and name: the Event type it answers
+	methods := map[string][]string{} // a method's name: the Event types the methods of that name answer
+	for _, f := range files {
+		for _, decl := range f.parsed.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Type.Results == nil || len(fn.Type.Results.List) != 1 || len(fn.Type.Results.List[0].Names) > 1 {
+				continue
+			}
+			switch event := f.event(fn.Type.Results.List[0].Type, events); {
+			case event == "":
+			case fn.Recv == nil:
+				funcs[f.dir+"."+fn.Name.Name] = event
+			default:
+				methods[fn.Name.Name] = append(methods[fn.Name.Name], event)
+			}
+		}
+	}
+
+	source := auditSource{writes: map[string]map[string]int{}, makes: map[string][]string{}}
+	for _, f := range files {
+		pkg := f.parsed.Name.Name
+		for _, decl := range f.parsed.Decls {
+			var node ast.Node = decl
+			name := pkg + ".(declarations)"
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				if fn.Body == nil {
+					continue
+				}
+				node, name = fn.Body, funcName(pkg, fn)
+			}
+			var visit func(ast.Node) bool
+			visit = func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.SelectorExpr:
+					if pkg, ok := n.X.(*ast.Ident); ok && f.imports[pkg.Name] == storeDir && (n.Sel.Name == appendWriter || n.Sel.Name == endWriter) {
+						source.write(name, n.Sel.Name)
+					}
+					ast.Inspect(n.X, visit)
+					return false
+				case *ast.Ident:
+					if f.dir == storeDir && (n.Name == appendWriter || n.Name == endWriter) {
+						source.write(name, n.Name)
+					}
+				case *ast.CompositeLit:
+					if event := f.event(n.Type, events); event != "" {
+						source.makes[name] = append(source.makes[name], event)
+					}
+				case *ast.CallExpr:
+					if answered := f.answered(n.Fun, funcs, methods); len(answered) > 0 {
+						source.makes[name] = append(source.makes[name], answered...)
+					}
+				}
+				return true
+			}
+			ast.Inspect(node, visit)
+		}
+	}
+	return source
+}
+
+// funcName is fn's name as everyAuditCall writes it: package.Function or package.Type.Method.
+func funcName(pkg string, fn *ast.FuncDecl) string {
+	if recv := receiverOf(fn); recv != "" {
+		return pkg + "." + recv + "." + fn.Name.Name
+	}
+	return pkg + "." + fn.Name.Name
+}
+
+// receiverOf is the name of the type fn is a method of, "" for a function.
+func receiverOf(fn *ast.FuncDecl) string {
+	if fn.Recv == nil || len(fn.Recv.List) == 0 {
+		return ""
+	}
+	recv := fn.Recv.List[0].Type
+	if star, ok := recv.(*ast.StarExpr); ok {
+		recv = star.X
+	}
+	switch generic := recv.(type) {
+	case *ast.IndexExpr:
+		recv = generic.X
+	case *ast.IndexListExpr:
+		recv = generic.X
+	}
+	if ident, ok := recv.(*ast.Ident); ok {
+		return ident.Name
+	}
+	return ""
+}
+
+// eventTypesOf is every type the non-test Go files of dir give an isEvent method, the method that
+// seals the list of audit.Event types.
 func eventTypesOf(t *testing.T, dir string) []string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
@@ -175,21 +524,13 @@ func eventTypesOf(t *testing.T, dir string) []string {
 			t.Fatal(err)
 		}
 		for _, decl := range parsed.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv == nil || fn.Name.Name != "forms" {
-				continue
-			}
-			recv := fn.Recv.List[0].Type
-			if star, ok := recv.(*ast.StarExpr); ok {
-				recv = star.X
-			}
-			if ident, ok := recv.(*ast.Ident); ok {
-				types = append(types, ident.Name)
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == "isEvent" && receiverOf(fn) != "" {
+				types = append(types, receiverOf(fn))
 			}
 		}
 	}
 	if len(types) == 0 {
-		t.Fatalf("no type in %s declares forms; the scan read nothing", dir)
+		t.Fatalf("no type in %s has an isEvent method; the scan read nothing", dir)
 	}
 	return types
 }

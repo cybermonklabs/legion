@@ -3,7 +3,11 @@ package audit_test
 import (
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"log/slog"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -107,13 +111,72 @@ func textFields(typ reflect.Type) []textField {
 	return fields
 }
 
-// recordTypes are the types whose text reaches a record: every Event type, the grant-log route's
-// answer and line (store.GrantLogEvent), and the facts a row freezes (audit.Facts). A release's
-// line is its GrantUsed's fields.
-func recordTypes() []reflect.Type {
+// everyEvent is one value of every Event type, each of a kind its Row writes and, for an
+// adoption, of a rule it moves by, so a copy of it that names an actor writes a row (writable).
+// recordTypes holds it to every type package audit's source seals as an Event.
+var everyEvent = []audit.Event{
+	audit.TokenLogin{}, audit.CredentialRetired{}, audit.CredentialRevoked{},
+	audit.EnrollmentCreated{}, audit.EnrollmentAdopted{Rule: audit.RuleSession},
+	audit.EnrollmentEnded{Kind: audit.KindEnrollmentRevoked}, audit.GrantMoved{},
+	audit.GrantEnded{Kind: audit.KindGrantRevoked}, audit.GrantUsed{},
+	audit.RequestCreated{}, audit.RequestEnded{Kind: audit.KindRequestCancelled},
+	audit.RequestDecided{Kind: audit.KindRequestGranted}, audit.RequestJudged{},
+}
+
+// sealedEventTypes is every type the non-test Go files of package audit give an isEvent method,
+// the method that seals the list of Event types.
+func sealedEventTypes(t *testing.T) []string {
+	t.Helper()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	var types []string
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		parsed, err := parser.ParseFile(fset, file, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range parsed.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv == nil || fn.Name.Name != "isEvent" {
+				continue
+			}
+			recv := fn.Recv.List[0].Type
+			if star, ok := recv.(*ast.StarExpr); ok {
+				recv = star.X
+			}
+			if ident, ok := recv.(*ast.Ident); ok {
+				types = append(types, ident.Name)
+			}
+		}
+	}
+	if len(types) == 0 {
+		t.Fatal("no type of package audit has an isEvent method; the scan read nothing")
+	}
+	return types
+}
+
+// recordTypes are the types whose text reaches a record: every Event type (everyEvent), the
+// grant-log route's answer and line (store.GrantLogEvent), and the facts a row freezes
+// (audit.Facts). A release's line is its GrantUsed's fields. An Event type package audit's source
+// seals that everyEvent holds no value of fails t by its name, so the inventory reads every one.
+func recordTypes(t *testing.T) []reflect.Type {
+	t.Helper()
 	types := []reflect.Type{reflect.TypeFor[store.GrantLogEvent](), reflect.TypeFor[audit.Facts]()}
-	for _, e := range audit.Events {
+	held := map[string]bool{}
+	for _, e := range everyEvent {
 		types = append(types, reflect.TypeOf(e))
+		held[reflect.TypeOf(e).Name()] = true
+	}
+	for _, name := range sealedEventTypes(t) {
+		if !held[name] {
+			t.Errorf("audit.%s is an Event type, but everyEvent holds no value of it: the inventory of text fields does not read it", name)
+		}
 	}
 	return types
 }
@@ -127,7 +190,7 @@ func recordTypes() []reflect.Type {
 func TestEveryTextFieldDeclaresItsSource(t *testing.T) {
 	t.Parallel()
 	redacted := 0
-	for _, typ := range recordTypes() {
+	for _, typ := range recordTypes(t) {
 		for _, field := range textFields(typ) {
 			redacts, known := sources[field.source]
 			switch {
@@ -193,23 +256,12 @@ func plant(field reflect.Value, text string, redact audit.Redactor) {
 	}
 }
 
-// writable is a zero event of typ that writes a row: the first kind its forms name, an actor,
-// and the adoption rule an adoption needs.
-func writable(t *testing.T, typ reflect.Type) reflect.Value {
-	t.Helper()
-	event := reflect.New(typ).Elem()
-	for _, f := range audit.Forms() {
-		if f.Event == typ.Name() {
-			if kind := event.FieldByName("Kind"); kind.IsValid() {
-				kind.SetString(string(f.Kind))
-			}
-			break
-		}
-	}
+// writable is a copy of e, one of everyEvent, that can be set and names an actor, so it writes a
+// row.
+func writable(e audit.Event) reflect.Value {
+	event := reflect.New(reflect.TypeOf(e)).Elem()
+	event.Set(reflect.ValueOf(e))
 	event.FieldByName("Actor").SetString("broker")
-	if rule := event.FieldByName("Rule"); rule.IsValid() {
-		rule.SetString(string(audit.RuleSession))
-	}
 	return event
 }
 
@@ -254,14 +306,14 @@ func TestEachCallerFieldIsRedacted(t *testing.T) {
 	redact := audit.NewRedactor(handedOut)
 	t.Run("every session and model field of every row", func(t *testing.T) {
 		planted := 0
-		for _, e := range audit.Events {
+		for _, e := range everyEvent {
 			typ := reflect.TypeOf(e)
 			for _, field := range textFields(typ) {
 				if !sources[field.source] {
 					continue
 				}
 				planted++
-				event := writable(t, typ)
+				event := writable(e)
 				plant(reach(event, field.path), callerText, redact)
 				row := rowOf(t, event.Interface().(audit.Event))
 				secrets, kept := knownShapes, []string(nil)
@@ -356,9 +408,9 @@ func TestEachCallerFieldIsRedacted(t *testing.T) {
 	})
 
 	t.Run("every new row's detail projects to itself", func(t *testing.T) {
-		for _, e := range audit.Events {
+		for _, e := range everyEvent {
 			typ := reflect.TypeOf(e)
-			event := writable(t, typ)
+			event := writable(e)
 			for _, field := range textFields(typ) {
 				if field.typ == reflect.TypeFor[audit.Kind]() || field.typ == reflect.TypeFor[audit.AdoptionRule]() || strings.HasSuffix(field.name, ".Actor") {
 					continue

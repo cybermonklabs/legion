@@ -2,7 +2,6 @@ package audit
 
 import (
 	"fmt"
-	"slices"
 	"time"
 )
 
@@ -36,11 +35,6 @@ func (e TokenLogin) Row() (Row, error) {
 		Time{"expires_at", e.Expires}, Time{"token_expires_at", e.TokenExpires})
 }
 
-func (TokenLogin) forms() []Form {
-	return forms("enroll.Service.IssueTokenLoginTx", []Kind{KindCredentialTokenLogin},
-		"with pod_uid/operator", "without pod_uid/operator")
-}
-
 // CredentialRetired is the launcher_credential.retired row of an operator's retire of launcher
 // credential CredentialID. A nil Service leaves service out of the detail.
 type CredentialRetired struct {
@@ -57,10 +51,6 @@ func (e CredentialRetired) Row() (Row, error) {
 		Service      *string `json:"service,omitempty"`
 	}{e.CredentialID, e.Host, e.Service}
 	return row(keys{kind: KindCredentialRetired, actor: e.Actor}, []Kind{KindCredentialRetired}, detail)
-}
-
-func (CredentialRetired) forms() []Form {
-	return forms("enroll.Service.RetireCredential", []Kind{KindCredentialRetired}, "with service", "without service")
 }
 
 // CredentialRevoked is the launcher_credential.revoked row of a revoke of launcher credential
@@ -88,11 +78,6 @@ func (e CredentialRevoked) Row() (Row, error) {
 	return row(keys{kind: KindCredentialRevoked, actor: e.Actor}, []Kind{KindCredentialRevoked}, detail)
 }
 
-func (CredentialRevoked) forms() []Form {
-	return forms("enroll.endCredential", []Kind{KindCredentialRevoked},
-		"with service", "without service", "enrollments empty", "enrollments non-empty")
-}
-
 // EnrollmentCreated is the enrollment.created row of enrollment EnrollmentID: its kind, runtime
 // and key, and the slot and claim it names, each left out of the detail when empty.
 type EnrollmentCreated struct {
@@ -113,10 +98,6 @@ func (e EnrollmentCreated) Row() (Row, error) {
 		Thumbprint string `json:"thumbprint"`
 	}{e.Claim, e.EnrollmentKind, e.RuntimeID, e.Slot, e.Thumbprint}
 	return row(keys{kind: KindEnrollmentCreated, enrollmentID: e.EnrollmentID, actor: e.Actor}, []Kind{KindEnrollmentCreated}, detail)
-}
-
-func (EnrollmentCreated) forms() []Form {
-	return forms("enroll.Service.createAttempt", []Kind{KindEnrollmentCreated}, "with slot/claim", "without slot/claim")
 }
 
 // AdoptionRule is the rule an adoption moved by.
@@ -157,11 +138,6 @@ func (e EnrollmentAdopted) Row() (Row, error) {
 	return row(keys{kind: KindEnrollmentAdopted, enrollmentID: e.EnrollmentID, actor: e.Actor}, []Kind{KindEnrollmentAdopted}, detail)
 }
 
-func (EnrollmentAdopted) forms() []Form {
-	return forms("enroll.auditAdoption", []Kind{KindEnrollmentAdopted},
-		"rule session", "rule claim", "dormant true", "dormant false")
-}
-
 // EnrollmentEnded is the end row of enrollment EnrollmentID, of kind enrollment.revoked,
 // enrollment.expired or enrollment.carry_expired, with why it ended. An end that left the
 // enrollment dormant says dormant true; one that handed what it held to a live pod of its claim
@@ -188,15 +164,6 @@ func (e EnrollmentEnded) Row() (Row, error) {
 		[]Kind{KindEnrollmentRevoked, KindEnrollmentExpired, KindEnrollmentCarryExpired}, detail)
 }
 
-func (EnrollmentEnded) forms() []Form {
-	carried := []Kind{KindEnrollmentRevoked, KindEnrollmentExpired}
-	return slices.Concat(
-		forms("enroll.endEnrollment, dormant branch", carried, "{reason, dormant:true}"),
-		forms("enroll.endEnrollment, terminal branch", []Kind{KindEnrollmentRevoked, KindEnrollmentExpired, KindEnrollmentCarryExpired}, "{reason}"),
-		forms("enroll.handOver", carried, "{reason, handed_to}"),
-	)
-}
-
 // GrantMoved is the grant.moved row of grant GrantID, moved from enrollment From onto enrollment
 // To, which the row names as its enrollment.
 type GrantMoved struct {
@@ -211,10 +178,6 @@ func (e GrantMoved) Row() (Row, error) {
 		To   string `json:"to"`
 	}{e.From, e.To}
 	return row(keys{kind: KindGrantMoved, enrollmentID: e.To, grantID: e.GrantID, actor: e.Actor}, []Kind{KindGrantMoved}, detail)
-}
-
-func (GrantMoved) forms() []Form {
-	return forms("enroll.moveHeld", []Kind{KindGrantMoved}, "{from,to}")
 }
 
 // GrantEnded is a grant.revoked row, of a grant that ended, or a grant.withheld row, of an
@@ -246,17 +209,6 @@ type GrantEndDetail struct {
 func (e GrantEnded) Row() (Row, error) {
 	return row(keys{kind: e.Kind, enrollmentID: e.EnrollmentID, requestID: e.RequestID, grantID: e.GrantID, actor: e.Actor},
 		[]Kind{KindGrantRevoked, KindGrantWithheld}, e.Detail)
-}
-
-func (GrantEnded) forms() []Form {
-	revoked := []Kind{KindGrantRevoked}
-	return slices.Concat(
-		forms("requests.withhold", revoked, "{withheld:[names]}"),
-		forms("requests.Machine.endGrant", revoked, "{reason}, actor broker:release-recheck"),
-		forms("requests.Machine.RevokeGrant", revoked, "{}"),
-		forms("requests.Machine.revokeJudged", revoked, "{}", "{member_kind_unchecked}"),
-		forms("requests.Machine.revokeJudged", []Kind{KindGrantRevoked, KindGrantWithheld}, "{withheld}", "{withheld, withheld_on}"),
-	)
 }
 
 // GrantUsed is the grant.used row of one release of grant GrantID: the names it released and
@@ -305,11 +257,6 @@ func (e GrantUsed) Row() (Row, error) {
 		[]Kind{KindGrantUsed}, detail)
 }
 
-func (GrantUsed) forms() []Form {
-	return forms("requests.Machine.auditGrantUsed", []Kind{KindGrantUsed},
-		"session {names, reason, command}", "session with call_reason", "airlock {names, reason, airlock:true}")
-}
-
 // RequestCreated is the request.created row of request RequestID.
 type RequestCreated struct {
 	EnrollmentID string `source:"broker"`
@@ -334,12 +281,6 @@ func (e RequestCreated) Row() (Row, error) {
 		[]Kind{KindRequestCreated}, e.Detail)
 }
 
-func (RequestCreated) forms() []Form {
-	return forms("requests.Machine.insertRequest", []Kind{KindRequestCreated},
-		"state granted", "state pending", "state denied", "with person", "without person",
-		"with service", "without service", "with project_missing", "without project_missing")
-}
-
 // RequestEnded is the request.cancelled, request.expired or request.denied row of a pending
 // request store.EndPendingRequests ended.
 type RequestEnded struct {
@@ -359,18 +300,6 @@ type RequestEndDetail struct {
 func (e RequestEnded) Row() (Row, error) {
 	return row(keys{kind: e.Kind, enrollmentID: e.EnrollmentID, requestID: e.RequestID, actor: e.Actor},
 		[]Kind{KindRequestCancelled, KindRequestExpired, KindRequestDenied}, e.Detail)
-}
-
-func (RequestEnded) forms() []Form {
-	const site = "store.EndPendingRequests via "
-	cancelled := []Kind{KindRequestCancelled}
-	return slices.Concat(
-		forms(site+"requests.Machine.Cancel", cancelled, "{}"),
-		forms(site+"requests.brokerMovedEnd", cancelled, "{reason: BrokerMovedDetail}"),
-		forms(site+"enroll.endEnrollment", cancelled, "{reason: the requesting enrollment ended: …}"),
-		forms(site+"requests.Machine.expirePending", []Kind{KindRequestExpired}, "{}"),
-		forms(site+"requests.Machine.denyUndecidable", []Kind{KindRequestDenied}, "{}, actor broker:signin-off"),
-	)
 }
 
 // RequestDecided is the request.granted or request.denied row of a decision on request
@@ -400,14 +329,6 @@ func (e RequestDecided) Row() (Row, error) {
 		[]Kind{KindRequestGranted, KindRequestDenied}, detail)
 }
 
-func (RequestDecided) forms() []Form {
-	const site = "requests.Machine.applyDecisionAttempt"
-	return slices.Concat(
-		forms(site, []Kind{KindRequestGranted, KindRequestDenied}, "{detail, record_id}, actor human", "{detail, record_id}, actor judge"),
-		forms(site, []Kind{KindRequestDenied}, "{detail, record_id}, actor broker:policy"),
-	)
-}
-
 // RequestJudged is the request.judged row of the model judge's verdict on request RequestID,
 // naming the grant the verdict's decision made, if any.
 type RequestJudged struct {
@@ -422,14 +343,4 @@ type RequestJudged struct {
 func (e RequestJudged) Row() (Row, error) {
 	return row(keys{kind: KindRequestJudged, enrollmentID: e.EnrollmentID, requestID: e.RequestID, grantID: e.GrantID, actor: e.Actor},
 		[]Kind{KindRequestJudged}, e.Judged.redacted())
-}
-
-func (RequestJudged) forms() []Form {
-	return slices.Concat(
-		forms("requests.Machine.LogJudged", []Kind{KindRequestJudged},
-			"applied absent", "applied true", "applied false", `applied "unknown"`, "with applied_unknown",
-			"with not_applied", "with not_pending", "with error", "with raw_answer"),
-		forms("requests.Machine.applyDecisionAttempt", []Kind{KindRequestJudged},
-			"applied true, verdict granted", "applied false, verdict refused"),
-	)
 }

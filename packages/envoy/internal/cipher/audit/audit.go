@@ -27,7 +27,6 @@ package audit
 import (
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"slices"
 	"time"
 )
@@ -58,14 +57,28 @@ const (
 )
 
 // Event is one audit row the broker writes. The list of types is closed: only this package's
-// types implement it.
+// types implement it, each by its isEvent method below.
 type Event interface {
 	// Row is the row this event writes, or why it writes none: a kind outside the event's
 	// family, or no actor.
 	Row() (Row, error)
-	// forms is every form an event of this type takes (Forms).
-	forms() []Form
+	// isEvent seals the list: no type outside this package can have it.
+	isEvent()
 }
+
+func (TokenLogin) isEvent()        {}
+func (CredentialRetired) isEvent() {}
+func (CredentialRevoked) isEvent() {}
+func (EnrollmentCreated) isEvent() {}
+func (EnrollmentAdopted) isEvent() {}
+func (EnrollmentEnded) isEvent()   {}
+func (GrantMoved) isEvent()        {}
+func (GrantEnded) isEvent()        {}
+func (GrantUsed) isEvent()         {}
+func (RequestCreated) isEvent()    {}
+func (RequestEnded) isEvent()      {}
+func (RequestDecided) isEvent()    {}
+func (RequestJudged) isEvent()     {}
 
 // Row is one audit row as store.AppendAudit inserts it. An empty EnrollmentID, RequestID or
 // GrantID leaves that column null.
@@ -87,47 +100,6 @@ type Row struct {
 type Time struct {
 	Key string
 	At  time.Time
-}
-
-// Form is one form an event takes: its kind, the producer that writes it, and the shape of its
-// detail. Event is the name of the type that writes it.
-type Form struct {
-	Event   string
-	Kind    Kind
-	Site    string
-	Variant string
-}
-
-// events is one value of every Event type, so Forms answers each type's forms.
-var events = []Event{
-	TokenLogin{}, CredentialRetired{}, CredentialRevoked{},
-	EnrollmentCreated{}, EnrollmentAdopted{}, EnrollmentEnded{}, GrantMoved{},
-	GrantEnded{}, GrantUsed{},
-	RequestCreated{}, RequestEnded{}, RequestDecided{}, RequestJudged{},
-}
-
-// Forms is every form of every Event type: the inventory of rows the broker writes.
-func Forms() []Form {
-	var all []Form
-	for _, e := range events {
-		name := reflect.TypeOf(e).Name()
-		for _, f := range e.forms() {
-			f.Event = name
-			all = append(all, f)
-		}
-	}
-	return all
-}
-
-// forms is the forms of one site: each kind of kinds in each variant.
-func forms(site string, kinds []Kind, variants ...string) []Form {
-	all := make([]Form, 0, len(kinds)*len(variants))
-	for _, kind := range kinds {
-		for _, variant := range variants {
-			all = append(all, Form{Kind: kind, Site: site, Variant: variant})
-		}
-	}
-	return all
 }
 
 // keys are the columns of a row other than its detail.
