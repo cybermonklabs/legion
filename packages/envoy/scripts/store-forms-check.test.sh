@@ -214,7 +214,7 @@ run() {
   done
   shift
   set +e
-  env PATH="$WORK/bin:$PATH" STUB_STACK_ENV="$WORK/$name.stack" "${env[@]}" bash "$CHECK" "$@" >"$WORK/$name.out" 2>"$WORK/$name.err"
+  env PATH="$WORK/bin:$PATH" STUB_STACK_ENV="$WORK/$name.stack" "${env[@]+"${env[@]}"}" bash "$CHECK" "$@" >"$WORK/$name.out" 2>"$WORK/$name.err"
   echo "$?" >"$WORK/$name.exit"
   set -e
 }
