@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `dispatch-text-rules` gives the address of a pending picture, a picture that a person added to
+  a document while its upload runs: `PENDING_PICTURE_PREFIX` (`pending-upload:`),
+  `pendingPictureAddress(id)` and `isPendingPictureAddress(src)`, which takes the prefix and one
+  lowercase UUID and nothing else. Such an address names no stored file, so no Dispatch reference
+  and no picture address is read from it: the shared text table holds a row that says so.
+  `PICTURE_ACCEPT` lists the accepted picture MIME types in the format the file chooser uses.
+time: 2026-12-04T16:36:51Z
+custom:
+    Issue: pending-picture-address

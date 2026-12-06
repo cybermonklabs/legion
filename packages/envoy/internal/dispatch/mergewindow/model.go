@@ -1,7 +1,8 @@
 // Package mergewindow judges whether a pull request may merge now or must wait for a ready pull
-// request of higher delivery rank whose merge it would conflict with, or for a place in the
-// repository's merge queue under its cap. This file holds the model the verdict reads; ready.go
-// holds the readiness rule.
+// request of higher delivery rank, or for a merge-queue entry that a queue read found at its head
+// on the default branch, whose merge it would conflict with, or for a place in the repository's
+// merge queue under its cap. This file holds the model the verdict reads; ready.go holds the
+// readiness rule.
 package mergewindow
 
 import "time"
@@ -58,6 +59,9 @@ type StackPlace struct {
 // from which Head adds only forward merges of the base (the conflict worker's answer).
 // FailedChecks are every failed check name at ChecksHead. StackKnown says the stack was read at
 // Head and BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries.
+// QueueHead is the head the last queue read found it queued at, "" where no read found it queued:
+// delivery marks UnreadQueue while a queued pull request's QueueHead differs from Head, and a
+// QueueHead that is not "" and differs from Head makes the queue place unread on its own.
 //
 // QueueStay marks an unread queue place that the last complete read confirmed at the same
 // head and base, including a layer in a stack that targets the default branch. A pending
@@ -67,6 +71,7 @@ type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
 	Draft, Queued                     bool
+	QueueHead                         string
 	Approvals                         []Approval
 	CarriedFrom                       map[string]bool
 	FailedChecks                      []string
