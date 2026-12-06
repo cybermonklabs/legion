@@ -815,13 +815,19 @@ export const BLOCKED_BY_REFUSALS = joinWords("BLOCKED_BY_REFUSALS", {
 /**
  * What the merge-after editor says when Dispatch refuses the list it saved, cut as
  * `BLOCKED_BY_REFUSALS` is: `MERGE_AFTER_INPUT` and `DEPENDENCY_CYCLE` are the same refusals of
- * the merge order, whose ring runs through the issues an issue waits on and merges after; and
- * `MERGE_ORDER_UNAVAILABLE` is the one the blocked-by list has no counterpart of: the issue's
+ * the merge order, whose ring runs through the issues an issue waits on and merges after. The
+ * blocked-by list has no counterpart of the other two. `MERGE_ORDER_UNAVAILABLE`: the issue's
  * repository runs no merge window that enforces a merge order, so the wait belongs in Blocked by
- * (`packages/envoy/internal/dispatch/api/merge_order.go`). It names no key: the issue it is about
- * is this one.
+ * (`packages/envoy/internal/dispatch/api/merge_order.go`). `ISSUE_CLOSED`: a closed issue takes
+ * only the clearing of its merge order, which its reopen can need, and no list that is not empty
+ * (`issue_patch.go`). Neither names a key: the issue each is about is this one.
  */
 export const MERGE_AFTER_REFUSALS = joinWords("MERGE_AFTER_REFUSALS", {
+  closed: {
+    after: "",
+    before:
+      "A closed issue can only have its merge order cleared, so empty the box and save before you reopen the issue.",
+  },
   cycle: {
     after:
       " would then wait on itself, through the issues it waits on or merges after, its parent or its children.",

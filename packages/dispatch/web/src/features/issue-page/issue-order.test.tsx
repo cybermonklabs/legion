@@ -416,6 +416,85 @@ test("each refusal of a merge-after list is the page's own sentence, and the lis
   }
 });
 
+// A closed issue takes the clearing of its merge order and no other list (409 ISSUE_CLOSED), so
+// the editor of a closed issue says so in the page's own sentence, with the typed list still in
+// the box for the reader to empty.
+test("the merge-after editor of a closed issue says a list that is not empty is refused, and keeps it in the box", async () => {
+  const user = userEvent.setup();
+  const { patchIssue, restore } = stubIssueApi({
+    ...issue,
+    status: "done",
+    closed_at: "2026-12-06T08:00:00Z",
+    blocked_by: ["CORE-3"],
+    merge_after: ["CORE-4"],
+  });
+  const { unmount } = renderDetails();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: mergeAfterControlName("CORE-1", 1) })
+    );
+    const box = (await screen.findByLabelText("Issues CORE-1 merges after")) as HTMLInputElement;
+    patchIssue.mockImplementationOnce(() =>
+      Promise.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "issue is closed" }))
+    );
+    await user.clear(box);
+    await user.click(box);
+    await user.paste("CORE-5");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_merge_after }));
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenLastCalledWith(
+        "CORE-1",
+        { merge_after: ["CORE-5"] },
+        keyedAttempt
+      )
+    );
+    const alert = await screen.findByRole("alert");
+    await waitFor(() =>
+      expect(alert.textContent).toBe(
+        "A closed issue can only have its merge order cleared, so empty the box and save before you reopen the issue."
+      )
+    );
+    expect(alert, "ISSUE_CLOSED named a wire token").not.toHaveTextContent(/_/u);
+    expect(box.value, "ISSUE_CLOSED took the typed list out of the box").toBe("CORE-5");
+    // Dispatch changed neither list, and the rows still draw the issue's own.
+    expect(linkedKeys(detailsRow(PROPERTY_LABELS.merge_after))).toEqual(["CORE-4"]);
+    expect(linkedKeys(detailsRow(PROPERTY_LABELS.blocked_by))).toEqual(["CORE-3"]);
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+// A closed issue takes no write of the issues it waits on, so its Blocked by row draws no
+// control, even where the issue holds a merge order, whose row draws one for its clearing.
+test("the Blocked by row of a closed issue draws no control", async () => {
+  const { restore } = stubIssueApi({
+    ...issue,
+    status: "done",
+    closed_at: "2026-12-06T08:00:00Z",
+    blocked_by: ["CORE-3"],
+    merge_after: ["CORE-4"],
+  });
+  const { unmount } = renderDetails();
+
+  try {
+    // The row draws its control in the render that draws the issue it waits on.
+    await screen.findByRole("link", { name: "CORE-3" });
+    const blockedBy = detailsRow(PROPERTY_LABELS.blocked_by);
+    expect(linkedKeys(blockedBy)).toEqual(["CORE-3"]);
+    expect(
+      within(blockedBy)
+        .queryAllByRole("button")
+        .map((control) => control.getAttribute("aria-label") ?? control.textContent),
+      "a closed issue's Blocked by row draws a control"
+    ).toEqual([]);
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
 test("a child's row names what it merges after apart from what it waits on", () => {
   const child: IssueChild = {
     active_at: "2026-11-30T00:00:00Z",
