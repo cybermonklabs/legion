@@ -4283,13 +4283,16 @@ func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token
 // childArchitectFirstStart says whether payload is the start of issue's own architect that a
 // child's first phase start queues (workflow's childArchitectStart, from gateOpened): the
 // architect's role, on an issue that is not its tree's root, naming no phase and queued for more
-// than news. Its task is empty, or the request's (workflow.RequestedTask) where the issue stands on
-// its next change (record.OnNextChange): childArchitectStart gives the start that task while the
-// open next change carries a request for new work, as it does when a request starts a child's next
-// change in a running tree. A start with any other task is no such start. Other rows of that
-// shape — a failed architect's revive (workflow's reviveArchitect), a released one's resume
-// (releaseResume) — start a claim that exists, so supervise asks this only of a start that found
-// none, which is the one that creates the claim.
+// than news. Its task is empty, or the request's (workflow's requestedTask) where the issue stands
+// on its next change (record.OnNextChange): childArchitectStart gives the start that task while
+// the open next change carries a request for new work, as it does when a request starts a child's
+// next change in a running tree. That task is known by the label the request's instruction holds
+// (workflow.RequestInstructionLabel), not by its whole text: such a start can wait under a parked
+// tree across a release of the daemon, and a release that edits the instruction must still know
+// it. A start with any other task is no such start. Other rows of that shape — a failed
+// architect's revive (workflow's reviveArchitect), a released one's resume (releaseResume) — start
+// a claim that exists, so supervise asks this only of a start that found none, which is the one
+// that creates the claim.
 //
 // A start queued for news alone (record.SuperviseRequest.News) has the same shape, since the
 // reconcile queues an architect's with no phase (the daemon's settleNews), and it is no first
@@ -4333,7 +4336,7 @@ func childArchitectFirstStart(issue record.Issue, payload record.SuperviseReques
 	if payload.Role != claim.RoleArchitect || claim.IsTreeRoot(issue.Key, issue.Tree) || payload.Phase != "" || payload.News {
 		return false
 	}
-	return payload.Task == "" || record.OnNextChange(issue) && payload.Task == workflow.RequestedTask(issue)
+	return payload.Task == "" || record.OnNextChange(issue) && strings.Contains(payload.Task, workflow.RequestInstructionLabel)
 }
 
 // stopElsewhere suspends, as the daemon and keeping its session, every claim of issue that still

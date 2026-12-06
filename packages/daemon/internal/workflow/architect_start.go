@@ -209,7 +209,7 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 //
 //  0. The root's open next change carries a request for new work (Requested, D17). Whatever
 //     phase it stands in and whatever its gate, it is told that its work merged, that a request
-//     started this change, and what the request asks of it (RequestedTask). It names none of
+//     started this change, and what the request asks of it (requestedTask). It names none of
 //     the change's reasons: the first start of the change's phase names each. Where rule 1's
 //     hand-over carried it in, as it carries a child that a request made a root of its own
 //     (admit's carryGateTo), the hand-over's lines follow the request's (writeCarriedPhase), so
@@ -326,7 +326,7 @@ func ArchitectStartTask(start ArchitectStart) string {
 	}
 	switch {
 	case start.Requested:
-		task.WriteString(RequestedTask(start.Root))
+		task.WriteString(requestedTask(start.Root))
 		if carried {
 			task.WriteString(" ")
 			writeCarriedPhase(&task, start)

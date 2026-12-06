@@ -740,7 +740,7 @@ func (e *Engine) startStandingStep(ctx context.Context, tx pgx.Tx, s TaskScope) 
 // (record.Store.RoleRuns), each admission pass of the issue among them. So the start is a child's
 // architect's own (childArchitectStart), with no phase, entry, slot mark or kept decisions, and
 // with a task only where the child's open next change carries a request for new work: the
-// request's (RequestedTask). The read is stable: a failed claim stays failed until something
+// request's (requestedTask). The read is stable: a failed claim stays failed until something
 // starts it, and a start already queued with no phase or with the phase issue now stands in is
 // that start (architectStartQueued) — the one the child's first phase start queues whatever the
 // claim's state (gateOpened), or an earlier phase start's the outbox has not run yet — so no
@@ -809,7 +809,7 @@ func architectStartQueued(run record.RoleRun, current phase.Phase) bool {
 // owed and held work reaches a tree's root alone (ArchitectAtWork).
 //
 // Every start through this function, the restart at acceptance included, carries the request's
-// instruction as its task (D17, RequestedTask) while the issue's open next change carries a
+// instruction as its task (D17, requestedTask) while the issue's open next change carries a
 // request for new work, read in the caller's transaction (changeCarriesRequest). That task names
 // none of the change's reasons: the first start of the change's phase names each. Otherwise the
 // start carries no task, and its catch-up at its launch's ready is its first instruction
@@ -821,7 +821,7 @@ func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue recor
 	}
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: issue.GenerationOf("start", claim.RoleArchitect)}
 	if requested {
-		start.Task = RequestedTask(issue)
+		start.Task = requestedTask(issue)
 	}
 	return start, nil
 }

@@ -30,7 +30,7 @@ import (
 // re-admitted root waits in the line for a slot, since its tree is opened only by the promotion
 // that gives it one. It holds too for the start a request for new work queues: a person's todo on
 // the merged child starts its next change in the running tree, whose first phase start gives the
-// start of the child's own architect the request's task (workflow.RequestedTask), and the root
+// start of the child's own architect the request's task (workflow's requestedTask), and the root
 // leaves the workflow before the outbox runs it.
 func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 	t.Parallel()
@@ -225,9 +225,11 @@ func parkTheRoot(rig *childArchitectRig) {
 // startTheRequestedChange is a person's todo on the child, merged and waiting in verifying under
 // the running root: a request for new work, which starts the child's next change where it stands
 // (workflow's requestDoor) and, with a slot free, its first phase in the same fact. That phase
-// start queues the start of the child's own architect with the request's task
-// (workflow.RequestedTask), since the open change carries the request, and the outbox has not run
-// it yet.
+// start queues the one start of the child's own architect with the request's task (workflow's
+// requestedTask), since the open change carries the request, and the outbox has not run it yet.
+// The outbox reads that start as the architect's first start (childArchitectFirstStart): its task
+// holds the request's instruction (workflow.RequestInstructionLabel), and the child stands on its
+// next change.
 func startTheRequestedChange(rig *childArchitectRig) {
 	rig.t.Helper()
 	rig.put(rig.member(doorChild, doorRoot, phase.Verifying, "testing", "V"))
@@ -238,13 +240,22 @@ func startTheRequestedChange(rig *childArchitectRig) {
 		rig.t.Fatalf("the requested child = %s in the tree of %s at generation %d with change %d open, want its next change open in planning in the tree of %s",
 			child.Phase, child.Tree, child.Generation, child.NextChange, doorRoot)
 	}
-	var task string
-	if err := rig.pool.QueryRow(rig.ctx, `select coalesce(payload->>'task', '') from outbox where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and payload->>'role' = 'architect'`, doorChild).Scan(&task); err != nil {
-		rig.t.Fatalf("read the queued start of %s's architect, want the one its first phase start queued: %v", doorChild, err)
+	var architect []record.SuperviseRequest
+	for _, start := range startRequestsOf(rig.t, rig.pool, doorChild) {
+		if start.Role == claim.RoleArchitect {
+			architect = append(architect, start)
+		}
 	}
-	if want := workflow.RequestedTask(*child); task != want {
-		rig.t.Fatalf("the start of %s's architect carries the task %q, want the request's %q", doorChild, task, want)
+	if len(architect) != 1 {
+		rig.t.Fatalf("the queued starts of %s's architect = %+v, want the one its first phase start queued", doorChild, architect)
+	}
+	start := architect[0]
+	if !strings.Contains(start.Task, workflow.RequestInstructionLabel) {
+		rig.t.Fatalf("the start of %s's architect carries the task %q, want the request's, which holds %q", doorChild, start.Task, workflow.RequestInstructionLabel)
+	}
+	if !childArchitectFirstStart(*child, start) {
+		rig.t.Fatalf("the start of %s's architect %+v on its change %d is no first start of that architect, want the outbox to read it as one",
+			doorChild, start, child.NextChange)
 	}
 }
 
