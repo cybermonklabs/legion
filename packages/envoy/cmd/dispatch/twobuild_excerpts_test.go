@@ -827,11 +827,11 @@ func excerptRowOwed(t *testing.T, label string, database *store.Store, withOwed 
 	return owed
 }
 
-// previousDriftedExcerptsAtQuery is the drift query of the releases before the owed row
-// (9329b4b176af, as main before it): in id order and at most $1, the documents some of whose mentions
-// are owed, through refs_excerpt_drift, less those waiting out a backoff of their latest version
-// that is not due by $2 (the database's now() where null). It names no reference_excerpt_owed, which
-// a database the previous build alone migrated lacks.
+// previousDriftedExcerptsAtQuery is the drift query of the releases before the owed row: in id
+// order and at most $1, the documents some of whose mentions are owed, through refs_excerpt_drift,
+// less those waiting out a backoff of their latest version that is not due by $2 (the database's
+// now() where null). It names no reference_excerpt_owed, which a database the previous build alone
+// migrated lacks.
 const previousDriftedExcerptsAtQuery = `
 	select d.from_id,
 	       (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = d.from_id::uuid),

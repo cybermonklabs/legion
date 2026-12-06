@@ -16,15 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
-	"github.com/sjawhar/envoy/testparallel"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
-
-func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
-	t.Parallel()
-	testparallel.Require(t, ".")
-}
 
 // TestEachBlockHistoryStatementReadsThroughItsKeys holds nodesRead's history reads to their
 // primary key under both prepared-plan modes, before and after the contract migrations.

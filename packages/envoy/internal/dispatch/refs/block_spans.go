@@ -301,20 +301,17 @@ func (r *spanRows) add(version int32, id string, text *string, span BlockSpan) {
 
 // recordedVersions is each version of textVersions once, in ascending order: the versions a pass
 // records texts at, which is its own alone on the request path, and more than one where it covers
-// versions no pass indexed (textSince). It sorts a copy and compacts adjacent versions, without
-// searching the versions already seen for each text or changing the write's order.
+// versions no pass indexed (textSince). It sorts a copy, since textVersions stays parallel to
+// textIDs and texts.
 func recordedVersions(textVersions []int32) []int32 {
 	versions := slices.Clone(textVersions)
-	if !slices.IsSorted(versions) {
-		slices.Sort(versions)
-	}
+	slices.Sort(versions)
 	return slices.Compact(versions)
 }
 
 // planSpans decides the rows the pass writes to document_block_spans. It groups the positions of
 // textVersions by version, ascending, keeping each group's positions in the write's order, then
-// plans each group's stored form (planVersionSpans). Already ordered positions, as on the request
-// path where every text is at one version, need no sort. Each version's form holds its rows alone,
+// plans each group's stored form (planVersionSpans). Each version's form holds its rows alone,
 // since a row is held only in a row of its own version.
 func (b *BlockIndexing) planSpans() {
 	b.spans = spanRows{}
@@ -328,9 +325,7 @@ func (b *BlockIndexing) planSpans() {
 	byVersion := func(i, j int) int {
 		return cmp.Or(cmp.Compare(b.textVersions[i], b.textVersions[j]), cmp.Compare(i, j))
 	}
-	if !slices.IsSortedFunc(positions, byVersion) {
-		slices.SortFunc(positions, byVersion)
-	}
+	slices.SortFunc(positions, byVersion)
 	for start := 0; start < len(positions); {
 		version := b.textVersions[positions[start]]
 		end := start + 1
@@ -343,9 +338,8 @@ func (b *BlockIndexing) planSpans() {
 }
 
 // planVersionSpans adds the rows the pass writes to document_block_spans at version. positions
-// names only that version's texts, in the write's order. Scratch is sized from that group and the
-// version's versionRows, not the whole write. The version's stored form (HoldTexts) covers those
-// texts and the history's rows outside the write (versionRows at version). It writes:
+// names only that version's texts, in the write's order. The version's stored form (HoldTexts)
+// covers those texts and the history's rows outside the write (versionRows at version). It writes:
 //
 //   - each row of the write at version, as the form stores it, and a deleted block's row with no
 //     text;
