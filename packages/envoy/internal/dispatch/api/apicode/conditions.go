@@ -64,6 +64,9 @@ var (
 	// /api/v2/search-records/{id}/opened-hits) that names no record: no search made it, or the
 	// search's record is not stored yet, which a hit opened before that store ends meets.
 	SearchRecordMissing = Condition{"search record missing"}
+	// SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map
+	// a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
+	SourceMapMissing = Condition{"source map missing"}
 )
 
 // The conditions of a path value written in no form the object it names takes.
@@ -663,6 +666,10 @@ var (
 	DocumentNewerContent = Condition{"document holds newer content"}
 	// DocumentOutsideSchema is a document whose tree is outside the Proof schema.
 	DocumentOutsideSchema = Condition{"document outside the schema"}
+	// SourceMapReadsAtCapacity is a source map read (GET /api/v2/source-maps/{file}) that took none
+	// of the slots of the reads one process runs at once within its wait, or whose read of the
+	// store, in a slot, did not end within its bound while its caller still waited.
+	SourceMapReadsAtCapacity = Condition{"source map reads at capacity"}
 )
 
 // The conditions many v2 routes share (R4, R5 and R7 of dispatch://INFRA-4071/spec).

@@ -567,6 +567,27 @@ func TestARoundOverTheKeptKeysEndsOverRowsLeftForALaterSweep(t *testing.T) {
 	}
 }
 
+// The holder's release of its hold (runner.end) is bounded by one renewal interval unless
+// Config.ReleaseTimeout names a shorter bound: the zero value every deployment leaves is
+// holdOptions.Renew, a longer value is cut to it, and a shorter one is taken, so the setting can
+// only shorten the release and production's keeps its five seconds.
+func TestTheFillsReleaseBoundIsTheRenewalUnlessShorter(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		timeout time.Duration
+		want    time.Duration
+	}{
+		{name: "zero", timeout: 0, want: holdOptions.Renew},
+		{name: "above the renewal", timeout: holdOptions.Renew + time.Second, want: holdOptions.Renew},
+		{name: "below the renewal", timeout: 90 * time.Millisecond, want: 90 * time.Millisecond},
+	} {
+		if got := (Config{ReleaseTimeout: row.timeout}).releaseBound(); got != row.want {
+			t.Errorf("%s: Config{ReleaseTimeout: %v}.releaseBound() = %v, want %v", row.name, row.timeout, got, row.want)
+		}
+	}
+}
+
 // caughtUpWhy is why requireQuiet holds a span with the fill's clock standing still, after the
 // state and the later action that prove what they can.
 const caughtUpWhy = "the waiting hook and the fake's armed set show the fill between passes with no timer but its hold's renewal and loss deadline, " +

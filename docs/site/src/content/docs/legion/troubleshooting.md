@@ -354,11 +354,13 @@ legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {why, waitingL
 ```
 
 `why.state` is `claim_stopped` for a claim nothing will wake (the stranded claims below),
-`waiting` for an issue of the admission line, `blocked` for one a Dispatch link or an open
+`waiting` for an issue that waits (in the admission line, as a merged issue in `verifying` whose close waits, or as an issue of `admission.active` whose next change's start waits for the head its last pull request merged), `blocked` for one a Dispatch link or an open
 child below it holds, and `unlisted` for one the record holds in the workflow that stands in
 none of the three admission lists; `why.reason` is the sentence. An issue holding an admission
-slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, or a
-stranded claim names it: an answered root reads `waiting`, and an issue at work whose worker runs, one `held` and a root
+slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, a
+stranded claim names it, or its next change's start waits for the head its last pull request
+merged: an answered root reads `waiting`, a next change whose record names no merged head reads
+`waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root
 whose ask a person has not answered yet, which `waitingOn` answers for, read nothing. Neither
 does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`,
 `triage`). The daemon serves
@@ -426,18 +428,26 @@ Check, in order:
    branch, `legion/<KEY>`, on GitHub in the issue's recorded repository at its recorded default
    branch, as the implement App, and again before the worker of each tree member's first step
    starts, so no agent's push is the one that creates it (GitHub can refuse that push on a large
-   repository). A branch GitHub already has is kept as it is. While GitHub refuses the read of the
-   base branch's ref or the create, the architect or the worker waiting for it does not start. The
-   daemon retries, backing off to about a minute, and logs each refusal as an error whose `msg` is
-   `outbox row failed`, with `kind` `issue_branch` and an `error` naming the repository, the ref,
-   GitHub's status and its body:
+   repository). A branch GitHub already has is kept as it is. While GitHub answers with a rate
+   limit, a 5xx, a 401 or nothing, the architect or the worker waiting for it does not start: the
+   daemon retries, backing off to about a minute, and logs each failure as an error whose `msg` is
+   `outbox row failed`, with `kind` `issue_branch`.
+
+   A refusal that a retry meets again ends the row instead: a 403 that is no rate limit, a 404, a
+   409, a create's 422, a base ref that names no commit, or a branch name the deployment's
+   private-name rules match. The daemon logs it once, records it, tells the owning architect once
+   for each generation (a `branch-refused` notice), and starts the issue's roles without the write,
+   so the first push makes the branch. The daemon logs the refusal for good like this:
 
    ```text
-   {"level":"ERROR","msg":"outbox row failed","row":81,"kind":"issue_branch","error":"create the branch of WIDGETS-12, which its roles' starts wait for: create refs/heads/legion/WIDGETS-12 on acme/widgets at <default branch's commit>: GitHub answered POST /git/refs with 403: {\"message\":\"Resource not accessible by integration\",…}"}
+   {"level":"ERROR","msg":"outbox issue branch refused for good and dropped, and its architect is told once a generation","row":81,"issue":"WIDGETS-12","write":"create","refusal":"forbidden","told":true,"error":"create the branch of WIDGETS-12, which its roles' starts wait for: create refs/heads/legion/WIDGETS-12 on acme/widgets at <default branch's commit>: GitHub answered POST /git/refs with 403: {\"message\":\"Resource not accessible by integration\",…}"}
    ```
 
-   Fix what GitHub names, such as the implement App's permissions or a ruleset on `legion/*`
-   branches. The next attempt then creates the branch, and the tree starts.
+   `legion state` lists the refusal in its `refused issue branches` block. Fix what GitHub names,
+   such as the implement App's permissions or a ruleset on `legion/*` branches. The issue's next
+   branch row, at its next change or its next run, then clears the refusal from `legion state` once
+   a create ends with no error — the branch it makes or one the roles' first push made already
+   standing — or a next change's move writes the branch.
 6. **Someone else holds it.** A root's architect's first act is to claim the root in Dispatch.
    When a person or another session already holds that claim, the root's architect starts nothing
    and asks the holder, on the root, to release it or take the issue back; the tree keeps its slot
@@ -687,50 +697,30 @@ content included, so a session OpenAI refuses again falls back again and cools a
 ladder that retried the refused request four times inside the turn is removed, with its
 `LEGION_CYBER_POLICY_*` settings.
 
-**A claim a daemon before this release failed under `cyber_policy` stays held: its agent is
-launched again only by a decision, and always in a new session.** That daemon failed the claim on
-the refusal, on the belief that each prompt it sent ended Oh My Pi's hold and sent the refused
-content to OpenAI again; this release fails no claim under `cyber_policy`, and keeps the hold of
-the claims that daemon failed until a decision retries them. So no start the daemon makes by
-itself launches such an agent again: a
-role's next phase start, a child architect's next phase start, the starts a re-admission gives the
-tree's members and a production check's look each finish without acting and log `outbox start
-finishes without acting: its claim is held for OpenAI's cyber_policy refusal of its session's
-content`. Where that start is of the issue's working phase, by the role that works it — a held
-child set to `todo` comes back at `admitted` and starts its phase, as an architect's `backlog` then
-`rerun_child` does — the daemon applies the claim's stored failure to that phase: the issue is held
-again, and its architect gets the `worker-died` notice, which its `retry` answers. Any other such
-start ends at that log line, and the notice the claim's failure sent stands. The three notices
-that would promise such a start (a child's own architect's, a role's that failed outside its
-issue's phase, and a production check's checking role's) say instead `it does not start again by
-itself`, and nothing more: no notice names the cause's handling or a command, since an agent acts
-on every failure the same way. The operator's command is in the daemon's logs: the outbox's line
-above carries it in its `error`, as `legion claims retry --claim <token>`. The daemon's own
-controller is not retried by its keeper, which logs `controller: the daemon's controller is held
-for OpenAI's cyber_policy refusal of its session's content` once, with that command in its
-`reason`, and the controller liveness line names it each time it repeats.
+**A claim a daemon before this release failed under `cyber_policy` is retried as any claim a
+provider error failed.** One rule holds for every model fallback
+(dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98):
+the turn goes on in the same session on the next model of the chain, the model that failed waits
+out a cooldown, and only the end of that cooldown sends the session back to it. That daemon failed
+such a claim and held it: it refused every start of its own of the claim, and launched its agent
+again only for a start someone decided, in a new session. This release holds no claim. Store
+migration `20261205174728_release_cyber_policy_holds` clears `claims.held_for`, so each claim that
+daemon held reads as failed under `provider_error`, with its session and its failure sentence, and
+every start retries it on that session: a role's next phase start, a child architect's next phase
+start, the starts a re-admission gives the tree's members, a production check's look, the
+architect's `retry_or_escalate` of the held phase, the operator's `legion claims retry`, and the
+keeper of the daemon's own controller. Its `worker-died` notices promise the same start as any
+failure's. The same migration takes the outbox key `decided`, which that daemon wrote on a start
+someone decided, off each queued start, since this release refuses a row that carries it.
 
-Five decisions launch such an agent again: the architect's `retry_or_escalate` of the held phase;
-a `todo` on a held root, which retries that phase as well; a `todo` that puts a root back in the
-admission line (the controller's restart of a tree, `backlog` then `todo`, among them), whose
-promotion starts the root's architect; the operator's `legion claims retry --claim <token>` (or
-`--failed`, which retries every failed claim); and the controller's `fresh_session`. Only the
-operator's retry reaches the daemon's own controller. Each of them starts the agent in a new
-session and never resumes the refused one, since the new launch's first task is input from outside
-the session too and would end Oh My Pi's hold: the retry logs `supervise: retrying in a new
-session`, the claim's run of provider-error turns goes back to zero, and `--fresh-session` changes
-nothing for such a claim. Nothing of the refused session comes back, so the architect's `reason`
-is where what the role must know goes. A start row that a daemon before this release queued
-records no decision, so a held claim's start from such a row is refused as the daemon's own starts
-are and, where it is of the issue's working phase, holds the issue as above.
-
-**After a rollback, a held claim reads as `provider_error`, and the older daemon does not hold
-it.** The store keeps the hold in a column of its own (`claims.held_for`, store migration
-20261125223008_claim_held_for), which a daemon before contract entry 20261125174608
-(cyber-policy) does not read, so its own starts can launch such an agent again on its refused
-session. The hold resumes on roll-forward. That daemon also refuses the outbox key `decided` this
-release writes on a decided start, so with every daemon of the database stopped, take it off first:
-`update outbox set payload = payload - 'decided' where kind = 'supervise' and payload ? 'decided';`.
+**A rollback past this release holds nothing it released.** The column `claims.held_for` stays,
+empty on every row, so the release before reads each released claim as failed under
+`provider_error` and holds none of them, and reads a start with no `decided` as one nobody decided.
+A claim that release fails under `cyber_policy` after the rollback it holds again, and this release
+reads that claim as failed under `provider_error` once it is back, since it reads no `held_for`.
+That release also writes `decided` on each start someone decides, which this release refuses. The
+migration's way back deletes its version row alone (`docs/rollbacks/20261205174728_release_cyber_policy_holds.md`),
+so the roll-forward runs the migration again and takes the key off, and clears `held_for`, again.
 
 **A turn that no prompt of the daemon's ran** — a phase reminder the plugin starts itself, an Envoy
 message, a background job's result — has no prompt result, so the daemon judges it from the
@@ -759,8 +749,8 @@ a turn says that the daemon sends no task again for it. The run goes back to zer
 turn of that claim that ends with no provider error, at a compaction of its session that ran
 (`legion claims compact`, or the controller's `compact`; one Oh My Pi refused or skipped resets
 nothing, since the session is as it was), and when the claim's recorded session is forgotten, by
-`legion claims retry --fresh-session`, the controller's `fresh_session`,
-`legion claims forget-session`, or any new launch of the agent of a claim held for `cyber_policy`.
+`legion claims retry --fresh-session`, the controller's `fresh_session` or
+`legion claims forget-session`.
 Only after one of those can another notice go. The notice is the claim's own — the issue and the
 role that names it — so two claims of one issue each get a notice of their own, and in a provider
 outage every claim that reaches six is told.
@@ -954,9 +944,7 @@ phase worker is api's `retryStart` to decide (through the issue's phase by `rest
 where that phase is the worker's). Every other state is refused and named: a queued claim is
 spawned rather than
 retried, a suspended claim is resumed, and the daemon's own controller is its keeper's to retry,
-which the refusal says, unless it is held for `cyber_policy`, which its keeper retries no more. A
-claim held for `cyber_policy` has its agent launched in a new session, with or without
-`--fresh-session` (above). A retry that leaves the issue held, as a lingering tree's does, is
+which the refusal says. A retry that leaves the issue held, as a lingering tree's does, is
 refused naming the issue.
 `legion claims retry --failed` asks the same of every failed claim the daemon holds, in turn,
 prints each one it retried, and exits 1 naming each it refused: run it once the cause of a run of
@@ -983,9 +971,8 @@ transcript the provider is asked to read gets shorter.
 It reaches a claim whose agent is ready or idle, a root architect included, and refuses a
 suspended, failed or retired claim naming what starts it again: `--fresh-session` for a workflow
 role, and the daemon's controller keeper for the project's own controller claim, which only
-`--claim` can name and which `--fresh-session` refuses in every state but failed or retired under
-`cyber_policy`, a keeper whose resume an operator's own suspension holds. For a controller held for
-`cyber_policy`, which its keeper retries no more, it names `legion claims retry --claim <token>`.
+`--claim` can name and which `--fresh-session` refuses in every state, a keeper whose resume an
+operator's own suspension holds.
 It also refuses a claim a suspension is held over, a claim whose launch is in flight, a claim
 whose agent has registered and is not ready yet, which `--fresh-session` reaches, a claim left
 working under a relaunch the wake pacing parked, and a claim whose role runs on Claude Code,
@@ -1367,8 +1354,8 @@ The rule measures silence from the claim's last recorded step alone.
 A daemon that was itself down for longer than the bound comes back and reads every live worker as silent.
 Each of those gets one prompt and one notice, nothing is stopped, and the floor under `worker_silence_minutes` is what keeps an ordinary restart out of it.
 
-A merged root's merger is never named silent.
-The merge ends the merger's work, but the root stands in `merging` until the rest of its tree leaves the workflow, which can take days, so the daemon reads the issue's pull request and leaves alone a merger whose pull request the record holds as merged, as its own resume paths do.
+A merged issue's merger is never named silent.
+The merge ends the merger's work, and the issue then stands in `verifying`, which no role works, until its checks pass, which can take days, so the daemon reads the issue's pull request and leaves alone a merger whose pull request the record holds as merged, as its own resume paths do.
 
 A worker whose own session — the process the claim runs now — reports background work of its own running, an async job, a subagent or a background task, is left alone, however long it has been quiet.
 No bound can tell a forty-minute job from a worker that stopped, so the daemon prompts no such worker at all.
@@ -1801,9 +1788,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   every retry that keeps the session resumes the stopped claim's session, which is told what the
   stop ended. That is `legion claims retry` without `--fresh-session`, the daemon's own retry of
   a retired controller it keeps, the daemon's start of a retired worker's phase, and a child's next
-  first phase start, which starts that child's own architect when an operator stopped it. None of
-  them resumes a claim held for `cyber_policy`: the daemon's own are refused, and `legion claims
-  retry` starts its agent in a new session ([An issue is held](#an-issue-is-held)).
+  first phase start, which starts that child's own architect when an operator stopped it.
   A suspension that lands over a process the daemon had already found gone, as a fresh session
   over a dead role does, records the death in the runtime's words, not the suspension. The claim
   records it (the `ended_work` column of its row), and the first prompt the next process is sent
