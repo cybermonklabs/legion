@@ -106,8 +106,7 @@ var (
 
 // The refusals of a write of new text into a retired document, which retiredDocumentRefusal
 // answers: an issue's decisions document is refused as a new one is (decisionsAreNodes), and any
-// other DOCUMENT_RETIRED (documentRetiredRefusal). The comment routes that answer them list them on
-// their own rows, rather than through a family that other routes take too.
+// other DOCUMENT_RETIRED (documentRetiredRefusal).
 var (
 	retiredDocumentWriteRefusal = apicode.Refusal{Condition: apicode.DocumentIsRetired, Code: apicode.DocumentRetired}
 	retiredDecisionsRefusal     = apicode.Refusal{Condition: apicode.IssueDecisionsDocumentIsRetired, Code: apicode.DecisionsAreNodes}
