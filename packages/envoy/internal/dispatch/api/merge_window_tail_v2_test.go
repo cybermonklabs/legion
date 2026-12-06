@@ -16,11 +16,11 @@ import (
 
 // TestTheV2MergeWindowTailAnswersAsTheV1RouteAnswers: GET
 // /api/v2/repositories/{owner}/{repo}/merge-window-tail answers what GET
-// /api/v1/merge-window/repos/{owner}/{name}/tail answers, from the one core both call (R16 of
-// dispatch://INFRA-6278/spec). The window's facts are seeded for two repositories it serves, each a
-// complete read of the repository and a read of its queue, one entry being built and two behind
-// it, both read at the database's now, inside the window's bounds; the server's clock is held, so
-// two reads of one plan name one made_at.
+// /api/v1/merge-window/repos/{owner}/{name}/tail answers, from the one core both call. The
+// window's facts are seeded for two repositories it serves, each a complete read of the repository
+// and a read of its queue, one entry being built and two behind it, both read at the database's
+// now, inside the window's bounds; the server's clock is held, so two reads of one plan name one
+// made_at.
 //
 //   - A repository over its cap of 2 answers 200 on both versions with the same bytes, a plan that
 //     removes the queue's tail; its owner and name in upper case answer those bytes too, since the
