@@ -4,7 +4,7 @@ import { ASSIGNEE_TRIGGER_SELECTOR } from "../issue/AssigneeControl";
 import { ISSUE_SIDEBAR_SELECTOR } from "../issue/IssueSidebar";
 import { PRIORITY_TRIGGER_SELECTOR } from "../issue/PriorityControl";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
-import { useKeymap } from "../shell/keymap";
+import { type KeyBinding, useKeymap } from "../shell/keymap";
 import { ACTION_WORDS, CHIP_ACTIONS, chipBox } from "./approval-chip-box";
 import { EDIT_TITLE_BUTTON } from "./IssueTitleRow";
 import { focusedRowOptions } from "./row-options";
@@ -125,6 +125,22 @@ function focusedPicker(): HTMLElement | null {
   return picker && usableControl(active) ? active : null;
 }
 
+/** The digits `0` to `3`, which set the issue's priority through `priorityWrite`, the one write
+ *  the priority's picker and the palette's Set priority rows use, offered while `when` holds. A
+ *  digit writes the issue's priority and moves nobody's focus or place. The new header's keys
+ *  and today's issue page bind it, each offering it where that page lets the digits be the
+ *  priority's (`digitsAreThePriority` here, `IssuePage.tsx`'s own rule there). */
+export function priorityDigits(priorityWrite: IssuePriorityWrite, when: () => boolean): KeyBinding {
+  return {
+    effect: "moves nothing",
+    id: "set-priority",
+    keys: ["0", "1", "2", "3"],
+    label: "Set priority P0–P3",
+    run: (event) => priorityWrite.submit(Number(event.key) as IssuePriority),
+    when,
+  };
+}
+
 /**
  * The header's keys: the ones today's header binds, each with its target on the new header (`s`
  * focuses the status and `p` the priority, `0` to `3` set the priority, `e` puts the caret in the
@@ -163,15 +179,11 @@ export function useHeaderKeys(priorityWrite: IssuePriorityWrite): void {
       run: () => headerControl(PRIORITY_TRIGGER_SELECTOR)?.focus(),
       when: () => headerControl(PRIORITY_TRIGGER_SELECTOR) !== null,
     },
-    {
-      // The digits write the issue's priority and move nobody's focus or place.
-      effect: "moves nothing",
-      id: "set-priority",
-      keys: ["0", "1", "2", "3"],
-      label: "Set priority P0–P3",
-      run: (event) => priorityWrite.submit(Number(event.key) as IssuePriority),
-      when: () => headerControl(PRIORITY_TRIGGER_SELECTOR) !== null && digitsAreThePriority(),
-    },
+    // The digits write the issue's priority and move nobody's focus or place.
+    priorityDigits(
+      priorityWrite,
+      () => headerControl(PRIORITY_TRIGGER_SELECTOR) !== null && digitsAreThePriority()
+    ),
     {
       // Edit title's click opens the editor, and a focus does not, so the key clicks it: a
       // button that already holds the focus - where Escape and Enter leave it - takes no new
