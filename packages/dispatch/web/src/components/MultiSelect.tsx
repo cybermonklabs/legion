@@ -157,7 +157,10 @@ interface SharedProps {
   readonly error?: string | null;
   /** Shown in place of the list when nothing is left to choose or nothing matches the search. A
    *  single pick shows it over its `onCreate` row too: that row takes the typed value as it is,
-   *  and the message says no option holds it. */
+   *  and the message says no option holds it. It stands above the listbox, never inside it: a
+   *  listbox owns only its options (WAI-ARIA's required owned elements), so while no option is
+   *  left the listbox is empty and the text box names the message as its description, as it
+   *  names `error`. */
   readonly emptyMessage: string;
   /** Whether opening moves the focus into the text box, as it does by default. A host that
    *  opens the list before its options have come passes `false`, and hands the focus in itself
@@ -331,6 +334,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         : `${controlPadding[size]} ${triggerClassName}`;
   const listboxId = `${id}-options`;
   const errorId = `${id}-error`;
+  const emptyId = `${id}-empty`;
   const nameId = `${id}-name`;
   const shownId = `${id}-shown`;
   const optionId = (value: string) => `${id}-option-${encodeURIComponent(value)}`;
@@ -673,7 +677,8 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // and the focus reaching a row, as a screen reader's cursor puts it there, which the panel
   // scrolls into the box's view (`AnchoredPanel`). Heard on the list's box in the capture phase,
   // before anything inside it can stop them, and passively, so no scroll waits on them.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `showOption` reads refs and the list's own id alone, so the open's copy shows the option as any later render's would; with it the effect would watch and listen anew at every render.
+  // `showOption` reads refs and the list's own id alone, so this effect keeps the same callback
+  // while open instead of replacing its observer and listeners after every render.
   useEffect(() => {
     const head = headRef.current;
     const box = head?.parentElement ?? null;
@@ -880,7 +885,11 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               aria-activedescendant={activeRow === undefined ? undefined : optionId(activeRow)}
               aria-autocomplete="list"
               aria-controls={listboxId}
-              aria-describedby={error === null ? undefined : errorId}
+              aria-describedby={
+                [showsEmpty ? emptyId : undefined, error === null ? undefined : errorId]
+                  .filter((part) => part !== undefined)
+                  .join(" ") || undefined
+              }
               aria-expanded="true"
               aria-invalid={searchInvalid || undefined}
               aria-label={searchLabel}
@@ -905,6 +914,14 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               value={query}
             />
           </div>
+          {showsEmpty ? (
+            <p
+              className={`px-3 py-2 text-sm ${tooltips ? textMutedOnSurface : ON_PAGE.empty}`}
+              id={emptyId}
+            >
+              {emptyMessage}
+            </p>
+          ) : null}
           <div
             aria-label={`${label} options`}
             aria-multiselectable={single ? undefined : "true"}
@@ -959,11 +976,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                 </button>
               );
             })}
-            {showsEmpty ? (
-              <p className={`px-3 py-2 text-sm ${tooltips ? textMutedOnSurface : ON_PAGE.empty}`}>
-                {emptyMessage}
-              </p>
-            ) : null}
             {createValue === undefined ? null : (
               <button
                 aria-selected="false"

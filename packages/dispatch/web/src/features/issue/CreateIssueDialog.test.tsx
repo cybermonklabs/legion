@@ -405,7 +405,7 @@ test("the Create issue dialog's Project list says its projects are loading, then
     const trigger = await screen.findByRole("button", { name: pickNamed("Project") });
     await view.user.click(trigger);
     const panel = panelOf(trigger);
-    expect(within(panel).getByRole("listbox")).toHaveTextContent("Loading projects…");
+    expect(within(panel).getByText("Loading projects…")).toBeTruthy();
     expect(within(panel).queryByText("No projects yet")).toBeNull();
 
     await act(async () => {

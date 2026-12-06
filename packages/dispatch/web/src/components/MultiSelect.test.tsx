@@ -1593,11 +1593,18 @@ test("the empty message is shown only when the search leaves no option, includin
     await user.paste("nob");
     expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(["Nobody"]);
     expect(screen.queryByText("Nothing here.")).toBeNull();
+    expect(search).not.toHaveAccessibleDescription();
 
     await user.clear(search);
     await user.paste("xyz");
     expect(screen.queryAllByRole("option")).toHaveLength(0);
     expect(screen.getByText("Nothing here.")).toBeInTheDocument();
+    // The message stands beside the listbox, which owns only options, and the text box names it
+    // as its description.
+    expect(screen.getByRole("listbox", { name: "Epic options" })).not.toContainElement(
+      screen.getByText("Nothing here.")
+    );
+    expect(search).toHaveAccessibleDescription("Nothing here.");
   } finally {
     view.unmount();
   }

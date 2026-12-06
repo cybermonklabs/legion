@@ -250,7 +250,8 @@ function fieldOptions(
   return [...listed, ...chosen.filter((value) => !listed.includes(value))];
 }
 
-/** What the assignee control's trigger says, in the reader's own words. */
+/** What the assignee control's trigger says, in the reader's own words, and so what its
+ *  accessible name holds after "Filter by". */
 function assigneeTriggerText(selected: readonly string[], viewer: string): string {
   if (selected.length === 0) return "Assignee · everyone";
   if (isOwnList(selected, viewer)) return "Assignee · you";
@@ -2993,6 +2994,11 @@ function InboxBody({
       (row) => matchesOtherFields(row, "assignee"),
       viewer
     );
+    // The words the assignee trigger shows, made once for both its text and its name. The name
+    // is "Filter by" and those words, as each field's name above is "Filter by" and its label, so
+    // it holds what the trigger shows, and a speech-input reader can say the words they read to
+    // press it (WCAG 2.5.3, Label in Name).
+    const assigneeSummary = assigneeTriggerText(selection, viewer);
     return (
       <>
         {INBOX_FILTER_FIELDS.map((field) => {
@@ -3063,9 +3069,9 @@ function InboxBody({
           options={assigneeOptions}
           searchLabel="Search people"
           selected={selection}
-          triggerAriaLabel="Filter by assignee"
+          triggerAriaLabel={`Filter by ${assigneeSummary}`}
         >
-          {assigneeTriggerText(selection, viewer)}
+          {assigneeSummary}
         </MultiSelect>
       </>
     );

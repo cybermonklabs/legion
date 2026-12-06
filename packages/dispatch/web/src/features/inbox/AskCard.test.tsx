@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -247,9 +248,16 @@ test("a read of the thread asked before the card's seed does not put back the as
 
     // The card mounts from an Inbox read that answered after that read was asked: the ask is
     // answered there, and its answer changed once.
-    view.rerender(
-      page(<AskCard ask={answered} initialThread={thread(answered, [firstAnswer, secondAnswer])} />)
-    );
+    const held = holdNotifications();
+    try {
+      view.rerender(
+        page(
+          <AskCard ask={answered} initialThread={thread(answered, [firstAnswer, secondAnswer])} />
+        )
+      );
+    } finally {
+      held.tell();
+    }
     await waitFor(() => expect(history()).toBe("Show 1 earlier answer"));
 
     // The older read answers the ask as it stood when it was asked.

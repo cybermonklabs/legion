@@ -345,7 +345,6 @@ export function MentionField({
   // A box in a host's look grows with what is typed and shrinks back once a send or a discard
   // empties it, so it is measured whenever the draft changes, the host's own writes included,
   // rather than on the reader's input alone; past `LOOK_LINE_MAX` it scrolls inside itself.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the body is the trigger; the box is read as it stands
   useLayoutEffect(() => {
     const node = element.current;
     if (look === undefined || node === null) return;
