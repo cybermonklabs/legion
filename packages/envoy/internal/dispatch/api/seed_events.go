@@ -87,9 +87,10 @@ func SeedArtifactCreatedPayload(ctx context.Context, tx pgx.Tx, id string, chang
 
 // SeedAskAnsweredPayload is the payload of the ask.answered event of a first answer of ask, as
 // the answer route builds it (answerTransition): the ask as the answer left it, with the reference
-// changes its parts moved, and no answer it replaced.
-func SeedAskAnsweredPayload(ask model.Ask, changes model.ReferenceChanges) any {
-	return answerTransition(model.Actor{}, nil, nil, answerOptions{}).Payload(model.NewAskEventPayload(ask, changes))
+// changes its parts moved, no answer it replaced, and scope, the ask's question map document
+// (model.AskEventPayload.ScopeArtifactID).
+func SeedAskAnsweredPayload(ask model.Ask, changes model.ReferenceChanges, scope string) any {
+	return answerTransition(model.Actor{}, nil, nil, answerOptions{}).Payload(model.NewAskEventPayload(ask, changes, scope))
 }
 
 // seededIssue is the issue key as tx holds it, read as every route reads an issue (loadIssue,

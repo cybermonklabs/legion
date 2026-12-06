@@ -568,7 +568,15 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 		if _, err := refs.WriteItemWindows(ctx, w.tx, refs.ItemAsk, id); err != nil {
 			return fmt.Errorf("write the windows of ask %s: %w", ask.ID, err)
 		}
-		payload, err := json.Marshal(model.NewAskEventPayload(opening, model.ReferenceChanges{}))
+		// The ask's question map document, which every ask event a route writes names
+		// (model.AskEventPayload.ScopeArtifactID): its own document, else its issue's primary one,
+		// read as the create route reads it (refs.IssueSpec, refs.AskScopeOf).
+		var spec string
+		if err := w.tx.QueryRow(ctx, `select coalesce(`+refs.IssueSpec(`$1::text`)+`, '')`, where.issue).Scan(&spec); err != nil {
+			return fmt.Errorf("the question map document of ask %s: %w", ask.ID, err)
+		}
+		scope := refs.AskScopeOf(opening, spec)
+		payload, err := json.Marshal(model.NewAskEventPayload(opening, model.ReferenceChanges{}, scope))
 		if err != nil {
 			return err
 		}
@@ -580,7 +588,7 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 		}
 		// An answered ask was answered by its person, through the answer route, whose event
 		// carries the ask as the answer left it.
-		answered, err := json.Marshal(api.SeedAskAnsweredPayload(stored, model.ReferenceChanges{}))
+		answered, err := json.Marshal(api.SeedAskAnsweredPayload(stored, model.ReferenceChanges{}, scope))
 		if err != nil {
 			return err
 		}

@@ -357,6 +357,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		GoingRuns:              opts.GoingRuns,
 		GoingRunEvents:         opts.GoingRunEvents,
 		WouldDeliver:           outbox.WouldDeliver,
+		QuestionMapETagKeys:    opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
 		DashboardAssets:        dashboardAssets,
 		ParentStatusRule:       opts.ParentStatusRule,
 	})
