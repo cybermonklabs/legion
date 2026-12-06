@@ -8,8 +8,8 @@ or its step rests on. In the text here, "the sweep" is that workflow's one job, 
 
 ## When the sweep runs
 
-The sweep brings to the bucket each upload of a ci.yaml run that did not succeed, while GitHub keeps
-that run's artifacts, so a failure record an outage of the bucket held back reaches it with no act
+The sweep brings to the bucket each upload of a ci.yaml run that did not succeed, while that run's
+results artifacts last, so a failure record an outage of the bucket held back reaches it with no act
 of a person. It runs on a schedule every 10 minutes, and by hand with `workflow_dispatch`, from
 main. GitHub runs a schedule at most every 5 minutes and can start one late or drop one; the program
 prints the time it started, so the delay is measured, and a dropped run moves the recovery to the
@@ -66,16 +66,20 @@ names no run and attempt, which stays red until a person deletes that run (above
 It brings a source while that attempt keeps an unexpired `bazel-results-*` artifact, since the
 upload writes the failure records from the results alone; it prints the state of the attempt's
 `bazel-cache-*` artifacts beside it, and that state decides nothing, so a missing or expired cache
-payload never keeps a failure record from the bucket. Both artifacts are kept 30 days, which bounds
-how long a source can be brought; the sweep abandons no source while its results last, and a source
-whose results have expired is printed and left.
+payload never keeps a failure record from the bucket. The `bazel-results-*` artifacts are kept 90
+days and the `bazel-cache-*` artifacts 30, so the results alone bound how long a source can be
+brought; the sweep abandons no source while its results last, and a source whose results have
+expired is printed and left.
 
 GitHub lists at most 1,000 runs for one query that filters by status, event, branch or creation
 time, and says nothing of the rest. The program reads every list in windows of creation time, and
 halves a window that holds 1,000 runs or more, so no failure and no success falls past the cap. The
-lookback is 90 days, and every sweep reads each failed source in it until an upload of it succeeds,
-which for some never comes: a source older than the artifacts' 30 days costs three reads a sweep,
-its run, its attempt and its artifact list, and prints that they expired; a source the upload
+lookback is 90 days, counted from each failed upload's creation, and every sweep reads each failed
+source in it until an upload of it succeeds, which for some never comes. A failed upload can start
+long after its source ran, when the sweep or a person dispatched it, so a source's results can
+expire while a failed upload of it is still in the lookback. Until its latest failed upload leaves
+the lookback, such a source costs three reads a sweep, its run, its attempt and its artifact list,
+and the program prints that its results expired; a source the upload
 refuses whole costs one read of its run, or two with its attempt, every sweep for the whole 90
 days. It looks for a later success among the upload's `workflow_dispatch` runs alone: the run
 `workflow_run` starts is each attempt's first upload, so a success after a failure of the same

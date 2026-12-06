@@ -101,7 +101,7 @@ The program records every request it sends the bucket, each try included, where 
 The reading of the cache's cost after the cut-over (`bazel-replay costs`) sums these records of every job that reached the bucket, the upload jobs among them.
 A record names the object's key and never the bucket, and keeps no header value but those that say what a write stored: its tags and tagging directive, its copy's source and its decoded length, so the public artifact names no private name and holds no credential.
 
-The program writes the record into `s3-requests/bazel-cache-upload.jsonl` under the job's results directory, and the job keeps that directory as its results artifact, `cache-upload-results-<run>-<attempt>-<upload attempt>`, for 30 days, as long as the run's own results artifacts.
+The program writes the record into `s3-requests/bazel-cache-upload.jsonl` under the job's results directory, and the job keeps that directory as its results artifact, `cache-upload-results-<run>-<attempt>-<upload attempt>`, for 30 days.
 The name holds the upload run's own attempt beside the uploaded run's, so a re-run of the upload keeps the first try's record beside its own.
 The step runs after a failed upload too, since the requests of a failed upload were sent, and cost, all the same.
 An upload that stops before it opens the bucket leaves no record and keeps no artifact: one that stops at the run, its attempt, its compare with main or its artifact list (a fork's run, a run or attempt it refuses, a compare GitHub did not answer, an attempt with no invocation artifacts), and one that finds no AWS credentials.
