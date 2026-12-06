@@ -1092,7 +1092,7 @@ func (m *Machine) dropUnowedTake(ctx context.Context, p *Delivery, drop taskDrop
 	case dropRetroWakeTaken:
 		m.log.Info("supervise: the tree takes this retro's wake no more; it is dropped rather than taken",
 			"task", p.Number, "delivery", p.ID, "issue", m.claim.Issue)
-	case dropRetroClosed:
+	case dropRetroTaskLeft:
 		m.log.Info("supervise: this task's retro is no longer open; it is dropped rather than taken",
 			"task", p.Number, "delivery", p.ID, "issue", m.claim.Issue, "run", p.RetroRun)
 	case dropPhaseLeft:
