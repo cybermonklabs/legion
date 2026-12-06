@@ -551,6 +551,9 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.collisionsOn: delete from table":    {},
 	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.ownerWrite: update table":           {},
 	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.ownerCollisions: delete from table": {},
+	// The advance of a boot fill's cursor and done flag (cursorFill.batch) over its own progress
+	// row: priority_members_fill or issue_resolved_fill, neither of them projected.
+	"packages/envoy/internal/dispatch/store/cursor_fill.go#store.*cursorFill.batch: update f.table": {},
 	// The apply of a rebuild's staged figures to the stored ones (evals.stagedWrites), which the
 	// paint merge (paintMergeStatements) and the batched flip (stagedRangeApplies,
 	// stagedDayApplies) run: it updates, inserts and deletes the rows of a staged-figure kind's
