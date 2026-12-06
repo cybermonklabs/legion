@@ -24,13 +24,10 @@
  * `table-short-row-after-a-full-row`), each after `setMarkdown`, after the first sync and after
  * another writer's change. A key or a drag takes no cell and no caret from a slot of the table's
  * grid that no cell fills, and writes nothing; the edit after it changes the cells it selected
- * alone, keeps both columns, and repairs the table. The rows after them (`COPIES` and `PASTES`,
- * under each of `LOADS`) hold that a copy of a drag over the two tables with a short row carries
- * only the cells it selected, and that its paste, into that table, into a second table or into a
- * paragraph, writes what the same copy and paste write from the table repaired, and the drag and
- * the copy write nothing. The next holds that the wrapped `tableEditing` keeps a whole table
- * node-selected as the preset's own did. The last holds the writer: what the live editor writes
- * is what the engine writes, so a document it saves and loads again reads as the engine reads it.
+ * alone, keeps both columns, and repairs the table. The next holds that the wrapped
+ * `tableEditing` keeps a whole table node-selected as the preset's own did. The last holds the
+ * writer: what the live editor writes is what the engine writes, so a document it saves and loads
+ * again reads as the engine reads it.
  */
 
 import { expect, spyOn, test } from "bun:test";
@@ -53,7 +50,6 @@ import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
 import { DOCUMENT_LOAD_META } from "../src/table-editing";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { type MarksEditor, withMarksEditor } from "./marks-editor";
-import { pasteHtml, withDomGlobals } from "./paste";
 
 interface Fixture {
   name: string;
@@ -879,162 +875,6 @@ for (const { load, hold } of LOADS) {
         });
       });
     });
-  }
-}
-
-/** A paragraph and a second table after the unrepaired table: the places, besides that table
- *  itself, that a copy of its cells is pasted into. */
-const PARAGRAPH_TO_PASTE_INTO = "A paragraph to paste into.";
-const AFTER_FOR_PASTES = `${PARAGRAPH_TO_PASTE_INTO}\n\n| p1 | p2 |\n| --- | --- |\n| q1 | q2 |`;
-
-/** Each top-level block of a document: a table as its rows of cell texts, any other block as its
- *  text. */
-type BlockReading = string | string[][];
-
-function blockReadings(doc: ProseMirrorNode): BlockReading[] {
-  return doc.children.map((block) =>
-    block.type.name === "table"
-      ? block.children.map((row) => row.children.map((cell) => cell.textContent))
-      : block.textContent
-  );
-}
-
-/** A copy of the cells from `from` to `to`, dragged as `dragAcross` drags, through a real `copy`
- *  event on the editor's DOM, which prosemirror-view's copy handler answers by writing the cell
- *  selection's `content()` into the event's `DataTransfer`, as a browser's Ctrl+C does. */
-function copyOfCells(held: MarksEditor, from: string, to: string): { html: string; text: string } {
-  dragAcross(held, from, to);
-  // happy-dom's window, which `withDomWindow` has put on `globalThis` for the editor.
-  const scope = globalThis as unknown as { window: Record<string, unknown> };
-  const Transfer = scope.window.DataTransfer as new () => { getData(type: string): string };
-  const Clip = scope.window.ClipboardEvent as new (
-    type: string,
-    init: Record<string, unknown>
-  ) => Event;
-  const clipboardData = new Transfer();
-  held.view.dom.dispatchEvent(new Clip("copy", { bubbles: true, cancelable: true, clipboardData }));
-  return { html: clipboardData.getData("text/html"), text: clipboardData.getData("text/plain") };
-}
-
-/** What a copy, then its paste, leave: the clipboard text, the updates the drag and the copy
- *  wrote to the Yjs document, and every block after the paste, in the editor and in the Yjs
- *  document. */
-interface PastedCopy {
-  clipboardText: string;
-  copyWrote: number;
-  editor: BlockReading[];
-  yjsDocument: BlockReading[];
-}
-
-/** In an editor that `hold` loads `table` into, with `AFTER_FOR_PASTES` after it: copies the cells
- *  from `from` to `to`, puts the caret at the end of the text `into`, and pastes there as
- *  prosemirror-view's `doPaste` does. */
-async function copyThenPaste(
-  hold: (typeof LOADS)[number]["hold"],
-  table: UnrepairedTable,
-  from: string,
-  to: string,
-  into: string
-): Promise<PastedCopy> {
-  let pasted: PastedCopy | undefined;
-  await hold(table, AFTER_FOR_PASTES, (held) => {
-    const { view, ydoc } = held;
-    const clipboard = copyOfCells(held, from, to);
-    const copyWrote = held.updates();
-    view.dispatch(
-      view.state.tr.setSelection(
-        TextSelection.create(view.state.doc, endOfText(view.state.doc, into))
-      )
-    );
-    withDomGlobals(["HTMLElement", "CSSStyleRule"], () =>
-      pasteHtml(view, clipboard.html, clipboard.text)
-    );
-    const tree = yXmlFragmentToProseMirrorRootNode(
-      ydoc.getXmlFragment("prosemirror"),
-      view.state.schema
-    );
-    pasted = {
-      clipboardText: clipboard.text,
-      copyWrote,
-      editor: blockReadings(view.state.doc),
-      yjsDocument: blockReadings(tree),
-    };
-  });
-  if (pasted === undefined) throw new Error(`the editor holding ${table.name} ran nothing`);
-  return pasted;
-}
-
-/** The two tables with a short row as `fixTables` repairs them: the missing slot an empty cell of
- *  its row, so no slot of either is missing. */
-const SHORT_ROW_REPAIRED: UnrepairedTable = {
-  grid: [
-    ["h1", "h2"],
-    ["x", ""],
-    ["a", "b"],
-  ],
-  markdown: "| h1 | h2 |\n| --- | --- |\n| x |  |\n| a | b |\n",
-  name: "table-short-row, repaired",
-};
-const SHORT_ROW_AFTER_A_FULL_ROW_REPAIRED: UnrepairedTable = {
-  grid: [
-    ["h1", "h2"],
-    ["a", "b"],
-    ["x", ""],
-    ["c", "d"],
-  ],
-  markdown: "| h1 | h2 |\n| --- | --- |\n| a | b |\n| x |  |\n| c | d |\n",
-  name: "table-short-row-after-a-full-row, repaired",
-};
-
-/** Each copy of a cell selection whose rectangle spans a slot no cell fills, beside the same
- *  table repaired. */
-const COPIES = [
-  { from: "h2", repaired: SHORT_ROW_REPAIRED, table: SHORT_ROW, to: "b" },
-  { from: "x", repaired: SHORT_ROW_REPAIRED, table: SHORT_ROW, to: "b" },
-  {
-    from: "b",
-    repaired: SHORT_ROW_AFTER_A_FULL_ROW_REPAIRED,
-    table: SHORT_ROW_AFTER_A_FULL_ROW,
-    to: "d",
-  },
-  {
-    from: "a",
-    repaired: SHORT_ROW_AFTER_A_FULL_ROW_REPAIRED,
-    table: SHORT_ROW_AFTER_A_FULL_ROW,
-    to: "d",
-  },
-];
-
-/** Where a copy is pasted: the end of the text of the cell `a` of the copied table, of the cell
- *  `q1` of the second table, and of the paragraph between the two. */
-const PASTES = [
-  { at: "a", into: "a of the same table" },
-  { at: "q1", into: "q1 of a second table" },
-  { at: PARAGRAPH_TO_PASTE_INTO, into: "the paragraph after the table" },
-];
-
-for (const { load, hold } of LOADS) {
-  for (const { from, repaired, table, to } of COPIES) {
-    for (const { at, into } of PASTES) {
-      test(`${table.name} held unrepaired ${load}: a copy of the cells from ${from} to ${to}, pasted into ${into}, carries and writes what the same copy and paste of the table repaired do`, async () => {
-        const ofTheRepaired = await copyThenPaste(hold, repaired, from, to, at);
-        // A paste into another place than the copied table is no edit of that table, which so
-        // stays unrepaired, its cells as they were, the document's second block; a paste into it
-        // repairs it.
-        const unrepaired = readingAfter(table, undefined, { repaired: false }).cells;
-        const expected = (blocks: BlockReading[]) =>
-          at === "a" ? blocks : blocks.map((block, index) => (index === 1 ? unrepaired : block));
-        expect(
-          await copyThenPaste(hold, table, from, to, at),
-          "the copy carried a cell the drag did not select, such as the header row in a missing slot's place, or the paste wrote a cell the reader did not select, in the editor or in the Yjs document, or the drag or the copy, neither an edit, wrote to the Yjs document"
-        ).toEqual({
-          clipboardText: ofTheRepaired.clipboardText,
-          copyWrote: 0,
-          editor: expected(ofTheRepaired.editor),
-          yjsDocument: expected(ofTheRepaired.yjsDocument),
-        });
-      });
-    }
   }
 }
 

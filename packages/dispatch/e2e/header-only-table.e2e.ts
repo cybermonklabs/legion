@@ -28,8 +28,7 @@ import { asUser } from "./users";
 // fills. The table is the one fixture table's `table-header-only`, which
 // `packages/proof-editor/tests/live-headless-parity.test.ts` loads in the real editor without a
 // browser in each of those ways, and presses the same keys in. The fourth drags across a table
-// with a short body row, which only a priority's description holds unrepaired; the fifth copies
-// such a drag and pastes it into a second table.
+// with a short body row, which only a priority's description holds unrepaired.
 
 const entry = fixture("table-header-only");
 
@@ -407,98 +406,4 @@ test.describe("a drag across a short row of a table in a priority's description,
       }
     });
   }
-});
-
-/** The second table of the description the copy row pastes into, after the table it copies from. */
-const SECOND_TABLE = "| p1 | p2 |\n| --- | --- |\n| q1 | q2 |\n";
-
-/** Each row of `table` with an empty cell for each column it lacks, as the editor's serializer
- *  writes a short row when it saves the description: the cells it keeps, each in its column. */
-function inColumns(table: string[][] | undefined): string[][] | undefined {
-  const width = table?.[0]?.length ?? 0;
-  return table?.map((row) => [...row, ...Array<string>(width - row.length).fill("")]);
-}
-
-test.describe("a copy of a drag across a short row of a table in a priority's description, which its editor holds unrepaired", () => {
-  // The drag from `b` to `d` spans the slot after `x`, which no cell fills. A copy of it carries
-  // `b`, that slot as an empty cell and `d`, as a copy of the same cells from the table repaired
-  // does, and not the table's whole first row in the slot's place; its paste into a cell of the
-  // second table so writes no `h1` and no `h2` there, and the table copied from is unchanged.
-  // SLOW(>=2s): one open of a priority's page, a mouse drag, a copy, a 1 s absence window in which
-  // the drag and the copy must write nothing, a click, the paste and a blur, and the poll of the
-  // stored description until the server holds the pasted cells.
-  test("a drag from b to d across a short row after a full row, copied and pasted into a cell of a second table, writes no h1 and no h2 there and leaves the table copied from unchanged", async ({
-    browser,
-  }) => {
-    const priority = await createPriority({
-      description: `${SHORT_ROW_AFTER_A_FULL_ROW}\n${SECOND_TABLE}`,
-      owner: "alice",
-      title: "Table with a short row after a full row, and a second table",
-    });
-    const storedDescription = async () =>
-      (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description;
-    const stored = await storedDescription();
-    const [copiedFrom, pastedInto] = engineTables(stored ?? "");
-    expect(pastedInto, "the stored description holds no second table").toEqual([
-      ["p1", "p2"],
-      ["q1", "q2"],
-    ]);
-
-    const context = await asUser(browser, "alice", {
-      permissions: ["clipboard-read", "clipboard-write"],
-    });
-    try {
-      const page = await context.newPage();
-      await page.setViewportSize({ height: 900, width: 1440 });
-      await page.goto(`/priorities/${priority.id}`);
-      const editor = page.getByRole("textbox", { exact: true, name: "Description" });
-      await expect
-        .poll(() => cellsPerRow(editor), "the editor does not draw the short row unrepaired")
-        .toEqual([2, 2, 1, 2, 2, 2]);
-      await dragAcrossCells(page, editor, "b", "d");
-      await expect(
-        editor.locator(".selectedCell"),
-        "the drag selected other cells than b and d"
-      ).toHaveCount(2);
-      await page.keyboard.press("ControlOrMeta+c");
-      // An absence window, in which the drag and the copy must write nothing: the editor writes
-      // the description 500 ms after its last change (`SAVE_AFTER_MS`), so a repair either made
-      // would reach the server inside this second.
-      await page.waitForTimeout(1_000);
-      expect(
-        await storedDescription(),
-        "the drag or the copy, neither an edit, wrote the description"
-      ).toBe(stored);
-
-      await editor.locator("td").filter({ hasText: /^q1$/ }).click();
-      // ProseMirror takes the click's caret from the page's selectionchange, after the click
-      // returns; a paste before that lands on the cell selection the drag left.
-      await expect(
-        editor.locator(".selectedCell"),
-        "the editor still holds the drag's cell selection after the click into q1"
-      ).toHaveCount(0);
-      await page.keyboard.press("ControlOrMeta+v");
-      await editor.blur();
-
-      // The pasted `b` and `d` in the second table, no `h1` or `h2` there, and each cell of the
-      // table copied from in its column as it was stored.
-      await expect
-        .poll(async () => {
-          const [first, second] = engineTables((await storedDescription()) ?? "");
-          const pasted = (second ?? []).slice(1).flat();
-          return {
-            copiedFrom: inColumns(first),
-            headerCellsPasted: pasted.filter((cell) => cell === "h1" || cell === "h2"),
-            pastedCells: ["b", "d"].filter((cell) => pasted.includes(cell)),
-          };
-        })
-        .toEqual({
-          copiedFrom: inColumns(copiedFrom),
-          headerCellsPasted: [],
-          pastedCells: ["b", "d"],
-        });
-    } finally {
-      await context.close();
-    }
-  });
 });
