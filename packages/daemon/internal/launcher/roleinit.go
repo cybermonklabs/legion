@@ -94,31 +94,31 @@ type RoleCover struct {
 // is a directory neither command can be given.
 var roleCoverFlags = []struct {
 	flag, what, usage string
-	def               func() string
+	def               string
 	at                func(*RoleCover) *string
 }{
 	{
 		flag: "roles-dir", what: "roles directory",
 		usage: "the container-level per-slot root: each slot's launcher token, gh bundle and private, state and agent-secrets directories under <dir>/<slot>, a slot being named for the agent that runs in it",
-		def:   func() string { return "" },
+		def:   "",
 		at:    func(c *RoleCover) *string { return &c.RolesDir },
 	},
 	{
 		flag: "home", what: "home",
 		usage: "the home directory a role's own layer covers, and which the deleter covers before it removes anything",
-		def:   func() string { return Home },
+		def:   Home,
 		at:    func(c *RoleCover) *string { return &c.Home },
 	},
 	{
 		flag: "home-mounts", what: "home mounts directory",
 		usage: "where the container mounts every volume that belongs under the home, at the same relative path",
-		def:   func() string { return HomeMountsDir },
+		def:   HomeMountsDir,
 		at:    func(c *RoleCover) *string { return &c.HomeMounts },
 	},
 	{
 		flag: "fixed-root", what: "fixed root",
 		usage: "the root the role's own directories are bound back under",
-		def:   func() string { return FixedRoot },
+		def:   FixedRoot,
 		at:    func(c *RoleCover) *string { return &c.FixedRoot },
 	},
 }
@@ -136,7 +136,7 @@ type CoverFlagSet interface {
 func RoleCoverFlags(flags CoverFlagSet) func() RoleCover {
 	var cover RoleCover
 	for _, named := range roleCoverFlags {
-		flags.StringVar(named.at(&cover), named.flag, named.def(), named.usage)
+		flags.StringVar(named.at(&cover), named.flag, named.def, named.usage)
 	}
 	return func() RoleCover { return cover }
 }

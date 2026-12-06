@@ -28,7 +28,7 @@ func TestADaemonBootsAndServesForAProjectWithNoRepository(t *testing.T) {
 		natsURL := testnats.URL(t)
 		baseURL, token := startScratchDispatchWithNATS(t, natsURL)
 		cfg := workflowConfigWithDSN(t, natsURL, blockersDatabase(t))
-		// Dispatch takes a project key of at most ten characters; workflowConfig's is longer.
+		// Dispatch takes a project key of at most ten characters; this test uses its own prefix.
 		cfg.Project = "N" + randomSuffix(t)[:9]
 		cfg.Projects = map[string]config.Project{cfg.Project: {}}
 		cfg.DispatchURL = baseURL

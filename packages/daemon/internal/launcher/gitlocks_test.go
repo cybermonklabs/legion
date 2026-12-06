@@ -906,7 +906,7 @@ func TestTheSweepStopsWithTheContainerContextBeforeRunReturns(t *testing.T) {
 	// it or not, and a Run that does not wait for its sweep passes that row. This row ends Run
 	// while a pass of its sweep is inside a removal, held there through the removal the row sets on
 	// its launcher (gitLockConfig.remove), the one place a pass can be held (the second row of
-	// TestTheFirstPassRunsBeforeTheBundleRestore). A Run that waits for its sweep cannot return
+	// TestTheFirstPassRunsBeforeTheFirstRoleStarts). A Run that waits for its sweep cannot return
 	// while that pass is held, however loaded the machine is; a Run that does not wait returns
 	// once its other waits are done.
 	//

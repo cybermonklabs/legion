@@ -8,8 +8,6 @@ import (
 	"os/exec"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -27,14 +25,14 @@ var dispatchPrepared chan struct{}
 
 // DispatchDatabase is a database of t's own on LEGION_TEST_PG_DSN's server, a clone of the Dispatch
 // template dropped when t ends, as the plain URL a child process reads: cmd/dispatch's store.Open
-// refuses a URL that sets pool_max_conns (plainURL). A Dispatch server started on it finds every
+// refuses a URL that sets pool_max_conns (testdb.DatabaseURL). A Dispatch server started on it finds every
 // migration applied. It skips t where LEGION_TEST_PG_DSN is unset.
 func DispatchDatabase(t testing.TB) string {
 	t.Helper()
 	if !shared.main {
 		t.Fatal("testbuild.DispatchDatabase needs the package's TestMain to run the package's tests inside testbuild.Main")
 	}
-	plain, err := plainURL(dispatchTemplate.Clone(t, "dispatch_scratch_test"))
+	plain, err := testdb.DatabaseURL(dispatchTemplate.Clone(t, "dispatch_scratch_test"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +47,7 @@ func migrateDispatchTemplate(ctx context.Context, templateURL string) error {
 	if err != nil {
 		return err
 	}
-	plain, err := plainURL(templateURL)
+	plain, err := testdb.DatabaseURL(templateURL, "")
 	if err != nil {
 		return err
 	}
@@ -112,17 +110,4 @@ func MigrateDispatchDatabase(ctx context.Context, binary, plainURL string) error
 		return fmt.Errorf("migrate Dispatch's database (dispatch backfill-block-ids): %v\n%s", err, output)
 	}
 	return nil
-}
-
-// plainURL is dsn, a URL testdb made for a pgx pool (a Template's clone, or the template itself),
-// with every pgxpool key of its query taken out: the URL a child process reads, since
-// cmd/dispatch's store.Open refuses one that sets pool_max_conns. testdb.DatabaseURL makes the
-// rewrite, with its one list of those keys and its check that pgx reads the rewrite as the same
-// server, login and database; neither refusal prints dsn, which holds the login's password.
-func plainURL(dsn string) (string, error) {
-	config, err := pgconn.ParseConfig(dsn)
-	if err != nil {
-		return "", errors.New("read the database a pool's URL names: pgx does not parse the URL")
-	}
-	return testdb.DatabaseURL(dsn, config.Database)
 }

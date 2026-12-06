@@ -83,7 +83,7 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	baseURL := scratch.base
 
 	cfg := workflowConfigWithDSN(t, natsURL, blockersDatabase(t))
-	// Dispatch takes a project key of at most ten characters; workflowConfig's is longer.
+	// Dispatch takes a project key of at most ten characters; this test uses its own prefix.
 	suffix := randomSuffix(t)[:9]
 	cfg.Project = "S" + suffix
 	other := "F" + suffix

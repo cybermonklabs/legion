@@ -339,7 +339,7 @@ func newControllerSandboxRig(t *testing.T, first controllerSandboxSetting) *cont
 	streamSocket, streamPort := heldSocket(t)
 	cfg.WorkerStreamPort = streamPort
 	cfg.ProbeInterval = time.Second
-	cfg.Runtime = kubernetesConfig(t, kube.url).Runtime
+	cfg.Runtime = kubernetesConfigWithDSN(t, kube.url, cfg.PostgresDSN).Runtime
 	k := cfg.Runtime.Kubernetes
 	k.Scheduling = controllerSandboxScheduling()
 	k.Sandbox = first.sandbox

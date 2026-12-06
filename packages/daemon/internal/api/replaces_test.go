@@ -243,9 +243,7 @@ func TestTheOperatorsControllerIsAnsweredNoReplaces(t *testing.T) {
 // replacedSession hands the registering session the session the claim left behind only where that
 // session was the claim's own agent's. A session another agent held before this start is left as
 // its own (AbandonedSession.OfAnotherAgent): the agent registering is new on its step, and the
-// earlier agent's unread direct and targeted messages are not its own to take. It calls no
-// t.Parallel: the package's tests run one at a time, so its test files write the files they run
-// without the fork lock (testexec.Unguarded).
+// earlier agent's unread direct and targeted messages are not its own to take.
 func TestReplacedSessionLeavesAnotherAgentsSessionUnhanded(t *testing.T) {
 	t.Parallel()
 	const left = "ses_before"

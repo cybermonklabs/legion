@@ -129,50 +129,35 @@ func ladders(w *workflowRuntime) (running, waiting int) {
 // of each ladder it knows ran: a ladder that has returned reads GitHub no more, which is what a
 // wait of the ladders' longest span after their end stood for.
 type ladderEnds struct {
-	mu      sync.Mutex
-	counts  map[string]int
-	waiters []ladderWaiter
-}
-
-// ladderWaiter is a channel ended answered, closed once key's ladders have returned n times.
-type ladderWaiter struct {
-	key  string
-	n    int
-	done chan struct{}
+	mu sync.Mutex
+	by map[string]*passCount
 }
 
 // watchLadders has w's ladders report each return to the ladderEnds it answers. A test calls it
 // before w's reader runs, which is what orders the hook's write before every ladder's read of it.
 func watchLadders(w *workflowRuntime) *ladderEnds {
-	ends := &ladderEnds{counts: map[string]int{}}
+	ends := &ladderEnds{}
 	w.ladderEnded = ends.end
 	return ends
 }
 
-func (e *ladderEnds) end(key string) {
+func (e *ladderEnds) of(key string) *passCount {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.counts[key]++
-	e.waiters = slices.DeleteFunc(e.waiters, func(waiter ladderWaiter) bool {
-		if waiter.key != key || e.counts[key] < waiter.n {
-			return false
-		}
-		close(waiter.done)
-		return true
-	})
+	if e.by == nil {
+		e.by = map[string]*passCount{}
+	}
+	if e.by[key] == nil {
+		e.by[key] = &passCount{}
+	}
+	return e.by[key]
 }
+
+func (e *ladderEnds) end(key string) { e.of(key).pass() }
 
 // ended is a channel closed once key's ladders have returned n times in all.
 func (e *ladderEnds) ended(key string, n int) <-chan struct{} {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	done := make(chan struct{})
-	if e.counts[key] >= n {
-		close(done)
-		return done
-	}
-	e.waiters = append(e.waiters, ladderWaiter{key: key, n: n, done: done})
-	return done
+	return e.of(key).reached(n)
 }
 
 // mainOfWidgets is the key of the batch of acme/widgets' base main (baseReadKey).

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -169,12 +170,8 @@ func (s *Template) dropTemplate(ctx context.Context) error {
 			if !creating {
 				break
 			}
-			timer := time.NewTimer(250 * time.Millisecond)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return fmt.Errorf("wait for the template's creating session to exit: %w", ctx.Err())
-			case <-timer.C:
+			if err := backoff.Sleep(ctx, 250*time.Millisecond); err != nil {
+				return fmt.Errorf("wait for the template's creating session to exit: %w", err)
 			}
 		}
 	}

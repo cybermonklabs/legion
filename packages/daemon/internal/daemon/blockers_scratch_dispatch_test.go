@@ -80,7 +80,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	baseURL, token := startScratchDispatchWithNATS(t, natsURL)
 
 	cfg := workflowConfigWithDSN(t, natsURL, blockersDatabase(t))
-	// Dispatch takes a project key of at most ten characters; workflowConfig's is longer.
+	// Dispatch takes a project key of at most ten characters; this test uses its own prefix.
 	cfg.Project = "B" + randomSuffix(t)[:9]
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	// The cap counts the issues the daemon has started, not the trees (dispatch://INFRA-980), and

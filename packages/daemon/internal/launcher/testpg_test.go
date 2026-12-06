@@ -179,9 +179,7 @@ func TestATestDatabaseThatCannotStartOnlyLogs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(filepath.Dir(calls), "exit"), []byte("1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// The log is read here while the script's output is still being copied into it: cmd.Wait
-	// returns at WaitDelay with that copy goroutine still running, so the buffer the roleLog
-	// writes through must be one that holds its own lock against this read.
+	// Keep the service's log synchronized with the reads below until cleanup stops it.
 	log := &lockedBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := serveTestPG(ctx, Config{RolesDir: t.TempDir(), TestPostgres: true, testPG: testPGConfig{program: program, interval: time.Hour}},

@@ -1352,9 +1352,10 @@ func (s *keptPoolSlot) open(t *testing.T) *store.Pool {
 
 // giveBack ends the seed's hold: it closes run, the run the seed built on the slot (keptRun.close),
 // waits until no session of it is left on the database, puts the database back as the template
-// left it (keptSlotReset) and hands the slot to the next seed. It is the seed's last statement, so
-// what the run held is shut by its own close, never by a cleanup that would run once another seed
-// had the database. A seed that failed gives nothing back, and its cleanup discards the slot.
+// left it (keptSlotReset) and hands the slot to the next seed. The caller must not use the run's
+// database resources afterwards; its in-memory results remain readable. Those resources are shut
+// by the run's own close, never by a cleanup that would run once another seed had the database.
+// A seed that failed gives nothing back, and its cleanup discards the slot.
 func (s *keptPoolSlot) giveBack(t *testing.T, run *keptRun) {
 	t.Helper()
 	run.close()
