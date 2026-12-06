@@ -785,6 +785,65 @@
         "x-test-hook": true
       }
     },
+    "/api/v2/_test/projects/{key}/visibility": {
+      "post": {
+        "description": "Test hook: {visibility: public or private} changes the project's stored visibility and appends its project.access_changed event in one transaction. Every process reads the committed change. Answers the project's access after the change.",
+        "operationId": "postApiV2TestProjectsByKeyVisibility",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectVisibilityTestInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectAccess"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "project"
+      }
+    },
     "/api/v2/_test/settings/new-issue": {
       "post": {
         "description": "Test hook: {label, session} replaces, on the process the call lands on, the new-issue label and session GET /api/v1/settings/new-issue answers from its environment; an empty value is none.",
@@ -9408,7 +9467,7 @@
     },
     "/api/v2/issues": {
       "get": {
-        "description": "List the issues, filtered. project=\u003ckey\u003e, repeatable, keeps those projects' issues, with no default project; GET /api/v2/projects/{key}/issues lists one project's. ref=\u003cKEY or owner/repo#n\u003e keeps the issue a key names, or the issues linked to that GitHub issue or pull request (an issue imported from it, or one a link names), none where nothing is; any other ref is 400 INVALID_ISSUE_REF. status=, repeatable, keeps the issues standing in any of those statuses (a blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no issue); parent=\u003ckey\u003e an issue's children; label=, repeatable, the issues carrying every label named; priority=, repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve none; advances=, repeatable, a priority id, none for the work that advances no live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the issues the advances values answer, those whose own row names a priority a value matches and no issue above them carries it, so a child that only inherits a priority or restates one an issue above it carries is left out and none keeps nothing, and without an advances value it filters nothing (advances=any\u0026own=true over backlog and icebox is the second fault of GET /api/v2/priorities); open=true the open issues; updated_from and updated_to window updated_at, and closed_from and closed_to closed_at, RFC3339, each from inclusive and to exclusive, so an open issue matches no closed window (a closed_to at or before closed_from is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. Each is one row: its own fields (priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included), its route's reach (route_status, route_holder, route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress {tasks, children}, tasks and children each null when it has none. limit 1 to 250 (default 50) and offset; total counting every issue the filters match.",
+        "description": "List the issues, filtered. project=\u003ckey\u003e, repeatable, keeps those projects' issues, with no default project; GET /api/v2/projects/{key}/issues lists one project's. ref=\u003cKEY or owner/repo#n\u003e keeps the issue a key names, or the issues linked to that GitHub issue or pull request (an issue imported from it, or one a link names), none where nothing is; any other ref is 400 INVALID_ISSUE_REF. Only issues of projects the reader may see are listed or counted. visible_projects names the sorted keys of every project the caller sees on every page, including a caller who sees every project; only the server's internal viewer answers null. assignee=, repeatable, keeps issues assigned to any named login (canonicalised), me for the caller's person (which needs the person scope, as pinned=true does), or none for no assignee; without_label=, repeatable, keeps issues carrying none of those labels, case-folded by the same rule as label=. status=, repeatable, keeps the issues standing in any of those statuses (a blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no issue); parent=\u003ckey\u003e an issue's children; label=, repeatable, the issues carrying every label named; priority=, repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve none; advances=, repeatable, a priority id, none for the work that advances no live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the issues the advances values answer, those whose own row names a priority a value matches and no issue above them carries it, so a child that only inherits a priority or restates one an issue above it carries is left out and none keeps nothing, and without an advances value it filters nothing (advances=any\u0026own=true over backlog and icebox is the second fault of GET /api/v2/priorities); open=true the open issues; updated_from and updated_to window updated_at, and closed_from and closed_to closed_at, RFC3339, each from inclusive and to exclusive, so an open issue matches no closed window (a closed_to at or before closed_from is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. Each is one row: its own fields (priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included), its route's reach (route_status, route_holder, route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress {tasks, children}, tasks and children each null when it has none. limit 1 to 250 (default 50) and offset; total counting every issue the filters match.",
         "operationId": "getApiV2Issues",
         "parameters": [
           {
@@ -9449,6 +9508,26 @@
           },
           {
             "name": "label",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "assignee",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "without_label",
             "in": "query",
             "schema": {
               "items": {
@@ -9592,7 +9671,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PageOfIssueSummary"
+                  "$ref": "#/components/schemas/IssueListPageV2"
                 }
               }
             }
@@ -9624,6 +9703,14 @@
             "in": "query",
             "name": "pinned",
             "value": "true",
+            "scopes": [
+              "person"
+            ]
+          },
+          {
+            "in": "query",
+            "name": "assignee",
+            "value": "me",
             "scopes": [
               "person"
             ]
@@ -20287,7 +20374,7 @@
     },
     "/api/v2/projects/{key}/issues": {
       "get": {
-        "description": "List one project's issues, filtered: the rows GET /api/v2/issues?project={key} answers for the same filters. status=, repeatable, keeps the issues standing in any of those statuses (a blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no issue); parent=\u003ckey\u003e an issue's children; label=, repeatable, the issues carrying every label named; priority=, repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve none; advances=, repeatable, a priority id, none for the work that advances no live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the issues the advances values answer, those whose own row names a priority a value matches and no issue above them carries it, so a child that only inherits a priority or restates one an issue above it carries is left out and none keeps nothing, and without an advances value it filters nothing (advances=any\u0026own=true over backlog and icebox is the second fault of GET /api/v2/priorities); open=true the open issues; updated_from and updated_to window updated_at, and closed_from and closed_to closed_at, RFC3339, each from inclusive and to exclusive, so an open issue matches no closed window (a closed_to at or before closed_from is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. Each is one row: its own fields (priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included), its route's reach (route_status, route_holder, route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress {tasks, children}, tasks and children each null when it has none. limit 1 to 250 (default 50) and offset; total counting every issue the filters match. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+        "description": "List one project's issues, filtered: the rows GET /api/v2/issues?project={key} answers for the same filters. Only issues of projects the reader may see are listed or counted. visible_projects names the sorted keys of every project the caller sees on every page, including a caller who sees every project; only the server's internal viewer answers null. assignee=, repeatable, keeps issues assigned to any named login (canonicalised), me for the caller's person (which needs the person scope, as pinned=true does), or none for no assignee; without_label=, repeatable, keeps issues carrying none of those labels, case-folded by the same rule as label=. status=, repeatable, keeps the issues standing in any of those statuses (a blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no issue); parent=\u003ckey\u003e an issue's children; label=, repeatable, the issues carrying every label named; priority=, repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve none; advances=, repeatable, a priority id, none for the work that advances no live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the issues the advances values answer, those whose own row names a priority a value matches and no issue above them carries it, so a child that only inherits a priority or restates one an issue above it carries is left out and none keeps nothing, and without an advances value it filters nothing (advances=any\u0026own=true over backlog and icebox is the second fault of GET /api/v2/priorities); open=true the open issues; updated_from and updated_to window updated_at, and closed_from and closed_to closed_at, RFC3339, each from inclusive and to exclusive, so an open issue matches no closed window (a closed_to at or before closed_from is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. Each is one row: its own fields (priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included), its route's reach (route_status, route_holder, route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress {tasks, children}, tasks and children each null when it has none. limit 1 to 250 (default 50) and offset; total counting every issue the filters match. 404 PROJECT_NOT_FOUND for a project that does not exist or that the reader may not see.",
         "operationId": "getApiV2ProjectsByKeyIssues",
         "parameters": [
           {
@@ -20336,6 +20423,26 @@
           },
           {
             "name": "label",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "assignee",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "without_label",
             "in": "query",
             "schema": {
               "items": {
@@ -20462,7 +20569,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PageOfIssueSummary"
+                  "$ref": "#/components/schemas/IssueListPageV2"
                 }
               }
             }
@@ -20494,6 +20601,14 @@
             "in": "query",
             "name": "pinned",
             "value": "true",
+            "scopes": [
+              "person"
+            ]
+          },
+          {
+            "in": "query",
+            "name": "assignee",
+            "value": "me",
             "scopes": [
               "person"
             ]
@@ -34492,6 +34607,46 @@
         ],
         "type": "object"
       },
+      "IssueListPageV2": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/IssueSummary"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "visible_projects": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset",
+          "visible_projects"
+        ],
+        "type": "object"
+      },
       "IssueMarkV2Input": {
         "properties": {
           "actor": {
@@ -39016,36 +39171,6 @@
         ],
         "type": "object"
       },
-      "PageOfIssueSummary": {
-        "additionalProperties": false,
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/IssueSummary"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "limit": {
-            "type": "integer"
-          },
-          "offset": {
-            "type": "integer"
-          },
-          "total": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "items",
-          "total",
-          "limit",
-          "offset"
-        ],
-        "type": "object"
-      },
       "PageOfKnownSession": {
         "additionalProperties": false,
         "properties": {
@@ -40896,6 +41021,81 @@
         ],
         "type": "object"
       },
+      "ProjectAccess": {
+        "additionalProperties": false,
+        "properties": {
+          "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "not_signed_in": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "owner": {
+            "type": "string"
+          },
+          "people": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "private_before_full_switch": {
+            "type": "boolean"
+          },
+          "project": {
+            "type": "string"
+          },
+          "slack_channels": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "slack_channels_changed_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "visibility": {
+            "enum": [
+              "public",
+              "private"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "owner",
+          "visibility",
+          "people",
+          "groups",
+          "slack_channels",
+          "slack_channels_changed_at",
+          "not_signed_in"
+        ],
+        "type": "object"
+      },
       "ProjectControllerInput": {
         "properties": {
           "actor": {
@@ -41002,6 +41202,21 @@
           "gated_steps",
           "proven_sessions",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "ProjectVisibilityTestInput": {
+        "properties": {
+          "visibility": {
+            "enum": [
+              "public",
+              "private"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "visibility"
         ],
         "type": "object"
       },

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -511,13 +512,26 @@ const issueListFilterTerms = `
 // window [updated_from, updated_to) as $9 and $10 are closed_at's, and $19 the keys an external
 // reference resolved to (ref=), null where the request named no reference and the empty list for
 // one that resolved to none. $14 is the gate on the move read, $15 `own`, and $16 and $17 the
-// label filter's map, as in issueListFilters.
-const issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilterTerms + `
+// label filter's map, as in issueListFilters. $20 is the reader's visibility, $21 the assignee
+// logins and $22 whether none was named, and $23 the excluded labels' keys. Both label lists
+// share one fold map, so their comparisons follow the same Unicode rule.
+var issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilterTerms + `
 		  and ($18::timestamptz is null or i.updated_at < $18)
-		  and ($19::text[] is null or i.key = any($19::text[]))`
+		  and ($19::text[] is null or i.key = any($19::text[]))
+		  and ` + issueListAccessFilterV2 + `
+		  and ((cardinality($21::text[]) = 0 and not $22::boolean)
+		       or i.assignee = any($21::text[])
+		       or ($22::boolean and i.assignee is null))
+		  and not exists (
+		      select 1 from unnest(i.labels) as label
+		      where translate(label, $16::text, $17::text) = any($23::text[]))`
+
+// issueListAccessFilterV2 applies access.ProjectClause to the filtered set, before either the
+// page or its total is computed. $20 binds access.VisibilityArgument(viewer).
+var issueListAccessFilterV2 = access.ProjectClause("i.project_key", "$20")
 
 // issueListFiltersV2Parameters is the last parameter issueListFiltersV2 binds.
-const issueListFiltersV2Parameters = 19
+const issueListFiltersV2Parameters = 23
 
 // issueListProjectFilter and issueListOpenFilter are the project ($1) and `open` ($6) arms of
 // issueListFilters, over `issues i`, each written once: `matched` reads them, and so does the
@@ -863,7 +877,7 @@ func issuePriorityFilterTermsOver(projectFilter string) string {
 // issuePriorityFilterTermsV2 those of /api/v2's, each over its version's project arm.
 var (
 	issuePriorityFilterTerms   = issuePriorityFilterTermsOver(issueListProjectFilter)
-	issuePriorityFilterTermsV2 = issuePriorityFilterTermsOver(issueListProjectFilterV2)
+	issuePriorityFilterTermsV2 = issuePriorityFilterTermsOver(issueListProjectFilterV2 + ` and ` + issueListAccessFilterV2)
 )
 
 // issueSummaryColumns are the columns a listing row scans, in issueSummaryRow's order, around

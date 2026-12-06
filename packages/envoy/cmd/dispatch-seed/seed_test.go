@@ -34,6 +34,56 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
+func TestSizesTakeProjectsAndIssues(t *testing.T) {
+	if defaults := newSizes(1, sizeCounts{}); defaults.Projects != 10 || defaults.Issues != 20_000 {
+		t.Errorf("default sizes = %d projects, %d issues, want 10 and 20000", defaults.Projects, defaults.Issues)
+	}
+	if scaled := newSizes(0.5, sizeCounts{}); scaled.Projects != 10 || scaled.Issues != 10_000 {
+		t.Errorf("scaled defaults = %d projects, %d issues, want 10 and 10000", scaled.Projects, scaled.Issues)
+	}
+	for _, counts := range []sizeCounts{{Projects: 24, Issues: 221_230}, {Projects: 1, Issues: 17}} {
+		sizes := newSizes(1, counts)
+		plan := &seedPlan{sizes: sizes, vocabulary: newVocabulary(), random: newRandom()}
+		plan.planProjects()
+		total := 0
+		for _, project := range plan.projects {
+			total += project.Issues
+		}
+		if len(plan.projects) != counts.Projects || total != counts.Issues {
+			t.Errorf("project plan = %d projects, %d issues, want %+v", len(plan.projects), total, counts)
+		}
+	}
+	t.Run("the flags set the stored counts", func(t *testing.T) {
+		database := storetest.Open(t)
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"--database-url", databaseURLOf(t, database),
+			"--no-migrate", "--scale", "0.0001", "--projects", "24", "--issues", "61"}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("run = %d, want 0; stderr %s", code, stderr.String())
+		}
+		var projects, issues int
+		if err := database.Pool.QueryRow(t.Context(), `select (select count(*) from projects), (select count(*) from issues)`).Scan(&projects, &issues); err != nil {
+			t.Fatal(err)
+		}
+		if projects != 24 || issues != 61 {
+			t.Errorf("stored %d projects, %d issues, want 24 and 61", projects, issues)
+		}
+	})
+	for _, row := range []struct{ flag, value string }{
+		{"projects", "0"}, {"projects", "-1"}, {"projects", "1000000"},
+		{"issues", "0"}, {"issues", "-1"}, {"issues", "20000001"},
+	} {
+		t.Run(row.flag+"="+row.value, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"--database-url", "postgres://localhost/unused",
+				"--" + row.flag, row.value}, &stdout, &stderr)
+			if code != 2 || !strings.Contains(stderr.String(), "--"+row.flag+" must be") {
+				t.Errorf("run = %d, stderr %q, want 2 and the bound of --%s", code, stderr.String(), row.flag)
+			}
+		})
+	}
+}
+
 // seedAtOnce seeds each of databases at scale at once, a goroutine each, and answers each run.
 // Each database is its test's own (storetest.Open) and each render its own block ids
 // (renderVersion), so the seeds of a test, and those of the package's parallel tests, run at once
@@ -46,7 +96,7 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 	for index, database := range databases {
 		seeds.Go(func() {
 			started := time.Now()
-			runs[index], failures[index] = seed(context.Background(), database, scale, io.Discard)
+			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale, sizeCounts{}), io.Discard)
 			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), scale,
 				time.Since(started).Round(time.Millisecond))
 		})
@@ -502,7 +552,7 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 
 func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
 	t.Parallel()
-	plan := newPlan(newSizes(testScale))
+	plan := newPlan(newSizes(testScale, sizeCounts{}))
 	for index, comment := range plan.comments {
 		parent := comment.ReplyTo
 		if comment.RepliesTo >= 0 {

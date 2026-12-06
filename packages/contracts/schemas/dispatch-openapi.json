@@ -11638,6 +11638,65 @@
         "x-write-scope": "deployment"
       }
     },
+    "/api/v1/projects/{key}/_test/visibility": {
+      "post": {
+        "description": "Test hook: {visibility: public or private} changes the project's stored visibility and appends its project.access_changed event in one transaction. Every process reads the committed change. Answers the project's access after the change.",
+        "operationId": "postApiV1ProjectsByKeyTestVisibility",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectVisibilityTestInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectAccess"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "project"
+      }
+    },
     "/api/v1/projects/{key}/architecture": {
       "get": {
         "description": "A project's component tree with the work attached: its sources' sync bookkeeping, each component with its source repository, per-component counts and issue rows, plus unassigned, not-architectural, and retired-link issues; 404 SOURCE_NOT_FOUND without a source. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
@@ -30860,6 +30919,80 @@
         ],
         "type": "object"
       },
+      "ProjectAccess": {
+        "properties": {
+          "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "not_signed_in": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "owner": {
+            "type": "string"
+          },
+          "people": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "private_before_full_switch": {
+            "type": "boolean"
+          },
+          "project": {
+            "type": "string"
+          },
+          "slack_channels": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "slack_channels_changed_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "visibility": {
+            "enum": [
+              "public",
+              "private"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "owner",
+          "visibility",
+          "people",
+          "groups",
+          "slack_channels",
+          "slack_channels_changed_at",
+          "not_signed_in"
+        ],
+        "type": "object"
+      },
       "ProjectControllerInput": {
         "properties": {
           "actor": {
@@ -31073,6 +31206,21 @@
         "required": [
           "project",
           "issues"
+        ],
+        "type": "object"
+      },
+      "ProjectVisibilityTestInput": {
+        "properties": {
+          "visibility": {
+            "enum": [
+              "public",
+              "private"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "visibility"
         ],
         "type": "object"
       },

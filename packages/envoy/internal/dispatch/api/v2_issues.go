@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -143,6 +144,11 @@ var issuePinnedAuthority = authorityRule{
 	Where: authorityWhere{In: partQuery, Name: "pinned"}, Value: "true", Scopes: routeScopeSet{model.ScopePerson},
 }
 
+// issueAssigneeMeAuthority reads the caller's own login under the same person authority as pins.
+var issueAssigneeMeAuthority = authorityRule{
+	Where: authorityWhere{In: partQuery, Name: "assignee"}, Value: "me", Scopes: routeScopeSet{model.ScopePerson},
+}
+
 // The reasons a check that compared with nothing names on /api/v2 in place of /api/v1's one,
 // model.ReasonNoPullRequestOrBranch (R10 of dispatch://INFRA-4071/spec): the check's issue
 // resolves to a repository and holds no pull request, or it resolves to no repository at all.
@@ -154,7 +160,13 @@ const (
 
 // issueListText is what the descriptions of the lists of issues say of the filters, the order,
 // the row and the bounds alike.
-var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing in any of those statuses (a "+
+var issueListText = fmt.Sprintf("Only issues of projects the reader may see are listed or counted. "+
+	"visible_projects names the sorted keys of every project the caller sees on every page, including a caller "+
+	"who sees every project; only the server's internal viewer answers null. "+
+	"assignee=, repeatable, keeps issues assigned to any named login (canonicalised), me for the caller's person "+
+	"(which needs the person scope, as pinned=true does), or none for no assignee; without_label=, repeatable, "+
+	"keeps issues carrying none of those labels, case-folded by the same rule as label=. "+
+	"status=, repeatable, keeps the issues standing in any of those statuses (a "+
 	"blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no "+
 	"issue); parent=<key> an issue's children; label=, repeatable, the issues carrying every label named; priority=, "+
 	"repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a "+
@@ -200,6 +212,10 @@ type issueFiltersV2 struct {
 	Status []string `query:"status"`
 	Parent string   `query:"parent"`
 	Label  []string `query:"label"`
+	// Assignee matches any named login, me (the calling person), or none (no assignee).
+	Assignee []string `query:"assignee"`
+	// WithoutLabel keeps issues carrying none of these labels, folded exactly as Label is.
+	WithoutLabel []string `query:"without_label"`
 	// Priority lists issues whose resolved priority is one of these, 0-3: their own, else that of
 	// the nearest issue above them that has one. `none` lists the issues that resolve none.
 	Priority []string `query:"priority"`
@@ -235,6 +251,14 @@ type issueListV2Query struct {
 // projectIssuesV2Query is GET /api/v2/projects/{key}/issues's query.
 type projectIssuesV2Query struct {
 	issueFiltersV2
+}
+
+// issueListPageV2 keeps every member of the list envelope, with the reader's visible projects
+// beside it. access.Resolve always answers a caller's sorted Sees, even one seeing every project;
+// null is reserved for model.ServerViewer, whose All is true.
+type issueListPageV2 struct {
+	page[model.IssueSummary]
+	VisibleProjects []string `json:"visible_projects"`
 }
 
 // issueReadV2Query is GET /api/v2/issues/{key}'s query.
@@ -586,7 +610,9 @@ type retractResultStateInput struct {
 // across the projects named, or every project, and the issues an issue reference names where ref=
 // gives one.
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	query := v2Query[issueListV2Query](r)
@@ -603,35 +629,60 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		}
 		keys = named
 	}
-	s.answerIssueListV2(w, r, projects, keys, query.issueFiltersV2)
-}
-
-// listProjectIssuesV2 answers GET /api/v2/projects/{key}/issues: the rows GET
-// /api/v2/issues?project={key} answers for the same filters, the project held to exist first.
-func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	key := r.PathValue("key")
-	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, key); err != nil {
+	viewer, err := access.Resolve(r.Context(), s.deps.Store.Pool, caller)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueListV2(w, r, []string{key}, nil, v2Query[projectIssuesV2Query](r).issueFiltersV2)
+	s.answerIssueListV2(w, r, viewer, projects, keys, query.issueFiltersV2)
 }
 
-// answerIssueListV2 answers one page of the issues of projects - every project where it names
-// none - that filters keep, and of keys alone where keys is not nil (ref=), through the statement
-// /api/v1 runs with the filters of /api/v2 (issueListFiltersV2). The caller has already been held
-// to a credential that resolves.
-func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, projects, keys []string, filters issueFiltersV2) {
+// listProjectIssuesV2 answers GET /api/v2/projects/{key}/issues: the rows GET
+// /api/v2/issues?project={key} answers for the same filters, with an unknown or unreadable project
+// answered as 404 PROJECT_NOT_FOUND.
+func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	viewer, err := access.Resolve(r.Context(), s.deps.Store.Pool, caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	key := r.PathValue("key")
+	if !viewer.All && !slices.Contains(viewer.Sees, key) {
+		s.writeHandlerError(w, r, errProjectNotFound())
+		return
+	}
+	s.answerIssueListV2(w, r, viewer, []string{key}, nil, v2Query[projectIssuesV2Query](r).issueFiltersV2)
+}
+
+// answerIssueListV2 answers one page of the readable issues of projects (every readable project
+// where projects names none) that filters keep, and of keys alone where keys is not nil (ref=).
+// The caller has already been authenticated and resolved to viewer once for this request.
+func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, keys []string, filters issueFiltersV2) {
 	login := ""
-	if filters.Pinned {
+	if filters.Pinned || slices.ContainsFunc(filters.Assignee, func(value string) bool { return strings.TrimSpace(value) == "me" }) {
 		actor, ok := s.actingPerson(w, r)
 		if !ok {
 			return
 		}
 		login = actor.ID
+	}
+	assignees := make([]string, 0, len(filters.Assignee))
+	unassigned := false
+	for _, raw := range filters.Assignee {
+		switch value := strings.TrimSpace(raw); value {
+		case "":
+		case "me":
+			assignees = append(assignees, login)
+		case "none":
+			unassigned = true
+		default:
+			assignees = append(assignees, model.CanonicalLogin(value))
+		}
 	}
 	labels, err := normalizeLabels(filters.Label, labelFilterLimit)
 	if err != nil {
@@ -641,7 +692,15 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	for index, label := range labels {
 		labels[index] = labelKey(label)
 	}
-	labelsFrom, labelsTo := labelFoldMap(labels)
+	withoutLabels, err := normalizeLabels(filters.WithoutLabel, labelFilterLimit)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	for index, label := range withoutLabels {
+		withoutLabels[index] = labelKey(label)
+	}
+	labelsFrom, labelsTo := labelFoldMap(append(labels, withoutLabels...))
 	// Each window is judged as the caller wrote it, before rounding, as GET /api/v1/issues judges
 	// its closed window (store.MicrosecondCeiling).
 	if filters.UpdatedFrom != nil && filters.UpdatedTo != nil && !filters.UpdatedFrom.Before(*filters.UpdatedTo) {
@@ -669,7 +728,8 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	arguments := []any{projects, parseStatusFilter(filters.Status), strings.TrimSpace(filters.Parent),
 		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
 		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo), advances, noAdvances, anyAdvances,
-		filters.Moved, filters.Own, labelsFrom, labelsTo, store.MicrosecondCeiling(filters.UpdatedTo), keys}
+		filters.Moved, filters.Own, labelsFrom, labelsTo, store.MicrosecondCeiling(filters.UpdatedTo), keys,
+		access.VisibilityArgument(viewer), assignees, unassigned, withoutLabels}
 	if filters.Pinned {
 		arguments = append(arguments, login)
 	}
@@ -684,11 +744,17 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	if !ok {
 		return
 	}
-	if inSQL {
-		WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
-		return
+	answer := newPage(issues, total, filters.pageQuery)
+	if !inSQL {
+		answer = pageOf(issues, filters.pageQuery)
 	}
-	WriteJSON(w, http.StatusOK, pageOf(issues, filters.pageQuery))
+	visibleProjects := viewer.Sees
+	if viewer.All {
+		visibleProjects = nil
+	} else if visibleProjects == nil {
+		visibleProjects = []string{}
+	}
+	WriteJSON(w, http.StatusOK, issueListPageV2{page: answer, VisibleProjects: visibleProjects})
 }
 
 // createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes

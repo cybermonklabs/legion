@@ -795,6 +795,9 @@ func speedLiterals(t *testing.T, arguments []any) string {
 		switch value := argument.(type) {
 		case string:
 			literals = append(literals, quote(value))
+		case []byte:
+			// The issue list binds access.VisibilityArgument as JSONB.
+			literals = append(literals, quote(string(value)))
 		case bool:
 			literals = append(literals, strconv.FormatBool(value))
 		case int:

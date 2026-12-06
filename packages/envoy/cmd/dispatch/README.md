@@ -1460,12 +1460,16 @@ That is about 285,000 vectors at `--scale 1`, the count the rule before windows 
 
 ```sh
 cd packages/envoy
-go run ./cmd/dispatch-seed --database-url <url> [--scale <f>] [--no-migrate]
+go run ./cmd/dispatch-seed --database-url <url> [--scale <f>] [--projects <n>] [--issues <n>] [--no-migrate]
 ```
 
 `--database-url` is required.
 `--scale` defaults to 1 and multiplies every row count, keeping the proportions and the text sizes;
 `--scale 0.01` is about 200 issues.
+`--projects` (1 to 999,999) and `--issues` (1 to 20,000,000) replace those two counts, without multiplying them by the scale.
+Without them the defaults stay 10 projects and 20,000 issues per scale.
+For example, `--scale 1 --projects 24 --issues 221230` writes 221,230 issues in 24 projects.
+A count outside its bound exits 2 before opening the database.
 The command migrates the database itself with `store.Migrate`, as the other subcommands do, and never by booting a server, whose background loops would write to the data set it is building;
 `--no-migrate` skips that step for a database somebody else migrated from another commit, which is what a before-and-after measurement across two commits needs.
 Seed replies inherit their parent's owner and ask thread.
@@ -6894,6 +6898,13 @@ Each item below names a path with its method and identity, then its purpose.
   A process with NATS publishes them to the stream, and answers `404 QUEUED_ON_BUS` here.
   Not mounted otherwise.
 
+- `/api/v2/_test/projects/{key}/visibility` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  `{visibility: "public" | "private"}` changes the project's visibility and appends its `project.access_changed` event in one transaction.
+  It answers the project's access after the change.
+  `/api/v1/projects/{key}/_test/visibility` serves the same hook.
+  Neither route is mounted with test hooks off.
+
 - `/ws/live` (GET; cookie, trusted header, or bearer)
 
   One WebSocket per browser tab, serving delivery, events, and agent subscriptions.
@@ -7299,6 +7310,17 @@ Each item below names a path with its method and identity, then its purpose.
   `404 SOURCE_MAP_NOT_FOUND` for a name that does not match `^[A-Za-z0-9._-]+\.js\.map$`, which reads nothing, and for one no build stored;
   `503 SOURCE_MAPS_BUSY` with `Retry-After: 1` for a read that cannot start within 3 seconds while the process runs 4 map reads at once, which hold at most 32 MiB, half of what the static handler holds for another build's assets, and for one whose read of the database does not end within 3 seconds while its caller waits, the bound the static handler sets on its own read of an asset there.
   `/api/v1` serves no map, and no static path does (above).
+
+- `/api/v2/issues` and `/api/v2/projects/{key}/issues` (GET; cookie, trusted header, or bearer)
+
+  List and count only issues of projects the caller may see.
+  Both envelopes add `visible_projects`, the sorted project keys the caller sees on every page, including an empty page and a caller who sees every project.
+  Only the server's internal viewer answers that member as `null`.
+  Both lists accept repeatable `assignee` values: `me` for the calling person (the same `person` scope as `pinned=true`), a canonical login, or `none` for an issue with no assignee; any named value matches.
+  Repeatable `without_label` values keep issues with none of those labels, case-folded by the same rule as `label`; the two filters combine with AND.
+  A project's list answers `404 PROJECT_NOT_FOUND` when the project does not exist or the caller may not see it.
+  With `DISPATCH_TEST_HOOKS=1`, each answer of either list carries `Server-Timing: app;dur=<ms>`, from the handler chain's start through its last write.
+  The header is absent with test hooks off.
 
 - `/api/v1/issues?project=&status=&parent=&priority=&advances=&own=&updated_since=&closed_since=&closed_before=&route_status=&moved=&limit=&offset=` (GET; cookie, trusted header, or bearer)
 

@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Both v2 issue lists accept repeatable `assignee` filters (`me`, a canonical login, or `none`)
+  and `without_label` filters, enforce the caller's project visibility before paging and
+  counting, and answer the sorted `visible_projects` on every page. With test hooks enabled,
+  the lists report their server time in `Server-Timing`, and the project visibility hook
+  changes visibility with its access-change event in one transaction. A concurrent
+  `issues_created_order` index covers creation time and key. `dispatch-seed` accepts explicit
+  `--projects` and `--issues` counts while keeping its existing defaults.
+time: 2026-12-06T12:40:42Z
+custom:
+    Issue: INFRA-8202

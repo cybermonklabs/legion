@@ -379,6 +379,9 @@ type routeRow struct {
 	Description string
 	// Handler answers the route.
 	Handler http.HandlerFunc
+	// TestServerTiming adds the app duration header on this route's answers only while test
+	// hooks are enabled. The wrapper includes the decoder's and gates' refusals.
+	TestServerTiming bool
 	// Versions is which versions serve the row; its zero value is both, and a row served in both
 	// is decoded and gated at both paths unless it is a row of the INFRA-979 tree (OfINFRA979),
 	// which neither path decodes (apiRoute.decoded). A row that answers for /api/v1 routes which

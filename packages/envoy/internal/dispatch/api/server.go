@@ -1501,6 +1501,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// one clock.
 		served = timedAnswersReads(s.deps.AnswersLatency, served)
 	}
+	if route.TestServerTiming && s.deps.TestHooksEnabled {
+		served = withServerTiming(served)
+	}
 	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock())
 	if route.Version == apiV1 {
 		// Outermost of the writers, so the Link it sets when the status is written follows every
