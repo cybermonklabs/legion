@@ -22,17 +22,17 @@ import (
 // the same log. The first row builds a sender through newMentionSender with a logger of its own and
 // drives each of the ten lines in turn: the stand-ins for its three statements fail, its one send
 // waits and parks, and the park's timer never runs, so no try is in flight while the test drives
-// the rest; its claims are refreshed once an hour on the real clock, so no refresh runs before the
-// row stops the sender; the send's two lines run on a server whose pool is closed, so each of its
-// statements fails before it reaches a database. The second row builds the server's sender through
-// startMentionSender and writes one WARN of the sender; it then sets the default logger again and
-// writes a second WARN of the sender and an ERROR of its send. So a line of the sender that writes
-// to slog.Default() past the logger the sender was built with, or a newMentionSender that drops
-// the logger it is handed, fails the first row, which finds the line in the default and not in the
-// sender's logger; a nil logger resolved once, when the sender is built (in startMentionSender or
-// newMentionSender) or when its log writes its first line, fails the second, whose later lines then
-// go to the default as it was before the row set it again; and a line of sendCommentMention that
-// does either fails the row that reads it.
+// the rest; keepClaims first ticks an hour after the sender starts, so it refreshes nothing of its
+// own before the row stops the sender; the send's two lines run on a server whose pool is closed,
+// so each of its statements fails before it reaches a database. The second row builds the server's
+// sender through startMentionSender and writes one WARN of the sender; it then sets the default
+// logger again and writes a second WARN of the sender and an ERROR of its send. So a line of the
+// sender that writes to slog.Default() past the logger the sender was built with, or a
+// newMentionSender that drops the logger it is handed, fails the first row, which finds the line in
+// the default and not in the sender's logger; a nil logger resolved once, when the sender is built
+// (in startMentionSender or newMentionSender) or when its log writes its first line, fails the
+// second, whose later lines then go to the default as it was before the row set it again; and a
+// line of sendCommentMention that does either fails the row that reads it.
 func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEachLine(t *testing.T) {
 	// Not parallel: it sets the process's default logger (captureLogs), which is what it tests.
 	ctx := context.Background()
@@ -140,7 +140,6 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 		}
 		early := late
 		early.comment = model.Comment{ID: "early", IssueKey: new("T-2")}
-		// The sender writes one line before the row sets the default again and the rest after it.
 		served.mentions.warnHeld(early, heldWait{session: "s2", by: model.MentionCopyHolder{EventID: 10}}, time.Now())
 		after := captureLogs(t)
 		served.mentions.warnHeld(late, heldWait{session: "s2", by: model.MentionCopyHolder{EventID: 11}}, time.Now())
