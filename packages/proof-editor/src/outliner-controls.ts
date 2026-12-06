@@ -2,12 +2,12 @@ import type { ResolvedPos } from "@milkdown/kit/prose/model";
 import { type EditorState, NodeSelection, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
-import { foldHiding, outlineFoldsKey, toggleFold } from "./outliner-folds";
+import { canFold, outlineFoldsKey, toggleFold, visibleSiblings } from "./outliner-folds";
 import { moveDirection } from "./outliner-keys";
 import {
-  hasSection,
   isOutlineContainer,
   itemAt,
+  landingAt,
   moveOutlineRange,
   moveSelectedOutline,
   type OutlineNode,
@@ -71,25 +71,12 @@ function pointNode(view: EditorView, event: MouseEvent): OutlineNode | undefined
   return outlineAt(view.state.doc.resolve(inside?.isTextblock ? hit.inside + 1 : hit.pos));
 }
 
-/** Where a drop after `target` lands: after the block and, where it is folded, after the run of
- *  blocks its fold hides directly below it, folds within that run included, since those are
- *  drawn as nothing. `last` is the last block the drop lands after, where its line is drawn. */
+/** Where a drop after `target` lands: directly below it, or, where it is folded, after the hidden
+ *  blocks directly below it, which are drawn as nothing (`landingAt`). `last` is the last block
+ *  the drop lands after, where its line is drawn. */
 export function dropAfter(state: EditorState, target: OutlineNode): { pos: number; last: number } {
-  let last = target.pos;
-  let pos = target.pos + target.node.nodeSize;
-  if (!outlineFoldsKey.getState(state)?.folds.has(target.pos)) return { pos, last };
-  const hiding = foldHiding(state);
-  for (
-    let fold = hiding(pos);
-    fold !== undefined && fold >= target.pos && fold < pos;
-    fold = hiding(pos)
-  ) {
-    const block = state.doc.nodeAt(pos);
-    if (!block) break;
-    last = pos;
-    pos += block.nodeSize;
-  }
-  return { pos, last };
+  const pos = landingAt(state.doc, target.pos + target.node.nodeSize, visibleSiblings(state));
+  return { pos, last: pos - (state.doc.resolve(pos).nodeBefore?.nodeSize ?? 0) };
 }
 
 /** Like Milkdown's BlockProvider, one handle lives outside the editable, never in a block.
@@ -245,7 +232,7 @@ export const outlinerControlsPlugin = $prose(
             if (view.editable) control.setAttribute("aria-description", "Drag to move block");
             else control.removeAttribute("aria-description");
           }
-          const foldable = hasSection(view.state.doc, target.pos);
+          const foldable = canFold(view.state.doc, target.pos);
           const foldabilityChanged = control.hasAttribute("aria-expanded") !== foldable;
           const text = target.node.type.name === "list_item" ? target.node.firstChild : target.node;
           const visible = (view.editable || foldable) && text?.content.size !== 0;
@@ -278,7 +265,7 @@ export const outlinerControlsPlugin = $prose(
           // Typing in the nonempty block the control serves leaves its first-line position and
           // handle intact. Where the typing moves no fold's position, this update then reads no
           // layout, asks for no animation frame and walks neither the document nor a section:
-          // `hasSection` reads one sibling.
+          // `canFold` reads one sibling or the child count.
           if (
             changed ||
             lineChanged ||
@@ -439,7 +426,7 @@ export const outlinerControlsPlugin = $prose(
               .setSelection(NodeSelection.create(view.state.doc, active.pos))
               .setMeta("addToHistory", false)
           );
-          const tr = moveSelectedOutline(view.state, direction, foldHiding(view.state));
+          const tr = moveSelectedOutline(view.state, direction, visibleSiblings(view.state));
           if (tr) dispatchAsOwnUndoStep(view, tr);
           view.focus();
         });

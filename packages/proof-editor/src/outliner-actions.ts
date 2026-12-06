@@ -4,7 +4,7 @@ import { $prose } from "@milkdown/kit/utils";
 import { gfm, wrapInTaskListInputRule } from "@milkdown/preset-gfm";
 import { toggleTaskAtPos } from "proof-sdk-upstream/src/editor/plugins/task-checkboxes";
 import { type BlockSchema, creatable } from "./block-schema";
-import { foldAtSelection, foldHiding, toggleFold } from "./outliner-folds";
+import { foldAtSelection, toggleFold, visibleSiblings } from "./outliner-folds";
 import { hasMod, isMac, moveDirection } from "./outliner-keys";
 import { itemAt, moveSelectedOutline } from "./outliner-structure";
 import { readThePage } from "./progressive-build";
@@ -239,7 +239,7 @@ export function outlinerActionsPlugin(manifest?: BlockSchema) {
                 const pos = foldAtSelection(view.state);
                 handled = pos !== undefined && toggleFold(view, pos);
               } else if (view.editable && move !== undefined) {
-                const tr = moveSelectedOutline(view.state, move, foldHiding(view.state));
+                const tr = moveSelectedOutline(view.state, move, visibleSiblings(view.state));
                 if (tr) dispatchAsOwnUndoStep(view, tr);
                 // A boundary move is still an editor command, not a browser selection command.
                 handled = true;

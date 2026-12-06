@@ -4,7 +4,13 @@ import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/
 import { $prose } from "@milkdown/kit/utils";
 import { ySyncPluginKey } from "y-prosemirror";
 import { blockIdOf } from "./editor/schema/block-ids";
-import { hasSection, itemAt, type OutlineNode, sectionEnd } from "./outliner-structure";
+import {
+  hasSection,
+  itemAt,
+  type OutlineNode,
+  type SiblingView,
+  sectionEnd,
+} from "./outliner-structure";
 
 interface FoldRange {
   from: number;
@@ -13,9 +19,10 @@ interface FoldRange {
 
 interface FoldState {
   /** Each of the reader's folds, by the position of its heading or list item. A heading's fold
-   *  holds the blocks it hides, by ID: those its section held when it was folded that still stand
-   *  in its section. A block that enters the section later is never one of them. A list item's
-   *  fold holds no IDs: it hides the item's blocks after its first paragraph. */
+   *  holds the blocks it hides, by ID: those its section held when it was folded. A block that
+   *  enters the section later is never one of them, and a change that takes one of them away
+   *  opens the fold. A list item's fold holds no IDs: it hides the item's blocks after its first
+   *  paragraph. */
   folds: ReadonlyMap<number, ReadonlySet<string> | undefined>;
   decorations: DecorationSet;
 }
@@ -29,9 +36,16 @@ type FoldChange = { toggle: number } | { reveal: number } | { restore: FoldState
 export const outlineFoldsKey = new PluginKey<FoldState>("outline-folds");
 const guardedSyncViews = new WeakSet<Plugin>();
 
+/** Whether the block at `pos` has blocks to fold, read from one sibling or the child count: a
+ *  heading whose section holds more than the heading, or a list item with more than one child. */
+export function canFold(doc: Node, pos: number): boolean {
+  const node = doc.nodeAt(pos);
+  return node?.type.name === "list_item" ? node.childCount > 1 : hasSection(doc, pos);
+}
+
 export function foldRange(doc: Node, pos: number): FoldRange | undefined {
   const node = doc.nodeAt(pos);
-  if (!node || !hasSection(doc, pos)) return undefined;
+  if (!node || !canFold(doc, pos)) return undefined;
   if (node.type.name === "list_item")
     return { from: pos + 1 + node.child(0).nodeSize, to: pos + node.nodeSize - 1 };
   return { from: pos + node.nodeSize, to: sectionEnd(doc, pos) };
@@ -93,19 +107,21 @@ function decorations(
   return DecorationSet.create(doc, result);
 }
 
-/** Which of the reader's folds in `state` hides the block that starts at a position: the
- *  position of the folded heading or list item, or undefined where no fold hides a block that
- *  starts there. The keys are the starts of the blocks each fold hides. A position inside such a
- *  block is no key; it is never a sibling of a block the reader sees, the only place callers ask.
- *  The call builds the lookup once, and each answer is one map read. */
-export function foldHiding(state: EditorState): (pos: number) => number | undefined {
-  const hiding = new Map<number, number>();
-  for (const [fold, holds] of outlineFoldsKey.getState(state)?.folds ?? []) {
-    for (const block of hiddenBlocks(state.doc, fold, holds)) {
-      if (!hiding.has(block.pos)) hiding.set(block.pos, fold);
-    }
+/** The siblings the reader sees in `state`, through which a move or a drop finds its neighbour and
+ *  its landing place: among its siblings, a block is hidden where a heading's fold hides it, as
+ *  the decorations draw it. A list item's fold hides the item's own blocks, never a sibling of the
+ *  item, so a unit inside such a fold moves among its own siblings and keeps its depth. A position
+ *  inside a hidden block is never asked about; it is no sibling of a block the reader sees. The
+ *  call builds the lookup once, and each answer is one set or map read. */
+export function visibleSiblings(state: EditorState): SiblingView {
+  const folds = outlineFoldsKey.getState(state)?.folds;
+  const hidden = new Set<number>();
+  for (const [fold, holds] of folds ?? []) {
+    // A list item's fold holds no IDs.
+    if (!holds) continue;
+    for (const block of hiddenBlocks(state.doc, fold, holds)) hidden.add(block.pos);
   }
-  return (pos) => hiding.get(pos);
+  return { hidden: (pos) => hidden.has(pos), folded: (pos) => folds?.has(pos) ?? false };
 }
 
 /** The reader's folds in `state`, each by the block ID of its heading or list item, for
@@ -121,9 +137,9 @@ export function captureFolds(state: EditorState): CapturedFolds {
 }
 
 /** Puts back the folds `captureFolds` took, each at the position its heading or list item has now
- *  and with the blocks it held: a move's cut removes the fold anchors it carries. The restore adds
- *  no document content and no undo step, and the caret rule applies to it, so no restored fold
- *  hides the caret. */
+ *  and with the blocks it held: a move's cut removes the fold anchors it carries, and opens each
+ *  fold one of whose blocks it carries. The restore adds no document content and no undo step, and
+ *  the caret rule applies to it, so no restored fold hides the caret. */
 export function restoreFolds(view: EditorView, captured: CapturedFolds): void {
   if (captured.size === 0) return;
   const restore = new Map<number, ReadonlySet<string> | undefined>();
@@ -224,10 +240,14 @@ export const outlinerFoldsPlugin = $prose(
           const hidden: [number, OutlineNode[]][] = [];
           for (const [pos, holds] of folds) {
             const blocks = hiddenBlocks(tr.doc, pos, holds);
-            // A fold that hides no block any more is gone, as is one that would hide the caret
-            // or a find match.
+            // A fold that hides no block any more is gone. A heading's fold that no longer finds
+            // every block it holds in its section opens whole: another reader's change, a move's
+            // cut among them, took that block away. The reader's own move puts its folds back
+            // after its paste (`restoreFolds`). A fold that would hide the caret or a find match
+            // opens too.
             if (
               blocks.length === 0 ||
+              (holds !== undefined && blocks.length !== holds.size) ||
               blocks.some(
                 ({ node, pos: at }) =>
                   (reveal !== undefined && reveal >= at && reveal < at + node.nodeSize) ||
@@ -236,12 +256,7 @@ export const outlinerFoldsPlugin = $prose(
             )
               continue;
             hidden.push([pos, blocks]);
-            if (holds) {
-              // A held block that leaves the section is held no more: when it comes back, it
-              // has entered the section later.
-              const still = new Set(blocks.flatMap(({ node }) => blockIdOf(node) ?? []));
-              kept.set(pos, still.size === holds.size ? holds : still);
-            } else kept.set(pos, undefined);
+            kept.set(pos, holds);
           }
           if (
             !tr.docChanged &&

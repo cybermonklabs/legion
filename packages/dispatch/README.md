@@ -69,10 +69,11 @@ The mover's earlier Undo steps inside that unit need not reach past the move.
 Use the gutter arrow or Mod+Alt+F to fold or unfold a heading or list item.
 `Mod` means Cmd on macOS and Ctrl elsewhere.
 A heading folds its section up to, but not including, the next heading of equal or higher level.
-Its fold moves with it.
+When you move a folded heading, it stays folded over the same section.
+When another reader's change removes a folded heading or a block its fold hides, that fold opens, and their move of either block does so too.
 A fold hides only the blocks its section held when you folded it, so a block moved or dropped there later stays visible.
 A drop lands where its line shows, never among a fold's hidden blocks.
-Moving a block up past a folded heading puts it above that heading.
+Moving a block up past a fold's hidden blocks puts it before the visible block above them.
 Moving a block down past a fold's hidden blocks puts it after the next visible block and its section.
 With no visible block below them, the block stays where it is.
 A list item folds the blocks after its first paragraph.

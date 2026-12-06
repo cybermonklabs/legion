@@ -1176,6 +1176,245 @@ test("a drop after a folded heading lands above a block between the heading and 
   );
 });
 
+test("a block moved up twice from below the next heading stops below a block between a folded heading and its hidden blocks", async () => {
+  await withMarksEditor(
+    "# Heading\n\nFirst hidden\n\nSecond hidden\n\n# Next\n\nMoved\n",
+    ({ view }) => {
+      insertBelowFoldedHeading(view);
+      caretIn(view, "Moved", 2);
+      expect(press(view, "ArrowUp", { altKey: true, shiftKey: true })).toBe(true);
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Heading",
+        "Inserted",
+        "First hidden",
+        "Second hidden",
+        "Moved",
+        "Next",
+      ]);
+      expect(press(view, "ArrowUp", { altKey: true, shiftKey: true })).toBe(true);
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Heading",
+        "Moved",
+        "Inserted",
+        "First hidden",
+        "Second hidden",
+        "Next",
+      ]);
+      expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Heading").pos]);
+      const caret = caretBlock(view);
+      expect(caret.textContent).toBe("Moved");
+      expect(caret.closest("[hidden]")).toBeNull();
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a heading moved up past a fold's hidden heading of its own level stops below a block between the folded heading and its hidden blocks", async () => {
+  await withMarksEditor(
+    "# Heading\n\n## First hidden\n\nSecond hidden\n\n# Next\n",
+    ({ view }) => {
+      insertBelowFoldedHeading(view);
+      const { schema } = view.state;
+      view.dispatch(
+        view.state.tr.insert(
+          paragraph(view.state.doc, "Next").pos,
+          schema.nodes.heading.create({ level: 2 }, schema.text("Later"))
+        )
+      );
+      expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
+      caretIn(view, "Later", 2);
+      expect(press(view, "ArrowUp", { altKey: true, shiftKey: true })).toBe(true);
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Heading",
+        "Later",
+        "Inserted",
+        "First hidden",
+        "Second hidden",
+        "Next",
+      ]);
+      expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Heading").pos]);
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a block moved down past a heading typed among a fold's hidden blocks lands past the hidden blocks below that heading's section", async () => {
+  await withMarksEditor(
+    "# Heading\n\nFirst hidden\n\nSecond hidden\n\n## Third hidden\n\nFourth hidden\n\n# Next\n",
+    ({ view }) => {
+      const heading = paragraph(view.state.doc, "Heading");
+      expect(toggleFold(view, heading.pos)).toBe(true);
+      const { schema } = view.state;
+      // The typed heading's section ends at "Third hidden", which the fold hides.
+      view.dispatch(
+        view.state.tr.insert(
+          paragraph(view.state.doc, "Second hidden").pos,
+          schema.nodes.heading.create({ level: 3 }, schema.text("Typed"))
+        )
+      );
+      view.dispatch(
+        view.state.tr.insert(
+          heading.pos + heading.node.nodeSize,
+          schema.nodes.paragraph.create(null, schema.text("Inserted"))
+        )
+      );
+      const hidden = ["First hidden", "Second hidden", "Third hidden", "Fourth hidden"];
+      expect(hiddenTexts(view)).toEqual(hidden);
+      caretIn(view, "Inserted", 2);
+      expect(press(view, "ArrowDown", { altKey: true, shiftKey: true })).toBe(true);
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Heading",
+        "First hidden",
+        "Typed",
+        "Second hidden",
+        "Third hidden",
+        "Fourth hidden",
+        "Inserted",
+        "Next",
+      ]);
+      expect(hiddenTexts(view)).toEqual(hidden);
+      expect(foldedAt(view)).toEqual([heading.pos]);
+    },
+    { undo: "shared" }
+  );
+});
+
+/** A peer's new paragraph reading `text`, with a block ID of its own. */
+function peerParagraph(text: string): Y.XmlElement {
+  const element = new Y.XmlElement("paragraph");
+  element.setAttribute("blockId", `peer-${text.replaceAll(" ", "-")}`);
+  element.insert(0, [new Y.XmlText(text)]);
+  return element;
+}
+
+test("a block a peer added below a fold's hidden blocks moves up past them to below the peer's block above them", async () => {
+  await withMarksEditor(
+    "# Folded\n\nHidden one\n\nHidden two\n\n# Next\n\nNext body\n",
+    ({ view, ydoc }) => {
+      caretIn(view, "Next body", 0);
+      expect(toggleFold(view, paragraph(view.state.doc, "Folded").pos)).toBe(true);
+      const peer = new Y.Doc();
+      try {
+        Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+        const fragment = peer.getXmlFragment("prosemirror");
+        // One block right after the heading, and one after the blocks the fold hides.
+        fragment.insert(3, [peerParagraph("Below new")]);
+        fragment.insert(1, [peerParagraph("Peer new")]);
+        Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+      } finally {
+        peer.destroy();
+      }
+      expect(hiddenTexts(view)).toEqual(["Hidden one", "Hidden two"]);
+      caretIn(view, "Below new", 2);
+      expect(press(view, "ArrowUp", { altKey: true, shiftKey: true })).toBe(true);
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Folded",
+        "Below new",
+        "Peer new",
+        "Hidden one",
+        "Hidden two",
+        "Next",
+        "Next body",
+      ]);
+      expect(hiddenTexts(view)).toEqual(["Hidden one", "Hidden two"]);
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Folded").pos]);
+    },
+    { undo: "shared" }
+  );
+});
+
+const peerFoldDocument =
+  "# Folded\n\nHidden one\n\nHidden two\n\nHidden three\n\n# Next\n\nNext body\n";
+
+test("a peer's deletion of a block a fold holds opens that fold whole", async () => {
+  await withMarksEditor(
+    peerFoldDocument,
+    ({ view, ydoc }) => {
+      caretIn(view, "Next body", 0);
+      expect(toggleFold(view, paragraph(view.state.doc, "Folded").pos)).toBe(true);
+      expect(hiddenTexts(view)).toEqual(["Hidden one", "Hidden two", "Hidden three"]);
+      const peer = new Y.Doc();
+      try {
+        Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+        peer.getXmlFragment("prosemirror").delete(2);
+        Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+      } finally {
+        peer.destroy();
+      }
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Folded",
+        "Hidden one",
+        "Hidden three",
+        "Next",
+        "Next body",
+      ]);
+      expect(foldedAt(view)).toEqual([]);
+      expect(hiddenTexts(view)).toEqual([]);
+    },
+    { undo: "shared" }
+  );
+});
+
+// Each peer move reaches the room as its cut, then its paste (`dispatchMove`): the blocks from
+// `from` to `to` of the shared fragment, put back at `at` of the fragment the cut leaves.
+for (const { name, from, to, at, result } of [
+  {
+    name: "a held block below the next section",
+    from: 3,
+    to: 4,
+    at: 5,
+    result: ["Folded", "Hidden one", "Hidden two", "Next", "Next body", "Hidden three"],
+  },
+  {
+    name: "a held block to the top of its section",
+    from: 3,
+    to: 4,
+    at: 1,
+    result: ["Folded", "Hidden three", "Hidden one", "Hidden two", "Next", "Next body"],
+  },
+  {
+    name: "the folded heading with its section below the next section",
+    from: 0,
+    to: 4,
+    at: 2,
+    result: ["Next", "Next body", "Folded", "Hidden one", "Hidden two", "Hidden three"],
+  },
+]) {
+  test(`a peer's move of ${name} opens the fold whole, after its cut and after its paste`, async () => {
+    await withMarksEditor(
+      peerFoldDocument,
+      ({ view, ydoc }) => {
+        caretIn(view, "Next body", 0);
+        expect(toggleFold(view, paragraph(view.state.doc, "Folded").pos)).toBe(true);
+        expect(hiddenTexts(view)).toEqual(["Hidden one", "Hidden two", "Hidden three"]);
+        const peer = new Y.Doc();
+        try {
+          Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+          const fragment = peer.getXmlFragment("prosemirror");
+          const copies = fragment.slice(from, to).map((element) => {
+            if (!(element instanceof Y.XmlElement)) throw new Error("Missing peer block");
+            return element.clone();
+          });
+          fragment.delete(from, to - from);
+          Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+          expect(foldedAt(view)).toEqual([]);
+          expect(hiddenTexts(view)).toEqual([]);
+          fragment.insert(at, copies);
+          Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+        } finally {
+          peer.destroy();
+        }
+        expect(blockTexts(view.state.doc)).toEqual(result);
+        expect(foldedAt(view)).toEqual([]);
+        expect(hiddenTexts(view)).toEqual([]);
+      },
+      { undo: "shared" }
+    );
+  });
+}
+
 /** The text of each top-level block, in order. */
 function blockTexts(doc: Node): string[] {
   return doc.children.map((node) => node.textContent);
