@@ -56,8 +56,10 @@ export interface SeededReadMarks {
  *  differing late in a run. */
 export interface VisualSeed extends ReviewSeed {
   /** When `e2e/visual-seed.ts` finished writing this corpus, ISO 8601. The visual rows pin
-   *  their page clock a little after it, so every relative label the pages draw reads the same
-   *  on every run. */
+   *  their page clock a minute after it, so every relative label the pages draw reads the same
+   *  on every run. The pages' date stays the corpus's day as well: the seed keeps every row it
+   *  wrote, this instant, and the span to 60 s after it plus a visual row's test timeout on one
+   *  day of `VISUAL_TIME_ZONE`, the zone both visual projects draw in (`e2e/visual-day.ts`). */
   readonly seededAt: string;
 }
 

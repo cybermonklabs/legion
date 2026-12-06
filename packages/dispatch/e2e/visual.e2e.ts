@@ -21,7 +21,8 @@
  *  before the container starts, writes the corpus and saves its ids as JSON, and
  *  `DISPATCH_E2E_VISUAL_SEED` names that file here. `./review-routes` imports Playwright's types
  *  and `./two-builds-routes`'s route paths, which is a module of data that imports nothing, and
- *  `./users` reaches no further than `./api` and the harness ports, so both are safe.
+ *  `./users` reaches no further than `./api` and the harness ports, so both are safe, and
+ *  `./visual-day` imports nothing.
  *
  *  ONE SEED FOR THE WHOLE FILE. No row resets the database or seeds it. Every row draws the
  *  corpus the host wrote once, so a write could change what later rows draw. Each row signs in
@@ -96,6 +97,7 @@ import {
   waitForRouteSettled,
 } from "./review-routes";
 import { withAlice } from "./users";
+import { PAGE_CLOCK_LEAD_MS } from "./visual-day";
 import {
   CORPUS_WRITE_MESSAGE,
   guardSharedCorpus,
@@ -198,7 +200,15 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
     //
     // Pinned from the corpus rather than from a fixed literal, because what the label reads
     // is the gap between the two: a literal would drift against a corpus written now.
-    await page.clock.install({ time: new Date(Date.parse(seed.seededAt) + 60_000) });
+    //
+    // The page's DATE stays the corpus's day too, which the Activity tab's and a priority's
+    // "Today" and "Yesterday" headings read in the page's own zone. Both projects draw in
+    // `VISUAL_TIME_ZONE` (e2e/playwright.config.ts), and the seed keeps every row it wrote,
+    // `seededAt`, and this clock's whole run - from `seededAt` + `PAGE_CLOCK_LEAD_MS` until the
+    // row's own test timeout ends it - on one day of that zone, writing the corpus again after
+    // midnight when that span would cross it (e2e/visual-seed.ts, e2e/visual-day.ts). Before
+    // that, a seed that ended at 23:59:37Z had its rows drawn here under "Yesterday".
+    await page.clock.install({ time: new Date(Date.parse(seed.seededAt) + PAGE_CLOCK_LEAD_MS) });
     await page.goto(route.path(seed));
     // Read the live context's pointer rather than the row's name. The layout uses this query.
     const touchViewport = (await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches))

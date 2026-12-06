@@ -18,6 +18,8 @@ import { measuring } from "./measure";
 import { plainHttpHost, plainHttpOrigin } from "./plain-http-origin";
 import { stubOrigin } from "./stub/origin";
 import { stubSelection } from "./stub/selection";
+import { testTimeout } from "./test-timeout";
+import { VISUAL_TIME_ZONE } from "./visual-day";
 
 // Plain-HTTP origin and proxy specs run only in the plain-HTTP project because their first
 // assertion fails on loopback by design (e2e/README.md, "The Playwright configuration").
@@ -91,10 +93,6 @@ if (clockFile !== undefined) {
       "all three engines, run `bun run e2e:clock`."
   );
 }
-
-// Measured 60 s per-test budget sized above the 29.9 s passing tail on four-worker CI runners so
-// healthy rows finish and hangs still fail fast (e2e/README.md, "The Playwright configuration").
-const testTimeout = 60_000;
 
 // Sets a 45 s per-action deadline below `testTimeout` because Playwright's 0 default lets a hung
 // action run until cleanup hides the real line (e2e/README.md, "The Playwright configuration").
@@ -307,6 +305,10 @@ const visualProjects = [
     use: {
       ...devices["Desktop Chrome"],
       launchOptions: VISUAL_CAPTURE,
+      // Draws each page in the zone whose day `e2e/visual-seed.ts` keeps the corpus on, so a day
+      // heading reads the seed's day whatever zone the host or the container runs in
+      // (e2e/visual-day.ts).
+      timezoneId: VISUAL_TIME_ZONE,
       viewport: { height: 800, width: 1280 },
     },
     workers: 1,
@@ -321,6 +323,7 @@ const visualProjects = [
       ...devices["iPhone 13"],
       browserName: "chromium" as const,
       launchOptions: VISUAL_CAPTURE,
+      timezoneId: VISUAL_TIME_ZONE,
     },
     workers: 1,
     retries: 0,
