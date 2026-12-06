@@ -339,25 +339,30 @@ export interface CardWakeDeps {
    *  (`startupTurnCap`); undefined is `STARTUP_TURN_CAP_MS`, as every deployment runs. An unsent
    *  mark has no cap and never reads it. */
   readonly startupTurnCapMs?: number | undefined;
-  /** The tests' record of the startup phase's hold and wake (`cardWakeRecord`); unset in
+  /** The tests' record of what each check decided (`CardWakeStep`, `cardWakeRecord`); unset in
    *  production. */
   readonly record?: ((step: CardWakeStep) => void) | undefined;
 }
 
-/** One step of the startup phase, for `CardWakeDeps.record`, in this process's `Date.now()`: a
- *  check the start-turn or the task-turn mark held, with the delay it reads the marks again after
- *  (a poll, or a sent start-turn mark's time to its cap if that is sooner) and the moment the
- *  hold's decision read (`at`); a check an unseen startup card held back, with the delay to that
- *  card's cap, the moment the decision read and the card's send (`sentAt`); and the wake a check
- *  sent, with how many cards it named. Every number is the one the decision itself used. */
+/** What a check decided, for `CardWakeDeps.record`, in this process's `Date.now()`: a check the
+ *  start-turn or the task-turn mark held, with the delay it reads the marks again after (a poll,
+ *  or a sent start-turn mark's time to its cap if that is sooner) and the moment the hold's
+ *  decision read (`at`); a check an unseen startup card held back, with the delay to that card's
+ *  cap, the moment the decision read and the card's send (`sentAt`); the wake a check sent, with
+ *  how many cards it named; and a check that found no card unread, so sent no wake, with the
+ *  moment its decision read. A wake not sent leaves nothing else to read, so that last step is
+ *  what a test waits for where no wake is to come. A check that finds the host busy decides
+ *  nothing and records nothing. Every number is the one the decision itself used. */
 export type CardWakeStep =
   | { readonly heldFor: number; readonly at: number }
   | { readonly unseenFor: number; readonly at: number; readonly sentAt: number }
-  | { readonly woke: number };
+  | { readonly woke: number }
+  | { readonly unread: 0; readonly at: number };
 
 /** Tests only: the file `cardWakeRecord` appends each `CardWakeStep` to, one JSON line each, so a
- *  test across the process boundary reads the hold the module chose and the wake it sent rather
- *  than timing the card's turn. Unset, as every deployment runs, nothing is written. */
+ *  test across the process boundary reads the hold the module chose, the wake it sent or that it
+ *  found no card to wake for, rather than timing the card's turn. Unset, as every deployment
+ *  runs, nothing is written. */
 export const CARD_WAKE_RECORD_FILE = "ENVOY_CARD_WAKE_RECORD_FILE";
 
 /** The `record` the file `env` names takes, or undefined where it names none. */
@@ -706,7 +711,10 @@ export class CardWake {
     this.#seen = [];
     this.#owed.clear();
     this.#startupPhase = false;
-    if (unread === 0) return;
+    if (unread === 0) {
+      this.#deps.record?.({ unread: 0, at: now });
+      return;
+    }
     this.#deps.record?.({ woke: unread });
     // Worded for a session that has had no turn yet too: a startup card's wake may be its first.
     this.#deps.sendMessage(

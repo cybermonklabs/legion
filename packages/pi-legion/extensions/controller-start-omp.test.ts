@@ -277,11 +277,12 @@ interface ControllerSession {
  *  src/card-wake.ts): a check the start-turn mark held, with the delay it reads the mark again
  *  after and the moment the decision read; a check an unseen startup card held back, with the
  *  delay to that card's cap, the moment the decision read and the card's send; the wake a check
- *  sent. */
+ *  sent; a check that found no card unread, so sent no wake, with the moment its decision read. */
 const CardWakeStepSchema = z.union([
   z.object({ heldFor: z.number(), at: z.number() }),
   z.object({ unseenFor: z.number(), at: z.number(), sentAt: z.number() }),
   z.object({ woke: z.number() }),
+  z.object({ unread: z.literal(0), at: z.number() }),
 ]);
 
 /** A request the stand-in holds, the first of its kind, until the case releases it. */
@@ -2321,13 +2322,23 @@ test.skipIf(skip)(
     const read = conversation(next.request);
     expect(read).toContain(early.card.summary);
     expect(read).toContain(during.card.summary);
+    // The steps pi-envoy recorded before the reply: the check the reading turn's end arms comes
+    // after every one of them.
+    const before = (await session.cardWakeSteps()).length;
     next.reply("Read both cards.");
+    // The check the reading turn's `agent_end` arms is the one that would send a second wake, and
+    // pi-envoy records how it ended either way: the wake it sent, or that it found no card unread
+    // and sent none. A wake not sent leaves nothing else to read, so the row waits for that
+    // check's own step rather than a quiet window. It reads the step before the session settles:
+    // a wake sent would start a turn, and the session would not settle on the reply.
+    const checked = await session.until("the check after the reading turn", async () => {
+      const ended = (await session.cardWakeSteps())
+        .slice(before)
+        .filter((step) => "unread" in step || "woke" in step);
+      return ended.length > 0 ? ended : undefined;
+    });
+    expect(checked).toEqual([{ unread: 0, at: expect.any(Number) }]);
     await settledOn(session, "Read both cards.");
-    // As in "the operator sees a claim refusal": a wake that is not sent emits no signal to await.
-    await span(
-      3_000,
-      "a wake the session does not send leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no further Messages request shows its absence"
-    );
     expect(session.turns.slice(2).map(({ request }) => newestMessage(request.body))).toEqual([]);
   },
   COLD_PANE_GUARD_MS
