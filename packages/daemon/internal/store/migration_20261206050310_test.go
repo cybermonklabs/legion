@@ -3,10 +3,12 @@ package store
 import (
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // gateRunVersion is the version of the migration this file tests, the newest of this release.
-const gateRunVersion = 20261206050310
+const gateRunVersion = migrations.GateRun
 
 // gateRunRelease names the release whose way back the migration's header carries, as a failure to
 // read that block names it.

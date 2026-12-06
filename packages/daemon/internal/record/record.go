@@ -4808,9 +4808,9 @@ type QueuedSupervise struct {
 	Age      time.Duration
 }
 
-// RoleClaim is a claim as RoleRun reads it: its state, its launch (generation), the word for what
-// last failed it (failure_cause), who suspended it while it is suspended, the newest start the
-// outbox ran against it (last_start_row), the update round it is in
+// RoleClaim is a claim as RoleRun reads it: its state, its launch (generation), who suspended it
+// while it is suspended, the newest start the outbox ran against it (last_start_row), the update
+// round it is in
 // (update_round), the write mark its retirement took (retired_at_write_mark), the phase entry
 // it was last given work of (given_entry), the moment its agent last said it was ready
 // (last_ready), its handshake of the last entry it was queued a task of (handshake_entry,

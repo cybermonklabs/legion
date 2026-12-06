@@ -418,6 +418,10 @@ func TestTheTreeCutoverLive(t *testing.T) {
 	a, a1, a2, a3, b, c, e, l, l1, l2, l3 := key("A"), key("A1"), key("A2"), key("A3"), key("B"), key("C"), key("E"), key("L"), key("L1"),
 		key("L2"), key("L3")
 	kept := keptOf(t, pool, l)
+	// The schema version the release before announced at its boot (daemon.schemaVersion), which
+	// is the highest version the store records (store.Store.SchemaVersionTx): the release before's
+	// process has ended, and only this release's boot below migrates the store.
+	beforeVersion := treeCount(t, pool, "select coalesce(max(version), 0)::bigint from schema_version")
 	landed := treeCount(t, pool, `select count(*) from handovers where issue = $1`, l1)
 	if landed != 1 {
 		t.Fatalf("the release before left %d hand-overs of %s, want 1", landed, l1)
@@ -456,14 +460,11 @@ func TestTheTreeCutoverLive(t *testing.T) {
 	// release before's newest, or the version this release announces is the one the release
 	// before announced, although every migration of this release ran.
 	step("this release announces a schema version above the release before's", func() {
-		if world.SchemaVersion == 0 {
-			t.Fatalf("the release before's driver recorded no schema version of its boot")
-		}
-		if state.Daemon.SchemaVersion <= world.SchemaVersion {
+		if state.Daemon.SchemaVersion <= beforeVersion {
 			t.Fatalf("this release's boot announces schema version %d and the release before's announced %d, want this release's above it, so Dispatch reads the daemon whole at the cut-over\nstate %s",
-				state.Daemon.SchemaVersion, world.SchemaVersion, body)
+				state.Daemon.SchemaVersion, beforeVersion, body)
 		}
-		fmt.Printf("   daemon.schemaVersion %d, above the release before's %d\n", state.Daemon.SchemaVersion, world.SchemaVersion)
+		fmt.Printf("   daemon.schemaVersion %d, above the release before's %d\n", state.Daemon.SchemaVersion, beforeVersion)
 	})
 
 	step("every run, claim, session, session-name reservation, slot and production check kept", func() {

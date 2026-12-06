@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -291,7 +292,7 @@ func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	t.Helper()
 	natsURL := workflowNATS(t)
 	proof := newLiveProofOn(t, natsURL)
-	st, dsn := storeWithholding(t, "legion_release_before", 20261122154644, 20261122154645, 20261206050310)
+	st, dsn := storeWithholding(t, "legion_release_before", 20261122154644, 20261122154645, migrations.GateRun)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "RB" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}

@@ -23,7 +23,7 @@ import (
 // those of main's tip (main 9fbb3afe, whose newest is 20261205174728; this release's
 // 20261206050310_gate_run stands above it). A store migrated with every migration but these is the
 // store main leaves.
-var releaseBeforeMigrations = []int{20261122154644, 20261122154645, 20261126035722, 20261129055642, 20261203194500, 20261203194600, 20261206050310}
+var releaseBeforeMigrations = []int{20261122154644, 20261122154645, 20261126035722, 20261129055642, 20261203194500, 20261203194600, migrations.GateRun}
 
 // TestReleaseBeforeDoesNotTrackStatusOwners checks the pre-release schema, not
 // just the migration list that constructs it.

@@ -231,6 +231,14 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 			newest: stackedMergeSnapshotsVersion,
 			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, retentionEndVersion, statusCountOwnersVersion},
 		},
+		{
+			// Every migration of this release, gate run's too, although it stands above this
+			// main's newest: so the database is main's whatever number gate run carries, and the
+			// schema version the check reads after the upgrade is what proves gate run's stamp.
+			name:   "main at 9fbb3afe",
+			newest: releaseHoldsVersion,
+			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, retentionEndVersion, statusCountOwnersVersion, gateRunVersion},
+		},
 	} {
 		t.Run(release.name, func(t *testing.T) {
 			t.Parallel()

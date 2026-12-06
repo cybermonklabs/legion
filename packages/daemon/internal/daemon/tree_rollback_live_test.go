@@ -429,7 +429,7 @@ func (r *treeDaemon) rollbackStep() []string {
 		}
 		run(name, path)
 	}
-	wayBack(20261206050310, "", "")
+	wayBack(migrations.GateRun, "", "")
 	// Main's reader is still installed here, even when the destination predates tree_run and
 	// its way back below will remove that function. It must read the gate run the stopped
 	// transitions below left on a stored root, and the stored root's run for a member.
@@ -444,6 +444,7 @@ func (r *treeDaemon) rollbackStep() []string {
 		and design_news_current(member.key, 'holder', member.generation, root.tree_generation)`, r.world.key(t, "A2")); n != 1 {
 		t.Fatal("after the gate_run way back, main's tree_run does not read the member's new generation under its stored root's run")
 	}
+	wayBack(20261205174728, "", "")
 	wayBack(20261204000500, "", "")
 	wayBack(20261204000400, "", "")
 	wayBack(20261204000300, "", "")

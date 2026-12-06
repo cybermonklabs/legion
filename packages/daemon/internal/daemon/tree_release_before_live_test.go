@@ -109,10 +109,6 @@ type treeWorld struct {
 	// Labels is the `legion.dev/tree` label of each issue's Sandbox once the rollback step's
 	// relabel ran over the fake runtime's labels (k44).
 	Labels map[string]string `json:"labels,omitempty"`
-	// SchemaVersion is the schema version the release before's boot announced in its state
-	// (daemon.schemaVersion), which this release's first boot must announce a version above, so
-	// Dispatch reads the daemon whole at the cut-over (k31).
-	SchemaVersion int `json:"schemaVersion,omitempty"`
 }
 
 // treeClaim is one registered claim: its issue, role and generation as the registration answered
@@ -863,10 +859,6 @@ func TestTreeCutoverReleaseBefore(t *testing.T) {
 	// file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share.
 	r, path := releaseBefore(t)
 	r.boot("the release before")
-	// The schema version the release before announces at its boot (daemon.schemaVersion), which
-	// this release's first boot announces a version above (k31's TestTheTreeCutoverLive).
-	announced, _ := r.state()
-	r.world.SchemaVersion = announced.Daemon.SchemaVersion
 	url := r.world.DispatchURL
 
 	a := r.labelled("A", "Harbour crane retrofit", "")

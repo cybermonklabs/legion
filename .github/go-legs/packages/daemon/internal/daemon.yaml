@@ -389,7 +389,6 @@
   - TestNoBootWarningNamesTheTrailerSettingOrARename  # 1.7 s
   - TestNoMergeStateIsReadWithoutAnApprovalStanding  # 0.3 s
   - TestNoOutboxFinishWritesTheRecordsDispatchStatus  # 0.1 s
-  - TestNoPhaseButTheMergeWaitsForDispatch  # 11.5 s
   - TestOneNoticePublishIsQueuedAgainOnceFromAnswersAndExceptions  # 0.7 s
   - TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks  # 30.2 s
   - TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed  # 0.4 s

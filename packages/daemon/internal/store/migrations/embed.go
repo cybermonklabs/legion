@@ -66,6 +66,12 @@ const TaskCopies = 20261202072600
 // it would leave each to write the check again beside the foreign key.
 const OutboxKinds = 20261203030347
 
+// GateRun is the version of 20261206050310_gate_run.up.sql, which has design_news_counts read the
+// gate root's gate run, and whose header carries that release's way back (WayBack). It is the
+// newest migration of the release that stores no tree: the one spelling of it every test that
+// withholds, runs or rolls back that migration names.
+const GateRun = 20261206050310
+
 // WayBack is the way back the header of migration version carries, as an operator runs it with
 // the daemon stopped: the header's last paragraph, which is its "-- " comment lines after the last
 // blank "--" line and before the first line that is no comment, the migration's first statement,

@@ -69,13 +69,9 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 				t.Fatalf("way back of %d: %v", gateRunVersion, err)
 			}
 			runTheReleaseHoldsWayBack(t, conn)
-			for _, newer := range []struct {
-				version int
-				release string
-			}{{stackedMergeSnapshotsVersion, stackedMergeSnapshotsRelease}, {treeRunVersion, treeRunRelease}} {
-				if _, err := conn.run(t, wayBackOf(t, newer.version, newer.release), ""); err != nil {
-					t.Fatalf("way back of %d: %v", newer.version, err)
-				}
+			runTheStackedMergeSnapshotsWayBack(t, conn)
+			if _, err := conn.run(t, wayBackOf(t, treeRunVersion, treeRunRelease), ""); err != nil {
+				t.Fatalf("way back of %d: %v", treeRunVersion, err)
 			}
 			if !tc.keepTaskMigrations {
 				for _, version := range []int{deliveryBranchVersion, waitedStartsVersion, stepWaitVersion, taskHeldVersion} {

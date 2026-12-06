@@ -14,15 +14,18 @@ import (
 // releaseHoldsVersion is the version of the migration this file tests.
 const releaseHoldsVersion = 20261205174728
 
+// releaseHoldsRelease names the release whose way back the migration's header carries, as a
+// failure to read that block names it.
+const releaseHoldsRelease = "the release that holds claims for OpenAI's cyber-policy refusal"
+
 // runTheReleaseHoldsWayBack runs this migration's way back, which deletes its version row alone,
 // on conn: a test that walks the way backs of every migration above an older one down to that one
 // runs it first, before the way back of 20261204000500_stacked_merge_snapshots, since the ways
 // back of a rollback run newest first.
 func runTheReleaseHoldsWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
-	const release = "the release that holds claims for OpenAI's cyber-policy refusal"
-	if _, err := conn.run(t, wayBackOf(t, releaseHoldsVersion, release), ""); err != nil {
-		t.Fatalf("run the way back of %s: %v", release, err)
+	if _, err := conn.run(t, wayBackOf(t, releaseHoldsVersion, releaseHoldsRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s: %v", releaseHoldsRelease, err)
 	}
 }
 
