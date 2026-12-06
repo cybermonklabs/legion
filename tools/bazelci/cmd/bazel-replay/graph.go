@@ -244,12 +244,23 @@ type readIndex struct {
 
 // index builds the read index of the requested targets, each a rule of the graph.
 func (g *Graph) index(targets []string) (*readIndex, error) {
-	x := &readIndex{targets: targets, byFile: map[string][]int32{}}
+	return g.indexLabels(targets, nil)
+}
+
+// indexLabels is index over the requested targets, each a rule of the graph, and then the extra
+// labels (the build spawns' targets): an extra label the graph does not hold as a rule reads no
+// file of it, and only a global file changes its key.
+func (g *Graph) indexLabels(targets, extra []string) (*readIndex, error) {
+	all := append(slices.Clip(targets), extra...)
+	x := &readIndex{targets: all, byFile: map[string][]int32{}}
 	seen := make([]uint32, len(g.nodes))
-	for t, label := range targets {
+	for t, label := range all {
 		i, ok := g.byLabel[mainLabel(label)]
 		if !ok || g.nodes[i].kind != kindRule {
-			return nil, fmt.Errorf("the graph holds no rule %s: dump deps() of every required target", label)
+			if t < len(targets) {
+				return nil, fmt.Errorf("the graph holds no rule %s: dump deps() of every required target", label)
+			}
+			continue
 		}
 		g.walk(i, seen, uint32(t+1), func(j int32) {
 			if f := g.nodes[j].file; f != "" {

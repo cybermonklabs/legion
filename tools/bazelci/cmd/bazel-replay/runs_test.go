@@ -88,12 +88,13 @@ func TestTimesReadTheCapturedBuildEvents(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	times, read, err := ReadTimes(dir)
+	times, sizes, logs, read, err := ReadResults(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if read.Streams != 4 || read.Several != 0 {
-		t.Errorf("%+v, want 4 streams and no shard executed twice", read)
+	// These directories hold no manifest.json and no compact log, so no size.
+	if read.Streams != 4 || read.Manifests != 0 || read.Logs != 0 || read.Several != 0 || len(sizes) != 0 || len(logs.spawns) != 0 {
+		t.Errorf("%+v, sizes %v and %d spawns, want 4 streams, no manifest, no log and no shard executed twice", read, sizes, len(logs.spawns))
 	}
 	for label, want := range map[string][]float64{
 		"//:pass_test":      {0.288},
@@ -108,7 +109,7 @@ func TestTimesReadTheCapturedBuildEvents(t *testing.T) {
 	}
 	// A shard only a cache served takes the time its result records.
 	served := filepath.Join(dir, "bazel-results-remote-hit-ci-0000-1")
-	times, _, err = ReadTimes(served)
+	times, _, _, _, err = ReadResults(served)
 	if err != nil {
 		t.Fatal(err)
 	}

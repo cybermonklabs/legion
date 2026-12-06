@@ -15,11 +15,12 @@
 //   - each test's time from the bazel-results-* artifacts' build events (times.go, through
 //     tools/bazelci/bep), each job's fixed cost and cores, and the shard plan (plan.go).
 //
-// It simulates every run cold (no cache), warm under the upload job (a run's results readable
-// when the run and its upload end), and warm under writes as each test ends, and prints the
-// runner-minutes per merged change, the share of each merge-group build's test seconds that run
-// again although a build ahead ran the same target with the same inputs, R11's predicted wall
-// times, and the 20 targets with the most executed minutes.
+// It simulates every run cold (no lookup hits), warm under the upload job (a run's results
+// readable when the run and its upload end), and warm under writes as each test ends, and prints
+// the runner-minutes per merged change, the cache's own cost per merged change (cost.go), the
+// share of each merge-group build's test seconds that run again although a build ahead ran the
+// same target with the same inputs, R11's predicted wall times, and the 20 targets with the most
+// executed minutes.
 //
 // The model. A run starts at its recorded start (run_started_at). Its changes job takes the
 // changes job's fixed cost; then each job with a requested target starts, takes its fixed cost,
@@ -28,15 +29,25 @@
 // pull-request run every one but the held-back suites'. A worker that reaches a target looks it
 // up: the warm cache holds every target at main's head at the window's start; a target whose key
 // a run executed is readable at that run's end plus the upload's time (upload job), or at the
-// test's end (writes as each test ends); a fork's run writes nothing. A cancelled run stops at
-// its recorded end and writes what ended before it; any other run ends when its last job ends.
-// A run's wall time is its last job's end less its start; its runner time, each job's span.
-// A target's time is its build events' test time; a build-only target's is 0.
+// test's end (writes as each test ends); a fork's run has no remote cache and writes nothing. A
+// cancelled run stops at its recorded end and writes what ended before it; any other run ends
+// when its last job ends. A run's wall time is its last job's end less its start; its runner
+// time, each job's span. A target's time is its build events' test time; a build-only target's
+// is 0. The cache's cost (cost.go, sim.go): each entry lookup is one request of the job's
+// bazel-remote, which starts empty. A job first looks up the build spawns its requested targets
+// need (from the compact execution logs, logs.go), each keyed by the files its own target reads;
+// a served test adds one request and its bytes for each blob under testlogs, and a spawn that runs
+// on the runner fetches each input a served spawn made (--remote_download_minimal). Sizes come
+// from the logs, from a test's manifest.json where its log has none. A merge-group build's upload
+// writes every executed entry, a pull-request run's its tests' alone (R3); a later write of an
+// entry writes its index row alone. Storage is GiB-time (tools/bazelci/gibtime), each entry from
+// its write to the window's end.
 //
 // Inputs of the full replay (each a file the change's own full run gives):
 //
 //	--graph        bazel query 'deps(<required targets>)' --output=streamed_jsonproto at its head
-//	--artifacts    its downloaded bazel-results-* artifacts (every bep.json under the directory)
+//	--artifacts    its downloaded bazel-results-* artifacts (each bep.json, and the manifest.json
+//	               and execution-log.binpb.zst beside it)
 //	--fixed-costs  each job's start to first Bazel action and analysis seconds, cores, upload
 //	               seconds (plan.go, FixedCosts)
 //	--shard-plan   {"jobs": [{"name", "architecture", "targets"}, ...]}, or --required with
@@ -273,11 +284,11 @@ func (o *options) run(ctx context.Context, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	times, read, err := ReadTimes(o.artifacts)
+	times, sizes, logs, read, err := ReadResults(o.artifacts)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "graph: %d rules, %d source files; build events: %d streams, %d test targets timed (%d shards executed in more than one stream keep the longest)\n", graph.Rules, graph.SourceFiles, read.Streams, len(times), read.Several)
+	fmt.Fprintf(stdout, "graph: %d rules, %d source files; build events: %d streams, %d test targets timed (%d shards executed in more than one stream keep the longest); %d manifests, %d test targets with output sizes; %d execution logs, %d spawns\n", graph.Rules, graph.SourceFiles, read.Streams, len(times), read.Several, read.Manifests, len(sizes), read.Logs, len(logs.spawns))
 	fmt.Fprintf(stdout, "changes job %.0f s; upload %.0f s after a run's end\n", costs.changes(), costs.Upload)
 	for _, j := range jobs {
 		back := 0
@@ -288,7 +299,7 @@ func (o *options) run(ctx context.Context, stdout, stderr io.Writer) error {
 		}
 		fmt.Fprintf(stdout, "job %s: %s, %d cores, fixed %.0f s, %d targets, %d of them held back on pull requests\n", j.Name, j.Arch, j.Cores, j.Fixed, len(j.Targets), back)
 	}
-	rp := &Replay{Runs: runs, Graph: graph, Jobs: jobs, HeldBack: held, Times: times, Changes: costs.changes(), Upload: costs.Upload}
+	rp := &Replay{Runs: runs, Graph: graph, Jobs: jobs, HeldBack: held, Times: times, Sizes: sizes, Logs: logs, Changes: costs.changes(), Upload: costs.Upload, Since: since, Until: until}
 	res, err := rp.Run()
 	if err != nil {
 		return err
