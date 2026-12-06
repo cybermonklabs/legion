@@ -249,6 +249,7 @@ func TestAnOpenChildHoldsAcceptanceUnderARuleThatSaysSo(t *testing.T) {
 	fixture := func(t *testing.T) window.Window {
 		t.Helper()
 		parent := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Accepting, "10:00", "12:00"))
+		parent.Gates = openedGate(t, "10:00")
 		child := fixtureIssue(t, "ACME-2", "11:00", work(t, phase.Implementing, "11:00", "13:00"))
 		child.Parents = []window.ParentLink{{Parent: "ACME-1", From: at(t, "11:00")}}
 		return recordedBy(fixtureWindow(t, 2, parent, child), recordedRule)

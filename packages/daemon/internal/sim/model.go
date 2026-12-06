@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -26,11 +27,16 @@ const (
 	// WaitHeld is a hold on the issue or on an ancestor of it, at the moments the record holds
 	// it.
 	WaitHeld = window.WaitHeld
-	// WaitGate is a design gate of the issue's tree standing closed.
+	// WaitGate is the design gate of the tree the daemon's record names the issue in standing
+	// closed.
 	WaitGate = window.WaitGate
 	// WaitLink is a blocked_by link of the issue whose blocker the run has not finished.
 	WaitLink = window.WaitLink
-	// WaitChildren is a child of the issue that is still open.
+	// WaitChildren is a child of the issue that is still open and holds it: the first worker
+	// phase of an issue standing at admitted under its tree's open gate, under every rule
+	// (run.firstPhaseHold), and the phase of planning through accepting a parent whose phases
+	// have started stands in or starts, under a rule whose children wait stops the phase
+	// (run.startedHold).
 	WaitChildren = window.WaitChildren
 	// WaitPerson is an ask of the issue that stands unanswered.
 	WaitPerson = window.WaitPerson
@@ -91,6 +97,11 @@ type stage struct {
 	// moment. It is the zero time for a stage whose arrival another issue's work has still to
 	// place: a child filed by a parent of the window (run.place).
 	arrive time.Time
+	// entry is the daemon's entry that brought the stage, nil where the record holds none: the
+	// tree it named and each tree the daemon's lines moved it into after (window.Entry.TreeAt).
+	// It belongs to the stage and not to a moment of the run, so a filing that moves the stage's
+	// arrival earlier leaves the stage in the tree its entry names.
+	entry *window.Entry
 	// recBase is the recorded start of the stage's first piece.
 	recBase time.Time
 	pieces  []piece
@@ -280,21 +291,27 @@ func labelled(in *window.Issue, at time.Time) bool {
 func stagesOf(in *window.Issue, arrival time.Time, end time.Time, turns []window.Span) []*stage {
 	segments := slices.Clone(in.Timeline.Segments)
 	slices.SortStableFunc(segments, func(a, b window.WorkSegment) int { return a.Start.Compare(b.Start) })
-	opens := []time.Time{arrival}
-	for _, entry := range in.Timeline.Entries {
-		if entry.Reopen {
-			opens = append(opens, entry.At)
+	// opening is one moment the issue's work may start from, with the daemon's entry that
+	// brought it: the first entry for the arrival, and each reopen's own.
+	type opening struct {
+		at    time.Time
+		entry *window.Entry
+	}
+	opens := []opening{{at: arrival, entry: firstEntry(in)}}
+	for at := range in.Timeline.Entries {
+		if entry := &in.Timeline.Entries[at]; entry.Reopen {
+			opens = append(opens, opening{at: entry.At, entry: entry})
 		}
 	}
-	slices.SortStableFunc(opens, func(a, b time.Time) int { return a.Compare(b) })
+	slices.SortStableFunc(opens, func(a, b opening) int { return a.at.Compare(b.at) })
 
 	stages := make([]*stage, len(opens))
 	for i, open := range opens {
-		stages[i] = &stage{arrive: open}
+		stages[i] = &stage{arrive: open.at, entry: open.entry}
 	}
 	for _, segment := range segments {
 		at := len(opens) - 1
-		for at > 0 && segment.Start.Before(opens[at]) {
+		for at > 0 && segment.Start.Before(opens[at].at) {
 			at--
 		}
 		ends := segment.End
@@ -343,6 +360,15 @@ func stagesOf(in *window.Issue, arrival time.Time, end time.Time, turns []window
 	}
 	readSendBacks(in, worked)
 	return worked
+}
+
+// firstEntry is the daemon's first entry of in into the workflow, nil where the record holds
+// none: every later entry is a reopen, which brings a stage of its own (stagesOf).
+func firstEntry(in *window.Issue) *window.Entry {
+	if len(in.Timeline.Entries) == 0 || in.Timeline.Entries[0].Reopen {
+		return nil
+	}
+	return &in.Timeline.Entries[0]
 }
 
 // lastObligation is the moment the stage's last obligation ended: worked for its work, and,
@@ -466,6 +492,95 @@ func (iss *issueRun) standsAt() phase.Phase {
 		return stage.pieces[iss.piece].phase
 	}
 	return stage.pieces[len(stage.pieces)-1].phase
+}
+
+// standsAtAdmitted says whether the daemon's record of the issue stands at admitted at the run's
+// moment: in the stage it stands at, the run has started no piece but its admitted work (the
+// architect's) and a wait on a person that has ended, which hands the issue back at admitted.
+// It reads the work the run has started and not the piece the issue waits to start: between
+// its admitted work and its first worker phase an issue stands at admitted still, while
+// standsAt already names the phase it waits to start. An issue with no work left stands nowhere.
+func (iss *issueRun) standsAtAdmitted() bool {
+	stage := iss.current()
+	if stage == nil {
+		return false
+	}
+	started := iss.piece
+	if iss.running || iss.ran > 0 {
+		started++
+	}
+	for at, each := range stage.pieces[:min(started, len(stage.pieces))] {
+		switch each.phase {
+		case phase.Admitted:
+		case phase.AwaitingPerson:
+			if iss.running && at == iss.piece {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// tree is the tree root the daemon's record names the issue in at at, "" where the record holds
+// no such entry (run.treeOf). While the run holds the issue in a stage of its work (inStage), it
+// is the tree the entry that brought that stage names, wherever the run placed the stage's
+// arrival. Outside its stages it is the tree of the entry in force at at (entryAt), which is the
+// record's own account of a generation the run runs no work of, such as a re-admission whose work
+// the window does not hold; with no entry in force, it is the tree of the stage it stands at.
+// Either way it is the tree that entry stands in then (window.Entry.TreeAt), which a handover
+// inside the entry moves only from its own moment on.
+func (iss *issueRun) tree(at time.Time) string {
+	entry := iss.entryAt(at)
+	if last := len(iss.stages) - 1; last >= 0 && (entry == nil || iss.inStage(at)) {
+		entry = iss.stages[min(iss.stage, last)].entry
+	}
+	if entry == nil {
+		return ""
+	}
+	return entry.TreeAt(at)
+}
+
+// inStage says whether the run holds the issue in a stage of its work at at: it has started the
+// stage it stands at, or that stage's arrival has come.
+func (iss *issueRun) inStage(at time.Time) bool {
+	stage := iss.current()
+	return stage != nil && (iss.started || (!stage.arrive.IsZero() && !at.Before(stage.arrive)))
+}
+
+// entryAt is the daemon's entry of the issue in force at at: its latest entry at or before at,
+// nil where none stands.
+func (iss *issueRun) entryAt(at time.Time) *window.Entry {
+	var entry *window.Entry
+	for place := range iss.in.Timeline.Entries {
+		if each := &iss.in.Timeline.Entries[place]; !each.At.After(at) && (entry == nil || !each.At.Before(entry.At)) {
+			entry = each
+		}
+	}
+	return entry
+}
+
+// unworked says whether entry, one of the issue's own, brought no stage of its work: it begins a
+// generation the run runs no work of, whose moments the record alone gives (leftByRecord).
+func (iss *issueRun) unworked(entry *window.Entry) bool {
+	return !slices.ContainsFunc(iss.stages, func(each *stage) bool { return each.entry == entry })
+}
+
+// recordedExits is each moment at which the record alone says whether the tree the issue roots
+// has stopped (leftByRecord, run.treeStopped), beside its entries (entryFacts): every leave and
+// linger the record shows of an issue the run runs no work of, and, of one it runs work of, each
+// that falls in a generation whose entry brought no stage of that work (unworked). No work of
+// the run moves them.
+func (iss *issueRun) recordedExits() []time.Time {
+	exits := leaveFacts(iss.in)
+	if len(iss.stages) == 0 {
+		return exits
+	}
+	return slices.DeleteFunc(exits, func(at time.Time) bool {
+		entry := iss.entryAt(at)
+		return entry == nil || !iss.unworked(entry)
+	})
 }
 
 // stretchFrom is the moment the run began the stretch the issue stands in, which the conflict
@@ -595,29 +710,199 @@ func heldSince(in *window.Issue, at time.Time) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// gateClosedSince is when a design gate of in last stood closed from, and whether one stands
-// closed at at: a gate the record registered or closed and has not opened again by then. An
-// issue with no gate event has no gate, which holds nothing.
-func gateClosedSince(in *window.Issue, at time.Time) (time.Time, bool) {
-	closed := time.Time{}
+// gateStepSpec is the design step of a registration that names none, and the one step a tree's
+// gate requires a row of where the deployment gates no step (record.TreeGate.Required:
+// "the empty list requires the spec step's record"). gateStepCriteria is the step a root's
+// registration joins to the steps a deployment gates where the daemon's rule says it does
+// (record.JoinsByRegistration).
+const (
+	gateStepSpec     = raw.DesignStepSpec
+	gateStepCriteria = string(record.DesignStepCriteria)
+)
+
+// gateRow is one required step's row of a tree's design gate as gateAt reads it: whether its
+// root's architect registered it in the generation read, the document and version it stands
+// at, and whether it stands open.
+type gateRow struct {
+	registered bool
+	artifact   string
+	version    int
+	open       bool
+}
+
+// gateAt says whether the design gate of the tree whose root is in stands open at at, and since
+// when it has stood so, as the daemon reads a tree's gate (record.TreeGate.Open): every step the
+// deployment gates, steps, or the step spec alone where it gates none (TreeGate.Required), needs
+// a row the root's architect registered, and each such row must stand open. A step the record
+// shows no registration of holds the gate closed: the daemon reads a step with no row as closed
+// (TreeGate.openBy), and no fact of the record opens it. Where criteriaJoins says so and the
+// deployment gates spec and not criteria (record.JoinsByRegistration), a criteria row the root's
+// architect registered joins those steps from its registration on, as the daemon's own rule reads
+// the steps a tree is gated on (record.TreeSteps); no recorded release joined it
+// (record.RequiredSteps at their tags). The steps are read in the generation at at and from the
+// registrations by then, so a registration after at gates nothing at at.
+//
+// The rows are those of the root's current generation, the one its last entry at or before at
+// began: a re-admission clears the rows of the generation before it (record.ran). A row stands
+// as its registration left it, then as each daemon line that opens or closes its document
+// leaves it. Where the record of the root holds no such line, as no recorded release wrote one,
+// a person's verdict on the row's document, at or past the version the row stands at, opens or
+// closes it, as the reader reads the gate of such a record (raw's gateReader). A closed gate's
+// since is the fact that closed it, or the start of its generation where it never stood open in
+// it.
+func gateAt(in *window.Issue, steps []string, criteriaJoins bool, at time.Time) (bool, time.Time) {
+	joins := criteriaJoins && slices.Contains(steps, gateStepSpec) && !slices.Contains(steps, gateStepCriteria)
+	var stepsHeld [4]string
+	required := append(stepsHeld[:0], steps...)
+	if len(required) == 0 {
+		required = append(required, gateStepSpec)
+	}
+	var generation time.Time
+	for _, entry := range in.Timeline.Entries {
+		if !entry.At.After(at) {
+			generation = maxTime(generation, entry.At)
+		}
+	}
+	lines := slices.ContainsFunc(in.Gates, func(event window.GateEvent) bool {
+		return event.Kind == "opened" || event.Kind == "closed"
+	})
+	var held [4]gateRow
+	rows := held[:0]
+	for range required {
+		rows = append(rows, gateRow{})
+	}
+	open, since := false, generation
 	for _, event := range in.Gates {
 		if event.At.After(at) {
 			break
 		}
+		if event.At.Before(generation) {
+			continue
+		}
 		switch event.Kind {
 		case "registered":
-			if event.Open {
-				closed = time.Time{}
-				continue
+			step := event.Step
+			if step == "" {
+				step = gateStepSpec
 			}
-			closed = event.At
-		case "opened":
-			closed = time.Time{}
-		case "closed":
-			closed = event.At
+			place := slices.Index(required, step)
+			if place < 0 && joins && step == gateStepCriteria {
+				place = len(required)
+				required, rows = append(required, step), append(rows, gateRow{})
+			}
+			if place >= 0 {
+				rows[place] = gateRow{registered: true, artifact: event.Artifact, version: event.Version, open: event.Open}
+			}
+		case "opened", "closed":
+			for place := range rows {
+				if rows[place].registered && rows[place].artifact == event.Artifact {
+					rows[place].open, rows[place].version = event.Kind == "opened", max(rows[place].version, event.Version)
+				}
+			}
+		case "approved", "changes_requested":
+			for place := range rows {
+				if !lines && rows[place].registered && rows[place].artifact == event.Artifact && event.Version >= rows[place].version {
+					rows[place].open, rows[place].version = event.Kind == "approved", event.Version
+				}
+			}
+		}
+		now := !slices.ContainsFunc(rows, func(row gateRow) bool { return !row.registered || !row.open })
+		if now != open {
+			open, since = now, event.At
 		}
 	}
-	return closed, !closed.IsZero()
+	return open, since
+}
+
+// leftByRecord says whether the record shows in out of the workflow at at, or its tree lingering
+// after its close, in the generation that stands then: the stretch after its last entry at or
+// before at, or after its arrival where it shows no entry (arrivalOf), and before its next entry.
+// The generation's exit is read as stageExit reads a stage's: a daemon line in the generation
+// that shows the issue leaving, moving to done or its tree lingering is the exit, and only where
+// the daemon's lines show none is it the first move of Dispatch's status out of the workflow
+// (raw.OutOfWorkflow). An issue the record never shows arriving has left nothing. A tree root
+// whose generation the run runs no work of stops its tree and brings it back at these moments
+// (run.treeStopped), which no work of the run moves (leaveFacts, entryFacts).
+func leftByRecord(in *window.Issue, at time.Time) bool {
+	var from, until time.Time
+	for _, entry := range in.Timeline.Entries {
+		switch {
+		case entry.At.After(at):
+			if until.IsZero() || entry.At.Before(until) {
+				until = entry.At
+			}
+		case entry.At.After(from):
+			from = entry.At
+		}
+	}
+	if from.IsZero() {
+		if from = arrivalOf(in); from.IsZero() || from.After(at) {
+			return false
+		}
+	}
+	var exit time.Time
+	first := func(moment time.Time) {
+		if moment.After(from) && (until.IsZero() || moment.Before(until)) && (exit.IsZero() || moment.Before(exit)) {
+			exit = moment
+		}
+	}
+	for _, leave := range in.Timeline.Leaves {
+		first(leave.At)
+	}
+	for _, linger := range in.Timeline.Lingers {
+		first(linger.At)
+	}
+	for _, move := range in.Timeline.Moves {
+		if move.To == string(phase.Done) {
+			first(move.At)
+		}
+	}
+	if exit.IsZero() {
+		for _, status := range in.Status {
+			if raw.OutOfWorkflow(status.Status) {
+				first(status.At)
+			}
+		}
+	}
+	return !exit.IsZero() && !exit.After(at)
+}
+
+// leaveFacts is each moment the record shows in leaving the workflow or its tree lingering, by
+// a daemon line or by Dispatch's status, at which leftByRecord's answer of it turns beside its
+// entries (entryFacts).
+func leaveFacts(in *window.Issue) []time.Time {
+	var out []time.Time
+	for _, leave := range in.Timeline.Leaves {
+		out = append(out, leave.At)
+	}
+	for _, linger := range in.Timeline.Lingers {
+		out = append(out, linger.At)
+	}
+	for _, move := range in.Timeline.Moves {
+		if move.To == string(phase.Done) {
+			out = append(out, move.At)
+		}
+	}
+	for _, status := range in.Status {
+		if raw.OutOfWorkflow(status.Status) {
+			out = append(out, status.At)
+		}
+	}
+	return out
+}
+
+// entryFacts is each moment of in's entries at which the tree it stands in, or the generation of
+// the gate of the tree it roots, turns: each entry, and each move of an entry into another tree
+// (window.Entry.Trees).
+func entryFacts(in *window.Issue) []time.Time {
+	var out []time.Time
+	for _, entry := range in.Timeline.Entries {
+		out = append(out, entry.At)
+		for _, moved := range entry.Trees {
+			out = append(out, moved.At)
+		}
+	}
+	return out
 }
 
 // inForce is the value of a course of the window in force at at: the value of its last entry at

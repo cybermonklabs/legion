@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // This file keeps a run's loop from reading every issue of the window afresh at each of its
@@ -179,8 +180,11 @@ func (r *run) readHeights() {
 
 // turnsOf is every moment of the window's record of iss that a reading of it compares the
 // run's moment with: the moments its priorities, its board ranks and its statuses change, each
-// end of its parent and blocked_by links, of its holds and of its asks, and each fact of its
-// design gate.
+// end of its parent and blocked_by links, of its holds and of its asks, each fact of its design
+// gate, each entry and each move of an entry into another tree, which turn the tree it stands
+// in and the generation of the gate it roots (issueRun.tree, gateAt), and each leave and linger
+// of its record in a generation the run runs no work of, which say whether its tree has stopped
+// (issueRun.recordedExits, run.treeStopped).
 func (r *run) turnsOf(iss *issueRun) []time.Time {
 	in := iss.in
 	var out []time.Time
@@ -211,28 +215,32 @@ func (r *run) turnsOf(iss *issueRun) []time.Time {
 	for place, ask := range in.Asks {
 		out = append(out, ask.Opened, r.answeredAt(iss.key, place, ask))
 	}
+	out = append(out, entryFacts(in)...)
+	out = append(out, iss.recordedExits()...)
 	return out
 }
 
-// readsWalk is the scratch readsOf walks with: a mark of each issue it has named in either list
-// and of each it has walked the waiters of, by the reader it named them for.
+// readsWalk is the scratch readsOf walks with: a mark of each issue it has named in either list,
+// of each it has walked the waiters of, and of each whose tree it has walked, by the reader it
+// named them for.
 type readsWalk struct {
 	reader              int
 	runs, records       []int
-	walked              []int
+	walked, owned       []int
 	runList, recordList []*issueRun
 }
 
 func newReadsWalk(size int) *readsWalk {
-	return &readsWalk{runs: make([]int, size), records: make([]int, size), walked: make([]int, size)}
+	return &readsWalk{runs: make([]int, size), records: make([]int, size),
+		walked: make([]int, size), owned: make([]int, size)}
 }
 
 // readsOf is every issue the readings of x read, each named once: in runs, the issues whose
-// work and record they read — x, the issues waiting on it down the chain stateIn walks, and the
-// blockers and the children of each of those — and in records the issues whose record alone
-// they read, the ancestors of each issue of that chain under any parent link of the window.
-// Every link of the window is followed, whenever it stands, so the lists hold every issue a
-// reading at any moment reads.
+// work and record they read — x, the issues waiting on it down the chain stateIn walks, the
+// blockers and the children of each of those, and the root of each tree any of those can stand
+// in (owners) — and in records the issues whose record alone they read, the ancestors of each
+// issue of that chain under any parent link of the window. Every link of the window is
+// followed, whenever it stands, so the lists hold every issue a reading at any moment reads.
 func (w *readsWalk) readsOf(r *run, x *issueRun) (runs, records []*issueRun) {
 	w.reader++
 	w.runList, w.recordList = w.runList[:0], w.recordList[:0]
@@ -249,6 +257,7 @@ func (w *readsWalk) readsOf(r *run, x *issueRun) (runs, records []*issueRun) {
 				w.run(r.issues[link.child])
 			}
 			w.ancestors(r, each)
+			w.owners(r, each)
 			if depth >= raw.AncestorLevels {
 				continue
 			}
@@ -298,6 +307,54 @@ func (w *readsWalk) ancestors(r *run, iss *issueRun) {
 		}
 		level = next
 	}
+}
+
+// owners names among the issues whose work a reading reads each tree root the reading of iss can
+// take as the tree iss stands in (run.treeOf), whose work says whether that tree has stopped
+// (run.treeStopped): the root each entry of iss names and, where a stage of iss stands under no
+// entry or the run runs none of its work, every issue the parent links of the window ever stand
+// above it, with the roots their own entries name, as far up as the chain Dispatch walks.
+func (w *readsWalk) owners(r *run, iss *issueRun) {
+	if w.entryRoots(r, iss) {
+		return
+	}
+	level := []*issueRun{iss}
+	for range raw.AncestorLevels {
+		var next []*issueRun
+		for _, each := range level {
+			for _, link := range each.in.Parents {
+				parent := r.issues[link.Parent]
+				if parent == nil || w.owned[parent.place] == w.reader {
+					continue
+				}
+				w.owned[parent.place] = w.reader
+				w.run(parent)
+				if !w.entryRoots(r, parent) {
+					next = append(next, parent)
+				}
+			}
+		}
+		level = next
+	}
+}
+
+// entryRoots names among the issues whose work a reading reads the root each entry of iss names,
+// and each root an entry moves into, and says whether an entry names the tree of each stage of
+// its work at every moment, so that the run's tree of it never reads the parent links
+// (issueRun.tree).
+func (w *readsWalk) entryRoots(r *run, iss *issueRun) bool {
+	for _, entry := range iss.in.Timeline.Entries {
+		w.run(r.issues[entry.Tree])
+		for _, moved := range entry.Trees {
+			w.run(r.issues[moved.Tree])
+		}
+	}
+	named := len(iss.stages) > 0
+	for _, each := range iss.stages {
+		named = named && each.entry != nil && each.entry.Tree != "" &&
+			!slices.ContainsFunc(each.entry.Trees, func(moved window.TreeAt) bool { return moved.Tree == "" })
+	}
+	return named
 }
 
 // touch takes back every reading that read the work of iss, which the run has just changed,
@@ -419,17 +476,17 @@ func (r *run) readHolders() {
 
 // readLine reads the line a pass hands its rule (run.line): each active issue whose next start
 // has fallen due, or whose work goes on while it holds none of the cap's slots, that nothing
-// holds, in the run's order. An issue comes into the line or leaves it only where a change has
-// taken its reading back (run.changed), so only those issues are read again; and where each
-// issue of the line stands in the place it stood with the reading it had (lineMarks), the line
-// stands as the last reading left it.
+// holds and whose tree has not stopped, in the run's order. An issue comes into the line or
+// leaves it only where a change has taken its reading back (run.changed), so only those issues
+// are read again; and where each issue of the line stands in the place it stood with the
+// reading it had (lineMarks), the line stands as the last reading left it.
 func (r *run) readLine() {
 	for _, iss := range r.lineDirty {
 		r.lineMarked.drop(iss.place)
 		in := false
 		if r.active.has(iss.place) && (r.due(iss) || (iss.running && !iss.slot && iss.forWait)) {
 			waiting, _ := r.heldOf(iss)
-			in = waiting == ""
+			in = waiting == "" && !r.treeStopped(r.treeOf(iss))
 		}
 		if in {
 			r.lineIn.add(iss.place)
@@ -525,7 +582,7 @@ func sameState(a, b IssueState) bool {
 		a.Priority == b.Priority && a.Rank == b.Rank && a.Root == b.Root &&
 		a.RootRank == b.RootRank && a.Arrived == b.Arrived && a.Due == b.Due &&
 		a.Returned == b.Returned && a.Waiting == b.Waiting && a.WaitKind == b.WaitKind &&
-		a.Ready == b.Ready && a.Slot == b.Slot && a.Since == b.Since &&
+		a.Ready == b.Ready && a.Slot == b.Slot && a.Since == b.Since && a.TreeStopped == b.TreeStopped &&
 		slices.EqualFunc(a.Blocking, b.Blocking, sameState)
 }
 

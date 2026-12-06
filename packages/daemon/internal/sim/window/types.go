@@ -6,12 +6,14 @@ import (
 	"time"
 )
 
-// Format is the version of the window file format this package reads and writes: format 2 holds
+// Format is the version of the window file format this package reads and writes: format 3 holds
+// each entry's tree as the entry named it and each tree the daemon's lines moved it into after
+// (Entry.Trees), where format 2 held the last tree alone in place of the first; format 2 held
 // each path set as the differences between neighbouring indices (deltaSet), where format 1 held
 // every index whole.
-// Read refuses any file whose format field differs from Format, so a file of format 1 is built
-// again rather than read.
-const Format = 2
+// Read refuses any file whose format field differs from Format, so a file of an earlier format
+// is built again rather than read.
+const Format = 3
 
 // Duration is a time.Duration written in JSON as Go's duration text (for example "24h0m0s").
 type Duration time.Duration
@@ -283,12 +285,37 @@ type IssueTimeline struct {
 	FreshRetries    []FreshRetry        `json:"freshRetries,omitempty"`
 }
 
-// Entry is one entry (or reopen) of an issue into the workflow at admitted.
+// Entry is one entry (or reopen) of an issue into the workflow at admitted: Tree is the tree root
+// the entry named, and Trees each tree the daemon's lines moved the issue into while the entry
+// stood, in time order, such as the tree a queued root joins or the tree of its own a handed-over
+// child becomes the root of. The tree the entry stands in at a moment is TreeAt's.
 type Entry struct {
 	At         time.Time `json:"at"`
 	Tree       string    `json:"tree"`
+	Trees      []TreeAt  `json:"trees,omitempty"`
 	Generation uint64    `json:"generation"`
 	Reopen     bool      `json:"reopen,omitempty"`
+}
+
+// TreeAt is a tree an entry stands in from At on.
+type TreeAt struct {
+	At   time.Time `json:"at"`
+	Tree string    `json:"tree"`
+}
+
+// TreeAt is the tree the entry stands in at at: the last tree the daemon's lines moved it into at
+// or before at, and the tree the entry named where none, before the entry's own moment among
+// them. It is the one reading of an entry's tree over time, so a handover in the middle of an
+// entry moves none of the work before it into the tree it hands the issue to.
+func (e Entry) TreeAt(at time.Time) string {
+	tree := e.Tree
+	for _, moved := range e.Trees {
+		if moved.At.After(at) {
+			break
+		}
+		tree = moved.Tree
+	}
+	return tree
 }
 
 // SlotSpan is one admission slot held by an issue from Start to End (zero while still held).

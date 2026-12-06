@@ -1,5 +1,5 @@
 // Package window defines the input file format of a recorded window for legion-sim:
-// one gzip-compressed JSON object (Format 2) holding the window's span, reach, daemon
+// one gzip-compressed JSON object (Format 3) holding the window's span, reach, daemon
 // parts, boots and down spans, issues with their facts over time and recorded timelines,
 // repositories with their pull requests, reviews, checks, merge queues, settings, base
 // commits, interned path sets and git verdicts, signals series, unreadable inputs, raw

@@ -84,6 +84,7 @@ func TestAChildsFilingMovesWithItsParentsStart(t *testing.T) {
 			parent := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "10:00", "10:30"))
 			parent.Children = []window.ChildFiling{{Child: "ACME-2", At: at(t, "10:15")}}
 			parent.Holds = row.hold
+			parent.Gates = openedGate(t, "09:00")
 			child := fixtureIssue(t, "ACME-2", "10:15", work(t, phase.Planning, "10:15", "11:15"))
 			child.Parents = []window.ParentLink{{Parent: "ACME-1", From: at(t, "10:15")}}
 			got := runFixture(t, fixtureWindow(t, 2, parent, child), Options{
@@ -147,6 +148,7 @@ func TestAnAncestorsHoldHoldsAStartAtItsRecordedTime(t *testing.T) {
 			t.Parallel()
 			ancestor := fixtureIssue(t, "ACME-1", "09:00")
 			ancestor.Holds = row.hold
+			ancestor.Gates = openedGate(t, "09:00")
 			child := fixtureIssue(t, "ACME-2", "10:00", work(t, phase.Planning, "10:00", "11:00"))
 			child.Parents = []window.ParentLink{{Parent: "ACME-1", From: at(t, "09:00")}}
 			got := runFixture(t, fixtureWindow(t, 2, ancestor, child), Options{
@@ -235,6 +237,7 @@ func TestAChildFiledBetweenTwoPiecesOfWorkArrives(t *testing.T) {
 	parent := fixtureIssue(t, "ACME-1", "10:00",
 		work(t, phase.Planning, "10:00", "10:30"), work(t, phase.Implementing, "11:00", "11:30"))
 	parent.Children = []window.ChildFiling{{Child: "ACME-2", At: at(t, "10:45")}}
+	parent.Gates = openedGate(t, "10:00")
 	child := fixtureIssue(t, "ACME-2", "10:45", work(t, phase.Planning, "10:45", "10:55"))
 	child.Parents = []window.ParentLink{{Parent: "ACME-1", From: at(t, "10:45")}}
 	got := runFixture(t, fixtureWindow(t, 2, parent, child), Options{
@@ -255,6 +258,7 @@ func TestAChildFiledBetweenTwoPiecesOfWorkArrives(t *testing.T) {
 func TestAnOpenChildHoldsItsParentFromItsFilingAndNotItsArrival(t *testing.T) {
 	t.Parallel()
 	parent := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "10:00", "12:00"))
+	parent.Gates = openedGate(t, "10:00")
 	child := fixtureIssue(t, "ACME-2", "11:00", work(t, phase.Planning, "11:00", "11:30"))
 	child.Status = []window.StatusAt{{At: at(t, "10:30"), Status: "backlog"}, {At: at(t, "11:00"), Status: "todo"}}
 	child.Parents = []window.ParentLink{{Parent: "ACME-1", From: at(t, "10:30")}}

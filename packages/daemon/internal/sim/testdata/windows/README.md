@@ -12,7 +12,15 @@ Issue keys are `ACME-<n>`, another project's are `OTHERA-<n>`, repositories are 
 An issue reaches the line at the moment its `status` says `todo` with the project's `legion` label, and an issue whose status says anything else never reaches it.
 `timeline` is what the daemon recorded of the issue: the slots it held, its work segments, its workers' turns, its waits on another issue, its phase moves, its pod and the moment it left the workflow.
 A window names the rule its record was written under in `parts`, so that a run under another rule knows which choices the record already holds.
-`paths` holds each repository file path of the window once and `pathSets` each set of those paths once, a set being written as its first path index and then the difference between each later index and the one before it (the window file's format 2), which a base commit or a pull request head names by its place in `pathSets`.
+`gates` is what the record holds of an issue's design gate.
+A tree's architect must register a row for every step its deployment gates.
+Where the deployment gates no step, the spec row is still required.
+The tree's first worker phases start only once every required row stands open.
+So every window whose tree has members registers its root's spec open (`registered` with `open`) before the members start.
+`paths` holds each repository file path of the window once, and `pathSets` each set of those paths once.
+A set starts with its first path index, followed by the difference between each later index and its predecessor.
+The window file has used this encoding since format 2.
+A base commit or a pull request head names a set by its place in `pathSets`.
 `expect.seeds` are the seeds the check runs; `expect.runs` is one rule of each kind with the measures that run must give; `expect.record` is the scorecard the window's own record gives with no run.
 A measure a `measures` or `record` map does not name stands at 0, and each window below says which facts leave the others at none.
 
@@ -87,7 +95,9 @@ The record is the run of `legion-v20.42.5`, the rule the window's part names, so
 
 ## wait-stops-the-phase
 
-ACME-1 reaches the line at 10:00 and plans; the record, written under `legion-v20.42.5`, shows one hour of planning and a children wait from 10:30, when its child ACME-2 is filed, to 11:00.
+ACME-1 reaches the line at 10:00 and plans.
+The record, written under `legion-v20.42.5`, shows one hour of planning, through which ACME-1 holds its slot.
+Its child ACME-2 is filed at 10:30.
 Under `main` the wait stops the phase: at 10:30 ACME-1's planning is cut with half an hour left, its slot comes back, and ACME-2 takes a slot and works its recorded half hour to 11:00.
 ACME-1 comes back when its last child closes at 11:00 and runs its remaining half hour to 11:30.
 Two issues reach done; ACME-1 is in flight for an hour and a half and ACME-2 for half an hour, so `inFlight.hours` is 2 and the average is 0.5, and both stand in flight from 10:30 to 11:00, so the maximum is 2.
@@ -96,7 +106,15 @@ ACME-1 holds no slot from 10:30 to 11:00, so `startedWithoutSlot.hours` is 0.5 a
 Its children wait ran from 10:30 to 11:00 and the child's close ended it, so `waits[children_closed]` is one wait of half an hour.
 Its second start waited from 10:30 to 11:00, so `lineWait.return` is 30 minutes.
 From 10:30 to 11:00 the child holds the slot and the parent waits for one; the parent's work came back to the line, which stands first in every order, so the one pair is inverted for half an hour and `priorityTaken` is 0.5/4 = 0.125 in all three orders.
-The record is the run under the rule its part names, where the phase went on through the wait: ACME-1 is then in flight for one hour, its turn runs the whole hour, and `inFlight.hours` is 1.5 with a maximum of 2; its slot-hours in a turn are 0.5 for it and 0.5 for the child, its half hour without a slot is in a turn, so no pod waits for a slot and no pair stands.
+The record is the run under the rule its part names, `legion-v20.42.5`.
+Under that rule an open child holds only the first worker phase of a parent standing at admitted (`record.ChildrenFirstCandidates` at that tag).
+So the child holds nothing of ACME-1, which plans already.
+ACME-1 keeps its slot and plans its whole hour to 11:00, and ACME-2 takes the second slot at 10:30.
+ACME-1 is then in flight for one hour and ACME-2 for half an hour.
+Thus `inFlight.hours` is 1.5, the average 0.375 and the maximum 2.
+Every slot is held in a turn: an hour by ACME-1 and half an hour by ACME-2.
+Thus `slotHours.inTurn` is 1.5.
+No started issue is without a slot, no pod waits for one, no pair stands, and no wait on children is counted.
 
 ## design-gate-holds-a-start
 

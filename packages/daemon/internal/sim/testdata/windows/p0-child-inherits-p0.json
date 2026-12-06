@@ -1,5 +1,5 @@
 {
-  "format": 2,
+  "format": 3,
   "project": "ACME",
   "from": "2001-03-05T10:00:00Z",
   "to": "2001-03-05T14:00:00Z",
@@ -49,7 +49,10 @@
       "project": "ACME",
       "status": [{ "at": "2001-03-05T09:00:00Z", "status": "in_progress" }],
       "priority": [{ "at": "2001-03-05T09:00:00Z", "priority": "P0" }],
-      "rank": [{ "at": "2001-03-05T09:00:00Z", "rank": "a1" }]
+      "rank": [{ "at": "2001-03-05T09:00:00Z", "rank": "a1" }],
+      "gates": [
+        { "at": "2001-03-05T09:00:00Z", "kind": "registered", "artifact": "art-1", "step": "spec", "version": 1, "open": true }
+      ]
     },
     "ACME-3": {
       "key": "ACME-3",

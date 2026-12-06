@@ -13,9 +13,11 @@ import (
 // choices of the rule's own record that the loop does not act on.
 func TestARunsOutputNamesItsRulesSeedAssumptionsScenarioDistributionsSettingsAndConflictCounts(t *testing.T) {
 	t.Parallel()
+	// The run's cap holds every issue of the window at once, so that no issue's start waits on
+	// another's unfinished work: what the test reads is the output, not the line.
 	w := scoredWindow(t)
 	report, err := RunSeeds(w, Options{
-		Admission: "main+cap=1", Merge: "recorded", Priority: "priority-first",
+		Admission: "main+cap=4", Merge: "recorded", Priority: "priority-first",
 		Seeds: []uint64{1, 2, 3}, Scenario: ScenarioDrawn, Slowdown: 1.2,
 	})
 	if err != nil {
@@ -27,7 +29,7 @@ func TestARunsOutputNamesItsRulesSeedAssumptionsScenarioDistributionsSettingsAnd
 		picked[rule.Kind] = rule
 	}
 	for _, want := range []RuleUsed{
-		{Kind: Admission, Rule: "main", Params: map[string]string{"cap": "1"}},
+		{Kind: Admission, Rule: "main", Params: map[string]string{"cap": "4"}},
 		{Kind: Merge, Rule: "recorded"},
 		{Kind: Priority, Rule: "priority-first"},
 	} {

@@ -762,10 +762,10 @@ func TestASegmentTakesItsTimeTimesTheFactorToTheDifferenceInFlightOver42(t *test
 }
 
 // inFlightWindow is a window of 43 issues that all reach the line at 09:00: ACME-0, whose two
-// recorded hours of work begin then, and 42 others, which rank above it and so start before it
-// in the run, and whose own recorded work begins at others. A run of it starts all 43 at 09:00,
-// so ACME-0's work begins with 43 in flight in the run and with as many in the record as the
-// record shows working then.
+// recorded hours of work begin then and whose record closes it done as that work ends, and 42
+// others, which rank above it and so start before it in the run, and whose own recorded work
+// begins at others. A run of it starts all 43 at 09:00, so ACME-0's work begins with 43 in
+// flight in the run and with as many in the record as the record shows working then.
 func inFlightWindow(t *testing.T, others string) window.Window {
 	t.Helper()
 	w := window.Window{
@@ -776,7 +776,10 @@ func inFlightWindow(t *testing.T, others string) window.Window {
 		Issues:       map[string]*window.Issue{},
 	}
 	measured := scoredIssue(t, "ACME-0", "P2", "z", "09:00")
-	measured.Timeline = window.IssueTimeline{Segments: segments(t, phase.Planning, "09:00", "11:00")}
+	measured.Timeline = window.IssueTimeline{
+		Segments: segments(t, phase.Planning, "09:00", "11:00"),
+		Leaves:   []window.Leave{{At: at(t, "11:00"), Status: "done"}},
+	}
 	w.Issues[measured.Key] = measured
 	end := onDay(t, 5, others).Add(time.Hour).UTC().Format("15:04")
 	for i := 1; i <= 42; i++ {

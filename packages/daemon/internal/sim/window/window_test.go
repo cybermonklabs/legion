@@ -72,7 +72,8 @@ func TestAWindowFileReadsBackAsItWasWritten(t *testing.T) {
 				Holds:            []HoldSpan{{Start: at(t, "2001-03-05T10:20:00Z"), End: at(t, "2001-03-05T10:25:00Z"), EndedBy: "released", From: "implementing", Role: "implementer", Reason: "died"}},
 				Asks:             []Ask{{ID: "ask-1", Kind: "question", AskedOf: "person-1", Opened: at(t, "2001-03-05T10:02:00Z"), Answered: at(t, "2001-03-05T10:04:00Z"), State: "answered", AnsweredBy: "person-1"}},
 				Timeline: IssueTimeline{
-					Entries:  []Entry{{At: at(t, "2001-03-05T10:00:00Z"), Tree: "ACME-1", Generation: 1}},
+					Entries: []Entry{{At: at(t, "2001-03-05T10:00:00Z"), Tree: "ACME-0", Generation: 1,
+						Trees: []TreeAt{{At: at(t, "2001-03-05T11:00:00Z"), Tree: "ACME-1"}}}},
 					Slots:    []SlotSpan{{Start: at(t, "2001-03-05T10:00:01Z"), End: at(t, "2001-03-05T13:00:00Z"), Kind: "queued_root", Reason: "past_review"}},
 					Moves:    []PhaseMove{{At: at(t, "2001-03-05T10:00:02Z"), From: "admitted", To: "planning", RecordedFrom: "admitted", RecordedTo: "planning", Trigger: "gate_opened"}},
 					Segments: []WorkSegment{{Phase: "planning", Role: "planner", Start: at(t, "2001-03-05T10:00:02Z"), End: at(t, "2001-03-05T10:30:00Z"), EndedBy: "move", Outcome: "planner_completed"}},

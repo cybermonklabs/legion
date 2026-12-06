@@ -450,6 +450,29 @@ Each takes the same parameters:
 Under `main` a link wait gives the slot back and the work goes on.
 Only a wait on open children stops the phase, and what is left of that phase starts again where it stopped when the issue comes back.
 
+Under every rule, an open child holds an admitted parent's first worker phase while its tree's design gate stands open.
+The parent's tree is the tree named by its recorded entry.
+This can differ from the root of its Dispatch parent chain.
+Under each recorded release, an open child holds nothing of a parent whose phases have started.
+The parent keeps the slot its phase keeps and starts later work when it is due.
+Under `main`, an open child also stops a started parent in planning through accepting, whatever its tree's gate shows.
+It stops no retro and no merging.
+
+A tree's architect must register a row for every step the deployment gates.
+Where the deployment gates no step, the spec row is still required.
+The gate opens only when every required row stands open.
+Under `main`, a registered criteria row also joins a gate configured for spec alone.
+That row holds the gate from its registration on.
+No recorded release read a criteria row that way.
+
+Under every rule, an issue holds no slot and starts nothing while its tree's root is out of the workflow or lingers.
+Its work that is under way goes on.
+The tree comes back when its root enters the workflow again.
+Where the run runs no work of the root's generation, the record gives these moments.
+The root leaves where a daemon line shows it leave, reach done or linger.
+Only where no such line stands does its first Dispatch status outside the workflow decide the exit.
+It comes back at its next daemon entry.
+
 ### The merge rules
 
 - `recorded` leaves each entry of a queue at the moment the record shows it leaving.

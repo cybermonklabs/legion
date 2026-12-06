@@ -36,7 +36,7 @@ func TestAHandWrittenWindowFileReadsAsEncodingJSONReadsIt(t *testing.T) {
   "tickInterval": "5m0s",
   "issues": {"ACME-1": {"project": "ACME", "key": "ACME-1",
     "status": [ {"status": "backlog", "at": "2001-03-05T10:00:00Z"} ], "labels": null}},
-  "project": "ACME", "format": 2,
+  "project": "ACME", "format": 3,
   "from": "2001-03-05T10:00:00Z", "to": "2001-03-05T12:00:00Z",
   "parts": [ ], "caps": null,
   "pathSets": [ [ 3, 2 ], null, [ ] ]
@@ -53,7 +53,7 @@ func TestAHandWrittenWindowFileReadsAsEncodingJSONReadsIt(t *testing.T) {
 		},
 		{
 			name: "escaped strings",
-			text: `{"format":2,"project":"AC\u004dE","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z",` +
+			text: `{"format":3,"project":"AC\u004dE","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z",` +
 				`"tickInterval":"5m0s","defaultAssignee":"person-1 \"the first\"\n"}`,
 			want: func() Window {
 				w := plain("ACME")
@@ -64,19 +64,19 @@ func TestAHandWrittenWindowFileReadsAsEncodingJSONReadsIt(t *testing.T) {
 		},
 		{
 			name: "a member named in another case and a member given twice",
-			text: `{"format":2,"Project":"OTHERA","project":"ACME","from":"2001-03-05T10:00:00Z",` +
+			text: `{"format":3,"Project":"OTHERA","project":"ACME","from":"2001-03-05T10:00:00Z",` +
 				`"to":"2001-03-05T12:00:00Z","tickInterval":"5m0s"}`,
 			want: func() Window { return plain("ACME") },
 		},
 		{
 			name: "invalid UTF-8 in a string",
-			text: "{\"format\":2,\"project\":\"AC\xffE\",\"from\":\"2001-03-05T10:00:00Z\"," +
+			text: "{\"format\":3,\"project\":\"AC\xffE\",\"from\":\"2001-03-05T10:00:00Z\"," +
 				"\"to\":\"2001-03-05T12:00:00Z\",\"tickInterval\":\"5m0s\"}",
 			want: func() Window { return plain("AC\uFFFDE") },
 		},
 		{
 			name: "a fraction of a second",
-			text: `{"format":2,"project":"ACME","from":"2001-03-05T10:00:00.25Z","to":"2001-03-05T12:00:00Z",` +
+			text: `{"format":3,"project":"ACME","from":"2001-03-05T10:00:00.25Z","to":"2001-03-05T12:00:00Z",` +
 				`"tickInterval":"5m0s"}`,
 			want: func() Window {
 				w := plain("ACME")
@@ -87,7 +87,7 @@ func TestAHandWrittenWindowFileReadsAsEncodingJSONReadsIt(t *testing.T) {
 		},
 		{
 			name: "a path set holding a number of more digits than the fast reading reads",
-			text: `{"format":2,"project":"ACME","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z",` +
+			text: `{"format":3,"project":"ACME","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z",` +
 				`"tickInterval":"5m0s","pathSets":[[1000000000000000000,1]]}`,
 			want: func() Window {
 				w := plain("ACME")
@@ -97,19 +97,19 @@ func TestAHandWrittenWindowFileReadsAsEncodingJSONReadsIt(t *testing.T) {
 		},
 		{
 			name: "a number with an exponent where a whole number stands",
-			text: `{"format":2e0,"project":"ACME","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z",` +
+			text: `{"format":3e0,"project":"ACME","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z",` +
 				`"tickInterval":"5m0s"}`,
 			refusal: "window: decode",
 		},
 		{
 			name: "a member no field names",
-			text: `{"format":2,"project":"ACME","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z",` +
+			text: `{"format":3,"project":"ACME","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z",` +
 				`"tickInterval":"5m0s","nope":1}`,
 			refusal: "nope",
 		},
 		{
 			name: "a value after the window",
-			text: `{"format":2,"project":"ACME","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z",` +
+			text: `{"format":3,"project":"ACME","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z",` +
 				`"tickInterval":"5m0s"} {}`,
 			refusal: "trailing data after window object",
 		},
@@ -141,7 +141,7 @@ func TestAHandWrittenWindowFileReadsAsEncodingJSONReadsIt(t *testing.T) {
 
 	// A moment written in another zone is that moment, in a zone of that offset.
 	path := filepath.Join(t.TempDir(), "zone.json")
-	text := `{"format":2,"project":"ACME","from":"2001-03-05T12:00:00+02:00","to":"2001-03-05T12:00:00Z","tickInterval":"5m0s"}`
+	text := `{"format":3,"project":"ACME","from":"2001-03-05T12:00:00+02:00","to":"2001-03-05T12:00:00Z","tickInterval":"5m0s"}`
 	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}

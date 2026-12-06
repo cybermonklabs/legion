@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
@@ -395,7 +396,18 @@ type run struct {
 	// stops says the admission rule stops the work under way for a wait of some kind, which
 	// no run asks twice: a rule that stops it for none is asked of no issue at any pass.
 	stops bool
-	draws draws
+	// holdsStarted says an open child holds a parent whose phases have started, which it does
+	// only by stopping the phase under way (AdmissionRule.WaitStopsPhase): the daemon's own move
+	// into awaiting_children (record.StartedParents). Under a rule that stops no phase for it,
+	// an open child holds only the first worker phase of a parent standing at admitted, as each
+	// recorded release's did (record.ChildrenFirstCandidates at their tags).
+	holdsStarted bool
+	// criteriaJoins says a criteria row a tree root's architect registered joins the steps the
+	// tree's design gate waits on (slotRule.criteriaJoinsGate, gateAt), as the daemon's own rule
+	// reads them (record.TreeSteps) and no recorded release did. A rule of a caller's own joins
+	// none.
+	criteriaJoins bool
+	draws         draws
 	// conflicts is the run's conflict oracle: the answer to each conflict question it meets,
 	// and the count of each kind of decision its result gives (R2).
 	conflicts *conflicts
@@ -562,6 +574,8 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	r.flights, r.inFlight = fitted.flights, fitted.inFlight
 	r.conflicts = newConflicts(opts.Conflicts, fitted.conflicts, r.draws.of(DrawConflict))
 	r.rule, r.shaped = admission.(slotRule)
+	r.holdsStarted = admission.WaitStopsPhase(WaitChildren)
+	r.criteriaJoins = r.shaped && r.rule.criteriaJoinsGate
 	r.recorded = recordedRules(w, opts.registry())
 	r.loops, r.ownLoops = opts.Loops, opts.Loops == nil
 	if r.ownLoops {
@@ -782,10 +796,12 @@ func markStage(iss *issueRun, rec time.Time) *stage {
 
 // scheduleFacts puts every fact of the window that can change what admission decides on the
 // heap: each arrival and reopen, each link taken up or off, each fact of a design gate, each
-// hold, each change of a priority or a rank, each ask opened and answered, each boot and the end
-// of each down span, and the tick the deployment woke on. A fact before the window's start
-// stands in the state the run enters there (run.enter) and makes no pass of its own, but for an
-// arrival, whose issue stands in the line at the start and arrives there.
+// hold, each entry and each move of an entry into another tree, each leave and linger of a tree
+// root in a generation the run runs no work of, each change of a priority or a rank, each ask
+// opened and answered, each boot and the end of each down span, and the tick the deployment woke
+// on. A fact before the window's start stands in the state the run enters there (run.enter) and
+// makes no pass of its own, but for an arrival, whose issue stands in the line at the start and
+// arrives there.
 func (r *run) scheduleFacts() {
 	for _, key := range r.keys {
 		iss := r.issues[key]
@@ -810,6 +826,16 @@ func (r *run) scheduleFacts() {
 		for _, hold := range iss.in.Holds {
 			r.schedule(event{at: hold.Start, kind: PassHold, issue: key})
 			r.schedule(event{at: hold.End, kind: PassHold, issue: key})
+		}
+		// An entry and a move into another tree turn the tree an issue stands in, and the
+		// generation of the gate of the tree it roots. The run takes an issue out of the
+		// workflow and back by the work it runs of it (run.treeStopped), and at the moments its
+		// record gives in a generation it runs no work of.
+		for _, at := range entryFacts(iss.in) {
+			r.schedule(event{at: at, kind: PassTree, issue: key})
+		}
+		for _, at := range iss.recordedExits() {
+			r.schedule(event{at: at, kind: PassTree, issue: key})
 		}
 		for _, priority := range iss.in.Priority {
 			r.schedule(event{at: priority.At, kind: PassPriority, issue: key})
@@ -1030,8 +1056,10 @@ func (r *run) pass(kind PassKind) {
 		if iss == nil {
 			continue
 		}
+		// A slot given back because the issue's tree stopped is no release for a wait: the
+		// issue needs none, and stands in the line for none, until its tree comes back.
 		kind, _ := r.waitingOn(iss)
-		r.releaseSlot(iss, kind != "")
+		r.releaseSlot(iss, kind != "" && !r.treeStopped(r.treeOf(iss)))
 	}
 	for _, start := range decision.Start {
 		r.startIssue(start.Key, start.Slot)
@@ -1088,8 +1116,8 @@ func (r *run) stateIn(iss *issueRun, waiting string, depth int, seen map[string]
 }
 
 // lineFields is what a rule reads of one issue at the run's moment but for what holds it and the
-// issues whose start waits on it: its own facts, and the tree root standing above it with that
-// root's board rank (stateIn).
+// issues whose start waits on it: its own facts, the tree root standing above it with that
+// root's board rank (stateIn), and whether the tree the daemon's record names it in has stopped.
 func (r *run) lineFields(iss *issueRun) IssueState {
 	root := r.rootOf(iss.key)
 	// The moment on the state is the moment of the start the issue waits to make: an issue
@@ -1117,19 +1145,21 @@ func (r *run) lineFields(iss *issueRun) IssueState {
 		// first phase has never started (record.PartReturned, record.Waiting, which stands a
 		// tree's own root there and a child, a queued root and a re-admitted issue in the
 		// starting part, each of which the run reads as having started nothing).
-		Returned: iss.started,
-		Due:      due,
-		Ready:    iss.ready,
-		Slot:     iss.slot,
-		Since:    iss.slotSince,
+		Returned:    iss.started,
+		Due:         due,
+		Ready:       iss.ready,
+		Slot:        iss.slot,
+		Since:       iss.slotSince,
+		TreeStopped: r.treeStopped(r.treeOf(iss)),
 	}
 }
 
-// rootOf is the tree root standing above key at the run's moment: the issue at the top of the
-// parent links standing then, and key itself where none stands above it (rootAt, which the
-// window's own record is read by). A chain that leaves the window ends at the key of the parent
-// the window holds no record of, as the record's own line reads a tree root it holds no record
-// of.
+// rootOf is the tree root standing above key at the run's moment by the parent links of
+// Dispatch: the issue at the top of the parent links standing then, and key itself where none
+// stands above it (rootAt, which the window's own record is read by). A chain that leaves the
+// window ends at the key of the parent the window holds no record of, as the record's own line
+// reads a tree root it holds no record of. It is what the line's order reads; the tree the
+// daemon's record names an issue in, which its gate, its children and its slot read, is treeOf.
 func (r *run) rootOf(key string) string {
 	return rootAt(r.w, key, r.now)
 }
@@ -1145,10 +1175,10 @@ func (r *run) rankOf(key string) string {
 }
 
 // startable says whether the issue's next start may be made at the run's moment: its next work
-// has fallen due and nothing waits for it.
+// has fallen due, nothing waits for it, and its tree has not stopped.
 func (r *run) startable(iss *issueRun) bool {
 	kind, _ := r.waitingOn(iss)
-	return r.due(iss) && kind == ""
+	return r.due(iss) && kind == "" && !r.treeStopped(r.treeOf(iss))
 }
 
 // due says whether the issue has work left that has fallen due and is running none.
@@ -1163,22 +1193,50 @@ func (r *run) due(iss *issueRun) bool {
 	return !iss.dueAt.IsZero() && !r.now.Before(iss.dueAt)
 }
 
-// waitingOn is what holds the issue at the run's moment and when that wait began: a hold on it
-// or on an ancestor of it, a design gate of its tree standing closed, a blocked_by link whose
-// blocker is not finished, a child of it that is still open, or an ask of it that stands
-// unanswered; "" where nothing does. The holds and the gates stand at the moments the record
-// gives them, and the links, the children and the asks are read against the run's own work.
+// waitingOn is what holds the issue at the run's moment and when that wait began, in the order
+// the daemon's own judgements come: a hold on the issue itself; an open child of a parent whose
+// phases have started, under a rule that holds one (startedHold); a hold on an ancestor of it
+// and the design gate of its tree standing closed, in the order of the parent links; a
+// blocked_by link whose blocker is not finished; an open child holding the first worker phase of
+// an issue standing at admitted (firstPhaseHold); and an ask of it that stands unanswered. ""
+// is where nothing does. The holds and the gates stand at the moments the record gives them, and
+// the links, the children and the asks are read against the run's own work.
 //
-// A tree's own root that the run has not started is held by no gate of its own: the daemon
-// admits a root that never ran wherever its gate stands (record.QueuedRoot, record.ran), and
-// the gate holds the first phase of an issue standing at admitted only from then on (record's
-// firstPhaseStartsNow). An ancestor's gate holds a member's start whatever the member has run.
+// The daemon's stop of a started parent leaves alone one its own hold holds, and reads neither
+// its tree's gate nor its links (admit's childrenWaits, record.StartedParents), which is why it
+// comes between the two kinds of hold. The holds are read up the parent links of Dispatch, and
+// the gate is the one of the tree the daemon's record names the issue in (treeOf, gateOf), as
+// the daemon reads the gate of its entry's tree (record.LineFacts.Gates, keyed by the issue's
+// tree). The gate holds the first worker phase of an issue standing at admitted and no later
+// start (record's firstPhaseStartsNow): a tree's own root that the run has not started is held
+// by no gate of its own, since the daemon admits a root that never ran wherever its gate stands
+// (record.QueuedRoot, record.ran), and an issue past admitted by none at all.
 //
-// It answers the first wait it meets, in that order. Two of them standing at once is one issue
-// that both a rule's release (slotRule.givesBack) and R6's holder state (holderFacts) read by
-// the wait the walk met first.
+// It answers the first wait it meets. Two of them standing at once is one issue that both a
+// rule's release (slotRule.givesBack) and R6's holder state (holderFacts) read by the wait the
+// walk met first.
 func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
-	for at, levels := iss.key, 0; at != "" && levels < raw.AncestorLevels; at, levels = r.parentOf(at), levels+1 {
+	if since, held := heldSince(iss.in, r.now); held {
+		return WaitHeld, since
+	}
+	tree := r.treeOf(iss)
+	if since, held := r.startedHold(iss, tree); held {
+		return WaitChildren, since
+	}
+	admitted := iss.standsAtAdmitted()
+	gateOpen, gateSince := true, time.Time{}
+	if admitted {
+		gateOpen, gateSince = r.gateOf(tree)
+	}
+	gateHolds := !gateOpen && (tree != iss.key || iss.started)
+	// The gate is read where the walk of the holds meets the tree's root, so a hold above it
+	// and a gate below it are met in the order of the parent links, and after the walk where
+	// the tree's root stands on none of them.
+	met := tree == iss.key
+	if met && gateHolds {
+		return WaitGate, gateSince
+	}
+	for at, levels := r.parentOf(iss.key), 1; at != "" && levels < raw.AncestorLevels; at, levels = r.parentOf(at), levels+1 {
 		in := r.w.Issues[at]
 		if in == nil {
 			break
@@ -1186,21 +1244,90 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 		if since, held := heldSince(in, r.now); held {
 			return WaitHeld, since
 		}
-		// The tree root above the issue is read only where a gate stands closed over it,
-		// since reading it walks the parent links of the window.
-		since, closed := gateClosedSince(in, r.now)
-		if !closed {
-			continue
+		if at == tree {
+			met = true
+			if gateHolds {
+				return WaitGate, gateSince
+			}
 		}
-		if own := at == iss.key && !iss.started && r.rootOf(iss.key) == iss.key; !own {
-			return WaitGate, since
-		}
+	}
+	if gateHolds && !met {
+		return WaitGate, gateSince
 	}
 	for _, link := range iss.in.BlockedBy {
 		if standing(link.From, link.To, r.now) && !r.finished(link.Blocker) {
 			return WaitLink, link.From
 		}
 	}
+	if admitted && gateOpen {
+		if since, held := r.firstPhaseHold(iss, tree, gateSince); held {
+			return WaitChildren, since
+		}
+	}
+	for place, ask := range iss.in.Asks {
+		if standing(ask.Opened, r.answeredAt(iss.key, place, ask), r.now) {
+			return WaitPerson, ask.Opened
+		}
+	}
+	return "", time.Time{}
+}
+
+// startedHold is when the open children of a parent whose phases have started began to hold it,
+// and whether they hold it at the run's moment, tree being the tree the daemon's record names it
+// in. Only a rule whose children wait stops the phase under way holds such a parent at all
+// (run.holdsStarted), as the daemon's own move into awaiting_children does; it holds one that
+// stands past admitted in a phase whose start an open child holds (record.OpenChildHolds:
+// planning through accepting, so neither retro nor merging) and whose tree has not stopped,
+// whatever its tree's gate reads (record.StartedParents, admit's childrenWaits). Under each
+// recorded release no open child holds a parent whose phases have started: it keeps the slot its
+// phase keeps and starts its later work as it falls due.
+func (r *run) startedHold(iss *issueRun, tree string) (time.Time, bool) {
+	if !r.holdsStarted || iss.current() == nil {
+		return time.Time{}, false
+	}
+	since, open := r.openChildSince(iss)
+	if !open || iss.standsAtAdmitted() || !record.OpenChildHolds(iss.standsAt()) || r.treeStopped(tree) {
+		return time.Time{}, false
+	}
+	return since, true
+}
+
+// firstPhaseHold is when the open children of an issue standing at admitted under its tree's open
+// gate began to hold its first worker phase, and whether they hold it at the run's moment, tree
+// being the tree the daemon's record names it in and opened the moment that tree's gate last
+// opened. Under every rule an open child holds it, as the daemon's children-first judgement does
+// (record.ChildrenFirstCandidates, the same at each recorded release and today), where the issue
+// stands in the workflow and its tree has not stopped; the wait begins no earlier than the
+// gate's opening and the issue's own arrival. Its admitted work runs on (run.stopWork).
+func (r *run) firstPhaseHold(iss *issueRun, tree string, opened time.Time) (time.Time, bool) {
+	since, open := r.openChildSince(iss)
+	if !open {
+		return time.Time{}, false
+	}
+	arrived := iss.current().arrive
+	if arrived.IsZero() || r.now.Before(arrived) || r.treeStopped(tree) {
+		return time.Time{}, false
+	}
+	return maxTime(maxTime(since, opened), arrived), true
+}
+
+// gateOf is whether the design gate of the tree whose root is key stands open at the run's
+// moment, and since when (gateAt), under the steps the window's deployment gates and, under a
+// rule that joins it, the criteria row its root's architect registered. A root the window holds
+// no record of has no row the record shows, so its gate stands closed: what the window lacks is
+// that root's own record.
+func (r *run) gateOf(key string) (bool, time.Time) {
+	in := r.w.Issues[key]
+	if in == nil {
+		return false, time.Time{}
+	}
+	return gateAt(in, r.w.GateSteps, r.criteriaJoins, r.now)
+}
+
+// openChildSince is when the first child of the issue that is open at the run's moment
+// (childOpen) came to hang under it, and whether one does: its parent link's moment, or the
+// filing that brought it into being where its parent's own work placed it later.
+func (r *run) openChildSince(iss *issueRun) (time.Time, bool) {
 	for _, link := range r.children[iss.key] {
 		child, held := r.issues[link.child]
 		if !standing(link.from, link.to, r.now) || !held || !r.childOpen(child) {
@@ -1210,14 +1337,66 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 		if child.filed && len(child.stages) > 0 && child.stages[0].arrive.After(since) {
 			since = child.stages[0].arrive
 		}
-		return WaitChildren, since
+		return since, true
 	}
-	for place, ask := range iss.in.Asks {
-		if standing(ask.Opened, r.answeredAt(iss.key, place, ask), r.now) {
-			return WaitPerson, ask.Opened
+	return time.Time{}, false
+}
+
+// treeOf is the tree root the daemon's record names the issue in at the run's moment: the root
+// the entry of the stage it stands at names (issueRun.tree), and, for an issue no entry of whose
+// names one there, the tree of the parent standing above it, or the issue itself where none
+// stands, up the chain Dispatch walks (raw.AncestorLevels), which ends at a parent the window
+// holds no record of as rootAt's does. An issue can be its own tree's root while Dispatch links
+// it under another tree: its entry decides, and the parent links decide only for an issue the
+// daemon has recorded no tree of, such as one the record never started.
+func (r *run) treeOf(iss *issueRun) string {
+	for levels := 1; ; levels++ {
+		if tree := iss.tree(r.now); tree != "" {
+			return tree
 		}
+		parent := r.parentOf(iss.key)
+		if parent == "" {
+			return iss.key
+		}
+		above := r.issues[parent]
+		if above == nil || levels >= raw.AncestorLevels {
+			return parent
+		}
+		iss = above
 	}
-	return "", time.Time{}
+}
+
+// treeStopped says whether the tree whose root is key has stopped at the run's moment: its root
+// has left the workflow, parked or closed with the tree lingering after its close, and has not
+// come back into it. Nothing of a stopped tree holds one of the cap's slots or starts, whatever
+// its phase keeps, until its root comes back (record.NeedsSlot, which asks that the tree is
+// live and its root does not linger, at each recorded release and today, and record.Waiting,
+// which puts no issue of such a tree in the line); the slot is accounting, so the work under
+// way goes on. A root the run runs work of stops its tree where the run takes it out of the
+// workflow (run.leaveIfOver), so a rule that moves its work moves the stop with it, and brings it
+// back at the arrival of its next stage, the reopen the record shows. In a generation the run
+// runs no work of, the record's own facts stop the tree and bring it back (leftByRecord), before
+// the root's first worked stage as well as after one it has left. No stage of work stands for
+// that generation, so the root does no work there. A root the window holds no record of stops
+// nothing.
+func (r *run) treeStopped(key string) bool {
+	root := r.issues[key]
+	switch {
+	case root == nil:
+		return false
+	case len(root.stages) == 0:
+		return leftByRecord(root.in, r.now)
+	case root.inStage(r.now):
+		return false
+	}
+	// Outside the root's worked stages, use the entry in force if it brought no work and did
+	// not precede a stage the run has already left. An earlier generation must not replace the
+	// simulated exit of a later worked one.
+	if entry := root.entryAt(r.now); entry != nil && root.unworked(entry) &&
+		(root.stage == 0 || entry.At.After(root.stages[root.stage-1].recBase)) {
+		return leftByRecord(root.in, r.now)
+	}
+	return root.out
 }
 
 // childOpen says whether the child holds its parent at the run's moment, as the daemon reads an
@@ -1400,9 +1579,11 @@ func (r *run) nextPiece(iss *issueRun) {
 // stopWork stops the work of each issue that waits on something the rule stops the phase for:
 // what is left of the work starts again from where it stopped when the issue comes back
 // (assumption 20). Under the daemon's own rule that is a wait on open children alone, which
-// moves the parent out of its phase; the work of an issue that waits on a link or on a person
-// goes on. A hold and a design gate hold a start alone, whatever the rule says, so neither
-// stops work under way.
+// moves a parent whose phases have started out of its phase; the work of an issue that waits on
+// a link or on a person goes on, and so does the admitted work of an issue standing at
+// admitted, whose open children hold its first worker phase alone (run.firstPhaseHold), as the
+// daemon moves no parent into awaiting_children from admitted (record.OpenChildHolds). A hold
+// and a design gate hold a start alone, whatever the rule says, so neither stops work under way.
 func (r *run) stopWork() {
 	// What holds a running issue is read again only where a change took its reading back
 	// (run.changed), which every start, end and cut of work does: with none since the last
@@ -1418,7 +1599,7 @@ func (r *run) stopWork() {
 		}
 		switch kind, _ := r.heldOf(iss); kind {
 		case WaitLink, WaitChildren, WaitPerson:
-			if r.admission.WaitStopsPhase(kind) {
+			if r.admission.WaitStopsPhase(kind) && (kind != WaitChildren || !iss.standsAtAdmitted()) {
 				r.cutPiece(iss)
 			}
 		}

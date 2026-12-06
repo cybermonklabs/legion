@@ -141,7 +141,7 @@ func plainSets(sets []deltaSet) [][]int {
 	return plain
 }
 
-// Write encodes w as deterministic gzip-compressed JSON (Format 2) to path, writing via a
+// Write encodes w as deterministic gzip-compressed JSON (Format 3) to path, writing via a
 // temporary file in path's directory that is renamed into place. It returns the written file's
 // lower-case hex sha256 digest and size in bytes.
 //
@@ -196,7 +196,7 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 
 // Read reads a window file from path (either gzip-compressed JSON or uncompressed JSON), checks
 // its sha256 against expectedSHA256 when expectedSHA256 is non-empty, and refuses any format
-// number other than Format (2) or any unknown JSON field. It returns the decoded Window, whose
+// number other than Format (3) or any unknown JSON field. It returns the decoded Window, whose
 // path sets hold the plain increasing indices again, and the file's lower-case hex sha256 digest.
 //
 // The file and its JSON text are each read whole into memory, so that the text is read by the

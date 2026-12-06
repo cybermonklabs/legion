@@ -30,8 +30,9 @@ import (
 // The pass follows the daemon's own order (admit's promoteHolds): the waits of a started issue
 // are judged first, then the slots that come back, and only then the line is walked and each
 // candidate offered a slot, so a slot released at a pass is free at that pass. What a started
-// issue gives its slot back for follows blockers' waitsOf, and what the cap and the P0 bound let
-// through follows admit's capHold with record's StartsOutsideCap and CapCounted.
+// issue gives its slot back for follows record.NeedsSlot, whose tree terms every rule shares,
+// and blockers' waitsOf, and what the cap and the P0 bound let through follows admit's capHold
+// with record's StartsOutsideCap and CapCounted.
 
 // conflictPath is what a head that conflicts with its base does under a rule: the choice a
 // release made, which the moves its record holds show.
@@ -59,15 +60,18 @@ const (
 	// gives its slot back for the wait, whatever rule it runs under; blockers' waitsOf adds
 	// each open child of record.LineFacts.ChildWaits with no field to read.
 	alwaysChildrenWaitGivesBack = true
-	// alwaysChildrenWaitStopsPhase: an open Dispatch child of a started parent stops the phase
-	// under way and moves the parent into awaiting_children, which keeps no slot, in place of
-	// each start the child holds; the parent comes back as the step its return takes (admit's
-	// childrenWaits, record's StartedParents and ReturnStep). No other wait stops a phase. A
-	// blocked_by link stops none under any rule: the issue whose slot that wait frees "goes on
-	// working and keeps its place in the line" (admit's releaseSlotsForWaits). An ask stops
-	// none either: the daemon moves the issue into awaiting_person, a phase move the record
-	// holds, so the work the run plays already ends where the ask opened (workflow's ask.go,
-	// record.StandsAt).
+	// alwaysChildrenWaitStopsPhase: an open Dispatch child of a parent whose phases have started
+	// stops the phase under way and moves the parent into awaiting_children, which keeps no
+	// slot, in place of each start the child holds, of planning through accepting
+	// (record.OpenChildHolds), whatever the parent's design gate reads; the parent comes back as
+	// the step its return takes (admit's childrenWaits, record's StartedParents and ReturnStep).
+	// An open child of a parent at admitted holds its first worker phase alone under this rule
+	// as under every recorded release's (run.firstPhaseHold).
+	// No other wait stops a phase. A blocked_by link stops none under any rule: the issue whose
+	// slot that wait frees "goes on working and keeps its place in the line" (admit's
+	// releaseSlotsForWaits). An ask stops none either: the daemon moves the issue into
+	// awaiting_person, a phase move the record holds, so the work the run plays already ends
+	// where the ask opened (workflow's ask.go, record.StandsAt).
 	alwaysChildrenWaitStopsPhase = true
 	// alwaysOpenChildHoldsAcceptance: an open Dispatch child of an issue, and a root of any tree
 	// resting on its approval, hold the issue's acceptance (record's acceptanceHeld, read by
@@ -85,6 +89,13 @@ const (
 	// alwaysDefersConflictForRound: a confirmed conflict in testing or reviewing leaves the
 	// round to go on at the conflicting head (classify's ConflictDefersForRound).
 	alwaysDefersConflictForRound = true
+	// alwaysCriteriaJoinsGate: a criteria row a tree root's architect registered joins the steps
+	// the tree's design gate waits on, where the deployment gates spec and not criteria
+	// (record.TreeSteps and JoinsByRegistration, which record.TreeGate.Required reads), so a
+	// person's approval of that document holds the tree's first worker phases as the spec's
+	// does. No recorded release read it: each gated a tree on the deployment's steps alone
+	// (record.RequiredSteps at its tag).
+	alwaysCriteriaJoinsGate = true
 )
 
 // priorityP0 is the priority an issue admission starts outside the cap stands at, the one
@@ -120,9 +131,17 @@ type slotRule struct {
 	childrenWaitGivesBack bool
 	// childrenWaitStopsPhase says whether a started parent's wait on its open children stops
 	// the work under way: where it does, the parent moves out of its phase and what is left of
-	// its work starts again from where it stopped when it comes back. A wait on a link and a
-	// wait on a person stop the work of no rule (alwaysChildrenWaitStopsPhase).
+	// its work starts again from where it stopped when it comes back. It is also what makes an
+	// open child hold a parent whose phases have started at all: under a rule where it stops
+	// none, as under each recorded release, an open child holds only the first worker phase of
+	// a parent standing at admitted (run.holdsStarted). A wait on a link and a wait on a person
+	// stop the work of no rule (alwaysChildrenWaitStopsPhase).
 	childrenWaitStopsPhase bool
+	// criteriaJoinsGate says whether a criteria row a tree root's architect registered joins the
+	// steps the tree's design gate waits on, where the deployment gates spec and not criteria
+	// (gateAt). The run reads each gate against the rows the record shows, so under a rule that
+	// joins it the row holds the first worker phases of the tree as a gated step's does.
+	criteriaJoinsGate bool
 	// openChildHoldsAcceptance says whether a child of an issue that is still open holds the
 	// issue's acceptance. The run reads the acceptance the record shows, so the field says which
 	// of the two the window's own moves were recorded under.
@@ -180,15 +199,16 @@ func (r slotRule) WaitStopsPhase(wait string) bool {
 // daemon's own order: each holder is judged first and the slots that come back are named, then
 // the line is walked and each candidate offered a slot against the holders that are left.
 //
-// A holder gives its slot back where it stands in a phase the rule keeps none in, where the rule
-// gives it back at the merger's ready mark and the mark has come, or where it waits on another
-// issue through a wait the rule gives the slot back for. A candidate that holds a slot already,
-// or that stands in a phase keeping none, takes nothing from the cap and so is never held by it.
-// Any other candidate the line reads as P0 starts outside the cap under a rule that says so,
-// while fewer P0 issues than the bound in force hold a slot, or always where no bound is in
-// force. Every other candidate starts while the holders the cap counts leave a slot free, which
-// under a rule that admits by signals is the ceiling, with each signal that has a limit under
-// it. A cap that admits nothing starts nothing at all.
+// A holder gives its slot back where its tree has stopped (IssueState.TreeStopped, record's
+// NeedsSlot, whose tree terms every rule shares), where it stands in a phase the rule keeps
+// none in, where the rule gives it back at the merger's ready mark and the mark has come, or
+// where it waits on another issue through a wait the rule gives the slot back for. A candidate
+// that holds a slot already, or that stands in a phase keeping none, takes nothing from the cap
+// and so is never held by it. Any other candidate the line reads as P0 starts outside the cap
+// under a rule that says so, while fewer P0 issues than the bound in force hold a slot, or
+// always where no bound is in force. Every other candidate starts while the holders the cap
+// counts leave a slot free, which under a rule that admits by signals is the ceiling, with each
+// signal that has a limit under it. A cap that admits nothing starts nothing at all.
 func (r slotRule) Pass(p Pass) Decision {
 	var decision Decision
 	capped, urgent := 0, 0
@@ -280,7 +300,7 @@ func (r slotRule) NextDeadline(p Pass) time.Time {
 // givesBack says whether the slot of the holder state comes back at the pass.
 func (r slotRule) givesBack(state IssueState) bool {
 	switch {
-	case !r.keepsSlot(state.Phase):
+	case state.TreeStopped, !r.keepsSlot(state.Phase):
 		return true
 	case r.releaseAtReady && state.Phase == phase.Merging && state.Ready:
 		return true
@@ -389,8 +409,9 @@ func beforeTheStepPhase() []phase.Phase {
 // one path for a conflicting head, move the issue back to implementing; no open child stops a
 // started parent's phase or holds its acceptance, as in every release before #4592's; no P0
 // issue starts outside the cap, as before #5488's; no close opens a retro after it, as before
-// #5630's; and a conflict in testing or reviewing is acted on there as in any earlier phase, as
-// before #6233's.
+// #5630's; a conflict in testing or reviewing is acted on there as in any earlier phase, as
+// before #6233's; and a tree's design gate waits on the steps the deployment gates alone, with no
+// criteria row joining them, as before #3995's.
 func windowTwoRule() slotRule {
 	return slotRule{
 		name:                     "legion-v19.57.3",
@@ -399,6 +420,7 @@ func windowTwoRule() slotRule {
 		linkWaitGivesBack:        false,
 		childrenWaitGivesBack:    false,
 		childrenWaitStopsPhase:   false,
+		criteriaJoinsGate:        false,
 		openChildHoldsAcceptance: false,
 		conflict:                 conflictChecksRed,
 		releaseAtReady:           true,
@@ -411,8 +433,8 @@ func windowTwoRule() slotRule {
 // windowOneRule is the rule releases 20.25.1 and 20.42.5 ran: the slot choices the daemon still
 // makes — no slot past the review and none during a wait on another issue — and a head that
 // conflicts with its base moving back to implementing, where the daemon now keeps the phase and
-// merges the base forward. Its other choices are those of every release before #4592's, #5488's,
-// #5630's and #6233's.
+// merges the base forward. Its other choices are those of every release before #3995's, #4592's,
+// #5488's, #5630's and #6233's.
 func windowOneRule() slotRule {
 	return slotRule{
 		name:                     "legion-v20.42.5",
@@ -421,6 +443,7 @@ func windowOneRule() slotRule {
 		linkWaitGivesBack:        true,
 		childrenWaitGivesBack:    true,
 		childrenWaitStopsPhase:   false,
+		criteriaJoinsGate:        false,
 		openChildHoldsAcceptance: false,
 		conflict:                 conflictMovesBack,
 		releaseAtReady:           false,
@@ -434,8 +457,8 @@ func windowOneRule() slotRule {
 // path of #4464 without #4979's — a conflicting head keeps its phase in every phase, accepting,
 // retro and merging included, and the implementer is asked at once to merge the base forward,
 // where the daemon now leaves a conflict past the review to wait for merging and asks the merger
-// there. Its other choices are those of every release before #4592's, #5488's, #5630's and
-// #6233's.
+// there. Its other choices are those of every release before #3995's, #4592's, #5488's, #5630's
+// and #6233's.
 func windowThreeRule() slotRule {
 	return slotRule{
 		name:                     "legion-v22.14.1",
@@ -444,6 +467,7 @@ func windowThreeRule() slotRule {
 		linkWaitGivesBack:        true,
 		childrenWaitGivesBack:    true,
 		childrenWaitStopsPhase:   false,
+		criteriaJoinsGate:        false,
 		openChildHoldsAcceptance: false,
 		conflict:                 conflictImplementerMergesForward,
 		releaseAtReady:           false,
@@ -473,6 +497,7 @@ func mainRuleFrom(main record.SlotRule) slotRule {
 		linkWaitGivesBack:        main.LinkWaitGivesBack,
 		childrenWaitGivesBack:    alwaysChildrenWaitGivesBack,
 		childrenWaitStopsPhase:   alwaysChildrenWaitStopsPhase,
+		criteriaJoinsGate:        alwaysCriteriaJoinsGate,
 		openChildHoldsAcceptance: alwaysOpenChildHoldsAcceptance,
 		conflict:                 alwaysMergesForward,
 		releaseAtReady:           neverReleasesAtReady,

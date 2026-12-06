@@ -647,7 +647,7 @@ func (b *traceBuilder) enter(iss *issueTrace, ev DispatchEvent, at time.Time) {
 		b.reenter(parent)
 	}
 	if filed && parent.openVisit() != nil && parent.entry() != nil {
-		tree = parent.entry().Tree
+		tree = parent.entry().TreeAt(at)
 	} else if hasLegionLabel(ev.Issue.Labels) {
 		tree = iss.key
 	}
@@ -796,8 +796,11 @@ func (b *traceBuilder) onLine(line LogLine) {
 	case SlotBackWaitEnded:
 		b.backKind[l.Issue] = "waiting_on_issue"
 	case RootJoined:
-		if iss := b.issue(l.Issue); iss.openVisit() == nil && l.Generation > 0 {
+		iss := b.issue(l.Issue)
+		if iss.openVisit() == nil && l.Generation > 0 {
 			b.parked[l.Issue] = l.Generation
+		} else {
+			iss.movedInto(l.Tree, at)
 		}
 	case WaitsOnIssues:
 		b.issue(l.Issue)
@@ -955,9 +958,7 @@ func (b *traceBuilder) moved(l PhaseChanged) {
 		iss.visits = append(iss.visits, visit{phase: from, enter: at})
 	}
 	v = iss.openVisit()
-	if e := iss.entry(); e != nil && l.Tree != "" {
-		e.Tree = l.Tree
-	}
+	iss.movedInto(l.Tree, at)
 	if from == to {
 		iss.ready = append(iss.ready, at)
 		return
@@ -1715,13 +1716,23 @@ func (b *traceBuilder) childrenWaitAgain(iss *issueTrace, candidates []string, e
 	return window.Wait{}, false
 }
 
-// treeOf is the tree iss stood in at at: its latest entry's at or before it, or its own where it
-// had entered none.
+// treeOf is the tree iss stood in at at: the tree its latest entry at or before it stood in then
+// (window.Entry.TreeAt), or its own where it had entered none.
 func treeOf(iss *issueTrace, at time.Time) string {
 	if e := iss.entryAt(at); e != nil {
-		return e.Tree
+		return e.TreeAt(at)
 	}
 	return iss.key
+}
+
+// movedInto records that a daemon line names tree as the tree iss stands in at at: where its
+// latest entry stood in another then, the entry keeps the tree it named and moves into tree
+// from at (window.Entry.Trees), so that no work of the entry before at reads the tree it moved
+// into. A line that names no tree, or an issue with no entry yet, records nothing.
+func (iss *issueTrace) movedInto(tree string, at time.Time) {
+	if e := iss.entry(); e != nil && tree != "" && e.TreeAt(at) != tree {
+		e.Trees = append(e.Trees, window.TreeAt{At: at, Tree: tree})
+	}
 }
 
 // gateReader is a design gate's openness as its facts leave it, read one fact at a time in time
@@ -1886,7 +1897,7 @@ func (b *traceBuilder) memberLeftAt(iss *issueTrace, at time.Time) bool {
 		if k == iss.key || !slices.ContainsFunc(member.leaves, func(l window.Leave) bool { return l.At.Equal(at) }) {
 			continue
 		}
-		if me := member.entryAt(at); me != nil && me.Tree == e.Tree {
+		if me := member.entryAt(at); me != nil && me.TreeAt(at) == e.TreeAt(at) {
 			return true
 		}
 	}

@@ -34,9 +34,12 @@ func (r observedMerge) Step(q sim.Queue, at time.Time) sim.MergeStep {
 }
 
 // The merge window waits for facts of stopped work, not for the clock. #10 waits behind the
-// approved head of #20 while both issues wait on children. #20's work stops at 10:05, resumes
-// at 11:00, and reaches its recorded 10:10 push at 11:05. The new head has no approval, so #10
-// enters then. No admission pass falls between those facts just to ask the stopped work again.
+// approved head of #20 while both issues wait on children, which stop their acceptance (the
+// daemon's own rule stops a phase an open child holds the start of, accepting among them, and
+// not merging). #20's work stops at 10:05, resumes at 11:00, and reaches its recorded 10:10 push
+// at 11:05. The new head has no approval, so #10 enters then. ACME-2's record closes it done at
+// its pull request's recorded merge. No admission pass falls between those facts just to ask the
+// stopped work again.
 func TestARunLetsHeldWorkIntoTheMergeWindowWhenItsNextFactArrives(t *testing.T) {
 	t.Parallel()
 	w := window.Window{
@@ -45,18 +48,21 @@ func TestARunLetsHeldWorkIntoTheMergeWindowWhenItsNextFactArrives(t *testing.T) 
 		Issues: map[string]*window.Issue{},
 	}
 	for _, row := range []struct {
-		key, child, stopped, ended string
+		key, child, stopped, ended, closed string
 	}{
 		{key: "ACME-1", child: "ACME-3", stopped: "10:05", ended: "12:00"},
-		{key: "ACME-2", child: "ACME-4", stopped: "10:15", ended: "10:30"},
+		{key: "ACME-2", child: "ACME-4", stopped: "10:15", ended: "10:30", closed: "13:00"},
 	} {
 		w.Issues[row.key] = &window.Issue{
 			Key: row.key, Project: "ACME", Repo: "acme/repo-1",
 			Priority: []window.PriorityAt{{At: at(t, "10:00"), Priority: map[string]string{"ACME-1": "P0", "ACME-2": "P1"}[row.key]}},
 			Status:   []window.StatusAt{{At: at(t, "10:00"), Status: "todo"}},
 			Timeline: window.IssueTimeline{Segments: []window.WorkSegment{{
-				Phase: string(phase.Merging), Start: at(t, "10:00"), End: at(t, row.ended), EndedBy: "move",
+				Phase: string(phase.Accepting), Start: at(t, "10:00"), End: at(t, row.ended), EndedBy: "move",
 			}}},
+		}
+		if row.closed != "" {
+			w.Issues[row.key].Timeline.Leaves = []window.Leave{{At: at(t, row.closed), Status: "done"}}
 		}
 		w.Issues[row.child] = &window.Issue{
 			Key: row.child, Project: "ACME",

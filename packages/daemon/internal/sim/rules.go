@@ -27,6 +27,13 @@ const (
 	PassGate PassKind = "gate"
 	// PassHold is a hold on an issue taken up or released.
 	PassHold PassKind = "hold"
+	// PassTree is a fact of an issue's tree at the moment its record shows: an entry into the
+	// workflow, which begins the generation of the gate of the tree it roots, a move of an
+	// entry into another tree, and a tree root leaving the workflow or lingering after its close
+	// in a generation the run runs no work of. Each stops or restarts a tree, or moves an issue
+	// between two. A root leaves a generation the run runs work of at that work's own moments,
+	// which make passes of their own.
+	PassTree PassKind = "tree"
 	// PassPriority is a change of an issue's priority or of its board rank.
 	PassPriority PassKind = "priority"
 	// PassWaitEnd is the end of a wait on a person: the answer of an ask.
@@ -60,7 +67,7 @@ const (
 // rule asked for, then the tick. The order decides nothing but which fact of an instant the
 // loop takes first, and it never changes, so one window and one seed give one run.
 var PassKinds = []PassKind{
-	PassBoot, PassArrival, PassLink, PassGate, PassHold, PassPriority,
+	PassBoot, PassArrival, PassLink, PassGate, PassHold, PassTree, PassPriority,
 	PassWaitEnd, PassWaitStart, PassDue, PassSegment, PassReady, PassMerge, PassMergeState,
 	PassDeadline, PassTick,
 }
@@ -109,6 +116,12 @@ type IssueState struct {
 	// Slot says the issue holds one of the cap's slots, and Since when it took it.
 	Slot  bool
 	Since time.Time
+	// TreeStopped says the tree the daemon's record names the issue in has stopped: its root
+	// has left the workflow, or lingers after its close, and has not come back. Such an issue
+	// needs none of the cap's slots, whatever its phase keeps, and starts nothing until its
+	// tree's root comes back (record.NeedsSlot); a slot given back for it stops none of its
+	// work.
+	TreeStopped bool
 }
 
 // Start is one issue of the line that a rule starts, and whether its start takes one of the
@@ -168,7 +181,10 @@ type AdmissionRule interface {
 	// WaitStopsPhase answers whether a wait of the kind wait — one of the words of
 	// IssueState.WaitKind — stops the work under way. Where it does not, the work goes on
 	// through the wait and only the next start waits; where it does, what is left of the work
-	// starts again from where it stopped when the issue comes back.
+	// starts again from where it stopped when the issue comes back. An open child holds a
+	// parent whose phases have started only where a wait on children stops the phase, as the
+	// daemon's own move into awaiting_children does; under a rule where it stops none, an open
+	// child holds only the first worker phase of a parent standing at admitted.
 	WaitStopsPhase(wait string) bool
 	// NextDeadline answers the next moment at which the rule wants a pass of kind deadline, the
 	// zero time for none: the next moment a signal it reads would cross its limit. The loop

@@ -114,7 +114,8 @@ func TestTheChainOfBlockedLinksReadsEachIssueOnceOnAPath(t *testing.T) {
 
 // One parent link stands above an issue at a moment, as Dispatch holds one parent: where a
 // window's links overlap, the run and the window's own record take the same one, the link that
-// came last.
+// came last. The issue enters the workflow as its own tree's root, so that its line stands while
+// the two parents, each done at 09:30, have left theirs.
 func TestTheRunAndTheRecordNameOneParent(t *testing.T) {
 	t.Parallel()
 	child := fixtureIssue(t, "ACME-3", "10:00", work(t, phase.Implementing, "11:00", "12:00"))
@@ -122,6 +123,7 @@ func TestTheRunAndTheRecordNameOneParent(t *testing.T) {
 		{Parent: "ACME-1", From: at(t, "09:00")},
 		{Parent: "ACME-2", From: at(t, "09:30")},
 	}
+	child.Timeline.Entries = entered(t, "ACME-3", "10:00")
 	w := fixtureWindow(t, 2,
 		fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Implementing, "09:00", "09:30")),
 		fixtureIssue(t, "ACME-2", "09:00", work(t, phase.Implementing, "09:00", "09:30")),

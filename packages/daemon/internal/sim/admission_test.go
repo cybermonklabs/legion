@@ -103,8 +103,8 @@ func TestEachRecordedRuleHoldsItsReleasesChoices(t *testing.T) {
 			want: slotRule{
 				name: "main", order: lineByPriorityFirst, keepsSlotIn: today,
 				linkWaitGivesBack: true, childrenWaitGivesBack: true, childrenWaitStopsPhase: true,
-				openChildHoldsAcceptance: true, conflict: conflictMergeForward, startsNow: true,
-				retroAfterClose: true, conflictDefersForRound: true,
+				criteriaJoinsGate: true, openChildHoldsAcceptance: true, conflict: conflictMergeForward,
+				startsNow: true, retroAfterClose: true, conflictDefersForRound: true,
 			},
 		},
 	} {
@@ -472,11 +472,13 @@ func TestALinkWaitGivesTheSlotBackUnderARuleThatSaysSo(t *testing.T) {
 	}
 }
 
-// childrenWaitFixture is the window of the children wait's test: a parent that plans for four
-// hours and a child filed under it at 11:00 that plans for one, under a cap of two.
+// childrenWaitFixture is the window of the children wait's test: a parent whose design gate
+// stands open from 10:00 and that plans for four hours, and a child filed under it at 11:00 that
+// plans for one, under a cap of two.
 func childrenWaitFixture(t *testing.T) window.Window {
 	t.Helper()
 	parent := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "10:00", "14:00"))
+	parent.Gates = openedGate(t, "10:00")
 	child := fixtureIssue(t, "ACME-2", "11:00", work(t, phase.Planning, "11:00", "12:00"))
 	child.Parents = []window.ParentLink{{Parent: "ACME-1", From: at(t, "11:00")}}
 	return fixtureWindow(t, 2, parent, child)

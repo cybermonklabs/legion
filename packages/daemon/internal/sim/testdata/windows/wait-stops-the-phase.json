@@ -1,5 +1,5 @@
 {
-  "format": 2,
+  "format": 3,
   "project": "ACME",
   "from": "2001-03-05T10:00:00Z",
   "to": "2001-03-05T14:00:00Z",
@@ -22,8 +22,11 @@
       "labels": [{ "at": "2001-03-05T10:00:00Z", "labels": ["legion"] }],
       "rank": [{ "at": "2001-03-05T10:00:00Z", "rank": "a0" }],
       "children": [{ "child": "ACME-2", "at": "2001-03-05T10:30:00Z" }],
+      "gates": [
+        { "at": "2001-03-05T10:00:00Z", "kind": "registered", "artifact": "art-1", "step": "spec", "version": 1, "open": true }
+      ],
       "timeline": {
-        "slots": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T10:30:00Z" }],
+        "slots": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T11:00:00Z" }],
         "segments": [
           {
             "phase": "planning",
@@ -39,15 +42,6 @@
             "start": "2001-03-05T10:00:00Z",
             "end": "2001-03-05T11:00:00Z",
             "endedBy": "move"
-          }
-        ],
-        "waits": [
-          {
-            "kind": "children",
-            "start": "2001-03-05T10:30:00Z",
-            "end": "2001-03-05T11:00:00Z",
-            "endedBy": "child_done",
-            "on": ["ACME-2"]
           }
         ],
         "pods": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T11:00:00Z" }],
@@ -117,12 +111,7 @@
       "inFlight.average": 0.375,
       "inFlight.max": 2,
       "inFlight.hours": 1.5,
-      "startedWithoutSlot.average": 0.125,
-      "startedWithoutSlot.max": 1,
-      "startedWithoutSlot.hours": 0.5,
-      "slotHours.inTurn": 1,
-      "waits[children_closed].count": 1,
-      "waits[children_closed].hours": 0.5
+      "slotHours.inTurn": 1.5
     }
   }
 }
