@@ -399,7 +399,7 @@ func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T
 	}
 	firstChildren := ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: open})
 	awaiting := awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing", Open: open})
-	retro := retroHeldNotice(cwParent, held, false, phase.Retro)
+	retro := RetroHeldNotice(cwParent, held.code, held.issues, false, phase.Retro)
 	keys := func(children []texts.OpenChildFacts) []string {
 		var named []string
 		for _, child := range children {

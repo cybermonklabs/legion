@@ -235,11 +235,11 @@ func TestTheFourRetroTaskCasesNameTheirFacts(t *testing.T) {
 		retro  string
 		closer string
 	}{
-		{"after close", root, retroAfterCloseTask, texts.RetroAfterClose, ""},
-		{"beside merge", root, retroBesideMergeTask, texts.RetroBesideMerge, ""},
-		{"merged before merge", root, retroMergedTask, texts.RetroMergedBeforeMerge, ""},
-		{"merged into branch, root", root, retroStackedMergeTask, texts.RetroMergedIntoBranch, texts.RetroCloserPerson},
-		{"merged into branch, child", child, retroStackedMergeTask, texts.RetroMergedIntoBranch, texts.RetroCloserPersonOrArchitect},
+		{"after close", root, RetroAfterCloseTask, texts.RetroAfterClose, ""},
+		{"beside merge", root, RetroBesideMergeTask, texts.RetroBesideMerge, ""},
+		{"merged before merge", root, RetroMergedTask, texts.RetroMergedBeforeMerge, ""},
+		{"merged into branch, root", root, RetroStackedMergeTask, texts.RetroMergedIntoBranch, texts.RetroCloserPerson},
+		{"merged into branch, child", child, RetroStackedMergeTask, texts.RetroMergedIntoBranch, texts.RetroCloserPersonOrArchitect},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task := tc.build(tc.issue, WorkingCopy(tc.issue, nil), nil, "notifications.role.root-architect")

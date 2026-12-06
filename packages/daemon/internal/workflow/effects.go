@@ -1879,7 +1879,7 @@ type StuckRound struct {
 // at the retry of held merging (retryPhase). Each reads pr in its transaction.
 //
 // The retro of an issue whose own pull request merged before its retro sends its findings as the
-// retro after a close does (retroAfterCloseTask, R2 of dispatch://INFRA-5602): its work is on the base
+// retro after a close does (RetroAfterCloseTask, R2 of dispatch://INFRA-5602): its work is on the base
 // already, so a requirement it finds unmet goes to the tree's root architect rather than back to
 // a step, and the task names that architect's role topic (FindingsTo). A merge into another
 // issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the issue and names no

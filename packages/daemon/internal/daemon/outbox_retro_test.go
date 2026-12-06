@@ -463,34 +463,55 @@ func TestARetroStartResumesTheSuspendedImplementerOfAClosedIssue(t *testing.T) {
 	}
 }
 
-func TestARetroBesideMergeStartAnEarlierReleaseQueuedDeliversItsTextOnce(t *testing.T) {
+// A start of a retro of no phase that an earlier daemon queued is delivered once, its task as it
+// was queued (dispatch://INFRA-3686's condition on #6689's texts): main's #6689 wrote the task of
+// the retro beside the merge as prose (its retroTask), and this change's record of the retro after
+// a close named closed: true before it named the case in retro, a row no release wrote and one a
+// store may hold all the same. Neither holds a task_text block, so the send gives the task as it
+// stands (withTextInForce), adding and dropping no line, and the same row run again after the
+// delivery is that one delivery.
+func TestARetroStartAnEarlierReleaseQueuedDeliversItsTextOnce(t *testing.T) {
 	t.Parallel()
-	issue := retroRunningTree()
-	issue.Phase = phase.Merging
-	r := newRetroOutboxRig(t, []record.Issue{issue})
-	machine, token := r.claimOf(issue, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
-	run := r.openRetroAfterClose(issue, token)
-	const task = "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: retro." +
-		" This issue is not closed: the merger merges its pull request beside this retro. The retro moves the issue nowhere and holds neither the merge nor the close." +
-		" A requirement this retro finds unmet goes to the tree's root architect: publish it to notifications.role.legion-legion-legion-208-architect," +
-		" and that architect puts it to the person as one decision. A requirement that another open child of the same parent carries is pending and goes to no one." +
-		" Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict."
-	payload, err := json.Marshal(record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
-		Generation: issue.Generation, RetroRun: run, Task: task})
-	if err != nil {
-		t.Fatal(err)
-	}
-	row := record.OutboxRow{ID: 79, Issue: issue.Key, Kind: record.OutboxKindSupervise, Payload: payload, CreatedAt: time.Now()}
-	if err := r.runner.execute(r.ctx, row); err != nil {
-		t.Fatal(err)
-	}
-	readyUp(r.ctx, t, machine, token)
-	awaitSent(t, machine)
-	if err := r.runner.execute(r.ctx, row); err != nil {
-		t.Fatal(err)
-	}
-	if prompts := r.promptsOf(token); len(prompts) != 1 || prompts[0].DeliveryID != "outbox:79" || prompts[0].Message != task {
-		t.Fatalf("earlier retro start delivered %+v, want its prose unchanged once", prompts)
+	merging := retroRunningTree()
+	merging.Phase = phase.Merging
+	for _, tc := range []struct {
+		name   string
+		issues []record.Issue
+		task   string
+	}{
+		{name: "main's prose of the retro beside the merge", issues: []record.Issue{merging},
+			task: "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: retro." +
+				" This issue is not closed: the merger merges its pull request beside this retro. The retro moves the issue nowhere and holds neither the merge nor the close." +
+				" A requirement this retro finds unmet goes to the tree's root architect: publish it to notifications.role.legion-legion-legion-208-architect," +
+				" and that architect puts it to the person as one decision. A requirement that another open child of the same parent carries is pending and goes to no one." +
+				" Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict."},
+		{name: "a record of the retro after a close that names closed: true", issues: []record.Issue{retroRunningTree(), retroClosedChild()},
+			task: "kind: phase-assignment\nissue: LEGION-209\ntitle: child\nphase: retro\nbranch: legion/LEGION-209\nclosed: true\n" +
+				"findings_to: notifications.role.legion-legion-legion-208-architect\npull_request: acme/widgets#91"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := tc.issues[len(tc.issues)-1]
+			r := newRetroOutboxRig(t, tc.issues)
+			machine, token := r.claimOf(issue, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
+			run := r.openRetroAfterClose(issue, token)
+			payload, err := json.Marshal(record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
+				Generation: issue.Generation, RetroRun: run, Task: tc.task})
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := record.OutboxRow{ID: 79, Issue: issue.Key, Kind: record.OutboxKindSupervise, Payload: payload, CreatedAt: time.Now()}
+			if err := r.runner.execute(r.ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			readyUp(r.ctx, t, machine, token)
+			awaitSent(t, machine)
+			if err := r.runner.execute(r.ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			if prompts := r.promptsOf(token); len(prompts) != 1 || prompts[0].DeliveryID != "outbox:79" || prompts[0].Message != tc.task {
+				t.Fatalf("earlier retro start delivered %+v, want its task unchanged once", prompts)
+			}
+		})
 	}
 }
 

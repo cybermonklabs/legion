@@ -3058,7 +3058,7 @@ func endChildrenFirst(hold string) string {
 // asking the person (sign_off's and close_root's refusals, acceptanceHolds); the architect's
 // WAITING_ON_CHILDREN refusal (waitingRefusal) ends with it. The pr-merged-into-base and the
 // retro-held notices carry the two texts as fields of their own (PRMergedIntoBaseNotice,
-// retroHeldNotice), and the notices over open children carry the rules for ending a child as a
+// RetroHeldNotice), and the notices over open children carry the rules for ending a child as a
 // field of their own (ChildrenFirstNotice, awaitingChildrenNotice).
 const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 
@@ -3100,7 +3100,7 @@ func (h acceptanceHold) names() string { return strings.Join(h.issues, ", ") }
 // The words each hold acceptanceHeld answers names its issues with: the clause the refusals of a
 // hold and the reason beside a todo set back on a held root read before its issues
 // (holdTexts.holding, and its refusals); the retro-held notice names those issues as a field
-// (retroHeldNotice).
+// (RetroHeldNotice).
 const (
 	beneathHolding   = "these issues beneath it are still in the workflow"
 	restingHolding   = "these roots that rest on its approval are still in the workflow"
@@ -3110,7 +3110,7 @@ const (
 // holding is what holds the issue h holds, in the words the refusals of h use, followed by each
 // issue h names: "these issues beneath it are still in the workflow: LEGION-209". The refusal of a
 // release of that hold and the reason beside a todo set back on a held root (heldParentWait) read
-// it; the retro-held notice names the hold and its issues as fields (retroHeldNotice).
+// it; the retro-held notice names the hold and its issues as fields (RetroHeldNotice).
 func (h acceptanceHold) holding() string {
 	return acceptanceHolds[h.code].holding + ": " + h.names()
 }
@@ -3148,12 +3148,12 @@ const (
 // holdTexts is what one hold acceptanceHeld answers says wherever it is named. holding is the
 // clause the refusals of the hold and the reason beside a todo set back on a held root read before
 // the hold's issues (acceptanceHold.holding); the retro-held notice names those issues as fields
-// (retroHeldNotice).
+// (RetroHeldNotice).
 // refusals is the refusal text of each act the hold refuses (acceptanceHold.refusal): a format of
 // the issue's key (%[1]s) and the names the hold carries (%[2]s), and a sign-off's of the step a
 // held acceptance goes back to (%[3]s, heldAcceptanceBack); the two holds over children end with
 // endChildrenFirst's words, which carry no formatting verb. childRules says the retro-held notice
-// of the hold carries the rules for ending a child (retroHeldNotice).
+// of the hold carries the rules for ending a child (RetroHeldNotice).
 type holdTexts struct {
 	holding    string
 	refusals   map[architectAct]string

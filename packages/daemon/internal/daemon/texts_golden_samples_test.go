@@ -436,17 +436,43 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 		b.task(r, "earlier-release-report", claim.RoleImplementer, issue.Key, workflow.EarlierReleaseStart(issue, workflow.WorkingCopy(issue, nil), report, ""),
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "earlier_release_report", strings.TrimSpace(report)))
 	}
-	// The retro after an issue's close (workflow's retroAfterCloseTask): the issue is
-	// closed, so the retro moves it nowhere, and a requirement it finds unmet goes to the tree
-	// root's architect on its role topic. The role of its agent is the implementer's.
-	{
+	// The retro of no phase in each of its cases, as handRetroTask hands it (workflow's
+	// RetroAfterCloseTask, RetroBesideMergeTask, RetroMergedTask, RetroStackedMergeTask): after the
+	// issue's close, which the retro moves nowhere; beside the merger, holding neither the merge nor
+	// the close; after a merge made before the merge's start, with no merger and the issue waiting in
+	// verifying; and after a merge into another issue's branch, of a tree's root, which a person
+	// closes, and of a child, which a person or its architect closes. Each names its case (retro),
+	// who writes done where its pull request merged into another issue's branch (closer), the pull
+	// request, and the role topic of the tree root's architect, where a requirement it finds unmet
+	// goes (findings_to). The role of its agent is the implementer's.
+	for i, c := range []struct {
+		variant, retro, closer string
+		child                  bool
+		task                   func(record.Issue, workflow.Standing, *record.PullRequest, string) string
+	}{
+		{"retro-after-close", texts.RetroAfterClose, "", false, workflow.RetroAfterCloseTask},
+		{"retro-beside-merge", texts.RetroBesideMerge, "", false, workflow.RetroBesideMergeTask},
+		{"retro-merged-before-merge", texts.RetroMergedBeforeMerge, "", false, workflow.RetroMergedTask},
+		{"retro-merged-into-branch-root", texts.RetroMergedIntoBranch, texts.RetroCloserPerson, false, workflow.RetroStackedMergeTask},
+		{"retro-merged-into-branch-child", texts.RetroMergedIntoBranch, texts.RetroCloserPersonOrArchitect, true, workflow.RetroStackedMergeTask},
+	} {
 		issue := record.Issue{Key: r.key(26), Title: hostile[6], Phase: phase.Retro}
-		topic := "notifications.role." + string(r.token(b.t, issue.Key, claim.RoleArchitect))
-		closed := workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, pr(90+r.n, "retro-closed"), workflow.PhaseMove{})
-		closed.Retro, closed.FindingsTo = texts.RetroAfterClose, topic
-		b.task(r, "retro-after-close", claim.RoleImplementer, issue.Key, closed,
-			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "retro", texts.RetroAfterClose, "findings_to", topic,
-				"pull_request", texts.PullRequestRef(r.repo, 90+r.n)))
+		number, label := 90+r.n, "retro-closed"
+		if i > 0 {
+			issue.Key, issue.Title, number, label = r.key(31+i), hostile[(6+i)%len(hostile)], 90+10*i+r.n, c.variant
+		}
+		issue.Tree = issue.Key
+		if c.child {
+			issue.Tree = r.key(99)
+		}
+		topic := "notifications.role." + string(r.token(b.t, issue.Tree, claim.RoleArchitect))
+		want := goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "retro", c.retro, "findings_to", topic,
+			"pull_request", texts.PullRequestRef(r.repo, number))
+		if c.closer != "" {
+			want["closer"] = c.closer
+		}
+		b.taskText(r, texts.PhaseAssignment, c.variant, claim.RoleImplementer, issue.Key,
+			c.task(issue, workflow.WorkingCopy(issue, nil), pr(number, label), topic), want)
 	}
 	// A retry of a review round that nothing ends, in each of its causes.
 	for i, stuck := range []struct {

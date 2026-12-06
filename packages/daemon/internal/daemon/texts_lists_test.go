@@ -463,6 +463,10 @@ var listRules = []listRule{
 	{kind: texts.RelaunchNote, path: "stopped", rule: listWhole},
 	{kind: texts.WorkerBackgroundStalled, path: "work", rule: listWhole},
 	{kind: texts.PRBlocked, path: "children", rule: listWhole},
+	// The agents the cap prompted, and the roles among them that write the patch: few of one task,
+	// and the architect reads each by its role.
+	{kind: texts.PRBlocked, path: "prompted", rule: listWhole},
+	{kind: texts.PRBlocked, path: "writers", rule: listWhole},
 	{kind: texts.ChildClosed, path: "under_not_done", rule: listWhole},
 	// The issues the child waited on, now done: the architect starts nothing for them.
 	{kind: texts.ChildStatus, path: "waited_on", rule: listKeys},
@@ -537,6 +541,10 @@ var listRules = []listRule{
 	{kind: texts.ApprovedRoundStuck, path: "skipped", rule: listWhole},
 	{kind: texts.ApprovedRoundStuck, path: "not_passed_statuses", rule: listWhole},
 	{kind: texts.HookPrompt, path: "counts", rule: listWhole},
+	// Each agent of the task is one the reader talks to on its role topic, and each writer one that
+	// may record the list and close it.
+	{kind: texts.CapPrompt, path: "agents", rule: listWhole},
+	{kind: texts.CapPrompt, path: "writers", rule: listWhole},
 	// R3: each changed image by a short digest and each changed setting by its key, and the fixed
 	// words of what goes with the pod: the reader does the round's steps, not an act for each.
 	{kind: texts.UpdateAsk, path: "images", rule: listKeys},

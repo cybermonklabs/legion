@@ -111,16 +111,17 @@ func writers(t *testing.T, pool *pgxpool.Pool, query string, args ...any) []stri
 // The round that reaches review_round_cap prompts each agent of the task's implementation, testing
 // and review steps, in a row of its own (record.CapPrompt) that the outbox publishes with keep to
 // that agent's role topic, in the move's own transaction, once for each value the cap holds, as the
-// architect's pr-blocked notice goes (recordRound, capAgents, capPrompt).
+// architect's pr-blocked notice goes (recordRound, capAgents, CapPrompt).
 //
 // On the default steps the agents are the implementer, the tester and the reviewer: the planner's
 // step is of the type planning, and the owner's acceptance, of the type review, is the owner's,
 // which the notice tells. Each prompt names the issue, the task, the count and the three role
-// topics, and asks for one list of every open finding and one final patch. The cap's message, which
-// the notice carries, names the agents it prompted. The prompt moves nothing: the issue goes to
-// implementing, and no step is held. The outbox holds no cap prompt but the three, and no role
-// message, so none goes to the architect, whose word is the pr-blocked notice. The fourth request
-// for changes prompts nobody and tells the architect nothing.
+// topics, and asks for one list of every open finding and one final patch. The cap's message on
+// the issue names the agents it prompted, and the notice names them (prompted) with the writers.
+// The prompt moves nothing: the issue goes to implementing, and no step is held. The outbox holds
+// no cap prompt but the three, and no role message, so none goes to the architect, whose word is
+// the pr-blocked notice. The fourth request for changes prompts nobody and tells the architect
+// nothing.
 //
 // A round with an open merge request at the head is a conflict round, and prompts nobody, though
 // the rounds behind it are one short of the cap; the counted round after it reaches the cap and

@@ -554,11 +554,11 @@ func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 			return notice.EndChildRule
 		}},
 		{"retro-held", true, func(*testing.T) string {
-			held := retroHeldNotice("LEGION-208", heldBy(signOffChildInWorkflow, []string{"LEGION-209"}), false, phase.Retro)
+			held := RetroHeldNotice("LEGION-208", signOffChildInWorkflow, []string{"LEGION-209"}, false, phase.Retro)
 			return held.StatusNotTakenYet + " " + held.EndChildRule
 		}},
 		{"retro-held over an open Dispatch child", true, func(*testing.T) string {
-			held := retroHeldNotice("LEGION-208", heldBy(signOffChildOpen, []string{"LEGION-209 (backlog)"}), true, phase.Retro)
+			held := RetroHeldNotice("LEGION-208", signOffChildOpen, []string{"LEGION-209 (backlog)"}, true, phase.Retro)
 			return held.StatusNotTakenYet + " " + held.EndChildRule
 		}},
 	} {

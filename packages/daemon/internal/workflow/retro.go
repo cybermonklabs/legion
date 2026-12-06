@@ -117,7 +117,7 @@ const (
 // entry of a retro running at the close (0 for every other kind), and when the retro's step row
 // started, for a retro already running or queued (the bound counts from it). besideMerge marks the
 // plan of a retro the move into merging opens beside the merge rather than a close's
-// (giveRetroBesideMerge), whose task says so (retroBesideMergeTask).
+// (giveRetroBesideMerge), whose task says so (RetroBesideMergeTask).
 type retroClosePlan struct {
 	kind        retroCloseKind
 	run         uint64
@@ -271,9 +271,9 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 }
 
 // handRetroTask hands the agent of the retro plan names its task, on rs, the scope of the retro's
-// run (openRetroOn): the task of the retro after the close (retroAfterCloseTask), of the retro
-// beside the merge (retroBesideMergeTask), or of a pull request already merged into another
-// issue's branch (retroStackedMergeTask), each naming pr, the pull request row its caller hands
+// run (openRetroOn): the task of the retro after the close (RetroAfterCloseTask), of the retro
+// beside the merge (RetroBesideMergeTask), or of a pull request already merged into another
+// issue's branch (RetroStackedMergeTask), each naming pr, the pull request row its caller hands
 // in, nil for none. Beside the merge it is the pull request of the task that merges, as the move
 // into merging read it (startMove; StartHeldRetro reads it on that task's scope,
 // scopePullRequestRow). After a close, a child's leave hands the row of the pull request of its
@@ -286,9 +286,9 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // into merging does with a merge already made (mergeClosesAtMove): a pull request that merged
 // before that move, into no other issue's branch, leaves no merger to start, and the move takes
 // the merge at once (closeMerged), so the issue waits in verifying for its close while the retro
-// goes on (retroMergedTask); one that merged into another issue's branch starts no merger and
+// goes on (RetroMergedTask); one that merged into another issue's branch starts no merger and
 // takes nothing, and the issue stays in merging until a person for a root, or a person or its
-// architect for a child, writes done (retroStackedMergeTask). A start of the agent names the run
+// architect for a child, writes done (RetroStackedMergeTask). A start of the agent names the run
 // and no phase, at the
 // issue's generation, as a production check's look names its check: the outbox fences it on the
 // run's open retro and on where the issue stands (retroHolds, record.RetroTaskHolds), resumes a
@@ -317,14 +317,14 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 	var text string
 	switch {
 	case !plan.besideMerge:
-		text = retroAfterCloseTask(stood, at, pr, topic)
+		text = RetroAfterCloseTask(stood, at, pr, topic)
 	case mergeClosesAtMove(pr, phase.Merging):
-		text = retroMergedTask(stood, at, pr, topic)
+		text = RetroMergedTask(stood, at, pr, topic)
 	// Past the case above, a merge made before merging is one mergeClosesAtMove does not take.
 	case record.MergedInMerging(pr, phase.Merging):
-		text = retroStackedMergeTask(stood, at, pr, topic)
+		text = RetroStackedMergeTask(stood, at, pr, topic)
 	default:
-		text = retroBesideMergeTask(stood, at, pr, topic)
+		text = RetroBesideMergeTask(stood, at, pr, topic)
 	}
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Generation: issue.Generation, RetroRun: plan.run, Task: text}
 	if plan.besideMerge && rs.walk.Stored {
@@ -439,25 +439,29 @@ func rootArchitectTopic(issue record.Issue) (string, error) {
 	return notify.RoleTopicPrefix + string(token), nil
 }
 
-// retroAfterCloseTask is the retro of no phase after the issue's close.
-func retroAfterCloseTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
+// RetroAfterCloseTask is the retro of no phase after the issue's close (retro: after_close): the
+// issue is closed, so the retro moves it nowhere.
+func RetroAfterCloseTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
 	return retroTask(stood, at, pr, topic, texts.RetroAfterClose, "")
 }
 
-// retroBesideMergeTask is the retro that runs beside the merger, holding neither merge nor close.
-func retroBesideMergeTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
+// RetroBesideMergeTask is the retro that runs beside the merger, holding neither merge nor close
+// (retro: beside_merge).
+func RetroBesideMergeTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
 	return retroTask(stood, at, pr, topic, texts.RetroBesideMerge, "")
 }
 
-// retroMergedTask is the retro where the move takes a merge already made, starts no merger
-// and leaves the issue in verifying until the terms of its close are met.
-func retroMergedTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
+// RetroMergedTask is the retro where the move takes a merge already made, starts no merger
+// and leaves the issue in verifying until the terms of its close are met (retro:
+// merged_before_merge).
+func RetroMergedTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
 	return retroTask(stood, at, pr, topic, texts.RetroMergedBeforeMerge, "")
 }
 
-// retroStackedMergeTask is the retro of an issue whose pull request merged into another
-// issue's branch. It stays in merging until the named closer writes done.
-func retroStackedMergeTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
+// RetroStackedMergeTask is the retro of an issue whose pull request merged into another
+// issue's branch (retro: merged_into_branch). It stays in merging until the named closer writes
+// done: a person for a tree's root (claim.IsTreeRoot), a person or its architect for a child.
+func RetroStackedMergeTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
 	closer := texts.RetroCloserPersonOrArchitect
 	if claim.IsTreeRoot(stood.Key, stood.Tree) {
 		closer = texts.RetroCloserPerson
@@ -465,8 +469,10 @@ func retroStackedMergeTask(stood record.Issue, at Standing, pr *record.PullReque
 	return retroTask(stood, at, pr, topic, texts.RetroMergedIntoBranch, closer)
 }
 
-// retroTask builds a phase assignment for the retro of no phase, on its run's standing.
-// The record gives the case and the root architect's topic; the worker prompt gives its steps.
+// retroTask builds a phase assignment for the retro of no phase, on its run's standing: its case
+// (retro), who writes done on a pull request merged into another issue's branch (closer, "" for
+// every other case) and the root architect's topic a finding goes to; the worker prompt gives
+// each case's steps.
 func retroTask(stood record.Issue, at Standing, pr *record.PullRequest, topic, retro, closer string) string {
 	task := PhaseAssignment(stood, at, record.PhaseRow{}, pr, PhaseMove{})
 	task.Retro, task.Closer, task.FindingsTo = retro, closer, topic

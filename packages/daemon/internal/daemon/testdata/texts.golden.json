@@ -296,7 +296,7 @@
       "form": "task",
       "urgency": "",
       "issue": "ALPHA-1026",
-      "text": "kind: phase-assignment\nissue: ALPHA-1026\ntitle: \"tab\\there\"\nphase: retro\nbranch: legion/ALPHA-1026\nclosed: true\nfindings_to: notifications.role.legion-alpha-alpha-1026-architect\npull_request: alpha-works/alpha-tower#91"
+      "text": "kind: phase-assignment\nissue: ALPHA-1026\ntitle: \"tab\\there\"\nphase: retro\nbranch: legion/ALPHA-1026\nretro: after_close\nfindings_to: notifications.role.legion-alpha-alpha-1026-architect\npull_request: alpha-works/alpha-tower#91"
     },
     {
       "kind": "phase-assignment",
@@ -306,7 +306,87 @@
       "form": "task",
       "urgency": "",
       "issue": "BRAVO-2026",
-      "text": "kind: phase-assignment\nissue: BRAVO-2026\ntitle: 🚀 rocket\nphase: retro\nbranch: legion/BRAVO-2026\nclosed: true\nfindings_to: notifications.role.legion-bravo-bravo-2026-architect\npull_request: bravo-labs/bravo-yard#92"
+      "text": "kind: phase-assignment\nissue: BRAVO-2026\ntitle: 🚀 rocket\nphase: retro\nbranch: legion/BRAVO-2026\nretro: after_close\nfindings_to: notifications.role.legion-bravo-bravo-2026-architect\npull_request: bravo-labs/bravo-yard#92"
+    },
+    {
+      "kind": "phase-assignment",
+      "variant": "retro-beside-merge",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1032",
+      "text": "kind: phase-assignment\nissue: ALPHA-1032\ntitle: 😀 outside the plane\nphase: retro\nbranch: legion/ALPHA-1032\nretro: beside_merge\nfindings_to: notifications.role.legion-alpha-alpha-1032-architect\npull_request: alpha-works/alpha-tower#101"
+    },
+    {
+      "kind": "phase-assignment",
+      "variant": "retro-beside-merge",
+      "sample": 2,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2032",
+      "text": "kind: phase-assignment\nissue: BRAVO-2032\ntitle: 0x1F\nphase: retro\nbranch: legion/BRAVO-2032\nretro: beside_merge\nfindings_to: notifications.role.legion-bravo-bravo-2032-architect\npull_request: bravo-labs/bravo-yard#102"
+    },
+    {
+      "kind": "phase-assignment",
+      "variant": "retro-merged-before-merge",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1033",
+      "text": "kind: phase-assignment\nissue: ALPHA-1033\ntitle: \"true\"\nphase: retro\nbranch: legion/ALPHA-1033\nretro: merged_before_merge\nfindings_to: notifications.role.legion-alpha-alpha-1033-architect\npull_request: alpha-works/alpha-tower#111"
+    },
+    {
+      "kind": "phase-assignment",
+      "variant": "retro-merged-before-merge",
+      "sample": 2,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2033",
+      "text": "kind: phase-assignment\nissue: BRAVO-2033\ntitle: \"null\"\nphase: retro\nbranch: legion/BRAVO-2033\nretro: merged_before_merge\nfindings_to: notifications.role.legion-bravo-bravo-2033-architect\npull_request: bravo-labs/bravo-yard#112"
+    },
+    {
+      "kind": "phase-assignment",
+      "variant": "retro-merged-into-branch-child",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1035",
+      "text": "kind: phase-assignment\nissue: ALPHA-1035\ntitle: \"1e5\"\nphase: retro\nbranch: legion/ALPHA-1035\nretro: merged_into_branch\ncloser: person_or_architect\nfindings_to: notifications.role.legion-alpha-alpha-1099-architect\npull_request: alpha-works/alpha-tower#131"
+    },
+    {
+      "kind": "phase-assignment",
+      "variant": "retro-merged-into-branch-child",
+      "sample": 2,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2035",
+      "text": "kind: phase-assignment\nissue: BRAVO-2035\ntitle: \"0123\"\nphase: retro\nbranch: legion/BRAVO-2035\nretro: merged_into_branch\ncloser: person_or_architect\nfindings_to: notifications.role.legion-bravo-bravo-2099-architect\npull_request: bravo-labs/bravo-yard#132"
+    },
+    {
+      "kind": "phase-assignment",
+      "variant": "retro-merged-into-branch-root",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1034",
+      "text": "kind: phase-assignment\nissue: ALPHA-1034\ntitle: \"-x\"\nphase: retro\nbranch: legion/ALPHA-1034\nretro: merged_into_branch\ncloser: person\nfindings_to: notifications.role.legion-alpha-alpha-1034-architect\npull_request: alpha-works/alpha-tower#121"
+    },
+    {
+      "kind": "phase-assignment",
+      "variant": "retro-merged-into-branch-root",
+      "sample": 2,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2034",
+      "text": "kind: phase-assignment\nissue: BRAVO-2034\ntitle: \"#x\"\nphase: retro\nbranch: legion/BRAVO-2034\nretro: merged_into_branch\ncloser: person\nfindings_to: notifications.role.legion-bravo-bravo-2034-architect\npull_request: bravo-labs/bravo-yard#122"
     },
     {
       "kind": "phase-assignment",
@@ -4552,6 +4632,103 @@
     },
     {
       "kind": "pr-blocked",
+      "variant": "cap-prompted",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1100",
+      "summary": "pr-blocked on ALPHA-1100",
+      "payload": {
+        "kind": "pr-blocked",
+        "issue": "ALPHA-1100",
+        "cap": 4,
+        "counted": 4,
+        "conflict_rounds": 1,
+        "prompted": [
+          "implementer",
+          "tester",
+          "reviewer"
+        ],
+        "writers": [
+          "implementer"
+        ],
+        "task": "task-sax"
+      }
+    },
+    {
+      "kind": "pr-blocked",
+      "variant": "cap-prompted",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2100",
+      "summary": "pr-blocked on BRAVO-2100",
+      "payload": {
+        "kind": "pr-blocked",
+        "issue": "BRAVO-2100",
+        "cap": 5,
+        "counted": 5,
+        "conflict_rounds": 2,
+        "prompted": [
+          "implementer",
+          "welder",
+          "reviewer"
+        ],
+        "writers": [
+          "implementer",
+          "welder"
+        ],
+        "task": "task-egd"
+      }
+    },
+    {
+      "kind": "pr-blocked",
+      "variant": "cap-prompted-no-writer",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1100",
+      "summary": "pr-blocked on ALPHA-1100",
+      "payload": {
+        "kind": "pr-blocked",
+        "issue": "ALPHA-1100",
+        "cap": 4,
+        "counted": 4,
+        "conflict_rounds": 1,
+        "prompted": [
+          "tester",
+          "reviewer"
+        ],
+        "task": "task-sax"
+      }
+    },
+    {
+      "kind": "pr-blocked",
+      "variant": "cap-prompted-no-writer",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2100",
+      "summary": "pr-blocked on BRAVO-2100",
+      "payload": {
+        "kind": "pr-blocked",
+        "issue": "BRAVO-2100",
+        "cap": 5,
+        "counted": 5,
+        "conflict_rounds": 2,
+        "prompted": [
+          "tester",
+          "reviewer"
+        ],
+        "task": "task-egd"
+      }
+    },
+    {
+      "kind": "pr-blocked",
       "variant": "cap-task",
       "sample": 1,
       "reader": "architect",
@@ -8734,7 +8911,7 @@
     },
     {
       "kind": "retro-held",
-      "variant": "waiting",
+      "variant": "before-merge-and-retro",
       "sample": 1,
       "reader": "architect",
       "form": "notice",
@@ -8746,17 +8923,19 @@
         "role": "implementer",
         "phase": "retro",
         "issue": "ALPHA-1099",
+        "hold": "SIGNOFF_CHILD_IN_WORKFLOW",
         "waiting_for": [
           "ALPHA-1111",
           "ALPHA-1112"
         ],
+        "before": "merge_and_retro",
         "status_not_taken_yet": "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it.",
         "end_child_rule": "End a child with your own status write in Dispatch. Write done with a reason when the child's work is done, folded into another issue or no longer needed: dispatch issue-update --issue \u003cKEY\u003e --status done --reason '\u003cwhy\u003e'. For a fold, name the carrier in the reason: the issue that carries the work. Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. Before done on a running child, have its worker push the work that the carrier needs. Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). Do this before done, or at once after a done that you wrote first. Write backlog or icebox only when a person asked for that move, or as the first step of a restart. A restart is backlog, then rerun_child. Say why in a dispatch comment. Write no status on a child that is already done, because a move out of done ends an open production check. After each move, read the child back (dispatch read --issue \u003cKEY\u003e). When the daemon set the move back, write it again."
       }
     },
     {
       "kind": "retro-held",
-      "variant": "waiting",
+      "variant": "before-merge-and-retro",
       "sample": 2,
       "reader": "architect",
       "form": "notice",
@@ -8768,11 +8947,63 @@
         "role": "implementer",
         "phase": "retro",
         "issue": "BRAVO-2099",
+        "moved_back": true,
+        "hold": "SIGNOFF_CHILD_IN_WORKFLOW",
         "waiting_for": [
           "BRAVO-2111",
           "BRAVO-2112",
           "BRAVO-2113"
         ],
+        "before": "merge_and_retro",
+        "status_not_taken_yet": "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it.",
+        "end_child_rule": "End a child with your own status write in Dispatch. Write done with a reason when the child's work is done, folded into another issue or no longer needed: dispatch issue-update --issue \u003cKEY\u003e --status done --reason '\u003cwhy\u003e'. For a fold, name the carrier in the reason: the issue that carries the work. Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. Before done on a running child, have its worker push the work that the carrier needs. Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). Do this before done, or at once after a done that you wrote first. Write backlog or icebox only when a person asked for that move, or as the first step of a restart. A restart is backlog, then rerun_child. Say why in a dispatch comment. Write no status on a child that is already done, because a move out of done ends an open production check. After each move, read the child back (dispatch read --issue \u003cKEY\u003e). When the daemon set the move back, write it again."
+      }
+    },
+    {
+      "kind": "retro-held",
+      "variant": "before-retro",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "low",
+      "issue": "ALPHA-1099",
+      "summary": "retro-held on ALPHA-1099",
+      "payload": {
+        "kind": "retro-held",
+        "role": "implementer",
+        "phase": "retro",
+        "issue": "ALPHA-1099",
+        "hold": "SIGNOFF_CHILD_IN_WORKFLOW",
+        "waiting_for": [
+          "ALPHA-1111",
+          "ALPHA-1112"
+        ],
+        "before": "retro",
+        "status_not_taken_yet": "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it.",
+        "end_child_rule": "End a child with your own status write in Dispatch. Write done with a reason when the child's work is done, folded into another issue or no longer needed: dispatch issue-update --issue \u003cKEY\u003e --status done --reason '\u003cwhy\u003e'. For a fold, name the carrier in the reason: the issue that carries the work. Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. Before done on a running child, have its worker push the work that the carrier needs. Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). Do this before done, or at once after a done that you wrote first. Write backlog or icebox only when a person asked for that move, or as the first step of a restart. A restart is backlog, then rerun_child. Say why in a dispatch comment. Write no status on a child that is already done, because a move out of done ends an open production check. After each move, read the child back (dispatch read --issue \u003cKEY\u003e). When the daemon set the move back, write it again."
+      }
+    },
+    {
+      "kind": "retro-held",
+      "variant": "before-retro",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "low",
+      "issue": "BRAVO-2099",
+      "summary": "retro-held on BRAVO-2099",
+      "payload": {
+        "kind": "retro-held",
+        "role": "implementer",
+        "phase": "retro",
+        "issue": "BRAVO-2099",
+        "hold": "SIGNOFF_CHILD_IN_WORKFLOW",
+        "waiting_for": [
+          "BRAVO-2111",
+          "BRAVO-2112",
+          "BRAVO-2113"
+        ],
+        "before": "retro",
         "status_not_taken_yet": "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it.",
         "end_child_rule": "End a child with your own status write in Dispatch. Write done with a reason when the child's work is done, folded into another issue or no longer needed: dispatch issue-update --issue \u003cKEY\u003e --status done --reason '\u003cwhy\u003e'. For a fold, name the carrier in the reason: the issue that carries the work. Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. Before done on a running child, have its worker push the work that the carrier needs. Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). Do this before done, or at once after a done that you wrote first. Write backlog or icebox only when a person asked for that move, or as the first step of a restart. A restart is backlog, then rerun_child. Say why in a dispatch comment. Write no status on a child that is already done, because a move out of done ends an open production check. After each move, read the child back (dispatch read --issue \u003cKEY\u003e). When the daemon set the move back, write it again."
       }
@@ -18793,6 +19024,200 @@
       "issue": "BRAVO-2260",
       "summary": "hook-prompt on BRAVO-2260",
       "payload": "Legion hook hook-ggdarp on BRAVO-2260: work went back from reviewing to implementing.\n\nvdktda jtqsf bzofzcnj xmlkwhufp dybmk qozlbualp jzkfh qgiu ptaleg hqtlko flo xfqskw jdfr drp pthdch capbgf fyadx qlhulhma hkbcmbfo yxzk bzndnmy fwr gkkf axx axhzwdry ngrzakb gvjt chpqeu mjz fqwzrv lmhmu shheddx hedpj ipmcm nxxjrldru aapdsf trocteg wntpcv rovdfxgp ahsilc ljevdo rrrqmw bub hflwh krij kbmwbh bmxwghfe lwz vdmwos atsytrnfp rjfowlp pqpooj xafbjvfh vzexlxad zjcj fdwyt pkcnfro gryc tkayu \nThe work has gone back the number of times recorded below. say \"so\"\n\ncount: 4\ncounts[2]{move,count}:\n  testing-implementing,2\n  reviewing-implementing,4\npull_request: bravo-labs/bravo-yard#1202\ntask: task-qhf"
+    },
+    {
+      "kind": "cap-prompt",
+      "variant": "no-writer-named",
+      "sample": 1,
+      "reader": "tester",
+      "form": "role-message",
+      "urgency": "med",
+      "issue": "ALPHA-1261",
+      "summary": "cap-prompt on ALPHA-1261",
+      "payload": {
+        "kind": "cap-prompt",
+        "issue": "ALPHA-1261",
+        "task": "task-jnkp",
+        "cap": 4,
+        "counted": 5,
+        "agents": [
+          {
+            "role": "tester",
+            "topic": "notifications.role.legion-alpha-alpha-1261-tester"
+          },
+          {
+            "role": "reviewer",
+            "topic": "notifications.role.legion-alpha-alpha-1261-reviewer"
+          }
+        ],
+        "writers": []
+      }
+    },
+    {
+      "kind": "cap-prompt",
+      "variant": "no-writer-named",
+      "sample": 2,
+      "reader": "reviewer",
+      "form": "role-message",
+      "urgency": "med",
+      "issue": "BRAVO-2261",
+      "summary": "cap-prompt on BRAVO-2261",
+      "payload": {
+        "kind": "cap-prompt",
+        "issue": "BRAVO-2261",
+        "task": "task-tdhl",
+        "cap": 5,
+        "counted": 6,
+        "agents": [
+          {
+            "role": "tester",
+            "topic": "notifications.role.legion-bravo-bravo-2261-tester"
+          },
+          {
+            "role": "reviewer",
+            "topic": "notifications.role.legion-bravo-bravo-2261-reviewer"
+          }
+        ],
+        "writers": []
+      }
+    },
+    {
+      "kind": "cap-prompt",
+      "variant": "one-writer",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "role-message",
+      "urgency": "med",
+      "issue": "ALPHA-1261",
+      "summary": "cap-prompt on ALPHA-1261",
+      "payload": {
+        "kind": "cap-prompt",
+        "issue": "ALPHA-1261",
+        "task": "task-jnkp",
+        "cap": 4,
+        "counted": 5,
+        "agents": [
+          {
+            "role": "implementer",
+            "topic": "notifications.role.legion-alpha-alpha-1261-implementer"
+          },
+          {
+            "role": "tester",
+            "topic": "notifications.role.legion-alpha-alpha-1261-tester"
+          },
+          {
+            "role": "reviewer",
+            "topic": "notifications.role.legion-alpha-alpha-1261-reviewer"
+          }
+        ],
+        "writers": [
+          "implementer"
+        ]
+      }
+    },
+    {
+      "kind": "cap-prompt",
+      "variant": "one-writer",
+      "sample": 2,
+      "reader": "tester",
+      "form": "role-message",
+      "urgency": "med",
+      "issue": "BRAVO-2261",
+      "summary": "cap-prompt on BRAVO-2261",
+      "payload": {
+        "kind": "cap-prompt",
+        "issue": "BRAVO-2261",
+        "task": "task-tdhl",
+        "cap": 5,
+        "counted": 6,
+        "agents": [
+          {
+            "role": "implementer",
+            "topic": "notifications.role.legion-bravo-bravo-2261-implementer"
+          },
+          {
+            "role": "tester",
+            "topic": "notifications.role.legion-bravo-bravo-2261-tester"
+          },
+          {
+            "role": "reviewer",
+            "topic": "notifications.role.legion-bravo-bravo-2261-reviewer"
+          }
+        ],
+        "writers": [
+          "implementer"
+        ]
+      }
+    },
+    {
+      "kind": "cap-prompt",
+      "variant": "two-writers",
+      "sample": 1,
+      "reader": "reviewer",
+      "form": "role-message",
+      "urgency": "med",
+      "issue": "ALPHA-1261",
+      "summary": "cap-prompt on ALPHA-1261",
+      "payload": {
+        "kind": "cap-prompt",
+        "issue": "ALPHA-1261",
+        "task": "task-jnkp",
+        "cap": 4,
+        "counted": 5,
+        "agents": [
+          {
+            "role": "implementer",
+            "topic": "notifications.role.legion-alpha-alpha-1261-implementer"
+          },
+          {
+            "role": "porter",
+            "topic": "notifications.role.legion-alpha-alpha-1261-porter"
+          },
+          {
+            "role": "reviewer",
+            "topic": "notifications.role.legion-alpha-alpha-1261-reviewer"
+          }
+        ],
+        "writers": [
+          "implementer",
+          "porter"
+        ]
+      }
+    },
+    {
+      "kind": "cap-prompt",
+      "variant": "two-writers",
+      "sample": 2,
+      "reader": "implementer",
+      "form": "role-message",
+      "urgency": "med",
+      "issue": "BRAVO-2261",
+      "summary": "cap-prompt on BRAVO-2261",
+      "payload": {
+        "kind": "cap-prompt",
+        "issue": "BRAVO-2261",
+        "task": "task-tdhl",
+        "cap": 5,
+        "counted": 6,
+        "agents": [
+          {
+            "role": "implementer",
+            "topic": "notifications.role.legion-bravo-bravo-2261-implementer"
+          },
+          {
+            "role": "welder",
+            "topic": "notifications.role.legion-bravo-bravo-2261-welder"
+          },
+          {
+            "role": "reviewer",
+            "topic": "notifications.role.legion-bravo-bravo-2261-reviewer"
+          }
+        ],
+        "writers": [
+          "implementer",
+          "welder"
+        ]
+      }
     },
     {
       "kind": "update-ask",

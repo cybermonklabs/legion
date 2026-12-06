@@ -84,7 +84,7 @@ func OutOfWorkflow(status string) bool {
 // It lives here because two packages send it, and api does not import workflow: workflow's
 // refusals over children still in the workflow and its notices that tell an architect to end a
 // child, which keep it word for word as R8 of dispatch://INFRA-3686 keeps INFRA-3178's R6
-// (PRMergedNotice of a close that waits, PRMergedIntoBaseNotice of a child, retroHeldNotice and
+// (PRMergedNotice of a close that waits, PRMergedIntoBaseNotice of a child, RetroHeldNotice and
 // ChildrenFirstNotice; internal/daemon's goldenKept holds each to it), and api's refusals of
 // close_root on a child and of the removed child route.
 // The architect prompts carry the same rules whole (prompts/go/architect-common.md). The legion
@@ -113,7 +113,7 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 // StatusNotTakenYet is the sentence that each refusal over children still in the workflow adds:
 // sign_off's and close_root's (workflow's endChildrenFirst). The pr-merged-into-base notice of a
 // child and the retro-held notice keep it word for word too, as an earlier release's did
-// (workflow's PRMergedIntoBaseNotice and retroHeldNotice), and the architect prompts give it as
+// (workflow's PRMergedIntoBaseNotice and RetroHeldNotice), and the architect prompts give it as
 // well (prompts/go/architect-common.md); workflow's endChildWords holds it with EndChildRule and
 // names each text that carries them.
 // The daemon reads the architect's status write on a child from that write's Dispatch event, and

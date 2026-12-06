@@ -1881,9 +1881,11 @@ These arrive as messages on the Dispatch issue:
   message's second number names. A request for changes at a head that only conflicts with its base
   counts. The daemon posts it,
   tells the architect and sends each agent of the task's implementation, testing and review steps
-  a prompt on its role topic: talk to each other on Envoy, agree on one list of every finding still
-  open, each with its file, its line and what closes it, and have the agent of the implementation
-  step close it with one final patch. The prompt is kept for its agent as a hook's words are: it
+  a `cap-prompt` message on its role topic, which names the issue, the task, the cap, the counted
+  rounds, each agent with its role topic (`agents`) and the roles that write the patch (`writers`).
+  The agents' prompts then have them talk to each other on Envoy, agree on one list of every finding
+  still open, each with its file, its line and what closes it, and have the agent of the
+  implementation step close it with one final patch. The prompt is kept for its agent as a hook's words are: it
   wakes a role whose pod an idle release took and waits for the woken session, and it is dropped
   once an hour has passed since the round or that role's last ready, whichever is later, with no
   session holding its topic. The daemon does all this once for each value the cap holds, so the rounds after it say nothing

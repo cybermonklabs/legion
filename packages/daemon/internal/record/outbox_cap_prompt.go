@@ -24,8 +24,14 @@ type CapPrompt struct {
 
 func (CapPrompt) OutboxKind() OutboxKind { return OutboxKindCapPrompt }
 
-// Record is the cap prompt the runner publishes, from the facts the row kept.
+// Record is the cap prompt the runner publishes, from the facts the row kept. A prompt whose
+// task's implementation step had no agent the cap could name names no writer: its writers is an
+// empty list, as every empty list of a published record is, and never null.
 func (p CapPrompt) Record() texts.CapPromptRecord {
+	writers := p.Writers
+	if writers == nil {
+		writers = []claim.Role{}
+	}
 	return texts.CapPromptRecord{RoleHead: texts.RoleHead{Kind: texts.CapPrompt, Issue: p.Issue},
-		Task: p.Task, Cap: p.Cap, Counted: p.Counted, Agents: p.Agents, Writers: p.Writers}
+		Task: p.Task, Cap: p.Cap, Counted: p.Counted, Agents: p.Agents, Writers: writers}
 }

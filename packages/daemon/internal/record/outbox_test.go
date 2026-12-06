@@ -1953,12 +1953,23 @@ func TestAnOutboxRowOfAKindOffTheListIsRefused(t *testing.T) {
 // an intake-gave-up notice that names no issue, a catch-up with the text of the decisions it
 // kept, a held notice with the architect's words, the tick's lists, a role message of no kind with
 // its body, an update ask with its text, a merge forward's ask and its landed, and a start with
-// the decisions it kept. This daemon decodes and validates each, for one release, into the
-// payload that release wrote.
+// the decisions it kept. Main's #6689 queued a retro-held notice with its facts in a sentence and
+// no before, a cap prompt with its body alone, and the start of a retro of no phase whose task is
+// prose; and this change's record of the retro after a close named closed: true before it named
+// the case in retro, which no release wrote and a queued start may hold all the same. This daemon
+// decodes and validates each, for one release, into the payload that release wrote, a task's words
+// as they were queued.
 func TestARowAnOlderDaemonQueuedStillDecodes(t *testing.T) {
 	at := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	kept := &KeptDecisions{Decisions: []DecisionMark{{Ref: "dispatch://LEGION-208/ask/a1", At: at, Issue: "LEGION-208", Decision: DecisionAskAnswered, Actor: "user:alice"}}}
 	const retroHeld = "LEGION-208 passed its last step, and Legion holds it before its merge and its retro while these issues beneath it are still in the workflow: LEGION-209."
+	const proseRetro = "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: retro. Pull request: #42." +
+		" This issue is not closed: the merger merges its pull request beside this retro. The retro moves the issue nowhere and holds neither the merge nor the close." +
+		" A requirement this retro finds unmet goes to the tree's root architect: publish it to notifications.role.legion-legion-legion-208-architect," +
+		" and that architect puts it to the person as one decision. A requirement that another open child of the same parent carries is pending and goes to no one." +
+		" Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict."
+	const closedRetro = "kind: phase-assignment\nissue: LEGION-208\ntitle: root\nphase: retro\nbranch: legion/LEGION-208\nclosed: true\n" +
+		"findings_to: notifications.role.legion-legion-legion-208-architect\npull_request: acme/widgets#42"
 	for _, tc := range []struct {
 		name    string
 		kind    OutboxKind
@@ -1971,6 +1982,12 @@ func TestARowAnOlderDaemonQueuedStillDecodes(t *testing.T) {
 		{"a cap prompt with its earlier body alone", OutboxKindCapPrompt,
 			`{"role":"reviewer","claim":"legion-legion-legion-208-reviewer","body":"Task default of LEGION-208 reached review_round_cap=3."}`,
 			CapPrompt{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", Body: "Task default of LEGION-208 reached review_round_cap=3."}},
+		{"a retro start beside the merge whose task is main's prose", OutboxKindSupervise,
+			fmt.Sprintf(`{"op":"start","tree":"LEGION-208","role":"implementer","task":%q,"generation":2,"retroRun":2}`, proseRetro),
+			SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Task: proseRetro, Generation: 2, RetroRun: 2}},
+		{"a retro start after a close whose task names closed: true", OutboxKindSupervise,
+			fmt.Sprintf(`{"op":"start","tree":"LEGION-208","role":"implementer","task":%q,"generation":2,"retroRun":2}`, closedRetro),
+			SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Task: closedRetro, Generation: 2, RetroRun: 2}},
 		{"a phase-finished notice of a move back", OutboxKindNotice,
 			`{"kind":"phase-finished","role":"tester","phase":"testing","reason":"moved back to implementing by the tester: the suite fails against main at c0de"}`,
 			Notice{Kind: texts.PhaseFinished, Role: claim.RoleTester, Phase: phase.Testing, Reason: "moved back to implementing by the tester: the suite fails against main at c0de"}},

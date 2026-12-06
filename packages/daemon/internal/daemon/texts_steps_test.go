@@ -996,6 +996,37 @@ var goldenSteps = []goldenStep{
 	{texts.PRBlocked, goldenOtherProjectChild, "architect"},
 	{texts.TaskStopped, ". Task %s needs it and waits; each other task goes on.", "architect"},
 	{texts.TaskStopped, ". Tasks %s need it and wait; each other task goes on.", "architect"},
+	// The sentences main's #6689 gave its four texts, which this change took out of them for the
+	// fields of their records: the retro of no phase in each of its cases
+	// (workflow/retro.go:retroBesideMergeTask, retroMergedTask, retroStackedMergeTask; the case
+	// after the close is the row above), whose case and closer the task names in `retro` and
+	// `closer`, and whose steps the worker prompt's retro paragraph gives (go/worker-common.md); the
+	// review round cap's prompt to each agent of a task's implementation, testing and review steps
+	// (workflow/review.go:capPrompt), whose facts it names and whose steps the workers' prompt gives
+	// (go/worker-common.md); the sentence the pr-blocked notice took from the cap's message
+	// (workflow/review.go:capPrompted), which it names in `prompted` and `writers`; and the
+	// retro-held notice's hold and start rule (workflow/retro_hold.go:retroHeldNotice,
+	// intake/facts.go:HeldParentWaitsBefore, HeldParentRetroStarts), which it names in `before`,
+	// and whose start rule the architect's prompt gives (go/architect-common.md).
+	{texts.PhaseAssignment, " This issue is not closed: the merger merges its pull request beside this retro. ", "implementer"},
+	{texts.PhaseAssignment, "The retro moves the issue nowhere and holds neither the merge nor the close.", "implementer"},
+	{texts.PhaseAssignment, " This issue is not closed: its pull request merged before the merge's start, so no merger runs, " +
+		"and the issue waits in verifying until the terms of its close are met, its checks among them. ", "implementer"},
+	{texts.PhaseAssignment, "The retro moves the issue nowhere and holds no close.", "implementer"},
+	{texts.PhaseAssignment, " This issue is not closed: its pull request merged into another issue's branch, and it stays in merging until %s The retro moves the issue nowhere.", "implementer"},
+	{texts.PhaseAssignment, "a person writes done: `close_root` refuses it once its phase has started.", "implementer"},
+	{texts.PhaseAssignment, "a person or its architect writes done.", "implementer"},
+	{texts.CapPrompt, "Talk to each other directly on Envoy, on those role topics, and agree on one list of every finding still open, each with its file, its line and what closes it. ", "implementer, tester, reviewer"},
+	{texts.CapPrompt, "Then %s records that list on %s and closes it with one final patch, and every other agent reads that patch against the list. ", "implementer, tester, reviewer"},
+	{texts.CapPrompt, "the agent of the task's implementation step", "implementer, tester, reviewer"},
+	{texts.CapPrompt, "An observation that is no correctness defect in the patch's own lines goes on the issue and starts no round. ", "implementer, tester, reviewer"},
+	{texts.CapPrompt, "This prompt moves no phase and holds no step: the round ends as every review round ends, with an approval or a request for changes.", "implementer, tester, reviewer"},
+	{texts.PRBlocked, " Legion prompted %s%s to agree on one list of every finding still open, which %s records on the issue and closes with one final patch.", "architect"},
+	{texts.RetroHeld, "%[1]s passed its last step, and Legion holds it before %[4]s while %[2]s.", "architect"},
+	{texts.RetroHeld, "%[1]s moved back from merging, and Legion holds it before %[4]s while %[2]s.", "architect"},
+	{texts.RetroHeld, "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
+		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
+		"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open.", "architect"},
 }
 
 // The check c-daemon-texts-are-facts, fourth test: no golden sample holds a sentence that this

@@ -249,7 +249,12 @@ type HeldRecord struct {
 // rounds not counted"), and, where the request for changes that reached the cap moved the issue
 // into awaiting_children, the open Dispatch children that hold the implementing start, so no
 // implementing round started (Children), as that release's cap message named them
-// (dispatch://INFRA-3320 R10). The counts are the task's.
+// (dispatch://INFRA-3320 R10). The counts are the task's. Where the cap prompted the agents of the
+// task (CapPromptRecord), Prompted names each of them by its step's role, in the order of the
+// steps, and Writers the roles among them of the task's implementation steps, as an earlier
+// release's cap message named them ("Legion prompted %s to agree on one list ..., which %s
+// records on the issue and closes with one final patch"); a cap that prompted nobody names
+// neither, and one whose implementation step's agent could not be named names no Writers.
 // Its builder is workflow's PRBlockedNotice.
 type PRBlockedRecord struct {
 	NoticeHead
@@ -971,7 +976,7 @@ type PlanVersionFacts struct {
 // RetroHeldRecord is the notice that a parent whose task's last step is not the owner's
 // acceptance passed its last step and is held before its retro, or its merge and its retro,
 // while issues beneath it, roots resting on its approval or open children hold it
-// (workflow's retroHeldNotice). Before names what the hold is before: RetroBeforeRetro or
+// (workflow's RetroHeldNotice). Before names what the hold is before: RetroBeforeRetro or
 // RetroBeforeMergeAndRetro, by the phase the hold is from. The other facts name the retro and
 // the implementer whose work the hold keeps (Phase, Role), the hold's code (Hold), each issue
 // it waits for (WaitingFor), and whether a move back entered the hold (MovedBack). A hold over

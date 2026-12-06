@@ -1033,7 +1033,7 @@ closes keeps its turn and counts as the run's retro. The close keeps the agent a
 the retro runs. An issue that waited in `backlog`, `icebox` or `triage` has no pod at its close, so
 its retro resumes the kept session in a new pod.
 
-The retro's task says that the issue is closed. The retro moves the closed issue nowhere. The steps
+The retro's task names its case `retro: after_close`: the issue is closed. The retro moves the closed issue nowhere. The steps
 of the retro skill that move work back do not apply to it, and the daemon refuses a backward move
 of a closed issue. A requirement that the retro finds unmet goes to the architect of the tree's
 root, which puts it to you as one decision. A requirement that another open child of the same

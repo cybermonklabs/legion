@@ -528,7 +528,7 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 // merge: the owner's sign-off moves the issue into merging, starts no merger (record.MergedInMerging)
 // and takes the merge at once (closeMerged), which stands the issue in verifying for its close, in
 // the same transition that gives the implementer the retro beside the merge. The retro's task
-// (retroMergedTask) says the issue waits in verifying until the terms of its close are met, its
+// (RetroMergedTask) says the issue waits in verifying until the terms of its close are met, its
 // checks among them, and must not tell its agent that the merger merges its pull request beside
 // the retro, since no merger runs, nor that the issue is closed, since it is not: its close waits
 // for those terms. Its control: the retro after the close's sentence back in the task of such a
@@ -641,7 +641,7 @@ func TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsO
 // the line of the retro beside the merge. Once Dispatch shows the child done, the release of the
 // hold (StartHeldRetro) moves the parent into merging on the merge already made: it starts no
 // merger, gives the implementer the retro beside the merge, whose task says the parent waits in
-// verifying (retroMergedTask), and takes the merge, which stands the parent in verifying until the
+// verifying (RetroMergedTask), and takes the merge, which stands the parent in verifying until the
 // terms of its close are met.
 func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 	t.Parallel()

@@ -2814,7 +2814,7 @@ func HeldParentWaitsForChildren(issue string, from phase.Phase, holding string) 
 // start together, where that is merging, on the line of the retro beside the merge, and its retro
 // otherwise. The refusal of a release of the hold and the reason beside a held root's set-back
 // todo (HeldParentWaitsForChildren) name it in these words; the architect's retro-held notice
-// names it by its field (texts.RetroHeldRecord.Before, workflow's retroHeldNotice).
+// names it by its field (texts.RetroHeldRecord.Before, workflow's RetroHeldNotice).
 func HeldParentWaitsBefore(from phase.Phase) string {
 	if from == phase.Merging {
 		return "its merge and its retro"

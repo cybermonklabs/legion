@@ -40,26 +40,27 @@ func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	return e.acceptanceHeld(ctx, tx, issue)
 }
 
-// retroHeldNotice tells the owner what holds parent before its retro, or its merge and retro
-// together: the hold's refusal code, its issues and whether a move back entered it. Before
-// names what the hold is before, by from as intake.HeldParentWaitsBefore does. A notice over
-// issues beneath the parent or open Dispatch children keeps record.StatusNotTakenYet and
-// record.EndChildRule word for word. The architect's prompt says what starts the held work.
-func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from phase.Phase) texts.RetroHeldRecord {
+// RetroHeldNotice tells the owner what holds parent before its retro, or its merge and retro
+// together: the hold's refusal code (hold, one of acceptanceHolds), its issues (waitingFor) and
+// whether a move back entered it. Before names what the hold is before, by from as
+// intake.HeldParentWaitsBefore does. A notice over issues beneath the parent or open Dispatch
+// children keeps record.StatusNotTakenYet and record.EndChildRule word for word. The architect's
+// prompt says what starts the held work.
+func RetroHeldNotice(parent, hold string, waitingFor []string, movedBack bool, from phase.Phase) texts.RetroHeldRecord {
 	before := texts.RetroBeforeRetro
 	if from == phase.Merging {
 		before = texts.RetroBeforeMergeAndRetro
 	}
 	notice := texts.RetroHeldRecord{NoticeHead: texts.NoticeHead{Kind: texts.RetroHeld, Issue: parent}, Role: phase.RoleFor(phase.Retro),
-		Phase: phase.Retro, Before: before, Hold: held.code, WaitingFor: held.issues, MovedBack: movedBack}
-	if acceptanceHolds[held.code].childRules {
+		Phase: phase.Retro, Before: before, Hold: hold, WaitingFor: waitingFor, MovedBack: movedBack}
+	if acceptanceHolds[hold].childRules {
 		notice.StatusNotTakenYet, notice.EndChildRule = record.StatusNotTakenYet, record.EndChildRule
 	}
 	return notice
 }
 
 // tellRetroHeld tells the owner of parent, held before its retro on w, the walk of its run, what
-// holds it (retroHeldNotice): once for each of the three holds on its acceptance and each run of
+// holds it (RetroHeldNotice): once for each of the three holds on its acceptance and each run of
 // the retro the hold stands in place of. The hold tells the first that holds the parent as it is
 // entered (holdBeforeRetro, where entry is the trigger of the move that entered it), and each read
 // of the holds after it (StartHeldRetro, at the settle of each fact and at an admission pass,
@@ -112,7 +113,7 @@ func (e *Engine) tellRetroHeld(ctx context.Context, tx pgx.Tx, parent record.Iss
 			return err
 		}
 	}
-	return e.notice(ctx, tx, parent.Key, retroHeldNotice(parent.Key, held, movedBack, record.PlacedAt(parent)))
+	return e.notice(ctx, tx, parent.Key, RetroHeldNotice(parent.Key, held.code, held.issues, movedBack, record.PlacedAt(parent)))
 }
 
 // heldParentWait is why parent, held before its retro (record.HoldForChildren), still waits,
@@ -154,7 +155,7 @@ func (w heldParentWait) refusal() *intake.Refusal {
 // person who set the todo reads: the hold that holds the root, naming each of its issues
 // (intake.HeldParentWaitsForChildren), or why its tree runs nothing yet
 // (intake.HeldParentWaitsForTree). It carries none of the architect's rules for ending a child,
-// which only the architect's retro-held notice gives (retroHeldNotice).
+// which only the architect's retro-held notice gives (RetroHeldNotice).
 func (w heldParentWait) reason() string {
 	if w.held.code != "" {
 		return intake.HeldParentWaitsForChildren(w.parent.Key, record.PlacedAt(w.parent), w.held.holding())
@@ -343,7 +344,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	// phases, whose roles their phase names, where transition reads the role from the walk it moved
 	// (Walk.endingRole), because a move of the table can enter a step of a role the deployment
 	// defines (phase.Step), which phase.RoleFor names no role for. The release sends no notice of
-	// its move: the notice of the hold told the owner what its release starts (retroHeldNotice,
+	// its move: the notice of the hold told the owner what its release starts (RetroHeldNotice,
 	// intake.HeldParentRetroStarts), and the log line above names the release. And a release into
 	// the retro, on the line of a run whose row holds retro_beside_merge false, asks nothing of the
 	// merge forward, as the hold before it asked nothing (holdBeforeRetro): the retro is where the

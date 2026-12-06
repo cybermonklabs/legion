@@ -337,7 +337,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 // (StartHeldRetro), and the pass of the last step of a parent with nothing beneath it
 // (transition). The parent stays in merging, not done, and the task of the retro beside the merge
 // that the move gives does not say the issue is closed, and says that only a person writes done on
-// the parent, a root (retroStackedMergeTask).
+// the parent, a root (RetroStackedMergeTask).
 func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testing.T) {
 	t.Parallel()
 	const key, other = "LEGION-208", "LEGION-300"

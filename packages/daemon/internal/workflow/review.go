@@ -2065,9 +2065,10 @@ func taskSentence(w Walk) string {
 // value, which < would never do. A raised cap tells again at its new number, and a new
 // generation tells again from its own first crossing, because clearGeneration clears the mark.
 //
-// The round that tells also prompts the agents of the task (capAgents, capPrompt,
+// The round that tells also prompts the agents of the task (capAgents, CapPrompt,
 // record.CapPrompt), under the same mark and in the same transaction as the notice, so a conflict
-// round prompts nobody, and neither does a later round at the same cap.
+// round prompts nobody, and neither does a later round at the same cap. The notice names whom the
+// prompt went to and who writes the patch, from that prompt (PRBlockedNotice).
 //
 // Nothing here holds the move back: the transition starts the next role whatever the counts read. A write that fails is still an error of the move's transaction, as
 // every other write of that transaction is, and is returned rather than swallowed.
@@ -2115,21 +2116,17 @@ func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: message + taskSentence(w)}); err != nil {
 			return err
 		}
-		prompt := capPrompt(issue.Key, task, e.cfg.ReviewRoundCap, counted, agents)
-		blocked := PRBlockedNotice(issue.Key, noticeTask(w), e.cfg.ReviewRoundCap, counted, counts.ConflictRounds)
+		prompt := CapPrompt(issue.Key, task, e.cfg.ReviewRoundCap, counted, agents)
+		blocked := PRBlockedNotice(issue.Key, noticeTask(w), e.cfg.ReviewRoundCap, counted, counts.ConflictRounds, prompt)
 		if len(waitingOn) > 0 {
 			blocked.Children = openChildFacts(waitingOn)
 		}
-		for _, to := range agents {
-			blocked.Prompted = append(blocked.Prompted, to.role())
-		}
-		blocked.Writers = prompt.Writers
 		if err := e.notice(ctx, tx, issue.Key, blocked); err != nil {
 			return err
 		}
 		for _, to := range agents {
-			prompt.Role, prompt.Claim = to.role(), to.token
-			if err := e.enqueue(ctx, tx, to.issue, prompt); err != nil {
+			prompt.Role, prompt.Claim = to.Role, to.Claim
+			if err := e.enqueue(ctx, tx, to.Issue, prompt); err != nil {
 				return err
 			}
 		}
@@ -2138,17 +2135,31 @@ func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 }
 
 // PRBlockedNotice is the review-round cap notice: the plan task (empty without plan rows),
-// the cap, the counted rounds and the conflict rounds not counted, including zero.
-func PRBlockedNotice(issue, task string, roundCap, counted, conflictRounds int) texts.PRBlockedRecord {
-	return texts.PRBlockedRecord{NoticeHead: texts.NoticeHead{Kind: texts.PRBlocked, Issue: issue}, Task: task, Cap: roundCap, Counted: counted,
-		ConflictRounds: conflictRounds}
+// the cap, the counted rounds and the conflict rounds not counted, including zero, and, from the
+// cap's prompt (CapPrompt), the role of each agent it prompted, in the order of the steps
+// (Prompted), and the roles among them of the task's implementation steps (Writers). A prompt to
+// no agent names neither.
+func PRBlockedNotice(issue, task string, roundCap, counted, conflictRounds int, prompt record.CapPrompt) texts.PRBlockedRecord {
+	notice := texts.PRBlockedRecord{NoticeHead: texts.NoticeHead{Kind: texts.PRBlocked, Issue: issue}, Task: task, Cap: roundCap, Counted: counted,
+		ConflictRounds: conflictRounds, Writers: prompt.Writers}
+	if len(prompt.Agents) > 0 {
+		notice.Prompted = make([]claim.Role, len(prompt.Agents))
+		for i, agent := range prompt.Agents {
+			notice.Prompted[i] = agent.Role
+		}
+	}
+	return notice
 }
 
-// capAgent is one agent the review round cap prompts: the recipient addressRoles named, and the
-// type of its step's role, which says whether it writes the task's patch.
-type capAgent struct {
-	addressedRole
-	typ plan.Type
+// CapAgent is one agent the review round cap prompts (capAgents): the role of the recipient that
+// named it, the claim of the worker on that role's step, whose role topic the prompt is published
+// to, the issue whose outbox the prompt is written to, and the type of its step's role, which says
+// whether it writes the task's patch.
+type CapAgent struct {
+	Role  claim.Role
+	Claim claim.Token
+	Issue string
+	Type  plan.Type
 }
 
 // capAgents is every agent the review round cap prompts on issue: the agent of each step of the
@@ -2160,7 +2171,7 @@ type capAgent struct {
 // it is not prompted; a step of any other type is not, and neither is the merger, which works no
 // step of a task. An agent whose claim cannot be named is logged and left out, and the move goes on
 // (logUnnamable).
-func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) ([]capAgent, error) {
+func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) ([]CapAgent, error) {
 	recipients := make([]roleRecipient, 0, len(w.Steps))
 	types := make(map[claim.Role]plan.Type, len(w.Steps))
 	for _, step := range w.Steps {
@@ -2176,9 +2187,9 @@ func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	if err != nil {
 		return nil, err
 	}
-	agents := make([]capAgent, len(addressed))
+	agents := make([]CapAgent, len(addressed))
 	for i, to := range addressed {
-		agents[i] = capAgent{addressedRole: to, typ: types[to.role()]}
+		agents[i] = CapAgent{Role: to.role(), Claim: to.token, Issue: to.issue, Type: types[to.role()]}
 	}
 	return agents, nil
 }
@@ -2190,11 +2201,11 @@ var capPromptTypes = []plan.Type{plan.TypeImplementation, plan.TypeTesting, plan
 // the agents that write the task's patch, a deployment's own role of that type included. A round
 // the cap counts returns the work to such a step (returnOf), so a task the cap prompts has one;
 // where its agent's claim could not be named (capAgents), the step is named by its type.
-func capWriters(agents []capAgent) string {
+func capWriters(agents []CapAgent) string {
 	var writers []string
 	for _, to := range agents {
-		if to.typ == plan.TypeImplementation {
-			writers = append(writers, "the "+string(to.role()))
+		if to.Type == plan.TypeImplementation {
+			writers = append(writers, "the "+string(to.Role))
 		}
 	}
 	if len(writers) == 0 {
@@ -2204,37 +2215,40 @@ func capWriters(agents []capAgent) string {
 }
 
 // capWriterRoles names the prompted implementation-step roles, in step order.
-func capWriterRoles(agents []capAgent) []claim.Role {
+func capWriterRoles(agents []CapAgent) []claim.Role {
 	var writers []claim.Role
 	for _, to := range agents {
-		if to.typ == plan.TypeImplementation {
-			writers = append(writers, to.role())
+		if to.Type == plan.TypeImplementation {
+			writers = append(writers, to.Role)
 		}
 	}
 	return writers
 }
 
-// capPrompt keeps the cap's facts for rendering by the outbox at publish time.
-func capPrompt(issue, task string, value, counted int, agents []capAgent) record.CapPrompt {
+// CapPrompt keeps the cap's facts for one agent of agents (capAgents), which the outbox publishes
+// as its record (record.CapPrompt.Record): the issue, the task, the cap and the counted rounds,
+// each agent's role and role topic, and the roles of the task's implementation steps
+// (capWriterRoles). Its caller names the agent each copy is for (record.CapPrompt's Role and Claim).
+func CapPrompt(issue, task string, value, counted int, agents []CapAgent) record.CapPrompt {
 	topics := make([]texts.CapPromptAgent, len(agents))
 	for i, to := range agents {
-		topics[i] = texts.CapPromptAgent{Role: to.role(), Topic: notify.RoleTopicPrefix + string(to.token)}
+		topics[i] = texts.CapPromptAgent{Role: to.Role, Topic: notify.RoleTopicPrefix + string(to.Claim)}
 	}
 	return record.CapPrompt{Issue: issue, Task: task, Cap: value, Counted: counted, Agents: topics, Writers: capWriterRoles(agents)}
 }
 
 // capPrompted is the sentence the cap's message adds for agents, the agents of w's task it
-// prompted (capPrompt), and "" where it prompted none. It names the task by the one rule the
+// prompted (CapPrompt), and "" where it prompted none. It names the task by the one rule the
 // message's own task sentence names it by (taskSentence): on a run with plan rows, which can hold
 // more than one task, and not on a run with none, which has no task to name. Each agent's prompt
-// names the task whatever the run (capPrompt).
-func capPrompted(w Walk, agents []capAgent) string {
+// names the task whatever the run (CapPrompt).
+func capPrompted(w Walk, agents []CapAgent) string {
 	if len(agents) == 0 {
 		return ""
 	}
 	named := make([]string, len(agents))
 	for i, to := range agents {
-		named[i] = "the " + string(to.role())
+		named[i] = "the " + string(to.Role)
 	}
 	of := ""
 	if taskSentence(w) != "" {

@@ -561,7 +561,7 @@ func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 // last step would have started it with, which names the checker's report by its step and role,
 // ` Step 2 (checker) reported: pass.` and its summary, read from the checker's row at step 2, and
 // gives the implementer the retro beside it as a task of no phase (RetroRun) with the task the
-// pass gives it (retroBesideMergeTask): the task's steps, the checker last, and no step's report,
+// pass gives it (RetroBesideMergeTask): the task's steps, the checker last, and no step's report,
 // which the retro reads from Dispatch (standingPart). The control is the same parent with no
 // child, whose pass moves it into merging at once and starts both.
 func TestAHeldMergeNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {

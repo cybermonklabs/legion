@@ -140,7 +140,7 @@ func ChecksRedNotice(issue record.Issue, pr record.PullRequest, why record.Confl
 // holdWord is what holds issue, in the words of a held notice: texts.HoldEscalation for a hold
 // its architect escalated (retryOrEscalate), texts.HoldStoppedTask for a task its owner or a failed
 // step stopped (record.HoldTaskStopped, stopTask), texts.HoldChildren for a parent held before its
-// retro for the issues beneath it (record.HoldForChildren, retroHeldNotice), and texts.HoldFailure
+// retro for the issues beneath it (record.HoldForChildren, RetroHeldNotice), and texts.HoldFailure
 // for every other, which is the hold a phase worker's failed claim puts the issue in
 // (claimFailed). It is empty for an issue that is not held.
 func holdWord(issue record.Issue) string {
