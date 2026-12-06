@@ -4290,8 +4290,8 @@ type MessageDelivery struct {
 	AcceptedAt *time.Time `json:"accepted_at"`
 	AcceptedAs *string    `json:"accepted_as"`
 	// WithdrawnAt is when a stop withdrew this message from the session it was handed to: the
-	// session the attempt names or, for an attempt that names no session, the holder of the role
-	// the message targets. Nil, which the JSON omits, means no stop withdrew it.
+	// session the attempt names or, for an attempt that is queued and names no session, the holder
+	// of the role the message targets. Nil, which the JSON omits, means no stop withdrew it.
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
 }
 
@@ -4420,7 +4420,9 @@ type MessageAcceptedEventPayload struct {
 	Target     string `json:"target"`
 }
 
-// MessageWithdrawnEventPayload is message.withdrawn on the latest attempt to SessionID.
+// MessageWithdrawnEventPayload is message.withdrawn on the newest attempt that names SessionID
+// or, when the message's target is a role SessionID holds, is queued and names no session; never
+// on an attempt to another session.
 // Target is the original message target, including the session owning an issue-less event.
 type MessageWithdrawnEventPayload struct {
 	MessageID string `json:"message_id"`

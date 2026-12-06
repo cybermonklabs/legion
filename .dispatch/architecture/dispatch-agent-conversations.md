@@ -27,7 +27,7 @@ The timeout warns that the turn may still stop. The live view does not retry and
 See [Contracts](contracts.md#agent-stream-stop-protocol) for the wire limits and fixture.
 
 The session's transcript stays on its host. Dispatch stores only the withdrawal on its own delivery record.
-For each reported withdrawal, it sets `message_deliveries.withdrawn_at` on the latest attempt to the stopped session, never on an attempt to another session.
+For each reported withdrawal, it sets `message_deliveries.withdrawn_at` on the latest attempt that names the stopped session or, when the message's target is a role that session holds, is queued and names no session, never on an attempt to another session.
 The database column is null on attempts a stop did not withdraw. An attempt already marked withdrawn produces no new write or event.
 Dispatch commits the marks before answering `200`.
 While serving, Dispatch accepts a valid late answer for up to one minute after the initial wait.

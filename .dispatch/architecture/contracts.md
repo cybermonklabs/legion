@@ -84,7 +84,7 @@ The reply is `{turn_id, outcome, withdrawn?, reason?}`. Only `stopped` carries `
 If Dispatch gets no valid session reply within the timeout, it returns `409 AGENT_NO_ANSWER`.
 On timeout, a request already in flight may still stop the named turn.
 
-On `stopped`, Dispatch sets nullable `message_deliveries.withdrawn_at` for each withdrawn message on its latest attempt that names this session or, when the message's target is a role this session holds, names no session, never on an attempt to another session.
+On `stopped`, Dispatch sets nullable `message_deliveries.withdrawn_at` for each withdrawn message on its latest attempt that names this session or, when the message's target is a role this session holds, is queued and names no session, never on an attempt to another session.
 For an in-time answer, Dispatch commits the changes before returning `200`.
 `withdrawn` lists the messages whose marked attempt has a withdrawal after the commit.
 While serving, Dispatch can accept a valid answer for up to one minute after a timeout and record its withdrawals.

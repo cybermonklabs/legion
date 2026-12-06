@@ -24,7 +24,7 @@ It reads `write_suggestions`, not `related_checks`.
 
 `model/kept_delivery.go` words the failure of an attempt whose copy kept for a role ended with no session taking it, from the cause the listener's expiry notice names (`expired`, `delivery_mode` with the mode, or `key_conflict`, and the end of the hour for a notice with no cause), with the role's address in the sentence; a copy whose forward was not confirmed ends its failure with `contracts.KeptForwardUnconfirmedCause`. An attempt whose copy a listener forwarded settles `sent` with no new model type.
 
-`model.MessageDelivery.WithdrawnAt` records when a stop removed a message from that attempt's session queue.
+`model.MessageDelivery.WithdrawnAt` records when a stop withdrew the message, on its latest attempt that names the stopped session or, when the message's target is a role that session holds, is queued and names no session, never on an attempt to another session.
 The database column `message_deliveries.withdrawn_at` is nullable. SQL `NULL` means no withdrawal.
 HTTP responses omit `withdrawn_at` when the model pointer is nil and include the timestamp otherwise.
 The withdrawal does not overwrite the delivery state or acceptance fields.
