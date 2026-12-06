@@ -25,7 +25,7 @@ const numberedIssue = "LEGION-2610"
 // row; a later version `implementer tester:a reviewer` drops the key from step 1, so the agent of
 // that step is named implementer-2 (record.NameAgents), and key a moves to the tester's step. When
 // the stopped task restarts at step 1, the implementer's entry runs that step: enter names the step
-// a second agent works on the claim of that agent (record.StepToken), implementer-2's own, from the
+// a second agent works on the claim of that agent (record.PlaceClaim), implementer-2's own, from the
 // entry on, so the start the entry queues reaches implementer-2 (record.WorkerClaim), the launch
 // spawns implementer-2 in a session of its own, and a completion from key a's claim for that step
 // is refused as another claim's (intake.StepWorkerFence). Key a's own claim, which no longer works

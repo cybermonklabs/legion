@@ -343,3 +343,62 @@ func TestWorkerClaimOfReadsTheRuleOverABatchedRead(t *testing.T) {
 		}
 	}
 }
+
+// The worker of a step whose own row does not stand yet is the claim the step's entry will name
+// (StepWorkerAt over PlaceClaim), whether no row of the role stands for the step (NoRowOfTheStep)
+// or the role's row of no step does (RowOfNoStep: a row a new generation cleared, which keeps the
+// claim it named). The task's steps are `implementer reviewer implementer`, the third step's agent
+// implementer-2: its third step and its retro, which the agent of its last step of the type
+// implementation runs, are implementer-2's, and its first step is the implementer's own, whatever
+// claim the cleared row kept. Each cleared row's case names the fault it catches and the control
+// under which it fails, the other case passing.
+func TestTheWorkerOfAStepBeforeItsRowStandsIsTheClaimItsEntryWillName(t *testing.T) {
+	t.Parallel()
+	const project, issue = "legion", "INFRA-12"
+	token := func(agent claim.Agent) claim.Token {
+		t.Helper()
+		got, err := claim.AgentToken(project, issue, agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	own, second := token("implementer"), token("implementer-2")
+	steps := []PlanStep{
+		{Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+		{Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
+		{Task: "a", Position: 3, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+	}
+	cleared := func(kept claim.Token) PhaseRow {
+		return PhaseRow{Issue: issue, Role: claim.RoleImplementer, Claim: kept, Entry: 4}
+	}
+	for _, tc := range []struct {
+		name  string
+		row   PhaseRow
+		found RowFound
+		at    TaskPlace
+		want  claim.Token
+	}{
+		{"no row of a numbered agent's step", PhaseRow{Role: claim.RoleImplementer, StepTask: "a", StepPlace: 3}, NoRowOfTheStep,
+			TaskPlace{Kind: PlaceStep, Position: 3}, second},
+		{"no row of the retro after a numbered agent's step", PhaseRow{Role: claim.RoleImplementer, StepTask: "a"}, NoRowOfTheStep,
+			TaskPlace{Kind: PlaceRetro}, second},
+		// The fault: a row of no step read as the step's own row, which names the role's own token
+		// here. Its control: StepWorkerAt reading WorkerClaimOfRow for RowOfNoStep.
+		{"a cleared row of the role's own claim beside a numbered agent's step", cleared(""), RowOfNoStep,
+			TaskPlace{Kind: PlaceStep, Position: 3}, second},
+		// The fault: a read of the cleared row's raw Claim, which names implementer-2 here, where
+		// WorkerClaimOfRow reads no claim of a row of no step. Its control: StepWorkerAt answering
+		// row.Claim for RowOfNoStep where the row names one.
+		{"a cleared row of a numbered agent's claim beside the role's own step", cleared(second), RowOfNoStep,
+			TaskPlace{Kind: PlaceStep, Position: 1}, own},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := StepWorkerAt(project, issue, claim.RoleImplementer, tc.row, tc.found, tc.at, steps)
+			if err != nil || got != tc.want {
+				t.Fatalf("StepWorkerAt(%+v, found %d, at %+v) = %q, %v; want %q, the claim the step's entry will name", tc.row, tc.found, tc.at, got, err, tc.want)
+			}
+		})
+	}
+}

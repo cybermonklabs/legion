@@ -215,7 +215,7 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 // plan the group passed over, at this first step, among them). The default steps cannot be refused
 // as an owner's version is: an agent whose name a key holds is given a name of its own instead, the
 // role with the first free number (record.NameAgents). Each start runs its step on the claim the
-// step runs as (PlanStep.RunsAsAgent, record.StepToken), which the design news follows
+// step runs as (PlanStep.RunsAsAgent, record.PlaceClaim), which the design news follows
 // (record.PlaceAgents, record.RunningStep.RunsAsAgent). On an issue whose plans name no key, each
 // step is named for its role.
 func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {

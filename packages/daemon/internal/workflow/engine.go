@@ -4549,6 +4549,22 @@ func OpenStepWorkers(issue record.Issue, stored *record.StoredPlan, rows []recor
 	return workers, nil
 }
 
+// openStepWorkers is OpenStepWorkers over issue's phases rows and the plan of its run, read from
+// the record in tx: the reading of one issue that the boot's resume (suspendedPhaseOwners) and the
+// silence repairs (phaseWorkerRecord) both make, where admission reads the rows and the plans of
+// all its candidates in one statement each (admit's readSteps).
+func (e *Engine) openStepWorkers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]StepWorker, error) {
+	rows, err := e.store.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, fmt.Errorf("read the phases rows of %s: %w", issue.Key, err)
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	return OpenStepWorkers(issue, stored, rows)
+}
+
 // scopeWorkerOf is ScopeWorker over the issue's phases rows: from workers where the caller read
 // them in this fact, from the record in tx otherwise.
 func (e *Engine) scopeWorkerOf(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, workers *stepWorkers) (claim.Token, error) {

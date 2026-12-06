@@ -1161,7 +1161,7 @@ func (i Issue) WorkingPhase() phase.Phase {
 // A step has two names of the agent that works it, which PlaceAgents gives from one plan step, so
 // the two never name two steps. Agent is the plan's name of that agent (PlaceAgent), under which a
 // keyed agent is one agent across the tasks of its key. RunsAsAgent is the name of the agent whose
-// claim runs the step (PlanStep.RunsAsAgent, the name StepToken's token ends in): a keyed agent that
+// claim runs the step (PlanStep.RunsAsAgent, the name PlaceClaim's token ends in): a keyed agent that
 // works a step of another role runs it on that role's own claim. The rule of the two names, stated
 // here once, which each reader's doc points to: a read that goes from a claim to its step reads
 // RunsAsAgent, through StepOfClaimAgent, since a claim is a session — the completion's task
@@ -1786,8 +1786,9 @@ type PhaseEntry struct {
 	StepTask string
 }
 
-// EntryOfRow is what PhaseEntries answers for row, the role's row now, read from the row itself,
-// for a reader that holds the issue's rows whole (admit's readSlotHolders, over Store.PhasesOf).
+// EntryOfRow is the PhaseEntry of row, read from the row itself: its entry, the moment that entry
+// was raised, whether a resume raised it, its claim and the task of its step. Of a role's row now
+// (PhaseRowOf) it is what PhaseEntries answers for that role.
 func EntryOfRow(row PhaseRow) PhaseEntry {
 	return PhaseEntry{Entry: row.Entry, RaisedAt: row.EntryRaisedAt, Resumed: row.EntryAwaiting != nil, Claim: row.Claim, StepTask: row.StepTask}
 }

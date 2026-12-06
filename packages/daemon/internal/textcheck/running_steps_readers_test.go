@@ -18,9 +18,9 @@ import (
 
 // runningStepsReaders is every non-test reader of an issue's running steps in the daemon: each
 // function that reads record.Issue's Running, or calls its RunningAt, RunsAt, RolesAt, WorkerAt,
-// StepOfClaimAgent or FirstOpenStep, or internal/workflow's OpenStepsOf or
-// OpenRoleSteps, with how many times it does and the behaviour tests that hold what it does with
-// what it reads. An issue of several tasks has several running steps, so each reader decides which
+// StepOfClaimAgent or FirstOpenStep, or internal/workflow's OpenStepsOf, with how many times it
+// does and the behaviour tests that hold what it does with what it reads. An issue of several
+// tasks has several running steps, so each reader decides which
 // of them it reads: all of them (a resume path reaches each running step's claim, OpenStepsOf), the
 // ones at one phase (RunningAt), or the one a claim runs (StepOfClaimAgent). A reader
 // of one role for the issue, record.Issue.StepRole, record.Issue.RoleAt or internal/workflow's
@@ -125,9 +125,9 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks"}},
 	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting"}},
-	// Whether a stored claim of the role of an open step stands suspended, before the boot reads the
-	// rows and the plan its owners are named from.
-	{file: "internal/workflow/resume.go", fn: "Engine.holdsSuspendedClaim"}: {calls: 1, tests: []string{
+	// The suspended runs of the stored claims of the roles of the open steps, which the boot reads
+	// before the rows and the plan its owners are named from.
+	{file: "internal/workflow/resume.go", fn: "Engine.suspendedRuns"}: {calls: 1, tests: []string{
 		"TestEachRepairStartsTheStepOfItsOwnClaimAndRow", "TestEachResumePathReachesEachRunningStep"}},
 	// The running steps of the task whose branch the settled pull request is on, where its copy
 	// stands (settlementReach, ownSteps).
@@ -154,8 +154,6 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestAStartOfATaskNamesItsBranch", "TestAStartOfAStepThePlanDoesNotRunIsRefused"}},
 	{file: "internal/workflow/stranded.go", fn: "strandedStep"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestStrandedNamesTheClaimsNothingWillWake"}},
-	{file: "internal/workflow/wake.go", fn: "OpenRoleSteps"}: {calls: 1, tests: []string{
-		"TestEachResumePathReachesEachRunningStep", "TestControllerTickNamesTheSilentIssues"}},
 	{file: "internal/workflow/wake.go", fn: "OpenStepsOf"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestAnArchitectGetsNoBackstop",
 		"TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole"}},
@@ -335,7 +333,7 @@ func TestEveryReaderOfTheRunningStepsNamesItsTest(t *testing.T) {
 
 // readOfRunningSteps is what node reads of an issue's running steps: "running" for a selection of
 // record.Issue's Running, RunningAt, RunsAt, RolesAt, WorkerAt, StepOfClaimAgent or
-// FirstOpenStep, or a use of internal/workflow's OpenStepsOf or OpenRoleSteps; the name of a gone
+// FirstOpenStep, or a use of internal/workflow's OpenStepsOf; the name of a gone
 // reader (goneRunningReaders) for a selection or a use of one of those; and "" for anything else.
 func readOfRunningSteps(info *types.Info, node ast.Node) string {
 	switch read := node.(type) {
@@ -357,7 +355,7 @@ func readOfRunningSteps(info *types.Info, node ast.Node) string {
 		if !ok || used.Pkg() == nil || used.Type().(*types.Signature).Recv() != nil {
 			return ""
 		}
-		if used.Pkg().Path() == modulePath+"/internal/workflow" && slices.Contains([]string{"OpenStepsOf", "OpenRoleSteps"}, used.Name()) {
+		if used.Pkg().Path() == modulePath+"/internal/workflow" && used.Name() == "OpenStepsOf" {
 			return "running"
 		}
 		if isGoneReader(used.Pkg().Path(), used.Name()) {

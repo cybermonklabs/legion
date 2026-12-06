@@ -128,15 +128,7 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if _, ok := openStepIn(OpenStepsOf(*issue), role); !ok || !recordsSteps(*issue) {
 		return nil, nil
 	}
-	rows, err := e.store.Phases(ctx, tx, key)
-	if err != nil {
-		return nil, fmt.Errorf("read the phases rows of %s: %w", key, err)
-	}
-	stored, err := e.store.Plan(ctx, tx, key, issue.Generation)
-	if err != nil {
-		return nil, err
-	}
-	workers, err := OpenStepWorkers(*issue, stored, rows)
+	workers, err := e.openStepWorkers(ctx, tx, *issue)
 	if err != nil {
 		return nil, err
 	}

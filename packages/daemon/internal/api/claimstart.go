@@ -75,12 +75,10 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 //     issue is held from, record.Issue.RunningAt, at step a role the deployment defines, or the
 //     step a stop of its task ended there, record.Store.StoppedStep: worksPhase) is
 //     retried as its architect's retry_or_escalate retries it (intake.RetryOrEscalate): the phase
-//     it was held from comes back, and its role is started on it. Where the issue's plan holds
-//     several tasks and the step the retried claim runs is a held task's, or, for a claim that
-//     runs no step of the role, one held task's held step is the role's (heldTaskOfClaim), the
-//     retry names that task, at whatever phase its hold is from, so it releases that task alone,
-//     whether the issue itself stands held or another of its tasks runs; where none is, it names
-//     none, and the workflow judges it as an owner's retry that names none;
+//     it was held from comes back, and its role is started on it. The retry names the held task
+//     the retried claim is of, if any (heldTaskOfClaim), at whatever phase its hold is from, so it
+//     releases that task alone, and the workflow judges a retry that names none as an owner's
+//     retry that names none;
 //   - an issue standing in that worker's own phase has that phase started again
 //     (intake.RestartPhase). It is where an operator's stop leaves an issue, since a stop is no
 //     death and holds nothing, and where a failure the workflow could not hold leaves one.

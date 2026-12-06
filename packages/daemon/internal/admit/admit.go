@@ -1091,7 +1091,8 @@ func (a *Admission) logUnclassified(rows []record.HeldIssue, issues []record.Iss
 // its step runs as (workflow.IssueAtStep), the root of its tree as the live records hold it, the
 // role of the step, the claim of the agent that works that step, the scope of the step's task and
 // the step's row (workflow.OpenStepWorkers). The entry repair holds a root's own architect in the
-// same shape (rootArchitectOf), with no scope and no row.
+// same shape (rootArchitectOf), with no scope, and with the architect's row now as its row
+// (readSlotHolders).
 type phaseWorker struct {
 	issue record.Issue
 	root  record.Issue
@@ -1170,21 +1171,27 @@ type stepReading struct {
 	plans map[string]*record.StoredPlan
 }
 
-// readSteps reads the phases rows and the plans of issues (stepReading), and nothing where issues
-// is empty.
-func (a *Admission) readSteps(ctx context.Context, tx pgx.Tx, issues []string) (stepReading, error) {
-	var read stepReading
-	if len(issues) == 0 {
-		return read, nil
+// readSteps reads the phases rows of issues and the plans of those of them that stand at an open
+// step (workflow.OpenStepsOf), the only ones whose workers a plan names (stepReading). No issue
+// reads no rows, and no issue at an open step reads no plan, since neither read is made then.
+func (a *Admission) readSteps(ctx context.Context, tx pgx.Tx, issues []record.Issue) (stepReading, error) {
+	keys := make([]string, 0, len(issues))
+	var stepped []string
+	for _, issue := range issues {
+		keys = append(keys, issue.Key)
+		if len(workflow.OpenStepsOf(issue)) > 0 {
+			stepped = append(stepped, issue.Key)
+		}
 	}
-	var err error
-	if read.rows, err = a.store.PhasesOf(ctx, tx, issues); err != nil {
-		return stepReading{}, fmt.Errorf("read the phases rows of %d phase workers' issues: %w", len(issues), err)
+	rows, err := a.store.PhasesOf(ctx, tx, keys)
+	if err != nil {
+		return stepReading{}, fmt.Errorf("read the phases rows of %d candidates of a repair over phase workers: %w", len(keys), err)
 	}
-	if read.plans, err = a.store.PlansOf(ctx, tx, issues); err != nil {
-		return stepReading{}, fmt.Errorf("read the plans of %d phase workers' issues: %w", len(issues), err)
+	plans, err := a.store.PlansOf(ctx, tx, stepped)
+	if err != nil {
+		return stepReading{}, fmt.Errorf("read the plans of %d candidates of a repair over phase workers: %w", len(stepped), err)
 	}
-	return read, nil
+	return stepReading{rows: rows, plans: plans}, nil
 }
 
 // phaseWorkers is, of candidates, every one phaseWorkerRoot selects, as phaseWorkersOf names them,
@@ -1197,11 +1204,11 @@ func (a *Admission) phaseWorkers(ctx context.Context, tx pgx.Tx, candidates []re
 ) ([]phaseWorker, map[claim.Token]record.RoleRun, error) {
 	type selected struct{ issue, root record.Issue }
 	var chosen []selected
-	var issues []string
+	var issues []record.Issue
 	for _, issue := range candidates {
 		if root, ok := phaseWorkerRoot(issue, byKey, facts); ok {
 			chosen = append(chosen, selected{issue: issue, root: root})
-			issues = append(issues, issue.Key)
+			issues = append(issues, issue)
 		}
 	}
 	steps, err := a.readSteps(ctx, tx, issues)
@@ -4469,9 +4476,9 @@ func (a *Admission) owedEntryRoles(ctx context.Context, tx pgx.Tx, issues []reco
 }
 
 // slotHolder is one role of a candidate the rule weighs, an issue holding a slot, one past its
-// review or a root released for a wait: the issue, its tree's root, the role, its claim token and,
-// for a phase worker, its step's scope and row, in the shape both selections answer (phaseWorker:
-// phaseWorkersOf and rootArchitectOf), and when
+// review or a root released for a wait: the issue, its tree's root, the role, its claim token and
+// its row (for a phase worker its step's scope and row, for a root's architect its row now), in
+// the shape both selections answer (phaseWorker: phaseWorkersOf and rootArchitectOf), and when
 // the issue was admitted (record.Slot.AdmittedAt), which the gate arm of the stall reading weighs
 // its bound from (architectStalls). An issue in accepting, retro or merging and a root released for a wait hold
 // no slot and carry the zero time, and that arm reads a root at admitted with no step of its
@@ -4482,17 +4489,13 @@ type slotHolder struct {
 	admittedAt time.Time
 }
 
-// slotReading is what one pass reads of the holders its selection names, once: the holders, the
-// run of each holder's role (record.RoleRun), each candidate's phases rows (record.Store.PhasesOf)
-// and the phase entry each root architect holder's row names with the moment it was raised
-// (record.EntryOfRow of its row now). The selection of the owed roles (owedOf) and the stall
-// reading of the roots' architects (architectStalls) both read it, so the pass that sends and then
-// wakes asks the batched statements once.
+// slotReading is what one pass reads of the holders its selection names, once: the holders, each
+// with its row, and the run of each holder's role (record.RoleRun). The selection of the owed
+// roles (owedOf) and the stall reading of the roots' architects (architectStalls) both read it, so
+// the pass that sends and then wakes asks the batched statements once.
 type slotReading struct {
 	holders []slotHolder
 	runs    map[claim.Token]record.RoleRun
-	rows    map[string][]record.PhaseRow
-	entries map[record.PhaseRole]record.PhaseEntry
 }
 
 // readSlotHolders is the reading owedEntryRoles weighs, over its domain: every slot of the
@@ -4520,14 +4523,13 @@ type slotReading struct {
 //
 // It reads over at most the cap's worth of slotted issues, the handful in accepting, retro or
 // merging and the roots released for a wait, which the cap does not bound, through one batched
-// read of the candidates' phases rows (record.Store.PhasesOf) and one of the plans of those whose
-// phase workers are held (record.Store.PlansOf): each step's worker, scope and row
-// (phaseWorkersOf), and each root architect's entry, the zero entry where the record holds no row
-// of the architect, so the candidates are gathered before any is held. Then one batched
-// record.RoleRuns read rather than a read per holder. Each is one statement for the whole pass:
-// every root's architect of the domain is weighed beside its phase's workers on every pass of the
-// project, and a statement a candidate is hundreds of round trips a pass for a project running
-// hundreds of trees (TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld).
+// read of the candidates' phases rows and one of their plans (readSteps): each step's worker,
+// scope and row (phaseWorkersOf), and each root architect's row now (record.PhaseRowOf), the zero
+// row where the record holds no row of the architect, so the candidates are gathered before any is
+// held. Then one batched record.RoleRuns read rather than a read per holder. Each is one statement
+// for the whole pass: every root's architect of the domain is weighed beside its phase's workers on
+// every pass of the project, and a statement a candidate is hundreds of round trips a pass for a
+// project running hundreds of trees (TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld).
 func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts,
 ) (slotReading, error) {
@@ -4584,41 +4586,25 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		seen[issue.Key] = struct{}{}
 		candidates = append(candidates, candidate{issue: issue, architectOnly: true})
 	}
-	if len(candidates) == 0 {
-		return read, nil
-	}
-	weighed := make([]string, 0, len(candidates))
-	roots := make(map[string]record.Issue, len(candidates))
-	var stepped []string
+	weighed := make([]record.Issue, 0, len(candidates))
 	for _, c := range candidates {
-		weighed = append(weighed, c.issue.Key)
-		if c.architectOnly {
-			continue
-		}
-		if root, ok := phaseWorkerRoot(c.issue, byKey, facts); ok {
-			roots[c.issue.Key] = root
-			stepped = append(stepped, c.issue.Key)
-		}
+		weighed = append(weighed, c.issue)
 	}
-	if read.rows, err = a.store.PhasesOf(ctx, tx, weighed); err != nil {
-		return slotReading{}, fmt.Errorf("read the phases rows of %d slot holders: %w", len(weighed), err)
+	steps, err := a.readSteps(ctx, tx, weighed)
+	if err != nil {
+		return slotReading{}, err
 	}
-	var plans map[string]*record.StoredPlan
-	if len(stepped) > 0 {
-		if plans, err = a.store.PlansOf(ctx, tx, stepped); err != nil {
-			return slotReading{}, fmt.Errorf("read the plans of %d slot holders: %w", len(stepped), err)
-		}
-	}
-	read.entries = make(map[record.PhaseRole]record.PhaseEntry)
 	var keys []record.RoleRunKey
 	hold := func(held phaseWorker, admittedAt time.Time) {
 		read.holders = append(read.holders, slotHolder{phaseWorker: held, admittedAt: admittedAt})
 		keys = append(keys, record.RunKey(held.token, held.issue, held.role))
 	}
 	for _, c := range candidates {
-		if root, ok := roots[c.issue.Key]; ok {
-			for _, worker := range a.phaseWorkersOf(c.issue, root, read.rows[c.issue.Key], plans[c.issue.Key]) {
-				hold(worker, c.admittedAt)
+		if !c.architectOnly {
+			if root, ok := phaseWorkerRoot(c.issue, byKey, facts); ok {
+				for _, worker := range a.phaseWorkersOf(c.issue, root, steps.rows[c.issue.Key], steps.plans[c.issue.Key]) {
+					hold(worker, c.admittedAt)
+				}
 			}
 		}
 		// The architect of a root is weighed beside the phase's workers, because two roles can
@@ -4626,8 +4612,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		// hand-over carried in has both its phase's worker and an architect that has still to
 		// be told the tree is its own.
 		if architect, selected := a.rootArchitectOf(project, c.issue); selected {
-			read.entries[record.PhaseRole{Issue: c.issue.Key, Role: claim.RoleArchitect}] =
-				record.EntryOfRow(record.PhaseRowOf(read.rows[c.issue.Key], claim.RoleArchitect))
+			architect.row = record.PhaseRowOf(steps.rows[c.issue.Key], claim.RoleArchitect)
 			hold(architect, c.admittedAt)
 		}
 	}
@@ -4646,13 +4631,11 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 	var owed []owedEntryRole
 	for _, held := range read.holders {
 		run := read.runs[held.token]
-		// A phase worker is weighed against the entry its step's row names and sent that row's
-		// work (phaseWorkersOf); a root's architect against its row now.
+		// Each holder is weighed against the entry its row names: a phase worker's step's row,
+		// whose work it is sent (phaseWorkersOf), and a root architect's row now.
 		row, entry := held.row, record.EntryOfRow(held.row)
 		send := sendPhaseEntry
 		if held.role == claim.RoleArchitect {
-			row = record.PhaseRowOf(read.rows[held.issue.Key], claim.RoleArchitect)
-			entry = read.entries[record.PhaseRole{Issue: held.issue.Key, Role: claim.RoleArchitect}]
 			send = resendArchitectStart
 			// A root architect whose phases row names no entry, beside a claim the daemon holds,
 			// is weighed here though OwedEntry reads nothing as owed of it: that rule compares two

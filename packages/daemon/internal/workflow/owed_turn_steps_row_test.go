@@ -6,24 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-// phaseRowsStore is a record.Store whose Phases answers rows for every issue, so a reader of an
-// issue's phases rows can be handed several rows of one role in any order. Every other method is
-// the embedded store's, nil here: a reader that calls one fails the test.
-type phaseRowsStore struct {
-	record.Store
-	rows []record.PhaseRow
-}
-
-func (s phaseRowsStore) Phases(context.Context, pgx.Tx, string) ([]record.PhaseRow, error) {
-	return s.rows, nil
-}
 
 // The silence repairs weigh whether a worker is owed a turn on its step's row (OpenStepWorkers,
 // the row of the step's role where its task stands), which for a run with no plan rows is the
@@ -56,7 +42,7 @@ func TestThePhaseWorkerOwedTurnIsReadOffItsStepsRow(t *testing.T) {
 			t.Fatalf("the open step workers of %s in %s = %+v, %v; want the %s's one", key, tc.at, workers, err, tc.role)
 		}
 		row := workers[0].Row
-		owed, err := PhaseWorkerOwedTurn(context.Background(), phaseRowsStore{rows: rows}, nil, issue, row)
+		owed, err := PhaseWorkerOwedTurn(context.Background(), nil, nil, issue, row)
 		if err != nil || !owed || !reflect.DeepEqual(row, tc.want) {
 			t.Fatalf("the %s's step's row = %+v, owed %t (%v); want %+v, owed its turn", tc.role, row, owed, err, tc.want)
 		}

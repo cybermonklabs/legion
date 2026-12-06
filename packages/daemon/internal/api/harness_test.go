@@ -395,6 +395,13 @@ func (h *harness) launchIn(tree, issue string, role claim.Role) (claim.Token, st
 	if err != nil {
 		h.t.Fatalf("token: %v", err)
 	}
+	return h.launchAs(tree, issue, role, token)
+}
+
+// launchAs is launchIn of the claim token of role on issue, which may be another agent's of the
+// role than the role's own, such as a numbered agent's (claim.AgentToken).
+func (h *harness) launchAs(tree, issue string, role claim.Role, token claim.Token) (claim.Token, string) {
+	h.t.Helper()
 	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, tree, treelifecycle.AuthorityWorkflow); err != nil {
 		h.t.Fatalf("open the lifecycle of %s: %v", tree, err)
 	}
