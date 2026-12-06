@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 
 import { type Breach, broadRuleLines, type GroupUnknown } from "../tab-work/bounds";
 import {
@@ -20,6 +21,7 @@ import {
 import { formatLine, type TabWorkLine } from "../tab-work/line";
 import { leftOutLines } from "../tab-work/reads";
 import { readGitRun, readVerdict, type TabWorkRun, type TabWorkVerdict } from "../tab-work/report";
+import { committed } from "./committed-tree";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const compareTool = fileURLToPath(new URL("../tools/tab-work-compare.ts", import.meta.url));
@@ -403,6 +405,27 @@ test("readGitRun reports commit and dirty state, and falls back to unknown when 
     dirty: true,
     web: "/custom/dist",
   });
+});
+
+test("readGitRun reports unknown in a directory of no repository, whatever repository GIT_DIR names", () => {
+  const repo = committed(() => makeTempDir("tw-gitdir-"), { "file.txt": "hello\n" });
+  const outsideRepo = makeTempDir("tw-nogit-");
+  const restore = captureEnvironment(["GIT_DIR"]);
+  try {
+    process.env.GIT_DIR = join(repo, ".git");
+    expect(readGitRun(repo, "head build")).toEqual({
+      commit: expect.stringMatching(/^[0-9a-f]{40,64}$/),
+      dirty: false,
+      web: "head build",
+    });
+    expect(readGitRun(outsideRepo, "head build")).toEqual({
+      commit: "unknown",
+      dirty: "unknown",
+      web: "head build",
+    });
+  } finally {
+    restore();
+  }
 });
 
 test("parseCompareArgs reads positional and optional --against and refuses bad invocations", () => {

@@ -39,6 +39,7 @@ import { parseArgs } from "node:util";
 import { DISPATCH_ASKS_HEADER } from "@legion/contracts";
 import type { Subprocess } from "bun";
 import { armsStopListener } from "../../scripts/signal-ignores";
+import { withoutGitVariables } from "../../web/scripts/census/git";
 import { startStacks, stopStacks } from "../harness-pool";
 import { pgBinVariable, stackPostgres } from "../harness-postgres";
 import { shapeNamed } from "../shapes";
@@ -516,7 +517,7 @@ interface CheckoutHead {
 }
 
 function headOfCheckout(): CheckoutHead {
-  const options = { cwd: dispatchPackage };
+  const options = { cwd: dispatchPackage, env: withoutGitVariables(process.env) };
   const sha = Bun.spawnSync(["git", "rev-parse", "HEAD"], options).stdout.toString().trim();
   const status = Bun.spawnSync(["git", "status", "--porcelain"], options).stdout.toString();
   return { dirty: status.trim() !== "", sha };

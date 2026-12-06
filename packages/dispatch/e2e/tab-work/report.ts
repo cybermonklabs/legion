@@ -16,6 +16,7 @@
 import { spawnSync } from "node:child_process";
 import { isEventType } from "@legion/contracts";
 
+import { withoutGitVariables } from "../../web/scripts/census/git";
 import {
   type Breach,
   type GroupUnknown,
@@ -180,6 +181,7 @@ export function readGitRun(cwd: string, web: string, gitBinary = "git"): TabWork
       const result = spawnSync(gitBinary, [...args], {
         cwd,
         encoding: "utf8",
+        env: withoutGitVariables(process.env),
         stdio: ["ignore", "pipe", "ignore"],
       });
       if (result.error !== undefined || result.status !== 0) return null;
