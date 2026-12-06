@@ -229,7 +229,7 @@ func (p *editorPresence) flush(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			p.service.log().Warn("dispatch: write a document room's editors; the room stays dirty and is tried again",
+			p.service.log().Warn("dispatch: write a document room's editors; the room is written again at its retry or its next change",
 				"room", room, "error", err)
 			p.retryLater(room)
 			continue

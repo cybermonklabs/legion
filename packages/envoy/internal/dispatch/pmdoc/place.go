@@ -235,8 +235,7 @@ func matchesPlaceBlock(block *Node, index, textMatch int, id string) bool {
 }
 
 // placeContext is a place's prefix or suffix, normalized, with the runes of a text at which it
-// begins, found once (findAll). FindPlace tests it at each quote match by one lookup, where
-// comparing it again there cost its length at every match.
+// begins, found once (findAll). FindPlace tests it at each quote match by one lookup.
 type placeContext struct {
 	length int
 	starts []bool // starts[i] when the context begins at rune i of the text; nil where it begins nowhere.

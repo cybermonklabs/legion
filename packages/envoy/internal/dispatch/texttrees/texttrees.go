@@ -174,8 +174,7 @@ func (t Table) StoreDocumentTexts(ctx context.Context, texts ...string) error {
 		if len(tree) == 0 {
 			continue
 		}
-		batch.add(Key{Sum: sum, Mode: mode}, encoded)
-		batch.trees = append(batch.trees, tree)
+		batch.add(Key{Sum: sum, Mode: mode}, encoded, tree)
 	}
 	return t.storeSourceBatch(ctx, batch)
 }
@@ -269,45 +268,75 @@ func (t Table) StoreModeSources(ctx context.Context, sources []ModeSources) erro
 			continue
 		}
 		seen[row.Key] = struct{}{}
-		tree := []byte(row.Tree)
-		if len(tree) == 0 {
-			tree = nil // a tree of no bytes is no tree, which the statement leaves unstored
-		}
-		batch.add(row.Key, row.Sources)
-		batch.trees = append(batch.trees, tree)
+		batch.add(row.Key, row.Sources, row.Tree)
 	}
 	return t.storeSourceBatch(ctx, batch)
 }
 
+// batchKeys is the key of each row of a write batch, in the order the rows were added: the sums
+// and the modes a statement unnests beside the rows' bytes.
+type batchKeys struct {
+	sums  [][]byte
+	modes []int16
+}
+
+func newBatchKeys(size int) batchKeys {
+	return batchKeys{
+		sums:  make([][]byte, 0, size),
+		modes: make([]int16, 0, size),
+	}
+}
+
+func (k *batchKeys) addKey(key Key) {
+	k.sums = append(k.sums, key.Sum[:])
+	k.modes = append(k.modes, int16(key.Mode))
+}
+
+// modeWriteBatch is a batch of display trees (StoreModeTrees): each row's key and, in encoded,
+// the bytes of its tree.
 type modeWriteBatch struct {
-	sums    [][]byte
-	modes   []int16
+	batchKeys
 	encoded [][]byte
-	// trees is, in a batch of source rows (newSourceWriteBatch), the display tree stored beside
-	// each row, nil where the row stores none; a batch of trees alone leaves it empty.
-	trees [][]byte
 }
 
 func newModeWriteBatch(size int) modeWriteBatch {
 	return modeWriteBatch{
-		sums:    make([][]byte, 0, size),
-		modes:   make([]int16, 0, size),
-		encoded: make([][]byte, 0, size),
+		batchKeys: newBatchKeys(size),
+		encoded:   make([][]byte, 0, size),
 	}
 }
 
-// newSourceWriteBatch is a batch of source rows whose callers append each row's tree, or nil, to
-// trees as they add the row (storeSourceBatch).
-func newSourceWriteBatch(size int) modeWriteBatch {
-	batch := newModeWriteBatch(size)
-	batch.trees = make([][]byte, 0, size)
-	return batch
+func (b *modeWriteBatch) add(key Key, encoded []byte) {
+	b.addKey(key)
+	b.encoded = append(b.encoded, encoded)
 }
 
-func (b *modeWriteBatch) add(key Key, encoded []byte) {
-	b.sums = append(b.sums, key.Sum[:])
-	b.modes = append(b.modes, int16(key.Mode))
-	b.encoded = append(b.encoded, encoded)
+// sourceWriteBatch is a batch of source rows (storeSourceBatch): each row's key, its encoded
+// sources and the display tree stored beside them, nil where the row stores none. The statement
+// unnests the four arrays side by side, and Postgres pads a shorter array with nulls, so a row is
+// only ever added whole (add).
+type sourceWriteBatch struct {
+	batchKeys
+	sources [][]byte
+	trees   [][]byte
+}
+
+func newSourceWriteBatch(size int) sourceWriteBatch {
+	return sourceWriteBatch{
+		batchKeys: newBatchKeys(size),
+		sources:   make([][]byte, 0, size),
+		trees:     make([][]byte, 0, size),
+	}
+}
+
+// add appends one row: its key, its sources and its tree.
+func (b *sourceWriteBatch) add(key Key, sources, tree []byte) {
+	if len(tree) == 0 {
+		tree = nil // a tree of no bytes is no tree, which the statement leaves unstored
+	}
+	b.addKey(key)
+	b.sources = append(b.sources, sources)
+	b.trees = append(b.trees, tree)
 }
 
 // storeTreesAndSources stores each source row of a batch, and the tree beside it in text_trees
@@ -330,12 +359,12 @@ const storeTreesAndSources = `
 	on conflict do nothing
 `
 
-func (t Table) storeSourceBatch(ctx context.Context, batch modeWriteBatch) error {
-	if len(batch.encoded) == 0 {
+func (t Table) storeSourceBatch(ctx context.Context, batch sourceWriteBatch) error {
+	if len(batch.sources) == 0 {
 		return nil
 	}
-	if _, err := t.pool.Exec(ctx, storeTreesAndSources, pmdoc.DisplayTreeVersionNow(), batch.sums, batch.modes, batch.encoded, batch.trees); err != nil {
-		return fmt.Errorf("store %d display sources: %w", len(batch.encoded), err)
+	if _, err := t.pool.Exec(ctx, storeTreesAndSources, pmdoc.DisplayTreeVersionNow(), batch.sums, batch.modes, batch.sources, batch.trees); err != nil {
+		return fmt.Errorf("store %d display sources: %w", len(batch.sources), err)
 	}
 	return nil
 }

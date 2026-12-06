@@ -1235,11 +1235,7 @@ type artifactText struct {
 }
 
 func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
-	// The markdown depends on the request's Dispatch-Asks header, and the anchor marks on its tree
-	// on its Dispatch-Marks header, so no cache between a reader and Dispatch hands a reader that
-	// sent either the answer written for one that did not.
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
-	w.Header().Add("Vary", contracts.DispatchMarksHeader)
+	varyByTextHeaders(w)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -1295,6 +1291,17 @@ func readsAsks(r *http.Request) bool {
 // release before the header, which sends none, is served no mark it does not draw.
 func wantsAnchorMarks(r *http.Request) bool {
 	return r.Header.Get(contracts.DispatchMarksHeader) == "1"
+}
+
+// varyByTextHeaders names, in Vary, the two request headers a document's text read answers by: the
+// markdown depends on the request's Dispatch-Asks header (readsAsks), and the anchor marks on its
+// tree on its Dispatch-Marks header (wantsAnchorMarks), so no cache between a reader and Dispatch
+// hands a reader that sent either the answer written for one that did not. getArtifactText and the
+// /api/v2 artifact reads, whose include=text reads the text so (documentText), add it before their
+// auth check, so a refusal carries it too.
+func varyByTextHeaders(w http.ResponseWriter) {
+	w.Header().Add("Vary", contracts.DispatchAsksHeader)
+	w.Header().Add("Vary", contracts.DispatchMarksHeader)
 }
 
 // artifactTextBody is what the text routes answer, in the form the request reads (readsAsks), with

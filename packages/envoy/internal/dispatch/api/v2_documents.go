@@ -22,7 +22,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -473,10 +472,7 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 // listIssueArtifactsV2 answers GET /api/v2/issues/{key}/artifacts: an issue's artifacts, as GET
 // /api/v1/issues/{key}/artifacts lists them, filtered as its slug reads resolve one.
 func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
-	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText),
-	// and the anchor marks on its tree as the Dispatch-Marks header asks (wantsAnchorMarks).
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
-	w.Header().Add("Vary", contracts.DispatchMarksHeader)
+	varyByTextHeaders(w)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -496,10 +492,7 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 // filtered as its slug reads resolve one, but over every owner the list holds: with issue=none the
 // project's own, as those reads, and without issue= each of its issues' too.
 func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) {
-	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText),
-	// and the anchor marks on its tree as the Dispatch-Marks header asks (wantsAnchorMarks).
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
-	w.Header().Add("Vary", contracts.DispatchMarksHeader)
+	varyByTextHeaders(w)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -526,10 +519,7 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 // /api/v1/artifacts/{id} reads it (loadArtifact), with what include= adds in place of the /text and
 // /blocks reads.
 func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
-	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText),
-	// and the anchor marks on its tree as the Dispatch-Marks header asks (wantsAnchorMarks).
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
-	w.Header().Add("Vary", contracts.DispatchMarksHeader)
+	varyByTextHeaders(w)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
