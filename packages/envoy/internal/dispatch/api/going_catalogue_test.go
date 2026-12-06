@@ -100,6 +100,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/projects/{key}/architecture-source/sync",
 	"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
 	"POST /api/v1/projects/{key}/artifacts/{slug}/versions",
+	// A read sent as a POST: the daemon asks it for its waiting line's order, and it writes
+	// nothing, so no tool of the catalogue performs it.
+	"POST /api/v1/projects/{key}/delivery-rank",
 	"POST /api/v1/projects/{key}/related",
 	// Only a CI job's results token writes this row, and the going loop acts as an agent session,
 	// so no tool of the catalogue performs it.

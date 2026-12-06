@@ -85,7 +85,7 @@ const (
 	fileStoreEnv      = "ISSUE_SHAPE_FILE_STORE"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 // TestSeedIssueShape seeds the database ISSUE_SHAPE_DATABASE_URL names with the shapes
 // ISSUE_SHAPE_FILE holds where both are set (seedNamedDatabase), and checks the seed where
