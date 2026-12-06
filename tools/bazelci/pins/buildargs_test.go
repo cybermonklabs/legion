@@ -189,3 +189,24 @@ func TestClaudeCodePinIsWrittenFromTheRow(t *testing.T) {
 			pin, name, locked.Version, locked.Resolved, locked.Integrity, row["version"], row["url"], row["integrity"])
 	}
 }
+
+// ompPinPath is the file that repeats the omp row's pin, from the repository's root.
+const ompPinPath = ".omp-pin"
+
+// .omp-pin repeats the omp row of .github/ci-tools.yaml for the readers of the Oh My Pi pin outside
+// this repository (the deployment repository's pin checks, its pin bump and two of its scripts),
+// which read the file at a Legion commit, until they read the row (dispatch://INFRA-7803); no
+// reader in this repository reads it. Its one line is the pin the worker image's OMP_TOOL is,
+// github:<owner>/<repo>@<version> of the repository the row's primary names at the row's version,
+// so a bump of the row that leaves the file at the old build fails here.
+func TestOmpPinFileNamesTheOmpRow(t *testing.T) {
+	r := reader{rows: ParseRows(readTree(t, CIToolsPath))}
+	pin := r.githubTool("omp", "primary")
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	if got := readTree(t, ompPinPath); got != pin+"\n" {
+		t.Errorf("%s holds %q, and the omp row of %s pins %s: write github:<owner>/oh-my-pi@<version> from the row (the owner of its primary address, and its version) as the file's one line:\n%s",
+			ompPinPath, got, CIToolsPath, pin, pin)
+	}
+}

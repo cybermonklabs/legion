@@ -8,7 +8,10 @@ body: |-
   or `go.work` and `MODULE.bazel.lock` for Go. `packages/daemon/docker/worker.Dockerfile` declares
   those `ARG`s with no default, so a build of it outside this repository's workflows passes the
   lines `go run ./tools/bazelci/cmd/bazel-pins build-args` prints, and a build without them fails.
-  `.omp-pin` and `.claude-code-pin` are gone; the `omp` and `claude-code` rows hold those pins.
+  `.claude-code-pin` is gone, and the `claude-code` row holds its pin. The `omp` row holds the Oh
+  My Pi pin, and `.omp-pin` repeats it, still the one line `github:<owner>/oh-my-pi@<version>`,
+  for readers outside this repository until they read the row; nothing in this repository reads
+  it.
 time: 2026-12-05T22:00:00Z
 custom:
     Issue: INFRA-7803
