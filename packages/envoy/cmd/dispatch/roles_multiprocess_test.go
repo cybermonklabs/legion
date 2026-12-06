@@ -1193,6 +1193,19 @@ func TestEveryLeaseAndHoldOfTheWorkerHasATakeoverRow(t *testing.T) {
 	}
 }
 
+// resumingSettleDelay is the settle delay of a worker whose settlement resumption runs every 2 s
+// (DISPATCH_TEST_LEASE_INTERVAL) and that a test waits on to settle an owed document. Each pass
+// arms again the settlement of every document still owing one, which stops the timer the pass
+// before armed and supersedes a settlement already running (scheduleSettle). At the default
+// settle delay, also 2 s, each pass came due with the timer the pass before armed: the worker
+// settled the document only when a timer fired first and the pass landed while its settlement
+// loaded the room, and a pass that landed after the load left the room loaded, so the passes
+// stopped or superseded every settlement until the room's idle minute ended (57.7 s of a 60 s
+// wait, once in nine runs). A quarter of the interval runs each armed settlement well before the
+// next pass, as production's 2 s delay runs well before its one-minute pass
+// (docs.SettlementResumeInterval).
+const resumingSettleDelay = 500 * time.Millisecond
+
 func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 3)
@@ -1231,6 +1244,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	} {
 		options.Env[name] = "2s"
 	}
+	options.SettleDelay = resumingSettleDelay
 	options.OwnProcessGroup = true
 	c := startTaggedRole(t, database, takeoverWorkerC, "worker", options)
 	c.waitHealthy(t)
@@ -2029,7 +2043,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	for _, name := range []string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", "DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_CI_RECONCILE_AT_START"} {
 		env[name] = "1"
 	}
-	r.p = startTaggedRole(t, db, "worker-alone", "worker", dispatchOptions{Binary: binary, NATSURL: natsURL, Env: env})
+	r.p = startTaggedRole(t, db, "worker-alone", "worker", dispatchOptions{Binary: binary, NATSURL: natsURL, Env: env, SettleDelay: resumingSettleDelay})
 	r.p.waitHealthy(t)
 	if fields := roleLogFields(t, r.p, roleBootLog); fields["roles"] != "worker" {
 		t.Fatalf("started roles %q, want worker alone", fields["roles"])
@@ -2815,7 +2829,7 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 	options := dispatchOptions{NATSURL: pair.nats, SigningKey: multiprocessSigningKey, SettleDelay: 10 * time.Minute}
 	pair.a = startTaggedRole(t, pair.database, "room-sync-a", "api,rooms", options)
 	pair.b = startTaggedRole(t, pair.database, "room-sync-b", "api,rooms", options)
-	options.SettleDelay = 0
+	options.SettleDelay = resumingSettleDelay
 	options.Env = map[string]string{"DISPATCH_TEST_LEASE_INTERVAL": "2s"}
 	c := startTaggedRole(t, pair.database, "room-sync-c", "worker", options)
 	a, b := pair.a, pair.b
