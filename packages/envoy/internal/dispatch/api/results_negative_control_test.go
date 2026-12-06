@@ -165,13 +165,19 @@ func TestResultRefusesABeforeMergePassWithNoNegativeControl(t *testing.T) {
 // above it, main's later ones and any added after them, runs over a row stored through it.
 const releasedBeforeTheRule = 20261116035709
 
+// searchItemsFilledBefore is the search table's queue migration: the store reaches it, and its
+// server fills the search table there, before the guard above it lets the boot go on
+// (20261202203342_search_items_fill_guard), as a deployment's does.
+const searchItemsFilledBefore = 20261201082432
+
 // requireNoMigrationRewritesAPassStoredBeforeTheRule holds that no migration numbered above
 // releasedBeforeTheRule is a backfill of a result stored before the rule. On a store this tree's
 // runner migrated through releasedBeforeTheRule and no further, it writes by SQL a project, an
 // issue, its Verification document and a pass of nc-default whose negative_control is the column's
 // default, the empty string, as a release before the rule stored one. It then migrates the store
-// through this tree's newest migration, as this build's boot does, so that every migration numbered
-// above releasedBeforeTheRule runs over the row, and finds the row as it was stored: its row
+// through this tree's newest migration, as this build's boot does, the search table filled at
+// searchItemsFilledBefore as that boot fills it, so that every migration numbered above
+// releasedBeforeTheRule runs over the row, and finds the row as it was stored: its row
 // version, and every column it held then holding the same value, negative_control still the empty
 // string.
 func requireNoMigrationRewritesAPassStoredBeforeTheRule(t *testing.T) {
@@ -216,6 +222,12 @@ func requireNoMigrationRewritesAPassStoredBeforeTheRule(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx,
 		`select r.xmin::text, to_jsonb(r)::text from check_results r where r.id = $1::uuid`, stored).Scan(&versionBefore, &rowBefore); err != nil {
 		t.Fatalf("read the pass stored before the rule: %v", err)
+	}
+	if err := database.MigrateThrough(ctx, searchItemsFilledBefore); err != nil {
+		t.Fatalf("migrate the store holding the pass stored before the rule through %d: %v", searchItemsFilledBefore, err)
+	}
+	if _, err := database.FillSearchItems(ctx); err != nil {
+		t.Fatalf("fill the search table at %d: %v", searchItemsFilledBefore, err)
 	}
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the store holding the pass stored before the rule through every migration above %d: %v", releasedBeforeTheRule, err)

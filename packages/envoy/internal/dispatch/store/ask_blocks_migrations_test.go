@@ -173,6 +173,7 @@ func TestTheAskBlockMigrationsOweEveryStoredAsk(t *testing.T) {
 	racedAsk := insertAsk("Raced?")
 
 	nameADefaultAssigneeOnEveryProject(t, store)
+	fillTheSearchTable(t, store)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

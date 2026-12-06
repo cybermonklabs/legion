@@ -130,6 +130,7 @@ func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWrit
 		t.Errorf("the events after %d:\n%s\nwant them as they were:\n%s", projectsDefaultRepoVersion, got, events)
 	}
 
+	fillTheSearchTable(t, store)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate to the head: %v", err)
 	}

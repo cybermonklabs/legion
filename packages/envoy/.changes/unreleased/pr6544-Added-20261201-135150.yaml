@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Dispatch search counts the matches up to 10,000. When more match, `total` is 10,000 and the
+  new `total_capped` member is `true`; otherwise `total_capped` is `false` and `total` is the
+  exact count. A search at a past time (`as_of`) still counts every match.
+
+  The search routes (`GET /api/v1/search`, `GET /api/v1/search/results` and
+  `GET /api/v2/search-results`) take a new `count` parameter: `capped`, the default, or `none`,
+  which answers `total` and `reachable` as `null`. The command bar sends `count=none` while you
+  type. A request that sends no `count` still gets numbers. Any other value, a blank value or
+  the parameter twice is refused with `400 INVALID_COUNT` on `/api/v1`, and with
+  `400 INVALID_QUERY` on `/api/v2`.
+time: 2026-12-01T13:51:50Z
+custom:
+    Issue: pr6544

@@ -90,6 +90,7 @@ func TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem(t *
 	`); err != nil {
 		t.Fatalf("store rows at %d: %v", before, err)
 	}
+	fillTheSearchTable(t, upgraded)
 	if err := upgraded.Migrate(ctx); err != nil {
 		t.Fatalf("migrate a store at %d: %v", before, err)
 	}

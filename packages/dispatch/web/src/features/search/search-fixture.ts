@@ -1,5 +1,6 @@
 import { displayTree, snippetTree } from "../../__tests__/display-trees";
 import type { SearchResponse, SearchResult, SearchResultsPage } from "../../api/types";
+import { addressPath, copyAddress } from "../../lib/page-address";
 
 /**
  * The server's answer when `hits` are every match: one page holding the whole list, read as a
@@ -39,5 +40,49 @@ export function searchAnswer(hits: SearchResult[]): SearchResponse & SearchResul
     results: read,
     took_ms: 1,
     total: hits.length,
+    // Every match counted: a whole page of hits is far under the count's cap.
+    total_capped: false,
   };
 }
+
+/** The owner both rows of `placedIssueHits` belong to: the issue itself. */
+const placedIssueOwner = {
+  key: "LEGION-4",
+  kind: "issue",
+  status: "todo",
+  title: "Harbour crane maintenance",
+} as const;
+
+/** The query Go's `searchHref` writes into a document hit's href: the text the search read. */
+const placedDocumentQuery = copyAddress();
+placedDocumentQuery.set("q", "capstan");
+
+/**
+ * An issue hit that Dispatch's placement stood directly above one of the issue's own documents
+ * (Go's `searchPlacement`, RB5 of dispatch://INFRA-5537/spec), then that document's own hit, as a
+ * search of the present answers them. The issue's row keeps the shape of every issue hit - kind
+ * `issue`, the issue's own `href`, no `block_id` and no `artifact` - and carries the document's
+ * rank; its snippet is the passage the document matched, so `searchAnswer` reads the same tree for
+ * both rows.
+ */
+export const placedIssueHits: SearchResult[] = [
+  {
+    href: "/issues/LEGION-4",
+    id: "LEGION-4",
+    issue: { key: "LEGION-4", status: "todo", title: "Harbour crane maintenance" },
+    kind: "issue",
+    owner: placedIssueOwner,
+    rank: 1 / 61,
+    snippet: "Grease the <mark>capstan</mark> before the season.",
+  },
+  {
+    artifact: { name: "plan.md", slug: "plan" },
+    href: addressPath("/issues/LEGION-4/artifacts/plan", placedDocumentQuery),
+    id: "document-4",
+    issue: { key: "LEGION-4", status: "todo", title: "Harbour crane maintenance" },
+    kind: "document",
+    owner: placedIssueOwner,
+    rank: 1 / 61,
+    snippet: "Grease the <mark>capstan</mark> before the season.",
+  },
+];

@@ -72,6 +72,7 @@ func TestTheRefsFormsSeedOwesTextStoredBeforeIt(t *testing.T) {
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 
+	fillTheSearchTable(t, store)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -97,6 +98,7 @@ func TestTheRefsFormsSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 		t.Fatalf("the triggers owed %v, want the comment among them", readOwedForms(t, store))
 	}
 
+	fillTheSearchTable(t, store)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

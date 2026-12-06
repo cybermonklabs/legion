@@ -416,8 +416,9 @@ func (t *searchTrace) settle(ctx context.Context, response model.SearchResponse,
 	}
 	t.status = searchOutcome(ctx, err)
 	if err == nil {
-		total := response.Total
-		t.total, t.broadened = &total, response.Query.Broadened
+		// The statement's own count, which runSearch always answers: the count a request asked
+		// for is applied to the answer after it (searchParameters.countAnswer).
+		t.total, t.broadened = response.Total, response.Query.Broadened
 		t.resultKinds, t.resultIDs = make([]string, len(response.Results)), make([]string, len(response.Results))
 		for index, result := range response.Results {
 			t.resultKinds[index], t.resultIDs[index] = result.Kind, result.ID

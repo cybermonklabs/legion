@@ -14,9 +14,10 @@ import (
 )
 
 // search_items (migration 20261201082431) holds one row for every item today's five keyword
-// arms search (api/search.go, buildSearchKeywordLegs), and nothing in this release reads it: a
-// later release builds its bm25 indexes on the filled table and moves search onto it. Two writers
-// keep it, and only these two: the worker, which takes the queue 20261201082432's triggers fill
+// arms search (api/search.go, buildSearchKeywordLegs). Search's broadening word counts
+// (api/search_request.go, searchRarestWords) read it through search_items_search, and the keyword
+// arms move onto it later. Two writers keep it, and only these two: the worker, which takes the
+// queue 20261201082432's triggers fill
 // inside each person's write (DrainSearchItemsQueue), and the fill, which walks every item once
 // (FillSearchItems). Both write from the same per-kind read (searchItemSources), compute the
 // name in Go (SearchNameOfIssue, SearchNameOfDocument), and write through the same upsert.

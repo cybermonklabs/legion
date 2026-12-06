@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -2875,10 +2876,13 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 }
 
 // statementAnswer is one statement's answer as R3 reads it: every row as text, in the order the
-// statement answers them, and the total, the reachable and the items of the page, each written
-// "kind/id". It is not search_as_of_test.go's searchAnswer, which is a route's decoded answer.
+// statement answers them, the same rows with the score left out (unscoredRowText), each row's
+// columns as pgx reads them (values), and the total, the reachable and the items of the page,
+// each written "kind/id". It is not search_as_of_test.go's searchAnswer, which is a route's
+// decoded answer.
 type statementAnswer struct {
-	rows             []string
+	rows, unscored   []string
+	values           [][]any
 	total, reachable int64
 	items            []string
 }
@@ -2887,13 +2891,15 @@ type statementAnswer struct {
 // reads its answer. A page past the last row is one row of totals and no item.
 func readStatementAnswer(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string) statementAnswer {
 	t.Helper()
-	answer := statementAnswer{rows: []string{}}
+	answer := statementAnswer{rows: []string{}, unscored: []string{}}
 	runSearchStatement(t, ctx, database, statement, arguments, settings, func(row pgx.CollectableRow) error {
 		values, err := row.Values()
 		if err != nil {
 			return err
 		}
 		answer.rows = append(answer.rows, fmt.Sprint(values...))
+		answer.unscored = append(answer.unscored, unscoredRowText(values...))
+		answer.values = append(answer.values, values)
 		// The columns scanSearchRows reads: the totals first, the kind third and the id fifteenth.
 		// The kind and the id are null on a page past the last row.
 		var kind, id *string
@@ -2972,28 +2978,56 @@ func searchKindFilters(index int) []searchFilter {
 // costs no more than their average (plan_cache_mode = auto).
 const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan`
 
+// searchFusedRowsMost is the most rows a statement can reach: fused holds one row for each item
+// the legs hold, and the legs at most two lists of contracts.SearchKindDepth for each kind. A
+// page this long from offset 0 holds every row a statement reaches.
+const searchFusedRowsMost = 2 * contracts.SearchKindDepth * len(searchIndexedKinds)
+
 // TestSearchAnswersMainsRowsOrderTotalAndReachable holds R3: each keyword arm ranks and counts
 // every match whatever its age, and a search answers the rows, the order, the total and the
 // reachable main's statements at 497581c7 answer, which are main's statements at 588af9ce byte for
-// byte, for every set of kinds it names. The fixture (newSearchResultsFixture) gives each of the
-// five kinds 1,500 items holding the kind's word, the oldest of them the best match by ts_rank_cd
-// and by vector, and each kind's word is a query.
+// byte, for every set of kinds it names, save for what RB4 and RB5 of dispatch://INFRA-5537/spec
+// change.
+// The fixture (newSearchResultsFixture) gives each of the five kinds 1,500 items holding the
+// kind's word, the oldest of them the best match by ts_rank_cd and by vector, and each kind's
+// word is a query.
 //
 // For each query, each of the four statements - searchQuery, and searchQueryMeaning,
 // searchQueryMeaningScoped and searchQueryMeaningJoined over the vector the fake embedder answers
 // for the word - runs for each project form its caller binds it with (every project and one),
-// with no filter and with each of status, author, updated_since and kinds alone, at offsets 0
-// and 50, this build's text and main's over the same arguments and under the settings the route
-// runs it under (searchScanSettings over searchKeywordScan or searchMeaningScan), the 15-second
-// bound among them (D3). The kinds are no kind named, each of the five kinds alone, and two
-// pairs of kinds, one holding the word's kind and one not (searchKindFilters). Each search runs
-// its set's statement (searchKinds.statements) against main's statement for the same set
-// (mainAt4975Statements). Set 0 gives the unkinded texts on both sides. The two answers must be
-// the same rows in the same order. A search narrowed by nothing, or by kinds that include the
-// word's own, must count all 1,500 of the kind's matches, or the 750 of one project; a search
-// naming only other kinds must count none and page none, and is read at offset 0 alone, since
-// no later page holds anything. The first page of a search whose filters keep the oldest item
-// must hold it.
+// with no filter and with each of status, author, updated_since and kinds alone, this build's
+// text and main's over the same arguments and under the settings the route runs it under
+// (searchScanSettings over searchKeywordScan or searchMeaningScan), the 15-second bound among
+// them (D3). The kinds are no kind named, each of the five kinds alone, and two pairs of kinds,
+// one holding the word's kind and one not (searchKindFilters). Each search runs its set's
+// statement (searchKinds.statements) against main's statement for the same set
+// (mainAt4975Statements). Set 0 gives the unkinded texts on both sides.
+//
+// RB4 fuses this build's two lists by rank (searchRankFusedSQL) where main's statements take a
+// weighted sum, which changes every row's score and the order of a statement fusing two lists,
+// and nothing else. So each row is compared with its score left out. The keyword statement fuses
+// one list, whose places keep main's order, and the two answers must be the same rows in the same
+// order. A meaning statement fuses two, and what rank fusion still owes main is the rows: the two
+// answers must be the same rows in any order. Each statement is read in one page holding every row
+// it reaches (searchFusedRowsMost), and the keyword statement's pages at offsets 0 and 50 must be
+// that list's rows there.
+//
+// RB5's placement (searchPlacement) then stands each issue owning a document on the list directly
+// above the first of them, and the fixture's documents sit on issues that hold no word of theirs,
+// so for the document's word, under every set of kinds that ranks issues, this build's answer
+// holds an issue row above each such document, which main's does not (placedAgainstMain). Each of
+// those rows is compared as the placement's own - directly above its document, with the document's
+// score and passage - and taken out of the rows compared with main's, and each is one more row
+// reachable and one more match in total, since an issue of the fixture matches no other kind's
+// word. Every filter that keeps a document keeps its issue, so the placement must stand one above
+// every such document.
+//
+// A search narrowed by nothing, or by kinds that include the word's own, must count all 1,500 of
+// the kind's matches, or the 750 of one project, besides the issues the placement added; a search
+// naming only other kinds must count none and page none, and its keyword statement is read in that
+// one page alone, since no later page holds anything. The first page of a search whose filters
+// keep the oldest item must hold it: the first searchDefaultLimit rows of its one page, which are
+// the page from offset 0 that the route answers, since the order is total.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
@@ -3042,56 +3076,81 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			for _, statement := range statements {
 				for _, project := range statement.projects {
 					for _, filter := range filters {
-						offsets := []int{0, 50}
-						if filter.total == totalNone {
-							offsets = offsets[:1]
+						scope := "every project"
+						if project != every {
+							scope = project
 						}
-						for _, offset := range offsets {
-							scope := "every project"
-							if project != every {
-								scope = project
+						t.Run(fmt.Sprintf("%s, %s, %s", statement.name, scope, filter.name), func(t *testing.T) {
+							parameters := searchParameters{text: kind.word, project: project, limit: searchFusedRowsMost}
+							if filter.narrow != nil {
+								filter.narrow(&parameters)
 							}
-							t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
-								parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, offset: offset}
-								if filter.narrow != nil {
-									filter.narrow(&parameters)
-								}
-								arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
+							arguments := func(parameters searchParameters) []any {
 								if statement.meaning {
-									arguments = searchMeaningQueryArguments(parameters, vectors[0], fixture.embedder.Identity())
-									settings = searchScanSettings(searchMeaningScan, searchStatementBound)
+									return searchMeaningQueryArguments(parameters, vectors[0], fixture.embedder.Identity())
 								}
-								if statement.generic && project != every {
-									settings = append(settings, searchGenericPlanSetting)
-								}
-								live := statement.selectText(parameters.kinds.statements())
-								main := statement.selectText(mainAt4975Statements(uint8(parameters.kinds)))
-								want := readStatementAnswer(t, ctx, fixture.database, main, arguments, settings)
-								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
-								if !slices.Equal(got.rows, want.rows) {
-									t.Fatalf("this build's statement answered\n%s\nwant main's\n%s",
-										strings.Join(got.rows, "\n"), strings.Join(want.rows, "\n"))
-								}
-								switch filter.total {
-								case totalEvery:
-									matches := int64(searchResultsItems)
-									if project != every {
-										matches /= 2
+								return searchQueryArguments(parameters)
+							}
+							settings := searchScanSettings(searchKeywordScan, searchStatementBound)
+							if statement.meaning {
+								settings = searchScanSettings(searchMeaningScan, searchStatementBound)
+							}
+							if statement.generic && project != every {
+								settings = append(settings, searchGenericPlanSetting)
+							}
+							live := statement.selectText(parameters.kinds.statements())
+							main := statement.selectText(mainAt4975Statements(uint8(parameters.kinds)))
+							want := readStatementAnswer(t, ctx, fixture.database, main, arguments(parameters), settings)
+							got := readStatementAnswer(t, ctx, fixture.database, live, arguments(parameters), settings)
+							if int64(len(got.items)) != got.reachable {
+								t.Fatalf("the page holds %d items of the %d the statement reaches, so the rows compared are not every reachable row",
+									len(got.items), got.reachable)
+							}
+							gotRows, wantRows, added := placedAgainstMain(t, got.values, want.values, parameters.kinds.ranks("issue"))
+							if statement.meaning {
+								gotRows, wantRows = slices.Sorted(slices.Values(gotRows)), slices.Sorted(slices.Values(wantRows))
+							}
+							if !slices.Equal(gotRows, wantRows) {
+								t.Fatalf("this build's statement answered\n%s\nwant main's\n%s",
+									strings.Join(got.rows, "\n"), strings.Join(want.rows, "\n"))
+							}
+							if got.total != want.total+int64(added) || got.reachable != want.reachable+int64(added) {
+								t.Fatalf("total %d and reachable %d, want main's %d and %d and the %d issues the placement added",
+									got.total, got.reachable, want.total, want.reachable, added)
+							}
+							if !statement.meaning && filter.total != totalNone {
+								for _, offset := range []int{0, 50} {
+									paged := parameters
+									paged.limit, paged.offset = searchDefaultLimit, offset
+									page := readStatementAnswer(t, ctx, fixture.database, live, arguments(paged), settings)
+									listed := got.items[min(offset, len(got.items)):min(offset+searchDefaultLimit, len(got.items))]
+									if !slices.Equal(page.items, listed) || page.total != got.total || page.reachable != got.reachable {
+										t.Fatalf("the page at offset %d holds %v (total %d, reachable %d), want the list's %v there (total %d, reachable %d)",
+											offset, page.items, page.total, page.reachable, listed, got.total, got.reachable)
 									}
-									if got.total != matches {
-										t.Fatalf("total = %d, want every one of the %d matches of %q", got.total, matches, kind.word)
-									}
-								case totalNone:
-									if got.total != 0 || got.reachable != 0 || len(got.items) != 0 {
-										t.Fatalf("a search naming no kind that holds %q answered total %d, reachable %d and items %v, want none:\n%s",
-											kind.word, got.total, got.reachable, got.items, strings.Join(got.rows, "\n"))
-									}
 								}
-								if offset == 0 && filter.keepsOldest && !slices.Contains(got.items, oldest) {
-									t.Fatalf("the first page holds no %s, the oldest item and the best match:\n%s", oldest, strings.Join(got.rows, "\n"))
+							}
+							switch filter.total {
+							case totalEvery:
+								matches := int64(searchResultsItems)
+								if project != every {
+									matches /= 2
 								}
-							})
-						}
+								if got.total-int64(added) != matches {
+									t.Fatalf("total = %d, less the %d issues the placement added, want every one of the %d matches of %q",
+										got.total, added, matches, kind.word)
+								}
+							case totalNone:
+								if got.total != 0 || got.reachable != 0 || len(got.items) != 0 {
+									t.Fatalf("a search naming no kind that holds %q answered total %d, reachable %d and items %v, want none:\n%s",
+										kind.word, got.total, got.reachable, got.items, strings.Join(got.rows, "\n"))
+								}
+							}
+							firstPage := got.items[:min(len(got.items), searchDefaultLimit)]
+							if filter.keepsOldest && !slices.Contains(firstPage, oldest) {
+								t.Fatalf("the first page holds no %s, the oldest item and the best match:\n%s", oldest, strings.Join(got.rows, "\n"))
+							}
+						})
 					}
 				}
 			}

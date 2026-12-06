@@ -803,7 +803,8 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	parameters := searchParameters{text: exact, projects: projects, numberProject: "NUMBERPROJ", status: longestStatus,
 		author: author, since: &from, until: &to, kinds: kinds, limit: searchMaxLimit}
 	// 50 results of the longest kind, each under a uuid id, with a long title and a long snippet.
-	answered := model.SearchResponse{Results: make([]model.SearchResult, searchMaxLimit), Total: searchMaxLimit, Limit: searchMaxLimit}
+	total := searchMaxLimit
+	answered := model.SearchResponse{Results: make([]model.SearchResult, searchMaxLimit), Total: &total, Limit: searchMaxLimit}
 	for index := range answered.Results {
 		answered.Results[index] = model.SearchResult{Kind: "document", ID: uuid.NewString(),
 			Owner: model.SearchOwner{Kind: "document",
@@ -1123,8 +1124,8 @@ func TestASearchRecordHoldsTheRankedResultsAndTheOffsetWithNoText(t *testing.T) 
 	if !slices.Equal(record.ResultKinds, kinds) || !slices.Equal(record.ResultIDs, ids) {
 		t.Errorf("the record's results are %v %v, want the answer's in rank order, %v %v", record.ResultKinds, record.ResultIDs, kinds, ids)
 	}
-	if record.Offset != 2 || record.Limit != 3 || record.Total == nil || *record.Total != answer.Total {
-		t.Errorf("the record's page is offset %d, limit %d, total %v; want 2, 3, %d", record.Offset, record.Limit, record.Total, answer.Total)
+	if record.Offset != 2 || record.Limit != 3 || record.Total == nil || *record.Total != counted(answer.Total) {
+		t.Errorf("the record's page is offset %d, limit %d, total %v; want 2, 3, %d", record.Offset, record.Limit, record.Total, counted(answer.Total))
 	}
 	want := alicesRecord(searchorigin.V1Search, agent, "quillbeacon")
 	want.Offset, want.Limit = 2, 3
@@ -1884,8 +1885,8 @@ func TestAClientBuiltBeforeTheRecordReadsTheAnswer(t *testing.T) {
 		}
 		newer := decodeBody[searchResultsV2](t, response)
 		if len(older.Items) == 0 || !slices.EqualFunc(older.Items, newer.Items, func(a, b model.SearchResult) bool { return a.Kind == b.Kind && a.ID == b.ID }) ||
-			older.Total != newer.Total {
-			t.Errorf("5dd96109's struct reads %d hits of %d, want the answer's %d of %d", len(older.Items), older.Total, len(newer.Items), newer.Total)
+			older.Total != counted(newer.Total) {
+			t.Errorf("5dd96109's struct reads %d hits of %d, want the answer's %d of %d", len(older.Items), older.Total, len(newer.Items), counted(newer.Total))
 		}
 		recorded(t, id)
 	})

@@ -65,6 +65,7 @@ func TestTheMigrationMarksAnEarlierBuildThatPublishedBeforeIt(t *testing.T) {
 					t.Fatalf("age the earlier build's publish: %v", err)
 				}
 			}
+			fillTheSearchTable(t, s)
 			if err := s.migrate(ctx, migrationFiles); err != nil {
 				t.Fatalf("migrate from %d: %v", ownerLockLegacyGateVersion, err)
 			}

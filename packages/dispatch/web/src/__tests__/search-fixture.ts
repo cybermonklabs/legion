@@ -9,9 +9,10 @@ import type {
 /**
  * What `GET /api/v1/search` answers for `hits`: one whole page holding all of them, which is
  * what a fixture that writes out its own hits stands for - `total` and `reachable` are the hits
- * themselves, the page starts at the first, and `limit` is the route's own default (20). Name
- * `took_ms`, `degraded` or a paging field on top for a test about paging, about a degraded
- * search, or about how long the search took.
+ * themselves, counted whole (`total_capped` false), the page starts at the first, and `limit` is
+ * the route's own default (20). Name `took_ms`, `degraded`, a paging field or `total_capped` on
+ * top for a test about paging, about a degraded search, about how long the search took or about
+ * a count Dispatch stopped at.
  */
 export function searchResponse(
   hits: readonly SearchResult[],
@@ -30,6 +31,7 @@ export function searchResponse(
     results: [...hits],
     took_ms: 1,
     total: hits.length,
+    total_capped: false,
     ...fields,
   };
 }
