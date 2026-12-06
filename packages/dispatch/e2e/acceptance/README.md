@@ -580,29 +580,37 @@ who has signed in, so the project may name her.
 `e2e-token` is the agent bearer the harness pins. The browser suite starts its stacks through
 Playwright's own global setup, which no shell driver can reach.
 
-Twelve drivers source `e2e/acceptance/lib.sh`: the eleven above, and
+Fourteen drivers source `e2e/acceptance/lib.sh`: the thirteen above, and
 `e2e/acceptance/node-projects.sh`, the driver of the check `c-a-node-projects`.
 It holds the preamble they share: it refuses an unset input or a missing command with exit 2, and
 reads the bearer from `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE` without printing it, unsetting
 both so no process the script starts inherits it.
 It holds the check vocabulary, `pass`, `fail`, `skip`, `want_status`, `expect` and `query`.
-It also holds the steps the two looks at production share: `cannot_measure`, which ends a look
+It also holds the steps the three looks at production share: `cannot_measure`, which ends a look
 that cannot measure with exit 2; `stamp` and `epoch`, a time as a look prints one and back again;
 `now`, the host's clock in seconds; `fetch`, one GET with its status and curl's time;
 `p90_rank`, the rank of the p90 among n values;
 `p90`; `fleet_commit`, the commit `/healthz` says the fleet serves; `carries`, GitHub's compare of
 `MERGE_SHA` with a commit; `container_log`, the `gcloud logging read` of Dispatch's container logs
 with the flags and terms it is given, through which `access_log` reads; `access_log`, the
-`gcloud logging read` of the access log's lines; `announcement`, the server's newest announcement
+`gcloud logging read` of the access log's lines; `request_fields`, the status and the elapsed time
+an access log line holds; `announcement`, the server's newest announcement
 of a build in those logs; `fleet_since`, the start of a look's three hours;
 `fleet_waits`, the line that ends a look still waiting for the fleet's three hours (exit 3); and
 the probe's steps: `probe_numbers`, the probe's numbers, which each look sets first;
-`probe_inputs`, an earlier look's probe given back to it; `send_probe`, the
+`probe_inputs`, an earlier look's probe given back to it; `probe_replays`, the look that reads such
+a probe back and sends nothing; `fleet_serves_merge`, the fleet's commit and its three hours before
+a probe is sent; `largest_priority`, the live priority with the most open issues;
+`probe_starts`, the probe's id and start; `send_probe`, the
 probe sent now; `probe_sent`, what it sent of each form; `read_probe_log`, its lines the log holds
-now; `probe_complete`, whether the log holds every line it sent; `probe_lines`, its lines read
-until they are all there or the window ends; `probe_verdicts`, each form's p90 by the server's
+now; `probe_complete`, whether the log holds every line it sent; `probe_log_wait`, the one loop
+that reads a probe's lines again until they are all there or the window ends; `probe_lines`, the
+probe of forms read through it; `probe_verdicts`, each form's p90 by the server's
 clock; `probe_over`, a form whose p90 is over the bound; and `probe_waits`, when the next look
-comes where the lines decided nothing yet.
+comes where the lines decided nothing yet, with the span a lost line names.
+It holds the steps `priority-page-lab.sh` judges its browser run's loads with:
+`navigation_line`, `first_page_read`, `paged_line`, `load_reads`, `read_issue_page_rows`,
+`listall_check`, `listall_spans`, `listall_line` and `held_whole_read_line`.
 `with-harness.sh` is no driver and sources none of it.
 
 `e2e/acceptance/outside-path-reach.sh` is the driver of the check `c-outside-path-reach`: it
