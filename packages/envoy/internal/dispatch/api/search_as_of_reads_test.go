@@ -1,5 +1,6 @@
 // search_as_of_reads_test.go holds what each meaning arm of a search at a past time reads: the
-// shared buffers each arm's plan hit and read, against what the arm may read for each window its
+// shared buffers each arm's plan hit and read, against the windows its corpus sets for its test to
+// check, the blocks its walk may read and what the arm may read beyond its walk for each window its
 // test checks, on a corpus the test makes up with the synthetic corpus's builder
 // (as_of_meaning_cost_test.go).
 package api
@@ -92,21 +93,41 @@ const cutReadsBound = 1.5
 // message arm with graph_nodes read by sequential scans, and about 3 fewer in each arm with it read by
 // probes: 15.16, 11.86, 13.01, 13.34 and 13.00. Each bound is the arm's larger measure with at
 // most 20% on it.
+//
+// A figure for each window checked, beyond the walk, does not see a regression that only adds
+// windows checked, each read as before, or only adds blocks to the walk: neither moves it. So the
+// test also holds each arm's windows checked to the count its corpus sets (cutReadsWindowsChecked)
+// and its walk to cutReadsWalk, all three in cutReadsArm.problems.
 var cutReadsPerWindow = map[string]float64{"issue": 21.6, "document": 17.8, "comment": 19.2, "ask": 19.5, "message": 18}
+
+// cutReadsWalk is the blocks each meaning arm's walk at the cut may read, its scan of embeddings
+// (cutReadsArm.walk), which cutReadsPerWindow leaves out. Each walk reads every window of the
+// arm's kind that the project searched holds, by a Bitmap Heap Scan of embeddings, and sorts
+// them, about 3.1 blocks a window: the corpus sets the walk, and no plan of graph_nodes moves it.
+//
+// Measured on this corpus, the same in each of 30 runs under each plan of graph_nodes in builds
+// Jobs on PostgreSQL 18.7: 3,481 blocks for the issue arm, 6,674 for the document arm, 6,403 for
+// the comment arm, 3,797 for the ask arm and 3,975 for the message arm; and 3,481, 6,674, 6,413,
+// 3,798 and 3,979 in CI's envoy-go-race-api on PostgreSQL 18.6. Each bound is the arm's larger
+// measure with at most 2% on it, rounded down: tighter than cutReadsPerWindow's 20%, because the
+// walk did not move from run to run on one server, and the two servers' measures differ by at
+// most 10 blocks.
+var cutReadsWalk = map[string]float64{"issue": 3550, "document": 6807, "comment": 6541, "ask": 3873, "message": 4058}
 
 // cutReadsWindowStream is the second seed of the random stream the windows' vectors take, apart
 // from the streams the corpus's items, events and windows take (asOfSyntheticWindowStream).
 const cutReadsWindowStream = 3 << 32
 
 // TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent holds each meaning arm of a search at a
-// past time to reading at most cutReadsPerWindow blocks beyond its walk for each window its test
-// checks (that map says why the bound is the arm's own reads). The corpus is the synthetic
-// corpus's (newAsOfSyntheticCorpus) at cutReadsCounts, its present tables derived from its event
-// log and its keyword table filled as TestAsOfMeaningCostOnASyntheticCorpus builds it, with every
-// window embedded before the cut, an hour after the corpus's newest event, so no item changed
-// after the cut. Each window's vector is at a cosine of 0.3 to 0.95 with the query's
-// (loadCutReadsWindows), so every window passes searchMeaningFloor and each arm joins its item
-// for each window it keeps.
+// past time to checking as many windows as its corpus sets (cutReadsWindowsChecked), to a walk of
+// at most cutReadsWalk blocks, and to reading at most cutReadsPerWindow blocks beyond its walk for
+// each window its test checks (that map says why the bound is the arm's own reads, and why the
+// windows checked and the walk have bounds of their own). The corpus is the synthetic corpus's
+// (newAsOfSyntheticCorpus) at cutReadsCounts, its present tables derived from its event log and
+// its keyword table filled as TestAsOfMeaningCostOnASyntheticCorpus builds it, with every window
+// embedded before the cut, an hour after the corpus's newest event, so no item changed after the
+// cut. Each window's vector is at a cosine of 0.3 to 0.95 with the query's (loadCutReadsWindows),
+// so every window passes searchMeaningFloor and each arm joins its item for each window it keeps.
 //
 // It sends a search, of a word no text holds and narrowed to the project with the more issues,
 // through the server at the cut alone, with the embeddings project_key fill recorded done, and
@@ -147,7 +168,8 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the project with the more issues: %v", err)
 	}
-	t.Logf("the project searched, %s, holds these windows: %s", project, cutReadsWindowCounts(t, database, project))
+	windows, held := cutReadsWindowCounts(t, database, project)
+	t.Logf("the project searched, %s, holds these windows: %s", project, held)
 
 	statements := &statementCounter{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder})
@@ -164,25 +186,29 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	arms := cutReadsArmBlocks(t, database, atCut)
 	var table strings.Builder
 	writer := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(writer, "arm\tblocks\trows\twalk\twindows checked\tper window\tbound")
-	var over []string
+	fmt.Fprintln(writer, "arm\tblocks\trows\twalk\twalk bound\twindows checked\twindows expected\tper window\tper-window bound")
+	var problems []string
 	for _, kind := range searchIndexedKinds {
 		bound, bounded := cutReadsPerWindow[kind]
 		if !bounded {
 			t.Fatalf("cutReadsPerWindow holds no bound for the %s arm", kind)
 		}
-		arm := cutReadsArmOf(t, arms, kind)
-		fmt.Fprintf(writer, "%s\t%.0f\t%.0f\t%.0f\t%.0f\t%.2f\t%v\n",
-			kind, arm.blocks, arm.rows, arm.walk, arm.checked, arm.perWindow(), bound)
-		if arm.perWindow() > bound {
-			over = append(over, fmt.Sprintf("%s %.2f blocks a window, over %v", kind, arm.perWindow(), bound))
+		walkBound, walkBounded := cutReadsWalk[kind]
+		if !walkBounded {
+			t.Fatalf("cutReadsWalk holds no bound for the %s arm", kind)
+		}
+		arm, want := cutReadsArmOf(t, arms, kind), cutReadsWindowsChecked(kind, windows)
+		fmt.Fprintf(writer, "%s\t%.0f\t%.0f\t%.0f\t%v\t%.0f\t%d\t%.2f\t%v\n",
+			kind, arm.blocks, arm.rows, arm.walk, walkBound, arm.checked, want, arm.perWindow(), bound)
+		if found := arm.problems(kind, want, walkBound, bound); len(found) > 0 {
+			problems = append(problems, found...)
 			t.Logf("what the %s arm read, by scan, at the cut:\n%s", kind, arm.reads)
 		}
 	}
 	_ = writer.Flush()
 	t.Logf("shared buffers hit and read by each meaning arm, the search of %s at the cut %s:\n%s", project, cut, table.String())
-	if len(over) > 0 {
-		t.Errorf("at the cut these arms read more than their bound: %s", strings.Join(over, "; "))
+	if len(problems) > 0 {
+		t.Errorf("at the cut %s", strings.Join(problems, "; "))
 	}
 }
 
@@ -206,15 +232,30 @@ var cutReadsSharedIssuesCounts = func() asOfSyntheticCounts {
 // row, and its renames after the cut), its newest artifact_versions row, its node's visibility
 // and its issue's present row, and no post. Each issue of those windows is read once from the
 // issues shadow, about 10 blocks an issue (524 for the 52 issues each arm reads). Measured on this
-// corpus in 30 runs: 13.58 to 13.63 blocks a window for the comment arm and 12.54 to 12.59 for the
-// document arm, beyond walks of 5,402 and 5,573 blocks. Each bound is the arm's larger measure
-// with at most 20% on it, as cutReadsPerWindow's are.
+// corpus in 30 runs when the bound was set: 13.58 to 13.63 blocks a window for the comment arm and
+// 12.54 to 12.59 for the document arm; and in each of 30 runs under each plan of graph_nodes since,
+// 13.57 and 12.54 with graph_nodes read by sequential scans, and 10.57 and 9.54 with it read by
+// probes. Each bound is the arm's larger measure with at most 20% on it, as cutReadsPerWindow's
+// are. The test also holds each arm's windows checked (cutReadsWindowsChecked) and its walk
+// (cutReadsChangedIssueWalk), for the reason cutReadsPerWindow gives.
 var cutReadsChangedIssuePerWindow = map[string]float64{"comment": 16.3, "document": 15.1}
+
+// cutReadsChangedIssueWalk is the blocks the comment and document arms' walks at the cut may read
+// on the corpus of TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows, as cutReadsWalk is
+// on TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent's. Each walk reads every window of the
+// arm's kind that the project searched holds, here by an Index Scan of embeddings using
+// embeddings_vector_model, and sorts them, about 3.3 blocks a window: the corpus sets the walk, and
+// no plan of graph_nodes moves it. Measured on this corpus, the same in each of 30 runs under each
+// plan of graph_nodes in builds Jobs on PostgreSQL 18.7: 5,779 blocks for the comment arm and 5,938
+// for the document arm; and 5,777 and 5,936 in CI's envoy-go-race-api on PostgreSQL 18.6. Each
+// bound is the arm's larger measure with at most 2% on it, rounded down, as cutReadsWalk's are.
+var cutReadsChangedIssueWalk = map[string]float64{"comment": 5894, "document": 6056}
 
 // TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows holds the comment and document arms
 // of a search at a past time, where every issue changed after the cut, to reading each issue as it
 // stood at the cut once, and not once for each window of it the arm checks: each arm runs its issue
-// read at most once for each issue of the project searched, and reads at most
+// read at most once for each issue of the project searched, checks as many windows as its corpus
+// sets (cutReadsWindowsChecked), walks at most cutReadsChangedIssueWalk blocks, and reads at most
 // cutReadsChangedIssuePerWindow blocks beyond its walk for each window its test checks.
 //
 // On production most of the comment and document arms' windows belong to an issue whose
@@ -226,8 +267,9 @@ var cutReadsChangedIssuePerWindow = map[string]float64{"comment": 16.3, "documen
 // issue at the cut is its present row's and every answer is as before). The issue read is the
 // scans of the issues table in the arm's plan other than its present row's (present_issue).
 //
-// The bound is the arm's own reads at the cut, as cutReadsPerWindow's are, and not a ratio with
-// the same arm at the present, whose blocks move with its plan on this corpus.
+// The bounds are the arm's own reads at the cut, as cutReadsPerWindow's and cutReadsWalk's are,
+// and not a ratio with the same arm at the present, whose blocks move with its plan on this
+// corpus.
 func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -261,16 +303,18 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select project_key, count(*) from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project, &issues); err != nil {
 		t.Fatalf("read the project with the more issues: %v", err)
 	}
-	t.Logf("the project searched, %s, holds %d issues and these windows: %s", project, issues, cutReadsWindowCounts(t, database, project))
+	windows, held := cutReadsWindowCounts(t, database, project)
+	t.Logf("the project searched, %s, holds %d issues and these windows: %s", project, issues, held)
 
 	statements := &statementCounter{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder})
 	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode()
 	arms := cutReadsArmBlocks(t, database, cutReadsMeaningStatement(t, statements, handler, target, cut))
 	for _, kind := range []string{"comment", "document"} {
-		arm, bound := cutReadsArmOf(t, arms, kind), cutReadsChangedIssuePerWindow[kind]
-		t.Logf("at the cut the %s arm read %.0f blocks, %.0f of them in its walk, for %.0f windows checked: %.2f blocks a window beyond its walk, bound %v; it read an issue as it stood then %.0f times, for the %d issues of %s; by scan:\n%s",
-			kind, arm.blocks, arm.walk, arm.checked, arm.perWindow(), bound, arm.issueReads, issues, project, arm.reads)
+		arm, want := cutReadsArmOf(t, arms, kind), cutReadsWindowsChecked(kind, windows)
+		bound, walkBound := cutReadsChangedIssuePerWindow[kind], cutReadsChangedIssueWalk[kind]
+		t.Logf("at the cut the %s arm read %.0f blocks, %.0f of them in its walk, bound %v, for %.0f windows checked, of %d its corpus sets: %.2f blocks a window beyond its walk, bound %v; it read an issue as it stood then %.0f times, for the %d issues of %s; by scan:\n%s",
+			kind, arm.blocks, arm.walk, walkBound, arm.checked, want, arm.perWindow(), bound, arm.issueReads, issues, project, arm.reads)
 		if arm.issueReads > float64(issues) {
 			t.Errorf("at the cut the %s arm read an issue as it stood then %.0f times for the %.0f windows it checked, more than the %d issues of %s: it read the issue once for each window",
 				kind, arm.issueReads, arm.checked, issues, project)
@@ -279,8 +323,8 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 			t.Errorf("at the cut the %s arm read no issue as it stood then for the %.0f windows it checked, though every issue of %s changed after the cut: it took each issue's present row",
 				kind, arm.checked, project)
 		}
-		if arm.perWindow() > bound {
-			t.Errorf("at the cut the %s arm read %.2f blocks beyond its walk for each of the %.0f windows it checked, over %v", kind, arm.perWindow(), arm.checked, bound)
+		for _, problem := range arm.problems(kind, want, walkBound, bound) {
+			t.Errorf("at the cut %s", problem)
 		}
 	}
 }
@@ -321,8 +365,10 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 	}
 }
 
-// cutReadsWindowCounts is how many windows of each kind project holds, for the test's log.
-func cutReadsWindowCounts(t *testing.T, database *store.Store, project string) string {
+// cutReadsWindowCounts is how many windows of each kind project holds, by the kind embeddings
+// names (cutReadsWindowsChecked reads it for the windows each arm checks), and, for the test's
+// log, each kind's count beside the windows of that kind every project holds.
+func cutReadsWindowCounts(t *testing.T, database *store.Store, project string) (map[string]int, string) {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
 		select kind, count(*) filter (where project_key = $1), count(*) from public.embeddings group by kind order by kind`, project)
@@ -330,6 +376,7 @@ func cutReadsWindowCounts(t *testing.T, database *store.Store, project string) s
 		t.Fatalf("count the windows of %s: %v", project, err)
 	}
 	defer rows.Close()
+	windows := map[string]int{}
 	var counts []string
 	for rows.Next() {
 		var kind string
@@ -337,12 +384,34 @@ func cutReadsWindowCounts(t *testing.T, database *store.Store, project string) s
 		if err := rows.Scan(&kind, &own, &all); err != nil {
 			t.Fatalf("scan the windows of %s: %v", project, err)
 		}
+		windows[kind] = own
 		counts = append(counts, fmt.Sprintf("%s %d of %d", kind, own, all))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("count the windows of %s: %v", project, err)
 	}
-	return strings.Join(counts, ", ")
+	return windows, strings.Join(counts, ", ")
+}
+
+// cutReadsWindowsChecked is how many windows the meaning arm of kind (one of searchIndexedKinds)
+// checks at the cut where every window of the project searched passes the arm's test, as on both
+// tests' corpora: the arm's walk (searchAsOfWindows) hands windows up to its test until its limit
+// of them pass, so it checks its limit, or every window of the arm's window kind
+// (searchMeaningArmKinds) the project holds where it holds fewer. windows is the project's windows
+// by that kind (cutReadsWindowCounts). The limit is searchAsOfMeaningBody's: $7,
+// contracts.SearchKindDepth, for the issue arm, and searchWindowLimit, searchWindowCandidates, for
+// every other arm.
+//
+// Measured: 100 windows checked by the issue arm and 1,000 by every other arm in every run of both
+// tests, where the project searched holds more windows of each kind than the arm keeps: 1,136
+// issue, 2,161 document, 2,076 comment, 1,233 ask and 1,291 message windows on cutReadsCounts, and
+// 1,741 comment and 1,794 document windows on cutReadsSharedIssuesCounts.
+func cutReadsWindowsChecked(kind string, windows map[string]int) int {
+	limit := searchWindowCandidates
+	if kind == "issue" {
+		limit = contracts.SearchKindDepth
+	}
+	return min(windows[searchMeaningArmKinds[kind]], limit)
 }
 
 // searchStatementSent sends GET target as alice and answers the one statement, of those recorded
@@ -405,7 +474,8 @@ func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handle
 // level e), how many times it read an issue as it stood at the cut (the loops of its scans of the
 // issues table other than its present row's, present_issue), and, for the test's log, the buffers
 // each kind of node of the arm read itself (its own less its children's) with how often it ran,
-// the most first.
+// the most first. The tests judge the windows checked, the walk and the blocks beyond the walk for
+// each window checked, each against a bound of its own (problems).
 type cutReadsArm struct {
 	blocks, rows  float64
 	walk, checked float64
@@ -419,6 +489,26 @@ func (a cutReadsArm) perWindow() float64 {
 		return 0
 	}
 	return (a.blocks - a.walk) / a.checked
+}
+
+// problems is how the arm of kind broke its test's bounds at the cut, one phrase each that names
+// the arm and both numbers, or none: windows checked other than want, the count its corpus sets
+// (cutReadsWindowsChecked); a walk of more than walkBound blocks; and more than perWindowBound
+// blocks beyond its walk for each window checked (perWindow). Both tests judge every arm by it,
+// so the three comparisons are the same in each.
+func (a cutReadsArm) problems(kind string, want int, walkBound, perWindowBound float64) []string {
+	var found []string
+	if a.checked != float64(want) {
+		found = append(found, fmt.Sprintf("the %s arm checked %.0f windows, not the %d its corpus sets", kind, a.checked, want))
+	}
+	if a.walk > walkBound {
+		found = append(found, fmt.Sprintf("the %s arm's walk read %.0f blocks, over %v", kind, a.walk, walkBound))
+	}
+	if a.perWindow() > perWindowBound {
+		found = append(found, fmt.Sprintf("the %s arm read %.2f blocks beyond its walk for each of the %.0f windows it checked, over %v",
+			kind, a.perWindow(), a.checked, perWindowBound))
+	}
+	return found
 }
 
 // cutReadsWalkLevel matches the alias of the level of searchAsOfWindows that hands each window up
