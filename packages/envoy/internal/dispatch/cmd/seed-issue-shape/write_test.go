@@ -105,8 +105,31 @@ func (s *seeder) seed(ctx context.Context, shapes []Shape) error {
 			return fmt.Errorf("shape %d (%s): %w", index+1, shapeName(shape), err)
 		}
 	}
+	if err := s.datedProjects(ctx); err != nil {
+		return err
+	}
 	if _, err := s.database.Pool.Exec(ctx, `analyze`); err != nil {
 		return fmt.Errorf("analyze the seeded database: %w", err)
+	}
+	return nil
+}
+
+// datedProjects moves each project's created_at back to its earliest issue or project document. The
+// seed writes a project at its own run, and each issue and document at production's created_at, so
+// without it a read at a cut before the run finds no project: a read of a project's list at a cut
+// answers 404 PROJECT_NOT_FOUND where the project was created after the cut (asof's
+// projectsShadow), as the four project lists of full run 18's dry pass did at their cuts. In
+// production a project is created before its content. The census holds no project's created_at.
+func (s *seeder) datedProjects(ctx context.Context) error {
+	if _, err := s.database.Pool.Exec(ctx, `
+		update projects p set created_at = d.at
+		from (select project_key, min(at) as at from (
+			select project_key, created_at as at from issues
+			union all
+			select project_key, created_at from artifacts where project_key is not null
+		) c group by project_key) d
+		where p.key = d.project_key and d.at < p.created_at`); err != nil {
+		return fmt.Errorf("date each project by its earliest issue or document: %w", err)
 	}
 	return nil
 }

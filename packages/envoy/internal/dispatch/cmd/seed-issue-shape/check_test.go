@@ -547,6 +547,14 @@ func checkTheReads(t *testing.T, handler http.Handler, database *store.Store) {
 		t.Errorf("PRJA-1 read at %s, before its creation, answers %d %s; want 404", before, response.Code,
 			strings.TrimSpace(response.Body.String()))
 	}
+	// The seed dates project PRJA by its earliest issue (datedProjects), PRJA-1 at checkedCreatedAt,
+	// so its list read at a cut after that answers, as production's lists of a project read at a cut
+	// after its content do; dated at the seed's own run, the read answered 404 PROJECT_NOT_FOUND
+	// (full run 18's dry pass, the four project lists at their cuts).
+	if response := read(t, handler, "/api/v1/projects/PRJA/artifacts?as_of="+after, false); response.Code != http.StatusOK {
+		t.Errorf("project PRJA's list read at %s, after its first issue, answers %d %s; want 200", after, response.Code,
+			strings.TrimSpace(response.Body.String()))
+	}
 	checkTheFacts(t, handler, database)
 	checkTheWritesPaths(t, handler, database)
 }
