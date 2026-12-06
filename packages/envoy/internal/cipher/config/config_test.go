@@ -228,6 +228,27 @@ func TestLoadLimitsAzureLoginToOneNamedSecret(t *testing.T) {
 	}
 }
 
+// TestTheAzureIssuerSettingTakesAnHTTPSURL: BROKER_AZURE_ISSUER, the issuer of the cluster's
+// tokens, loads an absolute https URL as it is written, and loads empty when it is not set; a
+// value with another scheme, with no scheme or with no host refuses Load, naming the setting.
+func TestTheAzureIssuerSettingTakesAnHTTPSURL(t *testing.T) {
+	for _, issuer := range []string{"", "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/cipher"} {
+		e := validEnv()
+		e["BROKER_AZURE_ISSUER"] = issuer
+		cfg, err := Load(env(e))
+		if err != nil || cfg.AzureIssuer != issuer {
+			t.Fatalf("Load AzureIssuer = %q, %v, want %q", cfg.AzureIssuer, err, issuer)
+		}
+	}
+	for _, issuer := range []string{"http://example.test", "container.googleapis.com", "https://"} {
+		e := validEnv()
+		e["BROKER_AZURE_ISSUER"] = issuer
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_AZURE_ISSUER") {
+			t.Fatalf("Load(BROKER_AZURE_ISSUER=%q) = %v, want a refusal naming the setting", issuer, err)
+		}
+	}
+}
+
 // The deployment's binding of each google-service-account agent secret to the one Google account
 // the broker may mint a token for it, BROKER_SERVICE_ACCOUNT_SECRETS: whitespace-separated
 // <SECRET NAME>=<account email> entries, keyed by the name a session asks for, and nil when the
