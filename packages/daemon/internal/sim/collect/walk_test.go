@@ -161,6 +161,72 @@ func TestAResumedWalkReadsNoCommitTheCollectionBeforeItRead(t *testing.T) {
 	sameRawDirectories(t, whole, resumed)
 }
 
+// A stop can cut the last answer of the walk's file in the middle of its line: a resume reads
+// every answer before it and reads that one's subject again. The answers it reads go into the
+// file after the whole lines it took, so a resume after it, the one before it having stopped
+// in the walk again, takes every answer that one read and reads none of them a third time.
+func TestAResumeTakesEveryAnswerTheResumeBeforeItWroteAfterACutLine(t *testing.T) {
+	t.Parallel()
+	dirs := t.TempDir()
+	whole, resumed := filepath.Join(dirs, "whole"), filepath.Join(dirs, "resumed")
+	fixture := newFixtureAfterTheRunOut(t, whole)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the uninterrupted collection: %v", err)
+	}
+	// The collection sends its requests in the same order each time, so the first read of a
+	// commit's pull requests in the uninterrupted collection is where the next one is stopped.
+	stop := slices.IndexFunc(fixture.github.all(), func(sent request) bool { _, held := commitRead(sent.path); return held })
+	if stop < 0 {
+		t.Fatal("the uninterrupted collection read the pull requests of no commit; this test means nothing without one")
+	}
+	cfg := fixture.cfg
+	cfg.Out = resumed
+	fixture.refuseAfter(stop + 1)
+	if _, err := Collect(context.Background(), cfg); err == nil {
+		t.Fatal("the collection the fake GitHub refused ended with no error")
+	}
+	fixture.refuseAfter(0)
+	// The stop cut the answer it was writing, the file's last, ten bytes into its line.
+	walked := filepath.Join(resumed, collectWalkFile)
+	answers := strings.Count(string(readRaw(t, resumed, collectWalkFile)), "\n")
+	if answers < 2 {
+		t.Fatalf("the walk's file holds %d answers, want the branch's listing and a commit's at least", answers)
+	}
+	cutFile(t, walked, answers-1, 10)
+
+	// The first resume reads the cut answer's subject again and the walk's next read, and the
+	// fake refuses the read after them.
+	cfg.Resume = true
+	mark := fixture.github.count()
+	const answered = 3
+	fixture.refuseAfter(answered)
+	if _, err := Collect(context.Background(), cfg); err == nil {
+		t.Fatal("the resume the fake GitHub refused ended with no error")
+	}
+	fixture.refuseAfter(0)
+	sent := fixture.github.since(mark)
+	if len(sent) <= answered {
+		t.Fatalf("the first resume sent %d requests, want the %d the fake answered and one more", len(sent), answered)
+	}
+	read := walkReads(sent[:answered])
+	if len(read) < 2 {
+		t.Fatalf("the first resume made %d reads of the walk the fake answered, want the cut answer's and the next one",
+			len(read))
+	}
+
+	mark = fixture.github.count()
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatalf("the second resume: %v", err)
+	}
+	for _, again := range walkReads(fixture.github.since(mark)) {
+		if slices.Contains(read, again) {
+			t.Errorf("the second resume read %s?%s again, which the first resume had read and written into the walk's file",
+				again.path, again.query)
+		}
+	}
+	sameRawDirectories(t, whole, resumed)
+}
+
 // The walk keeps what GitHub lists of each commit, so that a commit the walks of two branches
 // share is read once, and a busy branch's walk reads thousands of commits. It keeps the fields
 // it places a commit by and not the answers themselves: a walk that held every answer's body

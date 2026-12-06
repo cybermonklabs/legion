@@ -46,7 +46,7 @@ func TestAResumeCarriesOnAGitPhaseFromTheBlocksItFinished(t *testing.T) {
 	if _, err := Collect(ctx, cfg); err == nil {
 		t.Fatal("the collection the stop ended returned no error")
 	}
-	kept := gitLines(t, filepath.Join(stopped, CollectGitDir, "acme__repo-1.jsonl"))
+	kept := gitLines(t, filepath.Join(stopped, collectGitDir, "acme__repo-1.jsonl"))
 	if !slices.ContainsFunc(kept, func(line raw.GitLine) bool { return line.Kind == raw.GitDoneLine && line.PR == 10 }) {
 		t.Fatalf("the git record holds %d lines and no finished block of #10; this test resumes nothing without one",
 			len(kept))
@@ -99,7 +99,7 @@ func TestAResumeTakesTheWholeBlocksOfAGitFileAStopCut(t *testing.T) {
 	// The directory as that collector's stop left it: no manifest and no marker of its own, the
 	// git file under a part name cut in the middle of the line after the first pull request's
 	// block, and no pair verdicts, which it writes once the git file is whole.
-	for _, name := range []string{raw.RawManifestFile, CollectMarkerFile,
+	for _, name := range []string{raw.RawManifestFile, collectMarkerFile,
 		rawPath(raw.RawGitPairsDir, "acme__repo-1.jsonl")} {
 		if err := os.Remove(filepath.Join(older, name)); err != nil {
 			t.Fatal(err)
@@ -186,7 +186,7 @@ func TestAResumeTakesThePairVerdictsItsRecordHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record := filepath.Join(stopped, CollectGitPairsDir, "acme__repo-1.jsonl")
+	record := filepath.Join(stopped, collectGitPairsDir, "acme__repo-1.jsonl")
 	if err := os.MkdirAll(filepath.Dir(record), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestAResumeReadsAgainWhatGitFailedToGive(t *testing.T) {
 			holds: func(t *testing.T, dir string) [][2]string {
 				t.Helper()
 				record, failed := withGitErrors(t, readRaw(t, dir, gitFile), 10)
-				writeRecord(t, dir, rawPath(CollectGitDir, "acme__repo-1.jsonl"), record)
+				writeRecord(t, dir, rawPath(collectGitDir, "acme__repo-1.jsonl"), record)
 				removeRaw(t, dir, raw.RawManifestFile, gitFile, pairsFile)
 				return failed
 			},
@@ -257,7 +257,7 @@ func TestAResumeReadsAgainWhatGitFailedToGive(t *testing.T) {
 			holds: func(t *testing.T, dir string) [][2]string {
 				t.Helper()
 				record, failed := withPairErrors(t, readRaw(t, dir, pairsFile))
-				writeRecord(t, dir, rawPath(CollectGitPairsDir, "acme__repo-1.jsonl"), record)
+				writeRecord(t, dir, rawPath(collectGitPairsDir, "acme__repo-1.jsonl"), record)
 				removeRaw(t, dir, raw.RawManifestFile, pairsFile)
 				return failed
 			},
@@ -321,6 +321,44 @@ func TestAResumeReadsAgainWhatGitFailedToGive(t *testing.T) {
 	}
 }
 
+// A collection that finished wrote its pair verdicts whole and took its record of merged
+// verdicts away with it. A resume of its directory whose pairs file holds a pair git failed to
+// give before pairs git gave a verdict of merges the failed pair alone: the verdicts after it are
+// git's own, and stand in its memo as the lines before it do.
+func TestAResumeMergesAgainOnlyThePairGitFailedToGive(t *testing.T) {
+	t.Parallel()
+	dirs := t.TempDir()
+	whole, failed := filepath.Join(dirs, "whole"), filepath.Join(dirs, "failed")
+	fixture := newFixtureOfThreePairs(t, whole)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the uninterrupted collection: %v", err)
+	}
+	pairsFile := rawPath(raw.RawGitPairsDir, "acme__repo-1.jsonl")
+	copyRawDirectory(t, whole, failed)
+	content, again := withPairErrors(t, readRaw(t, failed, pairsFile))
+	writeRaw(t, failed, pairsFile, content)
+	lines := pairVerdicts(t, failed)
+	if len(again) != 1 || len(lines) < 2 || lines[0].Kind != raw.GitPairMissingKind ||
+		!slices.ContainsFunc(lines[1:], func(line raw.PairVerdictLine) bool { return line.Kind == raw.GitPairKind }) {
+		t.Fatalf("the pairs file holds %+v, and this test means nothing unless its first line is a pair git failed "+
+			"to give and a verdict git gave follows it", lines)
+	}
+
+	cfg := fixture.cfg
+	cfg.Out = failed
+	cfg.Resume = true
+	mark := len(fixture.gitCommands())
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatalf("the resume: %v", err)
+	}
+	merges := mergeCommands(fixture.gitCommands()[mark:])
+	if len(merges) != 1 || !slices.Equal(merges[0][len(merges[0])-2:], again[0][:]) {
+		t.Errorf("the resume ran the merges %v, want the one merge of %s with %s, which git failed to give",
+			merges, again[0][0], again[0][1])
+	}
+	sameRawDirectories(t, whole, failed)
+}
+
 // A head or a base commit the clone does not hold is a fact of the clone and no failure of the
 // collection: the resume takes the block of the git record that holds it as it stands, merges
 // nothing of it again, and writes what that block holds into the git file.
@@ -333,7 +371,7 @@ func TestAResumeTakesABlockWhoseHeadTheCloneLacks(t *testing.T) {
 	}
 	gitFile := rawPath(raw.RawGitDir, "acme__repo-1.jsonl")
 	record, unreachable := withHeadsUnreachable(t, readRaw(t, out, gitFile), 20)
-	writeRecord(t, out, rawPath(CollectGitDir, "acme__repo-1.jsonl"), record)
+	writeRecord(t, out, rawPath(collectGitDir, "acme__repo-1.jsonl"), record)
 	removeRaw(t, out, raw.RawManifestFile, gitFile, rawPath(raw.RawGitPairsDir, "acme__repo-1.jsonl"))
 
 	cfg := fixture.cfg
@@ -401,7 +439,7 @@ func TestAResumeReadsAgainACommitTheCloneHoldsNow(t *testing.T) {
 				name: "its git record",
 				holds: func(t *testing.T, dir string) {
 					t.Helper()
-					writeRecord(t, dir, rawPath(CollectGitDir, "acme__repo-1.jsonl"), readRaw(t, dir, gitFile))
+					writeRecord(t, dir, rawPath(collectGitDir, "acme__repo-1.jsonl"), readRaw(t, dir, gitFile))
 					removeRaw(t, dir, raw.RawManifestFile, gitFile)
 				},
 			},
@@ -506,7 +544,7 @@ func TestAResumeReadsAgainABlockNamingAnotherMergeCommitThanThisCollectionsOwn(t
 			name: "its git record",
 			holds: func(t *testing.T, dir string, blocks []byte) {
 				t.Helper()
-				writeRecord(t, dir, rawPath(CollectGitDir, "acme__repo-1.jsonl"), blocks)
+				writeRecord(t, dir, rawPath(collectGitDir, "acme__repo-1.jsonl"), blocks)
 				removeRaw(t, dir, raw.RawManifestFile, gitFile)
 			},
 		},
@@ -612,7 +650,7 @@ func TestAResumeGivenACloneReadsAgainWhatWasReadWithNone(t *testing.T) {
 			name: "its git record",
 			holds: func(t *testing.T, dir string) {
 				t.Helper()
-				writeRecord(t, dir, rawPath(CollectGitDir, "acme__repo-1.jsonl"), readRaw(t, dir, gitFile))
+				writeRecord(t, dir, rawPath(collectGitDir, "acme__repo-1.jsonl"), readRaw(t, dir, gitFile))
 				removeRaw(t, dir, raw.RawManifestFile, gitFile)
 			},
 		},

@@ -50,7 +50,7 @@ const (
 // A decodePlan is how the fast reading reads one Go type: its kind, the plan of what a
 // pointer points at or of each element of a slice or value of a map, the members of a
 // struct by the names the JSON text gives them, and its place among the plans of a window,
-// which names the scratch a slice of its type is read into (decoder.scratch).
+// which names the scratch a slice of its type reads its elements into (decoder.elements).
 type decodePlan struct {
 	kind   decodeKind
 	typ    reflect.Type

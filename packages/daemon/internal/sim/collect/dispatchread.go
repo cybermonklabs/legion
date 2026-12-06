@@ -120,8 +120,8 @@ type issueFacts struct {
 // readDispatch reads, with GET alone, the project's settings events and the events of every
 // issue the window's lines, the project's listing or Dispatch's event log names, of every blocker
 // and child those name, and of every issue on the Dispatch parent chain of each of those, in any
-// project, up to ancestorLevels above it. It writes each issue's events as an input of the raw
-// directory and keeps each issue Dispatch does not have.
+// project, up to raw.AncestorLevels above it. It writes each issue's events as an input of the
+// raw directory and keeps each issue Dispatch does not have.
 func (c *collection) readDispatch(ctx context.Context) error {
 	settings, logged, err := c.readProjectLog(ctx)
 	if err != nil {
@@ -394,9 +394,9 @@ func (f *issueFacts) keep(event raw.DispatchEvent, element json.RawMessage) {
 }
 
 // readAncestors reads the events of each issue on the Dispatch parent chain of every issue the
-// collection holds, in any project, up to ancestorLevels above it, and keeps each such ancestor
-// Dispatch answered it does not have: the priority Dispatch resolves for an issue below it may
-// rest on it. It walks a level at a time, so an ancestor is read once, at the level of its
+// collection holds, in any project, up to raw.AncestorLevels above it, and keeps each such
+// ancestor Dispatch answered it does not have: the priority Dispatch resolves for an issue below
+// it may rest on it. It walks a level at a time, so an ancestor is read once, at the level of its
 // nearest descendant.
 func (c *collection) readAncestors(ctx context.Context) error {
 	tried := map[string]bool{}

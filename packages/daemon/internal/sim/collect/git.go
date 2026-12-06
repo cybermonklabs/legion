@@ -2,7 +2,9 @@ package collect
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -102,10 +104,7 @@ func (c *gitClone) merge(ctx context.Context, stdin []byte, args ...string) gitR
 		return gitRun{code: -1, err: err}
 	}
 	merges := filepath.Join(c.gitDir, gitMergeObjects)
-	if err := os.MkdirAll(merges, 0o755); err != nil {
-		return gitRun{code: -1, err: err}
-	}
-	objects, err := os.MkdirTemp(merges, "")
+	objects, err := mergeObjectsDir(merges)
 	if err != nil {
 		return gitRun{code: -1, err: err}
 	}
@@ -118,6 +117,26 @@ func (c *gitClone) merge(ctx context.Context, stdin []byte, args ...string) gitR
 	cmd := c.command(append([]string{"merge-tree"}, args...)...)
 	cmd.Env = append(cmd.Env, "GIT_OBJECT_DIRECTORY="+objects, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+gitAlternate(c.objects))
 	return c.guard.run(ctx, cmd, gitMergeTime, stdin, stdin != nil)
+}
+
+// mergeDirTries bounds how many times a merge makes its directory under gitMergeObjects: the
+// directory holding it can go between the two makes, as the last merge of another collection
+// reading the clone ends (gitClone.merge), and each try after that makes it again.
+const mergeDirTries = 5
+
+// mergeObjectsDir makes the directory one merge writes its objects into, under merges, which it
+// makes where it is missing: again, up to mergeDirTries times, where merges went before the
+// merge's own directory was made in it.
+func mergeObjectsDir(merges string) (string, error) {
+	for try := 1; ; try++ {
+		if err := os.MkdirAll(merges, 0o755); err != nil {
+			return "", err
+		}
+		objects, err := os.MkdirTemp(merges, "")
+		if err == nil || !errors.Is(err, fs.ErrNotExist) || try == mergeDirTries {
+			return objects, err
+		}
+	}
 }
 
 // gitAlternate is dir as the one entry of GIT_ALTERNATE_OBJECT_DIRECTORIES, which git splits on
@@ -203,25 +222,25 @@ func gitPaths(run gitRun) ([]string, bool) {
 	return slices.Compact(paths), true
 }
 
-// gitVerdict is git's verdict at base that run, a merge-tree --write-tree --name-only -z, gives,
-// and whether it gives one: exit 0 with the merged tree is clean, exit 1 with the merged tree a
+// gitVerdict is git's verdict that run, a merge-tree --write-tree --name-only -z, gives, and
+// whether it gives one: exit 0 with the merged tree is clean, exit 1 with the merged tree a
 // conflict in the distinct paths it names after it, which it counts. Any other exit, an output
 // that begins with no tree, a clean merge that names a path and a conflict that names none give
 // none: git also exits 1 where it cannot merge at all.
-func gitVerdict(run gitRun, base string) (raw.GitVerdict, bool) {
+func gitVerdict(run gitRun) (mergeVerdict, bool) {
 	if run.err != nil || run.killed != "" || (run.code != 0 && run.code != 1) {
-		return raw.GitVerdict{}, false
+		return mergeVerdict{}, false
 	}
 	parts := strings.Split(string(run.stdout), "\x00")
 	if !raw.IsCommitSHA(strings.TrimSpace(parts[0])) {
-		return raw.GitVerdict{}, false
+		return mergeVerdict{}, false
 	}
 	paths := slices.DeleteFunc(parts[1:], func(p string) bool { return strings.TrimSpace(p) == "" })
 	if (run.code == 0) != (len(paths) == 0) {
-		return raw.GitVerdict{}, false
+		return mergeVerdict{}, false
 	}
 	slices.Sort(paths)
-	return raw.GitVerdict{Base: base, Conflict: run.code == 1, PathCount: len(slices.Compact(paths))}, true
+	return mergeVerdict{conflict: run.code == 1, paths: len(slices.Compact(paths))}, true
 }
 
 // commitPair is two commits a collection merges, in the order it names them to git, and

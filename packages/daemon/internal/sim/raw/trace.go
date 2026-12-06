@@ -473,6 +473,14 @@ func standsAt(start, end, at time.Time) bool {
 	return !start.After(at) && (end.IsZero() || end.After(at))
 }
 
+// minTime and maxTime are the earlier and the later of two moments.
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
 func maxTime(a, b time.Time) time.Time {
 	if b.After(a) {
 		return b
@@ -1512,11 +1520,11 @@ func (b *traceBuilder) linkWaits(iss *issueTrace) {
 			case !flying:
 				waiting.End, waiting.EndedBy = at, "left_workflow"
 			case len(open) == 0:
-				waiting.End, waiting.EndedBy = at, "blocker_done"
+				waiting.End, waiting.EndedBy = at, window.EndedByBlockerDone
 				if st := b.dispatchStateAt(iss, at); st != nil {
 					for _, k := range before {
 						if !slices.Contains(st.BlockedBy, k) {
-							waiting.EndedBy = "link_removed"
+							waiting.EndedBy = window.EndedByLinkRemoved
 						}
 					}
 				}
@@ -1528,7 +1536,7 @@ func (b *traceBuilder) linkWaits(iss *issueTrace) {
 		}
 		if waiting == nil && flying && len(open) > 0 {
 			if v := iss.visitAt(at); v != nil && measuredPhase(v.phase) {
-				waiting = &window.Wait{Kind: "link", Start: at, On: open}
+				waiting = &window.Wait{Kind: window.WaitLink, Start: at, On: open}
 			}
 		}
 		before = open
@@ -1580,7 +1588,7 @@ func (b *traceBuilder) childrenWaitEnds(iss *issueTrace) {
 	candidates := b.childrenOf(iss.key)
 	var again []window.Wait
 	for i := range iss.waits {
-		if iss.waits[i].Kind != "children" || iss.waits[i].EndedBy != "" {
+		if iss.waits[i].Kind != window.WaitChildren || iss.waits[i].EndedBy != "" {
 			continue
 		}
 		since := iss.waits[i].Start
@@ -1621,7 +1629,7 @@ func (b *traceBuilder) childrenWaitEnd(iss *issueTrace, candidates []string, w *
 	if tree, ok := b.t.issues[treeOf(iss, w.Start)]; ok && !inAwaitChildren {
 		for _, g := range tree.gates {
 			if g.Kind == "closed" && g.At.After(w.Start) {
-				changes = append(changes, change{at: g.At, end: "gate_closed"})
+				changes = append(changes, change{at: g.At, end: window.EndedByGateClosed})
 			}
 		}
 	}
@@ -1664,7 +1672,7 @@ func (b *traceBuilder) childrenWaitEnd(iss *issueTrace, candidates []string, w *
 // (since), the daemon judging only an issue of an open gate, and from then as the tree's gate
 // facts leave it, read as gateReader reads them.
 func (b *traceBuilder) childrenWaitAgain(iss *issueTrace, candidates []string, ended window.Wait, since time.Time) (window.Wait, bool) {
-	if ended.EndedBy != "child_done" && ended.EndedBy != "child_moved_out" && ended.EndedBy != "gate_closed" {
+	if ended.EndedBy != "child_done" && ended.EndedBy != "child_moved_out" && ended.EndedBy != window.EndedByGateClosed {
 		return window.Wait{}, false
 	}
 	until, _ := iss.visitExitAfter(ended.Start)
@@ -1701,7 +1709,7 @@ func (b *traceBuilder) childrenWaitAgain(iss *issueTrace, candidates []string, e
 			gate.apply(gates[read])
 		}
 		if gate.open && len(b.childrenAt(iss.key, candidates, at)) > 0 {
-			return window.Wait{Kind: "children", Start: at}, true
+			return window.Wait{Kind: window.WaitChildren, Start: at}, true
 		}
 	}
 	return window.Wait{}, false
@@ -1746,7 +1754,7 @@ func (r *gateReader) apply(g window.GateEvent) {
 func (b *traceBuilder) personWaitEnds(iss *issueTrace) {
 	for i := range iss.waits {
 		w := &iss.waits[i]
-		if w.Kind != "person" || w.EndedBy != "" {
+		if w.Kind != window.WaitPerson || w.EndedBy != "" {
 			continue
 		}
 		for _, ev := range iss.dispatch {
@@ -1789,7 +1797,7 @@ func (b *traceBuilder) forWait(iss *issueTrace) {
 			s.ForWait = true
 		case "":
 			s.ForWait = slices.ContainsFunc(iss.waits, func(w window.Wait) bool {
-				return (w.Kind == "link" || w.Kind == "children") && !w.Start.After(s.End) &&
+				return (w.Kind == window.WaitLink || w.Kind == window.WaitChildren) && !w.Start.After(s.End) &&
 					(w.End.IsZero() || w.End.After(s.End))
 			})
 		}
@@ -1854,7 +1862,9 @@ func (iss *issueTrace) workerShownIn(v *visit) bool {
 	}
 	return slices.ContainsFunc(iss.launches, func(l launch) bool { return l.role == role && inside(l.at) }) ||
 		slices.ContainsFunc(iss.turns, func(t window.Turn) bool { return t.Role == string(role) && inside(t.Start) }) ||
-		slices.ContainsFunc(iss.waits, func(w window.Wait) bool { return w.Kind == "held" && w.Role == string(role) && inside(w.Start) })
+		slices.ContainsFunc(iss.waits, func(w window.Wait) bool {
+			return w.Kind == window.WaitHeld && w.Role == string(role) && inside(w.Start)
+		})
 }
 
 func lastTurnEnd(iss *issueTrace, from, to time.Time) time.Time {

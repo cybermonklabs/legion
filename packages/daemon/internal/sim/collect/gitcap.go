@@ -52,17 +52,34 @@ func cappedBases(chain, bases []string, reads []time.Time, merged map[string]tim
 		next int
 	}
 	var turns []reading
-	var stands []int
+	// The branch stands at the last commit of the chain merged by a read's moment, so where it
+	// stands only moves on as the moments do: one sweep of the reads, earliest first, over the
+	// chain's merges, earliest first, places every read. Two reads standing at one commit stand
+	// side by side in that sweep.
+	type mergedPlace struct {
+		at    time.Time
+		place int
+	}
+	merges := make([]mergedPlace, 0, len(chain))
+	for at, sha := range chain {
+		if when, held := merged[sha]; held {
+			merges = append(merges, mergedPlace{at: when, place: at})
+		}
+	}
+	slices.SortStableFunc(merges, func(a, b mergedPlace) int { return a.at.Compare(b.at) })
+	stand, next, last := -1, 0, -2
 	for _, moment := range slices.SortedFunc(slices.Values(reads), time.Time.Compare) {
-		stand := standsAt(chain, merged, moment)
-		if slices.Contains(stands, stand) {
+		for ; next < len(merges) && !merges[next].at.After(moment); next++ {
+			stand = max(stand, merges[next].place)
+		}
+		if stand == last {
 			continue
 		}
-		stands = append(stands, stand)
+		last = stand
 		own, rest := byNearness(touching, stand)
 		turns = append(turns, reading{own: own, rest: rest})
 	}
-	chosen := make(map[int]bool, n)
+	chosen := make(map[int]bool, min(n, len(touching)))
 	for _, turn := range turns {
 		if len(chosen) == n {
 			break
@@ -93,18 +110,6 @@ func cappedBases(chain, bases []string, reads []time.Time, merged map[string]tim
 		keeps[chain[at]] = true
 	}
 	return keeps
-}
-
-// standsAt is the place in the chain of the commit the branch stood at at moment: the last of
-// the chain merged by then, -1 where none of it was.
-func standsAt(chain []string, merged map[string]time.Time, moment time.Time) int {
-	stand := -1
-	for at, sha := range chain {
-		if when, held := merged[sha]; held && !when.After(moment) {
-			stand = at
-		}
-	}
-	return stand
 }
 
 // byNearness is the places of the bases touching the head, touching in the chain's order, as a

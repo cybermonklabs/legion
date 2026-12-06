@@ -108,7 +108,7 @@ func TestACollectionStopsWhereTheWindowsPartsCannotBeResolved(t *testing.T) {
 	if !strings.Contains(err.Error(), "boot line") {
 		t.Errorf("the collection failed with %v, which does not say that the part stands at no boot line", err)
 	}
-	for _, name := range []string{raw.RawGitDir, CollectGitDir} {
+	for _, name := range []string{raw.RawGitDir, collectGitDir} {
 		entries, read := os.ReadDir(filepath.Join(out, name))
 		if read == nil && len(entries) > 0 {
 			t.Errorf("the collection wrote %d files under %s, though it could place none of the window's parts",

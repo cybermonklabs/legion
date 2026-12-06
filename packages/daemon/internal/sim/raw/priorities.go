@@ -41,7 +41,7 @@ type priorityWalker struct {
 // resolvePriorities rebuilds each issue's resolved priority over time across all projects'
 // Dispatch events. Where an issue event carries resolved_priority (ShowsResolved), that value
 // stands from then on and its stretch of the course reads as recorded; before an issue's first
-// such event, the walk follows the Dispatch parent chain up to ancestorLevels levels to the
+// such event, the walk follows the Dispatch parent chain up to AncestorLevels levels to the
 // nearest ancestor with an own priority, and those stretches read as rebuilt. An ancestor on that
 // chain whose events are absent from the raw directory is recorded in lacking.
 func resolvePriorities(project string, from, end time.Time, issues map[string]*issueTrace) resolvedPriorities {
@@ -171,7 +171,7 @@ func (w *priorityWalker) settle(at time.Time, keys []string) {
 
 // resolve is key's resolved priority as its link stands: the value Dispatch recorded for it,
 // where it recorded one, and recorded says so; else its own priority, else the own priority of
-// the nearest issue above it that has one, up to ancestorLevels levels, which the reader rebuilt;
+// the nearest issue above it that has one, up to AncestorLevels levels, which the reader rebuilt;
 // else none. missing is the ancestor the walk reached with no link, whose history the window
 // lacks, which gives none.
 func (w *priorityWalker) resolve(key string) (priority Priority, missing string, recorded bool) {

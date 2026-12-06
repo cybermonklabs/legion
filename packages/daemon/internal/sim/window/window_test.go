@@ -3,6 +3,7 @@ package window
 import (
 	"compress/gzip"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,7 +26,8 @@ func at(t *testing.T, s string) time.Time {
 // spans, pauses, issues with all fact courses and recorded timelines, repositories with base
 // commits, queue settings, merge groups, pull requests, reviews, checks, queue stays and verdicts,
 // interned path sets, signals, unreadable inputs, raw file hashes, and the validation section —
-// writes to gzip-compressed JSON and reads back equal to what was written, with a matching sha256.
+// writes to gzip-compressed JSON and reads back equal to what was written, with a matching sha256,
+// and the text Write writes is one the fast reading reads whole, with no fall back to json/v2.
 func TestAWindowFileReadsBackAsItWasWritten(t *testing.T) {
 	t.Parallel()
 	intern := NewPathInterner()
@@ -176,6 +178,9 @@ func TestAWindowFileReadsBackAsItWasWritten(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Read round-trip mismatch:\ngot:  %+v\nwant: %+v", got, want)
 	}
+	if _, fast := decodeWindow(gunzipped(t, out)); !fast {
+		t.Error("the fast reading left the text Write wrote to json/v2")
+	}
 	// Deterministic write: writing the same window again yields the exact same sha256 and size.
 	out2 := filepath.Join(t.TempDir(), "window2.json.gz")
 	sum2, size2, err := Write(out2, want)
@@ -185,6 +190,26 @@ func TestAWindowFileReadsBackAsItWasWritten(t *testing.T) {
 	if sum2 != sum || size2 != size {
 		t.Fatalf("second Write gave (%s, %d), want (%s, %d)", sum2, size2, sum, size)
 	}
+}
+
+// gunzipped is the text of the gzip-compressed file at path.
+func gunzipped(t *testing.T, path string) []byte {
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	defer file.Close()
+	gz, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatalf("gunzip %s: %v", path, err)
+	}
+	defer gz.Close()
+	text, err := io.ReadAll(gz)
+	if err != nil {
+		t.Fatalf("gunzip %s: %v", path, err)
+	}
+	return text
 }
 
 // A path set is held in memory as the plain path indices in increasing order, and the file holds

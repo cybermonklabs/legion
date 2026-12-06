@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -84,10 +85,10 @@ func TestACollectionTakesTheVerdictsARunningCollectionRecords(t *testing.T) {
 	}
 	// The blocks of its git file carry those verdicts too; this test leaves its record of
 	// verdicts alone, which is what a collection beside it reads while it runs.
-	if err := os.RemoveAll(filepath.Join(running, CollectGitDir)); err != nil {
+	if err := os.RemoveAll(filepath.Join(running, collectGitDir)); err != nil {
 		t.Fatal(err)
 	}
-	recorded := recordedVerdicts(t, filepath.Join(running, CollectVerdictsDir, "acme__repo-1.jsonl"))
+	recorded := recordedVerdicts(t, filepath.Join(running, collectVerdictsDir, "acme__repo-1.jsonl"))
 	first := commitPair{one: fixture.base2, two: fixture.head10}
 	if !slices.Contains(recorded, first) {
 		t.Fatalf("the collection the stop ended recorded the verdicts %+v and not the merge of %s with %s it had made, "+
@@ -153,10 +154,10 @@ func TestAResumeTakesTheVerdictsItsOwnRecordHolds(t *testing.T) {
 	// The blocks of its git file carry those verdicts as well, and a resume writes them into the
 	// file before it carries on; this test is of the record, which holds them whether or not the
 	// block they belong to was finished.
-	if err := os.RemoveAll(filepath.Join(stopped, CollectGitDir)); err != nil {
+	if err := os.RemoveAll(filepath.Join(stopped, collectGitDir)); err != nil {
 		t.Fatal(err)
 	}
-	recorded := recordedVerdicts(t, filepath.Join(stopped, CollectVerdictsDir, "acme__repo-1.jsonl"))
+	recorded := recordedVerdicts(t, filepath.Join(stopped, collectVerdictsDir, "acme__repo-1.jsonl"))
 	first := commitPair{one: fixture.base2, two: fixture.head10}
 	if !slices.Contains(recorded, first) {
 		t.Fatalf("the collection the stop ended recorded the verdicts %+v and not the merge of %s with %s it had made, "+
@@ -207,7 +208,7 @@ func TestAVerdictAppendedWhileACollectionRunsIsTakenAtItsNextBatch(t *testing.T)
 	// verdict of the collection beside this one is the verdict git gives here. Its record ends in
 	// the line it is writing now, the verdict of the second head with the base commit, which this
 	// collection merges itself.
-	record := filepath.Join(beside, CollectVerdictsDir, "acme__repo-1.jsonl")
+	record := filepath.Join(beside, collectVerdictsDir, "acme__repo-1.jsonl")
 	if err := os.MkdirAll(filepath.Dir(record), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -243,6 +244,99 @@ func TestAVerdictAppendedWhileACollectionRunsIsTakenAtItsNextBatch(t *testing.T)
 			again, fixture.base2, fixture.head20)
 	}
 	sameRawDirectories(t, alone, taking)
+}
+
+// A file a collection beside this one writes does not only grow: that collection cuts its record
+// back to the lines it keeps as it resumes, and writes a file of its raw directory anew under its
+// own name. A collection reading such a file reads it from its start again once it is shorter
+// than what was read of it, or is another file, and takes the verdicts it holds then.
+func TestAVerdictFileWrittenAgainIsReadFromItsStart(t *testing.T) {
+	t.Parallel()
+	// A verdict of two commits no merge of this window names, which the record holds first.
+	other := fmt.Sprintf(`{"one":%q,"two":%q,"conflict":false,"pathCount":0}`+"\n",
+		strings.Repeat("1", 40), strings.Repeat("2", 40))
+	for _, row := range []struct {
+		name string
+		// held is what the record holds as the collection starts.
+		held func() string
+		// again leaves the record holding text in its place as the collection makes its first
+		// merge.
+		again func(t *testing.T, record, text string)
+		// holds is what it holds then, given the verdict this collection takes.
+		holds func(taken string) string
+	}{
+		{
+			name: "cut back to fewer bytes than were read of it",
+			held: func() string { return other + other },
+			again: func(t *testing.T, record, text string) {
+				t.Helper()
+				if err := os.WriteFile(record, []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			holds: func(taken string) string { return taken },
+		},
+		{
+			name: "written anew under its own name, longer than what was read of it",
+			held: func() string { return other },
+			again: func(t *testing.T, record, text string) {
+				t.Helper()
+				anew := record + ".anew"
+				if err := os.WriteFile(anew, []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(anew, record); err != nil {
+					t.Fatal(err)
+				}
+			},
+			holds: func(taken string) string { return taken + other },
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dirs := t.TempDir()
+			beside, alone, taking := filepath.Join(dirs, "beside"), filepath.Join(dirs, "alone"), filepath.Join(dirs, "taking")
+			fixture := newFixture(t, alone)
+			if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+				t.Fatalf("the collection given no directory: %v", err)
+			}
+			// The two heads each change the one file, so git's merge of them conflicts in that
+			// path: the verdict of the collection beside this one is the verdict git gives here.
+			taken := fmt.Sprintf(`{"one":%q,"two":%q,"conflict":true,"pathCount":1}`+"\n", fixture.head10, fixture.head20)
+			record := filepath.Join(beside, collectVerdictsDir, "acme__repo-1.jsonl")
+			if err := os.MkdirAll(filepath.Dir(record), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(record, []byte(row.held()), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg := fixture.cfg
+			cfg.Out = taking
+			cfg.VerdictsFrom = []string{beside}
+			wrote := false
+			cfg.OnGit = func(argv []string) {
+				fixture.recordGit(argv)
+				if gitSubcommand(argv) != "merge-tree" || wrote {
+					return
+				}
+				wrote = true
+				row.again(t, record, row.holds(taken))
+			}
+			mark := len(fixture.gitCommands())
+			if _, err := Collect(context.Background(), cfg); err != nil {
+				t.Fatalf("the collection given the record of the collection beside it: %v", err)
+			}
+			if !wrote {
+				t.Fatal("the collection made no merge at all, so the record was not written again while it ran")
+			}
+			if again := mergedPairs(t, fixture.gitCommands()[mark:]); slices.Contains(again, [2]string{fixture.head10, fixture.head20}) {
+				t.Errorf("the collection merged %s with %s, whose verdict the record held from its start once it was "+
+					"written again", fixture.head10, fixture.head20)
+			}
+			sameRawDirectories(t, alone, taking)
+		})
+	}
 }
 
 // A collection takes the verdicts git gave another collection and nothing else: a merge git

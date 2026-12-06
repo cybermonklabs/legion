@@ -156,8 +156,8 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	// among the missing ancestors and is no issue of the window.
 	//
 	// The issue each pull request is of is read from the same trace, through the reading a
-	// collection takes of its own record before it merges anything (RecordedWork).
-	prToIssue := recordedWork(manifest.Project, &trace, renames, headRefs(data)).Issues
+	// collection takes of its own record before it merges anything (pullIssues, RecordedWork).
+	prToIssue := pullIssues(manifest.Project, &trace, renames, headRefs(data))
 	var signalAsks []window.SignalAsk
 	for _, key := range slices.Sorted(maps.Keys(trace.issues)) {
 		iss := trace.issues[key]
@@ -186,7 +186,7 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		w.Repositories = make(map[string]*window.Repository, len(data.repos))
 		for _, repoName := range slices.Sorted(maps.Keys(data.repos)) {
 			repoData := data.repos[repoName]
-			wr, unreadable, valReasons, err := buildWindowRepo(repoName, repoData, manifest.Project, trace.issues, prToIssue, removalReasons, intern)
+			wr, unreadable, valReasons, err := buildWindowRepo(repoName, repoData, prToIssue, removalReasons, intern)
 			if err != nil {
 				return window.Window{}, fmt.Errorf("raw.Build: repository %s: %w", repoName, err)
 			}
@@ -228,7 +228,7 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 
 	// Signals series: where the raw directory holds each signal, and the record of each.
 	w.Signals = buildSignals(
-		signalSpans(window.Span{From: reach, To: manifest.To.Add(time.Duration(manifest.After)).UTC()},
+		signalSpans(window.Span{From: reach, To: w.End()},
 			hasLines, len(data.launcher) > 0, data.provider),
 		data.provider, killMatch, signalAsks, data.launcher != nil)
 
@@ -388,8 +388,8 @@ func mergeCaps(configCaps, logCaps []window.CapAt) []window.CapAt {
 // issueWork is the phase moves and the work segments of the issue's visits, as a window holds
 // them: one move for each visit the issue moved out of, and the work segment of each visit the
 // trace gave one. Two readings take them: the issue a window is built from (buildWindowIssue),
-// and the stretches of the issue's recorded work read from the daemon's lines alone
-// (StretchEndsOfLines).
+// and the stretches of the issue's recorded work a collection reads before its git phase
+// (recordedWork).
 func issueWork(iss *issueTrace) ([]window.PhaseMove, []window.WorkSegment) {
 	var moves []window.PhaseMove
 	var segments []window.WorkSegment
@@ -548,8 +548,6 @@ func buildWindowIssue(iss *issueTrace, priorities resolvedPriorities) *window.Is
 func buildWindowRepo(
 	repoName string,
 	r *rawRepoData,
-	project string,
-	issues map[string]*issueTrace,
 	prToIssue map[PullKey]string,
 	removalReasons []RemovalReasonEntry,
 	intern *window.PathInterner,
@@ -675,9 +673,9 @@ func buildWindowRepo(
 	}
 
 	build := &repoBuild{
-		repoName: repoName, lowerRepo: strings.ToLower(repoName), project: project,
+		repoName: repoName, lowerRepo: strings.ToLower(repoName),
 		prRuns: indexRuns(r.pullRequestRuns), mgRuns: r.mergeGroupRuns,
-		issues: issues, prToIssue: prToIssue, removalReasons: removalReasons,
+		prToIssue: prToIssue, removalReasons: removalReasons,
 		baseIndexBySHA: baseIndexBySHA, intern: intern, valReasons: &valReasons,
 	}
 	for _, num := range slices.Sorted(maps.Keys(prNums)) {
@@ -852,16 +850,13 @@ func (x *runIndex) matching(num int, heads map[string]int) []int {
 
 // repoBuild is what the build of one repository's pull requests reads beside the facts of each
 // pull request of its own: the repository's name as GitHub writes it and in lower case, the
-// project the window is of, the runs of its pull requests and of its merge groups, the issues
-// the trace holds with the issue each pull request is of, GitHub's own removal reasons, the
-// place of each base commit, the window's paths, and the validation's removal reasons, which
-// the build adds each comparison to.
+// runs of its pull requests and of its merge groups, the issue each pull request is of,
+// GitHub's own removal reasons, the place of each base commit, the window's paths, and the
+// validation's removal reasons, which the build adds each comparison to.
 type repoBuild struct {
 	repoName, lowerRepo string
-	project             string
 	prRuns              *runIndex
 	mgRuns              []Run
-	issues              map[string]*issueTrace
 	prToIssue           map[PullKey]string
 	removalReasons      []RemovalReasonEntry
 	baseIndexBySHA      map[string]int
@@ -1094,7 +1089,7 @@ func signalSpans(reach window.Span, lines, launcher bool, provider []ProviderMin
 		first, last := provider[0].Minute.UTC(), provider[0].Minute.UTC()
 		for _, minute := range provider[1:] {
 			at := minute.Minute.UTC()
-			first, last = earliest(first, at), latest(last, at)
+			first, last = minTime(first, at), maxTime(last, at)
 		}
 		recorded[signals.Provider] = []window.Span{{From: first, To: last.Add(time.Minute)}}
 	}
@@ -1102,21 +1097,6 @@ func signalSpans(reach window.Span, lines, launcher bool, provider []ProviderMin
 		return nil
 	}
 	return recorded
-}
-
-// earliest and latest are the earlier and the later of two moments.
-func earliest(a, b time.Time) time.Time {
-	if b.Before(a) {
-		return b
-	}
-	return a
-}
-
-func latest(a, b time.Time) time.Time {
-	if b.After(a) {
-		return b
-	}
-	return a
 }
 
 // historyCoversTheReach says whether entry is a cut history of a base branch whose own merges,

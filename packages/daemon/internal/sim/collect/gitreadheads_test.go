@@ -252,7 +252,7 @@ func TestAResumeLeavesOutAGitRecordThatMergedAHeadNoReadNames(t *testing.T) {
 			c := &collection{out: t.TempDir(), cfg: Config{Resume: true, Stderr: &said},
 				files: map[string]string{}, verdicts: map[commitPair]mergeVerdict{},
 				lines: lineFacts{reads: reads}}
-			record := rawPath(CollectGitDir, "acme__repo-1.jsonl")
+			record := rawPath(collectGitDir, "acme__repo-1.jsonl")
 			var block []byte
 			for _, line := range gitRecord(t, row.read, row.unread, head1, head2, base2, base3) {
 				block = append(append(block, line...), '\n')
@@ -270,7 +270,7 @@ func TestAResumeLeavesOutAGitRecordThatMergedAHeadNoReadNames(t *testing.T) {
 				{SHA: head2, At: headMoment(t, "12:00"), From: raw.GitHeadCommit},
 			}}}
 
-			kept, err := c.takeGit(context.Background(), r, &cloneReads{}, pulls)
+			kept, err := c.takeGit(context.Background(), r, &cloneReads{}, pulls, c.readHeads(r, pulls))
 			if err != nil {
 				t.Fatalf("the record of the collection before this one: %v", err)
 			}
@@ -337,7 +337,7 @@ func TestAResumeReadsAgainAGitRecordThatNamesNoRule(t *testing.T) {
 				guard: &gitGuard{limit: DefaultMemoryCap},
 				files: map[string]string{}, verdicts: map[commitPair]mergeVerdict{},
 				lines: lineFacts{reads: reads}}
-			record := rawPath(CollectGitDir, "acme__repo-1.jsonl")
+			record := rawPath(collectGitDir, "acme__repo-1.jsonl")
 			var block []byte
 			for _, line := range cutRecord(t, bases, heads[1], row.rule) {
 				block = append(append(block, line...), '\n')
@@ -355,7 +355,7 @@ func TestAResumeReadsAgainAGitRecordThatNamesNoRule(t *testing.T) {
 			pulls := []prGit{{number: 10, base: "main", tip: bases[len(bases)-1],
 				heads: []raw.GitHead{{SHA: heads[1], At: headMoment(t, "12:00"), From: raw.GitHeadCommit}}}}
 
-			kept, err := c.takeGit(context.Background(), r, &cloneReads{}, pulls)
+			kept, err := c.takeGit(context.Background(), r, &cloneReads{}, pulls, c.readHeads(r, pulls))
 			if err != nil {
 				t.Fatalf("the record of the collection before this one: %v", err)
 			}
@@ -534,22 +534,18 @@ func writeRepoGit(t *testing.T, c *collection, r *repoReads, pulls []prGit, clon
 ) map[string]raw.GitHead {
 	t.Helper()
 	ctx := context.Background()
-	git := &cloneReads{clone: c.clone(clone), asked: map[string]bool{}}
+	git := &cloneReads{clone: c.clone(clone), holds: map[string]bool{}}
 	commits := make([]string, 0, len(r.merges))
 	for _, merge := range r.merges {
 		commits = append(commits, merge.SHA)
 	}
-	asked := askedCommits(commits, pulls)
-	git.holds = git.clone.present(ctx, asked)
-	for _, sha := range asked {
-		git.asked[sha] = true
-	}
+	git.ask(ctx, askedCommits(commits, pulls))
 	name := rawPath(raw.RawGitDir, raw.RepoDir(r.name)+".jsonl")
-	out, err := c.open(name)
+	out, err := c.open(name, rawFileBuffer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.writeGit(ctx, r, out, git, pulls, kept)
+	_, err = c.writeGit(ctx, r, out, git, pulls, kept, c.readHeads(r, pulls))
 	if err := out.close(err); err != nil {
 		t.Fatalf("the repository's git file: %v", err)
 	}

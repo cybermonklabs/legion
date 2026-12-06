@@ -39,7 +39,7 @@ func TestABatchOfMergesGivesTheVerdictsOneMergeAProcessGives(t *testing.T) {
 	for _, pair := range pairs {
 		run := clone.merge(context.Background(), nil, "--write-tree", "--no-messages", "--name-only", "-z",
 			pair.one, pair.two)
-		alone, gave := gitVerdict(run, pair.one)
+		alone, gave := gitVerdict(run)
 		if !gave {
 			t.Fatalf("a merge of %s with %s of its own gave no verdict: %s", pair.one, pair.two, run.stderr)
 		}
@@ -48,10 +48,10 @@ func TestABatchOfMergesGivesTheVerdictsOneMergeAProcessGives(t *testing.T) {
 			t.Errorf("the batch gave no verdict of %s with %s", pair.one, pair.two)
 			continue
 		}
-		if batched.conflict != alone.Conflict || batched.paths != alone.PathCount {
+		if batched != alone {
 			t.Errorf("the batch's verdict of %s with %s is a conflict %v in %d paths, and a merge of its own gives "+
-				"a conflict %v in %d paths", pair.one, pair.two, batched.conflict, batched.paths, alone.Conflict,
-				alone.PathCount)
+				"a conflict %v in %d paths", pair.one, pair.two, batched.conflict, batched.paths, alone.conflict,
+				alone.paths)
 		}
 	}
 }
@@ -161,7 +161,7 @@ func TestAMergeRemovesItsOwnObjectsAndNoOthers(t *testing.T) {
 	}
 
 	run := clone.merge(ctx, nil, "--write-tree", "--no-messages", "--name-only", "-z", base2, head10)
-	if _, gave := gitVerdict(run, base2); !gave {
+	if _, gave := gitVerdict(run); !gave {
 		t.Fatalf("the merge of %s with %s exited %d and gave no verdict: %s", base2, head10, run.code, run.stderr)
 	}
 	if _, err := os.Stat(objects); err != nil {
@@ -172,7 +172,7 @@ func TestAMergeRemovesItsOwnObjectsAndNoOthers(t *testing.T) {
 	// the same directory, as the collection beside this one reads it.
 	other := &gitClone{dir: dir, guard: &gitGuard{limit: DefaultMemoryCap}}
 	run = other.merge(ctx, nil, "--write-tree", "--no-messages", "--name-only", "-z", base1, head20)
-	if _, gave := gitVerdict(run, base1); !gave {
+	if _, gave := gitVerdict(run); !gave {
 		t.Fatalf("the merge of the collection beside this one exited %d and gave no verdict: %s", run.code, run.stderr)
 	}
 	if _, err := os.Stat(objects); err != nil {
@@ -185,7 +185,7 @@ func TestAMergeRemovesItsOwnObjectsAndNoOthers(t *testing.T) {
 		t.Fatal(err)
 	}
 	run = clone.merge(ctx, nil, "--write-tree", "--no-messages", "--name-only", "-z", base2, head20)
-	if _, gave := gitVerdict(run, base2); !gave {
+	if _, gave := gitVerdict(run); !gave {
 		t.Fatalf("the last merge exited %d and gave no verdict: %s", run.code, run.stderr)
 	}
 	if _, err := os.Stat(parent); !errors.Is(err, fs.ErrNotExist) {

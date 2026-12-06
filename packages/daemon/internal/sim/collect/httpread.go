@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/backoff"
@@ -63,6 +65,15 @@ func waitOf(cfg Config) func(context.Context, time.Duration) error {
 		return cfg.Wait
 	}
 	return backoff.Sleep
+}
+
+// stderrOf is where the collection tells what it does beside reading: the writer the
+// configuration gave, and os.Stderr where it gave none.
+func stderrOf(cfg Config) io.Writer {
+	if cfg.Stderr != nil {
+		return cfg.Stderr
+	}
+	return os.Stderr
 }
 
 // trimBody is the start of what a server said, for a refusal's message: a body no longer than

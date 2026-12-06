@@ -13,13 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 )
 
-// CollectVerdictsDir holds the file a collection appends git's verdict of each pair of commits it
-// merges to (CollectVerdictsDir/<owner>__<repo>.jsonl), the lines of one batch of merges at a
+// collectVerdictsDir holds the file a collection appends git's verdict of each pair of commits it
+// merges to (collectVerdictsDir/<owner>__<repo>.jsonl), the lines of one batch of merges at a
 // time, so that a collection of a window overlapping this one takes those verdicts while this one
 // still runs (Config.VerdictsFrom). It is no input of the window — the manifest names it nowhere
 // and the window's reader does not read it — and a collection that finishes removes it, as it
 // removes its other records.
-const CollectVerdictsDir = "collect-verdicts"
+const collectVerdictsDir = "collect-verdicts"
 
 // verdictLine is one verdict as a line of that file: the two commits in the order they were
 // merged, git's verdict of merging them, and in how many paths it conflicts.
@@ -40,11 +40,13 @@ type verdictShare struct {
 }
 
 // sharedVerdicts is one file of another collection's directory this one takes verdicts of a
-// repository from: where it is, how many bytes of it this collection has read, how a line of it
-// holds its verdicts, and whether a failure to read it has been told, after which it is left.
+// repository from: where it is, how many bytes of it this collection has read and the file they
+// were read of, how a line of it holds its verdicts, and whether a failure to read it has been
+// told, after which it is left.
 type sharedVerdicts struct {
 	path string
 	at   int64
+	of   os.FileInfo
 	kind sharedKind
 	left bool
 }
@@ -73,7 +75,7 @@ func (c *collection) shareVerdicts(name string) {
 	file := raw.RepoDir(name) + ".jsonl"
 	share := verdictShare{}
 	if c.out != "" {
-		share.record = rawPath(CollectVerdictsDir, file)
+		share.record = rawPath(collectVerdictsDir, file)
 	}
 	for _, dir := range c.cfg.VerdictsFrom {
 		for _, from := range []struct {
@@ -83,10 +85,10 @@ func (c *collection) shareVerdicts(name string) {
 			// The files a collection that finished leaves, and the records one still running
 			// writes the same lines into as it makes them.
 			{name: rawPath(raw.RawGitDir, file), kind: sharedGitFile},
-			{name: rawPath(CollectGitDir, file), kind: sharedGitFile},
+			{name: rawPath(collectGitDir, file), kind: sharedGitFile},
 			{name: rawPath(raw.RawGitPairsDir, file), kind: sharedPairsFile},
-			{name: rawPath(CollectGitPairsDir, file), kind: sharedPairsFile},
-			{name: rawPath(CollectVerdictsDir, file), kind: sharedVerdictsFile},
+			{name: rawPath(collectGitPairsDir, file), kind: sharedPairsFile},
+			{name: rawPath(collectVerdictsDir, file), kind: sharedVerdictsFile},
 		} {
 			share.files = append(share.files, &sharedVerdicts{
 				path: filepath.Join(dir, filepath.FromSlash(from.name)), kind: from.kind,
@@ -94,18 +96,18 @@ func (c *collection) shareVerdicts(name string) {
 		}
 	}
 	c.shared = share
-	c.takeRecorded(rawPath(CollectVerdictsDir, file))
+	c.takeRecorded(rawPath(collectVerdictsDir, file))
 	c.takeVerdicts()
 }
 
 // takeRecorded takes the verdicts of the record name of the directory this collection reads,
-// which the run it carries on merged and recorded as it made them (CollectVerdictsDir): the
+// which the run it carries on merged and recorded as it made them (collectVerdictsDir): the
 // blocks of a repository's git file hold the verdicts of the pull requests that run reached,
 // and this record holds those of every batch after them as well, which the stop cut off from
 // the block they belong to. A collection that is no resume writes into a directory that holds
 // no such record.
 func (c *collection) takeRecorded(name string) {
-	if !c.resumes() || c.in() == "" {
+	if !c.resumes() {
 		return
 	}
 	own := &sharedVerdicts{path: filepath.Join(c.in(), filepath.FromSlash(name)), kind: sharedVerdictsFile}
@@ -135,7 +137,9 @@ func (c *collection) takeVerdicts() {
 // read puts the verdicts of the whole lines the file has gained since the last read into memo.
 // The line a writer is in the middle of is left for the read that follows, which begins at it,
 // and a file the collection that writes it has not reached, or has removed as it finished, holds
-// nothing for this one.
+// nothing for this one. A file that is not the one read last — written anew under its name — or
+// that is shorter than what was read of it — cut back as a resume cuts its records — is read
+// from its start again: the place read to is no place of it.
 func (f *sharedVerdicts) read(memo map[commitPair]mergeVerdict) error {
 	handle, err := os.Open(f.path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -145,6 +149,14 @@ func (f *sharedVerdicts) read(memo map[commitPair]mergeVerdict) error {
 		return err
 	}
 	defer handle.Close()
+	info, err := handle.Stat()
+	if err != nil {
+		return err
+	}
+	if (f.of != nil && !os.SameFile(f.of, info)) || info.Size() < f.at {
+		f.at = 0
+	}
+	f.of = info
 	if _, err := handle.Seek(f.at, io.SeekStart); err != nil {
 		return err
 	}

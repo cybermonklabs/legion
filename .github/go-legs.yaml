@@ -34,6 +34,8 @@
 # daemon-go-race jobs 139278625746, 139299288812, 139321421627, 139337574008); a package with none
 # ran under a second or has no test. internal/ghroute had run in no merge group when it was listed,
 # so its time is one pull-request run's, 45683245721 (daemon-go job 139449902589).
+# internal/sim/collect and cmd/legion-sim had run in no merge group when they were timed, so their
+# times are one pull-request run's, 47553389996 (daemon-go job 145781875526).
 # internal/testenvoy had run in no merge group when it was listed, so its time is one pull-request
 # run's, 46655994905 (daemon-go job 142675319216), which printed
 # `ok github.com/sjawhar/legion/daemon/internal/testenvoy 7.603s`.
@@ -63,9 +65,9 @@ packages/daemon:
       - internal/leakguard                      # 54 s
       - internal/record                         # 25 s
       - internal/repocache                      # 20 s
-      - cmd/legion-sim
+      - internal/sim/collect                    # 9 s
+      - cmd/legion-sim                          # 3 s
       - internal/sim
-      - internal/sim/collect
       - internal/sim/fit
       - internal/sim/raw
       - internal/sim/queue

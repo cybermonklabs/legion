@@ -59,7 +59,8 @@ func TestACommitTwoBranchWalksShareIsReadOnce(t *testing.T) {
 	}
 }
 
-// writtenMerges is the merges the collector wrote of the repository.
+// writtenMerges is the merges the collector wrote of the repository, by branch, each branch's in
+// the order the file holds them.
 func writtenMerges(t *testing.T, dir, repo string) []raw.RawMerge {
 	t.Helper()
 	var merges []raw.RawMerge
@@ -70,6 +71,6 @@ func writtenMerges(t *testing.T, dir, repo string) []raw.RawMerge {
 		}
 		merges = append(merges, merge)
 	}
-	slices.SortFunc(merges, func(a, b raw.RawMerge) int { return strings.Compare(a.Branch, b.Branch) })
+	slices.SortStableFunc(merges, func(a, b raw.RawMerge) int { return strings.Compare(a.Branch, b.Branch) })
 	return merges
 }

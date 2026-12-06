@@ -18,9 +18,10 @@ import (
 // window, where each system is read from, the files and clones an operator gathered, and what
 // the raw directory records beside its inputs. Both commands take the same flags, since
 // git-wants reads the same window to say what the clones given do not answer; both take
-// --merges besides, which merges the git phase makes and git-wants names, and git-wants --raw,
-// the raw directory it reads and never writes, and --merges-left, what the git phase of that
-// directory has left to merge.
+// --merges besides, which merges the git phase makes and git-wants names; collect takes
+// --resume, which carries on the raw directory it writes; and git-wants takes --raw, the raw
+// directory it reads and never writes, and --merges-left, what the git phase of that directory
+// has left to merge.
 type collectFlags struct {
 	project       string
 	from, to      string
@@ -99,14 +100,6 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 		"a part of the window, as <start>,<release>,<commit>,<rule> (repeatable)")
 	set.StringVar(&f.collector, "collector", "", "the commit of the repository the collection runs from")
 	set.StringVar(&f.out, "out", "", "the raw directory to write, which must be missing or empty unless --resume")
-	set.BoolVar(&f.resume, "resume", false,
-		"carry on the collection --out holds, finished or not: every file of it that is whole is reused, and "+
-			"the answers of its walk of the base branches and the blocks of each repository's git readings and pair "+
-			"verdicts with them, and no request is sent and no merge made again for what one of them holds. What git "+
-			"failed to give, each merge a collection run with --merges none or a smaller --merges cap left, each "+
-			"commit the clone did not hold and holds now, and each repository a clone is given for now, is read "+
-			"again. The --collector of the run that stopped may differ, and a clone may be added; every other flag "+
-			"it was run with must be the same")
 }
 
 // config is the collection the flags name. It refuses a flag no collection can run with, and
@@ -281,6 +274,14 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 		},
 	}
 	flags.bind(cmd)
+	cmd.Flags().BoolVar(&flags.resume, "resume", false,
+		"carry on the collection --out holds, finished or not: every file of it that is whole is reused, and "+
+			"the answers of its walk of the base branches and the blocks of each repository's git readings and pair "+
+			"verdicts with them, and no request is sent and no merge made again for what one of them holds; the "+
+			"merge queue's settings of each base branch are read again. What git failed to give, each merge a "+
+			"collection run with --merges none or a smaller --merges cap left, each commit the clone did not hold "+
+			"and holds now, and each repository a clone is given for now, is read again. The --collector of the run "+
+			"that stopped may differ, and a clone may be added; every other flag it was run with must be the same")
 	cmd.Flags().StringVar(&flags.merges, "merges", collect.MergesAll,
 		"which merges the git phase makes: all of them; none, under which each head a run reads the merge "+
 			"state at is read with the paths it changes, its merge base and its tip, and every merge left is an "+
@@ -309,9 +310,6 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"writes nothing anywhere, and takes no --out.",
 		Args: noArguments,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if flags.resume {
-				return usageError{errors.New("--resume is no flag of git-wants, which writes no raw directory")}
-			}
 			cfg, err := flags.config(false)
 			if err != nil {
 				return err

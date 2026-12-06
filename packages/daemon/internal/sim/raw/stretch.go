@@ -102,14 +102,6 @@ func mergedForward(iss *window.Issue, open, end time.Time) bool {
 	})
 }
 
-// The words the reader writes a built read's answer with, which are GitHub's own: a stretch
-// that ended in a conflict is a head GitHub could not merge, and every other stretch ended on
-// a head it could.
-const (
-	mergeableConflicting = "CONFLICTING"
-	mergeableMergeable   = "MERGEABLE"
-)
-
 // buildStretchReads gives a window whose log holds no read of a pull request's merge state one
 // read at the end of each stretch of each issue's recorded work (StretchEnds): the pull request
 // the issue's work stood on there, the head it stood on at that moment and the commit its base
@@ -132,9 +124,9 @@ func buildStretchReads(w *window.Window) {
 			if pull == nil {
 				continue
 			}
-			answer := mergeableMergeable
+			answer := window.MergeableMergeable
 			if end.Conflict {
-				answer = mergeableConflicting
+				answer = window.MergeableConflicting
 			}
 			iss.Timeline.MergeStateReads = append(iss.Timeline.MergeStateReads, window.MergeStateRead{
 				At: end.Move.At, Repo: iss.Repo, PullRequest: pull.Number,

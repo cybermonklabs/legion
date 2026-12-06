@@ -12,8 +12,10 @@ import (
 // A hand-written window file reads as encoding/json reads it, however its JSON is spelled:
 // white space and members in any order, escaped strings, times in another zone or with a
 // fraction of a second, a member named in another case or given twice, nulls and empty lists,
-// path sets spaced out, and invalid UTF-8; and it is refused for a number with an exponent where
-// a whole number stands, for a member no field names, and for anything after the window.
+// path sets spaced out or holding a number of more digits than the fast reading reads, and
+// invalid UTF-8; and it is refused for a number with an exponent where a whole number stands,
+// for a member no field names, and for anything after the window. Each text the fast reading
+// leaves to json/v2 is read by json/v2, and each it reads it reads as json/v2 does.
 func TestAHandWrittenWindowFileReadsAsEncodingJSONReadsIt(t *testing.T) {
 	t.Parallel()
 	from, to := at(t, "2001-03-05T10:00:00Z"), at(t, "2001-03-05T12:00:00Z")
@@ -25,6 +27,8 @@ func TestAHandWrittenWindowFileReadsAsEncodingJSONReadsIt(t *testing.T) {
 		text    string
 		want    func() Window
 		refusal string
+		// fast says whether the fast reading reads the text itself (decodeWindow).
+		fast bool
 	}{
 		{
 			name: "spaced, out of order, with nulls, empty lists and spaced path sets",
@@ -45,6 +49,7 @@ func TestAHandWrittenWindowFileReadsAsEncodingJSONReadsIt(t *testing.T) {
 				w.PathSets = [][]int{{3, 5}, nil, {}}
 				return w
 			},
+			fast: true,
 		},
 		{
 			name: "escaped strings",
@@ -55,6 +60,7 @@ func TestAHandWrittenWindowFileReadsAsEncodingJSONReadsIt(t *testing.T) {
 				w.DefaultAssignee = "person-1 \"the first\"\n"
 				return w
 			},
+			fast: true,
 		},
 		{
 			name: "a member named in another case and a member given twice",
@@ -75,6 +81,17 @@ func TestAHandWrittenWindowFileReadsAsEncodingJSONReadsIt(t *testing.T) {
 			want: func() Window {
 				w := plain("ACME")
 				w.From = from.Add(250 * time.Millisecond)
+				return w
+			},
+			fast: true,
+		},
+		{
+			name: "a path set holding a number of more digits than the fast reading reads",
+			text: `{"format":2,"project":"ACME","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z",` +
+				`"tickInterval":"5m0s","pathSets":[[1000000000000000000,1]]}`,
+			want: func() Window {
+				w := plain("ACME")
+				w.PathSets = [][]int{{1000000000000000000, 1000000000000000001}}
 				return w
 			},
 		},
@@ -99,6 +116,9 @@ func TestAHandWrittenWindowFileReadsAsEncodingJSONReadsIt(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			if _, fast := decodeWindow([]byte(row.text)); fast != row.fast {
+				t.Errorf("the fast reading read the text itself: %v, want %v", fast, row.fast)
+			}
 			path := filepath.Join(t.TempDir(), "window.json")
 			if err := os.WriteFile(path, []byte(row.text), 0o644); err != nil {
 				t.Fatalf("write: %v", err)

@@ -300,7 +300,10 @@ func (d *rawDirData) readFile(name, file, want string) error {
 		return fmt.Errorf("read %s: %w", name, err)
 	}
 	defer handle.Close()
-	source := newRawSource(handle)
+	source, err := newRawSource(handle, true)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", name, err)
+	}
 	parsed := d.loadFile(name, source)
 	got := source.sum()
 	switch {
@@ -314,19 +317,32 @@ func (d *rawDirData) readFile(name, file, want string) error {
 	return nil
 }
 
-// rawSource is one input file of the raw directory as loadFile reads it: every byte it gives
-// passes through the file's own hasher once, so that the digest the manifest is checked
-// against is read from the one reading the parsing takes. It keeps the first error a read of
+// rawSource is one input file of the raw directory as loadFile reads it: where it is digested,
+// every byte it gives passes through the file's own hasher once, so that the digest the manifest
+// is checked against is read from the one reading the parsing takes. It keeps the file's size,
+// which a kind that parses the file whole reads it into at once, and the first error a read of
 // the file gave, which the caller reports as a read of the file rather than a parse of it.
 type rawSource struct {
 	read   io.Reader
+	size   int64
 	digest hash.Hash
 	err    error
 }
 
-func newRawSource(file io.Reader) *rawSource {
-	digest := sha256.New()
-	return &rawSource{read: io.TeeReader(file, digest), digest: digest}
+// newRawSource is the file as loadFile reads it, through a hasher where digested: a reader that
+// checks the file against the manifest's digest (readFile), and one that reads a directory whose
+// manifest is not written yet takes it as it stands (readWorkFile).
+func newRawSource(file *os.File, digested bool) (*rawSource, error) {
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	source := &rawSource{read: file, size: info.Size()}
+	if digested {
+		source.digest = sha256.New()
+		source.read = io.TeeReader(file, source.digest)
+	}
+	return source, nil
 }
 
 func (s *rawSource) Read(p []byte) (int, error) {
@@ -337,13 +353,17 @@ func (s *rawSource) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// whole is the rest of the file, which the kinds that parse one JSON value of their own read.
+// whole is the rest of the file, which the kinds that parse one JSON value of their own read,
+// into a buffer the file's size and the read that finds its end fit in.
 func (s *rawSource) whole() ([]byte, error) {
-	return io.ReadAll(s)
+	content := bytes.NewBuffer(make([]byte, 0, s.size+bytes.MinRead))
+	_, err := content.ReadFrom(s)
+	return content.Bytes(), err
 }
 
 // sum is the sha256 of the whole file, in lower-case hex: what is left of the file is read
-// through the hasher first, so that a parsing that stopped early still weighs every byte.
+// through the hasher first, so that a parsing that stopped early still weighs every byte. Only a
+// digested source has one.
 func (s *rawSource) sum() string {
 	_, _ = io.Copy(io.Discard, s)
 	return hex.EncodeToString(s.digest.Sum(nil))

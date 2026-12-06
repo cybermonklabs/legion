@@ -62,8 +62,9 @@ func TestLegionSimCollectResumeRefusesADirectoryOfAnotherWindow(t *testing.T) {
 	}
 }
 
-// `legion-sim collect git-wants --resume` is refused: git-wants writes no raw directory, so there
-// is nothing of an earlier collection for it to carry on.
+// `legion-sim collect git-wants --resume` is refused, and the command's help names no such flag:
+// git-wants writes no raw directory, so there is nothing of an earlier collection for it to
+// carry on.
 func TestLegionSimCollectGitWantsTakesNoResume(t *testing.T) {
 	t.Parallel()
 	binary := buildLegionSim(t)
@@ -71,5 +72,13 @@ func TestLegionSimCollectGitWantsTakesNoResume(t *testing.T) {
 	if code != 2 || !strings.Contains(out, "--resume") {
 		t.Errorf("`legion-sim collect git-wants --resume` exited %d saying\n%s\nwant 2 and a refusal naming --resume",
 			code, out)
+	}
+	// A line of the help's flags begins with the flag it lists; another flag's text may name
+	// --resume (--out's does).
+	help := runLegionSim(t, binary, "collect", "git-wants", "--help")
+	for line := range strings.Lines(help) {
+		if fields := strings.Fields(line); len(fields) > 0 && fields[0] == "--resume" {
+			t.Errorf("`legion-sim collect git-wants --help` lists --resume, which git-wants refuses:\n%s", help)
+		}
 	}
 }

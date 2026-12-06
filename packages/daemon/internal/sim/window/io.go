@@ -92,14 +92,20 @@ func (s deltaSet) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON reads the file's differences and sums them into the plain increasing indices in
 // the slice the numbers were decoded into, so the set is held once. A set spelled as
-// MarshalJSON writes it is read here (plainNumbers), and any other spelling by encoding/json.
+// MarshalJSON writes it is read and summed in one walk of its text (plainSet), and any other
+// spelling by encoding/json.
 func (s *deltaSet) UnmarshalJSON(data []byte) error {
 	if string(data) == "null" {
 		return nil
 	}
-	if numbers, plain := plainNumbers(data); plain {
-		*s = numbers
-	} else if err := json.Unmarshal(data, (*[]int)(s)); err != nil {
+	if len(data) > 2 && data[0] == '[' && data[len(data)-1] == ']' {
+		body := data[1 : len(data)-1]
+		if set, plain := plainSet(body, make([]int, 0, bytes.Count(body, []byte{','})+1)); plain {
+			*s = set
+			return nil
+		}
+	}
+	if err := json.Unmarshal(data, (*[]int)(s)); err != nil {
 		return err
 	}
 	indices := *s
@@ -107,41 +113,6 @@ func (s *deltaSet) UnmarshalJSON(data []byte) error {
 		indices[i] += indices[i-1]
 	}
 	return nil
-}
-
-// plainNumbers reads data as MarshalJSON spells a set that holds an index — whole numbers with
-// no leading zero between commas, in brackets, with no space — and says whether it was spelled
-// so. A number of more digits than every int holds, and an empty set, are left to
-// encoding/json too.
-func plainNumbers(data []byte) ([]int, bool) {
-	if len(data) < 3 || data[0] != '[' || data[len(data)-1] != ']' {
-		return nil, false
-	}
-	body := data[1 : len(data)-1]
-	numbers := make([]int, 0, bytes.Count(body, []byte{','})+1)
-	for at := 0; ; at++ {
-		negative := at < len(body) && body[at] == '-'
-		if negative {
-			at++
-		}
-		start, number := at, 0
-		for ; at < len(body) && body[at] >= '0' && body[at] <= '9'; at++ {
-			number = number*10 + int(body[at]-'0')
-		}
-		if digits := at - start; digits == 0 || digits > 18 || (digits > 1 && body[start] == '0') {
-			return nil, false
-		}
-		if negative {
-			number = -number
-		}
-		numbers = append(numbers, number)
-		if at == len(body) {
-			return numbers, true
-		}
-		if body[at] != ',' {
-			return nil, false
-		}
-	}
 }
 
 // deltaSets is a window's path sets for the file to write: each set's own array under the type
@@ -174,9 +145,10 @@ func plainSets(sets []deltaSet) [][]int {
 // temporary file in path's directory that is renamed into place. It returns the written file's
 // lower-case hex sha256 digest and size in bytes.
 //
-// The compressed bytes are written, hashed and counted as they are made, so that no copy of
-// the window's JSON or of the file is held, and each path set's differences are worked out as
-// that set is written, so no copy of the indices is held either.
+// The JSON goes into the compressor as it is made, and the compressed bytes are written, hashed
+// and counted as they are made, so that no copy of the window's JSON or of the file is held, and
+// each path set's differences are worked out as that set is written, so no copy of the indices
+// is held either.
 func Write(path string, w Window) (sha256Hex string, size int64, err error) {
 	w.Format = Format
 	asFile := fileWindow{Window: w, PathSets: deltaSets(w.PathSets)}
@@ -190,9 +162,13 @@ func Write(path string, w Window) (sha256Hex string, size int64, err error) {
 		}
 		// Deterministic gzip header: zero ModTime and empty Name so identical windows hash identically.
 		gz.Header = gzip.Header{OS: 255}
-		// Encode writes what Marshal gives and a newline after it, HTML escaped as Marshal
-		// escapes it: the bytes of the file are the same.
-		if err := json.NewEncoder(gz).Encode(asFile); err != nil {
+		// The text is what json.Encoder.Encode writes, under the options it encodes with, and the
+		// newline it ends the value with: the bytes of the file are the same.
+		if err := jsonv2.MarshalWrite(gz, asFile, json.DefaultOptionsV1()); err != nil {
+			_ = gz.Close()
+			return fmt.Errorf("window: encode %s: %w", path, err)
+		}
+		if _, err := gz.Write([]byte{'\n'}); err != nil {
 			_ = gz.Close()
 			return fmt.Errorf("window: encode %s: %w", path, err)
 		}

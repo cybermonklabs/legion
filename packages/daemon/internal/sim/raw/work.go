@@ -15,12 +15,14 @@ import (
 // holds: the issue each pull request is of, and the end of each stretch of each issue's
 // recorded work (StretchEnds), by the issue's key.
 //
-// Two readings take it, and both take it here, so that neither holds a reading the other
-// lacks: Build, from the directory it has read whole, and a collection, at the start of its
-// git phase, from the directory it has written so far (ReadWork). The collector merges with
-// the base commits the head standing at each of those ends, of the pull request this reading
-// gives the issue, and Build's reader builds that window's reads of a merge state at the very
-// same ends, of the very same pull requests.
+// Two readings take it, so that neither holds a reading the other lacks: a collection, at the
+// start of its git phase, from the directory it has written so far (ReadWork), and Build, from
+// the directory it has read whole, which takes the issue of each pull request from the same
+// reading (pullIssues) and the ends from the issues it builds of the same trace, whose moves and
+// segments are this reading's own (issueWork). The collector merges with the base commits the
+// head standing at each of those ends, of the pull request this reading gives the issue, and
+// Build's reader builds that window's reads of a merge state at the very same ends, of the very
+// same pull requests.
 type RecordedWork struct {
 	Issues map[PullKey]string
 	Ends   map[string][]StretchEnd
@@ -28,9 +30,13 @@ type RecordedWork struct {
 
 // ReadWork is the recorded work of the raw directory dir, read under the manifest the caller
 // holds it by: the daemon's log, each issue's Dispatch events and each pull request, read as
-// Build reads them, through the reader's own trace of them. A collection reads it when its
-// git phase starts, where those files stand whole on disk and nothing of the git phase is
-// written yet, and holds nothing of what it read beyond the answer.
+// Build reads them, through the reader's own trace of them. Two callers read it before the
+// directory's manifest names its files as they stand, where it holds one at all: a collection,
+// when its git phase starts, of the directory it writes, where those files stand whole on disk
+// and nothing of the git phase is written yet; and GitWants (collect.GitWants), of the raw
+// directory of a collection of the window it is given, which it reads and does not own, and
+// which that collection may still be writing. It holds nothing of what it read beyond the
+// answer.
 //
 // It refuses a part of the window that no `legion daemon started` line of the log stands at,
 // as Build refuses such a directory: a reading that cannot place the window's parts stands
@@ -55,18 +61,10 @@ func ReadWork(dir string, manifest RawManifest) (RecordedWork, error) {
 }
 
 // recordedWork is what the trace of a record makes of the work: the issue each pull request is
-// of, and the stretch ends of each issue's recorded work.
-//
-// Only the window's project's issues claim a pull request: one that another project's issue
-// links is that project's, and the window records it as such (window's PullRequest). An issue
-// claims the pull request its Dispatch events link in a repository, the one each read of its
-// merge state names, and the one each move of a pull request brings to it, which takes the
-// pull request away where it moves to an issue outside the project; and a pull request none of
-// those names is the issue's whose branch its head stands on.
+// of (pullIssues), and the stretch ends of each issue's recorded work.
 func recordedWork(project string, trace *traceResult, renames repoRenames, heads map[PullKey]string) RecordedWork {
-	work := RecordedWork{Issues: make(map[PullKey]string), Ends: make(map[string][]StretchEnd)}
-	for _, key := range slices.Sorted(maps.Keys(trace.issues)) {
-		iss := trace.issues[key]
+	work := RecordedWork{Issues: pullIssues(project, trace, renames, heads), Ends: make(map[string][]StretchEnd)}
+	for key, iss := range trace.issues {
 		if !iss.inWindow() {
 			continue
 		}
@@ -76,15 +74,31 @@ func recordedWork(project string, trace *traceResult, renames repoRenames, heads
 		if ends := StretchEnds(of); len(ends) > 0 {
 			work.Ends[key] = ends
 		}
-		if iss.project != project {
+	}
+	return work
+}
+
+// pullIssues is the issue each pull request is of, as the trace of a record gives it.
+//
+// Only the window's project's issues claim a pull request: one that another project's issue
+// links is that project's, and the window records it as such (window's PullRequest). An issue
+// claims the pull request its Dispatch events link in a repository, the one each read of its
+// merge state names, and the one each move of a pull request brings to it, which takes the
+// pull request away where it moves to an issue outside the project; and a pull request none of
+// those names is the issue's whose branch its head stands on.
+func pullIssues(project string, trace *traceResult, renames repoRenames, heads map[PullKey]string) map[PullKey]string {
+	issues := make(map[PullKey]string)
+	for _, key := range slices.Sorted(maps.Keys(trace.issues)) {
+		iss := trace.issues[key]
+		if !iss.inWindow() || iss.project != project {
 			continue
 		}
 		for repo, number := range iss.linkedPullRequests {
-			work.Issues[PullKey{Repo: renames.key(repo), Number: number}] = key
+			issues[PullKey{Repo: renames.key(repo), Number: number}] = key
 		}
 		for _, read := range iss.mergeStateReads {
 			if read.Repo != "" && read.PullRequest > 0 {
-				work.Issues[PullKey{Repo: strings.ToLower(read.Repo), Number: read.PullRequest}] = key
+				issues[PullKey{Repo: strings.ToLower(read.Repo), Number: read.PullRequest}] = key
 			}
 		}
 		for _, attr := range iss.attributions {
@@ -93,22 +107,22 @@ func recordedWork(project string, trace *traceResult, renames repoRenames, heads
 			}
 			moved := PullKey{Repo: renames.key(attr.Repo), Number: attr.Number}
 			if to, held := trace.issues[attr.To]; held && to.project == project {
-				work.Issues[moved] = attr.To
+				issues[moved] = attr.To
 			} else {
-				delete(work.Issues, moved)
+				delete(issues, moved)
 			}
 		}
 	}
 	for pull, ref := range heads {
 		candidate, named := strings.CutPrefix(ref, "legion/")
-		if _, held := work.Issues[pull]; held || !named {
+		if _, held := issues[pull]; held || !named {
 			continue
 		}
 		if iss, held := trace.issues[candidate]; held && iss.project == project {
-			work.Issues[pull] = candidate
+			issues[pull] = candidate
 		}
 	}
-	return work
+	return issues
 }
 
 // headRefs is the branch the head of each pull request the directory holds stands on, by the
@@ -124,9 +138,11 @@ func headRefs(data *rawDirData) map[PullKey]string {
 }
 
 // readWorkDir reads from dir the files the recorded work rests on, as readRawDir reads them:
-// the daemon's log, each issue's Dispatch events and each pull request. It checks no digest,
-// since the manifest that gives them is the last file a collection writes and the files are
-// this one's own.
+// the daemon's log, each issue's Dispatch events and each pull request. It checks no digest: a
+// collection writes the manifest that gives them last, so the directory either caller reads
+// (ReadWork) holds none of its files as they stand — none at all while a collection writes it,
+// or a finished collection's, which a resume carrying the directory on writes again — and each
+// file under its own name is one a collection renamed into place whole.
 func readWorkDir(dir string) (*rawDirData, error) {
 	present, err := listRawInputFiles(dir)
 	if err != nil {
@@ -168,7 +184,10 @@ func (d *rawDirData) readWorkFile(name, file string) error {
 		return fmt.Errorf("read %s: %w", name, err)
 	}
 	defer handle.Close()
-	source := newRawSource(handle)
+	source, err := newRawSource(handle, false)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", name, err)
+	}
 	parsed := d.loadFile(name, source)
 	switch {
 	case source.err != nil:

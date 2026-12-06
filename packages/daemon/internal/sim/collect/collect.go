@@ -20,7 +20,6 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -127,11 +126,12 @@ type Config struct {
 	// unless Resume is set.
 	Out string
 	// Resume carries on the collection the output directory holds: every file of it that is
-	// whole is reused, and no request is sent for what one of them holds (resume.go). A
-	// collection that finished is carried on too, and reads again what git failed to give,
-	// each merge a collection that made none left or a smaller cap than this one's left
-	// (Merges), each repository a clone is given for now and each commit a clone holds now that
-	// none held then; a directory whose marker is another collection's is refused.
+	// whole is reused, and no request is sent for what one of them holds (resume.go); the queue
+	// settings of each base branch, which no read of git rests on, are read again. A collection
+	// that finished is carried on too, and reads again what git failed to give, each merge a
+	// collection that made none left or a smaller cap than this one's left (Merges), each
+	// repository a clone is given for now and each commit a clone holds now that none held
+	// then; a directory whose marker is another collection's is refused.
 	Resume bool
 	// Raw is the raw directory of a collection of this window that GitWants reads and never
 	// writes: it takes from it every file that collection wrote whole, so it sends no request
@@ -246,6 +246,12 @@ func Collect(ctx context.Context, cfg Config) (Collected, error) {
 	if err := c.read(ctx); err != nil {
 		return Collected{}, err
 	}
+	// Every input but the git phase's is read by now: a file the collection before this one
+	// left that this one has not taken is refused before the hours of that phase rather than
+	// after them.
+	if err := c.refuseLeftBehind(func(name string) bool { return !gitFile(name) }); err != nil {
+		return Collected{}, err
+	}
 	if err := c.readGit(ctx); err != nil {
 		return Collected{}, err
 	}
@@ -316,8 +322,10 @@ type collection struct {
 	// read, as its manifest names them, which a resume of such a directory carries into the
 	// manifest it writes: the reads this collection does not make again are the ones whose
 	// answers it holds whole, and some of those inputs are a walk's, whose own answers went with
-	// the collection that finished (readFinished).
+	// the collection that finished (readFinished). retried is each of those inputs, by its kind
+	// and subject, whose read this collection sent itself, which stands no more (tried).
 	unreadBefore []window.UnreadableInput
+	retried      map[inputKey]bool
 	// renames is the canonical name of each repository GitHub renamed, by the name an input of
 	// the window gives it, and renamed is each of those renames as the manifest records it.
 	renames map[string]string
@@ -328,7 +336,7 @@ type collection struct {
 	// once (gitread.go). shared is how the repository whose git phase runs now takes those
 	// verdicts and records its own (verdicts.go). The git phase runs one command at a time, so
 	// neither map is read under the lock. walked is each answer of the walk of a base branch
-	// that collection kept (CollectWalkFile), by repository, which a resume replays before it
+	// that collection kept (collectWalkFile), by repository, which a resume replays before it
 	// walks that repository's branches and then holds no more. collectors is each collector
 	// commit that wrote part of the output directory, in order, which a resume of a directory
 	// another collector wrote carries on with this one's own.
@@ -517,7 +525,14 @@ func (c *collection) put(name string, content []byte) error {
 // putLines writes one input file of the raw directory from its lines, each on a line of its own
 // where lines says so, hashing as it writes, and records its sha256 in the manifest.
 func (c *collection) putLines(name string, elements []json.RawMessage, lines bool) error {
-	out, err := c.open(name)
+	total := 0
+	for _, element := range elements {
+		total += len(element)
+	}
+	if lines {
+		total += len(elements)
+	}
+	out, err := c.open(name, min(total, rawFileBuffer))
 	if err != nil {
 		return err
 	}
@@ -533,6 +548,9 @@ func (c *collection) putLines(name string, elements []json.RawMessage, lines boo
 	}
 	return out.close(err)
 }
+
+// rawFileBuffer is the most of a file of the raw directory written through its buffer at once.
+const rawFileBuffer = 1 << 20
 
 // newline ends each line of a file the collection writes line by line.
 var newline = []byte("\n")
@@ -551,8 +569,10 @@ type rawFile struct {
 	digest hash.Hash
 }
 
-// open claims the name and opens the file its lines are written to.
-func (c *collection) open(name string) (*rawFile, error) {
+// open claims the name and opens the file its lines are written to, through a buffer of buffer
+// bytes: the size of the whole file where the caller holds it, and rawFileBuffer for a file
+// written as it is made.
+func (c *collection) open(name string, buffer int) (*rawFile, error) {
 	if c.out == "" {
 		return &rawFile{c: c, name: name}, nil
 	}
@@ -569,7 +589,7 @@ func (c *collection) open(name string) (*rawFile, error) {
 	}
 	return &rawFile{
 		c: c, name: name, part: handle.Name(), handle: handle,
-		out: bufio.NewWriterSize(handle, 1<<20), digest: sha256.New(),
+		out: bufio.NewWriterSize(handle, buffer), digest: sha256.New(),
 	}, nil
 }
 
@@ -642,13 +662,31 @@ func (c *collection) cannotRead(kind, subject, reason, detail string) {
 	c.unread = append(c.unread, window.UnreadableInput{Kind: kind, Subject: subject, Reason: reason, Detail: detail})
 }
 
+// tried records that this collection sent the read of the input of kind and subject itself:
+// the entry of it the collection that finished before this one left (unreadBefore) is that
+// collection's reading, which stands no more, and where this read fails too it names its own.
+func (c *collection) tried(kind, subject string) {
+	if len(c.unreadBefore) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.retried == nil {
+		c.retried = map[inputKey]bool{}
+	}
+	c.retried[inputKey{kind: kind, subject: subject}] = true
+}
+
+// inputKey is an input of the window as an entry of the inputs it lacks names it.
+type inputKey struct{ kind, subject string }
+
 // unreadInputs is each input the window lacks: those this collection could not read, and those
-// the collection that finished before it named that this one did not meet again, since it read
+// the collection that finished before it named that this one did not read again, since it read
 // no file it holds whole (readFinished).
 func (c *collection) unreadInputs() []window.UnreadableInput {
 	inputs := slices.Clone(c.unread)
 	for _, input := range c.unreadBefore {
-		if !slices.Contains(inputs, input) {
+		if !c.retried[inputKey{kind: input.Kind, subject: input.Subject}] && !slices.Contains(inputs, input) {
 			inputs = append(inputs, input)
 		}
 	}
@@ -658,7 +696,7 @@ func (c *collection) unreadInputs() []window.UnreadableInput {
 // manifest is the configuration the collection reads the window under, as the raw directory's
 // manifest holds it: the window's span and reach, the project, the parts, the settings the
 // caller gave and each repository whose rename it followed. The readings of the record a
-// collection makes of its own inputs take it, the reader's own trace among them (readWork).
+// collection makes of its own inputs take it, the reader's own trace among them (raw.ReadWork).
 func (c *collection) manifest() raw.RawManifest {
 	return raw.RawManifest{
 		Format:          raw.RawFormat,
@@ -687,10 +725,8 @@ func (c *collection) writeManifest() error {
 	if c.out == "" {
 		return nil
 	}
-	if stale := c.leftBehind(); len(stale) > 0 {
-		return fmt.Errorf("collect: the collection resumed in %s wrote %d of its files and read none of %s, which it "+
-			"holds: the window's inputs name them no more. Remove them and resume again, or collect the window into an "+
-			"empty directory", c.out, len(c.files), strings.Join(stale, ", "))
+	if err := c.refuseLeftBehind(func(string) bool { return true }); err != nil {
+		return err
 	}
 	manifest := c.manifest()
 	manifest.MissingAncestors = c.ancestors

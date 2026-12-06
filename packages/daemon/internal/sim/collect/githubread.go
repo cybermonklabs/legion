@@ -11,7 +11,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -110,13 +109,9 @@ func newGitHubReader(cfg Config, reads *int, mu *sync.Mutex) (*githubReader, err
 		return nil, fmt.Errorf("collect: the GitHub rate %v is no number of requests a second from one an hour up, nor 0 for no pacing",
 			cfg.Rate)
 	}
-	stderr := cfg.Stderr
-	if stderr == nil {
-		stderr = os.Stderr
-	}
 	return &githubReader{
 		api: api, tokens: maps.Clone(cfg.GitHubTokens), client: &http.Client{Timeout: time.Minute}, wait: waitOf(cfg),
-		stderr: stderr, now: cfg.Now, reserve: cfg.Reserve, rate: cfg.Rate, share: &githubShare{}, reads: reads, mu: mu,
+		stderr: stderrOf(cfg), now: cfg.Now, reserve: cfg.Reserve, rate: cfg.Rate, share: &githubShare{}, reads: reads, mu: mu,
 	}, nil
 }
 
@@ -159,7 +154,7 @@ func (r *githubReader) hold(ctx context.Context, page *url.URL) error {
 		fmt.Fprintf(r.stderr, "collect: GitHub's quota left %s of its %s requests, at or below the reserve of %d this collection "+
 			"leaves the daemon and the other roles that share it; waiting %s, until %s, before GET %s\n",
 			remaining, cmp.Or(limit, "?"), r.reserve, wait.Round(time.Second), stamp(until), page.Redacted())
-		if err := r.waitFor(ctx, wait); err != nil {
+		if err := r.wait(ctx, wait); err != nil {
 			return err
 		}
 		r.release(until)
@@ -178,12 +173,7 @@ func (r *githubReader) hold(ctx context.Context, page *url.URL) error {
 	if !slot.After(now) {
 		return nil
 	}
-	return r.waitFor(ctx, slot.Sub(now))
-}
-
-// waitFor waits d as the configuration says, on a timer where it says nothing (waitOf).
-func (r *githubReader) waitFor(ctx context.Context, d time.Duration) error {
-	return r.wait(ctx, d)
+	return r.wait(ctx, slot.Sub(now))
 }
 
 // release ends the reserve's hold where it ends by until: the reader waited for it otherwise, as
@@ -273,7 +263,7 @@ func (r *githubReader) read(ctx context.Context, owner string, page *url.URL) (j
 		}
 		fmt.Fprintf(r.stderr, "collect: GitHub's rate limit refused GET %s (%v); waiting %s, until %s, wait %d of at most %d "+
 			"for this read\n", page.Redacted(), err, wait.Round(time.Second), stamp(now.Add(wait)), waited+1, rateLimitWaits)
-		if err := r.waitFor(ctx, wait); err != nil {
+		if err := r.wait(ctx, wait); err != nil {
 			return nil, "", err
 		}
 		// The wait for the rate limit's reset is the reserve's wait too, which is not made twice.
@@ -502,6 +492,7 @@ func (c *collection) chooseRepositories(ctx context.Context) error {
 // have, which the collection reads nothing more of and the window lists among the inputs it
 // lacks.
 func (c *collection) resolveName(ctx context.Context, repo string) (canonical string, read bool, err error) {
+	c.tried("repository", repo)
 	body, _, err := c.github.read(ctx, ownerOf(repo), c.repository(repo))
 	switch {
 	case errors.Is(err, errNotFound):
@@ -514,6 +505,7 @@ func (c *collection) resolveName(ctx context.Context, repo string) (canonical st
 	if err != nil {
 		return "", false, fmt.Errorf("collect: the repository %s: %w", repo, err)
 	}
+	c.tried("repository", canonical)
 	if _, held := c.github.tokenFor(ownerOf(canonical)); !held {
 		c.cannotRead("repository", canonical, ReasonNoToken, fmt.Sprintf("no GitHub token of %s was given", ownerOf(canonical)))
 		return "", false, nil
@@ -699,6 +691,7 @@ func (c *collection) readPullRequests(ctx context.Context, r *repoReads) error {
 			return err
 		}
 		if !reused {
+			c.tried("timeline", fmt.Sprintf("%s#%d", r.name, number))
 			pages, err = c.github.pages(ctx, r.owner, c.timelineURL(r.name, number))
 			if errors.Is(err, errNotFound) {
 				c.cannotRead("timeline", fmt.Sprintf("%s#%d", r.name, number), "http-404", "GitHub has no timeline of it")
@@ -761,6 +754,7 @@ func (c *collection) readPull(ctx context.Context, r *repoReads, number int) (js
 		}
 		return nil, true, nil
 	}
+	c.tried("pull-request", subject)
 	body, _, err := c.github.read(ctx, r.owner, c.repository(r.name).JoinPath("pulls", strconv.Itoa(number)))
 	var refusal *serverRefusal
 	switch {
@@ -895,6 +889,7 @@ func (c *collection) walkOf(ctx context.Context, r *repoReads, branch string) ([
 		"per_page": {strconv.Itoa(pageSize)},
 	}.Encode()
 	lacked := c.unreadCount()
+	c.tried("commits", r.name+":"+branch)
 	pages, err := c.github.pages(ctx, r.owner, first)
 	if errors.Is(err, errNotFound) {
 		c.cannotRead("commits", r.name+":"+branch, "http-404", "GitHub has no such branch")
@@ -953,6 +948,7 @@ func (c *collection) mergeEvent(ctx context.Context, r *repoReads, branch string
 		listing := c.repository(r.name).JoinPath("commits", commit.SHA, "pulls")
 		listing.RawQuery = url.Values{"per_page": {strconv.Itoa(pageSize)}}.Encode()
 		lacked := c.unreadCount()
+		c.tried("commit-pulls", r.name+":"+commit.SHA)
 		pages, err := c.github.pages(ctx, r.owner, listing)
 		switch {
 		case errors.Is(err, errNotFound):
@@ -1029,9 +1025,14 @@ func (c *collection) walkPull(ctx context.Context, r *repoReads, number int) (ra
 // readSettings reads the merge queue's settings of each base branch: the rules that apply to the
 // branch, the ruleset they come from, and that ruleset's history, which GitHub refuses with every
 // credential a collection holds. The refusal is written whole, as an HTTP client receives it, so
-// the window names the settings it took and why.
+// the window names the settings it took and why. A command that writes no raw directory
+// (GitWants) reads none of them: no reading of git rests on them.
 func (c *collection) readSettings(ctx context.Context, r *repoReads) error {
+	if c.out == "" {
+		return nil
+	}
 	for _, branch := range r.branches {
+		c.tried("branch-rules", r.name+":"+branch)
 		body, _, err := c.github.read(ctx, r.owner, c.repository(r.name).JoinPath("rules", "branches", branch))
 		if errors.Is(err, errNotFound) {
 			c.cannotRead("branch-rules", r.name+":"+branch, "http-404", "GitHub has no rules of the branch")
@@ -1049,6 +1050,7 @@ func (c *collection) readSettings(ctx context.Context, r *repoReads) error {
 		}
 		set := raw.RawRuleset{ReadAt: c.github.clock().UTC(), BranchRules: body}
 		ruleset := strconv.FormatInt(queue.RulesetID, 10)
+		c.tried("ruleset", r.name+":"+ruleset)
 		if body, _, err := c.github.read(ctx, r.owner, c.repository(r.name).JoinPath("rulesets", ruleset)); err == nil {
 			set.Ruleset = body
 		} else if !errors.Is(err, errNotFound) {

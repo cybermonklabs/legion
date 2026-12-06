@@ -230,7 +230,7 @@ func TestGitWantsNamesTheMergesTheGitPhaseHasLeft(t *testing.T) {
 	if _, err := Collect(ctx, cfg); err == nil {
 		t.Fatal("the collection the stop ended returned no error")
 	}
-	took := mergesOf(gitLines(t, filepath.Join(stopped, CollectGitDir, "acme__repo-1.jsonl")))
+	took := mergesOf(gitLines(t, filepath.Join(stopped, collectGitDir, "acme__repo-1.jsonl")))
 	if len(took) == 0 {
 		t.Fatal("the blocks the record holds record no merge, so this test proves nothing of the merges left out")
 	}
@@ -324,7 +324,7 @@ func TestGitWantsWritesNothingOfItsOwn(t *testing.T) {
 	// The record of a git phase that stopped in the raw directory git-wants reads: the git
 	// file of the collection with no clone, whose every block a collection given a clone now
 	// reads again.
-	record := filepath.Join(ready.base, CollectGitDir, "acme__repo-1.jsonl")
+	record := filepath.Join(ready.base, collectGitDir, "acme__repo-1.jsonl")
 	if err := os.MkdirAll(filepath.Dir(record), 0o755); err != nil {
 		t.Fatal(err)
 	}

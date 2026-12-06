@@ -177,9 +177,18 @@ type fixture struct {
 	// of its chain touching it, which is what a cap on each head's merges chooses among.
 	longChain bool
 	later     []string
+	// approved77, where set, gives #77, the queue's entry of no issue of the window, the head
+	// #10's head was pushed under (head11), which the clone holds, and a review that approved it
+	// inside the window: its stretch overlaps #10's and #20's, and its head changes the file
+	// theirs change, so the repository holds three pairs of pull requests, of three pairs of
+	// heads, whose verdicts git gives.
+	approved77 bool
 	// refuseAt, where above zero, is the request of the fake GitHub past which it refuses every
 	// read, as a deployment's broker refuses the reads of a collection whose grant has ended.
 	refuseAt int
+	// rulesetRefused, where set, has the fake GitHub refuse the read of the merge queue's
+	// ruleset, as GitHub refuses a read the token's App holds no permission of.
+	rulesetRefused bool
 	// gitArgv is every git command line the collector ran, which its seam records.
 	gitArgv [][]string
 	mu      sync.Mutex
@@ -263,6 +272,14 @@ func newFixtureBlocked(t *testing.T, out string) *fixture {
 func newFixtureOfALongChain(t *testing.T, out string) *fixture {
 	t.Helper()
 	f := &fixture{longChain: true}
+	return f.build(t, out)
+}
+
+// newFixtureOfThreePairs is newFixture whose #77 stands on a head the clone holds, approved
+// inside the window (fixture.approved77): the repository's pairs file holds three verdicts.
+func newFixtureOfThreePairs(t *testing.T, out string) *fixture {
+	t.Helper()
+	f := &fixture{approved77: true}
 	return f.build(t, out)
 }
 
@@ -382,6 +399,21 @@ func (f *fixture) refuses() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.refuseAt > 0 && f.github.count() > f.refuseAt
+}
+
+// refuseRuleset has the fake GitHub refuse the read of the merge queue's ruleset where refused
+// is set, and answer it where it is not.
+func (f *fixture) refuseRuleset(refused bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rulesetRefused = refused
+}
+
+// refusesRuleset says whether the fake GitHub refuses the read of the merge queue's ruleset.
+func (f *fixture) refusesRuleset() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.rulesetRefused
 }
 
 // marks is how many requests each fake has served, which since reads the requests after.
@@ -812,6 +844,9 @@ func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Reque
 		fmt.Fprint(w, f.runs(r.URL.Query().Get("event")))
 	case path == repo+"/rules/branches/main":
 		fmt.Fprintf(w, `[{"type":"merge_queue","ruleset_id":%d,"parameters":%s}]`, fixtureRuleset, queueParameters)
+	case path == fmt.Sprintf("%s/rulesets/%d", repo, fixtureRuleset) && f.refusesRuleset():
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"message":"Resource not accessible by integration","status":"403"}`)
 	case path == fmt.Sprintf("%s/rulesets/%d", repo, fixtureRuleset):
 		fmt.Fprintf(w, `{"id":%d,"name":"main","updated_at":"2001-03-01T00:00:00Z",`+
 			`"rules":[{"type":"merge_queue","parameters":%s}]}`, fixtureRuleset, queueParameters)
@@ -888,12 +923,22 @@ func (f *fixture) pull20() string {
 }
 
 // pull77 is a pull request of no issue of the window, which a merge group of the queue holds: an
-// entry of the queue the window's issues do not name, whose head no clone holds.
+// entry of the queue the window's issues do not name, whose head no clone holds, unless the
+// fixture approves it (fixture.approved77).
 func (f *fixture) pull77() string {
 	return fmt.Sprintf(`{"number":77,"state":"closed","draft":false,"user":{"login":"person-2"},`+
 		`"head":{"ref":"other","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
 		`"created_at":"2001-03-05T10:50:00Z","closed_at":"2001-03-05T11:50:00Z","merged_at":null,`+
-		`"merge_commit_sha":null}`, strings.Repeat("c", 40), f.base1)
+		`"merge_commit_sha":null}`, f.head77(), f.base1)
+}
+
+// head77 is the head of #77: one no clone holds, or the clone's head11 where the fixture
+// approves #77.
+func (f *fixture) head77() string {
+	if f.approved77 {
+		return f.head11
+	}
+	return strings.Repeat("c", 40)
 }
 
 // sharedPull is the pull request based on the second base branch, which the daemon's lines name
@@ -937,10 +982,16 @@ func (f *fixture) timeline10() string {
 		`]`, f.head10, pushed, f.head10, f.base3)
 }
 
-// timeline77 is the timeline of the queue's other entry: one head, which no clone holds.
+// timeline77 is the timeline of the queue's other entry: one head, which no clone holds, and,
+// where the fixture approves #77, the clone's head11 and a review approving it.
 func (f *fixture) timeline77() string {
-	return fmt.Sprintf(`[{"event":"committed","sha":%q,"committer":{"date":"2001-03-05T10:45:00Z"}}]`,
-		strings.Repeat("c", 40))
+	approval := ""
+	if f.approved77 {
+		approval = fmt.Sprintf(`,{"event":"reviewed","id":7001,"state":"approved","submitted_at":"2001-03-05T11:00:00Z",`+
+			`"commit_id":%q,"user":{"login":"person-1"}}`, f.head77())
+	}
+	return fmt.Sprintf(`[{"event":"committed","sha":%q,"committer":{"date":"2001-03-05T10:45:00Z"}}%s]`,
+		f.head77(), approval)
 }
 
 // timeline20 is the timeline of #20: its head and its approval, whose stretch overlaps #10's.

@@ -420,6 +420,14 @@ type MergeStateRead struct {
 	Built        bool      `json:"built,omitempty"`
 }
 
+// The answers GitHub gives a read of a pull request's merge state (MergeStateRead.Mergeable)
+// that the reader writes for a read it built and a run reads: a head GitHub could merge, and one
+// it could not.
+const (
+	MergeableMergeable   = "MERGEABLE"
+	MergeableConflicting = "CONFLICTING"
+)
+
 // QueueDrop is a daemon log line of an issue's pull request leaving the merge queue.
 type QueueDrop struct {
 	At   time.Time `json:"at"`

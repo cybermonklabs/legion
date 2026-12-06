@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // A collection the deployment's broker cut off part way is run again with Resume: it reuses every
@@ -200,7 +201,7 @@ func TestAResumeOfAnOlderDirectoryReadsAgainWhatAStopCouldHaveCut(t *testing.T) 
 
 	// An older collector wrote neither the marker nor the manifest of a collection that did not
 	// finish. One file is cut in the middle of its last line and one at a line boundary.
-	for _, name := range []string{raw.RawManifestFile, CollectMarkerFile} {
+	for _, name := range []string{raw.RawManifestFile, collectMarkerFile} {
 		if err := os.Remove(filepath.Join(older, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -238,8 +239,8 @@ func TestAResumeOfAnOlderDirectoryReadsAgainWhatAStopCouldHaveCut(t *testing.T) 
 			t.Errorf("the resumed collection read %s again, which was whole and older than the directory's newest file", name)
 		}
 	}
-	if !strings.Contains(stderr.String(), CollectMarkerFile) {
-		t.Errorf("the resumed collection said %q; want it to name the %s it did not find", stderr.String(), CollectMarkerFile)
+	if !strings.Contains(stderr.String(), collectMarkerFile) {
+		t.Errorf("the resumed collection said %q; want it to name the %s it did not find", stderr.String(), collectMarkerFile)
 	}
 	sameRawDirectories(t, whole, older)
 }
@@ -302,7 +303,9 @@ func TestAResumeRefusesAMarkerThatDiffers(t *testing.T) {
 			cfg.Resume = true
 			row.change(&cfg)
 			_, err := Collect(context.Background(), cfg)
-			if err == nil || !strings.Contains(err.Error(), row.says) {
+			// differences writes each field it refuses as its name and a parenthesis, which the
+			// advice that ends every refusal ("into an empty one") does not hold.
+			if err == nil || !strings.Contains(err.Error(), row.says+" (") {
 				t.Errorf("the resume of a directory of another collection gave %v, want a refusal naming the field %s",
 					err, row.says)
 			}
@@ -407,11 +410,11 @@ func TestAResumeByAnotherCollectorNamesEachCommitThatWroteTheDirectory(t *testin
 	}
 	held, marked, err := readMarker(out)
 	if err != nil || !marked {
-		t.Fatalf("read %s: %v", CollectMarkerFile, err)
+		t.Fatalf("read %s: %v", collectMarkerFile, err)
 	}
 	if !slices.Equal(held.Collectors, wrote) {
 		t.Errorf("%s names the collectors %v, want %v in that order, so a third collector that resumes the directory "+
-			"names all three", CollectMarkerFile, held.Collectors, wrote)
+			"names all three", collectMarkerFile, held.Collectors, wrote)
 	}
 	for _, commit := range wrote {
 		if !strings.Contains(stderr.String(), commit) {
@@ -430,7 +433,7 @@ func TestACollectionWritesAMarkerOfItsConfigurationAndNoToken(t *testing.T) {
 	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
 		t.Fatalf("the collection: %v", err)
 	}
-	content, err := os.ReadFile(filepath.Join(out, CollectMarkerFile))
+	content, err := os.ReadFile(filepath.Join(out, collectMarkerFile))
 	if err != nil {
 		t.Fatalf("read the collection's marker: %v", err)
 	}
@@ -445,6 +448,92 @@ func TestACollectionWritesAMarkerOfItsConfigurationAndNoToken(t *testing.T) {
 			t.Errorf("the marker holds a token:\n%s", marker)
 		}
 	}
+}
+
+// An operator names the raw directory as a shell completes it, with a slash at its end, or from
+// the directory they stand in: a resume of it and git-wants of it read the directory its plain
+// name names, and git-wants names what it names given that plain name.
+func TestAResumeAndGitWantsReadADirectoryHoweverItsNameIsSpelled(t *testing.T) {
+	// The names from the directory the test stands in are names from the test's own directory,
+	// which it moves into, so it runs alone.
+	here := t.TempDir()
+	t.Chdir(here)
+	out := filepath.Join(here, "raw")
+	fixture := newFixture(t, out)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the collection: %v", err)
+	}
+	plain := fixture.cfg
+	plain.Out, plain.Raw = "", out
+	want, err := GitWants(context.Background(), plain)
+	if err != nil {
+		t.Fatalf("git-wants of %s: %v", out, err)
+	}
+	for _, row := range []struct {
+		name, dir string
+	}{
+		{name: "with a slash at its end", dir: out + string(filepath.Separator)},
+		{name: "from the directory it stands in", dir: "." + string(filepath.Separator) + "raw"},
+		{name: "from there with a slash at its end", dir: "raw" + string(filepath.Separator)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cfg := fixture.cfg
+			cfg.Out, cfg.Resume = row.dir, true
+			if _, err := Collect(context.Background(), cfg); err != nil {
+				t.Errorf("the resume of %s: %v", row.dir, err)
+			}
+			wants := fixture.cfg
+			wants.Out, wants.Raw = "", row.dir
+			got, err := GitWants(context.Background(), wants)
+			if err != nil {
+				t.Fatalf("git-wants of %s: %v", row.dir, err)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("git-wants of %s named %v, and of %s %v", row.dir, got, out, want)
+			}
+		})
+	}
+}
+
+// An input a collection could not read is one the window lacks, until a collection reads it.
+// A resume of a finished directory reads the merge queue's settings again, and the manifest it
+// writes lists no more the ruleset GitHub refused the collection before it once GitHub serves
+// it: the directory it leaves is the one a collection GitHub served it to leaves.
+func TestAResumeListsNoMoreAnInputItReadAgain(t *testing.T) {
+	t.Parallel()
+	dirs := t.TempDir()
+	whole, refused := filepath.Join(dirs, "whole"), filepath.Join(dirs, "refused")
+	fixture := newFixture(t, whole)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the collection GitHub served the ruleset to: %v", err)
+	}
+	isRuleset := func(input window.UnreadableInput) bool {
+		return input.Kind == "ruleset" && input.Subject == fmt.Sprintf("acme/repo-1:%d", fixtureRuleset)
+	}
+
+	cfg := fixture.cfg
+	cfg.Out = refused
+	fixture.refuseRuleset(true)
+	collected, err := Collect(context.Background(), cfg)
+	fixture.refuseRuleset(false)
+	if err != nil {
+		t.Fatalf("the collection GitHub refused the ruleset: %v", err)
+	}
+	if !slices.ContainsFunc(collected.Unread, isRuleset) {
+		t.Fatalf("the collection GitHub refused the ruleset lacks the inputs %+v, and none of them is the ruleset: this "+
+			"test means nothing", collected.Unread)
+	}
+
+	cfg.Resume = true
+	resumed, err := Collect(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("the resume: %v", err)
+	}
+	if slices.ContainsFunc(resumed.Unread, isRuleset) {
+		t.Errorf("the resume, which GitHub served the ruleset, lacks the inputs %+v, the ruleset among them",
+			resumed.Unread)
+	}
+	sameRawDirectories(t, whole, refused)
 }
 
 // answeredFile is the file of the raw directory one request's answer is written as, and "" for a

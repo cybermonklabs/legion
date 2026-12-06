@@ -368,6 +368,7 @@ Such a resume says on its standard error which commits wrote the directory, and 
 A resume may be given a clone the run before it was not, since the clones are the operator's to give and what was read with none is read again; one given no clone of a repository the directory was collected with is refused, because the readings that clone gave are ones it cannot make again.
 A directory whose collection finished, which holds `raw.json`, is carried on as well: every file of it is whole, so the resume sends neither GitHub nor Dispatch a request for one of them, and it reads again what git failed to give, each repository a clone is given for now and each repository whose git file names a commit the clone holds now, writing `raw.json` again as it ends.
 Such a resume carries the inputs that collection could not read into the manifest it writes, since the answers of its walk, which name some of them, went with the collection as it finished.
+An input it reads again, as it reads the merge queue's settings each time, is listed as that read leaves it: no more where the read is answered, and with this read's own reason where it fails again.
 
 `collect-walk.jsonl` holds what the walk read, in the fields the collection places a commit by rather than GitHub's answers themselves: the commits of each branch listed, the pull requests listed of each commit, and each pull request read whole for a commit.
 It, the git record, the pairs record and the verdict record of the section that follows are no inputs of the window — `raw.json` names them nowhere and `build` does not read them — and the collection removes all four as it finishes.
@@ -384,6 +385,7 @@ Windows that overlap share pull requests, and git's verdict of a pair of commits
 Before each repository's git phase, and again before each batch of merges, the collection reads what those directories have gained since it last read them: `git/<owner>__<repo>.jsonl` and `git-pairs/<owner>__<repo>.jsonl`, which a collection that finished leaves, and `collect-git/`, `collect-git-pairs/` and `collect-verdicts/<owner>__<repo>.jsonl`, the records a collection still running writes as it goes.
 So the collections of windows that reach over one another run beside each other, each taking the merges the others have already made, which is most of the hours a busy repository costs.
 A line the other collection has not finished writing is left for the next read, and only a verdict git gave is taken: a refusal, a kill and a pair past the bound a collection merges are merged here.
+A file shorter than what was read of it, as a resume cuts a record back, or written anew under its own name, is read from its start again.
 
 The directories named are read and never written: the collection writes its own `--out` alone, and the files it writes there, `raw.json` and its digests included, are the files it writes with no such directory given, byte for byte.
 It prints the same heads, verdicts, conflicts and pairs as well: a verdict taken stands for the merge it leaves out.
