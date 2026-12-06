@@ -76,16 +76,17 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 	// 20261201135504_slot_binding, which #6706 brought to main after all five under a number below
 	// the newest of three, and main's 20261201090000_run_retro_beside_merge and
 	// 20261204085751_cap_prompt, which #6689 brought to main after all five, the first under a
-	// number below the newest of three.
+	// number below the newest of three. All five also predate 20261205154717_claim_starting_since.
 	bLacks := []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, slotsReadingVersion, outboxAwaitsPodVersion, slotBindingVersion,
-		retroBesideMergeVersion, capPromptVersion}
+		retroBesideMergeVersion, capPromptVersion, claimStartingSinceVersion}
 	ownSteps := []string{wayBackOf(t, retentionEndVersion, conversionRelease)}
 	// The ways back of the migrations above 20261203194500_retention_end, newest first, as a
 	// rollback runs them (docs/kubernetes.md): this release's 20261206050310_gate_run, main's
-	// 20261205174728_release_cyber_policy_holds, 20261204085751_cap_prompt,
-	// 20261204000500_stacked_merge_snapshots and 20261204000400_tree_run, and main's four task
-	// migrations. Each main build below lacks all of them.
+	// 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since,
+	// 20261204085751_cap_prompt, 20261204000500_stacked_merge_snapshots and
+	// 20261204000400_tree_run, and main's four task migrations. Each main build below lacks all of them.
 	newerSteps := []string{wayBackOf(t, gateRunVersion, gateRunRelease), wayBackOf(t, releaseHoldsVersion, releaseHoldsRelease),
+		wayBackOf(t, claimStartingSinceVersion, claimStartingSinceRelease),
 		wayBackOf(t, capPromptVersion, "the cap prompt migration"),
 		wayBackOf(t, stackedMergeSnapshotsVersion, stackedMergeSnapshotsRelease), wayBackOf(t, treeRunVersion, treeRunRelease)}
 	for _, version := range []int{deliveryBranchVersion, waitedStartsVersion, stepWaitVersion, taskHeldVersion} {
@@ -116,8 +117,9 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 	// release's own versions, and each main version a later merge of main brought in under a
 	// number at or below that main's newest (20261201070351_design_news_agents came to main after
 	// e95fb04f and 4e9b03a4, and 20261121103000_slots_reading_times, 20261201160224_outbox_awaits_pod,
-	// 20261201135504_slot_binding, 20261201090000_run_retro_beside_merge and 20261204085751_cap_prompt
-	// after all five). Each count is the number of migration files main's tree holds at that
+	// 20261201135504_slot_binding, 20261201090000_run_retro_beside_merge,
+	// 20261204085751_cap_prompt and 20261205154717_claim_starting_since after all five).
+	// Each count is the number of migration files main's tree holds at that
 	// commit. e6bc1bf8 is main's commit that added 20261203030347; ab9c434a, its first parent, is the
 	// newest main build below 20261203030347; 3a202333 is the first parent of
 	// 71ad531c, which added 20261129041016_drop_merge_holds.

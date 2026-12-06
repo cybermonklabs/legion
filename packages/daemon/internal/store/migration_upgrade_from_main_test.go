@@ -241,7 +241,7 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 			name:   "main at 9fbb3afe",
 			newest: releaseHoldsVersion,
 			lacks: []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, retroBesideMergeVersion, slotBindingVersion,
-				retentionEndVersion, statusCountOwnersVersion, capPromptVersion, gateRunVersion},
+				retentionEndVersion, statusCountOwnersVersion, capPromptVersion, claimStartingSinceVersion, gateRunVersion},
 		},
 		{
 			// Main with #6706, which holds the slot binding (20261201135504) below its newest, and
@@ -250,7 +250,7 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 			name:   "main at 3602398c",
 			newest: releaseHoldsVersion,
 			lacks: []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, retroBesideMergeVersion,
-				retentionEndVersion, statusCountOwnersVersion, capPromptVersion, gateRunVersion},
+				retentionEndVersion, statusCountOwnersVersion, capPromptVersion, claimStartingSinceVersion, gateRunVersion},
 		},
 		{
 			// Main with #6689, which holds the retro beside the merge's two migrations
@@ -259,6 +259,15 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 			// reads after the upgrade is what proves gate run's stamp. Its outbox_kinds holds
 			// cap_prompt (mainsOutboxKindCount).
 			name:   "main at 4803fa09",
+			newest: releaseHoldsVersion,
+			lacks: []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, retentionEndVersion, statusCountOwnersVersion,
+				claimStartingSinceVersion, gateRunVersion},
+		},
+		{
+			// Main with #7303 holds the claim's starting time (20261205154717) below its newest.
+			// It lacks every migration of this release, gate run's too, as the row above does.
+			// The schema version after the upgrade still proves gate run's stamp.
+			name:   "main at 5106334c",
 			newest: releaseHoldsVersion,
 			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, retentionEndVersion, statusCountOwnersVersion, gateRunVersion},
 		},

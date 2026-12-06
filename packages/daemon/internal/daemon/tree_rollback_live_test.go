@@ -448,6 +448,7 @@ func (r *treeDaemon) rollbackStep() []string {
 		t.Fatal("after the gate_run way back, main's tree_run does not read the member's new generation under its stored root's run")
 	}
 	wayBack(20261205174728, "", "")
+	wayBack(20261205154717, "", "")
 	wayBack(20261204085751, "", "")
 	wayBack(20261204000500, "", "")
 	wayBack(20261204000400, "", "")
@@ -465,8 +466,9 @@ func (r *treeDaemon) rollbackStep() []string {
 	// The slot binding stands below the outbox's awaited pod; the merge base, the release before,
 	// holds it, so its way back runs only for a build that lacks it.
 	wayBack(20261201135504, "", "")
-	// The release before holds the retro beside the merge and cap prompt migrations; wayBack
-	// skips each there and applies it at its version for an older destination that lacks it.
+	// The release before holds the retro beside the merge, cap prompt and claim starting time
+	// migrations, among others. wayBack skips each migration the release before holds.
+	// For an older destination that lacks one, it runs that migration's way back at its version.
 	wayBack(20261201090000, "", "")
 	var held []string
 	for line := range strings.SplitSeq(strings.TrimSpace(string(printed)), "\n") {

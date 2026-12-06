@@ -65,16 +65,17 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 				}
 			}
 			conn := openWayBackConn(t, st)
-			// A rollback runs the ways back newest first: this release's gate run, then main's
-			// release of the cyber-policy holds, main's cap prompt and main's two above the task
-			// migrations, which stand above every version this test rolls back. Each main build this
-			// test rolls back to lacks 20261204000400_tree_run, so it is older than #6964's
-			// 20261205174728_release_cyber_policy_holds and #6689's 20261204085751_cap_prompt too,
-			// which shipped after it, and the rollback runs both ways back.
+			// A rollback runs the ways back newest first: gate run, release of the cyber-policy
+			// holds, claim starting time, cap prompt and the two above the task migrations.
+			// Each destination predates gate run and the main migrations listed after it, so
+			// their ways back run before the task and retention-end ways back.
 			if _, err := conn.run(t, wayBackOf(t, gateRunVersion, gateRunRelease), ""); err != nil {
 				t.Fatalf("way back of %d: %v", gateRunVersion, err)
 			}
 			runTheReleaseHoldsWayBack(t, conn)
+			if _, err := conn.run(t, wayBackOf(t, claimStartingSinceVersion, claimStartingSinceRelease), ""); err != nil {
+				t.Fatalf("way back of %d: %v", claimStartingSinceVersion, err)
+			}
 			if _, err := conn.run(t, wayBackOf(t, capPromptVersion, capPromptRelease), ""); err != nil {
 				t.Fatalf("way back of %d: %v", capPromptVersion, err)
 			}

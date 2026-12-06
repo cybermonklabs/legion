@@ -1,5 +1,5 @@
 20261203110224_claim_session_agent adds `claims.session_agent`, the agent whose session a claim holds, and the function `claim_agent_from_steps`.
-Its way back runs after `20261206050310_gate_run`, `20261205174728_release_cyber_policy_holds`, `20261204085751_cap_prompt`, `20261204000500_stacked_merge_snapshots`, `20261204000400_tree_run`, the four task ways back and the no-tree rollback where applicable, and before `20261203085337_phase_step_key`.
+Its way back runs after `20261206050310_gate_run`, `20261205174728_release_cyber_policy_holds`, `20261205154717_claim_starting_since`, `20261204085751_cap_prompt`, `20261204000500_stacked_merge_snapshots`, `20261204000400_tree_run`, the four task ways back and the no-tree rollback where applicable, and before `20261203085337_phase_step_key`.
 It removes `agent` from queued `supervise` rows and drops the function, column and version row.
 
 #### Rolling back the release that records the agent of a claim's session
@@ -23,7 +23,7 @@ it fills the claims of every project, as a migration runs once for each database
 When crossing the release that stores no tree, follow [its rollback steps](../kubernetes.md#rolling-back-the-release-that-stores-no-tree) after the held task's way back and before this one.
 Run the steps for every project that has not finished them.
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back in the migration's header (`migrations.WayBack`): it takes the key `agent` off each queued `supervise` row and leaves every other key, drops the function `claim_agent_from_steps` and the column, and deletes the migration's version row, so the roll-forward's `Migrate` adds the column and the function again and records the agents again.
-Run the ways back of migrations the target lacks newest first: `20261206050310_gate_run`, `20261205174728_release_cyber_policy_holds`, `20261204085751_cap_prompt`, `20261204000500_stacked_merge_snapshots`, `20261204000400_tree_run`, `20261204000300_delivery_branch`, `20261204000201_waited_starts`, `20261204000200_step_wait`, then `20261204000100_task_held`.
+Run the ways back of migrations the target lacks newest first: `20261206050310_gate_run`, `20261205174728_release_cyber_policy_holds`, `20261205154717_claim_starting_since`, `20261204085751_cap_prompt`, `20261204000500_stacked_merge_snapshots`, `20261204000400_tree_run`, `20261204000300_delivery_branch`, `20261204000201_waited_starts`, `20261204000200_step_wait`, then `20261204000100_task_held`.
 Run this migration's way back next, followed by `20261203085337_phase_step_key.up.sql` ([the phase-step-key rollback](20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step)) and older ways back in descending version order.
 Skip a migration the target already holds.
 The cap prompt's way back ([its rollback guide](20261204085751_cap_prompt.md#rolling-back-the-release-that-keeps-the-caps-prompt-for-its-agent)) deletes queued `cap_prompt` rows, that kind's row in `outbox_kinds` and its migration's version row.
