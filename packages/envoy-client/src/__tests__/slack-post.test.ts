@@ -207,8 +207,9 @@ describe("postSlackReply", () => {
 
     const said = await outcome(env);
 
-    expect(said).toContain("slack_post's poster exited 1 without an answer");
-    expect(said).toContain("may have been posted");
+    expect(said).toContain(
+      "slack_post's poster exited 1 without an answer: the message may have been posted, and posting it again may post it twice"
+    );
     expect(said).not.toContain("nothing was posted");
     expect(said).not.toContain("agent-secrets: LEGION_SLACK_BOT_TOKEN");
     expect(said).not.toContain("the poster's private stderr");
@@ -381,14 +382,16 @@ describe("postSlackReply", () => {
     expect(slack.calls).toHaveLength(1);
   });
 
-  test("a Slack that does not answer is a failure that says the reply may have been posted", async () => {
+  test("a Slack that does not answer is a failure that says the message may have been posted", async () => {
     // A port nothing listens on: the poster's request fails after the grant.
     const closed = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
     const url = `http://127.0.0.1:${closed.port}/api`;
     closed.stop(true);
     const { env } = brokerEnvironment("granted", url);
 
-    await expect(postSlackReply(reply, { env })).rejects.toThrow("may have been posted");
+    await expect(postSlackReply(reply, { env })).rejects.toThrow(
+      "Slack did not answer chat.postMessage: the message may have been posted, and posting it again may post it twice"
+    );
   });
 
   test("a Slack API override that is not https or a loopback host is refused before the broker is asked", async () => {
@@ -417,7 +420,7 @@ describe("postSlackReply", () => {
         "in an error page",
         (authorization) =>
           new Response(`<html>bad gateway ${authorization}</html>`, { status: 502 }),
-        "chat.postMessage answered HTTP 502 with a body that is not Slack's JSON",
+        "chat.postMessage answered HTTP 502 with a body that is not Slack's JSON: the message may have been posted, and posting it again may post it twice",
       ],
       [
         "as Slack's error code",
@@ -427,13 +430,13 @@ describe("postSlackReply", () => {
       [
         "as the posted ts",
         (authorization) => Response.json({ ok: true, channel: "C00000000", ts: authorization }),
-        "chat.postMessage answered ok with a ts or channel that is not Slack's",
+        "chat.postMessage answered ok with a ts or channel that is not Slack's: the message may have been posted, and posting it again may post it twice",
       ],
       [
         "as the posted channel",
         (authorization) =>
           Response.json({ ok: true, channel: authorization, ts: "1700000000.000200" }),
-        "chat.postMessage answered ok with a ts or channel that is not Slack's",
+        "chat.postMessage answered ok with a ts or channel that is not Slack's: the message may have been posted, and posting it again may post it twice",
       ],
     ];
     for (const [name, answer, want] of cases) {
