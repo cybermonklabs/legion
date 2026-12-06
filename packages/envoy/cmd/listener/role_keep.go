@@ -1129,8 +1129,6 @@ func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 		// Past that pause, the read before this pass is behind this handover, answered or not,
 		// and so is what the pass before this one found.
 		readErr, outcome = nil, keptRoleHandover{}
-		// On the machine's clock: the read stays inside the span the server's clock measures
-		// (roleKeepDrainWindow's doc says why).
 		headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
 		head, headErr := readKeptLaneHead(headCtx, cfg.client, role)
 		cancelHead()

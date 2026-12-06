@@ -359,8 +359,6 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	if len(walked) == 0 {
 		return false
 	}
-	// On the machine's clock: the read stays inside the span the server's clock measures
-	// (roleKeepDrainWindow's doc says why).
 	headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
 	head, err := readKeptLaneHead(headCtx, cfg.client, role)
 	cancelHead()

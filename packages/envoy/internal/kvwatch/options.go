@@ -8,6 +8,8 @@ import (
 // Option configures a Watcher.
 type Option func(*Watcher)
 
+const defaultRequestWait = 10 * time.Second
+
 // WithLogger sets the logger the watcher writes its lines through: each read's warm-up, a first
 // start that failed, a recreated or deleted bucket, a re-read that failed and its own end. The
 // listener passes its own, so they are JSON records with machine_id, as internal/store's are
@@ -15,6 +17,19 @@ type Option func(*Watcher)
 // logs where slog.Default() points.
 func WithLogger(log *slog.Logger) Option {
 	return func(w *Watcher) { w.log = log }
+}
+
+// WithRequestWait sets the JetStream MaxWait of the legacy bucket handle Rewatch opens on a new
+// connection, defaultRequestWait (10 s) unless a test sets it. The handle keeps that wait for its
+// later requests unless a caller's context replaces it. A d of zero or less keeps the default.
+// No deployment sets it. A test whose row needs the move answered sets the time left to its
+// give-up, so a call the server answers late is not ended at 10 s.
+func WithRequestWait(d time.Duration) Option {
+	return func(w *Watcher) {
+		if d > 0 {
+			w.requestWait = d
+		}
+	}
 }
 
 // WithKeys watches only the keys matching keys, a KV key pattern whose `*` matches one token and
