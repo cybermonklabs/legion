@@ -52,7 +52,11 @@ export function passageItem<T extends { readonly id: string }>(
  *  removed the passage, the quote says so in place of its text. Once the parent's author
  *  deleted the parent, the quote says that instead of either: no read of the parent gives its
  *  body, and a reply's read carries the quote with the parent's mark and no text (only the
- *  reply's own events keep the preview they froze).
+ *  reply's own events keep the preview they froze). The reply's read names the document the
+ *  passage resolves against for its reader (`reply_block.question_document`), which a `#id` in
+ *  the passage is read by in place of the document `source` names for the parent: the binding a
+ *  host holds for the parent can be older than the reply's read. An absent field - an older
+ *  Dispatch's answer - keeps `source` as it is.
  *
  *  A parent its author edited carries ` · edited` after its author's name, as its own byline
  *  does (`edited`); without a loaded parent there is no author and no edit to mark.
@@ -96,13 +100,19 @@ export function ReplyQuote({
   palette?: keyof typeof TONES;
   /** The record the quoted text is - the parent message or comment, whose own passage a block
    *  quote is (`TextSource`) - so a `#id` in it resolves against that record's document, as it
-   *  does where the parent itself is drawn. */
+   *  does where the parent itself is drawn; a quote with none links no `#id`. */
   source?: TextSource;
   to?: string;
 }): ReactNode {
   const passage = block !== undefined && block !== null;
   const quotedText = passage ? block.text : excerpt;
   const quotedTree = passage ? block.text_tree : excerptTree;
+  // The record stays the parent's; only which document its passage is read against is the
+  // reply's read's, where that read named one or none.
+  const quotedSource =
+    source === undefined || !passage || block.question_document === undefined
+      ? source
+      : { ...source, document: block.question_document };
   const unknownParent = passage ? "Replying to a passage" : "Replying to a message";
   // The dash opens the quoted body, so the body is never an element of its own text: a reader
   // (or a test) matching the parent's body finds the parent's turn, not its every quote.
@@ -123,7 +133,7 @@ export function ReplyQuote({
         lead={author === undefined ? `${unknownParent}${quotedText === "" ? "" : " — "}` : "— "}
         lines={1}
         markdown={quotedText}
-        source={source}
+        source={quotedSource}
         surface="reply-quote"
         tree={quotedTree}
       />

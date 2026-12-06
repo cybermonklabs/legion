@@ -441,9 +441,19 @@ export function useAskAnswerForm({
     onSettled: () => {
       submitGuard.release();
     },
-    onSuccess: (updatedAsk, press) => {
+    onSuccess: (written, press) => {
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
       const changed = changesAnswer(press);
+      // The write's answer leaves out the document the ask's text belongs to for this reader
+      // (`question_document`), which an answer does not move: the read's stays, so the record
+      // draws its `#id`s from that document's map rather than asking which document it is.
+      const updatedAsk =
+        written === null
+          ? null
+          : {
+              ...written,
+              question_document: written.question_document ?? press.ask.question_document,
+            };
       if (drawnFor(press)) {
         replacing.current = undefined;
         setChanging(false);
@@ -465,7 +475,11 @@ export function useAskAnswerForm({
               : {
                   ...current,
                   answers: [...(current.answers ?? []), changedAnswer],
-                  ask: updatedAsk,
+                  ask: {
+                    ...updatedAsk,
+                    question_document:
+                      updatedAsk.question_document ?? current.ask.question_document,
+                  },
                 }
           );
         }

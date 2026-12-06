@@ -11,28 +11,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// askScope is the document an ask (aliased k) belongs to: the one its block is on, the one it is
-// anchored to, or the one that owns it, else its issue's spec (ks, askScopeJoin).
-const askScope = `coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid, k.artifact_id, ks.id)`
+// askScope is the document an ask (aliased k) belongs to, its issue's spec joined as ks
+// (askScopeJoin): AskScopeColumn, the one statement of an ask's scope that every read of a
+// stored ask and of a queued one shares.
+var (
+	askScope     = AskScopeColumn("k", "ks")
+	askScopeJoin = AskScopeJoin("k", "ks")
+)
 
-const askScopeJoin = `left join artifacts ks on ks.issue_key = k.issue_key and ks.is_primary`
-
-// commentOwnScope is the document a comment (aliased c) names itself: the one it is anchored to,
-// the one that owns it, or, for a reply to an ask, that ask's scope (commentOwnScopeJoin). A
-// comment naming none is in its parent's scope when it is a reply in a thread, else in its issue's
-// spec.
-const commentOwnScope = `coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id, ` + askScope + `)`
-
-const commentOwnScopeJoin = `left join asks k on k.id = c.ask_id ` + askScopeJoin
+// commentOwnScope is the document a comment (aliased c) names itself: the one its anchor names,
+// read through store.CastableUUID as an ask's anchor is (askDocuments), the one that owns it, or,
+// for a reply to an ask, that ask's scope (commentOwnScopeJoin). A comment naming none is in its
+// parent's scope when it is a reply in a thread, else in its issue's spec.
+var (
+	commentOwnScope     = `coalesce(` + store.CastableUUID(`c.anchor->>'artifact_id'`) + `, c.artifact_id, ` + askScope + `)`
+	commentOwnScopeJoin = `left join asks k on k.id = c.ask_id ` + askScopeJoin
+)
 
 // commentScopeSelect reads, of one comment (aliased c), the three things its scope is decided
 // from (scopeStep): the document it names itself, the comment it replies to, and its issue's
 // spec (cs, commentSpecJoin). A comment's row and a pending comment's fields are read through
 // this one select, so the rules are stated once (pendingScope).
-const commentScopeSelect = `select ` + commentOwnScope + `::text, c.reply_to::text, cs.id::text`
+var commentScopeSelect = `select ` + commentOwnScope + `::text, c.reply_to::text, cs.id::text`
 
 const commentSpecJoin = `left join artifacts cs on cs.issue_key = c.issue_key and cs.is_primary`
 
@@ -57,7 +61,9 @@ const messageScopeJoin = `join artifacts s on s.issue_key = m.issue_key and s.is
 // A reply whose chain of parents loops before any of them names a document has none. ScopeSources
 // is its inverse, and the two must agree on every shape above (TestScopeOfAndScopeSourcesAgree);
 // pendingScope answers the same scope before the source's row is written, and must agree with it
-// on every shape too (TestPendingScopeAgreesWithScopeOf).
+// on every shape too (TestPendingScopeAgreesWithScopeOf); ScopeColumn answers it as a column of
+// another read's statement, and must agree with it on every shape and for every reader
+// (TestScopesOfAgreesWithScopeOf).
 //
 // It answers for who. An ask, a comment or a message who may not see belongs to no document, as
 // one no row holds does, and so does one whose walk passes through a comment who may not see or
@@ -66,6 +72,29 @@ const messageScopeJoin = `join artifacts s on s.issue_key = m.issue_key and s.is
 // QuestionMap answers it nothing where who may not see it.
 func ScopeOf(ctx context.Context, q Queryer, who model.Actor, kind, id string) (string, error) {
 	return scopeOf(ctx, q, &who, kind, id)
+}
+
+// askDocuments are the documents an ask aliased ask stands on, in the order its scope reads them:
+// the one its block is on, the one its anchor names (read through store.CastableUUID, so an
+// anchor whose artifact_id is no uuid names none and the read goes on), the one that owns it.
+// AskScopeColumn reads them with its issue's spec last.
+func askDocuments(ask string) string {
+	return ask + `.block_artifact_id, ` + store.CastableUUID(ask+`.anchor->>'artifact_id'`) + `, ` + ask + `.artifact_id`
+}
+
+// AskScopeColumn is the scope of the ask aliased ask, its issue's spec joined as spec
+// (AskScopeJoin): the documents it stands on (askDocuments), else that spec. It is the document a
+// stored ask belongs to as the index reads it for no reader, a uuid, null for an ask on no
+// document. A stored anchor whose artifact_id is no uuid names no document, and the read goes on.
+func AskScopeColumn(ask, spec string) string {
+	return `coalesce(` + askDocuments(ask) + `, ` + spec + `.id)`
+}
+
+// AskScopeJoin joins, as spec, the primary document of the issue of the ask aliased ask, the last
+// document AskScopeColumn reads: a left join on artifacts_one_primary, the one primary document an
+// issue has (store/migrations/0001_init.up.sql:24), so it answers no ask twice.
+func AskScopeJoin(ask, spec string) string {
+	return `left join artifacts ` + spec + ` on ` + spec + `.issue_key = ` + ask + `.issue_key and ` + spec + `.is_primary`
 }
 
 func scopeOf(ctx context.Context, q Queryer, who *model.Actor, kind, id string) (string, error) {
@@ -84,15 +113,12 @@ func scopeOf(ctx context.Context, q Queryer, who *model.Actor, kind, id string) 
 		return id, nil
 	case "ask":
 		query = `
-			select ` + askScope + `::text from asks k ` + askScopeJoin + `
-			left join artifacts s on s.id = ` + askScope + `
-			where k.id = ` + key + args.andVisible(who, "ask", `k.id::text`) + args.andVisible(who, "artifact", `s.ref_key`)
+			select ` + askScope + `::text ` + askScopeFrom(key, scopeVisibleTo(&args, who))
 	case "comment":
 		return commentScope(ctx, q, who, id)
 	case "message":
 		query = `
-			select s.id::text from messages m ` + messageScopeJoin + `
-			where m.id = ` + key + args.andVisible(who, "message", `m.id::text`) + args.andVisible(who, "artifact", `s.ref_key`)
+			select s.id::text ` + messageScopeFrom(key, scopeVisibleTo(&args, who))
 	default:
 		return "", nil
 	}
@@ -126,10 +152,10 @@ func commentScopeRow(ctx context.Context, q Queryer, who *model.Actor, id string
 	var ownVisible, specVisible bool
 	var args queryArgs
 	key := args.param(id)
-	query := commentScopeSelect + `, ` + args.visible(who, "artifact", `own.ref_key`) + `, ` + args.visible(who, "artifact", `cs.ref_key`) + `
-		from comments c ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
-		left join artifacts own on own.id = ` + commentOwnScope + `
-		where c.id = ` + key + args.andVisible(who, "comment", `c.id::text`)
+	ownTest, specTest, commentTest := commentStepTests(scopeVisibleTo(&args, who))
+	query := commentScopeSelect + `, ` + ownTest + `, ` + specTest + `
+		from comments c ` + commentStepJoins + `
+		where c.id = ` + key + commentTest
 	err = q.QueryRow(ctx, query, args.values...).Scan(&own, &parent, &spec, &ownVisible, &specVisible)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, nil, nil
@@ -197,9 +223,10 @@ type PendingSource struct {
 }
 
 // pendingAskScopeQuery is askScope over the fields a queued ask row will hold rather than over
-// the row: the same expression and the same join of its issue's spec, so the order an ask's
-// scope coalesces in is stated once (askScope).
-const pendingAskScopeQuery = `
+// the row, with the same join of its issue's spec: the expression a stored ask's scope is read
+// through (AskScopeColumn), so a queued anchor that names no uuid names no document, as a stored
+// one does.
+var pendingAskScopeQuery = `
 	with k (block_artifact_id, anchor, artifact_id, issue_key) as (
 		select $1::uuid, jsonb_build_object('artifact_id', $2::text), $3::uuid, $4::text
 	)
@@ -209,7 +236,7 @@ const pendingAskScopeQuery = `
 // the document it names itself, the comment it replies to and its issue's spec, read as a stored
 // comment's are (commentScopeRow), with the ask of a reply to an ask joined from the asks table,
 // which holds it.
-const pendingCommentScopeQuery = `
+var pendingCommentScopeQuery = `
 	with c (anchor, artifact_id, ask_id, reply_to, issue_key) as (
 		select jsonb_build_object('artifact_id', $1::text), $2::uuid, $3::uuid, $4::uuid, $5::text
 	)
@@ -313,7 +340,7 @@ func (d *PendingDocument) Scope(ctx context.Context, q Queryer) (string, error) 
 // comment's own scope is read through). Each is a left join on a unique key, asks' primary key
 // and artifacts_one_primary, the one primary document an issue has
 // (store/migrations/0001_init.up.sql:24), so none of them answers a comment twice.
-const commentSeedJoins = commentOwnScopeJoin + `
+var commentSeedJoins = commentOwnScopeJoin + `
 		` + commentSpecJoin
 
 // commentSeedScope is what every arm of the seed tests, and the whole of what makes a comment one
@@ -321,7 +348,7 @@ const commentSeedJoins = commentOwnScopeJoin + `
 // thread root of the issue whose spec the document is. It is scopeStep's rule written as one
 // predicate, over the same three things that rule reads. An arm narrows which comments are read,
 // never which of the read ones are answered.
-const commentSeedScope = `(` + commentOwnScope + ` = $1
+var commentSeedScope = `(` + commentOwnScope + ` = $1
 		       or (` + commentOwnScope + ` is null and c.reply_to is null and cs.id = $1))`
 
 // scopeSourcesQuery lists, by kind and id, every reference source whose ScopeOf is the document $1.
@@ -341,6 +368,14 @@ const commentSeedScope = `(` + commentOwnScope + ` = $1
 // (docs/block_index.go:858), was 28.1% of the database's time. One arm per index answers the same
 // rows there in 1.3 ms where the one select took 1,074 ms.
 //
+// The anchored arm, and the anchored term of scoped_asks, write their equality as the expression
+// of the index they are read through (comments_anchor_artifact, asks_anchor_artifact,
+// store/migrations/0032_refs_provenance.up.sql:44-47), which casts anchor->>'artifact_id'
+// unguarded: a guarded spelling is no index's expression, and would read the whole table again.
+// That expression raises on no stored row, since the index evaluates it on every write of its
+// table. The scope each term then tests is the guarded one every read of a scope shares (askScope,
+// commentOwnScope).
+//
 // The arms answer exactly what the one select answered, because each carries the whole of
 // commentSeedScope: their union is `(anchored or owned or replying to a scoped ask or in the
 // spec's issue) and commentSeedScope`, which is what the one select tested
@@ -355,7 +390,7 @@ const commentSeedScope = `(` + commentOwnScope + ` = $1
 // recursing on it again. That is why the walk down the replies cannot loop or repeat either: a
 // comment has one parent (comments.reply_to), and a cycle of replies naming no document reaches a
 // comment already answered, where the iteration stops with an empty working table.
-const scopeSourcesQuery = `
+var scopeSourcesQuery = `
 	with recursive
 	spec as (
 		select issue_key from artifacts where id = $1 and is_primary

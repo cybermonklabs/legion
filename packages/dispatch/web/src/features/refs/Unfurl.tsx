@@ -50,16 +50,25 @@ interface GitHubIssue {
 const CARD_BODY_CLASS = `mt-1 ${textSecondaryOnSurface}`;
 
 /** The record a Dispatch card's body is: the target's own text, named by the reference that
- *  resolved it. An ask, a comment and an issue message each write their id in the reference,
- *  whether it names an issue's or a project document's. A document's own text is named by its
- *  artifact id, which no reference writes - a reference writes a slug - so that card's body
- *  draws as no record's and a `#id` in it names nothing. */
-function cardRecord(route: DispatchReferenceRoute): TextSource | undefined {
+ *  resolved it, with the document its own read named for a `#id` in it (`questionDocument`). An
+ *  ask, a comment and an issue message each write their id in the reference, whether it names an
+ *  issue's or a project document's. A document's own text is named by its artifact id, which no
+ *  reference writes - a reference writes a slug - so that card's body draws as no record's and a
+ *  `#id` in it names nothing. */
+function cardRecord(
+  route: DispatchReferenceRoute,
+  questionDocument: string | null | undefined
+): TextSource | undefined {
   if (route.kind === "ask" || route.kind === "comment" || route.kind === "message") {
-    return { id: route.id, issue: route.key, kind: route.kind };
+    return { document: questionDocument, id: route.id, issue: route.key, kind: route.kind };
   }
   if (route.kind === "document" && route.item !== undefined) {
-    return { id: route.item.id, issue: undefined, kind: route.item.kind };
+    return {
+      document: questionDocument,
+      id: route.item.id,
+      issue: undefined,
+      kind: route.item.kind,
+    };
   }
   return undefined;
 }
@@ -92,9 +101,8 @@ type ReferenceCard =
  *  has neither title nor text left, so the deleted line is the card's title and nothing is drawn
  *  under it; it never falls back to the words the body wrote, which would read as the post's. */
 function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
-  const { title, deleted, description, descriptionTree, edited } = useReferenceTarget(card.route, {
-    text: true,
-  });
+  const { title, deleted, description, descriptionTree, edited, questionDocument } =
+    useReferenceTarget(card.route, { text: true });
   const href = useReferenceHref(card.route);
 
   // The card is the one link: everything drawn inside it reads as a link and is none.
@@ -116,7 +124,7 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
                 className={CARD_BODY_CLASS}
                 lines={2}
                 markdown={description}
-                source={cardRecord(card.route)}
+                source={cardRecord(card.route, questionDocument)}
                 surface="dispatch-reference-card"
                 tree={descriptionTree}
               />

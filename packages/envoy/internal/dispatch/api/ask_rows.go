@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -208,6 +209,33 @@ func askWaitingOnPerson(ctx context.Context, q queryer, owner owner, askedOf *st
 var askReadColumns = askRowColumns + `, lr.author, lr.created_at, ` + waitingOnExpression +
 	` as waiting_on, ` + askedOfPersonExpression + ` as waiting_on_person, ` + askNodeAnswerColumn + ` as node_answer`
 
+// askScopeColumn is the document the texts of the ask aliased a resolve against for the reader
+// whose credential the placeholder $n binds (refs.ScopeColumn), which every read of asks that
+// answers its reader selects last, after askReadColumns and the columns of its own, and scans into
+// the ask's Scope. Each placeholder up to askScopeColumnsBound is built once (askScopeColumns), so
+// a read builds none of it; a read whose reader is bound past that is built where it is read.
+func askScopeColumn(n int) string {
+	if n < len(askScopeColumns) {
+		return askScopeColumns[n]
+	}
+	return refs.ScopeColumn("ask", "a.id", "$"+strconv.Itoa(n))
+}
+
+// askScopeColumnsBound is the highest placeholder askScopeColumns is built for: past the most
+// arguments any read of asks binds before its reader today (a /api/v2 list's filters, the Inbox's
+// five).
+const askScopeColumnsBound = 16
+
+// askScopeColumns is askScopeColumn at each placeholder from $1 to askScopeColumnsBound, by its
+// number; the entry at 0 is no placeholder and empty.
+var askScopeColumns = func() []string {
+	columns := make([]string, askScopeColumnsBound+1)
+	for n := 1; n <= askScopeColumnsBound; n++ {
+		columns[n] = refs.ScopeColumn("ask", "a.id", "$"+strconv.Itoa(n))
+	}
+	return columns
+}()
+
 // askNodeAnswerColumn is the answer state of the ask aliased a as its node holds it: each fact of
 // its answer that stands on the node (asks.NodeAnswerTuples), as a JSON list of nodeFact, as
 // docs' askNodeAnswers reads the text routes' asks. It is null for a row that names no node
@@ -291,7 +319,7 @@ func askNodeAnswerTextOf(ask string) string {
 // when, as ApplyTo lays its answer over the row: the node's answered_by and answered_at on an ask
 // the node holds answered, null on any other the node holds, and the row's answer's user and at
 // where the row names no node. The Replies list's unread count reads an answer as a write in the
-// ask's thread through them (myRepliesPageRest), and an issue's ask page reads its answerer
+// ask's thread through them (myRepliesPageRestFor), and an issue's ask page reads its answerer
 // through askNodeAnswererOf (askThreadPageStatement).
 func askNodeAnswererOf(ask string) string {
 	return `case when ` + ask + `.node_kind is null then ` + ask + `.answer->>'user' when ` +

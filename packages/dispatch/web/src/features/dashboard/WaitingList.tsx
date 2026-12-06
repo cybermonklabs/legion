@@ -29,7 +29,7 @@ import {
 } from "../issue-page/page-words";
 import { RowText } from "../issue-page/RowText";
 import { buildDispatchReference } from "../refs/routes";
-import { textSourceOf } from "../refs/text-references";
+import { documentSourceOf, textSourceOf } from "../refs/text-references";
 import { DashboardAskBody } from "./DashboardAskBody";
 import { textMarks } from "./row-text";
 import { ThreadItem } from "./ThreadItem";
@@ -72,7 +72,7 @@ function AskItem({
       id: ask.id,
       item: { id: ask.id, kind: "ask" },
       reference: buildDispatchReference({ id: ask.id, key: issueKey, kind: "ask" }),
-      source: textSourceOf("ask", ask.id, issueKey),
+      source: textSourceOf("ask", ask.id, issueKey, ask.question_document),
       state: NODE_STATE_WORDS.ask.open,
       text: ask.question,
       ...(ask.question_tree === undefined ? {} : { tree: ask.question_tree }),
@@ -138,7 +138,7 @@ function DecisionItem({
   names: DashboardNames;
   palette: CardPalette;
 }): ReactNode {
-  const source = textSourceOf("artifact", documentId, issue.key);
+  const source = documentSourceOf(documentId, issue.key);
   const { reads, tree: headingTree, words: name } = useDecisionHeadingWords(decision, source);
   const shown = useMemo(
     () =>

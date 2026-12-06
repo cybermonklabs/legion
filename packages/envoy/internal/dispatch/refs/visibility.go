@@ -34,8 +34,8 @@ import (
 // session who the read acts for: a loader binds its kind's visibility predicate into its own
 // SQL, so a node reserved for another author is one the read never answers. Artifact ids are
 // uuids on the from side of an edge and ref_keys on the to side; byRefKey says which the ids
-// are.
-type nodeLoader func(ctx context.Context, q Queryer, who model.Actor, kind string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error
+// are. scopes says which documents of the nodes' texts the read names (nodeScopes).
+type nodeLoader func(ctx context.Context, q Queryer, who model.Actor, kind string, byRefKey bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error
 
 // nodeRegistry is every node kind this build knows, each with the loader that reads its nodes,
 // nil for a kind the store holds rows of that no read of the graph resolves into a node. These
@@ -145,11 +145,29 @@ func VisibilityArg(who model.Actor) any {
 // only once it has an entry here, exactly as that entry's loader decides whether the kind
 // resolves at all.
 // TestEveryNodeKindAnswersAVisibilityPredicate is what keeps that branch unreachable.
+//
+// It panics when rendered before init has filled the registry (registered).
 func VisibleKind(kind, address, param string) string {
-	if _, held := nodeRegistry[kind]; !held {
+	if !registered(kind) {
 		return "false"
 	}
 	return VisibilityMarker + kind + ` */` + visibleWhere(`'`+kind+`'`, address, param)
+}
+
+// registered reports whether the registry holds kind, the test VisibleKind and VisibleKindRow
+// make before they render. It panics while the registry is still empty, before init has filled
+// it (nodeRegistry): every kind would answer false then, and a statement a variable of the
+// package renders as it is initialized would keep those predicates for the life of the process
+// and answer a reader nothing, or null for every text's document. A statement that binds a
+// predicate is rendered at its first use instead (linksOutQuery), and a variable that renders
+// one at initialization fails every program and test that imports this package, at its start.
+func registered(kind string) bool {
+	if nodeRegistry == nil {
+		panic("refs: a visibility predicate of " + kind + " was rendered before init filled nodeRegistry; " +
+			"render the statement at its first use (sync.OnceValue), as linksOutQuery is")
+	}
+	_, held := nodeRegistry[kind]
+	return held
 }
 
 // VisibleEnd is the predicate over an end of an edge, whose node kind is a column rather than a
@@ -189,7 +207,7 @@ func VisibleRow(alias, param string) string {
 // the one difference, and it is the caller's to keep: a test over a row is a test of a row that
 // is there, and a read binds this only where it answers nothing for a node that has none.
 func VisibleKindRow(kind, alias, param string) string {
-	if _, held := nodeRegistry[kind]; !held {
+	if !registered(kind) {
 		return "false"
 	}
 	return VisibilityMarker + kind + ` */` + visibleHeldRow(alias, param)
@@ -213,4 +231,31 @@ func visibleWhere(kindExpr, address, param string) string {
 	return `coalesce((select visible_node.visibility <> '` + graphstore.VisibilityAuthor +
 		`' or ` + graphstore.AuthorIsSQL(`visible_node.made_by`, param) + `
 		from graph_nodes visible_node where visible_node.kind = ` + kindExpr + ` and visible_node.id = ` + address + `), true)`
+}
+
+// visibilityEvidence is what the store holds that VisibleKind(kind, address, param) reads, for
+// every reader at once, as text: the row of `graph_nodes` that predicate reads - its visibility
+// and its writer - with the newest seq of the node's `visibility` tuple, null where the store
+// holds no row, which the predicate reads as visible. A read that keys a cached answer by it is
+// told when any reader's answer to that predicate may have moved, whoever the reader is.
+//
+// The seq is what makes it durable. The writer is the row's first write's and never moves
+// (graphstore.Node: a later write moves every column but MadeAt and MadeBy), and every write that
+// moves a node's visibility appends a `visibility` tuple, under its event or under none
+// (graphstore.NoEvent, whose tuples no repeat key drops), so a node reserved and then given back
+// to its project holds the visibility it held before under a newer seq. The seq is read through
+// graph_tuples_values (store/migrations/20261109013400_graph_store.up.sql), one probe of the
+// node's own key, as graphstore.CurrentValue reads an attribute; nothing here reads the whole log.
+//
+// It opens with VisibilityMarker and reads the row's visibility once, as each predicate the
+// registry renders does, so a statement that carries it reads the store's tables only through
+// what this file rendered (TestNoReadAnswersANodeTheActingPersonMayNotSee).
+func visibilityEvidence(kind, address string) string {
+	return VisibilityMarker + kind + ` */(select row(visible_node.visibility, visible_node.made_by, (
+			select visible_tuple.seq from graph_tuples visible_tuple
+			where visible_tuple.from_kind = visible_node.kind and visible_tuple.from_id = visible_node.id
+			  and visible_tuple.kind = '` + graphstore.AttributeVisibility + `' and visible_tuple.to_kind = '` + graphstore.KindValue + `'
+			order by visible_tuple.seq desc
+			limit 1))::text
+		from graph_nodes visible_node where visible_node.kind = '` + kind + `' and visible_node.id = ` + address + `)`
 }

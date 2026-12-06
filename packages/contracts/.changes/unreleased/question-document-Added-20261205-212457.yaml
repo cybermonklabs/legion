@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `DispatchEvent` carries optional `question_document` and `ask_question_document` beside `trees`,
+  and `IDCandidate` carries `question_document`: the document a `#id` in the text resolves
+  against for the reader, or null for none. An events read writes the event fields; payloads,
+  `/ws/live` frames and older Dispatch answers leave them out, which reads as not named.
+time: 2026-12-05T21:24:57Z
+custom:
+    Issue: question-document

@@ -47,6 +47,9 @@ type personNode struct {
 	// Both are absent on a comment that stands.
 	DeletedAt *time.Time   `json:"deleted_at,omitempty"`
 	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
+	// NamedDocument names, for the reader, the document a `#id` in the node's text resolves
+	// against (refs.ScopeColumnByKind), read by the page's own statement.
+	model.NamedDocument
 }
 
 // personNodes is one page of a person's nodes, newest first.
@@ -164,7 +167,8 @@ var personNodesQuery = personNodesTied + `, items as (
 		where (i.key is not null or a.id is not null)
 		  and ` + refs.VisibleKind(graphstore.KindComment, "c.id::text", "$2") + `
 	)
-	select count(*) over () as total, kind, id, relations, text, created_at, href, edited_at, deleted_at, deleted_by
+	select count(*) over () as total, kind, id, relations, text, created_at, href, edited_at, deleted_at, deleted_by,
+	       ` + refs.ScopeColumnByKind("kind", "id::uuid", "$2") + `
 	from items
 	where cardinality($5::text[]) = 0 or project = any($5::text[])
 	order by created_at desc, kind, id desc
@@ -261,8 +265,9 @@ func (s *server) readPersonNodes(ctx context.Context, caller model.Actor, rawLog
 		var body string
 		var editedAt, deletedAt *time.Time
 		var deletedBy []byte
+		var scope *string
 		if err := rows.Scan(&response.Total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
-			&editedAt, &deletedAt, &deletedBy); err != nil {
+			&editedAt, &deletedAt, &deletedBy, &scope); err != nil {
 			return personNodes{}, false, err
 		}
 		row.Title = refs.FirstLineWithin(body, s.deps.Origins, personNodeTitleRunes)
@@ -274,6 +279,7 @@ func (s *server) readPersonNodes(ctx context.Context, caller model.Actor, rawLog
 		if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return personNodes{}, false, err
 		}
+		row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
 		response.Rows = append(response.Rows, row)
 	}
 	return response, true, rows.Err()

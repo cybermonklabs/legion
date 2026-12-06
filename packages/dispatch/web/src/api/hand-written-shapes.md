@@ -85,7 +85,11 @@ Each is in `packages/contracts/src/dispatch-api.ts`:
 - **`DispatchEvent` and the event payloads.** Go's `model.Event.Payload` is bytes, so the
   document can only say `payload: unknown`; `DispatchEvent` is the union over the same bytes,
   per event type, and is what every event read is typed as. The payloads themselves travel the
-  message bus rather than an HTTP body.
+  message bus rather than an HTTP body. The envelope's `question_document` and
+  `ask_question_document`, beside `trees` on an event an events read answers, are the documents
+  the event's own text, and the ask a reply's `comment.created` quotes, resolve against for that
+  reader: they are the envelope's and not the payload's, so the bytes stored and sent on the bus
+  stay as they are, and a `/ws/live` frame, which every reader shares, carries neither.
 - **The closed string enums** (`AskUrgency`, `IssuePriority`, `CheckWhen`, `IssueRouteStatus`,
   and their kind) and the `const` arrays they are read from. Each array is a value and not only
   a type: `dispatch-tools.ts` builds the MCP tools' `z.enum` from it and the dashboard renders
@@ -131,7 +135,13 @@ Each is in `packages/contracts/src/dispatch-api.ts`:
   or message its author edited or deleted, which the match list (`ItemMatchList.tsx`) prints as
   every other surface prints them, the deleted line in place of the `first_line` the delete
   cleared. Each is absent on a post that stands unedited, on every other kind, and from a
-  Dispatch older than the fields.
+  Dispatch older than the fields. `question_document` is the document a `#id` in a candidate's
+  `first_line` resolves against for the caller, null where that text belongs to no document for
+  them, which the match list hands the line's reader as its source's document
+  (`TextSource.document`). An ask, comment or message candidate names its own scope, a document
+  candidate names itself, and a block candidate names the document that holds it, since a block's
+  text is its document's. It is absent only from a Dispatch older than the field, and an ask,
+  comment or message candidate from such a Dispatch then reads its own binding.
 
 ## What is not generated, and is not an exception either
 

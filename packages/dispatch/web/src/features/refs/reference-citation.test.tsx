@@ -396,7 +396,12 @@ test("a #id reads as its question's own words, and an address of the same ask as
       questions: [{ ask: ASK_ID, block_id: "q2", reference: ASK }],
     })
   );
-  const source: TextSource = { id: MESSAGE_ID, issue: "CORE-1", kind: "message" };
+  const source: TextSource = {
+    document: "artifact-spec",
+    id: MESSAGE_ID,
+    issue: "CORE-1",
+    kind: "message",
+  };
   const citation = "CORE-1 · question by Release planner";
   const view = body(`Settle #q2 first, as ${ASK} asks.`, freshClient(), source);
   try {

@@ -20,7 +20,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { parseNodeReference, referenceHref } from "../refs/routes";
-import { type TextSource, textSourceOf } from "../refs/text-references";
+import { documentSourceOf, type TextSource, textSourceOf } from "../refs/text-references";
 import type { StepRow } from "../steps/steps-model";
 import { historyIds } from "./agents-only";
 import { comparePlaces, type HistoryPlace } from "./history-place";
@@ -69,6 +69,9 @@ export interface HistoryTurn {
   readonly editedAt: string | null;
   readonly id: string;
   readonly kind: "comment" | "message";
+  /** The document a `#id` in the body resolves against for this reader, as the read named it
+   *  (`question_document`, `TextSource.document`). */
+  readonly questionDocument: string | null | undefined;
 }
 
 export type HistoryEntry =
@@ -179,7 +182,9 @@ export interface HistoryInput {
    *  is gone; and while the blocks are not known, by `main`'s word for the block alone, since
    *  whether it is gone is not known yet (`historyLine`). */
   readonly blocks: ReadonlyMap<string, HistoryBlock> | undefined;
-  readonly comments: readonly (Comment & Pick<CommentWithTrees, "body_tree">)[] | undefined;
+  readonly comments:
+    | readonly (Comment & Pick<CommentWithTrees, "body_tree" | "question_document">)[]
+    | undefined;
   readonly events: readonly DispatchEvent[];
   /** `user_issue_state.last_read_seq`: the reader's read mark. */
   readonly lastReadSeq: number;
@@ -231,7 +236,7 @@ const UUID_BLOCK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 export function historyBlocks(
   issueKey: string,
   asks: readonly (Pick<Ask, "block_id" | "id" | "question"> &
-    Partial<Pick<AskWithTrees, "question_tree">>)[],
+    Partial<Pick<AskWithTrees, "question_document" | "question_tree">>)[],
   checks: readonly Pick<CheckBlock, "artifact_id" | "block_id" | "ref" | "text" | "text_tree">[]
 ): ReadonlyMap<string, HistoryBlock> {
   const blocks = new Map<string, HistoryBlock>();
@@ -240,7 +245,7 @@ export function historyBlocks(
     blocks.set(check.block_id, {
       node: {
         id: check.block_id,
-        source: textSourceOf("artifact", check.artifact_id, issueKey),
+        source: documentSourceOf(check.artifact_id, issueKey),
         text: check.text,
         tree: check.text_tree,
         type: "check",
@@ -253,7 +258,7 @@ export function historyBlocks(
     blocks.set(ask.block_id, {
       node: {
         id: ask.id,
-        source: textSourceOf("ask", ask.id, issueKey),
+        source: textSourceOf("ask", ask.id, issueKey, ask.question_document),
         text: ask.question,
         tree: ask.question_tree,
         type: "ask",
@@ -784,7 +789,9 @@ export function recipient(
   };
 }
 
-function commentTurn(comment: Comment & Pick<CommentWithTrees, "body_tree">): HistoryTurn {
+function commentTurn(
+  comment: Comment & Pick<CommentWithTrees, "body_tree" | "question_document">
+): HistoryTurn {
   return {
     at: comment.created_at,
     author: comment.author,
@@ -794,6 +801,7 @@ function commentTurn(comment: Comment & Pick<CommentWithTrees, "body_tree">): Hi
     editedAt: comment.edited_at,
     id: comment.id,
     kind: "comment",
+    questionDocument: comment.question_document,
   };
 }
 
@@ -807,6 +815,7 @@ function messageTurn(message: MessageRead["message"]): HistoryTurn {
     editedAt: message.edited_at,
     id: message.id,
     kind: "message",
+    questionDocument: message.question_document,
   };
 }
 

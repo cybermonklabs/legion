@@ -127,11 +127,12 @@ const FIELD_DIFFERENCES = SPELLED_TWICE.map(({ name, declaredName, schema }) =>
 const COUNTED_PAIR = "Ask";
 
 /**
- * How many fields of a paired shape one spelling knows and the other does not. All four are
+ * How many fields of a paired shape one spelling knows and the other does not. All five are
  * `Ask`'s, and they are not drift: `AskSchema` is the reading of several ask answers at once, so
  * it declares `issue`, `document` and `last_reply`, which the document carries on the inbox and
- * open-ask rows rather than on the ask row, and it leaves out `waiting_on_person`, which the
- * server resolves at read time and writes on no payload.
+ * open-ask rows rather than on the ask row, and it leaves out `waiting_on_person` and
+ * `question_document`, which the server resolves at read time for the reader and writes on no
+ * payload.
  *
  * It is a count rather than a list for the reason the counts below are, and it carries the same
  * edge: a number is blind to a swap, so one field excused here and another drifting in passes it,
@@ -139,7 +140,7 @@ const COUNTED_PAIR = "Ask";
  * count prints the set it measured, each name with the side that knows it, so the red names the
  * shapes, the fields and the direction even though what it asserts is a number.
  */
-const ONE_SIDED_FIELDS = 4;
+const ONE_SIDED_FIELDS = 5;
 
 describe("a shape spelled twice knows the same fields in both spellings", () => {
   test(`${SPELLED_TWICE_COUNT} shapes carry both a schema here and a shape the document declares`, () => {

@@ -388,7 +388,7 @@ func Closure(ctx context.Context, q Queryer, who model.Actor, issueKey string, o
 			lookups = append(lookups, edgeRow{otherKind: row.kind, otherID: row.id})
 		}
 	}
-	nodes, err := resolveNodes(ctx, tagged, who, true, lookups)
+	nodes, err := resolveNodes(ctx, tagged, who, true, allScopes, lookups)
 	if err != nil {
 		return References{}, err
 	}

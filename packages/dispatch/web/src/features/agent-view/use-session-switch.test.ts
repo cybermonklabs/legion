@@ -90,9 +90,13 @@ function words(text: string): SwitchStatus {
 }
 
 /** The header's line where it quotes the session's reply `id`: the reply is a part of its own,
- *  the stored message the one reader draws, and never characters inside the page's words. */
+ *  the stored message the one reader draws, and never characters inside the page's words. The
+ *  replies here are read with no document named. */
 function answered(id: string, body: string): SwitchStatus {
-  return { reply: { body, id, tree: undefined }, words: "The session answered: " };
+  return {
+    reply: { body, id, questionDocument: undefined, tree: undefined },
+    words: "The session answered: ",
+  };
 }
 
 test("a switch is pending until the session's reply, which it then quotes as a part of its own", async () => {
