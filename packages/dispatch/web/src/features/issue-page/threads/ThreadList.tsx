@@ -48,7 +48,10 @@ import { type RowNames, threadRow } from "./thread-row";
  * person by the page's name of them, and an agent by its role's word, out of the title the page
  * names its session by (`agentRoleWord`). `threadRow` names the Legion daemon itself.
  */
-export function useRowNames(project: string, records: readonly ThreadRecord[] | undefined): RowNames {
+export function useRowNames(
+  project: string,
+  records: readonly ThreadRecord[] | undefined
+): RowNames {
   // A record keeps its ID when replies or its message target change.
   const source = JSON.stringify(
     records?.map((record) => [
