@@ -21,11 +21,12 @@ import (
 // The tests of this file are the checks of the write side of issue_sessions (dispatch://INFRA-7766,
 // the plan's ca-trigger and ca-fill): the four triggers of 20261204124951_events_issue_sessions,
 // which keep the table equal to what main's group by reads from events, and the fill-row migration
-// 20261204124952 on an empty log. A control is a deliberate defect: a function, a trigger or a
-// migration that differs from the real one in the one respect its test names, run on a database or
-// in a transaction of its own, and the test requires the checks to fail it. Production code carries
-// no seam for a control, so each control replaces a function or a trigger in SQL, or rewrites one
-// clause of a migration's text (store.MigrationText).
+// 20261204124952, which writes the fill's progress row where the log holds an event as it runs. A
+// control is a deliberate defect: a function, a trigger or a migration that differs from the real
+// one in the one respect its test names, run on a database or in a transaction of its own, and the
+// test requires the checks to fail it. Production code carries no seam for a control, so each
+// control replaces a function or a trigger in SQL, or rewrites one clause of a migration's text
+// (store.MigrationText).
 
 // issueSessionsTriggersMigration is the version of 20261204124951_events_issue_sessions.up.sql,
 // the migration that creates the triggers: a database migrated through it has the table and its
@@ -870,18 +871,20 @@ func TestATruncateOfEventsEmptiesIssueSessions(t *testing.T) {
 }
 
 // issueSessionsFillRowMigration is the version of the fill-row migration, and fillRowCondition the
-// condition of its insert, which the control replaces.
+// condition of its insert, which the controls replace.
 const (
 	issueSessionsFillRowMigration = 20261204124952
 	fillRowCondition              = "where exists (select from public.events)"
 )
 
 // applyFillRow applies the fill-row migration to db, which is migrated through the trigger
-// migration: the migration itself, with the rest of the head, where condition is "", and otherwise
-// the text of the migration (store.MigrationText) with its condition replaced by condition.
-func applyFillRow(t *testing.T, ctx context.Context, db *store.Store, condition string) {
+// migration: the migration itself, with the rest of the head, where condition is nil, and otherwise
+// the text of the migration (store.MigrationText) with its condition replaced by
+// condition(emptyAtTriggers), where emptyAtTriggers says whether events was empty when the
+// triggers were installed.
+func applyFillRow(t *testing.T, ctx context.Context, db *store.Store, condition func(emptyAtTriggers bool) string, emptyAtTriggers bool) {
 	t.Helper()
-	if condition == "" {
+	if condition == nil {
 		if err := db.Migrate(ctx); err != nil {
 			t.Fatalf("migrate to the head: %v", err)
 		}
@@ -894,52 +897,122 @@ func applyFillRow(t *testing.T, ctx context.Context, db *store.Store, condition 
 	if n := strings.Count(text, fillRowCondition); n != 1 {
 		t.Fatalf("the fill-row migration holds %q %d times, want once, so the control cannot rewrite it", fillRowCondition, n)
 	}
-	mustExec(t, ctx, db.Pool, "apply the fill-row migration with another condition", strings.Replace(text, fillRowCondition, condition, 1))
+	mustExec(t, ctx, db.Pool, "apply the fill-row migration with another condition", strings.Replace(text, fillRowCondition, condition(emptyAtTriggers), 1))
 }
 
-// emptyLog brings a database from before this change through the trigger migration with no row in
-// events, and then applies the fill-row migration with condition (applyFillRow: the migration
-// itself where condition is ""). It answers what is wrong with the progress row or the table: the
-// progress table must hold no row, and a first session event must write its pair through the
-// trigger, so that issue_sessions equals main's group by.
-func emptyLog(t *testing.T, ctx context.Context, condition string) findings {
+// progressRow answers how many rows issue_sessions_fill holds and whether every one of them has
+// both cursor columns null.
+func progressRow(t *testing.T, ctx context.Context, q sqlRunner) (rows int, notStarted bool) {
 	t.Helper()
-	var found findings
-	db := openBeforeIssueSessions(t)
-	keys := seedIssues(t, ctx, db.Pool, "EMP", 1)
-	if err := db.MigrateThrough(ctx, issueSessionsTriggersMigration); err != nil {
-		t.Fatalf("migrate through the triggers: %v", err)
+	if err := q.QueryRow(ctx, `select count(*), coalesce(bool_and(issue_key is null and seq is null), true) from issue_sessions_fill`).Scan(&rows, &notStarted); err != nil {
+		t.Fatalf("read the progress row: %v", err)
 	}
-	applyFillRow(t, ctx, db, condition)
-	if rows := countOf(t, ctx, db.Pool, `select count(*) from issue_sessions_fill`); rows != 0 {
-		found.addf("progress row: issue_sessions_fill holds %d rows on an empty log, want none", rows)
-	}
-	mustInsertEvent(t, ctx, db.Pool, keys[0], 1, sessionActor("s1"), after(9))
-	if n := countOf(t, ctx, db.Pool, `select count(*) from issue_sessions`); n != 1 {
-		found.addf("trigger: the first session event left %d pairs, want 1", n)
-	}
-	if diff := pairsDiff(t, ctx, db.Pool); diff != "" {
-		found.addf("trigger: issue_sessions differs from main's group by: %s", diff)
-	}
-	return found
+	return rows, notStarted
+}
+
+// emptyLogCases are the three cases of TestAnEmptyLogOwesNoFill. Each brings a database from before
+// this change through the trigger migration, and then applies the fill-row migration with condition
+// (applyFillRow: the migration itself where condition is nil). It answers what is wrong with the
+// progress row or the table, each finding named by its case and then its check.
+var emptyLogCases = []struct {
+	name string
+	run  func(t *testing.T, ctx context.Context, condition func(bool) string) findings
+}{
+	{"case (i)", func(t *testing.T, ctx context.Context, condition func(bool) string) findings {
+		// A database migrated to the head with no row in events owes no fill, and a first session
+		// event writes its pair through the trigger.
+		var found findings
+		db := openBeforeIssueSessions(t)
+		keys := seedIssues(t, ctx, db.Pool, "EMP", 1)
+		if err := db.MigrateThrough(ctx, issueSessionsTriggersMigration); err != nil {
+			t.Fatalf("migrate through the triggers: %v", err)
+		}
+		applyFillRow(t, ctx, db, condition, true)
+		if rows, _ := progressRow(t, ctx, db.Pool); rows != 0 {
+			found.addf("case (i): progress row: issue_sessions_fill holds %d rows on an empty log, want none", rows)
+		}
+		mustInsertEvent(t, ctx, db.Pool, keys[0], 1, sessionActor("s1"), after(9))
+		if n := countOf(t, ctx, db.Pool, `select count(*) from issue_sessions`); n != 1 {
+			found.addf("case (i): trigger: the first session event left %d pairs, want 1", n)
+		}
+		if diff := pairsDiff(t, ctx, db.Pool); diff != "" {
+			found.addf("case (i): trigger: issue_sessions differs from main's group by: %s", diff)
+		}
+		return found
+	}},
+	{"case (ii)", func(t *testing.T, ctx context.Context, condition func(bool) string) findings {
+		// A database given one session event before the triggers, then migrated, owes a fill: the
+		// fill-row migration writes its row with both cursor columns null, and no migration writes
+		// the event's pair.
+		var found findings
+		db := openBeforeIssueSessions(t)
+		keys := seedIssues(t, ctx, db.Pool, "EMP", 1)
+		mustInsertEvent(t, ctx, db.Pool, keys[0], 1, sessionActor("s1"), after(9))
+		if err := db.MigrateThrough(ctx, issueSessionsTriggersMigration); err != nil {
+			t.Fatalf("migrate through the triggers: %v", err)
+		}
+		applyFillRow(t, ctx, db, condition, false)
+		if rows, notStarted := progressRow(t, ctx, db.Pool); rows != 1 || !notStarted {
+			found.addf("case (ii): progress row: issue_sessions_fill holds %d rows (every cursor column null: %t), want one with both cursor columns null", rows, notStarted)
+		}
+		if n := countOf(t, ctx, db.Pool, `select count(*) from issue_sessions`); n != 0 {
+			found.addf("case (ii): pairs: issue_sessions holds %d pairs of the event logged before the triggers, want none", n)
+		}
+		return found
+	}},
+	{"case (iii)", func(t *testing.T, ctx context.Context, condition func(bool) string) findings {
+		// The interval between the triggers and the fill-row migration: a session event committed on
+		// an empty log, after the triggers and before the fill-row migration, is in the table
+		// already, and the migration still owes a fill, since the log holds a row when it runs.
+		var found findings
+		db := openBeforeIssueSessions(t)
+		keys := seedIssues(t, ctx, db.Pool, "EMP", 1)
+		if err := db.MigrateThrough(ctx, issueSessionsTriggersMigration); err != nil {
+			t.Fatalf("migrate through the triggers: %v", err)
+		}
+		mustInsertEvent(t, ctx, db.Pool, keys[0], 1, sessionActor("s1"), after(9))
+		if n := countOf(t, ctx, db.Pool, `select count(*) from issue_sessions`); n != 1 {
+			found.addf("case (iii): trigger: the trigger left %d pairs for the committed event, want 1", n)
+		}
+		applyFillRow(t, ctx, db, condition, true)
+		if rows, notStarted := progressRow(t, ctx, db.Pool); rows != 1 || !notStarted {
+			found.addf("case (iii): progress row: issue_sessions_fill holds %d rows (every cursor column null: %t), want one with both cursor columns null", rows, notStarted)
+		}
+		return found
+	}},
 }
 
 // TestAnEmptyLogOwesNoFill (R5, ca-fill): a database whose events holds no row when the fill-row
-// migration runs owes no fill. Migrated to the head with no row in events, issue_sessions_fill
-// holds no row, a first session event writes its pair through the trigger, and issue_sessions
-// equals main's group by; the head that the tree's runner migrates in one go does the same.
+// migration runs owes no fill, and one with an event owes one, in three cases.
 //
-// Control, a run of the migration's own text with its condition replaced: a migration that writes
-// its row unconditionally fails the progress row and spares the trigger.
+//	(i)   migrated to the head with no row in events: issue_sessions_fill holds no row, a first
+//	      session event writes its pair through the trigger, and issue_sessions equals main's group by;
+//	(ii)  given one session event before this change's migrations, then migrated to the head:
+//	      issue_sessions_fill holds one row with both cursor columns null, and issue_sessions holds no
+//	      pair;
+//	(iii) migrated through the trigger migration on an empty log, given one committed session event
+//	      (the trigger wrote its pair), then migrated to the head: the fill-row migration still
+//	      writes the row with both cursor columns null, which shows it checks the log when it runs
+//	      and not when the triggers are made.
+//
+// The head that the tree's runner migrates in one go on an empty log does as (i) does.
+//
+// Controls, each a run of the migration's own text with its condition replaced, and each required
+// to fail the checks its defect must and to pass every other: a migration that writes its row
+// unconditionally fails (i)'s progress row; one that writes no row fails the progress row of (ii)
+// and of (iii); one that holds a check recorded when the triggers were installed on an empty log
+// fails (iii)'s progress row.
 func TestAnEmptyLogOwesNoFill(t *testing.T) {
 	ctx := testwait.Context(t)
-	if found := emptyLog(t, ctx, ""); len(found) > 0 {
-		t.Errorf("the fill-row migration on an empty log: %s", found)
+	for _, c := range emptyLogCases {
+		if found := c.run(t, ctx, nil); len(found) > 0 {
+			t.Errorf("%s with the fill-row migration: %s", c.name, found)
+		}
 	}
 	// The head that the tree's runner migrates in one go on an empty log owes no fill either, and
 	// its triggers write the pair of its first session event.
 	head := storetest.Open(t)
-	if rows := countOf(t, ctx, head.Pool, `select count(*) from issue_sessions_fill`); rows != 0 {
+	if rows, _ := progressRow(t, ctx, head.Pool); rows != 0 {
 		t.Errorf("the tree's own head holds %d rows in issue_sessions_fill, want none", rows)
 	}
 	mustInsertEvent(t, ctx, head.Pool, seedIssues(t, ctx, head.Pool, "EMP", 1)[0], 1, sessionActor("s1"), after(9))
@@ -949,8 +1022,32 @@ func TestAnEmptyLogOwesNoFill(t *testing.T) {
 	if diff := pairsDiff(t, ctx, head.Pool); diff != "" {
 		t.Errorf("on the tree's own head issue_sessions differs from main's group by: %s", diff)
 	}
-	const unconditional = "a fill-row migration that writes its row unconditionally"
-	found := emptyLog(t, ctx, "where true")
-	requireControlFails(t, unconditional, found, "progress row")
-	requireControlSpares(t, unconditional, found, "trigger")
+	for _, control := range []struct {
+		name      string
+		condition func(emptyAtTriggers bool) string
+		// fails and spares are the checks, by the start of their findings, that the control must
+		// fail and must pass.
+		fails, spares []string
+	}{
+		{
+			"a fill-row migration that writes its row unconditionally", func(bool) string { return "where true" },
+			[]string{"case (i): progress row"}, []string{"case (i): trigger", "case (ii)", "case (iii)"},
+		},
+		{
+			"a fill-row migration that writes no row", func(bool) string { return "where false" },
+			[]string{"case (ii): progress row", "case (iii): progress row"}, []string{"case (i)", "case (ii): pairs", "case (iii): trigger"},
+		},
+		{
+			"a fill-row migration that holds a check recorded when the triggers were installed on an empty log",
+			func(emptyAtTriggers bool) string { return fmt.Sprintf("where %t", !emptyAtTriggers) },
+			[]string{"case (iii): progress row"}, []string{"case (i)", "case (ii)", "case (iii): trigger"},
+		},
+	} {
+		var all findings
+		for _, c := range emptyLogCases {
+			all = append(all, c.run(t, ctx, control.condition)...)
+		}
+		requireControlFails(t, control.name, all, control.fails...)
+		requireControlSpares(t, control.name, all, control.spares...)
+	}
 }

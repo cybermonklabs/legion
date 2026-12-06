@@ -27,16 +27,16 @@ import { harnessApplicationName, sql } from "./psql";
 //     migration seeds and the server only updates (embeddings_rate_limit,
 //     internal/dispatch/embedqueue/claim.go).
 //   - The records that a one-time fill is done or still owed. A migration inserts each of
-//     embeddings_project_key_backfill, search_items_fill, priority_members_fill and
+//     search_items_fill, priority_members_fill, priority_members_fields_fill and
 //     issue_resolved_fill, and without it the fill stops for good and its readers stay on their
-//     slow path (internal/dispatch/api/leased_fill.go); without document_search_backfill no
-//     process starts (internal/dispatch/store/document_search_fill.go). issue_sessions_fill and
-//     session_titles_backfill hold a fill still owed, which the fill deletes when it ends;
-//     session_projects_filled and search_coverage_filled mark a fill done (GET
-//     /api/v1/search/coverage answers 503 without the second); parent_status_fix and
-//     text_tree_rebuild record a boot fix and the hourly display-tree fill of each version;
-//     access_events_scrubbed is a marker no code reads yet (migration
-//     20261116085957_project_access_changes).
+//     slow path (internal/dispatch/api/leased_fill.go). session_projects_filled marks a fill
+//     done; parent_status_fix and text_tree_rebuild record a boot fix and the hourly display-tree
+//     fill of each version; access_events_scrubbed is a marker no code reads yet (migration
+//     20261116085957_project_access_changes). embeddings_project_key_backfill,
+//     document_search_backfill, session_titles_backfill, search_coverage_filled and
+//     issue_sessions_fill record fills that left the server (dispatch://INFRA-7373): no server
+//     process reads them (cmd/dispatch-seed alone marks document_search_backfill done), and the
+//     reset leaves them as the migrations wrote them.
 //   - schema_migrations, the schema's own rows: boot applies every version it does not hold.
 //   - The search coverage counts (search_coverage_counts, search_coverage_deltas, migration
 //     20261124011834): the reset's own deletes fire their triggers, which write the minus deltas
