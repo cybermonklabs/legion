@@ -8,16 +8,19 @@
 // A route with a `method` (an upper-case HTTP method, such as `GET`) answers only a `gh api` call
 // that sends that method, as gh picks it: the value of `-X`/`--method` (`-X PATCH`, `-XPATCH`,
 // `--method PATCH`, `--method=PATCH`), upper-cased; else POST when the call sends a body (a
-// `-f`/`--raw-field` or `-F`/`--field` field, or `--input`); else GET. A GET route answers only a
-// GET that asks GitHub for no other answer than the route's: one that sends no `--input`, no header
-// but gh's default `Accept: application/vnd.github+json` (its name in any case, its value exactly;
-// a `-p`/`--preview` sets another `Accept`), and no field, which gh sends on a GET as its query,
+// `-f`/`--raw-field` or `-F`/`--field` field, or `--input`); else GET, whatever query its endpoint
+// holds. A GET route answers only a GET that asks GitHub for no other answer than the route's: one
+// that sends no `--input`, no header but gh's default `Accept: application/vnd.github+json` (its
+// name in any case, its value exactly; a `-p`/`--preview` sets another `Accept`), and no query pair
 // but `page=1` and a `per_page` of at least 1 and of the number of items the route's answer lists
 // (an array's length, or that of the longest array an object answer holds, such as `check_runs`),
-// so GitHub's first page is the whole list the route answers. Every other call its regex matches,
-// of another method, with another field or header, or no `gh api` call at all, the route declines:
-// it is no route, as below, and goes on to no later route. A route without `method` answers every
-// call it matches.
+// so GitHub's first page is the whole list the route answers. Its query pairs are its fields, which
+// gh sends on a GET as its query, and the pairs after the `?` of its endpoint, URL-decoded, which
+// gh keeps on the path: `…/check-runs?per_page=1&page=1` is the same request as
+// `-X GET …/check-runs -F per_page=1 -F page=1`, and a pair with no `=` passes no check. Every other
+// call its regex matches, of another method, with another query pair or header, or no `gh api` call
+// at all, the route declines: it is no route, as below, and goes on to no later route. A route
+// without `method` answers every call it matches.
 //
 // A call no route matches, or that its route declines, is the rig's fault, never GitHub's answer:
 // it prints `STAND-IN HAS NO ROUTE: gh <argv...>` to stderr (with git's reason after it, in
@@ -127,25 +130,36 @@ const VALUED: Record<string, "method" | "field" | "input" | "header" | "preview"
   cache: "other",
 };
 /** What a `gh api` call sends, ARGV being its arguments after `api`: its HTTP method, the value of
- * `-X`/`--method`, upper-cased, else POST when it sends a field or `--input`, else GET; each
- * `-f`/`-F` field as written (`name=value`); whether it sends `--input`; and each header, a
- * `-H`/`--header` value as written and a `-p`/`--preview` as the `Accept` it sets. Its flags are
- * read as gh's parser reads them: `--name value` and `--name=value`, and a shorthand's value
- * joined to it (`-XPATCH`), after a `=` (`-X=PATCH`) or as the next argument, with any boolean
- * `-i` before it (`-iX PATCH`); the value of every flag is skipped, and nothing after `--` is a
- * flag. */
+ * `-X`/`--method`, upper-cased, else POST when it sends a field or `--input`, else GET; its query
+ * pairs (`name=value`), each `-f`/`-F` field as written, then each pair after the `?` of its
+ * endpoint (its first argument that is no flag nor a flag's value), URL-decoded, which gh keeps on
+ * the path and which picks no method (a pair with no `=` reads as `name=`); whether it sends
+ * `--input`; and each header, a `-H`/`--header` value as written and a `-p`/`--preview` as the
+ * `Accept` it sets. Its flags are read as gh's parser reads them: `--name value` and
+ * `--name=value`, and a shorthand's value joined to it (`-XPATCH`), after a `=` (`-X=PATCH`) or as
+ * the next argument, with any boolean `-i` before it (`-iX PATCH`); the value of every flag is
+ * skipped, and nothing after `--` is a flag. */
 function requestOf(argv: string[]): {
   method: string;
-  fields: string[];
+  query: string[];
   input: boolean;
   headers: string[];
 } {
   let method: string | undefined;
-  const fields: string[] = [];
+  let endpoint: string | undefined;
+  const query: string[] = [];
   let input = false;
   const headers: string[] = [];
-  for (let index = 0; index < argv.length && argv[index] !== "--"; index += 1) {
+  for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index] ?? "";
+    if (arg === "--") {
+      endpoint ??= argv[index + 1];
+      break;
+    }
+    if (arg === "-" || !arg.startsWith("-")) {
+      endpoint ??= arg;
+      continue;
+    }
     const [, name = "", attached] =
       /^--([^=]+)(?:=(.*))?$/s.exec(arg) ?? /^-i*([A-Za-z])(?:=?(.+))?$/s.exec(arg) ?? [];
     if (!Object.hasOwn(VALUED, name)) continue;
@@ -156,18 +170,16 @@ function requestOf(argv: string[]): {
       value = argv[index] ?? "";
     }
     if (kind === "method") method = value.toUpperCase();
-    else if (kind === "field") fields.push(value);
+    else if (kind === "field") query.push(value);
     else if (kind === "input") input = true;
     else if (kind === "header") headers.push(value);
     else if (kind === "preview")
       headers.push(`Accept: application/vnd.github.${value}-preview+json`);
   }
-  return {
-    method: method ?? (fields.length > 0 || input ? "POST" : "GET"),
-    fields,
-    input,
-    headers,
-  };
+  const hasBody = query.length > 0 || input;
+  const asked = endpoint?.includes("?") ? endpoint.slice(endpoint.indexOf("?") + 1) : "";
+  for (const [name, value] of new URLSearchParams(asked)) query.push(`${name}=${value}`);
+  return { method: method ?? (hasBody ? "POST" : "GET"), query, input, headers };
 }
 const request = as === "gh" && args[0] === "api" ? requestOf(args.slice(1)) : undefined;
 // A pull request body edit: `gh pr edit` takes it from `-b/--body` or `-F/--body-file`, a
@@ -248,9 +260,10 @@ function noRoute(reason?: string): never {
 }
 /** Whether the call, a GET, asks GitHub for no other answer than ANSWER, its route's: it sends no
  * `--input`, no header but gh's default `Accept: application/vnd.github+json` (its name in any
- * case, its value, which gh trims, exactly), and no field but `page=1` and a `per_page` of at
- * least 1 and of the number of items ANSWER lists (an array's, or the longest array an object
- * answer holds), so GitHub's first page is that whole list. */
+ * case, its value, which gh trims, exactly), and no query pair, a field or a pair of its
+ * endpoint's path alike, but `page=1` and a `per_page` of at least 1 and of the number of items
+ * ANSWER lists (an array's, or the longest array an object answer holds), so GitHub's first page
+ * is that whole list. */
 function asksOnlyFor(answer: unknown): boolean {
   if (request === undefined || request.input) return false;
   const lists = Array.isArray(answer)
@@ -268,8 +281,8 @@ function asksOnlyFor(answer: unknown): boolean {
         header.slice(colon + 1).trim() === "application/vnd.github+json"
       );
     }) &&
-    request.fields.every((field) => {
-      const [, name, value] = /^(page|per_page)=(\d+)$/.exec(field) ?? [];
+    request.query.every((pair) => {
+      const [, name, value] = /^(page|per_page)=(\d+)$/.exec(pair) ?? [];
       return name === "page" ? Number(value) === 1 : name === "per_page" && Number(value) >= items;
     })
   );
