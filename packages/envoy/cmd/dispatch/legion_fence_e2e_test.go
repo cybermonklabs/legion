@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 // The fixture projects: servedFenceA, whose daemon writes; servedFenceB, a project whose issue
@@ -648,7 +649,9 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 // stored pairs both; two PUTs sent at once, each naming one revision, queued behind the issue's
 // owner lock the test holds, give one stored set and one 409 ROLE_HOLDERS_CHANGED; and a change of
 // a pair by a statement on issue_role_holders that names no revision, as the build before this one
-// writes, raises the revision.
+// writes, raises the revision. At /api/v2, a PUT of the set by session
+// (/api/v2/issues/{key}/role-holder-session-set) that leaves the per-role pairs leaves the revision,
+// and one that changes them raises it, as a read of the per-role set gives it.
 func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 	t.Parallel()
 	served := startServedFence(t, nil)
@@ -805,6 +808,85 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("v2 by session", func(t *testing.T) {
+		issue, _ := served.process.createIssueIn(t, servedFenceA, "Held by session", "The work.\n")
+		setPath := fmt.Sprintf("/api/v2/issues/%s/role-holder-set", issue)
+		sessionPath := fmt.Sprintf("/api/v2/issues/%s/role-holder-session-set", issue)
+		type holder struct {
+			Role      string `json:"role"`
+			Session   string `json:"session"`
+			Claim     string `json:"claim,omitempty"`
+			WorksStep bool   `json:"works_step,omitempty"`
+		}
+		type answered struct {
+			Holders  []holder `json:"holders"`
+			Revision *int64   `json:"revision"`
+		}
+		get := func(t *testing.T, path string) answered {
+			t.Helper()
+			answer := served.process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
+			var set answered
+			if err := json.Unmarshal(answer.body, &set); err != nil || answer.status != http.StatusOK {
+				t.Fatalf("the read of %s answered %s (%v), want 200", path, answer, err)
+			}
+			return set
+		}
+		// perRole reads the per-role set: its revision and its pairs, each "role=session".
+		perRole := func(t *testing.T) (int64, []string) {
+			t.Helper()
+			set := get(t, setPath)
+			if set.Revision == nil {
+				t.Fatalf("the read of %s answered no revision", setPath)
+			}
+			pairs := make([]string, 0, len(set.Holders))
+			for _, h := range set.Holders {
+				pairs = append(pairs, h.Role+"="+h.Session)
+			}
+			slices.Sort(pairs)
+			return *set.Revision, pairs
+		}
+		put := func(t *testing.T, path string, holders []holder) {
+			t.Helper()
+			body := encodedBody(t, map[string]any{"holders": holders, "actor": servedDaemonActor(servedFenceA)})
+			if answer := served.daemonWrite(t, servedFenceA, http.MethodPut, path, "", nil, body); answer.status != http.StatusOK {
+				t.Fatalf("the PUT of %v to %s answered %s, want 200", holders, path, answer)
+			}
+		}
+		claim := func(role string) string { return legionclaim.RoleToken(strings.ToLower(servedFenceA), issue, role) }
+
+		put(t, setPath, []holder{{Role: "implementer", Session: "ses-implementer-1"}, {Role: "tester", Session: "ses-tester-1"}})
+		start, pairs := perRole(t)
+		if want := []string{"implementer=ses-implementer-1", "tester=ses-tester-1"}; start <= 0 || !slices.Equal(pairs, want) {
+			t.Fatalf("after the per-role PUT the set reads revision %d with %v, want one above 0 with %v", start, pairs, want)
+		}
+
+		// A second session of the tester's role whose claim does not work the step, and claims on the
+		// two holders the per-role set names: the set by session changes, its fold does not.
+		kept := []holder{
+			{Role: "implementer", Session: "ses-implementer-1", Claim: claim("implementer"), WorksStep: true},
+			{Role: "tester", Session: "ses-tester-1", Claim: claim("tester"), WorksStep: true},
+			{Role: "tester", Session: "ses-tester-2"},
+		}
+		put(t, sessionPath, kept)
+		if stored := get(t, sessionPath); len(stored.Holders) != len(kept) {
+			t.Fatalf("after the by-session PUT that keeps the fold, the set by session holds %v, want the %d holders it named", stored.Holders, len(kept))
+		}
+		if revision, pairs := perRole(t); revision != start || !slices.Equal(pairs, []string{"implementer=ses-implementer-1", "tester=ses-tester-1"}) {
+			t.Errorf("after the by-session PUT that keeps the per-role pairs, the set reads revision %d with %v, want %d with the same pairs", revision, pairs, start)
+		}
+
+		// The tester's step moves to the second session: the per-role pair of the tester changes.
+		moved := []holder{
+			{Role: "implementer", Session: "ses-implementer-1", Claim: claim("implementer"), WorksStep: true},
+			{Role: "tester", Session: "ses-tester-1"},
+			{Role: "tester", Session: "ses-tester-2", Claim: claim("tester"), WorksStep: true},
+		}
+		put(t, sessionPath, moved)
+		if revision, pairs := perRole(t); revision != start+1 || !slices.Equal(pairs, []string{"implementer=ses-implementer-1", "tester=ses-tester-2"}) {
+			t.Errorf("after the by-session PUT that moves the tester's pair, the set reads revision %d with %v, want %d with tester=ses-tester-2", revision, pairs, start+1)
+		}
+	})
 }
 
 // sortedRoleHolders is holders sorted by role, as the comparisons read a set.
