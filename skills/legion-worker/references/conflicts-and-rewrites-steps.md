@@ -69,3 +69,23 @@ It needs the fetch of *The conflict read*.
 2. Run the check in `$d/tree`, a worktree outside the issue workspace.
 
 3. Remove the worktree: `git -C "$LEGION_WORKSPACE" worktree remove --force "$d/tree" && rm -rf -- "$d"`.
+
+## The strict base
+
+The read of *Reintegrating the base* that decides whether a `BEHIND` head needs the base merged forward.
+GitHub merges no head that is behind a strict base, which is either a ruleset's `required_status_checks` rule with `strict_required_status_checks_policy: true` or classic branch protection whose required status checks are `strict`.
+`<base_path>` is the base branch escaped as `jq -rn --arg b '<base>' '$b | split("/") | map(@uri) | join("/")'` prints it, since a raw `#` or `%` reads another branch.
+
+1. Read both forms, one command at a time:
+
+   ```bash
+   gh api --paginate "repos/<o>/<r>/rules/branches/<base_path>" --jq '.[] | select(.type == "required_status_checks") | .parameters.strict_required_status_checks_policy'
+   gh api "repos/<o>/<r>/branches/<base_path>/protection/required_status_checks" --jq .strict
+   ```
+
+2. The base is strict where either read prints `true`.
+   A `404` from the second read is a base with no classic required status checks.
+
+3. The second read needs the repository's administration read.
+   Where GitHub refuses either read, it decides nothing: a `BEHIND` head starts no merge until GitHub refuses the pull request's merge because the head branch is not up to date with the base branch.
+   That refusal is the same named check: the merger merges the base forward then, and the forward-merge comment quotes it.

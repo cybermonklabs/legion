@@ -20,8 +20,8 @@ While the pull request is in the merge queue, no role merges the default branch 
 Confirm a conflict with *The conflict read*, and run a check on *The unpushed merge tree*, both in `skill://legion-worker/references/conflicts-and-rewrites-steps.md`.
 Two `DIRTY` reads of `mergeStateStatus` at least a minute apart also confirm a conflict.
 One `DIRTY` read can be stale and confirms nothing.
-`BEHIND` is no conflict.
-It starts a merge of the base only on a base whose rules require a head current with the base (a `required_status_checks` rule with `strict_required_status_checks_policy: true`) and that has no merge queue: GitHub then merges no head that is behind it, which is a named check that cannot run on an unpushed merge tree, and the forward-merge comment names that rule as the reason.
+`BEHIND` is no conflict, and starts a merge only on a strict base with no merge queue, where a ruleset or classic protection requires a head current with the base (*The strict base* in that file).
+GitHub merges no head behind such a base, a named check that cannot run on an unpushed merge tree, which the forward-merge comment names as the reason.
 On any other base, `BEHIND` starts no merge.
 
 Run a check that needs the base's newer code (a test of code only the base has, a check its code breaks, a required check whose fix landed there) first on the unpushed merge tree; a result there needs no push.

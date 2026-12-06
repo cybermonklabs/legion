@@ -35,7 +35,9 @@ You write the issue workspace for one thing only: a merge of the base forward an
    - A `success`, or no run at the head (`{"status":null,"conclusion":null,"title":null}`): go on with the merge.
      A `mergeStateStatus` of `DIRTY` can be a stale read, so one read confirms no conflict: merge the base forward first only for a conflict you confirmed (*A head that conflicts with its base*, below).
      `BEHIND` is no conflict.
-     It starts a merge of the base only on a base whose rules require a head current with the base (a `required_status_checks` rule with `strict_required_status_checks_policy: true`) and that has no merge queue: GitHub then merges no head that is behind it, which is a named check that cannot run on an unpushed merge tree, and the forward-merge comment names that rule as the reason.
+     It starts a merge of the base only on a strict base with no merge queue: a ruleset's `required_status_checks` rule with `strict_required_status_checks_policy: true`, or classic protection whose required status checks are `strict`, which `gh api repos/<o>/<r>/branches/<base>/protection/required_status_checks --jq .strict` reads (*The strict base* in `skill://legion-worker/references/conflicts-and-rewrites-steps.md` gives both reads).
+     GitHub then merges no head that is behind it, which is a named check that cannot run on an unpushed merge tree, and the forward-merge comment names that rule as the reason.
+     The classic read needs the administration read: where GitHub refuses it, merge nothing for `BEHIND` here and merge as step 3 says; its refusal because the head branch is not up to date with the base branch is that named check, so merge the base forward then (*A head that conflicts with its base*, below), quoting the refusal in the forward-merge comment.
      On any other base, `BEHIND` starts no merge.
    - A `failure` whose title starts `Held by ` or `Not judged: ` is a wait.
      Merge nothing, enqueue nothing, do not complete, and make no `request_backward_move` for it.

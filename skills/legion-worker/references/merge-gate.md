@@ -13,7 +13,7 @@ The merger's steps are all in its role prompt.
    The last two sentences of your task, `Last reviewed commit: <sha>.` and `Review entry: <n>.`, are the daemon's; your role prompt says how to read them.
 
 3. A result that carries no report, or that names another place for it, is a failed run, not a verdict: run that agent again, or read its transcript.
-   Reading the agent's diff yourself and recording that in its place is the same as answering the rubric from a bare verdict.
+   Reading the agent's diff yourself in its place is answering the rubric from a bare verdict.
    When you can do neither, that half of the round has no review: tell the architect, do not approve, and wait with a `WAITING` line naming what you wait on until it answers.
 
 4. A `CHANGES` from either half is answered in the review: its findings are carried into a `REQUEST_CHANGES`, or each finding is recorded with why it does not stand.
@@ -58,7 +58,7 @@ Never approve a head while a required item has no run; sort it in this order.
 Cases 2, 3, 4 and 6 end: tell the architect, do not approve, and wait with a `WAITING` line naming what you wait on.
 
 1. Read `gh pr view <n> --repo <o>/<r> --json mergeable,mergeStateStatus` first.
-   `DIRTY` takes a forward merge only once the conflict is confirmed (*Reintegrating the base*), the implementer's before `merging` and the merger's in it: the daemon asks for it after its own two reads and names the new head.
+   `DIRTY` takes a forward merge only for a confirmed conflict (`skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base`), never yours: the daemon asks for it after its own two reads and names the new head.
    `UNKNOWN`: read each minute for up to five minutes, then report it to the architect as a refused read.
 
 2. A fork head whose runs stand `action_required` waits on a maintainer.
