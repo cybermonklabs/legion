@@ -16,6 +16,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
@@ -79,11 +81,13 @@ type treeSource struct {
 }
 
 type treeIssue struct {
-	Key       string          `json:"key"`
-	Parent    json.RawMessage `json:"parent"`
-	Status    string          `json:"status"`
-	Title     string          `json:"title"`
-	BlockedBy []string        `json:"blocked_by"`
+	Key          string               `json:"key"`
+	Parent       json.RawMessage      `json:"parent"`
+	Status       string               `json:"status"`
+	Title        string               `json:"title"`
+	BlockedBy    []string             `json:"blocked_by"`
+	ResolvedRepo string               `json:"resolved_repo"`
+	Links        []dispatch.IssueLink `json:"external_links"`
 }
 
 type treePull struct {
@@ -284,7 +288,7 @@ func (q *treeWaitQuery) report(root, delivery, ref, noteIssue, noteID, compare s
 		out.Wait.Reason = "no open direct prerequisite found and no pull request selected"
 		return out
 	}
-	q.pullWait(pr, &out)
+	q.pullWait(pr, target, &out)
 	return out
 }
 
@@ -325,19 +329,24 @@ func (q *treeWaitQuery) github(name, link, endpoint string, dst any, valid func(
 	return q.read(name, link, dst, valid, "gh", args...)
 }
 
-func (q *treeWaitQuery) pullWait(link *treePull, out *treeWaitReport) {
+func (q *treeWaitQuery) pullWait(link *treePull, issue *treeIssue, out *treeWaitReport) {
 	out.Wait.Reason = "no verified wait in the sources read; this does not mean the result is clear"
 	repo, prURL := link.repo, link.url
 	endpoint := "repos/" + repo
 	var pr struct {
-		Number         int                  `json:"number"`
-		URL            string               `json:"html_url"`
-		State          string               `json:"state"`
-		Merged         *bool                `json:"merged"`
-		Mergeable      *bool                `json:"mergeable"`
-		MergeableState string               `json:"mergeable_state"`
-		Head           struct{ SHA string } `json:"head"`
-		Base           struct {
+		Number         int    `json:"number"`
+		URL            string `json:"html_url"`
+		State          string `json:"state"`
+		Merged         *bool  `json:"merged"`
+		Mergeable      *bool  `json:"mergeable"`
+		MergeableState string `json:"mergeable_state"`
+		Head           struct {
+			SHA, Ref string
+			Repo     struct {
+				FullName string `json:"full_name"`
+			} `json:"repo"`
+		} `json:"head"`
+		Base struct {
 			Ref  string `json:"ref"`
 			Repo struct {
 				FullName string `json:"full_name"`
@@ -351,8 +360,18 @@ func (q *treeWaitQuery) pullWait(link *treePull, out *treeWaitReport) {
 		out.Wait.Reason = "the selected pull request could not be verified"
 		return
 	}
-	out.Head = pr.Head.SHA
+	key, namesIssue := legionclaim.BranchIssue(pr.Head.Ref)
+	linked := slices.ContainsFunc(issue.Links, func(l dispatch.IssueLink) bool {
+		return strings.EqualFold(l.URL, prURL)
+	})
+	ownBranch := namesIssue && strings.EqualFold(repo, issue.ResolvedRepo) &&
+		strings.EqualFold(repo, pr.Head.Repo.FullName) && strings.EqualFold(repo, pr.Base.Repo.FullName)
 	out.Wait.Sources = append(out.Wait.Sources, prURL)
+	if namesIssue && key != issue.Key || !linked && !ownBranch {
+		out.Wait.Reason = "the selected pull request is not verified as work for this issue"
+		return
+	}
+	out.Head = pr.Head.SHA
 	if *pr.Merged {
 		out.Wait.Reason = "the pull request merged; production delivery is not verified"
 		return

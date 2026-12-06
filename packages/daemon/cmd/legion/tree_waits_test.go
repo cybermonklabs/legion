@@ -26,6 +26,8 @@ func TestTreeWaits(t *testing.T) {
 		{"unread-prerequisite", `["EX-4"]`, "false", "41", "queued", "unknown", "", "https://github.com/example/project/pull/7"},
 		{"ambiguous", `[]`, "true", "41", "queued", "unknown", "", "https://github.com/example/project/pull/7"},
 		{"no-selection", `[]`, "true", "41", "queued", "unknown", "", ""},
+		{"unrelated-pr", `[]`, "false", "41", "queued", "unknown", "https://github.com/example/project/pull/9", "https://github.com/example/project/pull/9"},
+		{"explicit-issue-link", `[]`, "false", "41", "queued", "confirmed_merge_conflict", "https://github.com/example/project/pull/10", "https://github.com/example/project/pull/10"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -40,7 +42,7 @@ func TestTreeWaits(t *testing.T) {
 [ "$1" = api ] && [ "$2" = --path ] && [ "$#" = 3 ] || exit 3
 case "$3" in
   /api/v1/issues/EX-1) echo '{"key":"EX-1","parent":null}' ;;
-  /api/v1/issues/EX-2) echo '{"key":"EX-2","parent":"EX-1","title":"Deliver a result","status":"in_progress","blocked_by":` + row.deps + `,"pull_request":{"repo":"example/project","number":8}}' ;;
+  /api/v1/issues/EX-2) echo '{"key":"EX-2","parent":"EX-1","title":"Deliver a result","status":"in_progress","blocked_by":` + row.deps + `,"resolved_repo":"example/project","external_links":[{"url":"https://github.com/example/project/pull/10"}],"pull_request":{"repo":"example/project","number":8}}' ;;
   /api/v1/issues/EX-3) echo '{"key":"EX-3","status":"testing"}' ;;
   /api/v1/comments/ace2045a-ae93-4318-ae9a-e76a567631a1) echo '{"comment":{"id":"ace2045a-ae93-4318-ae9a-e76a567631a1","issue_key":"EX-2","body":"Deliver a result","deleted_at":null}}' ;;
   *) exit 1 ;;
@@ -50,8 +52,10 @@ esac
 [ "$1" = api ] && [ "$2" = --method ] && [ "$3" = GET ] && [ -n "$LEGION_GH_DEADLINE" ] || exit 3
 printf '%s\n' "$4" >> github-reads
 case "$4" in
-  repos/example/project/pulls/7) echo '{"number":7,"state":"open","merged":false,"html_url":"https://github.com/example/project/pull/7","head":{"sha":"` + head + `"},"base":{"ref":"main","repo":{"full_name":"example/project"}},"mergeable":` + row.mergeable + `,"mergeable_state":"dirty"}' ;;
+  repos/example/project/pulls/7) echo '{"number":7,"state":"open","merged":false,"html_url":"https://github.com/example/project/pull/7","head":{"sha":"` + head + `","ref":"legion/EX-2.delivery","repo":{"full_name":"example/project"}},"base":{"ref":"main","repo":{"full_name":"example/project"}},"mergeable":` + row.mergeable + `,"mergeable_state":"dirty"}' ;;
   repos/example/project/pulls/8) echo '{"number":8,"state":"open","merged":false,"html_url":"https://github.com/example/project/pull/8","head":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"mergeable":false,"mergeable_state":"dirty"}' ;;
+  repos/example/project/pulls/9) echo '{"number":9,"state":"open","merged":false,"html_url":"https://github.com/example/project/pull/9","head":{"sha":"` + head + `","ref":"legion/EX-20","repo":{"full_name":"example/project"}},"mergeable":false,"mergeable_state":"dirty"}' ;;
+  repos/example/project/pulls/10) echo '{"number":10,"state":"open","merged":false,"html_url":"https://github.com/example/project/pull/10","head":{"sha":"` + head + `","ref":"fix/delivery"},"mergeable":false,"mergeable_state":"dirty"}' ;;
   repos/example/project/rules/branches/main\?*) echo '[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"build","integration_id":41}]}}]]' ;;
   repos/example/project/commits/` + head + `/check-runs\?*) echo '[{"total_count":` + total + `,"check_runs":[{"id":4,"name":"build","head_sha":"` + head + `","status":"` + row.status + `","app":{"id":` + row.apps + `},"html_url":"https://github.com/example/project/actions/runs/5/job/6"}` + extra + `]}]' ;;
   *) exit 1 ;;
