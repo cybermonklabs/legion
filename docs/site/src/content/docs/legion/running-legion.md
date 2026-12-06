@@ -187,8 +187,9 @@ state, again and again with waits of one, two, four and eight minutes and then t
 answers a state, the head moves or the pull request is no longer open, each
 read logged with its wait; a minute after a read found the head conflicting with its base, to
 read it once more before it acts on the conflict; and once after GitHub reports the pull request
-out of the merge queue. For an issue in `merging` or held from it, a push to its base and the
-daemon's start each ask for a single merge-state read, with no ladder or follow-up on `unknown`.
+out of the merge queue. For an issue in `merging`, or held from it but not for its children, a
+push to its base and the daemon's start each ask for a single merge-state read, with no ladder or
+follow-up on `unknown`.
 Nothing else runs on a timer but the rate reading below, and it reads one
 issue's own pull request rather than a listing of every open one. A read that finds the head
 conflicting also reads the base branch's rules, its rulesets and its classic branch protection,
@@ -211,8 +212,9 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   daemon does not record open is applied as its opened webhook would be. This holds only for the
   repository itself, not a fork, and is a reopen when the record holds the same pull request. The
   workflow records it in whatever phase the issue is. An implementing issue whose implementer
-  completed moves on to its task's next step, or toward its retro where that step is the task's
-  last.
+  completed moves on to its task's next step, or to its merge and its retro where that step is the
+  task's last (toward its retro, before its merge, on a run from before the retro moved beside the
+  merge).
 
 - **A close or a merge.** These reads apply neither. If the merge webhook never arrives, only
   the read after GitHub reports the pull request out of the merge queue can apply the merge.
@@ -879,18 +881,14 @@ What each part is for:
   lifts that refusal for a test deployment alone, such as the Claude Code test deployment in a
   Legion pod, which reaches GitHub as the implement App in both roles. Leave it unset in every
   other deployment.
-- **`gates.design`**: the design gate steps, a list naming `decisions` (the root issue's decisions
-  document), `criteria` (its Verification document) and `spec` (its primary document), in the
-  order a person approves them. No phase of the tree starts, no released child starts and no
-  merger merges until a person has approved the document of every step listed. A list that names
-  `spec` and not `criteria` lets a root's architect also register the root's Verification document
-  as `criteria`, and that tree then waits for that document too. The default is `[spec]`, which
-  the word `root-issues` also means; the empty list `[]` skips the
-  approval, which the word `off` also means. A list naming one step twice, and any other word,
-  is refused at load. There is no other way past the gate. `legion state --json` answers the
-  resolved list at `settings.gates.design`, and the daemon publishes it onto the project's row in
-  Dispatch, which `GET /api/v2/projects` (and the deprecated `GET /api/v1/projects`) answers as
-  `gated_steps`.
+- **`gates.design`**: the design gate steps, a list naming `criteria` (the root issue's Verification document) and `spec` (its primary document), in the order a person approves them.
+  No phase of the tree starts, no released child starts and no merger merges until a person has approved the document of every step listed.
+  A list that names `spec` and not `criteria` lets a root's architect also register the root's Verification document as `criteria`, and that tree then waits for that document too.
+  The default is `[spec]`, which the word `root-issues` also means; the empty list `[]` skips the approval, which the word `off` also means.
+  A list naming one step twice, and any other word, is refused at load.
+  A list naming `decisions` is refused too: that step is gone, decisions are nodes of the spec, and the spec step holds them.
+  There is no other way past the gate.
+  `legion state --json` answers the resolved list at `settings.gates.design`, and the daemon publishes it onto the project's row in Dispatch, which `GET /api/v2/projects` (and the deprecated `GET /api/v1/projects`) answers as `gated_steps`.
 - **`instructions`** (optional) names a Markdown file of your standing rules (required checks,
   deploy and smoke commands, scope) that is appended to every agent's system prompt. It must hold no
   secret. The daemon reads it at boot, and again before every launch, so an edit reaches the next
@@ -910,8 +908,9 @@ What each part is for:
   comes before its tester step), or the word `any`, which is also what a hook that leaves the
   key out takes. A pair that no line makes as a move back is refused, since the hook would never
   fire: a move from `planning`, `implementing`, `testing`, `reviewing` or `accepting` into `retro`
-  or `merging`, or from `retro` into `merging`, since the retro and the merge end every line
-  (`merging-retro` is a move back and is taken), and a move from `implementing` to `testing`,
+  or `merging`, or from `retro` into `merging`, since the merge ends every line, with the retro
+  just before it on a run from before the retro moved beside the merge (`merging-retro` is a move
+  back and is taken), and a move from `implementing` to `testing`,
   `reviewing` or `accepting`, whose steps come after the implementer's.
   So is a move into or out of `step`, the phase a role the deployment defines runs as
   (`step-implementing`), which no task of this release makes:
