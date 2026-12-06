@@ -91,7 +91,8 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 	if blocks := len(rendered.offsets); rendered.tree != nil && blocks > s.blockIndexBound {
 		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
 			"artifact", artifactID, "version", version, "blocks", blocks, "bound", s.blockIndexBound)
-		rendered = renderedTree{}
+		// PLANTED FAULT R25: a version whose blocks the write deferred owes none of its mentions' excerpts (no refs.OweExcerpts, no refs.ClearExcerpts), so its document's stamped rows stay served at an older version's cut.
+		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown)
 	}
 	return s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered)
 }
@@ -223,6 +224,30 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 	}
 	reader := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins)
 	return replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false)
+}
+
+// PLANTED FAULT R25: indexDeferredVersion is indexDocument's unrendered arm less its excerpts' debt: the block index's mark and the version's references alone.
+func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error) {
+	if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	writer, err := versionWriterOf(ctx, tx, artifactID, version)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	located := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins).Mentions(markdown)
+	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	changes, err := refs.CountedChanges(ctx, tx, replacement.Changed())
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	return changes, graphstore.Uncaused{}, write(ctx, tx, func(b *store.WriteBatch) error {
+		replacement.Queue(b)
+		return nil
+	})
 }
 
 // replaceVersionRefs reconciles the document's references, dated versionAt, to the mentions
