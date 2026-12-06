@@ -456,21 +456,7 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 // A read of the deployed stream's subjects that a judgement starts while nats.go holds its
 // connection lock, as a reconnect's handshake holds it, waits for the lock before its bound
 // starts, so it lands once the lock is let go, and a publish's transport that joined it takes
-// JetStream on what it read (startRereadLocked, rereadForTransport). The client holds the subjects
-// it read at connect; a newer build adds notifications.x.>; the row holds the lock (HoldWriteLock)
-// and a fresh judgement (SubjectsAsk.Uncaptured) of a topic no stream captures starts a read. Once
-// the read has outlasted firstStreamSubjectsRead, two publishes' transports (PublishTakesJetStream)
-// of a topic only that subject captures join it, each parked in the join's wait (parkedInJoin).
-// The first one's context ends while the lock is held: it answers core NATS, on the subjects the
-// client holds, and the read is still in flight. The row then lets the lock go: the second answers
-// JetStream, the client keeps that same read, by its number, with notifications.x.> in it, no
-// read has started since, the server took one STREAM.INFO in all (streamInfoReads), and the
-// judgement answers its topic uncaptured.
-//
-// Before the read waited out a hold of the lock in progress (startRereadLocked), it armed its
-// bound before its request waited for the lock, spent it there and failed once the lock was let
-// go, so the second transport answered core NATS, and the judgement, with no read to answer on,
-// answered its topic captured.
+// JetStream on what it read (startRereadLocked, rereadForTransport).
 func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t *testing.T) {
 	// Not parallel: the read the publishes join must be answered within firstStreamSubjectsRead
 	// (2 s) on the wall clock once the row lets nats.go's connection lock go.
@@ -562,10 +548,6 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 	}
 }
 
-// parkedInJoin runs judge, a publish's transport (PublishTakesJetStream), on a goroutine of its
-// own, waits until that goroutine waits in rereadForTransport's one select, for the read it joined
-// or its context, and returns the channel judge's answer comes on. A judge that answers first
-// fails the row, naming what, since it joined no read.
 func parkedInJoin(t *testing.T, what string, judge func() bool) <-chan bool {
 	t.Helper()
 	ids, answer := make(chan uint64, 1), make(chan bool, 1)
