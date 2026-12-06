@@ -1060,6 +1060,14 @@ export async function scenarios(
   const heldOperation = "Dispatch Send during a running Pi turn";
   const heldMarker = "CONVERSATION-PI-BUSY-SEND";
   const heldReply = `${heldMarker}-ACK`;
+  // One paragraph taller than the live view's viewport, so the reader can stand inside the
+  // pending Send while rows are drawn above it.
+  const heldContext = Array.from(
+    { length: 96 },
+    (_, index) =>
+      `Reader context ${index + 1}: this sentence only makes the message tall and needs no answer.`
+  ).join(" ");
+  const heldBody = `${heldContext} Reply ${heldReply}. Do not call tools.`;
   const heldSecondOutput = "CONVERSATION-PI-HELD-SECOND";
   const heldFifos = ["local-held-first", "local-held-second"];
   const heldFirst = `read -r _ < ./${heldFifos[0]}; printf CONVERSATION-PI-HELD-FIRST`;
@@ -1142,7 +1150,7 @@ export async function scenarios(
         );
       await rpc(rig.pi, { message: held.steer, type: "steer" });
       await queued("the steer in Pi's steering queue", [held.steer]);
-      stored = await view.send(`Reply ${heldReply}. Do not call tools.`);
+      stored = await view.send(heldBody, "inside-send");
       sends.set(heldMarker, stored);
       const { id, body } = stored;
       const state = await queued("the steer, then the Send, in Pi's steering queue", [
@@ -1154,6 +1162,16 @@ export async function scenarios(
       const tagged = (row: TranscriptRow) => fields(row.message).tag === id;
       if (!held.streaming || (await journal.read()).some((row) => firstDone(row) || tagged(row))) {
         throw new Error("The session took the Send before the first Bash call ended");
+      }
+      if (!baseline) {
+        // Released only once the reader stands inside the pending Send after Dispatch accepted
+        // it, so the rows the release draws come in above a reader inside the Send.
+        await waitFor(
+          "the reader's place inside the pending Send after Dispatch accepted it",
+          async () => ((await view.readSendWatch()).afterLand ? true : undefined),
+          15000,
+          signal
+        );
       }
       const drawn = baseline ? 0 : (await view.readSendWatch()).count;
       await firstGate.writeFile("release\n", { signal });
@@ -1175,8 +1193,8 @@ export async function scenarios(
       const secondId = bashCall(secondCall, "pi", heldSecond);
       if (!baseline) {
         await waitFor(
-          "a row drawn above the pending Send",
-          async () => ((await view.readSendWatch(drawn)).aboveSince ? true : undefined),
+          "a row drawn above the pending Send and checked against the reader's place inside it",
+          async () => ((await view.readSendWatch(drawn)).checkedAbove ? true : undefined),
           15000,
           signal
         );

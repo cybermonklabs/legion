@@ -8,6 +8,7 @@ import {
 } from "./live-conversation-attachments";
 import type {
   ConversationPage,
+  ReaderPlace,
   Row,
   SendWatch,
   StoredSend,
@@ -859,6 +860,8 @@ export async function checkPhase({
     }
     const watch = check.dispatch?.watch;
     const aboveSend = watch?.insertions.filter((insertion) => insertion.aboveSend) ?? [];
+    // Checked: drawn once the reader had settled into its window's place, and that place read
+    // again two frames later in the same window.
     const whileScrolled = aboveSend.filter((insertion) => insertion.window !== null);
     // The pinned baseline's viewer predates the pending Send row, so only the head is held to it.
     if (watch && !baseline) {
@@ -869,7 +872,8 @@ export async function checkPhase({
       if (aboveSend.some((insertion) => !insertion.focusKept)) {
         failures.push("a row drawn above the pending Send moved the focus");
       }
-      const { baselines, finalPlace } = watch;
+      const { baselines, finalPlace, readerTarget } = watch;
+      const insideSend = readerTarget === "inside-send";
       const samples = [
         ...whileScrolled,
         // A resize or frame callback can move the reader after a checked row was recorded.
@@ -885,11 +889,47 @@ export async function checkPhase({
             sample.anchorTop === null ||
             sample.scrollTop === null ||
             Math.abs(sample.anchorTop - place.anchorTop) > 1 ||
-            Math.abs(sample.scrollTop - place.scrollTop) > 1
+            // A row drawn above the Send comes in below a history anchor, so holding the reader
+            // there moves nothing. Inside the Send, holding the reader moves the box by the
+            // row's height, so the Send's own offset is the whole place.
+            (!insideSend && Math.abs(sample.scrollTop - place.scrollTop) > 1)
           );
         })
       ) {
         failures.push("a row drawn above the pending Send moved the reader's place");
+      }
+      if (insideSend) {
+        // The anchor is the Send itself: its top more than a pixel above the viewport's top edge,
+        // its body more than a pixel across that edge, and the reader more than a pixel from the
+        // live end.
+        const inside = (place: ReaderPlace | null): place is ReaderPlace =>
+          place !== null &&
+          place.anchorId === watch.sendId &&
+          place.anchorTop < -1 &&
+          place.anchorBottom > 1 &&
+          place.fromEnd > 1;
+        if (Object.values(baselines).some((place) => place !== null && !inside(place))) {
+          failures.push("the reader's place was not inside the pending Send");
+        }
+        // The Send's place in the transcript is the box's offset plus the Send's own: rows drawn
+        // above the Send move it down by their height, whether or not the reader is held.
+        const witnessed = whileScrolled.some((sample) => {
+          const place = sample.window && baselines[sample.window];
+          return (
+            inside(place) &&
+            sample.anchorTop !== null &&
+            sample.scrollTop !== null &&
+            sample.scrollTop + sample.anchorTop - (place.scrollTop + place.anchorTop) > 1
+          );
+        });
+        if (!witnessed) {
+          failures.push(
+            "no checked row drawn above the pending Send moved it while the reader was inside it"
+          );
+        }
+      }
+      if (check.heldTurn && !insideSend) {
+        failures.push("the busy Send's reader was not placed inside the pending Send");
       }
     }
     if (check.tool && !tool) failures.push("no exact native tool call ID");

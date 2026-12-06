@@ -14,27 +14,54 @@ const require = createRequire(new URL("../../../packages/dispatch/package.json",
 const { chromium }: { chromium: BrowserType } = require("@playwright/test");
 
 export type Wire = { frame: Fields; mode: "frame" | "replay" };
-type ReaderPlace = { anchorId: string; anchorTop: number; scrollTop: number };
+/**
+ * Where a Send watch puts the reader: on a row a few rows above the pending Send, in older history,
+ * or inside the pending Send itself, with its top above the viewport's top edge.
+ */
+export type ReaderTarget = "history" | "inside-send";
+/**
+ * The place the reader settled into in one window, read a frame after the driver's scroll.
+ * `anchorTop` and `anchorBottom` are the anchor row's edges as offsets from the viewport's top
+ * edge, and `fromEnd` is the reader's distance from the live end.
+ */
+export type ReaderPlace = {
+  anchorId: string;
+  anchorTop: number;
+  anchorBottom: number;
+  scrollTop: number;
+  fromEnd: number;
+};
 type SendWindow = "before-land" | "after-land";
+type Insertion = {
+  id: string;
+  aboveSend: boolean;
+  /** Read when the row was drawn, as `focusKept` is. */
+  sameSend: boolean;
+  focusKept: boolean;
+  /**
+   * The window whose baseline the row is checked against, or null: that window had no baseline
+   * when the row was drawn, or Dispatch accepted the Send before the row's place was read.
+   * `anchorTop` (the anchor's offset) and `scrollTop` are read two frames after the row was
+   * drawn, once the page's resize observer has run.
+   */
+  window: SendWindow | null;
+  anchorTop: number | null;
+  scrollTop: number | null;
+};
 export type SendWatch = {
+  readerTarget: ReaderTarget;
   sendId: string | null;
   canScroll: boolean;
   baselines: Record<SendWindow, ReaderPlace | null>;
-  insertions: {
-    id: string;
-    aboveSend: boolean;
-    sameSend: boolean;
-    focusKept: boolean;
-    window: SendWindow | null;
-    anchorTop: number | null;
-    scrollTop: number | null;
-  }[];
+  insertions: Insertion[];
   /** The reader's place once the last insertion's resize and frame work has run. */
   finalPlace: { window: SendWindow | null; anchorTop: number | null; scrollTop: number | null };
 };
 type SendWatchWindow = Window & {
   __liveConversationSendWatch?: {
     record: Omit<SendWatch, "finalPlace">;
+    /** The reads of recorded rows' places that have not run yet. */
+    samples: Set<Promise<void>>;
     place: () => SendWatch["finalPlace"];
     stop: () => void;
   };
@@ -148,162 +175,224 @@ export class ConversationPage {
     this.replies.length = 0;
   }
 
-  async send(message: string): Promise<StoredSend> {
+  /**
+   * Send `message` from the composer and watch the rows drawn while it is pending. The watch puts
+   * the reader in older history by default, or inside the pending Send itself (`inside-send`).
+   */
+  async send(message: string, reader: ReaderTarget = "history"): Promise<StoredSend> {
     const composer = this.page.getByTestId("agent-composer");
     await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
     await composer.locator("textarea").fill(message);
     const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
-    await this.page.getByTestId("agent-thread").evaluate((viewport, url) => {
-      const host = window as SendWatchWindow;
-      host.__liveConversationSendWatch?.stop();
-      // Earlier Sends keep their local keys after the session takes them.
-      const existing = new Set(
-        Array.from(viewport.querySelectorAll('[data-message-id^="send:"]'), (row) =>
-          row.getAttribute("data-message-id")
-        )
-      );
-      const record: Omit<SendWatch, "finalPlace"> = {
-        sendId: null,
-        canScroll: false,
-        baselines: { "before-land": null, "after-land": null },
-        insertions: [],
-      };
-      const anchors: Record<SendWindow, Element | null> = {
-        "before-land": null,
-        "after-land": null,
-      };
-      let sendRow: Element | null = null;
-      let landed = false;
-      // The viewport reserves old scroll range outside the transcript's content wrapper.
-      const end = () =>
-        (viewport.firstElementChild?.getBoundingClientRect().height ?? 0) -
-        viewport.getBoundingClientRect().height;
-      const scrollUp = (at: SendWindow) => {
-        if (host.__liveConversationSendWatch !== state) return;
-        const last = end();
-        record.canScroll ||= last > 1;
-        const shown = Array.from(viewport.querySelectorAll("[data-message-id]"));
-        const sendIndex = sendRow === null ? -1 : shown.indexOf(sendRow);
-        if (last <= 0 || sendIndex < 0) return;
-        const top = viewport.getBoundingClientRect().top;
-        let index = Math.max(0, sendIndex - 3);
-        // A short tail can clamp a near-Send target to the live end rather than scroll up.
-        while (
-          index > 0 &&
-          viewport.scrollTop + (shown[index]?.getBoundingClientRect().top ?? top) - top >= last - 1
-        ) {
-          index--;
-        }
-        const target = shown[index];
-        if (!target) return;
-        viewport.scrollTop += target.getBoundingClientRect().top - top;
-        // Read the place a frame later, after the page has handled the scroll.
-        requestAnimationFrame(() => {
-          if (host.__liveConversationSendWatch !== state) return;
-          // A reader within 1px of the live end is not scrolled up.
-          if (end() - viewport.scrollTop <= 1) return;
-          const viewportTop = viewport.getBoundingClientRect().top;
-          const anchor = Array.from(viewport.querySelectorAll("[data-message-id]")).find(
-            (row) => row.getBoundingClientRect().top >= viewportTop
-          );
-          if (!anchor) return;
-          anchors[at] = anchor;
-          record.baselines[at] = {
-            anchorId: anchor.getAttribute("data-message-id") ?? "",
-            anchorTop: anchor.getBoundingClientRect().top,
-            scrollTop: viewport.scrollTop,
-          };
-        });
-      };
-      // The reader's place in the current window, or nulls before its scroll-up has settled.
-      const place = () => {
-        const at: SendWindow = landed ? "after-land" : "before-land";
-        const anchor = anchors[at];
-        return {
-          window: anchor === null ? null : at,
-          anchorTop: anchor?.isConnected ? anchor.getBoundingClientRect().top : null,
-          scrollTop: anchor === null ? null : viewport.scrollTop,
-        };
-      };
-      const observer = new MutationObserver((mutations) => {
-        const added = new Set<Element>();
-        for (const mutation of mutations) {
-          for (const node of mutation.addedNodes) {
-            if (!(node instanceof Element)) continue;
-            if (node.matches("[data-message-id]")) added.add(node);
-            for (const row of node.querySelectorAll("[data-message-id]")) added.add(row);
-          }
-        }
-        if (added.size === 0) return;
-        const shown =
-          record.sendId === null
-            ? Array.from(viewport.querySelectorAll('[data-message-id^="send:"]')).find(
-                (row) => !existing.has(row.getAttribute("data-message-id"))
-              )
-            : viewport.querySelector(`[data-message-id="${CSS.escape(record.sendId)}"]`);
-        if (!shown) return;
-        const drawn = sendRow === null;
-        if (drawn) record.sendId = shown.getAttribute("data-message-id");
-        sendRow ??= shown;
-        const sameSend = sendRow.isConnected && sendRow === shown;
-        const focusKept = Boolean(
-          document
-            .querySelector('[data-testid="agent-composer"]')
-            ?.contains(document.activeElement) || shown.contains(document.activeElement)
+    await this.page.getByTestId("agent-thread").evaluate(
+      (viewport, { url, reader }) => {
+        const host = window as SendWatchWindow;
+        host.__liveConversationSendWatch?.stop();
+        // Earlier Sends keep their local keys after the session takes them.
+        const existing = new Set(
+          Array.from(viewport.querySelectorAll('[data-message-id^="send:"]'), (row) =>
+            row.getAttribute("data-message-id")
+          )
         );
-        const reader = place();
-        for (const row of added) {
-          if (!viewport.contains(row)) continue;
-          record.insertions.push({
-            id: row.getAttribute("data-message-id") ?? "",
-            aboveSend: Boolean(
-              row.compareDocumentPosition(shown) & Node.DOCUMENT_POSITION_FOLLOWING
-            ),
-            sameSend,
-            focusKept,
-            ...reader,
+        const record: Omit<SendWatch, "finalPlace"> = {
+          readerTarget: reader,
+          sendId: null,
+          canScroll: false,
+          baselines: { "before-land": null, "after-land": null },
+          insertions: [],
+        };
+        const anchors: Record<SendWindow, Element | null> = {
+          "before-land": null,
+          "after-land": null,
+        };
+        const samples = new Set<Promise<void>>();
+        let sendRow: Element | null = null;
+        let landed = false;
+        let stopped = false;
+        const windowNow = (): SendWindow => (landed ? "after-land" : "before-land");
+        // The viewport reserves old scroll range outside the transcript's content wrapper.
+        const end = () =>
+          (viewport.firstElementChild?.getBoundingClientRect().height ?? 0) -
+          viewport.getBoundingClientRect().height;
+        const placeReader = (at: SendWindow) => {
+          if (stopped) return;
+          const last = end();
+          record.canScroll ||= last > 1;
+          if (last <= 0 || sendRow === null || !sendRow.isConnected) return;
+          const top = viewport.getBoundingClientRect().top;
+          if (reader === "inside-send") {
+            // The Send's top in the scroller's own coordinates, and how far below it the reader
+            // can stand before the Send's bottom or the live end. Stand halfway there.
+            const send = sendRow.getBoundingClientRect();
+            const sendTop = viewport.scrollTop + send.top - top;
+            const room = Math.min(send.height, last - sendTop);
+            if (room <= 2) return;
+            viewport.scrollTop = sendTop + room / 2;
+          } else {
+            const shown = Array.from(viewport.querySelectorAll("[data-message-id]"));
+            const sendIndex = shown.indexOf(sendRow);
+            if (sendIndex < 0) return;
+            let index = Math.max(0, sendIndex - 3);
+            // A short tail can clamp a near-Send target to the live end rather than scroll up.
+            while (
+              index > 0 &&
+              viewport.scrollTop + (shown[index]?.getBoundingClientRect().top ?? top) - top >=
+                last - 1
+            ) {
+              index--;
+            }
+            const target = shown[index];
+            if (!target) return;
+            viewport.scrollTop += target.getBoundingClientRect().top - top;
+          }
+          // Read the place a frame later, after the page has handled the scroll.
+          requestAnimationFrame(() => {
+            // A window that ended before this frame gets no baseline.
+            if (stopped || windowNow() !== at) return;
+            const fromEnd = end() - viewport.scrollTop;
+            // A reader within 1px of the live end is not scrolled up.
+            if (fromEnd <= 1) return;
+            const viewportTop = viewport.getBoundingClientRect().top;
+            const anchor =
+              reader === "inside-send"
+                ? sendRow
+                : Array.from(viewport.querySelectorAll("[data-message-id]")).find(
+                    (row) => row.getBoundingClientRect().top >= viewportTop
+                  );
+            if (!anchor?.isConnected) return;
+            const box = anchor.getBoundingClientRect();
+            const anchorTop = box.top - viewportTop;
+            const anchorBottom = box.bottom - viewportTop;
+            // Inside the Send: its top more than a pixel above the viewport's top edge, and its
+            // body more than a pixel across that edge.
+            if (reader === "inside-send" && (anchorTop >= -1 || anchorBottom <= 1)) return;
+            anchors[at] = anchor;
+            record.baselines[at] = {
+              anchorId: anchor.getAttribute("data-message-id") ?? "",
+              anchorTop,
+              anchorBottom,
+              scrollTop: viewport.scrollTop,
+              fromEnd,
+            };
           });
-        }
-        // The rows drawn with the Send were recorded before the reader scrolled up.
-        if (drawn) scrollUp("before-land");
-      });
-      // After the land the page takes the reader to the live end by design; scroll up from there.
-      const onScroll = () => {
-        if (!landed || end() - viewport.scrollTop > 1) return;
-        viewport.removeEventListener("scroll", onScroll);
-        requestAnimationFrame(() => scrollUp("after-land"));
-      };
-      const pageFetch = window.fetch;
-      window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-        const answer = pageFetch(input, init);
-        const request = input instanceof Request ? input : undefined;
-        if (
-          (init?.method ?? request?.method)?.toUpperCase() === "POST" &&
-          new URL(request?.url ?? String(input), location.href).href === url
-        ) {
-          // Registered before the page's own continuation, so the land is marked first.
-          void answer.then(
-            () => {
-              landed = true;
-            },
-            () => {}
+        };
+        // The reader's place in the current window, or nulls before its baseline is set.
+        const place = () => {
+          const at = windowNow();
+          const anchor = anchors[at];
+          return {
+            window: anchor === null ? null : at,
+            anchorTop: anchor?.isConnected
+              ? anchor.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+              : null,
+            scrollTop: anchor === null ? null : viewport.scrollTop,
+          };
+        };
+        const onRows = (mutations: MutationRecord[]) => {
+          const added = new Set<Element>();
+          for (const mutation of mutations) {
+            for (const node of mutation.addedNodes) {
+              if (!(node instanceof Element)) continue;
+              if (node.matches("[data-message-id]")) added.add(node);
+              for (const row of node.querySelectorAll("[data-message-id]")) added.add(row);
+            }
+          }
+          if (added.size === 0) return;
+          const shown =
+            record.sendId === null
+              ? Array.from(viewport.querySelectorAll('[data-message-id^="send:"]')).find(
+                  (row) => !existing.has(row.getAttribute("data-message-id"))
+                )
+              : viewport.querySelector(`[data-message-id="${CSS.escape(record.sendId)}"]`);
+          if (!shown) return;
+          const drawn = sendRow === null;
+          if (drawn) record.sendId = shown.getAttribute("data-message-id");
+          sendRow ??= shown;
+          const sameSend = sendRow.isConnected && sendRow === shown;
+          const focusKept = Boolean(
+            document
+              .querySelector('[data-testid="agent-composer"]')
+              ?.contains(document.activeElement) || shown.contains(document.activeElement)
           );
-        }
-        return answer;
-      }) as typeof window.fetch;
-      const state: NonNullable<SendWatchWindow["__liveConversationSendWatch"]> = {
-        record,
-        place,
-        stop: () => {
-          observer.disconnect();
+          const at = windowNow();
+          const rows: Insertion[] = [];
+          for (const row of added) {
+            if (!viewport.contains(row)) continue;
+            const insertion: Insertion = {
+              id: row.getAttribute("data-message-id") ?? "",
+              aboveSend: Boolean(
+                row.compareDocumentPosition(shown) & Node.DOCUMENT_POSITION_FOLLOWING
+              ),
+              sameSend,
+              focusKept,
+              window: null,
+              anchorTop: null,
+              scrollTop: null,
+            };
+            record.insertions.push(insertion);
+            rows.push(insertion);
+          }
+          // Checked only against a place the reader had settled into before these rows came. This
+          // callback runs before the page's resize observer can hold the reader's place, so read
+          // the place two frames later, and only in the window the rows came in.
+          if (rows.length > 0 && anchors[at] !== null) {
+            const frames = Promise.withResolvers<void>();
+            requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+            const sample = frames.promise.then(() => {
+              if (windowNow() !== at) return;
+              const settled = place();
+              for (const insertion of rows) Object.assign(insertion, settled);
+            });
+            samples.add(sample);
+            void sample.then(() => samples.delete(sample));
+          }
+          // The rows drawn with the Send were recorded before the reader moved.
+          if (drawn) placeReader("before-land");
+        };
+        const observer = new MutationObserver(onRows);
+        // After the land the page takes the reader to the live end by design; place them again.
+        const onScroll = () => {
+          if (!landed || end() - viewport.scrollTop > 1) return;
           viewport.removeEventListener("scroll", onScroll);
-          window.fetch = pageFetch;
-        },
-      };
-      host.__liveConversationSendWatch = state;
-      observer.observe(viewport, { subtree: true, childList: true });
-      viewport.addEventListener("scroll", onScroll, { passive: true });
-    }, url);
+          requestAnimationFrame(() => placeReader("after-land"));
+        };
+        const pageFetch = window.fetch;
+        window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+          const answer = pageFetch(input, init);
+          const request = input instanceof Request ? input : undefined;
+          if (
+            (init?.method ?? request?.method)?.toUpperCase() === "POST" &&
+            new URL(request?.url ?? String(input), location.href).href === url
+          ) {
+            // Registered before the page's own continuation, so the land is marked first.
+            void answer.then(
+              () => {
+                landed = true;
+              },
+              () => {}
+            );
+          }
+          return answer;
+        }) as typeof window.fetch;
+        const state: NonNullable<SendWatchWindow["__liveConversationSendWatch"]> = {
+          record,
+          samples,
+          place,
+          stop: () => {
+            stopped = true;
+            // Rows drawn before the stop whose callback has not run yet are recorded too.
+            onRows(observer.takeRecords());
+            observer.disconnect();
+            viewport.removeEventListener("scroll", onScroll);
+            window.fetch = pageFetch;
+          },
+        };
+        host.__liveConversationSendWatch = state;
+        observer.observe(viewport, { subtree: true, childList: true });
+        viewport.addEventListener("scroll", onScroll, { passive: true });
+      },
+      { url, reader }
+    );
     try {
       const [stored] = await Promise.all([
         // An earlier Send's POST to this session, retried, must not stand for this one.
@@ -337,12 +426,14 @@ export class ConversationPage {
       const host = window as SendWatchWindow;
       const state = host.__liveConversationSendWatch;
       if (!state) throw new Error("Dispatch Send watch was not started");
+      // Record no more rows, then let every recorded row's place be read.
+      state.stop();
+      await Promise.all(state.samples);
       // A resize or frame callback queued after the last insertion can still move the reader.
       const frames = Promise.withResolvers<void>();
       requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
       await frames.promise;
       const finalPlace = state.place();
-      state.stop();
       delete host.__liveConversationSendWatch;
       viewport.scrollTop = viewport.scrollHeight;
       return { ...state.record, finalPlace };
@@ -350,17 +441,21 @@ export class ConversationPage {
   }
 
   /**
-   * The running Send watch's insertion count, and whether an insertion from index `from` on was
-   * drawn above the Send. The watch keeps running.
+   * The running Send watch: how many rows it has recorded, whether the reader settled into a place
+   * after Dispatch accepted the Send, and whether a row recorded from index `from` on was drawn
+   * above the Send and checked against the reader's place. The watch keeps running.
    */
-  async readSendWatch(from = 0): Promise<{ count: number; aboveSince: boolean }> {
+  async readSendWatch(
+    from = 0
+  ): Promise<{ count: number; afterLand: boolean; checkedAbove: boolean }> {
     return this.page.evaluate((from) => {
       const state = (window as SendWatchWindow).__liveConversationSendWatch;
       if (!state) throw new Error("Dispatch Send watch was not started");
-      const { insertions } = state.record;
+      const { baselines, insertions } = state.record;
       return {
         count: insertions.length,
-        aboveSince: insertions.slice(from).some((row) => row.aboveSend),
+        afterLand: baselines["after-land"] !== null,
+        checkedAbove: insertions.slice(from).some((row) => row.aboveSend && row.window !== null),
       };
     }, from);
   }

@@ -4631,15 +4631,25 @@ Neither command switches branches or replaces the checkout's `web/dist`.
 One Chromium page sends in Dispatch's Send mode and observes its own live subscription.
 The driver opens no second subscription.
 The Send cases also watch live row insertions for a replaced Send element, lost composer or Send-row focus, and a moved reader's place.
-The driver scrolls the reader up as soon as the pending Send is drawn, and again after Dispatch accepts the Send and the page takes the reader back to the live end.
-Each case reports how many rows arrived above its pending Send, how many of those arrived while the reader was scrolled up and so were checked against the reader's place, and whether the view could scroll.
-A row that arrives before a scroll-up settles, or between Dispatch accepting the Send and the second scroll-up, is not checked.
+The driver moves the reader away from the live end as soon as the pending Send is drawn, and again after Dispatch accepts the Send and the page takes the reader back to the live end.
+Every Send but the Oh My Pi busy Send puts the reader in older history (`history`), on a row a few rows above the pending Send.
+Rows drawn above the Send come in below that row, so the row's offset from the viewport's top edge and the viewport's `scrollTop` must each stay within a pixel.
+The busy Send puts the reader inside the pending Send (`inside-send`): the Send row itself is the anchor, its top more than a pixel above the viewport's top edge, its body more than a pixel across that edge, and the reader more than a pixel from the live end.
+There the Send's offset must stay within a pixel, and `scrollTop` must change: a row drawn above the Send moves the Send down the transcript by the row's height, and holding the reader moves the box by that height.
+A window's baseline is read a frame after the driver's scroll, and is set only when the reader is more than a pixel from the live end and, for `inside-send`, inside the Send.
+Each row is checked against the baseline its window had when the row was drawn: the Send element and the focus are read at once, and the reader's place two frames later, once the page's resize observer has run, and only if Dispatch did not accept the Send in between.
+Ending the watch records the rows drawn before it ended, waits until each of their places has been read, and reads the final place two frames later.
+`report.json`'s `sendWatch` gives the target (`readerTarget`), each window's baseline (`baselines`: the anchor's id, its top and bottom offsets, `scrollTop` and the distance from the live end), each row's place, the final place (`finalPlace`), how many rows arrived above the pending Send (`rowsAboveSend`), how many of those were checked (`rowsAboveSendWhileScrolled`), and whether the view could scroll.
+A row that arrives before its window's baseline is set, or whose window changes before its place is read, is not checked.
 The head run fails when no Send case checked any row drawn above its pending Send while the reader was scrolled up.
 One quick Send can check none: its rows can arrive in that unchecked gap.
 The pinned baseline's viewer draws no pending Send row, so only the head run checks this watch.
 A live Send is matched by its `data-dispatch-turn`, and after a reload it must keep its rendered place.
 The Oh My Pi busy Send case sets the interrupt mode `wait` and the steering mode `one-at-a-time`, holds a foreground Bash call on a private FIFO, queues an RPC steer that asks for a second held call, and then presses Send.
+Its body is one paragraph of 7,918 characters, 96 numbered sentences that ask for nothing and then `Reply CONVERSATION-PI-BUSY-SEND-ACK. Do not call tools.`, so the pending Send is taller than the viewport.
 Releasing the first FIFO draws the steer and the second call above the pending Send before the session takes it, and `report.json`'s `heldTurn` records the held call, the steering queue and the journal order.
+On the head, the driver releases the first FIFO only once the reader stands inside the pending Send after Dispatch accepted it, and the second only once a row drawn above the pending Send was checked against that place.
+The case fails on the head unless its target is `inside-send`, each baseline it set is inside the Send, and a checked row drawn above the Send moved the Send down the transcript (`scrollTop` plus its offset) by more than a pixel: a long body or a final place alone proves nothing.
 The pinned baseline draws that Send at or above an earlier journal row.
 Only this baseline case expects the wrong order.
 It must still show the stored Send once, with its exact words and source.
