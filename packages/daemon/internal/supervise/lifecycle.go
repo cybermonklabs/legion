@@ -53,9 +53,11 @@ func (start StartWork) kept() StartWork {
 }
 
 // ErrStartLeft is a start the machine judged no longer the work of its claim's issue
-// (startHolds): the issue has left the phase or the run the start was queued for. The claim is
-// left exactly as it was, with no process started, and the start's runner finishes its row
-// without acting, as its own read would have had it come later (internal/daemon's outbox).
+// (startHolds): the issue has left the phase or the run the start was queued for. The decision
+// changes nothing of the claim and starts no process; the start's runner starts no process
+// either, and finishes its row once the claim has taken any re-admission the row carries
+// (Machine.TakeReadmission), which can end a hold of its failed launches (internal/daemon's
+// outbox).
 var ErrStartLeft = errors.New("the issue has left the phase or the run this start was queued for")
 
 // startHolds is ErrStartLeft where start's work is not the work of the claim's issue now, nil where

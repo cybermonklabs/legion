@@ -4269,9 +4269,11 @@ func (m *Machine) pendingWorkHolds(ctx context.Context) (bool, error) {
 // It answers err, the judge's ErrStartLeft, with whatever the suspension's write answered. The
 // decision that raised the launch may be the start's own request, a spawn whose first try failed
 // and whose next is judged (launchTries), or the boot's relaunch: each answers its caller the
-// start left, as a request judged left before anything changed does, so the start's runner
-// finishes its row without acting, rather than delivering a task that would resume the claim (the
-// outbox, internal/daemon's launchUnfinished). A timer's decision logs it as no fault (fire).
+// start left, as a request judged left before anything changed does, so the start's runner starts
+// no process and finishes its row once the claim has taken any re-admission the row carries
+// (Machine.TakeReadmission), which can end a hold, rather than delivering a task that would resume
+// the claim (the outbox, internal/daemon's launchUnfinished). A timer's decision logs it as no
+// fault (fire).
 func (m *Machine) startLeft(ctx context.Context, err error) error {
 	m.log.Info("supervise: the launch this start waited for is of work its issue has left; suspending the claim with no process started", "error", err)
 	m.claim.Start = StartWork{}
