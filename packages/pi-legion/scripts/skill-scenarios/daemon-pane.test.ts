@@ -5,7 +5,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { composeRolePrompt, DAEMON_MODULE, RIG_GH_TOKEN, workerPane } from "./daemon-pane";
-import { RIG_OWNER, RIG_WORLD } from "./rig-world";
+import { RIG_OWNER, RIG_WORLD, worldIssueKey } from "./rig-world";
 
 // Every row below asks the daemon's own functions for a pane environment or a role's prompt, which
 // `go run` compiles and runs, so a host with no go runs none of them.
@@ -80,7 +80,7 @@ test.skipIf(skip)(
       await workerPane(
         { rig, port: 13399, profile: "rig-profile" },
         inherited,
-        { project: "skillsrig", issue: "LWEVAL-1", role: "tester" },
+        { project: "skillsrig", issue: worldIssueKey(1), role: "tester" },
         { daemonModule: DAEMON_MODULE }
       )
     ).env;
@@ -98,7 +98,7 @@ test.skipIf(skip)(
     expect(workerEnv).not.toHaveProperty("LEGION_GIT_PATH");
     expect(workerEnv).not.toHaveProperty("LEGION_JJ_PATH");
     expect(workerEnv).not.toHaveProperty("OMP_SESSION_EXCLUSIVE");
-    const ghRoot = `${rig}/state/secrets/legion-skillsrig-lweval-1-tester-gh`;
+    const ghRoot = `${rig}/state/secrets/legion-skillsrig-${worldIssueKey(1).toLowerCase()}-tester-gh`;
     const ghConfigDir = `${ghRoot}/${RIG_OWNER}`;
     expect(workerEnv).toMatchObject({
       // What the caller's own environment holds and Legion does not own reaches the pane
@@ -118,7 +118,7 @@ test.skipIf(skip)(
       GH_TOKEN: "",
       GITHUB_TOKEN: "",
       GH_HOST: "",
-      LEGION_ISSUE: "LWEVAL-1",
+      LEGION_ISSUE: worldIssueKey(1),
       LEGION_ROLE: "tester",
     });
     // The claim's gh bundle holds the rig's token in gh's own migrated shape, readable by the pane
@@ -155,7 +155,7 @@ test.skipIf(skip)(
       await workerPane(
         { rig, port: 13399, profile: "rig-envoy-profile" },
         inherited,
-        { project: "skillsrig", issue: "LWEVAL-1", role: "tester" },
+        { project: "skillsrig", issue: worldIssueKey(1), role: "tester" },
         { daemonModule: DAEMON_MODULE }
       )
     ).env;
@@ -194,7 +194,7 @@ test.skipIf(skip)(
       workerPane(
         { rig, port: 13399, profile: "rig-seed-profile" },
         { ...inherited, ENVOY_NATS_URL: "nats://other-nats.internal.example:4222" },
-        { project: "skillsrig", issue: "LWEVAL-1", role: "tester" },
+        { project: "skillsrig", issue: worldIssueKey(1), role: "tester" },
         { daemonModule: DAEMON_MODULE }
       )
     ).rejects.toThrow(
@@ -220,7 +220,7 @@ test.skipIf(skip)(
       workerPane(
         { rig, port: 13399, profile: "rig-no-nats-profile" },
         inherited,
-        { project: "skillsrig", issue: "LWEVAL-1", role: "tester" },
+        { project: "skillsrig", issue: worldIssueKey(1), role: "tester" },
         { daemonModule: DAEMON_MODULE }
       )
     ).rejects.toThrow("envoy: Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)");
@@ -235,7 +235,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "refuses a script as the first gh on PATH past the launcher directory and takes the gh the rig names",
   async () => {
-    const claim = { project: "skillsrig", issue: "LWEVAL-1", role: "tester" } as const;
+    const claim = { project: "skillsrig", issue: worldIssueKey(1), role: "tester" } as const;
     const launch = { rig, port: 13399, profile: "rig-profile" };
     const shimmed = { ...inherited, PATH: `${launcherBin}:${scriptBin}:${outerBin}:/usr/bin` };
     await expect(
