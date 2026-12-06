@@ -2630,11 +2630,11 @@ func resolveDispatchMergeGroupCancel(args *DispatchArgs) (dispatchMergeGroupCanc
 		if entry == "" {
 			return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels[%d] is blank: give <owner>/<repo>/<workflow file>, such as acme/widgets/ci.yaml, or leave the entry out", i)
 		}
-		parts := strings.Split(entry, "/")
-		if len(parts) != 3 {
+		if strings.Count(entry, "/") != 2 {
 			return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels[%d] %q must be <owner>/<repo>/<workflow file>, such as acme/widgets/ci.yaml", i, given)
 		}
-		repo, workflow := parts[0]+"/"+parts[1], parts[2]
+		cut := strings.LastIndexByte(entry, '/')
+		repo, workflow := entry[:cut], entry[cut+1:]
 		if err := conflicts.CheckRepo(strings.ToLower(repo)); err != nil {
 			return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels[%d] %q: repository %q %v", i, given, repo, err)
 		}

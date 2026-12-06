@@ -101,9 +101,10 @@ func TestDispatchRendersMergeGroupCancelCredentials(t *testing.T) {
 			require.Equal(t, value, env[name], name)
 		}
 	}
+	without := render(t, setConstructApp)
 
 	t.Run("unset", func(t *testing.T) {
-		env := appEnv(t, render(t, setConstructApp))
+		env := appEnv(t, without)
 		for name := range dispatchCancelEnv {
 			require.NotContains(t, env, name)
 		}
@@ -111,37 +112,30 @@ func TestDispatchRendersMergeGroupCancelCredentials(t *testing.T) {
 	})
 
 	t.Run("set beside the App", func(t *testing.T) {
-		without, with := render(t, setConstructApp), render(t, setConstructApp, setConstructMergeGroupCancel)
+		with := render(t, setConstructApp, setConstructMergeGroupCancel)
 		env := appEnv(t, with)
 		requireEnv(t, env, dispatchCancelEnv)
 		requireEnv(t, env, dispatchAppEnv)
 
-		names := appEnvNames(t, with)
-		at := slices.Index(names, "DISPATCH_APP_PEM_B64")
-		require.GreaterOrEqual(t, at, 0, "the app carries the App's key")
-		require.GreaterOrEqual(t, len(names), at+5)
-		require.Equal(t, []string{"DISPATCH_MERGE_GROUP_CANCELS", "DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"}, names[at+1:at+5],
-			"the cancel's four follow the App's three")
-		require.Equal(t, appEnvNames(t, without), slices.DeleteFunc(slices.Clone(names), isCancelEnv),
+		requireRightAfter(t, with, "DISPATCH_APP_PEM_B64", "DISPATCH_MERGE_GROUP_CANCELS")
+		requireRightAfter(t, with, "DISPATCH_MERGE_GROUP_CANCELS", "DISPATCH_CANCEL_APP_CLIENT_ID")
+		requireRightAfter(t, with, "DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID")
+		requireRightAfter(t, with, "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64")
+		require.Equal(t, appEnvNames(t, without), slices.DeleteFunc(appEnvNames(t, with), isCancelEnv),
 			"no other variable moves")
 		maps.DeleteFunc(env, func(name string, _ any) bool { return isCancelEnv(name) })
 		require.Equal(t, appEnv(t, without), env, "no other variable changes")
 
 		// No other container of any workload carries one of the four.
 		for _, r := range registrationsOf(with, deploymentType) {
-			spec := deploymentPodTemplate(t, with, r.Name)["spec"].(map[string]any)
-			for _, list := range []string{"initContainers", "containers"} {
-				containers, _ := spec[list].([]any)
-				for _, item := range containers {
-					container := item.(map[string]any)
-					if r.Name == "example-dispatch" && container["name"] == "envoy-dispatch" {
-						continue
-					}
-					variables, _ := container["env"].([]any)
-					for _, variable := range variables {
-						name := variable.(map[string]any)["name"].(string)
-						require.False(t, isCancelEnv(name), "%s's container %s carries %s", r.Name, container["name"], name)
-					}
+			for name, container := range podProbes(t, with, r.Name) {
+				if r.Name == "example-dispatch" && name == "envoy-dispatch" {
+					continue
+				}
+				variables, _ := container["env"].([]any)
+				for _, variable := range variables {
+					carried := variable.(map[string]any)["name"].(string)
+					require.False(t, isCancelEnv(carried), "%s's container %s carries %s", r.Name, name, carried)
 				}
 			}
 		}
@@ -180,16 +174,13 @@ func TestDispatchRendersMergeGroupCancelCredentials(t *testing.T) {
 		requireEnv(t, env, want)
 		requireEnv(t, env, dispatchAppEnv)
 
-		names := appEnvNames(t, m)
-		at := slices.Index(names, "DISPATCH_APP_PEM_B64")
-		require.GreaterOrEqual(t, at, 0, "the app carries the App's key")
-		require.GreaterOrEqual(t, len(names), at+4)
-		require.Equal(t, []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"}, names[at+1:at+4],
-			"the cancel App's three follow the App's three")
+		requireRightAfter(t, m, "DISPATCH_APP_PEM_B64", "DISPATCH_CANCEL_APP_CLIENT_ID")
+		requireRightAfter(t, m, "DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID")
+		requireRightAfter(t, m, "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64")
 	})
 }
 
-func TestDispatchRefusesPartialCancelCredentials(t *testing.T) {
+func TestDispatchRefusesMergeGroupCancelsItCannotUse(t *testing.T) {
 	type row struct {
 		name, input string
 		edit        func(*gcp.DispatchArgs)
