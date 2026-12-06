@@ -189,7 +189,7 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 // The checker, a role of the deployment, runs as step, which ends with no handoff record: its
 // completion of an entry raised after the route's read is refused HANDOFF_STALE_ENTRY whatever
 // commit it names, records nothing on the row, and leaves the fact unspent; the issue stays at
-// step 2. The control is the completion of the entry that stands, which moves the issue on.
+// step 2. The control completes the entry that stands, starting merging with the retro beside it.
 func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -199,7 +199,7 @@ func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(
 		then    phase.Phase
 	}{
 		{"the checker's pass of the entry the move back left", true, "HANDOFF_STALE_ENTRY", phase.Step},
-		{"the control: the checker's pass of the entry that stands", false, "", phase.Retro},
+		{"the control: the checker's pass of the entry that stands", false, "", phase.Merging},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
