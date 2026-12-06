@@ -7,7 +7,7 @@ import { AWAITED_SAVE_ROWS, type AwaitedSaveRow, type IssuePageKind } from "../a
 const PACKAGE_ROOT = resolve(import.meta.dir, "../..");
 const WEB_SRC = join(PACKAGE_ROOT, "web/src");
 const CLIENT_FILE = join(WEB_SRC, "api/client.ts");
-const TSCONFIG_PATH = join(PACKAGE_ROOT, "tsconfig.json");
+const TSCONFIG_PATH = join(PACKAGE_ROOT, "web/tsconfig.app.json");
 
 const PAGE_ROOTS: Readonly<Record<IssuePageKind, string>> = {
   new: join(WEB_SRC, "features/issue-page/IssueOutlinePage.tsx"),
@@ -510,7 +510,11 @@ function createWebProgram(): ts.Program {
   if (configFile.error !== undefined) {
     throw new Error(ts.flattenDiagnosticMessageText(configFile.error.messageText, "\n"));
   }
-  const parsed = ts.parseJsonConfigFileContent(configFile.config, ts.sys, PACKAGE_ROOT);
+  const parsed = ts.parseJsonConfigFileContent(
+    configFile.config,
+    ts.sys,
+    join(PACKAGE_ROOT, "web")
+  );
   const rootFiles = parsed.fileNames.filter((file) => {
     const rel = relative(WEB_SRC, file);
     return (
