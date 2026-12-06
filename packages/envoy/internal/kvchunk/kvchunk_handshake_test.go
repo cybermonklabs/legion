@@ -20,7 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldBound is the bound the row gives a write it makes while a handshake is held.
+// heldBound is the bound the row gives a write it makes while a handshake is held: a short
+// duration the row passes, below the client's connect timeout, which the row reads (connectTimeout).
 const heldBound = 300 * time.Millisecond
 
 // A chunked write begun while nats.go holds its connection lock through a reconnect's handshake
@@ -31,21 +32,28 @@ const heldBound = 300 * time.Millisecond
 // the client's connect timeout (5 s), long past the write's bound.
 //
 // The row holds a reconnect's handshake (testnats.HandshakeHold) and writes a record of three times
-// the server's max payload under a ctx bounded at 300 ms. The write answers within the attempt held
-// when it began (HandshakeHold.AnswersWithinAttempt), once its bound has passed and not before,
-// with `write the record held: read the server's max payload: bus: NATS is reconnecting: context
-// deadline exceeded`, which is bus.ErrReconnecting with ctx's error. Its head is never called, and
-// once the hold is released the bucket holds no chunk of it and no value under its key.
+// the server's max payload under a ctx bounded at 300 ms. The held attempt ends only when the row
+// ends it (HoldReconnectUntilEnded), so no timer of the client's ends it under the row; the client's
+// own connect timeout, read before the hold replaces it, is what the bound must lie below, so a
+// write answers its caller before the attempt that holds it could end, and the row reads the two
+// values rather than racing them. The write answers within the attempt held when it began
+// (HandshakeHold.AnswersWithinAttempt), with its ctx ended, which the row reads from the ctx and
+// not from a stopwatch, and with `write the record held: read the server's max payload: bus: NATS
+// is reconnecting: context deadline exceeded`, which is bus.ErrReconnecting with ctx's error. Its
+// head is never called, and once the hold is released the bucket holds no chunk of it and no value
+// under its key. The client redials at once after the hold's cut (WithPromptReconnect), a library's
+// timer the row does not assert.
 //
 // The controls: a write of another key before the hold, and a write of the held key once the hold
 // is released and the connection is back, each store the record in chunks and call the head once,
 // so the bucket shows the chunks of a write that is made, and the answer is the hold's. The
 // negative control reads the max payload on the caller's goroutine, outside the bound: then the
-// write answers only once the attempt has ended, and the row fails.
+// write gets no answer while the hold holds, and the row fails naming it; a heldBound past the
+// client's connect timeout fails the read of the two values.
 func TestAChunkedWriteBegunDuringAHeldHandshakeAnswersAtItsBoundAndWritesNothing(t *testing.T) {
 	_, uri := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\njetstream {}\n", kvchunktest.MaxPayload), []string{"-js"}, true)
 	hold := testnats.StartHandshakeHold(t, uri)
-	client, err := bus.Connect([]string{hold.URL()})
+	client, err := bus.Connect([]string{hold.URL()}, bus.WithPromptReconnect())
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}
@@ -79,8 +87,7 @@ func TestAChunkedWriteBegunDuringAHeldHandshakeAnswersAtItsBoundAndWritesNothing
 	}
 	stores := func(t *testing.T, key, when string, want []string) []string {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		called := heads.Load()
 		written, err := write(ctx, key)
 		if err != nil || !written.Stored || !written.Layout.Chunked() || heads.Load()-called != 1 {
@@ -95,18 +102,21 @@ func TestAChunkedWriteBegunDuringAHeldHandshakeAnswersAtItsBoundAndWritesNothing
 	}
 	before := stores(t, "before", "before the hold", nil)
 
-	hold.HoldReconnect(t, conn)
+	// The client's own connect timeout, before the hold gives it the test's own.
+	if connectTimeout := conn.Opts.Timeout; heldBound >= connectTimeout {
+		t.Fatalf("the row's bound, %s, is not below the client's connect timeout, %s: a write would wait out the attempt that holds it", heldBound, connectTimeout)
+	}
+	hold.HoldReconnectUntilEnded(t, conn)
 	called := heads.Load()
 	answers := hold.AnswersWithinAttempt(t, conn, "a chunked write during the held handshake", func() error {
-		began := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), heldBound)
 		defer cancel()
 		written, err := write(ctx, "held")
 		if written != (kvchunk.Written{}) {
 			return fmt.Errorf("a write that answered %+v, with %v", written, err)
 		}
-		if took := time.Since(began); took < heldBound {
-			return fmt.Errorf("%w, after %s, before its bound of %s: it did not wait for the connection within its bound", err, took, heldBound)
+		if ctx.Err() == nil {
+			return fmt.Errorf("%w, with its ctx not yet ended: it did not wait for the connection within its bound", err)
 		}
 		return err
 	})
@@ -119,7 +129,9 @@ func TestAChunkedWriteBegunDuringAHeldHandshakeAnswersAtItsBoundAndWritesNothing
 	}
 
 	hold.Release()
-	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "the connection to reconnect once the hold was released", conn.IsConnected)
+	testwait.Until(t, "the connection to reconnect once the hold was released", func() (string, bool) {
+		return conn.Status().String(), conn.IsConnected()
+	})
 	if live := kvchunktest.LiveChunkKeys(t, legacy); !slices.Equal(live, before) {
 		t.Fatalf("once the hold was released the bucket holds the chunks %v, want only %v, the write's before the hold: the write made during the hold sent a chunk", live, before)
 	}
