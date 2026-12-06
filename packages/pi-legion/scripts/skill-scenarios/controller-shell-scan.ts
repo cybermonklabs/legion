@@ -59,8 +59,7 @@ function projectExpansion({ spelling, alternatives }: ShellExpansion, at: number
 
 export interface ShellCommand {
   words: ShellWord[];
-  // `stdout` marks a redirection of the command's standard output, to a file or another descriptor.
-  targets: { word: ShellWord; writes: boolean; stdout?: true }[];
+  targets: { word: ShellWord; writes: boolean }[];
   inputs: HereInput[];
   stdin: HereInput | undefined;
   group?: ShellScript;
@@ -577,11 +576,7 @@ class Scanner {
         } else {
           const descriptor = op === ">&" && /^\d+[-]?$|^-$/.test(word.value);
           const stdout = fd === "" ? !op.startsWith("<") : /^0*1$/.test(fd);
-          command.targets.push({
-            word,
-            writes: stdout && !descriptor && op.includes(">"),
-            ...(stdout && op.includes(">") && { stdout: true as const }),
-          });
+          command.targets.push({ word, writes: stdout && !descriptor && op.includes(">") });
         }
         if (input !== undefined) command.inputs.push(input);
         if (fd === "" ? op.startsWith("<") : /^0+$/.test(fd)) command.stdin = input;
@@ -712,16 +707,14 @@ class Scanner {
   }
 }
 
-export function detachedExpansions(word: Pick<ShellWord, "expansions">, into: ShellScript[]): void {
+function detachedExpansions(word: ShellWord, into: ShellScript[]): void {
   for (const { substitution, alternatives } of activeShellExpansions(word)) {
     if (substitution !== undefined) into.push(substitution.script);
     for (const { word: arm } of alternatives ?? []) detachedExpansions(arm, into);
   }
 }
 
-export function* activeShellExpansions({
-  expansions,
-}: Pick<ShellWord, "expansions">): Iterable<ShellExpansion> {
+export function* activeShellExpansions({ expansions }: ShellWord): Iterable<ShellExpansion> {
   if (expansions === undefined) return;
   // Keep the reader's order: top-level substitutions, then parameter arms.
   for (const expansion of expansions) if (expansion.substitution !== undefined) yield expansion;
@@ -747,249 +740,4 @@ export function scanHereExpansions(
   expandedSpellings?: ReadonlyMap<number, ShellExpansion>
 ) {
   return new Scanner(source, expandedSpellings).hereText(depth);
-}
-
-export const SHELL = /^(?:bash|sh|dash|ash|ksh|zsh)$/;
-
-export function basename(word: string): string {
-  return word.slice(word.lastIndexOf("/") + 1);
-}
-
-export interface ShellOperands {
-  start: number;
-  end: number;
-}
-
-/** The code operands a shell or `eval` in `words` runs, from `first`. With `program`, only those of
- * the shell or `eval` that `words[first]` names. */
-export function shellOperands(
-  words: readonly ShellWord[],
-  first: number,
-  program = false
-): ShellOperands[] | undefined {
-  if (literalWord(words[first]) === "eval") {
-    const start = literalWord(words[first + 1]) === "--" ? first + 2 : first + 1;
-    return start < words.length ? [{ start, end: words.length }] : undefined;
-  }
-
-  let snippets: ShellOperands[] | undefined;
-  // A wrapper need not be known to the scorer. Look for literal shell names in its argv.
-  for (let i = first; i < words.length; i++) {
-    if (program && i > first) break;
-    const name = literalWord(words[i]);
-    if (name === undefined || !SHELL.test(basename(name))) continue;
-    let start = i + 1;
-    let readsCommand = false;
-    for (; start < words.length; start++) {
-      const option = literalWord(words[start]);
-      if (option === "--" || option === "-") {
-        start++;
-        break;
-      }
-      if (option === "--rcfile" || option === "--init-file" || /^[+-][oO]$/.test(option ?? "")) {
-        start++;
-        continue;
-      }
-      if (option === undefined || !/^(?:--[a-z][a-z-]*|[+-][a-zA-Z]+)$/.test(option)) break;
-      readsCommand ||= /^-[a-zA-Z]*c/.test(option);
-    }
-    if (readsCommand && start < words.length) {
-      snippets ??= [];
-      snippets.push({ start, end: start + 1 });
-      i = start;
-    } else {
-      i = start - 1;
-    }
-  }
-  return snippets;
-}
-
-export function scanShellOperands(
-  words: readonly ShellWord[],
-  { start, end }: ShellOperands,
-  depth: number,
-  reportedExpansions: ReadonlySet<ShellExpansion> | undefined
-): ShellScript {
-  let text = "";
-  let spellings: Map<number, ShellExpansion> | undefined;
-  for (let i = start; i < end; i++) {
-    const word = words[i];
-    if (word === undefined) continue;
-    // eval joins its arguments with spaces. A shell's -c uses only one argument.
-    if (i > start) text += " ";
-    for (const expansion of word.expansions ?? []) {
-      if (reportedExpansions?.has(expansion)) continue;
-      spellings ??= new Map();
-      spellings.set(text.length + expansion.at, expansion);
-    }
-    text += word.value;
-  }
-  return scanShell(text, depth, spellings);
-}
-
-/** A command a script runs, with the text it reads from here-documents, or text the scanner left
- * unread past its nesting limit. */
-export type ShellRun = { argv: string[]; input: string[] } | { opaque: string };
-
-/** Programs that never run their arguments. */
-export const INERT_PROGRAM = /^(?:echo|printf|grep|egrep|fgrep|rg|man|which)$/;
-// ssh options that take a value.
-const SSH_VALUES = /^-[BbcDEeFIiJLlmOoPpQRSWw]$/;
-const NO_OPTION = /(?!)/;
-
-/** Wrappers that run the command their later words give: their options that take a value, those
- * that take none, and the operands before the command. */
-const WRAPPERS: Readonly<Record<string, { values: RegExp; flags: RegExp; operands?: number }>> = {
-  env: {
-    values: /^(?:-[uC]|--unset|--chdir)$/,
-    flags: /^(?:-[i0v]+|-|--ignore-environment|--null|--debug)$/,
-  },
-  timeout: {
-    values: /^(?:-[ks]|--kill-after|--signal)$/,
-    flags: /^(?:-v|--verbose|--foreground|--preserve-status)$/,
-    operands: 1,
-  },
-  nice: { values: /^(?:-n|--adjustment)$/, flags: /^-\d+$/ },
-  nohup: { values: NO_OPTION, flags: NO_OPTION },
-  command: { values: NO_OPTION, flags: /^-p$/ },
-  exec: { values: /^-a$/, flags: /^-[cl]+$/ },
-  stdbuf: { values: /^(?:-[ioe]|--input|--output|--error)$/, flags: NO_OPTION },
-  setsid: { values: NO_OPTION, flags: /^(?:-[cfw]+|--ctty|--fork|--wait)$/ },
-  time: {
-    values: /^(?:-[fo]|--format|--output)$/,
-    flags: /^(?:-[apqv]+|--append|--portability|--quiet|--verbose)$/,
-  },
-};
-
-/** Where the command that known wrappers in `words` run begins, after each wrapper's options and
- * operands. Undefined where a wrapper's word is expanded or an unknown option, such as
- * `command -v`, or where it runs no command. */
-function wrappedCommand(words: readonly ShellWord[]): number | undefined {
-  let at = 0;
-  for (;;) {
-    if (at >= words.length) return undefined;
-    const program = literalWord(words[at]);
-    const name = program === undefined ? "" : basename(program);
-    const wrapper = Object.hasOwn(WRAPPERS, name) ? WRAPPERS[name] : undefined;
-    if (!wrapper) return at;
-    const { values, flags, operands = 0 } = wrapper;
-    for (at++; at < words.length; at++) {
-      const word = literalWord(words[at]);
-      if (word === undefined) return undefined;
-      if (word === "--") {
-        at++;
-        break;
-      }
-      if (name === "env" && SHELL_ASSIGNMENT.test(word)) continue;
-      const equals = word.indexOf("=");
-      if (values.test(word)) at++;
-      else if (word.startsWith("--") && equals > 0 && values.test(word.slice(0, equals))) continue;
-      else if (/^-[^-]./.test(word) && values.test(word.slice(0, 2))) continue;
-      else if (flags.test(word)) continue;
-      else if (word.startsWith("-") && word !== "-") return undefined;
-      else break;
-    }
-    at += operands;
-  }
-}
-
-/** The remote command an ssh invocation runs, as the remote shell reads it. */
-function sshCommand(words: readonly ShellWord[]) {
-  let at = 1;
-  while (at < words.length) {
-    const word = words[at]?.value ?? "";
-    if (word === "--") {
-      at++;
-      break;
-    }
-    if (!word.startsWith("-")) break;
-    at += SSH_VALUES.test(word) ? 2 : 1;
-  }
-  return at + 1 < words.length
-    ? words
-        .slice(at + 1)
-        .map(({ value }) => value)
-        .join(" ")
-    : undefined;
-}
-
-/** Each command a script runs, in the shell's order: substitutions first, then the command, then
- * groups. Code a shell or `eval` runs, the remote command of ssh and a here-document fed to a shell
- * are read by the same scanner; nothing is expanded or run. Where `certain`, only what the script
- * certainly runs: a shell's code, ssh's command or a here-document only where that program is the
- * command, after known wrappers, which each run leaves out, and no text past the nesting limit.
- * Otherwise any program may run a shell operand, and each run is its command's whole argv. */
-export function* shellRuns(script: ShellScript, certain: boolean, depth = 0): Generator<ShellRun> {
-  if (!certain) for (const text of script.opaque) yield { opaque: text };
-  for (const { commands } of script.pipelines) {
-    for (const command of commands) {
-      const substitutions: ShellScript[] = [];
-      for (const holder of [
-        ...command.words,
-        ...command.targets.map(({ word }) => word),
-        ...command.inputs,
-      ])
-        detachedExpansions(holder, substitutions);
-      for (const substitution of substitutions) yield* shellRuns(substitution, certain, depth + 1);
-      // Leading assignments and the reserved word `time` come before the command name.
-      const first = command.words.findIndex(
-        ({ raw }) => raw !== "time" && !SHELL_ASSIGNMENT.test(raw)
-      );
-      if (first >= 0)
-        yield* commandRuns(command.words.slice(first), command.inputs, certain, depth);
-      if (command.group) yield* shellRuns(command.group, certain, depth + 1);
-    }
-  }
-  for (const expansion of script.expansions) yield* shellRuns(expansion, certain, depth + 1);
-}
-
-function* commandRuns(
-  words: readonly ShellWord[],
-  inputs: ShellCommand["inputs"],
-  certain: boolean,
-  depth: number
-): Generator<ShellRun> {
-  const start = certain ? wrappedCommand(words) : 0;
-  if (start === undefined) return;
-  const program = basename(literalWord(words[start]) ?? "");
-  const snippets = certain
-    ? program === "eval" || SHELL.test(program)
-      ? shellOperands(words, start, true)
-      : undefined
-    : INERT_PROGRAM.test(program)
-      ? undefined
-      : shellOperands(words, 0);
-  if (snippets) {
-    for (const snippet of snippets)
-      yield* shellRuns(scanShellOperands(words, snippet, depth + 1, undefined), certain, depth + 1);
-    return;
-  }
-  const remote = program === "ssh" ? sshCommand(words.slice(start)) : undefined;
-  if (remote !== undefined) {
-    yield* shellRuns(scanShell(remote, depth + 1), certain, depth + 1);
-    return;
-  }
-  // A shell reads a here-document as its commands where no operand names a script instead.
-  const script =
-    SHELL.test(program) &&
-    (!certain || words.slice(start + 1).every((word) => /^[-+]/.test(literalWord(word) ?? "")));
-  const input: string[] = [];
-  for (const here of inputs) {
-    const { text, expansions } = here.expand
-      ? scanHereExpansions(here.text, depth, here.spellings)
-      : here;
-    if (!script) {
-      input.push(text);
-      continue;
-    }
-    let spellings: Map<number, ShellExpansion> | undefined = here.expand
-      ? undefined
-      : here.spellings;
-    for (const expansion of expansions ?? []) {
-      spellings ??= new Map();
-      spellings.set(expansion.at, expansion);
-    }
-    yield* shellRuns(scanShell(text, depth + 1, spellings), certain, depth + 1);
-  }
-  yield { argv: words.slice(start).map(({ value }) => value), input };
 }

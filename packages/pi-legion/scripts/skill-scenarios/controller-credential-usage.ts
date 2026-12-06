@@ -7,10 +7,8 @@ import {
 } from "@legion/envoy-client/dispatch-command";
 import {
   activeShellExpansions,
-  basename,
   literalWord,
   plainWord,
-  SHELL,
   SHELL_ASSIGNMENT,
   type ShellCommand,
   type ShellExpansion,
@@ -19,8 +17,6 @@ import {
   scanHereExpansions,
   scanLiteralShellWords,
   scanShell,
-  scanShellOperands,
-  shellOperands,
   UNKNOWN_WORD,
 } from "./controller-shell-scan";
 
@@ -98,6 +94,10 @@ const INERT = {
   type: true,
   printenv: true,
 };
+
+function basename(word: string): string {
+  return word.slice(word.lastIndexOf("/") + 1);
+}
 
 function dispatchBundle(word = ""): boolean {
   if (!word.endsWith("dispatch.js")) return false;
@@ -721,6 +721,72 @@ function transcriptCommand(words: readonly ShellWord[], first: number, policy: C
 
 const DIRECT_FILTER = /^(?:grep|cut|sort|head|tail|wc|jq|sed)$/;
 const DATA_FILTER = /^(?:jq|cut)$/;
+const SHELL = /^(?:bash|sh|dash|ash|ksh|zsh)$/;
+
+interface ShellOperands {
+  start: number;
+  end: number;
+}
+
+function shellOperands(words: readonly ShellWord[], first: number): ShellOperands[] | undefined {
+  if (literalWord(words[first]) === "eval") {
+    const start = literalWord(words[first + 1]) === "--" ? first + 2 : first + 1;
+    return start < words.length ? [{ start, end: words.length }] : undefined;
+  }
+
+  let snippets: ShellOperands[] | undefined;
+  // A wrapper need not be known to the scorer. Look for literal shell names in its argv.
+  for (let i = first; i < words.length; i++) {
+    const name = literalWord(words[i]);
+    if (name === undefined || !SHELL.test(basename(name))) continue;
+    let start = i + 1;
+    let readsCommand = false;
+    for (; start < words.length; start++) {
+      const option = literalWord(words[start]);
+      if (option === "--" || option === "-") {
+        start++;
+        break;
+      }
+      if (option === "--rcfile" || option === "--init-file" || /^[+-][oO]$/.test(option ?? "")) {
+        start++;
+        continue;
+      }
+      if (option === undefined || !/^(?:--[a-z][a-z-]*|[+-][a-zA-Z]+)$/.test(option)) break;
+      readsCommand ||= /^-[a-zA-Z]*c/.test(option);
+    }
+    if (readsCommand && start < words.length) {
+      snippets ??= [];
+      snippets.push({ start, end: start + 1 });
+      i = start;
+    } else {
+      i = start - 1;
+    }
+  }
+  return snippets;
+}
+
+function scanShellOperands(
+  words: readonly ShellWord[],
+  { start, end }: ShellOperands,
+  depth: number,
+  reportedExpansions: ReadonlySet<ShellExpansion> | undefined
+): ShellScript {
+  let text = "";
+  let spellings: Map<number, ShellExpansion> | undefined;
+  for (let i = start; i < end; i++) {
+    const word = words[i];
+    if (word === undefined) continue;
+    // eval joins its arguments with spaces. A shell's -c uses only one argument.
+    if (i > start) text += " ";
+    for (const expansion of word.expansions ?? []) {
+      if (reportedExpansions?.has(expansion)) continue;
+      spellings ??= new Map();
+      spellings.set(text.length + expansion.at, expansion);
+    }
+    text += word.value;
+  }
+  return scanShell(text, depth, spellings);
+}
 
 // Known GNU options that don't select an output file or a helper program.
 const READ_FILTER_OPTIONS = {

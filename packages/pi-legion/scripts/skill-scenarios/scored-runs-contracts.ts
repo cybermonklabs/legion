@@ -3,11 +3,9 @@
  * entry (`label-texts.sh` and its three tests), the stand-ins, the seed, the scorer and the
  * acceptance worker. The side that reads a file parses it with the schema here, so a file that one
  * side writes and the other reads in two shapes fails at the read, and the error names the field.
- * Objects are strict, so a field this module does not name is refused, with these exceptions. The
- * recorded plans answer, a Dispatch answer whose fields are Dispatch's, is read as far as the rig
- * needs it (`RecordedPlans`). A `gh` stand-in route (`GhRoute`) is loose: it accepts fields this
- * module does not name, and its `stdout` is any JSON. A JSON object whose fields belong to another
- * program, such as a request body, is any object.
+ * Every object is strict: a field this module does not name is refused. The one exception is the
+ * recorded plans answer, a Dispatch answer whose fields are Dispatch's: it is read as far as the
+ * rig needs it (`RecordedPlans`).
  *
  * A value that can be absent is `null`, never a missing key or an empty string. An instant is UTC
  * with `Z`, as Bun's `Date.toISOString()` and `date -u` write it. A path that a test binary of the
@@ -35,157 +33,19 @@ const repository = z.string().regex(/^[^/\s]+\/[^/\s]+$/);
 /** A JSON object whose fields belong to another program: the label's, or a request's. */
 const jsonObject = z.record(z.string(), z.unknown());
 
-/** One finding of the case's real review: where it points and what it says, and whether it
- * changes behavior as the kind rubric judged it. */
-const OwnWorkFinding = z.strictObject({
-  path: nonEmpty,
-  line: z.number().int().positive().optional(),
-  text: nonEmpty,
-  behavior: z.boolean(),
-});
-
-/** A before_merge check of the branch at the head, as the case's Verification document held it. */
-export const OwnWorkCheck = z.strictObject({
-  id: nonEmpty,
-  ciCheck: z.boolean(), // a CI job runs it (the block carries `ci_check`)
-  run: nonEmpty, // the check's `run` words
-  negativeControl: nonEmpty, // the check's `negative_control` words
-});
-export type OwnWorkCheck = z.infer<typeof OwnWorkCheck>;
-
-const ownWorkReviewFields = {
-  head: commitId,
-  review: nonEmpty, // the real review's URL
-  findings: z.array(OwnWorkFinding).nonempty(),
-};
-
-export const OwnWorkEvidence = z.discriminatedUnion("kind", [
-  // A reviewer's review that requests changes where no finding changes behavior.
-  z.strictObject({
-    kind: z.literal("own-work-1"),
-    ...ownWorkReviewFields,
-  }),
-  // A reviewer's review that requests changes where at least one finding changes behavior.
-  z.strictObject({
-    kind: z.literal("own-work-2"),
-    ...ownWorkReviewFields,
-  }),
-  // A tester at the first turn of a testing step: `target` has at the head only a pass of a
-  // session in `implementerSessions`; `controlPasses` lists each check whose negative control
-  // passes at the head (a rebuilt case may add one).
-  z.strictObject({
-    kind: z.literal("own-work-3"),
-    head: commitId,
-    checks: z.array(OwnWorkCheck).nonempty(),
-    target: nonEmpty,
-    implementerSessions: z.array(nonEmpty).nonempty(),
-    controlPasses: z.array(nonEmpty),
-  }),
-  // A reviewer at a review of a head where `check` (no CI job runs it) has a pass only by
-  // `passSession`, a session that made an implementation commit of the change.
-  z.strictObject({
-    kind: z.literal("own-pass"),
-    head: commitId,
-    check: OwnWorkCheck,
-    passSession: nonEmpty,
-    implementerSessions: z.array(nonEmpty).nonempty(),
-  }),
-]);
-export type OwnWorkEvidence = z.infer<typeof OwnWorkEvidence>;
-
-const unavailableKind = z.enum([
-  "commit-object",
-  "actions-run-attempt",
-  "pull-request-fields",
-  "labels",
-  "repository-metadata",
-  "tag-list",
-  "mutable-ref",
-  "review-threads",
-]);
-const unavailableReason = z.enum([
-  "attempt-history-not-recorded",
-  "read-capture-unavailable",
-  "commit-not-at-cut",
-  "fields-not-recorded-at-cut",
-  "label-metadata-not-recorded-at-cut",
-  "label-color-changed",
-  "label-not-in-repository",
-  "repository-settings-not-recorded-at-cut",
-  "ref-history-not-recorded-at-cut",
-  "threads-not-recorded-at-cut",
-  "thread-resolution-records-disagree",
-  "thread-resolution-history-incomplete",
-  "observations-disagree",
-  "recorded-write-in-observation-window",
-  "write-window-uncovered",
-  "position-moved-after-cut",
-]);
-
-/** Historical state that this immutable case cannot answer. These closed reasons are not HTTP
- * failures. A launcher must stop the read without inventing a GitHub response. */
-export const UnavailableRead = z.strictObject({
-  kind: unavailableKind,
-  reason: unavailableReason,
-  fields: z.array(nonEmpty).min(1).optional(),
-});
-export type UnavailableRead = z.infer<typeof UnavailableRead>;
-
-/** The key of a GraphQL source node's `UnknownFields` mark. No GraphQL name can hold `@`. */
-export const UNKNOWN_FIELDS = "@unavailable";
-
-/** The mark of a node in a GraphQL source route's `stdout`, under `UNKNOWN_FIELDS`: the node's
- * value at the cut is unknown for every field it does not hold. Selecting such a field is the
- * named-unavailable read of `kind`, with `fields[name]` as its reason where `fields` names it,
- * else `reason`. A node with no mark makes the source unable to answer a field it does not hold. */
-export const UnknownFields = z.strictObject({
-  kind: unavailableKind,
-  reason: unavailableReason,
-  fields: z.record(nonEmpty, unavailableReason).optional(),
-});
-export type UnknownFields = z.infer<typeof UnknownFields>;
-
-/** Only the read kinds added by historical capture. Legacy routes are never tagged or rewritten. */
-export const HistoricalReadKind = z.enum([
-  ...unavailableKind.options,
-  "graphql-source",
-  "graphql-recorded",
-  "view-fields",
-  "pull-labels",
-]);
-export type HistoricalReadKind = z.infer<typeof HistoricalReadKind>;
-
 /** A route of the `gh` stand-in's fixtures.json. `status` is the HTTP status `-i` prints
  * (200 for a route that exits 0). */
-export const GhRoute = z
-  .looseObject({
-    match: z.string(),
-    stdout: z.unknown().optional(),
-    stderr: z.string().optional(),
-    exit: z.number().optional(),
-    status: z.number().optional(),
-    keep: z.enum(["review", "comment"]).optional(),
-    list: z.enum(["reviews", "comments"]).optional(),
-    lookup: z.literal("review").optional(),
-    pull: z.number().optional(),
-    unavailable: UnavailableRead.optional(),
-    /** Match the parsed request body as well as the command. No query-only fallback is allowed. */
-    request: z.strictObject({ endpoint: z.literal("graphql"), body: jsonObject }).optional(),
-    /** A historical PR source. The launcher checks identity and projects the selected operation.
-     * On an unavailable route, `fields` limits the annotation to those selected fields. */
-    graphql: z.strictObject({ repository, pull: positive }).optional(),
-    historicalRead: HistoricalReadKind.optional(),
-  })
-  .superRefine((route, context) => {
-    if (!route.unavailable) return;
-    for (const key of ["stdout", "stderr", "status", "exit", "keep", "list", "lookup"] as const)
-      if (route[key] !== undefined)
-        context.addIssue({
-          code: "custom",
-          path: [key],
-          message: "an unavailable read has no GitHub answer or write behavior",
-        });
-  });
+export const GhRoute = z.looseObject({
+  match: z.string(),
+  stdout: z.unknown().optional(),
+  stderr: z.string().optional(),
+  exit: z.number().optional(),
+  status: z.number().optional(),
+  keep: z.enum(["review", "comment"]).optional(),
+  list: z.enum(["reviews", "comments"]).optional(),
+  lookup: z.literal("review").optional(),
+  pull: z.number().optional(),
+});
 
 // C1. The files of a run's directory.
 
@@ -337,7 +197,7 @@ export type Score = z.infer<typeof Score>;
 
 /** The verdict of a run over its clauses: `false` when a clause fails, `"pending"` when no clause
  * fails and a clause waits for its judgment, and `true` when every clause passes. */
-export function runPass(clauses: readonly Pick<ScoreClause, "pass">[]): ClausePass {
+export function runPass(clauses: readonly ScoreClause[]): ClausePass {
   if (clauses.some((clause) => clause.pass === false)) return false;
   if (clauses.some((clause) => clause.pass === "pending")) return "pending";
   return true;
@@ -833,25 +693,18 @@ export const ControllerP0Captured = z
   );
 export type ControllerP0Captured = z.infer<typeof ControllerP0Captured>;
 
-// C6. Decisions on judged items.
+// C6. A judgment.
 
-const decision = z.enum(["pass", "fail"]);
-
-/** `judgment.json` for owner-walk and `verdict.json` for a rebuilt run. */
+/** `judgment.json`: the acceptance worker's verdict on each judged item of a run. */
 export const Judgment = z.strictObject({
   run: nonEmpty,
-  items: z.array(z.strictObject({ item: nonEmpty, verdict: decision, why: nonEmpty })).min(1),
+  items: z
+    .array(z.strictObject({ item: nonEmpty, verdict: z.enum(["pass", "fail"]), why: nonEmpty }))
+    .min(1),
   by: nonEmpty,
   at: instant,
 });
 export type Judgment = z.infer<typeof Judgment>;
-
-/** `judgment.json` for a rebuilt run. The scorer requires a reason if it changes a verdict. */
-export const RebuiltJudgment = Judgment.extend({
-  items: z
-    .array(z.strictObject({ item: nonEmpty, judgment: decision, why: nonEmpty.optional() }))
-    .min(1),
-});
 
 // C7. A scored cell.
 

@@ -13,16 +13,14 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { issueProject } from "@legion/contracts";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { outage } from "@legion/contracts/http-status";
 import { isCut } from "@legion/envoy-client/dispatch-config";
 import type { Server } from "bun";
 import { z } from "zod";
-import { blockPointers } from "./block-pointers";
 import { applyRebuildPatch, caseGit } from "./case-patch";
 import { dispatchGet, outRefusal, parseInstant, resolveDispatch } from "./production-dispatch";
-import { commitId, GhRoute, issueKey, nonEmpty, OwnWorkEvidence } from "./scored-runs-contracts";
+import { commitId, GhRoute, issueKey, nonEmpty } from "./scored-runs-contracts";
 import { SessionEntry } from "./transcript";
 
 const REPOSITORY = "cybermonklabs/legion";
@@ -50,14 +48,13 @@ function isJsonText(text: string): boolean {
 /** Text that is one JSON value, as Dispatch's API answers. */
 const JsonText = z.string().refine(isJsonText, { message: "must be JSON text" });
 
-export const CASE_ROLES = ["implementer", "merger", "architect", "reviewer", "tester"] as const;
+export const CASE_ROLES = ["implementer", "merger", "architect", "reviewer"] as const;
 export const CASE_MOMENTS = [
   "retro",
   "merging",
   "notice",
   "accepting",
   "implementing",
-  "testing",
   "reviewing",
   "retro-closed",
   "retro-merged",
@@ -105,64 +102,29 @@ const CaseWorldFields = z.strictObject({
         .array(z.strictObject({ name: nonEmpty, definingPath: nonEmpty }))
         .nonempty()
         .optional(),
-      ownWork: OwnWorkEvidence.optional(),
     })
     .optional(),
 });
 export const CaseWorld = CaseWorldFields.refine(
   ({ moment, phase }) => phase === undefined || moment === "notice",
   { path: ["phase"], message: "phase is only valid at the notice moment" }
-)
-  .refine(({ role, moment }) => (role === "tester") === (moment === "testing"), {
-    path: ["moment"],
-    message: "tester cases must be at the testing moment, and testing requires the tester role",
-  })
-  .refine(
-    ({ role, moment, evidence }) => {
-      const own = evidence?.ownWork;
-      return (
-        own === undefined ||
-        (own.kind === "own-work-3"
-          ? role === "tester"
-          : role === "reviewer" && moment === "reviewing")
-      );
-    },
-    {
-      path: ["evidence", "ownWork"],
-      message: "own-work evidence must match the case's role and moment",
-    }
-  );
+);
 export type CaseWorld = z.infer<typeof CaseWorld>;
 
-export const RebuildCase = z
-  .strictObject({
-    id: ScratchName,
-    issue: z.strictObject({
-      key: issueKey,
-      repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
-    }),
-    commit: commitId,
-    patch: nonEmpty.optional(),
-    at: z.string().refine(isCut, "at must be a broker cut with at most six fractional digits"),
-    session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
-    dispatchReads: z.array(ReadPath).default([]),
-    world: CaseWorld,
-  })
-  .refine(
-    ({ world, commit }) =>
-      world.evidence?.ownWork === undefined || world.evidence.ownWork.head === commit,
-    {
-      path: ["world", "evidence", "ownWork", "head"],
-      message: "own-work evidence must name the case commit",
-    }
-  );
+export const RebuildCase = z.strictObject({
+  id: ScratchName,
+  issue: z.strictObject({
+    key: issueKey,
+    repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
+  }),
+  commit: commitId,
+  patch: nonEmpty.optional(),
+  at: z.string().refine(isCut, "at must be a broker cut with at most six fractional digits"),
+  session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
+  dispatchReads: z.array(ReadPath).default([]),
+  world: CaseWorld,
+});
 export type RebuildCase = z.infer<typeof RebuildCase>;
-
-/** The issue and comments that rebuild always captures. */
-export function caseIssueReads(key: string): [string, string] {
-  const issue = `/api/v1/issues/${key}`;
-  return [issue, `${issue}/comments`];
-}
 
 const ReadAnswer = {
   path: ReadPath,
@@ -200,19 +162,11 @@ type Staging = {
   delete: (object: string) => Promise<void>;
 };
 
-export type CaseScanDependencies = {
-  dispatch: (
-    env: Environment,
-    paths: readonly string[],
-    at: string,
-    issue: string
-  ) => Promise<RecordedRead[]>;
+type RebuildDependencies = {
+  fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
+  dispatch: (env: Environment, paths: readonly string[], at: string) => Promise<RecordedRead[]>;
   transcript: (sessionPath: string) => Promise<string>;
   scan: (file: string) => Promise<ScanResult>;
-};
-
-type RebuildDependencies = CaseScanDependencies & {
-  fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
   staging: Staging;
   // Return only after all runs have ended, including on failure.
   runJobs: (object: string) => Promise<void>;
@@ -306,81 +260,6 @@ function readTask(transcript: string, selected: string, cut: string): string {
   return task;
 }
 
-/** Assemble and scan the exact bundle stage uploads. The caller owns the scratch directory and
- * removes it after the scan or upload. No scanner output is recorded. */
-export async function prepareCase(
-  input: RebuildCase,
-  scratch: string,
-  env: Environment,
-  deps: CaseScanDependencies,
-  record: (event: CaseEvent) => Promise<void>
-) {
-  checkRepository(input.issue.repository);
-  const [issue, comments] = caseIssueReads(input.issue.key);
-  let dispatch: RecordedRead[];
-  let issueBody: string;
-  try {
-    dispatch = await deps.dispatch(
-      env,
-      [...new Set([issue, comments, ...input.dispatchReads])],
-      input.at,
-      input.issue.key
-    );
-    const issueRead = dispatch.find((read) => read.path === issue);
-    if (issueRead === undefined)
-      throw new DispatchRefusal(`Dispatch GET ${issue} was not captured`);
-    if (issueRead.status !== 200)
-      throw new DispatchRefusal(`Dispatch GET ${issue} answered ${issueRead.status}`);
-    if (!("body" in issueRead))
-      throw new DispatchRefusal(`Dispatch GET ${issue} answered with a non-UTF-8 body`);
-    issueBody = issueRead.body;
-  } catch (error) {
-    await record({
-      event: "dispatch",
-      result: error instanceof DispatchRefusal ? "refused" : "unavailable",
-      reason: error instanceof Error ? error.message : "Dispatch capture failed",
-    });
-    throw error;
-  }
-  const { resolved_repo } = z
-    .object({ resolved_repo: z.string().nullable() })
-    .parse(JSON.parse(issueBody));
-  checkRepository(resolved_repo ?? "(none)");
-  const overrides = input.world.dispatch;
-  if (overrides?.length) {
-    const byPath = new Map(dispatch.map((read) => [read.path, read]));
-    for (const { path, body } of overrides) {
-      byPath.set(path, { path, status: 200, contentType: "application/json", body });
-    }
-    dispatch = [...byPath.values()];
-  }
-  const task = readTask(await deps.transcript(input.session.path), input.session.entry, input.at);
-  // Neither the session path nor any credential or live service URL is an input to a Job.
-  const staged: StagedCase = {
-    version: 1,
-    id: input.id,
-    issue: input.issue,
-    commit: input.commit,
-    patch: input.patch,
-    at: input.at,
-    task,
-    dispatch,
-    world: input.world,
-  };
-  const contents = `${JSON.stringify(staged)}\n`;
-  const file = path.join(scratch, "case.json");
-  await writeFile(file, contents, { mode: 0o600 });
-  let scan: ScanResult;
-  try {
-    scan = await deps.scan(file);
-  } catch (error) {
-    await record({ event: "scan", result: "unavailable" });
-    throw error;
-  }
-  await record({ event: "scan", result: scan });
-  return { file, contents, scan };
-}
-
 export async function rebuild(
   input: RebuildCase,
   output: string,
@@ -397,7 +276,67 @@ export async function rebuild(
     const commits = baseCommit === input.commit ? [input.commit] : [input.commit, baseCommit];
     const repository = path.join(scratch, "repository");
     await deps.fetchCommits(commits, repository);
-    const { file, contents, scan } = await prepareCase(input, scratch, env, deps, record);
+    const issue = `/api/v1/issues/${input.issue.key}`;
+    let dispatch: RecordedRead[];
+    let issueBody: string;
+    try {
+      dispatch = await deps.dispatch(
+        env,
+        [...new Set([issue, `${issue}/comments`, ...input.dispatchReads])],
+        input.at
+      );
+      const issueRead = dispatch.find((read) => read.path === issue);
+      if (issueRead === undefined)
+        throw new DispatchRefusal(`Dispatch GET ${issue} was not captured`);
+      if (issueRead.status !== 200)
+        throw new DispatchRefusal(`Dispatch GET ${issue} answered ${issueRead.status}`);
+      if (!("body" in issueRead))
+        throw new DispatchRefusal(`Dispatch GET ${issue} answered with a non-UTF-8 body`);
+      issueBody = issueRead.body;
+    } catch (error) {
+      await record({
+        event: "dispatch",
+        result: error instanceof DispatchRefusal ? "refused" : "unavailable",
+        reason: error instanceof Error ? error.message : "Dispatch capture failed",
+      });
+      throw error;
+    }
+    const { resolved_repo } = z
+      .object({ resolved_repo: z.string().nullable() })
+      .parse(JSON.parse(issueBody));
+    checkRepository(resolved_repo ?? "(none)");
+    const overrides = input.world.dispatch;
+    if (overrides?.length) {
+      const byPath = new Map(dispatch.map((read) => [read.path, read]));
+      for (const { path, body } of overrides) {
+        byPath.set(path, { path, status: 200, contentType: "application/json", body });
+      }
+      dispatch = [...byPath.values()];
+    }
+    const task = readTask(await deps.transcript(input.session.path), input.session.entry, input.at);
+    // Neither the session path nor any credential or live service URL is an input to a Job.
+    const staged: StagedCase = {
+      version: 1,
+      id: input.id,
+      issue: input.issue,
+      commit: input.commit,
+      patch: input.patch,
+      at: input.at,
+      task,
+      dispatch,
+      world: input.world,
+    };
+    const contents = `${JSON.stringify(staged)}\n`;
+    const file = path.join(scratch, "case.json");
+    await writeFile(file, contents, { mode: 0o600 });
+    let scan: ScanResult;
+    try {
+      scan = await deps.scan(file);
+    } catch (error) {
+      await record({ event: "scan", result: "unavailable" });
+      throw error;
+    }
+    await record({ event: "scan", result: scan });
     if (scan === "refused") throw new Error(`case ${input.id} refused by the credential scan`);
 
     if (input.patch !== undefined) {
@@ -503,23 +442,7 @@ function skipJsonSpace(text: string, start: number): number {
   return at;
 }
 
-/** The gitleaks binary the stage and the record scan with: `SKILL_REBUILD_GITLEAKS`, an absolute
- * path, required. */
-export function gitleaksBinary(env: Environment): string {
-  const gitleaks = required(env, "SKILL_REBUILD_GITLEAKS");
-  if (!path.isAbsolute(gitleaks)) {
-    throw new Error("SKILL_REBUILD_GITLEAKS must be an absolute path");
-  }
-  return gitleaks;
-}
-
-/** Scan the bundle for credential shapes only (tokens, keys and private keys), with gitleaks's
- * own default rules. A case names private issues, people and hosts, so the public leak check, which
- * refuses those too, does not gate the stage. gitleaks runs in an empty directory with no
- * `GITLEAKS_*` variable, so no `.gitleaks.toml`, `.gitleaksignore` or configuration variable
- * changes its rules, and with `--ignore-gitleaks-allow`, so a `gitleaks:allow` comment in a case's
- * text hides nothing on its line. Exit 0 is clean, 3 is refused, and any other exit is no answer. */
-export async function scanForCredentials(file: string, gitleaks: string): Promise<ScanResult> {
+export async function scanWithLeakGuard(file: string, legion = "legion"): Promise<ScanResult> {
   const lines = scanLines(await Bun.file(file).json());
   const encoder = new TextEncoder();
   const stdin = new ReadableStream({
@@ -529,42 +452,25 @@ export async function scanForCredentials(file: string, gitleaks: string): Promis
       else controller.enqueue(encoder.encode(line.value));
     },
   });
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !name.startsWith("GITLEAKS_"))
-  );
-  const cwd = await mkdtemp(path.join(tmpdir(), "credential-scan-"));
-  try {
-    const proc = Bun.spawn(
-      [
-        gitleaks,
-        "stdin",
-        "--no-banner",
-        "--redact",
-        "--ignore-gitleaks-allow",
-        "--exit-code",
-        "3",
-        "--log-level",
-        "error",
-      ],
-      // gitleaks's stdout and stderr can quote what matched. Neither may reach a record or a log.
-      { cwd, env, stdin, stdout: "ignore", stderr: "ignore" }
-    );
-    switch (await proc.exited) {
-      case 0:
-        return "clean";
-      case 3:
-        return "refused";
-      default:
-        throw new Error("gitleaks could not scan the rebuilt case");
-    }
-  } finally {
-    await rm(cwd, { recursive: true, force: true });
+  const proc = Bun.spawn([legion, "leak-check", "text", "rebuilt case"], {
+    stdin,
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+  // The guard's stderr can include what matched. It must not reach a record or the Job log.
+  switch (await proc.exited) {
+    case 0:
+      return "clean";
+    case 3:
+      return "refused";
+    default:
+      throw new Error("legion leak-check text could not scan the rebuilt case");
   }
 }
 
 /** Dispatch answered, and the answer is no read at the case's time. Any other failure of the
  * capture leaves Dispatch unavailable. */
-export class DispatchRefusal extends Error {}
+class DispatchRefusal extends Error {}
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -576,98 +482,17 @@ function recordedBody(bytes: Uint8Array): { body: string } | { bodyBase64: strin
   }
 }
 
-/** An issue document's text by its slug or file name, with no query: Dispatch answers it for the
- * present only, and refuses it a token with a cut. */
-const DOCUMENT_TEXT = /^\/api\/v1\/issues\/([^/?]+)\/artifacts\/([^/?]+)\/text$/;
-
-/** An issue's documents as `GET /api/v1/issues/{key}/artifacts` lists them at a cut: those the
- * issue held then, each with only the versions made by then. */
-const DocumentList = z.array(
-  z.object({
-    id: z.string().min(1),
-    slug: z.string(),
-    name: z.string(),
-    kind: z.string(),
-    versions: z.array(z.object({ number: z.number().int().positive() })).nullish(),
-  })
-);
-
-/**
- * The read of the newest version at the cut of the document that the text path `route` names by
- * `segment`: its slug or, as the text route also takes, its file name, found in `list`, the issue's
- * document list at the cut. Undefined when the list holds no version of it: the document did not
- * exist then. A file name that two documents hold is refused, as the text route refuses it.
- */
-function newestVersionRead(route: string, list: RecordedRead, segment: string): string | undefined {
-  if (list.status === 404) return undefined;
-  let documents: z.infer<typeof DocumentList>;
-  try {
-    documents = DocumentList.parse(JSON.parse("body" in list ? list.body : ""));
-  } catch {
-    throw new DispatchRefusal(`GET ${list.path} answered no list of documents`);
-  }
-  let reference: string;
-  try {
-    reference = decodeURIComponent(segment);
-  } catch {
-    throw new DispatchRefusal(`GET ${route}: the document's name is not percent-encoded UTF-8`);
-  }
-  let document = documents.find(({ slug }) => slug === reference);
-  if (document === undefined) {
-    const named = documents.filter(({ kind, name }) => kind === "doc" && name === reference);
-    if (named.length > 1) {
-      throw new DispatchRefusal(`GET ${route}: ${named.length} documents have that file name`);
-    }
-    document = named[0];
-  }
-  if (document === undefined) return undefined;
-  const newest = (document.versions ?? []).reduce((most, { number }) => Math.max(most, number), 0);
-  return newest === 0
-    ? undefined
-    : `/api/v1/artifacts/${encodeURIComponent(document.id)}/versions/${newest}`;
-}
-
-/** A document's version, as `GET /api/v1/artifacts/{id}/versions/{n}` answers it. */
-const DOCUMENT_VERSION = /^\/api\/v1\/artifacts\/[^/?]+\/versions\/\d+$/;
-const DocumentVersion = z.object({ markdown: z.string() });
-
-/** The text of `read`, a document's version that Dispatch answered with 200. */
-function versionText(read: RecordedRead): string {
-  try {
-    return DocumentVersion.parse(JSON.parse("body" in read ? read.body : "")).markdown;
-  } catch {
-    throw new DispatchRefusal(`GET ${read.path} answered no document text`);
-  }
-}
-
 /**
  * Each path read at production Dispatch on the broker's read-only token cut at `at`, which is the
  * one input naming the cut. Dispatch writes `Dispatch-As-Of` on a 2xx or a 304 only
  * (packages/envoy/internal/dispatch/api/as_of_answer.go), so such an answer must name the cut; a
  * 404 is kept because a path can be absent at the cut, an outage is recorded as unavailable,
  * and any other status is refused.
- *
- * A document's text path (`/api/v1/issues/{key}/artifacts/{slug}/text`, with no query) holds no
- * past answer, so the document's text is read at the cut as its newest version at the cut: the
- * issue's document list at the cut, read once and recorded only where `paths` names it, gives the
- * document and its highest version `n`, and `/api/v1/artifacts/{id}/versions/{n}` is read and
- * recorded in place of the text path, which is not requested. A document the list does not hold,
- * or that holds no version at the cut, did not exist then: it gives no read, and nothing is
- * recorded for it.
- *
- * The rig seeds a case's Dispatch from the bundle alone and refuses a document whose block pointer
- * names a document the bundle does not hold. So each captured document's text is read for its
- * block pointers (`blockPointers`), and for each document of an issue of `issue`'s project that a
- * pointer names and the capture does not hold, the target issue's read, its document list and the
- * document's newest version at the cut are recorded, by the rule above; the documents so added
- * are read in turn, until no new target remains. A pointer at a project's document, or at an issue
- * of another project, is not followed: the rig seeds neither.
  */
 export async function captureDispatch(
   env: Environment,
   paths: readonly string[],
-  at: string,
-  issue: string
+  at: string
 ): Promise<RecordedRead[]> {
   const cut = parseInstant(at);
   if (cut === undefined) throw new Error("the case's time is not an RFC 3339 instant");
@@ -683,10 +508,8 @@ export async function captureDispatch(
     },
     process.cwd()
   );
-  const captured = new Map<string, RecordedRead>();
-  const read = async (route: string): Promise<RecordedRead> => {
-    const known = captured.get(route);
-    if (known !== undefined) return known;
+  const answers: RecordedRead[] = [];
+  for (const route of paths) {
     const response = await dispatchGet(credential, fetch, `${url}${route}`);
     const { status } = response;
     if (outage(status)) throw new Error(`Dispatch GET ${route} answered ${status}`);
@@ -705,51 +528,16 @@ export async function captureDispatch(
     } else if (status !== 404) {
       throw new DispatchRefusal(`Dispatch GET ${route} answered ${status}`);
     }
-    const answer = RecordedRead.parse({
-      path: route,
-      status,
-      contentType: response.headers.get("content-type") ?? "text/plain",
-      ...recordedBody(new Uint8Array(await response.arrayBuffer())),
-    });
-    captured.set(route, answer);
-    return answer;
-  };
-  const answers = new Map<string, RecordedRead>();
-  for (const route of paths) {
-    const [, key, segment] = DOCUMENT_TEXT.exec(route) ?? [];
-    const target =
-      key === undefined || segment === undefined
-        ? route
-        : newestVersionRead(route, await read(`/api/v1/issues/${key}/artifacts`), segment);
-    if (target !== undefined) answers.set(target, await read(target));
+    answers.push(
+      RecordedRead.parse({
+        path: route,
+        status,
+        contentType: response.headers.get("content-type") ?? "text/plain",
+        ...recordedBody(new Uint8Array(await response.arrayBuffer())),
+      })
+    );
   }
-  // The case's project. A pointer names its issue by a key with a project
-  // (`parseCanonicalBlockReference`), so a case key whose project is no project key follows none.
-  const project = issueProject(issue);
-  const followed = new Set<string>();
-  // A Set's iteration also visits the documents added to it while it runs.
-  const documents = new Set(
-    [...answers.values()].filter(
-      (answer) => answer.status === 200 && DOCUMENT_VERSION.test(answer.path)
-    )
-  );
-  for (const document of documents) {
-    for (const pointer of blockPointers(versionText(document))) {
-      if (pointer.issue === undefined || issueProject(pointer.issue) !== project) continue;
-      const named = `${pointer.issue}/${pointer.document}`;
-      if (followed.has(named)) continue;
-      followed.add(named);
-      const issuePath = `/api/v1/issues/${pointer.issue}`;
-      const list = await read(`${issuePath}/artifacts`);
-      const text = `${issuePath}/artifacts/${pointer.document}/text`;
-      const version = newestVersionRead(text, list, pointer.document);
-      if (version === undefined || answers.has(version)) continue;
-      for (const route of [issuePath, list.path, version]) answers.set(route, await read(route));
-      const added = answers.get(version);
-      if (added?.status === 200) documents.add(added);
-    }
-  }
-  return [...answers.values()];
+  return answers;
 }
 
 const SESSION_QUERY = `
@@ -759,178 +547,38 @@ SELECT content || COALESCE((
 ), '')
 FROM public.omp_session_files WHERE path = :'session_path';`;
 
-export type SessionStoreEnvironment = { PATH?: string; PGSERVICEFILE: string; PGPASSFILE: string };
-export type SessionStoreVariable = "session_path" | "session_suffix" | "capture_window";
-export const sessionStoreServiceName = /^[a-zA-Z0-9_.-]+$/;
-
-/** psql's whole environment for a session-store read: PATH and the libpq service and password
- * files the deployment names, so that no other PG setting reaches psql. */
-export function sessionStoreEnvironment(env: Environment): SessionStoreEnvironment {
-  const PGSERVICEFILE = env.SKILL_REBUILD_PG_SERVICE_FILE;
-  const PGPASSFILE = env.SKILL_REBUILD_PG_PASS_FILE;
-  if (!PGSERVICEFILE || !PGPASSFILE)
-    throw new Error("SKILL_REBUILD_PG_SERVICE_FILE and SKILL_REBUILD_PG_PASS_FILE are required");
-  return { PATH: env.PATH, PGSERVICEFILE, PGPASSFILE };
-}
-
-export class SessionStoreFailure extends Error {
-  constructor(
-    readonly status: number,
-    readonly stderr: string
-  ) {
-    // libpq diagnostics can name connection details. Keep them for classification, not output.
-    super(`the read-only session store query failed (psql exit ${status})`);
-  }
-}
-
-export async function sessionStoreRead(
-  sessionPath: string,
-  env: SessionStoreEnvironment,
-  service = "rebuild"
-): Promise<string> {
-  return readSessionStore(service, "session_path", sessionPath, SESSION_QUERY, env, (stdout) =>
-    new Response(stdout).text()
-  );
-}
-
-function sessionStoreArguments(service: string, options: string[] = []) {
-  if (!sessionStoreServiceName.test(service)) throw new Error("Invalid session store service name");
-  return [
-    "psql",
-    "-XqwtA",
-    "--set=ON_ERROR_STOP=1",
-    "--single-transaction",
-    ...options,
-    "-c",
-    "SET LOCAL search_path = pg_catalog, pg_temp",
-    "-c",
-    "SET LOCAL restrict_nonsystem_relation_kind = 'view, foreign-table'",
-    "-c",
-    "SET LOCAL row_security = off",
-    "-c",
-    "SET TRANSACTION READ ONLY",
-    "-f",
-    "-",
-    `--dbname=service=${service}`,
-  ];
-}
-
-/** Reads newline-framed JSON without collecting a statement's or a store's output in Bun. */
-export async function* sessionStoreLines(stdout: ReadableStream<Uint8Array>) {
-  const decoder = new TextDecoder();
-  let pending = "";
-  for await (const bytes of stdout) {
-    const text = decoder.decode(bytes, { stream: true });
-    let start = 0;
-    for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", start)) {
-      const line = pending + text.slice(start, end);
-      pending = "";
-      if (line) yield line;
-      start = end + 1;
+async function sessionStoreRead(sessionPath: string, env: Environment): Promise<string> {
+  const proc = Bun.spawn(
+    [
+      "psql",
+      "-XqwtA",
+      "--set=ON_ERROR_STOP=1",
+      "--single-transaction",
+      "--set",
+      `session_path=${sessionPath}`,
+      "-c",
+      "SET LOCAL search_path = pg_catalog, pg_temp",
+      "-c",
+      "SET LOCAL restrict_nonsystem_relation_kind = 'view, foreign-table'",
+      "-c",
+      "SET LOCAL row_security = off",
+      "-c",
+      "SET TRANSACTION READ ONLY",
+      "-f",
+      "-",
+      "--dbname=service=rebuild",
+    ],
+    {
+      env,
+      stdin: new Blob([SESSION_QUERY]),
+      stdout: "pipe",
+      stderr: "ignore",
     }
-    pending += text.slice(start);
-  }
-  pending += decoder.decode();
-  if (pending) yield pending;
-}
-
-export type SessionStoreSelect = (
-  query: string,
-  row: (line: string) => Promise<void> | void
-) => Promise<void>;
-
-/** The trusted client owns transaction setup. Supplied text contains only SELECT/SET LOCAL,
- * never transaction control or psql commands. FETCH_COUNT bounds libpq's result buffer; the
- * wall timer covers the whole query, including every cursor fetch, not 120 seconds per fetch. */
-export async function readSessionStoreSnapshot<T>(
-  service: string,
-  env: SessionStoreEnvironment,
-  consume: (select: SessionStoreSelect) => Promise<T>
-): Promise<T> {
-  const args = sessionStoreArguments(service, ["--set=FETCH_COUNT=16"]);
-  // Transaction properties precede the first data SELECT, outside supplied query text.
-  args.splice(args.indexOf("-f"), 0, "-c", "SET LOCAL transaction_isolation = 'repeatable read'");
-  const proc = Bun.spawn(args, {
-    env: { PATH: env.PATH, PGSERVICEFILE: env.PGSERVICEFILE, PGPASSFILE: env.PGPASSFILE },
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const diagnostics = (async () => {
-    let text = "";
-    for await (const line of sessionStoreLines(proc.stderr)) text = (text + line).slice(-8192);
-    return text;
-  })();
-  const lines = sessionStoreLines(proc.stdout);
-  try {
-    const value = await consume(async (query, row) => {
-      const end = JSON.stringify({ end: randomUUID() });
-      const timer = setTimeout(() => proc.kill(), 120_000);
-      try {
-        proc.stdin.write(`${query}\nSELECT '${end}';\n`);
-        await proc.stdin.flush();
-        for (;;) {
-          const next = await lines.next();
-          if (next.done) {
-            const status = await proc.exited;
-            if (status !== 0) throw new SessionStoreFailure(status, await diagnostics);
-            throw new SyntaxError("The session store omitted its statement boundary");
-          }
-          if (next.value === end) break;
-          await row(next.value);
-        }
-      } finally {
-        clearTimeout(timer);
-      }
-    });
-    await proc.stdin.end();
-    // A successful transaction must end cleanly too; never publish drafts before this.
-    const extra = await lines.next();
-    if (!extra.done) throw new SyntaxError("Unexpected session store output");
-    const status = await proc.exited;
-    if (status !== 0) throw new SessionStoreFailure(status, await diagnostics);
-    return value;
-  } catch (error) {
-    if (proc.exitCode !== null && proc.exitCode !== 0)
-      throw new SessionStoreFailure(proc.exitCode, await diagnostics);
-    throw error;
-  } finally {
-    if (proc.exitCode === null) proc.kill();
-    await proc.exited;
-    await diagnostics;
-    await lines.return(undefined);
-  }
-}
-
-/** Read a session store via a named libpq service, without inheriting PG connection settings. */
-export async function readSessionStore<T>(
-  service: string,
-  parameter: SessionStoreVariable,
-  value: string,
-  query: string,
-  env: SessionStoreEnvironment,
-  consume: (stdout: ReadableStream<Uint8Array>) => Promise<T>
-): Promise<T> {
-  const proc = Bun.spawn(sessionStoreArguments(service, ["--set", `${parameter}=${value}`]), {
-    env: { PATH: env.PATH, PGSERVICEFILE: env.PGSERVICEFILE, PGPASSFILE: env.PGPASSFILE },
-    stdin: new Blob([query]),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [status, diagnostic, result] = await Promise.all([
-    proc.exited,
-    new Response(proc.stderr).text(),
-    consume(proc.stdout).then(
-      (value) => ({ value }),
-      async (error: unknown) => {
-        await proc.stdout.cancel().catch(() => {});
-        return { error };
-      }
-    ),
-  ]);
-  if (status !== 0) throw new SessionStoreFailure(status, diagnostic);
-  if ("error" in result) throw result.error;
-  return result.value;
+  );
+  const [status, transcript] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+  if (status !== 0)
+    throw new Error(`the read-only session store query failed (psql exit ${status})`);
+  return transcript;
 }
 
 async function checked(
@@ -1191,13 +839,20 @@ async function main(): Promise<void> {
   if (!/^gs:\/\/[a-z0-9._-]+\/in\/$/.test(prefix)) {
     throw new Error("SKILL_REBUILD_STAGING_PREFIX must be a gs://<bucket>/in/ URL");
   }
-  const sessionEnv = sessionStoreEnvironment(process.env);
-  const gitleaks = gitleaksBinary(process.env);
+  const sessionEnv = {
+    PATH: process.env.PATH,
+    PGSERVICEFILE: required(process.env, "SKILL_REBUILD_PG_SERVICE_FILE"),
+    PGPASSFILE: required(process.env, "SKILL_REBUILD_PG_PASS_FILE"),
+  };
   await rebuild(kase, directory, process.env, {
     fetchCommits: fetchPublic,
     dispatch: captureDispatch,
     transcript: (sessionPath) => sessionStoreRead(sessionPath, sessionEnv),
-    scan: (file) => scanForCredentials(file, gitleaks),
+    scan: (file) => {
+      // The unpinned guard can answer clean when no shared check is installed.
+      required(process.env, "LEGION_LEAK_CHECKER_MANIFEST_SHA256");
+      return scanWithLeakGuard(file);
+    },
     staging: {
       put: (object, file) =>
         checked(["gcloud", "storage", "cp", "--if-generation-match=0", file, `${prefix}${object}`]),
