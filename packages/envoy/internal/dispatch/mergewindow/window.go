@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
@@ -21,6 +22,11 @@ type Snapshot struct {
 	MergeGroups                  []string
 	Unread                       string // "", "GitHub not read yet", or "GitHub not read since <time>"
 	GiveWay                      bool
+	// readAt is the start of the last complete read (SnapshotInput.ReadAt) that BuildSnapshot
+	// built the snapshot from, for the moment it gives way (giveWayAt). No verdict reads it, and
+	// json.Marshal skips it, so fingerprintOf does not hash it: it moves at every complete read,
+	// and hashing it would have the evaluator judge every repository again at each.
+	readAt *time.Time
 }
 
 // ConflictKey names one conflict question at one base: does landing Head, on top of Below landed
@@ -76,7 +82,7 @@ type PullRequestVerdict struct {
 
 // HeadVerdict is the check run one head gets: GitHub keeps one verdict for a commit, so the pull
 // requests that share a head share it. Rank is the delivery rank its post is ordered by
-// (planPosts): the highest effective rank of a pull request at the head that was read, by
+// (installationOrder): the highest effective rank of a pull request at the head that was read, by
 // postOrder, and a rank not read where none was read or the head is a merge group's.
 type HeadVerdict struct {
 	Head, Conclusion, Title, Summary string

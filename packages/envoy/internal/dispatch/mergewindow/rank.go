@@ -47,7 +47,7 @@ func CompareRank(a, b DeliveryRank) Order {
 }
 
 // postOrder orders a before b (-1), after it (1) or with it (0), as the evaluator posts
-// verdicts (planPosts): a rank read before one not read, then CompareRank's order, and two
+// verdicts (installationOrder): a rank read before one not read, then CompareRank's order, and two
 // ranks CompareRank leaves equal, two projects at one priority, by board rank and then project.
 // It keeps every order CompareRank gives and makes the rest total, so a sort by it is the same
 // at every pass whatever order the ranks came in.

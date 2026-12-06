@@ -4,15 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -395,6 +398,175 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	h.Pass()
 	if got, want := posts(), []string{"POST success o/r #2 (P2)", "POST success o/q #4 (P3)"}; !slices.Equal(got, want) {
 		t.Fatalf("the pass an hour later posted\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+// An installation's posts wait only for its own repositories: a pass judges the repositories of
+// one installation, posts their verdicts, and only then judges the next installation's. o/r is the
+// pass's first repository, on installation 1, and x/r its second, on installation 2; o/r's one pull
+// request is free and asks the worker nothing, and x/r's two ask it one question. When the worker
+// is asked x/r's question, o/r's run is on GitHub already. Negative control: judging every
+// repository of every installation before any post asks x/r's question before o/r's run is posted,
+// and the test fails.
+func TestEvaluatorPostOrderOfTwoInstallations(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.GitHub.SetInstallation("x", 2)
+	w := &writes{h: h}
+	head := func(n int) string { return fmt.Sprintf("%040x", n) }
+	first, lower, higher := head(1), head(2), head(3)
+	label := map[string]string{first: "o/r #1", lower: "x/r #1 (P2)", higher: "x/r #2 (P1)"}
+	var mu sync.Mutex
+	asked := 0
+	worker := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		var req conflicts.Request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("a worker request that is no conflict request: %v", err)
+		}
+		if req.Repo == "x/r" {
+			mu.Lock()
+			asked++
+			mu.Unlock()
+			if _, posted := h.GitHub.LatestCheckRun(first); !posted {
+				t.Errorf("the worker was asked x/r's question before o/r's run was posted")
+			}
+		}
+		out := conflicts.Response{}
+		for _, q := range req.Questions {
+			out.Answers = append(out.Answers, conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion})
+		}
+		_ = json.NewEncoder(rw).Encode(out)
+	}))
+	t.Cleanup(worker.Close)
+	h.Evaluator.Worker = conflicts.NewClient(worker.URL, worker.Client())
+	h.Evaluator.Repos = []string{"o/r", "x/r"}
+	windows := map[string]mergewindow.Snapshot{
+		"o/r": window(pull(1, issueRank(1, "ACME", "A"), atHead(first))),
+		"x/r": window(pull(1, issueRank(2, "ACME", "A"), atHead(lower)), pull(2, issueRank(1, "ACME", "A"), atHead(higher))),
+	}
+	h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
+		s := windows[repo]
+		s.Repo = repo
+		return s, nil
+	}
+	h.Pass()
+	mu.Lock()
+	questions := asked
+	mu.Unlock()
+	if questions == 0 {
+		t.Fatal("the pass asked the worker nothing of x/r, so it proves nothing")
+	}
+	var got []string
+	for _, p := range w.since() {
+		got = append(got, p.Method+" "+p.Conclusion+" "+label[p.Head])
+	}
+	if want := []string{"POST success o/r #1", "POST success x/r #2 (P1)", "POST success x/r #1 (P2)"}; !slices.Equal(got, want) {
+		t.Fatalf("the pass posted\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+	rows, err := h.Store.Pool.Query(t.Context(), `select repo || ' ' || installation from merge_window_post_attempts order by id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attempts []string
+	for rows.Next() {
+		var attempt string
+		if err := rows.Scan(&attempt); err != nil {
+			t.Fatal(err)
+		}
+		attempts = append(attempts, attempt)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"o/r installation:1", "x/r installation:2", "x/r installation:2"}; !slices.Equal(attempts, want) {
+		t.Fatalf("the pass's check-write attempts were charged to\n  %s\nwant\n  %s", strings.Join(attempts, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+// While a retry backoff holds back one repository of an installation, no success of another of
+// its repositories is posted until the held one is planned again, and then the held one's failure
+// goes first. o/r and o/q are of one installation. o/r's one verdict, a failure (#1's Dispatch
+// issue is not read), meets a 502, so o/r waits out its pass backoff; o/q, empty until then, opens
+// a pull request that is free a second later, before that backoff ends. The pass then judges o/r
+// with o/q, before o/r's retry time, and posts o/r's failure before o/q's success. Where that pass
+// cannot read o/r's window a second time, it posts no success, and the pass after both backoffs
+// posts the two, the failure first. Negative control: skipping o/r until its retry time, as a
+// repository that waits out its backoff is skipped where nothing else of its installation is
+// planned, posts o/q's success while o/r's failure waits, and both rows fail.
+func TestEvaluatorPostOrderWaitsForARepositoryInItsBackoff(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	for _, row := range []struct {
+		name string
+		// unreadable is whether the load that would bring o/r into the plan fails.
+		unreadable bool
+	}{
+		{name: "the held repository is planned with the other"},
+		{name: "the held repository cannot be read again", unreadable: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
+			h.Evaluator.Clock = h.Clock
+			w := &writes{h: h}
+			base := h.Origin.SHA("main")
+			held, free := strings.Repeat("a", 40), strings.Repeat("b", 40)
+			label := map[string]string{held: "o/r #1", free: "o/q #1"}
+			failed := func(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci-ok"} }
+			prs := map[string][]mergewindow.PullRequest{
+				"o/r": {pull(1, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #1"}, atHead(held), failed)},
+			}
+			// loads counts o/r's loads, and refuse is the one that fails (none at 0).
+			loads, refuse := 0, 0
+			h.Evaluator.Repos = []string{"o/r", "o/q"}
+			h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
+				if repo == "o/r" {
+					loads++
+					if loads == refuse {
+						return mergewindow.Snapshot{}, errors.New("the window could not be read")
+					}
+				}
+				return mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base, RequiredChecks: []string{"ci-ok"}, PullRequests: prs[repo]}, nil
+			}
+			// posts is each create since the last read, in order, as its conclusion and its pull request.
+			posts := func() []string {
+				var lines []string
+				for _, p := range w.since() {
+					lines = append(lines, p.Method+" "+p.Conclusion+" "+label[p.Head])
+				}
+				return lines
+			}
+			requirePosts := func(step string, want ...string) {
+				t.Helper()
+				if got := posts(); !slices.Equal(got, want) {
+					t.Fatalf("%s posted\n  %s\nwant\n  %s", step, strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+				}
+			}
+			h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
+			h.Pass()
+			requirePosts("the pass whose post of o/r's failure GitHub answered 502")
+			if n := h.GitHub.Attempts(); n != 1 {
+				t.Fatalf("the first pass attempted %d check writes, want o/r's failure alone", n)
+			}
+			prs["o/q"] = []mergewindow.PullRequest{pull(1, issueRank(1, "ACME", "A"), atHead(free), failed)}
+			h.Clock.Advance(time.Second)
+			if row.unreadable {
+				// The first load of the pass finds o/r waiting out its backoff, and the second
+				// would bring it into the plan.
+				refuse = loads + 2
+			}
+			h.Pass()
+			if !row.unreadable {
+				requirePosts("the pass a second later, inside o/r's backoff", "POST failure o/r #1", "POST success o/q #1")
+				return
+			}
+			requirePosts("the pass a second later, which could not read o/r again")
+			h.Clock.Advance(5 * time.Second)
+			h.Pass()
+			requirePosts("the pass after both backoffs", "POST failure o/r #1", "POST success o/q #1")
+		})
 	}
 }
 
