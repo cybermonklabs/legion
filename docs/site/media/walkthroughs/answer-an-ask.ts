@@ -1,18 +1,18 @@
 // Answering an agent's ask from the Inbox, and where the answer lands. Rebuild it with the command
 // in docs/site/media/README.md. Each narration line was written to its measured clip and starts
 // at the cue it names, once that moment is on screen.
+import { sessionIds } from "@legion/dispatch-e2e/session-ids";
 import type { Page } from "@playwright/test";
 
-import { sessionIds } from "../../../../packages/dispatch/e2e/session-ids";
 import { type DispatchWorkspace, dispatchApi, expect, seedDispatchWorkspace } from "../harness";
 import { highlight, linger, pointTo, ring, scrollBy, type Walkthrough } from "../recording";
 
 const ISSUE_TITLE = "Retry failed webhook deliveries";
 /** The key the seed's issue gets, which the narration names as the Inbox shows it. */
 const ISSUE_KEY = "CORE-8";
-/** The spec alice files: what is wrong, and the requirements the fix must meet. The Spec tab lists
- *  a spec's requirements under the document (`web/src/features/issue/SpecRequirements.tsx`), and a
- *  spec that marks none shows an empty panel there, which a capture refuses. */
+/** The spec alice files: what is wrong, and the requirements the fix must meet. The Spec tab marks
+ *  each requirement on its own block of the document (`web/src/features/doc/requirement-marks.tsx`),
+ *  and a spec that marks none shows no mark at all, which a capture refuses. */
 const SPEC =
   `# ${ISSUE_TITLE}\n\n` +
   "When a customer's endpoint answers with an error, the delivery is dropped. Retry it with " +
