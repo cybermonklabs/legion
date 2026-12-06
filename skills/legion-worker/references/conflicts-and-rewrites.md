@@ -1,10 +1,11 @@
 # Conflicts, retargets, and a wrong pushed commit
 
-Read it when GitHub reports the pull request `CONFLICTING`, the daemon's merge-forward message asks you to merge the base forward or to stop writing the workspace, your own architect asks you to resolve a conflict another tree reported, the change needs something only the base has, the pull request is retargeted, you read a merge of the base, or a commit you pushed is wrong.
+Read it when GitHub reports the pull request `CONFLICTING`, the daemon's merge-forward message asks you to merge the base forward or to stop writing the workspace, a message says the issue is in `awaiting_children`, your own architect asks you to resolve a conflict another tree reported, the change needs something only the base has, the pull request is retargeted, you read a merge of the base, or a commit you pushed is wrong.
 
 ## Reintegrating the base
 
 The implementer merges the base into the issue branch only when GitHub reports it `CONFLICTING`, the daemon's merge-forward message asks it (*The daemon's ask*, below), its own architect asks because of a conflict another tree reported, the change needs something only the base has, or the pull request was retargeted.
+No task asks to merge a parent's children forward: a parent's branch takes its base under these rules, as every pull request does, and where the tester's merge of its head with the base conflicts (`skill://legion-worker/references/results.md#the-rules-every-phases-evidence-follows`), the tester fails the round and the implementer merges forward once GitHub reads the pull request `CONFLICTING`.
 Past the review the merger merges the base forward when it merges, for a conflict or for a check the base's newer code breaks (its role prompt, "A head that conflicts with its base"), so the implementer merges then only when the daemon's merge-forward message or the merger asks it.
 Never to refresh CI or pick up the default branch: each merge is a new head that reruns CI and can void a review.
 Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, below).
@@ -63,6 +64,18 @@ Where every step of the task has run, in `accepting` with no step of its task af
 
 - `HANDOFF_HEAD_MERGED_FORWARD`: a merge forward the daemon asked for has landed above the head your completion names, or your completion names no head; it moved nothing, and the daemon keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`.
   Read the merge (*Reading a merge of the base*, above), then complete again at the new head with a handoff that names it.
+
+## A wait on the issue's children
+
+On the daemon's message that the issue is in `awaiting_children`, the worker commits and pushes what it has to the issue branch (as below where the message names a merge forward it dropped), then pushes nothing more on that phase and completes nothing (`HANDOFF_NOT_CURRENT_PHASE`), and the return asks for no forward merge.
+The message's words decide over your role prompt's rule that a turn outside your phase writes nothing in the workspace.
+
+A merge forward the move dropped:
+
+- Asked of another role: write and push nothing more, not even what you have, since that role may be merging in the workspace you share, and put what you found on the Dispatch issue (`dispatch comment`).
+
+- Asked of you: also finish a merge you have begun, push it and do nothing more, or begin none; a role message says the same when the move ends no phase of yours.
+  After the return, merge that base forward only once GitHub reads the pull request `CONFLICTING`.
 
 ## A wrong pushed commit
 

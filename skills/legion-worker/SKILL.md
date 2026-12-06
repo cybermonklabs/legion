@@ -75,7 +75,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
   Later phases push to that branch and edit that pull request.
 
 - No deferrals.
-  A finding that changes behaviour, hides an error, or breaks a gate is fixed in this pull request.
+  A finding that changes behaviour, hides an error, or breaks a gate is fixed in this pull request (on an issue with children, in a child: `skill://legion-worker/references/findings.md`).
   So is any clear fix in a file it touches: a later round costs a CI pass and a review, if any.
   `Fast-follow:` reads `none` or names cleanup in files the pull request does not touch.
 
@@ -109,7 +109,7 @@ and the production check after the merge.
 
 - Review threads, a bot's finding: `skill://legion-worker/references/review-threads.md`.
 
-- A conflict, the daemon's merge-forward message, a need for the base, a retarget, a wrong pushed commit:
+- A conflict, the daemon's merge-forward message, a message that the issue is in `awaiting_children`, a need for the base, a retarget, a wrong pushed commit:
   `skill://legion-worker/references/conflicts-and-rewrites.md`.
 
 - A plan you write or review: `skill://legion-worker/references/plan-tests.md`.

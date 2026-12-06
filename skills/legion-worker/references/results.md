@@ -41,6 +41,7 @@ A gap that a result lists, and that its author could close with the data and too
   Where work merged into an integration branch, the default branch uses that branch's newest recorded landing whose final head holds the work's merge.
   The newest counting result chooses the commit whose verdicts decide the check.
   A pass and a fail at that commit leave the check not known until one is retracted.
+  A parent's `after_merge` check is proven only after the merge of every child it needs.
 
 ## The rules every phase's evidence follows
 
@@ -48,6 +49,13 @@ A gap that a result lists, and that its author could close with the data and too
   Lint, types and the unit and integration suites are CI's: read on GitHub the ones the head ran, rerun no lane as evidence, and wait for none; a slow suite the repository holds back on a pull request has no run at the head unless a label turns it on, and that is no gap in the tester's evidence.
 
 - On a new head, the tester reruns each check the change since the head it last tested can reach (for a merge of the base, `skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`) and records each other check with no `ci_check` at the new head unrun, its `--observed` naming the earlier pass and why the merge misses it.
+
+- The tester of a parent runs the checks on the parent's head merged with the tip of the pull request's base branch, read at the round's start once that tip carries the merge of every child a check needs, in a checkout of its own outside `$LEGION_WORKSPACE`, and never pushes that merge; a conflict in it fails the round, with a reason naming the conflict with the base.
+  It sizes the round over the whole tested tree's difference, the base's commits since a check's last pass included: it runs again each check that difference reaches, and records each result at the head with `--observed` naming that base commit.
+  A carried pass names it too: `--observed 'carried from <the commit it last ran on>, base <that base commit>: <why nothing between them reaches what it drives>'`.
+  A `ci_check` check is read at the head, and nobody records it.
+  The tester asks for no forward merge (`skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base`).
+  Where the implementer runs the checks, as with no tester step, it does the same; a tester that runs no check itself fails the round at once on each check that needs a child's merge and whose pass names no base commit that carries it, naming those checks.
 
 ## Never waiting on CI
 

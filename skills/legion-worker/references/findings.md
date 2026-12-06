@@ -32,6 +32,7 @@ Take the first step that fits:
 A human-only to-do, such as a deploy that only a person may make, is a `dispatch ask` too.
 
 A problem inside your issue is fixed in your change.
+On an issue with children, which carries no code of its own, such a fix, a red check's included, goes to an open child's pull request or a new child: send it to the architect that owns your issue, which files the child (`skill://legion-architect/references/parent.md#an-issue-with-children-has-no-code-of-its-own`).
 A phase worker's problem inside its tree but outside its issue goes to the architect its `Legion addressing` line names.
 A fault of Legion's own machinery that holds your phase is a finding too, never a request to another session to act on your agent or your session;
 tell the owning architect too where a stop rule says so.
@@ -41,6 +42,7 @@ An open issue that tracks the problem gets your evidence, or what you fixed, as 
 It is no reason to wait: wait only when it is claimed, it is `in_progress`, and its holder said on Envoy that it works on it now.
 Then tell that holder what you need and by when, and fix it yourself once that time has passed.
 An open ask about it (`dispatch open-asks --project <PROJECT>`) gets your evidence as a reply (`dispatch comment --issue <the ask's issue> --reply-to-ask '<ask id>' --body-file -`); open no second one.
+A missing `child_of` link from an issue in an approved root's class or unfinished work to that root still goes to the controller as a clear defect, though that issue is open ([Write by a mention](#write-by-a-mention)).
 
 ## Write by a mention
 
