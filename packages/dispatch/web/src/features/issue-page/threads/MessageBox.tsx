@@ -21,6 +21,7 @@ import { stoppedNote, useKeyedWrite } from "../../writes/useKeyedWrite";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { listedRecipient, MessageRecipient } from "./message-recipient";
+import { POINTER_HEIGHT } from "./thread-controls";
 
 /** A message answers an entry and keeps the server thread's target and delivery mode. */
 export interface MessageAddress {
@@ -179,10 +180,13 @@ export function MessageBox({
             {ANSWER_LINES.threads_no_agent}
           </span>
         ) : null}
+        {/* Each send is the card's filled control at Threads' control height (`POINTER_HEIGHT`):
+            the card's own box is 36 px below 768 px alone, and a coarse pointer takes 36 px at
+            every width. */}
         {reply ? (
           <RefusableButton
             busy={sending ? THREADS_WORDS.box.replying : undefined}
-            className="ml-auto"
+            className={`ml-auto ${POINTER_HEIGHT}`}
             held={held}
             look="card"
             onRefusedPress={() => setPressed(true)}
@@ -194,7 +198,7 @@ export function MessageBox({
           </RefusableButton>
         ) : (
           <button
-            className={`${PAGE_LOOKS.card} ml-auto`}
+            className={`${PAGE_LOOKS.card} ml-auto ${POINTER_HEIGHT}`}
             disabled={sending || held || words === "" || address === undefined}
             type="submit"
             {...pageChrome}

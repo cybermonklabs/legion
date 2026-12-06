@@ -20,11 +20,10 @@ import { POINTER_HEIGHT, POINTER_LINE, POINTER_SQUARE, THREADS_CONTROL } from ".
 /** Each reply and its box stand one named indent, 28 px, inside the entry they answer. */
 export const ENTRY_INDENT = "ml-[calc(var(--row-depth)*28px)]";
 
-/** An entry's byline line: one control's height at each width, 28 px and 36 px on a phone, as
- *  `THREADS_CONTROL` draws Reply and Edit, and by the pointer as the bar draws its controls (28 px
- *  with a fine pointer, 36 px with a coarse one), so the line holds its controls whole and its
- *  parts are centred on it (content U8, REC-9). Every line of a byline that wraps keeps that one
- *  pitch. */
+/** An entry's byline line: one control's height, as `THREADS_CONTROL` draws Reply and Edit: 28 px,
+ *  and 36 px below 768 px or with a coarse pointer (`POINTER_HEIGHT`), so the line holds its
+ *  controls whole and its parts are centred on it (content U8, REC-9). Every line of a byline that
+ *  wraps keeps that one pitch. */
 const ENTRY_LINE = `leading-7 max-md:leading-9 ${POINTER_LINE}`;
 
 /** A box one byline line tall, which centres what it holds on that line: the avatar and the
@@ -146,7 +145,7 @@ export function RecordEntry({
         </span>
       </div>
       {parent === undefined ? null : (
-        <p className={`ml-7 text-xs ${pageQuietText}`}>
+        <p className={`ml-7 text-xs ${pageQuietText}`} data-thread-parent="">
           <span {...pageChrome}>{THREADS_WORDS.in_reply_to} </span>
           <RecordAuthor actor={parent} project={project} />
         </p>

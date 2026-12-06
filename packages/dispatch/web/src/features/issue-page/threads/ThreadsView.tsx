@@ -16,6 +16,7 @@ import { useIsHuman } from "../../../hooks/useIsHuman";
 import { useAddressNavigate } from "../../../lib/page-address";
 import { pagePaperBg } from "../../../theme/classes";
 import { pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { putTheBoxAt, whereTheReaderIs } from "../../doc/readers-place";
 import {
   clampListWidth,
   columnTemplate,
@@ -84,7 +85,7 @@ const STRIP_LINE =
   "flex min-w-0 items-center gap-1 border-x border-transparent px-4 max-md:gap-2 max-md:px-3";
 
 /** A control of the strip: a ghost control, never an outlined button standing alone over the
- *  record (the design's Part 5, 21.2 rules 1 and 3), held at the list's ends, at the pointer's
+ *  record (the design's Part 5, 21.2 rules 1 and 3), held at the list's ends, at Threads' control
  *  height (`THREADS_CONTROL`). */
 const STRIP_CONTROL = `${THREADS_CONTROL} ${pageMutedText} aria-disabled:opacity-40`;
 
@@ -132,7 +133,8 @@ function useBoxWidth(ref: RefObject<HTMLElement | null>): number {
 
 /**
  * The height that makes `ref`'s box end at the window's foot, read while `on` holds and whenever
- * the window resizes: the window's height less the box's top in the page.
+ * the window resizes: the window's height less the box's top in the page, which is its top on the
+ * screen and how far down the page the reader is (`whereTheReaderIs`).
  */
 function useFootHeight(ref: RefObject<HTMLElement | null>, on: boolean): number | undefined {
   const [height, setHeight] = useState<number>();
@@ -143,7 +145,9 @@ function useFootHeight(ref: RefObject<HTMLElement | null>, on: boolean): number 
       setHeight(
         Math.max(
           SPLIT_LEAST,
-          Math.floor(window.innerHeight - (box.getBoundingClientRect().top + window.scrollY))
+          Math.floor(
+            window.innerHeight - (box.getBoundingClientRect().top + whereTheReaderIs(null))
+          )
         )
       );
     read();
@@ -321,7 +325,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   const listScroll = useRef(0);
   useLayoutEffect(() => {
     if (open && oneColumn && (root.current?.getBoundingClientRect().top ?? 0) < 0) {
-      window.scrollTo({ top: 0 });
+      putTheBoxAt(null, 0);
     }
   }, [open, oneColumn]);
 
@@ -460,15 +464,18 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   const strip = (
     <div className={PINNED_STRIP} data-thread-strip="">
       <div className={STRIP_LINE}>
-        {/* The back mark takes the kind mark's 20 px slot, so the words stand where the card's
-            kind word does. */}
+        {/* The back mark stands centred in the kind mark's 20 px slot, as the card's head draws
+            its kind glyph, and the slot's 8 px gap puts the words on the card's 28 px named
+            indent, where its kind word stands. */}
         <button
           className={`${STRIP_CONTROL} -ml-2 gap-2`}
           onClick={backToList}
           type="button"
           {...pageChrome}
         >
-          <BackIcon className="mx-0.5" />
+          <span className="grid w-5 shrink-0 place-items-center">
+            <BackIcon />
+          </span>
           {THREADS_WORDS.back_to_list}
         </button>
         <span className="flex-1" />

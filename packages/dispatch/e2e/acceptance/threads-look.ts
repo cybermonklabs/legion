@@ -292,8 +292,10 @@ function watchOwnReads(context: BrowserContext): OwnReads {
 // Reading the page
 // =============================================================================================
 
-/** Whether `locator` is drawn within `WAIT_MS`. */
-async function drawn(locator: Locator): Promise<boolean> {
+/** Whether `locator` is drawn within `WAIT_MS`: a wait, named apart from the suite's `drawn`
+ *  helpers, each of which reads the page at one instant (`e2e/zero-wait-probes.ts` reads a call
+ *  by its name). */
+async function drawnWithin(locator: Locator): Promise<boolean> {
   try {
     await locator.first().waitFor({ state: "visible", timeout: WAIT_MS });
     return true;
@@ -304,7 +306,8 @@ async function drawn(locator: Locator): Promise<boolean> {
 
 /** Reads no further unless `locator` is drawn within `WAIT_MS`. */
 async function shown(locator: Locator, what: string): Promise<void> {
-  if (!(await drawn(locator))) throw new Error(`${what} is not drawn within ${WAIT_MS / 1000} s`);
+  if (!(await drawnWithin(locator)))
+    throw new Error(`${what} is not drawn within ${WAIT_MS / 1000} s`);
 }
 
 /** `read`'s answer once two reads a quarter second apart agree. */
@@ -333,6 +336,9 @@ async function until<T>(read: () => Promise<T>, holds: (value: T) => boolean): P
 
 /** The box of the one element `locator` finds, where it finds one and draws it; else null. */
 async function drawnBox(locator: Locator): Promise<Box | null> {
+  // Each caller reads a part the page has shown: the wide bar, drawn before the first row that
+  // `shown` waited for, or the phone bar's parts once `drawnWithin` waited for that bar. A count
+  // other than one answers null, which the judge fails.
   return (await locator.count()) === 1 ? await locator.boundingBox({ timeout: WAIT_MS }) : null;
 }
 
@@ -396,6 +402,8 @@ async function wordsOf(locator: Locator): Promise<string> {
 
 /** The words of the first element `locator` finds, "" where it finds none. */
 async function wordsOfFirst(locator: Locator): Promise<string> {
+  // Read inside the list's first row once `shown` waited for it, which draws its kind, first
+  // line and activity with it; a part it does not draw reads "", which the judge fails.
   return (await locator.count()) > 0 ? wordsOf(locator.first()) : "";
 }
 
@@ -561,14 +569,18 @@ async function readWideBar(
   const newThread = control(CONTROL.barAction).and(
     page.getByRole("button", { exact: true, name: WORDS.newThread })
   );
+  // New thread draws with the bar, before the first row that `shown` waited for; where the bar
+  // holds no one New thread its fill is null, which the judge fails.
+  const newThreads = await newThread.count();
+  const fill =
+    newThreads === 1
+      ? await newThread.evaluate((element) => getComputedStyle(element).backgroundColor)
+      : null;
   return {
     actions: await control(CONTROL.barAction).count(),
     bar: await drawnBox(bar),
     controlRows: await bar.count(),
-    fill:
-      (await newThread.count()) === 1
-        ? await newThread.evaluate((element) => getComputedStyle(element).backgroundColor)
-        : null,
+    fill,
     firstRow: await drawnBox(rows.first()),
     parts,
     phoneForms: await phoneBar.count(),
@@ -583,8 +595,8 @@ async function readPhoneBar(page: Page, bar: Locator, phoneBar: Locator): Promis
   const newThread = phoneBar
     .locator(`[data-control="${CONTROL.barAction}"]`)
     .and(page.getByRole("button", { exact: true, name: WORDS.newThread }));
-  const phoneForm = await drawn(phoneBar);
-  const namePlace = phoneForm && (await drawn(choice));
+  const phoneForm = await drawnWithin(phoneBar);
+  const namePlace = phoneForm && (await drawnWithin(choice));
   const read = {
     controlRows: await bar.count(),
     named: namePlace ? await wordsOf(choice) : "",
@@ -598,7 +610,7 @@ async function readPhoneBar(page: Page, bar: Locator, phoneBar: Locator): Promis
   if (read.options !== 1) return { ...read, panel: null };
   await options.click({ timeout: WAIT_MS });
   const panel = page.getByRole("dialog", { exact: true, name: WORDS.threadOptions });
-  if (!(await drawn(panel))) {
+  if (!(await drawnWithin(panel))) {
     return { ...read, panel: { drawn: false, pressed: [], shutByEscape: false } };
   }
   const pressed = await panel
@@ -619,9 +631,13 @@ async function readPhoneBar(page: Page, bar: Locator, phoneBar: Locator): Promis
 async function readFirstRow(rows: Locator): Promise<FirstRowRead> {
   const row = rows.first();
   const time = row.locator("[data-thread-activity] time");
+  // Read inside the list's first row once `shown` waited for it, which draws its activity with
+  // it; a row with no time reads "", which the judge fails.
+  const times = await time.count();
+  const datetime = times > 0 ? ((await time.first().getAttribute("datetime")) ?? "") : "";
   return {
     age: await wordsOfFirst(time),
-    datetime: (await time.count()) > 0 ? ((await time.first().getAttribute("datetime")) ?? "") : "",
+    datetime,
     firstLine: await wordsOfFirst(row.locator("[data-thread-first-line]")),
     order: await rows.evaluateAll((elements) =>
       elements.map((element) => element.getAttribute("data-thread-row") ?? "")
@@ -705,16 +721,20 @@ async function readChooser(
   facts.registryAnswers = reads;
 
   const filter = page.getByRole("combobox", { exact: true, name: WORDS.chooserFilter });
+  // Whether the caret stood in the filter as New thread opened, for the judge's line alone: the
+  // filter is focused either way, which moves nothing where the caret stands in it already.
   const caret = await focused(filter);
-  if (!caret) await filter.focus({ timeout: WAIT_MS });
+  await filter.focus({ timeout: WAIT_MS });
   await page.keyboard.press("Tab");
   facts.tab = { caret, ...(await focusAfter(page, box)) };
 
-  if ((await chooser.count()) === 0) {
-    await panel
-      .locator('[data-agent-choice] [aria-haspopup="listbox"]')
-      .click({ timeout: WAIT_MS });
-  }
+  // The Tab took the caret out of the filter, which may shut the chooser's list: wait, with the
+  // bound every wait here takes, until the page shows the list or its trigger shut.
+  const trigger = panel.locator('[data-agent-choice] [aria-haspopup="listbox"]');
+  const shut = trigger.and(page.locator('[aria-expanded="false"]'));
+  await chooser.or(shut).first().waitFor({ state: "visible", timeout: WAIT_MS });
+  // The wait above settled the page on the list shown or its trigger shut; one count says which.
+  if ((await chooser.count()) === 0) await trigger.click({ timeout: WAIT_MS });
   const option = chooser.getByRole("option").first();
   await shown(option, "the chooser's first option");
   const chosen = (await readOptions(chooser))[0]?.target ?? "";

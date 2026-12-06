@@ -1942,7 +1942,13 @@ async function expectNewThread(
     await expect
       .soft(filterTrigger(on), `${at}: Filter counts one field`)
       .toHaveAccessibleName(`${FILTER} · 1`);
-    const wide = ((await filterTrigger(on).textContent()) ?? "").includes(FILTER);
+    // The bar's form with one filter on: the wide line keeps Filter's word, and the narrow one
+    // draws its mark and count alone, so the two Filter shapes are the states it chooses between.
+    const form = await settledState(`${at}: Filter's form with one filter on`, [
+      ["wide", filterTrigger(on).filter({ hasText: FILTER })],
+      ["narrow", filterTrigger(on).filter({ hasNotText: FILTER })],
+    ]);
+    const wide = form === "wide";
     if (!wide) {
       await expect.soft(clearFiltersButton(on), `${at}: the narrow bar draws no ×`).toHaveCount(0);
     } else {
@@ -2751,23 +2757,31 @@ test.describe("the design and its states", () => {
               "View original text"
             )
             .toBeVisible();
-
-          // The list's requests are those of the same page with no anchored thread.
-          const ready = async (cold: Page) => {
-            await expectRows(cold, "a cold list");
-          };
-          const anchored = await coldLoad(browser, allList(seed.key), ready, width);
-          const plain = await coldLoad(browser, allList(seed.plainKey), ready, width);
-          console.log(
-            `at ${width} px: anchored ${JSON.stringify(anchored.byRoute)}, plain ${JSON.stringify(plain.byRoute)}`
-          );
-          expect
-            .soft(anchored.byRoute, "the list's reads beside the plain list's")
-            .toEqual(plain.byRoute);
-          expect.soft(anchored.perThread, "a read for each anchored row").toEqual([]);
         } finally {
+          // The cold loads run with no other page of the reader's open. A page left on the
+          // changed record marks its thread read once its newest reply has shown for a second
+          // (`useMarkThreadRead`, `PUT /api/v1/me/threads/{id}/read`), and that mark's
+          // `user_thread_state.updated` reads `me/replies` again in every page the reader has
+          // open, so a cold list loaded beside it counts reads the plain list's load never meets.
+          // Where the project's own page is the one asked for, `opened.close` shuts nothing, so
+          // the page itself is shut here.
+          await on.close();
           await opened.close();
         }
+
+        // The list's requests are those of the same page with no anchored thread.
+        const ready = async (cold: Page) => {
+          await expectRows(cold, "a cold list");
+        };
+        const anchored = await coldLoad(browser, allList(seed.key), ready, width);
+        const plain = await coldLoad(browser, allList(seed.plainKey), ready, width);
+        console.log(
+          `at ${width} px: anchored ${JSON.stringify(anchored.byRoute)}, plain ${JSON.stringify(plain.byRoute)}`
+        );
+        expect
+          .soft(anchored.byRoute, "the list's reads beside the plain list's")
+          .toEqual(plain.byRoute);
+        expect.soft(anchored.perThread, "a read for each anchored row").toEqual([]);
       });
     }
   });

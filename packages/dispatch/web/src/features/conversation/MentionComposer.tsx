@@ -251,6 +251,7 @@ function ComposerSendHint({
  *  (`pressedReason`). */
 function CardReplySend({
   busy,
+  className,
   footId,
   footTone,
   held,
@@ -260,6 +261,8 @@ function CardReplySend({
   words,
 }: {
   readonly busy: string | undefined;
+  /** The host's own classes for the send (`CardReplyLook.sendClassName`), after its place. */
+  readonly className: string | undefined;
   readonly footId: string;
   readonly footTone: string;
   readonly held: boolean;
@@ -274,7 +277,7 @@ function CardReplySend({
       <div className="flex">
         <RefusableButton
           busy={busy}
-          className="ml-auto"
+          className={className === undefined ? "ml-auto" : `ml-auto ${className}`}
           held={held}
           look="card"
           onRefusedPress={refusedPress}
@@ -690,6 +693,10 @@ export interface CardReplyLook {
   readonly refused: string;
   /** The send's words: "Reply". */
   readonly send: string;
+  /** The host's own classes for the send, added to the card's: Threads' boxes give it Threads'
+   *  control height (`issue-page/threads/thread-controls.ts`). None by default, so the send keeps
+   *  the card's own box (the ask card's reply box, `inbox/AskThread.tsx`). */
+  readonly sendClassName?: string;
   /** The send's words while its send is out: "Replying…". */
   readonly sending: string;
 }
@@ -2205,6 +2212,7 @@ function ComposerControls({
           cardReply === undefined ? undefined : (
             <CardReplySend
               busy={controls.sendBusy}
+              className={cardReply.sendClassName}
               footId={controls.footId}
               footTone={tones.foot}
               held={sendHeld}

@@ -9,7 +9,13 @@ import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { userPreferenceStorageKey } from "../../shell/userPreference";
-import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
+import {
+  ANSWER_LINES,
+  CONTROL_LABELS,
+  EMPTY_STATE_LINES,
+  PRESET_NAMES,
+  THREADS_WORDS,
+} from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
@@ -148,14 +154,20 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
     const canvas = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
       () => ({ font: "", measureText: (text: string) => ({ width: text.length * 7 }) }) as never
     );
+    // The view stands 200 px down the page, under the issue's head, so its top on the screen is
+    // that less the page's scroll: a list scrolled 640 px puts the view's top above the window.
+    let scrolled = 0;
+    const viewTop = 200;
     const box = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
       this: HTMLElement
     ) {
+      if (this.matches(`section[aria-label="${PRESET_NAMES.threads}"]`)) {
+        return new DOMRect(0, viewTop - scrolled, 0, 0);
+      }
       return new DOMRect(0, 0, this.hasAttribute("data-thread-list") ? width : 0, 0);
     });
     const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
     const scrollTo = window.scrollTo;
-    let scrolled = 0;
     // Each scroll the view gives the page, with whether its rows stood at the measured width.
     const given: { readonly top: number; readonly measured: boolean }[] = [];
     Object.defineProperty(window, "scrollY", { configurable: true, get: () => scrolled });
@@ -166,13 +178,15 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
         top: scrolled,
       });
     }) as typeof window.scrollTo;
-    // A browser's native anchor compensates a later layout change above its chosen node.
-    // The explicit restore must own that rendering update instead.
+    // A browser's native anchor compensates a later layout change above its chosen node, and no
+    // scroll goes above the page's top. The explicit restore must own that rendering update.
     const nativeScrollTo = window.scrollTo;
     window.scrollTo = ((options?: ScrollToOptions) => {
       nativeScrollTo(options);
       requestAnimationFrame(() => {
-        if (document.documentElement.style.overflowAnchor !== "none") scrolled -= 26;
+        if (document.documentElement.style.overflowAnchor !== "none") {
+          scrolled = Math.max(0, scrolled - 26);
+        }
       });
     }) as typeof window.scrollTo;
     const user = userEvent.setup();
@@ -192,6 +206,16 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
       if (row === undefined) throw new Error("The list draws fewer than 16 rows.");
       await user.click(within(row).getByRole("link"));
       await waitFor(() => expect(record()).not.toBeNull());
+      // A record opened over a list scrolled past the view's top starts at the page's top.
+      expect(
+        given.map((one) => one.top),
+        "the record opened away from the page's top"
+      ).toEqual([0]);
+      await act(async () => {
+        const frames = Promise.withResolvers<void>();
+        requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+        await frames.promise;
+      });
       given.length = 0;
       const back = strip(THREADS_WORDS.back_to_list);
       if (back === null) throw new Error("An opened record draws no Back to the list.");
@@ -243,10 +267,10 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
         THREADS_WORDS.next_thread,
       ]);
       for (const control of controls) {
-        expect(
-          control.firstElementChild?.tagName.toLowerCase(),
-          "a strip control draws no mark"
-        ).toBe("svg");
+        // The mark leads each control: Back's in the kind mark's 20 px slot, each step's alone.
+        const lead = control.firstElementChild;
+        const mark = lead?.tagName.toLowerCase() === "svg" ? lead : lead?.firstElementChild;
+        expect(mark?.tagName.toLowerCase(), "a strip control draws no mark").toBe("svg");
       }
       // A spacer stands between Back to the list and the steps, so the steps end the line.
       expect(controls[0]?.nextElementSibling).toHaveClass("flex-1");

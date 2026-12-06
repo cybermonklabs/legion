@@ -54,9 +54,11 @@ function stateWord(value: string): string | undefined {
 /** Each field of Filter, the inner list it opens. */
 type FilterField = "kind" | "state" | "with";
 
-/** View's rows at the bar's heights, 28 px with a fine pointer and 36 px with a coarse one
- *  (content U8), in place of the 44 px rows `DisplayMenu` draws by default. */
-const VIEW_ROW_HEIGHT = "min-h-9 pointer-fine:min-h-7";
+/** View's rows at Threads' control height, 28 px, and 36 px below 768 px or with a coarse pointer
+ *  (dispatch://INFRA-6935/comment/bb282216-45bb-4c58-b1d8-686f5b5452a6; content U8), in place of
+ *  the 44 px rows `DisplayMenu` draws by default. The fine pointer's 28 px holds from 768 px
+ *  alone, so a phone with a mouse keeps 36 px. */
+const VIEW_ROW_HEIGHT = "min-h-9 md:pointer-fine:min-h-7";
 
 /**
  * The list's control bar (dispatch://INFRA-6935, content SF-1, CH-1 to CH-10, NEW-1, PH-2):

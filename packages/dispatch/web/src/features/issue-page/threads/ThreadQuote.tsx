@@ -82,7 +82,10 @@ export function ThreadQuote({
           tabStops
         />
       </blockquote>
-      <div className={`ml-7 flex min-w-0 flex-wrap items-center gap-x-2 text-xs ${pageMutedText}`}>
+      <div
+        className={`ml-7 flex min-w-0 flex-wrap items-center gap-x-2 text-xs ${pageMutedText}`}
+        data-thread-quote-links=""
+      >
         {document.name === undefined ? null : document.current === undefined ? (
           <span {...pageChrome}>
             {THREADS_WORDS.row_in} <span {...authorText}>{document.name}</span>

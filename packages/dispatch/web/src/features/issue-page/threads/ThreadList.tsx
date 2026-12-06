@@ -23,7 +23,7 @@ import { pagePaperBg } from "../../../theme/classes";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
-import { moveTheBox } from "../../doc/readers-place";
+import { moveTheBox, placeInView, putTheBoxAt, whereTheReaderIs } from "../../doc/readers-place";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath, type ThreadChoice, type ThreadsRoute } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
@@ -873,8 +873,8 @@ export function ThreadList({
   // stays at the top of the page's scroll, wherever the row stood as the page came: above that
   // head, under the Pager's band at the foot, or below the window. It is measured on the row and
   // on what stays over and under the rows, not on the list's own top against the window's, which
-  // can stand anywhere while the row is out of view. It waits for the page's rows, and the move is
-  // the page's own (`moveTheBox`).
+  // can stand anywhere while the row is out of view. It waits for the page's rows, and each move
+  // is the page's own (`putTheBoxAt`, `moveTheBox`).
   const head = useRef<HTMLDivElement>(null);
   const foot = useRef<HTMLDivElement>(null);
   const pageDrawn = useRef(shown.page);
@@ -882,7 +882,7 @@ export function ThreadList({
     if (pageDrawn.current === shown.page || shown.rows === undefined) return;
     pageDrawn.current = shown.page;
     if (split) {
-      if (scroller.current !== null) scroller.current.scrollTop = 0;
+      if (scroller.current !== null) putTheBoxAt(scroller.current, 0);
       return;
     }
     const first = scroller.current?.querySelector<HTMLElement>("[data-thread-row]");
@@ -895,22 +895,23 @@ export function ThreadList({
   }, [shown.page, shown.rows, split]);
 
   // Beside the record, the list's own column shows the record's row where its page holds it
-  // (content ROW-13), once for each record.
+  // (content ROW-13), once for each record, by the page's own move (`placeInView`).
   const shownRow = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     if (!split || current === undefined || shownRow.current === current) return;
-    const row = [...(scroller.current?.querySelectorAll("[data-thread-row]") ?? [])].find(
-      (one) => one.getAttribute("data-thread-row") === current
-    );
+    const drawnRows = scroller.current?.querySelectorAll<HTMLElement>("[data-thread-row]") ?? [];
+    const row = [...drawnRows].find((one) => one.getAttribute("data-thread-row") === current);
     if (row === undefined) return;
     shownRow.current = current;
-    row.scrollIntoView({ block: "nearest" });
+    placeInView(row, { block: "nearest" });
   });
 
   // Restore after the rows have their measured width. Keep native scroll anchoring off through
   // the next rendering update: the restored scroll condenses the issue header, and anchoring
   // would then move the window by that lost height (26 px at 1440 px). As ViewportAnchor does,
   // release after two animation frames, without holding against any scroll the reader makes.
+  // The list alone in one column runs down the page, so the page is the box it notes and gives
+  // back (`whereTheReaderIs`, `putTheBoxAt`).
   const restored = useRef(false);
   const rows = shown.rows;
   const readyToRestore = rowBox !== undefined && rows !== undefined;
@@ -941,11 +942,11 @@ export function ThreadList({
           cancelAnimationFrame(frame);
           release();
         };
-        window.scrollTo({ top: scroll.current });
+        putTheBoxAt(null, scroll.current);
       }
     }
     const note = () => {
-      scroll.current = window.scrollY;
+      scroll.current = whereTheReaderIs(null);
     };
     note();
     window.addEventListener("scroll", note, { passive: true });

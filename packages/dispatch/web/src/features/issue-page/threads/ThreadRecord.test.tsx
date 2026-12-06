@@ -69,7 +69,6 @@ import {
   drawThreads,
   ISSUE,
   KEY,
-  stubColumn,
   stubWindow,
   threadsAt,
 } from "./threads-view-fixture";
@@ -650,120 +649,6 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
-  test("an entry's byline line is one control tall, 28 px and 36 px on a phone, and by the pointer 28 px with a fine one and 36 px with a coarse one, so Reply and Edit stand inside it and its avatar, dot and age are centred on it (content U8, REC-9)", async () => {
-    const window = stubWindow(390);
-    answerThreads();
-    const drawn = drawThreads(threadsAt(REMARK.comment.id));
-    const reply = REMARK.replies?.[0]?.id ?? "";
-    // A vertical margin of a control's own, such as the `-my-2` that pulled a 36 px control
-    // into a 20 px line, leaves its box outside the line.
-    const verticalMargins = (element: Element) =>
-      [...element.classList].filter((name) => /(^|:)-?m[tby]-/.test(name));
-    try {
-      await waitFor(() =>
-        expect(entry(reply)?.querySelector('[role="img"][aria-label="Unread"]')).not.toBeNull()
-      );
-      for (const [id, names] of [
-        [REMARK.comment.id, [CONTROL_LABELS.reply, CONTROL_LABELS.edit]],
-        [reply, [CONTROL_LABELS.reply]],
-      ] as const) {
-        const drawnEntry = entry(id) as HTMLElement;
-        const byline = drawnEntry.querySelector("[data-thread-byline]") as HTMLElement;
-        const line = byline.parentElement as HTMLElement;
-        expect(line, `${id}'s byline line is no control tall`).toHaveClass(
-          "leading-7",
-          "max-md:leading-9",
-          "pointer-coarse:leading-9",
-          "pointer-fine:leading-7"
-        );
-        expect(line, `${id}'s byline line pads its line`).not.toHaveClass("py-1");
-        expect(
-          [...byline.classList].filter((name) => name.includes("leading-")),
-          `${id}'s byline sets a line of its own`
-        ).toEqual([]);
-        const avatar = drawnEntry.querySelector("[data-ask-avatar]") as HTMLElement;
-        expect(avatar.parentElement, `${id}'s avatar is not centred on the line`).toHaveClass(
-          "h-7",
-          "max-md:h-9",
-          "pointer-coarse:h-9",
-          "pointer-fine:h-7",
-          "items-center"
-        );
-        for (const name of names) {
-          const control = within(byline).getByRole("button", { name });
-          // At the pointer's height as the bar's controls are (`styles.css`'s `bar-control`):
-          // with a finger at 1024 px the window's width alone drew Reply 28 px tall.
-          expect(control, `${name} of ${id} is not a control tall`).toHaveClass(
-            "h-7",
-            "max-md:h-9",
-            "pointer-coarse:h-9",
-            "pointer-fine:h-7"
-          );
-          expect(verticalMargins(control), `${name} of ${id} reaches out of its line`).toEqual([]);
-          expect(
-            control.parentElement,
-            `${name} of ${id} and its age stand in no run a line tall`
-          ).toHaveClass(
-            "h-7",
-            "max-md:h-9",
-            "pointer-coarse:h-9",
-            "pointer-fine:h-7",
-            "items-center",
-            "align-top"
-          );
-          expect(verticalMargins(control.parentElement as HTMLElement)).toEqual([]);
-        }
-      }
-      const dot = within(entry(reply) as HTMLElement).getByRole("img", {
-        name: THREADS_WORDS.unread,
-      });
-      expect(dot.parentElement, "the unread dot is not centred on the line").toBe(
-        (entry(reply) as HTMLElement).querySelector("[data-ask-avatar]")?.parentElement ?? null
-      );
-      expect(verticalMargins(dot)).toEqual([]);
-    } finally {
-      drawn.done();
-      window.restore();
-    }
-  });
-
-  test("the record's head draws its kind glyph at 12 px, and its More, the thread order control and the strip's controls stand at the pointer's height (content U8)", async () => {
-    const window = stubWindow(1024);
-    // A column under the split's 1,304 px, so the record stands under the strip.
-    const column = stubColumn(968);
-    answerThreads();
-    const drawn = drawThreads(threadsAt(REMARK.comment.id));
-    const pointer = ["pointer-coarse:h-9", "pointer-fine:h-7"];
-    try {
-      await waitFor(() => expect(entry(REMARK.comment.id)).toBeDefined());
-      const head = document.querySelector<HTMLElement>("[data-thread-record-head]");
-      // The glyph's square takes the type size the row's own square does: the header sets
-      // none, and the page's 16 px stood off the design's 12, 14 and 20 px.
-      expect(head?.firstElementChild, "the head's kind glyph").toHaveClass(
-        "size-5",
-        "text-xs",
-        "leading-none"
-      );
-      const record = document.querySelector<HTMLElement>("[data-thread-record]") as HTMLElement;
-      const controls = [
-        within(record).getByRole("button", { name: THREADS_WORDS.more }),
-        record.querySelector("[data-thread-order]"),
-        ...[...document.querySelectorAll("[data-thread-strip] button")],
-      ];
-      expect(controls.length, "the record draws no strip").toBeGreaterThan(2);
-      for (const control of controls) {
-        expect(
-          control,
-          `${control?.getAttribute("aria-label") ?? control?.textContent} is not at the pointer's height`
-        ).toHaveClass("ds-control", ...pointer);
-      }
-    } finally {
-      drawn.done();
-      column.restore();
-      window.restore();
-    }
-  });
-
   test("a clarification sent in a question's card reads the issue's ask pages again", async () => {
     const window = stubWindow(1440);
     const sent = answerThreads();
@@ -1156,7 +1041,9 @@ describe("the approved record frame (REC, BOX, U2 to U5)", () => {
     try {
       await waitFor(() =>
         expect(
-          entry(REMARK.replies?.[0]?.id ?? "")?.querySelector('[role="img"][aria-label="Unread"]')
+          entry(REMARK.replies?.[0]?.id ?? "")?.querySelector(
+            '[role="img"][aria-label="Unread"]'
+          ) ?? null
         ).not.toBeNull()
       );
       const root = entry(REMARK.comment.id) as HTMLElement;
@@ -1187,7 +1074,7 @@ describe("the approved record frame (REC, BOX, U2 to U5)", () => {
     try {
       await waitFor(() =>
         expect(
-          entry(reply)?.querySelector('[role="img"][aria-label="Unread"]'),
+          entry(reply)?.querySelector('[role="img"][aria-label="Unread"]') ?? null,
           "the reply the row counts carries no dot"
         ).not.toBeNull()
       );

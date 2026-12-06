@@ -10,11 +10,21 @@
  * (a `dialog` or a `listbox` portalled out of it), and finds:
  *
  * - `type`: a text size other than 12, 14 and 20 px;
- * - `gap`: a padding, a margin, a row gap or a column gap off the spacing scale, 4, 8, 12, 16, 24
- *   and 32 px, but 2 px beside a 16 px mark, and `main`'s own spacings in its one control bar,
- *   which the layouts name as exceptions (their section 4.3): 6 px in a bar button, a switch part
- *   and their counts (`bar-look.tsx`, `SegmentedControl.tsx`), and the 10 px the phone bar gives
- *   back to the page's margin (`ControlRow.tsx`);
+ * - `gap`: a padding, a margin on any side, a row gap or a column gap off the spacing scale, 4, 8,
+ *   12, 16, 24 and 32 px, but the one 2 px rule 2 names, the top margin that sets a 16 px mark (an
+ *   icon, a checkbox or a radio) beside the first 20 px line of the words next to it; rule 1's
+ *   named indent, the words column beside a 20 px mark, 28 px times its depth as a left margin at
+ *   eight places alone: an entry's words, a reply, a reply's box, a row's first line, a row's
+ *   metadata line, the quotation, the quotation's document and expansion controls, and an
+ *   entry's parent-author line; a margin whose computed value is `auto`, the free space that
+ *   pushes an element to its edge; and `main`'s own spacings in its one control bar, which the
+ *   layouts name as exceptions (their section 4.3): 6 px in a bar button, a switch part and their
+ *   counts (`bar-look.tsx`, `SegmentedControl.tsx`), and the 10 px the phone bar gives back to
+ *   the page's margin (`ControlRow.tsx`). The first three are the audit's reading of rules 1 and
+ *   2 (dispatch://INFRA-6935/comment/8fda524a-2003-42a3-931e-7b3c41b8dc2f,
+ *   dispatch://INFRA-6935/comment/6727604c-1aa3-48b7-8a0e-678d63a6e8ad and
+ *   dispatch://INFRA-6935/comment/a4781102-9861-4f29-ae39-56e40509eafa), and each holds to the
+ *   exact pixels it names: 28.4 px is no indent, and a 15.6 px mark is no 16 px one;
  * - `control`: a control (a button, a field, an option) not 28 px tall with a fine pointer or 36 px
  *   with a coarse one (content `U8`, `PH-7`; `styles.css` at `2dcdc1fc`);
  * - `target`: with a coarse pointer, a control whose press target is under 44 by 44 px, counting
@@ -65,8 +75,13 @@ export const DESIGN_SCALE: {
   readonly fontSizes: readonly number[];
   /** The spacing scale; 0 is no gap. */
   readonly gaps: readonly number[];
-  /** The gap a 16 px mark may stand at. */
+  /** The one gap off the scale: the top margin that sets a 16 px mark beside the first line of
+   *  the words next to it, (`markLine` - `icon`) / 2 (Part 5, 21.2 rule 2). */
   readonly markGap: number;
+  /** The height of that line of words. */
+  readonly markLine: number;
+  /** Rule 1's named indent: a 20 px mark and its 8 px gap. */
+  readonly indent: number;
   /** A control's height with a fine pointer and with a coarse one. */
   readonly controlHeight: { readonly coarse: number; readonly fine: number };
   /** A press target's least side under a coarse pointer. */
@@ -82,8 +97,10 @@ export const DESIGN_SCALE: {
   fontSizes: [12, 14, 20],
   gaps: [0, 4, 8, 12, 16, 24, 32],
   icon: 16,
+  indent: 28,
   kindMark: 20,
   markGap: 2,
+  markLine: 20,
   target: 44,
 };
 
@@ -170,16 +187,60 @@ export function auditThreads(
           (node) => node.nodeType === Node.TEXT_NODE && (node.textContent ?? "").trim() !== ""
         );
       const range = document.createRange();
-      const isMark = (node: Element | null) => {
-        if (!(node instanceof SVGSVGElement)) return false;
-        const box = node.getBoundingClientRect();
-        return Math.round(box.width) === scale.icon && Math.round(box.height) === scale.icon;
+      // Whether two pixel values the layout drew are the same: within its own unit, 1/64 px. The
+      // exceptions below are exact values, so a value the scale's rounding would read as one of
+      // them, 28.4 px for 28 px or a 15.6 px mark for 16 px, is not one.
+      const same = (drawnValue: number, value: number) => Math.abs(drawnValue - value) < 0.02;
+      // Whether `mark`'s 2 px top margin is rule 2's one exception: a 16 px mark, of any kind of
+      // element, beside words whose first line is 20 px tall and stands 2 px above it, so the
+      // margin sets the mark on that line's middle. The words are the mark's sibling before or
+      // after it, their first line at the top of their content box.
+      const setsMarkOnLine = (mark: Element) => {
+        const box = mark.getBoundingClientRect();
+        if (!same(box.width, scale.icon) || !same(box.height, scale.icon)) return false;
+        return [mark.previousElementSibling, mark.nextElementSibling].some((words) => {
+          if (words === null || !drawn(words) || (words.textContent ?? "").trim() === "") {
+            return false;
+          }
+          const style = getComputedStyle(words);
+          const line = Number.parseFloat(style.lineHeight);
+          if (!same(line, scale.markLine)) return false;
+          const top =
+            words.getBoundingClientRect().top +
+            Number.parseFloat(style.borderTopWidth) +
+            Number.parseFloat(style.paddingTop);
+          return same(top + (line - scale.icon) / 2, box.top);
+        });
       };
-      const besideMark = (element: Element) =>
-        isMark(element) ||
-        [...element.children].some(isMark) ||
-        isMark(element.previousElementSibling) ||
-        isMark(element.nextElementSibling);
+
+      // Rule 1's words column, one indent beside a 20 px mark, at the places the rulings name it,
+      // each by the marker its part draws: an entry's words and its parent-author line, a row's
+      // first line and its metadata line, the quotation and its document and expansion controls.
+      const wordsColumn = [
+        "[data-thread-entry] > [data-thread-words]",
+        "[data-thread-entry] > [data-thread-parent]",
+        "[data-thread-row] [data-thread-first-line]",
+        "[data-thread-row] [data-thread-meta]",
+        "[data-thread-quote]",
+        "[data-thread-quote-links]",
+      ].join(", ");
+      // How many of rule 1's named indents `element`'s left margin may be: one for the words
+      // column; a reply's own depth (`data-depth`); and for a reply's box, one more than the depth
+      // of the entry it answers. Anywhere else none, so a left margin of 28 px there is off the
+      // scale as any other is.
+      const indents = (element: Element): number => {
+        if (element.matches(wordsColumn)) return 1;
+        if (element.matches("li[data-thread-entry]")) {
+          return Number.parseInt(element.getAttribute("data-depth") ?? "", 10) || 0;
+        }
+        if (!element.matches("li[data-thread-box]")) return 0;
+        const answered = CSS.escape(element.getAttribute("data-thread-box") ?? "");
+        const entry = element.parentElement?.querySelector(
+          `:scope > li[data-thread-entry="${answered}"]`
+        );
+        if (entry === null || entry === undefined) return 0;
+        return (Number.parseInt(entry.getAttribute("data-depth") ?? "", 10) || 0) + 1;
+      };
 
       for (const element of elements) {
         if (!drawn(element)) continue;
@@ -200,7 +261,9 @@ export function auditThreads(
           "paddingBottom",
           "paddingLeft",
           "marginTop",
+          "marginRight",
           "marginBottom",
+          "marginLeft",
           "rowGap",
           "columnGap",
         ] as const) {
@@ -208,7 +271,24 @@ export function auditThreads(
           if (Number.isNaN(value) || value <= 0) continue;
           const rounded = Math.round(value);
           if (scale.gaps.includes(rounded)) continue;
-          if (rounded === scale.markGap && besideMark(element)) continue;
+          // A margin whose computed value is `auto` is the free space that pushes an element to
+          // its edge, which no length of the scale governs; its used width says nothing of that,
+          // so its computed value is read (CSS Typed OM), and a fixed margin of any width is
+          // measured as ever.
+          if (
+            property.startsWith("margin") &&
+            String(
+              element
+                .computedStyleMap()
+                .get(property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`))
+            ) === "auto"
+          ) {
+            continue;
+          }
+          if (property === "marginLeft" && same(value, scale.indent * indents(element))) continue;
+          if (property === "marginTop" && same(value, scale.markGap) && setsMarkOnLine(element)) {
+            continue;
+          }
           if (
             scale.barGaps.includes(rounded) &&
             element.closest('[data-control="control-row"]') !== null

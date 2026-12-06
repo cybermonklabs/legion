@@ -35,12 +35,16 @@ const newInInfra3135 =
 const NEW_IN_THE_STUBBED_LAYER =
   "new - written in the stubbed layer from the start (dispatch://INFRA-5200), with no real-stack copy that moved";
 
+const newInInfra6935 =
+  "new in INFRA-6935: the Threads audit's own controls, written in the stubbed layer with no real-stack copy that moved";
+
 /** The stubbed spec files whose rows were written there from the start, by file. */
 export const newInTheStubbedLayer: Readonly<Record<string, string>> = {
   "inbox-approval-layout.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
   "issue-header-layout.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
   "layout-measure.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
   "layout-rule.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
+  "threads-audit.stub.e2e.ts": newInInfra6935,
 };
 
 const newInInfra6781 =

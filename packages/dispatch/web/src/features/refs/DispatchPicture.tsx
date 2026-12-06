@@ -72,6 +72,15 @@ export type PictureRuns = "side-by-side" | "stacked";
  *  row, scaled down to the column as every picture is (`pictureClassName`). */
 const PICTURE_RUN_CLASS = "flex flex-wrap items-end gap-2";
 
+/** A picture's placeholder in a body that lays its pictures out (`side-by-side`): no padding above
+ *  or below it. The placeholder is a link, and under a coarse pointer below 1280 px a body's link
+ *  takes padding above and below from its line's pitch (`styles.css`'s `.prose a`), 1.6 px on a
+ *  14 px line of 20 px, off the design's spacing scale (Part 5, 21.2 rule 2). That padding brings
+ *  a link inside a sentence nearer a finger's 24 px; a picture is a press target of its own size.
+ *  The rule stands in no cascade layer and Tailwind's utilities do, so only an important utility
+ *  stands over it. */
+const PICTURE_PLACEHOLDER_CLASS = "py-0!";
+
 /** Whether `node` is a Dispatch picture's placeholder (`collectPictureAnchors`). */
 function isPicture(node: Node | null): node is HTMLElement {
   return node instanceof HTMLElement && node.hasAttribute("data-dispatch-picture");
@@ -91,9 +100,11 @@ function isRunBreak(node: Node): boolean {
  * breaks between them go, as does the line break right after the run's last picture, since the
  * box ends its own line. A placeholder stays the element it is, so the picture its portal draws
  * into it is the same. A lone picture, and a picture with words beside it, stand as they are.
+ * Every placeholder, a lone one's too, takes no link padding (`PICTURE_PLACEHOLDER_CLASS`).
  */
 export function layOutPictureRuns(root: HTMLElement): void {
   for (const first of root.querySelectorAll<HTMLElement>("[data-dispatch-picture]")) {
+    first.classList.add(PICTURE_PLACEHOLDER_CLASS);
     if (first.parentElement?.hasAttribute("data-picture-run") === true) continue;
     let before = first.previousSibling;
     while (before !== null && isRunBreak(before)) before = before.previousSibling;

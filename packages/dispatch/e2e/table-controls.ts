@@ -15,6 +15,7 @@ import {
   createProject,
   patchIssue,
 } from "./api";
+import { literal } from "./dashboard-support";
 import {
   control,
   controlRow,
@@ -2343,10 +2344,12 @@ async function expectNarrowingsListed(
         held,
         `${at}: the panel's fields hold no ${field} that "${chip}" names`
       ).toBeVisible();
-      expect(
-        (await held.getAttribute("title"))?.split(", "),
+      // The field's title lists its ticked values, ", " between each two: the value is one of
+      // them whole, read again until the panel's field holds it.
+      await expect(
+        held,
         `${at}: the panel's ${field} field does not hold the value "${chip}" names`
-      ).toContain(value);
+      ).toHaveAttribute("title", new RegExp(`(?:^|, )${literal(value)}(?:, |$)`));
     }
     await expect(
       panel.getByRole("button", { exact: true, name: "Clear filters" }),
