@@ -28,13 +28,16 @@ type ToolResult = Extract<AgentStreamFrame, { kind: "tool-result" }>;
 type JournalRecord = Turn | ToolResult;
 
 // One chain of append-only records, two host types, and at most eight events after mounting.
-// A host publishes its journal a group at a time, and puts each record into its ring, and into the
-// transcript a page reads, only when it publishes it (`record` in pi-shared's `agent-stream.ts`);
-// every reply reads what it holds in host order, by (at, tie). The turns journal is six turns, one
-// per group. The records journal adds a batch of tool results and a steered message that the host
-// sorts before the results and publishes after them, as Oh My Pi does: a reply taken before the
-// steered message is published shows its neighbours side by side, and the message sorts between
-// them once published.
+// A host publishes its journal a group at a time, in the order the session writes it, and puts each
+// record into its ring, and into the transcript a page reads, only when it publishes it (`record`
+// in pi-shared's `agent-stream.ts`), at the place its conversation order gives it
+// (`placeRecords`); every reply reads what it holds in host order, by (at, tie). The turns journal
+// is six turns, one per group. The records journal adds a batch of tool results and a steered
+// message that the host sorts before the results and publishes after them, as Oh My Pi does: a
+// reply taken before the steered message is published shows its neighbours side by side, and the
+// message sorts between them once published. The follow-up journal adds a user message stamped
+// while a tool runs and written after the next turn, as Oh My Pi writes a follow-up when the run
+// would end: the host places it after that turn, so it sorts after every turn it published before.
 // A replay can fit the ring or only its newest record. Each host has a fixed page size, in records;
 // one plugin answers every page with no record and the other of two cursors.
 // An outage event includes 0–2 offline writes before the next (separate) connection; a cut is a
@@ -104,8 +107,44 @@ const replayState = [
   { commands: [{ name: "compact", source: "builtin" }], kind: "commands", seq: 21_004, v: 1 },
 ] as const satisfies readonly AgentStreamFrame[];
 
+/**
+ * The host's conversation order (`ConversationOrder` in pi-shared's `agent-stream-history.ts`),
+ * over records in the order the session writes them, which is the order the host publishes them
+ * in. A user message stamped before the newest turn written before it takes that turn's `at` plus
+ * one, so it sorts after every turn the host published before it; an assistant message counts as a
+ * turn and keeps its stamp; a tool result neither moves nor counts; a moved message counts. The
+ * host gives each record that one place live, in replays, in pages and in a restart's restore. The
+ * model's stamps are whole milliseconds apart, so no tie decides a place.
+ */
+function placeRecords(written: readonly JournalRecord[]): JournalRecord[] {
+  let newest: number | undefined;
+  return written.map((frame) => {
+    if (frame.kind === "tool-result") return frame;
+    const { message } = frame;
+    const at =
+      message.role === "user" && newest !== undefined && message.at < newest
+        ? newest + 1
+        : message.at;
+    newest = Math.max(newest ?? at, at);
+    return at === message.at ? frame : { ...frame, message: { ...message, at } };
+  });
+}
+
+/** The records the session wrote, `written`, in host order, by the place the host gave each
+ *  (`placeRecords`), and the host index of each written record. Each frame is numbered in the
+ *  order the session wrote it, as the host numbers what it publishes. */
+function inHostOrder(written: readonly JournalRecord[]) {
+  const placed = placeRecords(written.map((frame, index) => ({ ...frame, seq: index + 1 })));
+  const records = placed.toSorted(
+    (left, right) =>
+      (left.kind === "message" ? left.message.at : left.result.at) -
+      (right.kind === "message" ? right.message.at : right.result.at)
+  );
+  return { hostIndex: placed.map((frame) => records.indexOf(frame)), records };
+}
+
 interface Journal {
-  readonly name: "turns" | "records";
+  readonly name: "turns" | "records" | "follow-up";
   /** Host order, by (at, tie), as a page or a restored ring reads the records from the session's
    *  transcript. A record's 1-based position in it is its position in the host's order. */
   readonly transcript: readonly JournalRecord[];
@@ -123,6 +162,9 @@ interface Journal {
   readonly published: readonly number[];
   /** Bit i: the host publishes record i after a record it sorts before. */
   readonly lateMask: number;
+  /** Bit i: record i is a follow-up, a user message stamped before a turn the session wrote
+   *  before it. */
+  readonly followUps: number;
   /** The 1-based position of each turn, by id. */
   readonly positions: ReadonlyMap<string, number>;
   /** The index of the turn that called each result, by the result's index. */
@@ -133,13 +175,19 @@ interface Journal {
   readonly state: readonly AgentStreamFrame[];
 }
 
-/** `records` in host order; each group lists host indices in the order the host publishes them. */
+/** `written` in the order the session writes it; `sizes` counts the records of each group, which
+ *  the host publishes in that order. */
 function buildJournal(
   name: Journal["name"],
-  records: readonly JournalRecord[],
-  groups: readonly (readonly number[])[],
+  written: readonly JournalRecord[],
+  sizes: readonly number[],
   state: readonly AgentStreamFrame[]
 ): Journal {
+  const { hostIndex, records } = inHostOrder(written);
+  const groups = sizes.map((size, group) => {
+    const first = sizes.slice(0, group).reduce((total, each) => total + each, 0);
+    return hostIndex.slice(first, first + size);
+  });
   const order = groups.flat();
   const rank: number[] = [];
   const published = [0];
@@ -148,6 +196,16 @@ function buildJournal(
     rank[index] = offset + 1;
     published.push(published[offset] | bit(index + 1));
     if (published[offset] >= bit(index + 1)) lateMask |= bit(index + 1);
+  }
+  let followUps = 0;
+  let newestStamp: number | undefined;
+  for (const [index, frame] of written.entries()) {
+    if (frame.kind === "tool-result") continue;
+    const { at, role } = frame.message;
+    if (role === "user" && newestStamp !== undefined && at < newestStamp) {
+      followUps |= bit(hostIndex[index] + 1);
+    }
+    newestStamp = Math.max(newestStamp ?? at, at);
   }
   const ends: number[] = [];
   for (const group of groups) ends.push((ends.at(-1) ?? 0) + group.length);
@@ -170,6 +228,7 @@ function buildJournal(
   return {
     callers,
     ends,
+    followUps,
     groups,
     lateMask,
     name,
@@ -192,25 +251,45 @@ function buildJournal(
 const turnsJournal = buildJournal(
   "turns",
   Array.from({ length: MAX_TURNS }, (_, index) => turnFrame(`t${index + 1}`, index + 1)),
-  Array.from({ length: MAX_TURNS }, (_, index) => [index]),
+  Array.from({ length: MAX_TURNS }, () => 1),
   []
 );
-// Oh My Pi stamps a steered message when it is queued and publishes it after the tool batch: the
+// Oh My Pi stamps a steered message when it is queued and writes it after the tool batch: the
 // host sorts s1 after t2's tool call and before r1 and r2, and publishes it after them.
 const recordsJournal = buildJournal(
   "records",
   [
     turnFrame("t1", 1_000),
     assistantTurn("t2", 2_000, ["r1", "r2"]),
-    turnFrame("s1", 2_005),
     toolResult("r1", 2_011),
     toolResult("r2", 2_012),
+    turnFrame("s1", 2_005),
     assistantTurn("t3", 3_000),
   ],
-  [[0], [1], [3, 4], [2], [5]],
+  [1, 1, 2, 1, 1],
   replayState
 );
-const journals = { records: recordsJournal, turns: turnsJournal } as const;
+// Oh My Pi stamps a follow-up when it is queued, here while t2's tool runs, and writes it when the
+// run would end, after t3: the host places f1 just after t3, the newest turn it wrote before it, so
+// f1 sorts after every turn the host published before it. Stamped, it would sort before t3.
+const followUpJournal = buildJournal(
+  "follow-up",
+  [
+    turnFrame("t1", 1_000),
+    assistantTurn("t2", 2_000, ["r1"]),
+    toolResult("r1", 2_011),
+    assistantTurn("t3", 3_000),
+    turnFrame("f1", 2_020),
+    assistantTurn("t4", 4_000),
+  ],
+  [1, 1, 2, 1, 1],
+  []
+);
+const journals = {
+  "follow-up": followUpJournal,
+  records: recordsJournal,
+  turns: turnsJournal,
+} as const;
 
 interface Host {
   readonly journal: Journal;
@@ -965,16 +1044,21 @@ function fulfills(
 }
 
 /**
- * Records published since `since` that sort before a record the host published earlier, as Oh My
- * Pi's steered message does: live, they arrive out of host order; lost, they leave a turn the view
- * cannot place without a reply.
+ * Records published since `since` out of the order of their stamps. One that sorts before a record
+ * the host published earlier, as Oh My Pi's steered message does: live, it arrives out of host
+ * order; lost, it leaves a turn the view cannot place without a reply. A follow-up, stamped before
+ * a turn written before it, which the host places after that turn.
  */
 function coverLate(run: Run, host: Host, since: number, live: boolean) {
-  const { lateMask, published, turnMask } = host.journal;
-  const fresh = publishedMask(host) & ~published[since] & lateMask;
-  if (fresh === 0) return;
+  const { followUps, lateMask, published, turnMask } = host.journal;
+  const fresh = publishedMask(host) & ~published[since];
+  if ((fresh & followUps) !== 0) {
+    run.coverage.add(live ? "follow-up published live" : "follow-up published in an outage");
+  }
+  const late = fresh & lateMask;
+  if (late === 0) return;
   if (live) run.coverage.add("live frames out of host order");
-  else if ((fresh & turnMask) !== 0) run.coverage.add("steered message lost in an outage");
+  else if ((late & turnMask) !== 0) run.coverage.add("steered message lost in an outage");
 }
 
 function step(state: State, action: Action, view: Controls | undefined, run: Run): State {
@@ -1019,9 +1103,7 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
       const order = host.journal.groups[nextGroup(host)];
       const lost = host.journal.transcript[order[order.length - 1]];
       host = append(host, 1);
-      run.coverage.add(
-        lost.kind === "message" ? "steered message lost in an outage" : "live result lost"
-      );
+      run.coverage.add(lost.kind === "message" ? "live turn lost" : "live result lost");
       return { host, mount: endConnection(publish(mount, host, order.slice(0, -1)), "down") };
     }
     case "ended":
@@ -1605,6 +1687,20 @@ const witnesses = [
     outcome: "auto proved adjacency",
     pageSize: 2,
   },
+  // The implementer's trace of round 12 in the follow-up journal: t3 arrives live, and the outage
+  // publishes f1, queued while t2's tool ran, and then t4. The host places f1 just after t3, so the
+  // reconnect's replay, which holds t4 alone, leaves a line before t4 that marks f1's place, and the
+  // line's own reads deliver f1 and close it. Stamped, f1 would sort before t3, which the view
+  // already shows, with no line.
+  ...[1, 2].map((pageSize) => ({
+    closed: true,
+    events: `connect ring,write,drop +2,connect tail,auto t4${pageSize === 1 ? ",auto f1" : ""}`,
+    finalTurns: ["t1", "t2", "t3", "f1", "t4"],
+    journal: "follow-up" as const,
+    name: `a follow-up published in an outage after the turn it was queued before keeps a line until a page delivers it (follow-up, page size=${pageSize})`,
+    outcome: pageSize === 1 ? "auto proved adjacency" : "auto inline page",
+    pageSize,
+  })),
 ] as const;
 
 function start(
@@ -1901,10 +1997,22 @@ function journalWalk(
       delivered.add(index);
       inspectJournal();
     },
-    /** A late record the host publishes while no connection carries it live, as in an outage. */
+    /** An end of the connection before any replay answers: the view pauses as a new
+     *  subscription, as the hook does, and the connection's edges and its run end with it. */
+    disconnect() {
+      trace.push("end");
+      edges.clear();
+      reads = undefined;
+      actual = { ...actual, history: pauseHistory(actual, true) };
+      inspectJournal();
+    },
+    /** A late record the host publishes while no connection carries it live, as in an outage; the
+     *  host holds it from then on, wherever it places it. */
     publish(id: string) {
       trace.push(`publish ${id}`);
-      publishRecord(indexOf(id));
+      const index = indexOf(id);
+      end = Math.max(end, index + 1);
+      publishRecord(index);
       inspectJournal();
     },
     /** A press of the top control, or the automatic read of a line. */
@@ -2173,6 +2281,151 @@ test("a page that gives back the cursor it read shows the error, at the top and 
   });
 });
 
+/** An assistant turn that calls `count` tools, then their results `step` milliseconds apart,
+ *  numbered from `first`, in the order the session writes them. */
+function toolBatch(id: string, at: number, first: number, count: number, step = 1) {
+  const results = Array.from({ length: count }, (_, index) =>
+    toolResult(`r${first + index}`, at + step * (index + 1))
+  );
+  const calls = results.map(({ result }) => result.toolCallId);
+  return [assistantTurn(id, at, calls), ...results];
+}
+
+/** The view's automatic reads, as the hook makes them: each reads the first line that offers its
+ *  cursor without an error, until none does. The session answers every one of them, so none may
+ *  leave an error on the top or on a line. */
+function readLinesUntilStopped(walk: { view(): Controls; read(target: string): void }) {
+  for (let reads = 0; reads < 10; reads += 1) {
+    const line = walk.view().gaps.find((gap) => gap.kind === "gap" && !gap.disabled && !gap.error);
+    if (line === undefined) return;
+    walk.read(line.id);
+    const { gaps, top } = walk.view();
+    const errors = [top, ...gaps].filter(hasError);
+    expect(errors).toEqual([]);
+  }
+  throw new Error("the automatic reads did not stop");
+}
+
+// The implementer's trace of round 12: a run shows a20, its results and a100–a150 live. F, a
+// follow-up queued while a20's tools ran, is stamped between r60 and a100, and Oh My Pi writes it
+// when the run would end, after a150, while no connection carries it; the next run then writes more
+// than one replay holds. The host places F just after a150 (`placeRecords`), so the reconnect's
+// replay, which starts inside the next run, leaves a line after a150 that marks F's place until the
+// line's reads deliver it. Stamped, F would sort between a20 and a100, which the view shows side by
+// side, with no line.
+test("a follow-up published during an end after the turns it was queued before keeps a line until a page delivers it", () => {
+  const later = [100, 110, 120, 130, 140, 150].map((at) => `a${at}`);
+  const walk = journalWalk(
+    inHostOrder([
+      turnFrame("u10", 10_000),
+      ...toolBatch("a20", 20_000, 1, 60),
+      ...later.map((id) => assistantTurn(id, Number(id.slice(1)) * 1_000)),
+      turnFrame("F", 20_065),
+      ...toolBatch("a200", 200_000, 61, 20),
+      assistantTurn("a300", 300_000),
+    ]).records,
+    ["a150", "r61"],
+    ["F"]
+  );
+  walk.replay("u10", "a20"); // [u10], earlier null.
+  walk.live("a20");
+  for (let index = 1; index <= 60; index += 1) walk.live(`r${index}`);
+  for (const id of later) walk.live(id);
+  walk.publish("F"); // The connection has ended; the next run is written after F.
+  walk.replay("r70"); // The reconnect: [r70–r80, a300], cursor before:r70.
+  expect(select(walk.view(), "a300")).toMatchObject({ disabled: false, error: false, kind: "gap" });
+  readLinesUntilStopped(walk); // r61–r69, then a150, F and a200.
+  expect(walk.conversation.messages.map(({ id }) => id)).toEqual([
+    "u10",
+    "a20",
+    ...later,
+    "F",
+    "a200",
+    "a300",
+  ]);
+  expect(walk.view()).toEqual({ gaps: [], top: undefined });
+});
+
+// The reviewer's trace of review thread PRRT_kwDORFy7ds7AQeVI: the line before a100 holds a cursor
+// a replay gave before F, a follow-up queued while a20's tools ran, was published, and F is
+// published during an end. Stamped, F would sort between r60 and a100, inside the line and above
+// every cursor its reads take, so a first turn the last connection proved after the line's cursor,
+// a100, would close the line with F unshown. The host places F after a200, the newest turn it
+// published before it, so the reconnect's replay shows F. The end drops the line's walk with that
+// first turn (`pauseHistory`): the line waits for the reconnect's replay, and its reads walk down
+// from that replay's cursor through a100, which proves the line in this connection, and close it.
+test("review thread AQeVI: a follow-up published during an end shows, and the line's automatic reads close it with no error and no press", () => {
+  const walk = journalWalk(
+    inHostOrder([
+      turnFrame("u10", 10_000),
+      ...toolBatch("a20", 20_000, 1, 60),
+      ...toolBatch("a100", 100_000, 61, 1),
+      assistantTurn("a200", 200_000),
+      turnFrame("F", 20_065),
+    ]).records,
+    ["r22"],
+    ["F"]
+  );
+  walk.replay("u10", "r1"); // [u10, a20], earlier null.
+  walk.replay("r40"); // [r40–r60, a100, r61, a200], cursor before:r40: F is not published yet.
+  expect(select(walk.view(), "a100")).toMatchObject({
+    error: false,
+    kind: "gap",
+    read: { cursor: { before: "before:r40" } },
+  });
+  walk.publish("F"); // During the end.
+  walk.replay("a200"); // The reconnect's replay: [a200, F], cursor before:a200.
+  readLinesUntilStopped(walk); // From before:a200: r22–r61, then u10, a20 and r1–r21.
+  expect(walk.conversation.messages.map(({ id }) => id)).toEqual([
+    "u10",
+    "a20",
+    "a100",
+    "a200",
+    "F",
+  ]);
+  expect(walk.view()).toEqual({ gaps: [], top: undefined });
+});
+
+// A steered message is stamped when it is queued, here among a20's results, and written after the
+// batch; the host keeps its stamp, since a20 is the newest turn (`placeRecords`). The view's first
+// replay holds records alone, r40–r45, so its line after a20 knows no first turn, and a press reads
+// r22–r39, which moves that line's cursor to before:r22. The connection ends; U2, between r30 and
+// r31, and a100 are published, and a100 arrives live before the reconnect's replay. Kept across the
+// end, the cursor before:r22 would sit below U2, where no read of it reaches, and tied to the
+// replay's before:r40 it would take a100 as its first turn and close the line with U2 unshown. Every
+// end drops a line's walk (`pauseHistory`), so the line before a100 waits for the reconnect's replay
+// and its reads walk down from that replay's cursor, before:r40, through U2 (and U1), and close it.
+for (const steered of [["U2"], ["U1", "U2"]]) {
+  test(`steered ${steered.join(" and ")}, stamped among a batch's results and published during an end, show once the line's automatic reads close it with no error`, () => {
+    const walk = journalWalk(
+      inHostOrder([
+        turnFrame("u10", 10_000),
+        ...toolBatch("a20", 20_000, 1, 60, 2),
+        ...(steered.includes("U1") ? [turnFrame("U1", 20_021)] : []),
+        turnFrame("U2", 20_061),
+        assistantTurn("a100", 100_000),
+      ]).records,
+      ["r22"],
+      steered
+    );
+    walk.live("a20"); // Before the first replay.
+    walk.replay("r40", "r46"); // [r40–r45], cursor before:r40, while the batch runs.
+    walk.read("top"); // The press reads the pending line's cursor: r22–r39, cursor before:r22.
+    walk.disconnect();
+    for (const id of steered) walk.publish(id);
+    walk.live("a100"); // The next connection's first frame, before its replay.
+    walk.replay("r40"); // [r40–r60, a100], cursor before:r40.
+    readLinesUntilStopped(walk); // r22–r39 with U2, then u10, a20 and r1–r21 (with U1).
+    expect(walk.conversation.messages.map(({ id }) => id)).toEqual([
+      "u10",
+      "a20",
+      ...steered,
+      "a100",
+    ]);
+    expect(walk.view()).toEqual({ gaps: [], top: undefined });
+  });
+}
+
 for (const witness of witnesses) {
   test(witness.name, () => {
     const trace: string[] = [];
@@ -2300,6 +2553,8 @@ const profiles: readonly Profile[] = [
   { count: 2, journal: recordsJournal, pageSize: 1, pageable: true, pager: "journal" },
   { count: 2, journal: recordsJournal, pageSize: 2, pageable: true, pager: "journal" },
   { count: 2, journal: recordsJournal, pageSize: 1, pageable: false, pager: "journal" },
+  { count: 2, journal: followUpJournal, pageSize: 1, pageable: true, pager: "journal" },
+  { count: 2, journal: followUpJournal, pageSize: 1, pageable: false, pager: "journal" },
 ];
 
 function profileName({ count, journal, pageSize, pageable, pager }: Profile): string {
@@ -2421,6 +2676,19 @@ for (const profile of profiles) {
         expect(coverage).toContain("top read on");
         expect(coverage).toContain("top read on through a line's cursor");
       }
+    } else if (journal === followUpJournal) {
+      // The host places the follow-up after the turn it was queued before, so no record it
+      // publishes sorts before one it published earlier.
+      expect(coverage).not.toContain("live frames out of host order");
+      expect(coverage).toContain("follow-up published live");
+      expect(coverage).toContain("follow-up published in an outage");
+      expect(coverage).toContain("replay splits a call from its results");
+      if (pageable) {
+        expect(coverage).toContain("page splits a call from its results");
+        expect(coverage).toContain("top read on");
+        expect(coverage).toContain("auto inline page");
+        expect(coverage).toContain("auto proved adjacency");
+      }
     } else {
       expect(coverage).toContain("live frames out of host order");
       expect(coverage).toContain("steered message lost in an outage");
@@ -2484,9 +2752,19 @@ const recordSeededPaths = [
 
 // The faulty plugin's walks: a press and a line's automatic reads each meet a repeated cursor.
 const alternatingSeededPaths = [
-  [1, MAX_WALK_EVENTS],
-  [117, MAX_WALK_EVENTS],
-  [271, MAX_WALK_EVENTS],
+  [1, MAX_WALK_EVENTS], // A transient top press, and a duplicate one that reads on.
+  [117, MAX_WALK_EVENTS], // A top press stopped at a repeated cursor; a transient line press.
+  [271, MAX_WALK_EVENTS], // A transient automatic line read.
+  [319, MAX_WALK_EVENTS], // A line's automatic reads stopped at a repeated cursor; duplicate reads.
+] as const;
+
+// The follow-up journal's walks: a follow-up published live and one published in an outage, an
+// inline page, and a top press that reads on through a line's cursor.
+const followUpSeededPaths = [
+  [93, MAX_WALK_EVENTS], // A follow-up lost in an outage; a top press page.
+  [26, MAX_WALK_EVENTS], // A follow-up published live.
+  [2234, MAX_WALK_EVENTS], // A top press read on through a line's cursor, proving adjacency.
+  [2256, MAX_WALK_EVENTS], // A line's page, and its expired cursor answered by a fresh host.
 ] as const;
 
 function seededIndex(seed: number): (length: number) => number {
@@ -2508,7 +2786,9 @@ for (const profile of profiles) {
       ? alternatingSeededPaths
       : journal === turnsJournal
         ? seededPaths
-        : recordSeededPaths;
+        : journal === recordsJournal
+          ? recordSeededPaths
+          : followUpSeededPaths;
   test(`seeded history walks (${name})`, () => {
     const coverage = new Set<string>();
     const traces: string[] = [];
@@ -2580,6 +2860,10 @@ for (const profile of profiles) {
         requireCoverage("page splits a call from its results");
         requireCoverage("top read on");
       }
+    }
+    if (journal === followUpJournal) {
+      requireCoverage("follow-up published live");
+      requireCoverage("follow-up published in an outage");
     }
     console.log(`Seeded reads (${name}): ${reads.join("; ") || "none"}`);
     console.log(`Seeded coverage (${name}): ${[...coverage].sort().join("; ")}`);

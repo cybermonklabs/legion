@@ -1578,3 +1578,25 @@ test("a line's automatic reads stop at a repeated cursor, and a retry press asks
     read.mockRestore();
   }
 });
+
+// The relay can report a responder with no replay (`onResponder`), which pauses the view as every
+// end does. A pending line's walk ends there too, but the line must stand: no replay may follow to
+// find the hole after t2 again, so the next live turn turns the pending line into its line.
+test("a pending line stands across a responder with no replay, and the next live turn draws it as a line", () => {
+  const { result } = renderStream(PLANNER);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  responder(socket, PLANNER, true);
+  replay(socket, PLANNER, { earlier: null, frames: [turn("t1", 1, 1), turn("t2", 2, 2)] });
+  // An empty replay with a cursor leaves a pending line after t2.
+  responder(socket, PLANNER, true);
+  replay(socket, PLANNER, { earlier: "tail", frames: [] });
+  expect(result.current.history.gaps).toEqual([]);
+
+  responder(socket, PLANNER, true);
+  liveFrame(socket, PLANNER, turn("t5", 5, 5));
+  expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t2", "t5"]);
+  expect(result.current.history.gaps).toMatchObject([
+    { beforeMessageId: "t5", error: false, kind: "gap" },
+  ]);
+});

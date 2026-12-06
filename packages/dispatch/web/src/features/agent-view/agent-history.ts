@@ -31,6 +31,11 @@ export interface PageableGap extends GapBounds, HistoryCursor {
   readonly error: boolean;
   /** The replay that started this walk, distinct from the next page in it. */
   readonly replayBefore: string;
+  /** The line's walk, its cursor and the stretch above it that only that connection's reads
+   *  covered, was positioned by a connection that has ended: the next replay that carries a cursor
+   *  restarts it there (`pauseHistory`, `gapAfterReplay`). A line a marked pending line becomes
+   *  keeps the mark. */
+  readonly walkedBeforeEnd?: true;
 }
 
 type HistoryGap =
@@ -45,6 +50,9 @@ interface PendingGap extends CursorTurn {
   /** An update of a retained turn is not the first turn after the gap. */
   readonly keptIds: ReadonlySet<string>;
   readonly replayBefore: string | undefined;
+  /** Read before an end (`PageableGap.walkedBeforeEnd`): the next replay finds the hole after
+   *  the retained turns again, and until then the line stands. */
+  readonly walkedBeforeEnd?: true;
 }
 
 type PageablePendingGap = PendingGap & { readonly before: string };
@@ -109,30 +117,40 @@ export interface AgentHistory {
    * it, and sorts the ring by (at, tie) (`record` and `replay` in pi-shared's `agent-stream.ts`,
    * `compareHistory` in its `agent-stream-history.ts`), so a record published later can sort
    * between two records that an earlier reply showed side by side: Oh My Pi stamps a steered
-   * message when it is queued and publishes it after the tool batch. While the view's relay
-   * subscription is live, every record the host publishes reaches the view live, or the
-   * subscription ends (`ended`: the relay fell behind or dropped the view). So a proof that two
-   * records are adjacent holds only within the connection in which one replay or one page
-   * delivered them side by side: two records it gave next to each other, or a page's last record
-   * and the record after the cursor it read (`recordAfterCursor`). Live arrival proves nothing.
-   * Every end of the connection drops every proof (`pauseHistory`), and only the replays and pages
-   * read after it prove again.
+   * message when it is queued and publishes it after the tool batch, among whose results it can
+   * sort. While the view's relay subscription is live, every record the host publishes reaches the
+   * view live, or the subscription ends (`ended`: the relay fell behind or dropped the view). So a
+   * proof that two records are adjacent holds only within the connection in which one replay or
+   * one page delivered them side by side: two records it gave next to each other, or a page's last
+   * record and the record after the cursor it read (`recordAfterCursor`). Live arrival proves
+   * nothing. Every end of the connection drops every proof (`pauseHistory`), a cursor's first turn
+   * included, and only the replays and pages read after it prove again.
    *
    * One exception remains: a reconnect of Dispatch's own NATS connection does not end the view
    * yet, so a frame published during that reconnect can be lost with no end, and a proof made
    * before it is kept. LINUX-2834's pull request makes the relay end the view then.
    *
-   * What each end keeps, by the same rule:
-   * - `recordAfterCursor` is no proof. It names the record a cursor was issued before, and a
-   *   pi-shared cursor is that record's own (at, tie) position, so a page read at it ends at the
-   *   record just before that record in the ring as it stands at the read. The link from the
+   * What each end does, by the same rule:
+   * - `recordAfterCursor` is no proof, and stays. It names the record a cursor was issued before,
+   *   and a pi-shared cursor is that record's own (at, tie) position, so a page read at it ends at
+   *   the record just before that record in the ring as it stands at the read. The link from the
    *   page's last record to it is proved by that page's own read, in the connection it is read
    *   in, and nothing is carried over.
-   * - A cursor's first turn (`beforeTurnId`, `recordsBefore`) is kept. A record published later
-   *   sorts after every turn the host has already published, since a steered message is stamped
-   *   when it is queued, during the turn whose tool batch it waits for; so it can fall after a
-   *   cursor's first turn but never between the cursor and that turn. For the same reason a line
-   *   closed between two turns stays closed, and the session's first turn stays the first.
+   * - A cursor's first turn (`beforeTurnId`) is dropped. A cursor that pages of records derived
+   *   from a records-only replay's cursor (`recordsBefore`) is untied from it and stays positioned
+   *   through records at its own place: those pages proved that no turn sorts between the two only
+   *   in their own connection, and a steered message published later can sort there.
+   * - A line's walk, its cursor and the stretch above it up to its newer turn that only the last
+   *   connection's reads covered, is dropped: the line keeps its two turns and its cursor, marked
+   *   `walkedBeforeEnd`, until the next replay that carries a cursor restarts its walk there. The
+   *   pending line stands, marked the same, and the line a live turn makes of it keeps the mark,
+   *   since no replay may follow; the next replay finds its hole after the retained turns again.
+   * - The host's conversation order (`ConversationOrder` in pi-shared's
+   *   `agent-stream-history.ts`) places a user message that the host publishes after turns that
+   *   sort after its stamp just after the newest turn it has published, so a record published
+   *   later sorts after every turn the host has already published, a steered message and a
+   *   follow-up alike. So a line closed between two turns stays closed, and the session's first
+   *   turn stays the first.
    * - The live turn that `replayEarlier.awaitingTurn` would take as a records-only replay's first
    *   turn rests on live arrival, so each end drops it.
    * - The run a read belongs to (`run`) ends: the end stops the read.
@@ -140,7 +158,11 @@ export interface AgentHistory {
   readonly predecessors?: Readonly<Record<string, string>>;
   /** The first record after each cursor a replay or page gave with its records. */
   readonly recordAfterCursor?: Readonly<Record<string, string>>;
-  /** A replay's replacement for an expired top cursor. It does not move a working top or gap. */
+  /**
+   * A replay's replacement for an expired top cursor. A replay does not move a working top or a
+   * line walked in this connection; a line walked before an end takes the next replay's cursor
+   * (`gapAfterReplay`).
+   */
   readonly replayEarlier:
     | {
         readonly cursor: HistoryCursor | null;
@@ -181,40 +203,78 @@ export function pauseHistory(
   newSubscription = false
 ): AgentHistory {
   // An empty replay proves no earlier turns only until a fresh subscription is needed.
-  const top =
+  const held =
     newSubscription && conversation.messages.length === 0 && history.top.kind === "start"
       ? EMPTY_HISTORY.top
       : history.top;
+  // The read in flight stops: a loading top shows its page again, and a probe what it replaced.
+  const settled =
+    held.kind === "loading" ? held.page : held.kind === "probe" ? { kind: held.previous } : held;
+  const top = settled.kind === "page" || settled.kind === "error" ? unproved(settled) : settled;
   // A new connection has a new retained edge, even if the last connection never replayed.
   // Repeated responder events on one connection keep its edge unless it held nothing.
   const beforeReplay =
     newSubscription || history.beforeReplay === undefined || history.beforeReplay.length === 0
       ? conversation.messages
       : history.beforeReplay;
-  const { predecessors: _proofs, replayEarlier, run: _stopped, ...kept } = history;
+  // A line's walk is what the last connection's reads positioned: the first turn after its cursor,
+  // and the stretch from its cursor up to its newer turn, which only those reads covered, so a
+  // record published since can sit there unseen and no read below the cursor proves it. Each line
+  // keeps its two turns and its cursor, marked as walked before the end, and the next replay that
+  // carries a cursor restarts its walk there (`gapAfterReplay`). The pending line stands, marked
+  // the same, since no replay may follow (a responder alone pauses too): a live turn turns it into
+  // a marked line (`anchorPendingGap`), and the next replay finds its hole again.
+  const marked = history.gaps.map((gap) => (gap.kind === "gap" ? walkedBefore(gap) : gap));
+  const gaps = marked.every((gap, index) => gap === history.gaps[index]) ? history.gaps : marked;
+  const pendingGap = history.pendingGap && walkedBefore(history.pendingGap);
+  const replayEarlier = unprovedReplay(history.replayEarlier);
+  const { predecessors: _proofs, run: _stopped, ...kept } = history;
   if (
     history.beforeReplay === beforeReplay &&
     top === history.top &&
-    top.kind !== "loading" &&
-    top.kind !== "probe" &&
+    gaps === history.gaps &&
+    pendingGap === history.pendingGap &&
+    replayEarlier === history.replayEarlier &&
     history.loadingGap === undefined &&
-    replayEarlier?.awaitingTurn === undefined &&
     history.predecessors === undefined &&
     history.run === undefined
   ) {
     return history;
   }
-  return {
-    ...kept,
-    beforeReplay,
-    loadingGap: undefined,
-    // A later subscription may have missed the first turn after a records-only replay.
-    replayEarlier:
-      replayEarlier?.awaitingTurn === undefined
-        ? replayEarlier
-        : { cursor: replayEarlier.cursor, replay: replayEarlier.replay },
-    top: top.kind === "loading" ? top.page : top.kind === "probe" ? { kind: top.previous } : top,
-  };
+  return { ...kept, beforeReplay, gaps, loadingGap: undefined, pendingGap, replayEarlier, top };
+}
+
+/** A line or a pending line as the next connection holds it: its cursor `unproved`, and its walk
+ *  marked as one made before the end. */
+function walkedBefore<T extends PageableGap | PendingGap>(line: T): T {
+  const position = unproved(line);
+  return position === line && line.walkedBeforeEnd
+    ? line
+    : { ...position, walkedBeforeEnd: true as const };
+}
+
+/**
+ * A cursor's position as the next connection holds it (`AgentHistory.predecessors`): its first
+ * turn is unknown until a replay or a page read in that connection proves it again. A cursor that
+ * pages of records derived from a records-only replay's cursor is no longer tied to that cursor,
+ * since those pages proved that no turn sorts between the two only in their own connection; it
+ * stays positioned through records, at its own place.
+ */
+function unproved<T extends CursorTurn & { readonly before: string | undefined }>(position: T): T {
+  const { before, beforeTurnId, recordsBefore } = position;
+  const derived = recordsBefore !== undefined && recordsBefore !== before;
+  if (beforeTurnId === undefined && !derived) return position;
+  return { ...position, beforeTurnId: undefined, ...(derived && { recordsBefore: before }) };
+}
+
+/** A replay's replacement cursor as the next connection holds it (`unproved`), with no live turn
+ *  awaited as its first turn: that rests on live arrival, which a later subscription may miss. */
+function unprovedReplay(replay: AgentHistory["replayEarlier"]): AgentHistory["replayEarlier"] {
+  if (replay === undefined) return replay;
+  const cursor = replay.cursor === null ? null : unproved(replay.cursor);
+  return cursor === replay.cursor && replay.awaitingTurn === undefined
+    ? replay
+    : { cursor, replay: replay.replay };
 }
 
 interface MessageCoverage {
@@ -421,7 +481,7 @@ export function anchorPendingGap(
     // A live frame after a replay timeout does not prove continuity with the retained turns.
     return { ...history, gaps: [...history.gaps, { kind: "waiting", newer, older }] };
   }
-  const { error, keptIds, older, replayBefore } = pendingGap;
+  const { error, keptIds, older, replayBefore, walkedBeforeEnd } = pendingGap;
   const newer = messages.find(
     (message) =>
       !keptIds.has(message.id) &&
@@ -429,17 +489,19 @@ export function anchorPendingGap(
       Object.hasOwn(applied, `m:${message.id}`)
   );
   if (newer === undefined) return history;
+  const line = gapBetween(
+    older,
+    newer,
+    pendingCursor(pendingGap) ? pendingGap : undefined,
+    replayBefore,
+    error
+  );
   return {
     ...history,
+    // The line keeps the mark of a walk made before an end.
     gaps: [
       ...history.gaps,
-      gapBetween(
-        older,
-        newer,
-        pendingCursor(pendingGap) ? pendingGap : undefined,
-        replayBefore,
-        error
-      ),
+      line.kind === "gap" && walkedBeforeEnd ? { ...line, walkedBeforeEnd } : line,
     ],
     pendingGap: undefined,
   };
@@ -451,10 +513,14 @@ function gapAfterReplay(
   cursor: HistoryCursor | undefined
 ): HistoryGap | undefined {
   const { older, newer } = gap;
+  // A line walked before an end waits for a replay's cursor as a line with none does, and
+  // restarts its walk there, even at a cursor equal to its own: that connection's reads no longer
+  // count. A cursorless replay leaves it pageable.
+  const restarts = gap.kind === "gap" && gap.walkedBeforeEnd === true && cursor !== undefined;
   if (
     coverage !== undefined &&
     !reachesNewer(coverage, newer) &&
-    (gap.kind !== "waiting" || compareMessages(coverage.last, older) <= 0)
+    ((gap.kind !== "waiting" && !restarts) || compareMessages(coverage.last, older) <= 0)
   ) {
     return gap;
   }
@@ -466,7 +532,7 @@ function gapAfterReplay(
   if (first !== undefined && coverage !== undefined && reachesOlder(coverage, older)) {
     return undefined;
   }
-  if (gap.kind === "waiting") return gapBetween(older, first ?? newer, cursor);
+  if (gap.kind === "waiting" || restarts) return gapBetween(older, first ?? newer, cursor);
   if (gap.kind === "unavailable") {
     return first === undefined ? gap : gapBetween(older, first, cursor);
   }
@@ -526,6 +592,9 @@ export function acceptHistoryReplay(
     boundary === undefined
       ? anchorPendingGap(previous.history, previous.conversation)
       : EMPTY_HISTORY;
+  // A pending line read before an end stands only until a replay, which finds its hole after the
+  // retained turns again.
+  if (history.pendingGap?.walkedBeforeEnd) history = { ...history, pendingGap: undefined };
   const records = recordCoverage(frames, history.predecessors);
   // The first request can time out before any turns arrived. A bounded retry must account
   // for turns the view received live in the meantime, even without a new responder event.
