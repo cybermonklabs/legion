@@ -47,8 +47,8 @@ export interface LegionToolRuntime {
   readonly claim: () => ClaimCapability | undefined
   readonly env?: PhaseOpRuntime["env"]
   /** What a completion by `role` reports beside its summary for the claim's step, at the step's
-   * phase and on its branch (`findHandoffReport` with the pane's environment and Dispatch), as
-   * `PhaseOpRuntime.handoffReport` says. */
+   * phase and on its branch, with its pull request (`findHandoffReport` with the pane's
+   * environment and Dispatch), as `PhaseOpRuntime.handoffReport` says. */
   readonly handoffReport: PhaseOpRuntime["handoffReport"]
   /** The head of the step's branch at origin, or `""` if the branch is not on the remote. */
   readonly branchHead: PhaseOpRuntime["branchHead"]

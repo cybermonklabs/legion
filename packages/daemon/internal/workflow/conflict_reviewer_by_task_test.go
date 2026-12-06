@@ -11,7 +11,7 @@ import (
 )
 
 // A read of GitHub's answer for a pull request at its conflicting head weighs the reviewer of the
-// pull request's own task (ConflictReviewer, the daemon's conflictingReviewNeedsRollup): where
+// pull request's own task (ConflictReviewer, which the daemon's conflictReadsHeadChecks reads): where
 // claims go by task, the reviewer's row where the task whose branch the pull request is on stands,
 // gated on the phase that task stands in; never the reviewer's row now, which is the row of
 // whichever task's reviewer entered last, nor the phase the issue stands in, which is the phase of

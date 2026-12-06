@@ -36,7 +36,7 @@ const (
 // each open request, each issue whose merge read was pending, and each issue whose confirmation
 // was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
-// the merge-unread notices, and keeps every other notice. Twenty-four migrations stand above it.
+// the merge-unread notices, and keeps every other notice. Twenty-six migrations stand above it.
 // The store is migrated through the outbox kinds' 20261203030347, so it holds five of them, and
 // their ways back run before this one, newest first: the outbox kinds', which writes
 // outbox_kind_check again from its table, the stacked merge record's
@@ -44,7 +44,7 @@ const (
 // 20261202072700_pull_requests_by_task's, which write no check, and the task
 // copies', which writes the check again last, over the seeded merge read, which both lists keep.
 // The following list is a version-order schema inventory, not a way-back execution sequence.
-// The store holds no migration above 20261203030347, so none of the nineteen above it,
+// The store holds no migration above 20261203030347, so none of the twenty-one above it,
 // 20261203085337_phase_step_key, 20261203110224_claim_session_agent,
 // 20261203131223_step_suspension_and_delivery_agent, 20261203182604_pod_resume_claim,
 // 20261203182606_release_suspends_claims, 20261204000100_task_held, 20261204000200_step_wait,
@@ -52,8 +52,9 @@ const (
 // 20261204000500_stacked_merge_snapshots, 20261204062900_join_wait, 20261204085751_cap_prompt,
 // 20261204104442_task_pull_request_kinds, 20261204140411_claim_start_plan_task,
 // 20261204223521_plan_added, 20261205154717_claim_starting_since,
-// 20261205170634_claim_role_entries and 20261205174728_release_cyber_policy_holds. The test runs
-// none of their ways back. It compares the resulting schema with every migration below
+// 20261205170634_claim_role_entries, 20261205174728_release_cyber_policy_holds,
+// 20261205212853_claim_launch_failure_times and 20261205224500_pod_releases_issue_suspending. The
+// test runs none of their ways back. It compares the resulting schema with every migration below
 // mergedNewWorkVersion. Both databases retain 20261128145838_idle_decline_claim and
 // 20261128145835_pod_wake_backstop_claim; this is not the guide's full release rollback.
 //
@@ -169,18 +170,20 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // block B dropped. Since block B has removed the done-by-checks version row, the statements that
 // read defects and restore the two kind checks are guarded off; the unconditional deletes,
 // column drop and version-row delete still run.
-// The test migrates through 20261204000400_tree_run, holding fifteen of the twenty-four
+// The test migrates through 20261204000400_tree_run, holding fifteen of the twenty-six
 // migrations above mergedNewWorkVersion by stamp. It first runs runTheClaimTokenWaysBack:
 // 20261203182606_release_suspends_claims, 20261203182604_pod_resume_claim, then
 // 20261203131223_step_suspension_and_delivery_agent; next it runs the tree run's down to the task
-// copies' (runTheWaysBackFromTheTreeRunThroughTheTaskCopies). It holds none of the nine above
-// 20261204000400: 20261205170634_claim_role_entries, 20261204223521_plan_added,
-// 20261204140411_claim_start_plan_task, 20261204104442_task_pull_request_kinds,
-// 20261204062900_join_wait, 20261205174728_release_cyber_policy_holds,
-// 20261205154717_claim_starting_since, 20261204085751_cap_prompt and
-// 20261204000500_stacked_merge_snapshots. The comparison database holds every migration below
-// doneByChecksVersion. These are stamp-bounded fixtures, not the guide's full release rollback:
-// the lower-stamped claim backstop and idle decline migrations remain applied in both.
+// copies' (runTheWaysBackFromTheTreeRunThroughTheTaskCopies). It holds none of the eleven above
+// 20261204000400, named here newest shipped first: 20261205170634_claim_role_entries,
+// 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
+// 20261204104442_task_pull_request_kinds, 20261204062900_join_wait,
+// 20261205224500_pod_releases_issue_suspending, 20261205212853_claim_launch_failure_times,
+// 20261205154717_claim_starting_since, 20261204085751_cap_prompt,
+// 20261205174728_release_cyber_policy_holds and 20261204000500_stacked_merge_snapshots. The
+// comparison database holds every migration below doneByChecksVersion. These are stamp-bounded
+// fixtures, not the guide's full release rollback: the lower-stamped claim backstop and idle
+// decline migrations remain applied in both.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.

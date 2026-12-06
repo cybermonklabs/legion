@@ -23,7 +23,7 @@ const branchRefusalsRelease = "the release that ends a branch row GitHub refuses
 // it: one transaction, here on a connection of its own. The store holds, for two projects, a
 // refusal of each issue's branch row and a branch-refused notice in each of the outbox's two notice
 // kinds, and beside them rows the release before reads: a notice and a controller notice of other
-// kinds, and a branch row. Twenty-one migrations stand above this one by stamp.
+// kinds, and a branch row. Twenty-three migrations stand above this one by stamp.
 // The following is a version-order schema inventory, not a way-back execution sequence:
 // 20261203030000_merged_into_issue_base, the outbox kinds' 20261203030347,
 // 20261203085337_phase_step_key, 20261203110224_claim_session_agent,
@@ -33,13 +33,14 @@ const branchRefusalsRelease = "the release that ends a branch row GitHub refuses
 // 20261204000500_stacked_merge_snapshots, 20261204062900_join_wait, 20261204085751_cap_prompt,
 // 20261204104442_task_pull_request_kinds, 20261204140411_claim_start_plan_task,
 // 20261204223521_plan_added, 20261205154717_claim_starting_since,
-// 20261205170634_claim_role_entries and 20261205174728_release_cyber_policy_holds. The store is
-// migrated through the outbox kinds and holds none of the nineteen migrations above them. It runs
-// the outbox kinds' way back, then 20261203030000's, then this migration's. This last block deletes
-// the two branch-refused notices the older daemon cannot decode, keeps every other outbox row
-// and every issue, drops the table and deletes its version row. The test compares the result
-// against every stamp below branchRefusalsVersion, except for the order of outbox_kind_check,
-// which the outbox kinds' way back writes from the table's rows in name order
+// 20261205170634_claim_role_entries, 20261205174728_release_cyber_policy_holds,
+// 20261205212853_claim_launch_failure_times and 20261205224500_pod_releases_issue_suspending. The
+// store is migrated through the outbox kinds and holds none of the twenty-one migrations above
+// them. It runs the outbox kinds' way back, then 20261203030000's, then this migration's. This last
+// block deletes the two branch-refused notices the older daemon cannot decode, keeps every other
+// outbox row and every issue, drops the table and deletes its version row. The test compares the
+// result against every stamp below branchRefusalsVersion, except for the order of
+// outbox_kind_check, which the outbox kinds' way back writes from the table's rows in name order
 // (withoutTheKindCheck). It checks the admitted kinds separately. Both databases retain the
 // lower-stamped claim backstop and idle decline migrations; this is not the guide's full release
 // rollback. The block runs a second time to check that its statements leave the same store

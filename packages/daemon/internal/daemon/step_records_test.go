@@ -259,12 +259,12 @@ var stepRecordsSeven = []stepWant{
 // count of starts of each step that ran. With the daemon stopped, the operator's ways back run,
 // in newest-release order (docs/kubernetes.md): the plan added, task pull request kinds and join
 // wait, then the claim-keyed decline and backstop; #6947's three claim-token ways back; main's
-// starting time and cap prompt; the stacked merge snapshots and tree run; the delivery branch, step
-// waits, held task and claim session agent; then the phase step key and step records. This is a
-// selected rollback, not a full ship-order proof: the claim start's task and the per-role entry
-// columns stay because the rig's current store names them in claim writes. The release holds' way
-// back, which runs between the cap prompt's and the stacked merge snapshots' and deletes only its
-// version row, is not run here either.
+// claim launch failure times, starting time, cap prompt and release holds; the stacked merge
+// snapshots and tree run; the delivery branch, step waits, held task and claim session agent;
+// then the phase step key and step records. The pod releases' index and admission rank have no
+// way back and remain applied. This is a selected rollback, not a full ship-order proof: the
+// claim start's task and the per-role entry columns stay because the rig's current store names
+// them in claim writes.
 //
 // Every outbox row and start count stands after the last two ways back as before them. Once
 // those reads finish, rollBackOwnersPlans undoes the outbox kinds and the plan tables, including
@@ -306,20 +306,23 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
 	// Undo the concurrent-task additions before #6947's claim-token migrations, then main's
-	// starting time and cap prompt. The cap prompt's way back deletes each queued cap_prompt row,
-	// then the kind's row of outbox_kinds and its version row, so the roll forward inserts the kind
-	// again once rollBackOwnersPlans has dropped that table. The guide places release holds after
-	// the cap prompt; this walk does not run that way back, which deletes only its version row. The
-	// stacked snapshot/tree-run rollback restores the witness read by the step-record release.
-	// Delivery and held-task rollbacks strip queued start keys, so read the outbox after them; the
-	// phase-key and step-record rollbacks must preserve it.
+	// claim launch failure times, starting time, cap prompt and release holds. The pod releases'
+	// index and admission rank carry no way back, so they remain applied. The cap prompt's way
+	// back deletes each queued cap_prompt row, then the kind's row of outbox_kinds and its version
+	// row, so the roll forward inserts the kind again once rollBackOwnersPlans has dropped that
+	// table. The release holds' way back deletes only its version row. The stacked snapshot/tree-run
+	// rollback restores the witness read by the step-record release. Delivery and held-task
+	// rollbacks strip queued start keys, so read the outbox after them; the phase-key and step-record
+	// rollbacks must preserve it.
 	for _, suffix := range []string{"_plan_added.up.sql", "_task_pull_request_kinds.up.sql", "_join_wait.up.sql",
 		"_idle_decline_claim.up.sql", "_pod_wake_backstop_claim.up.sql"} {
 		r.exec(r.wayBackEnding(suffix))
 	}
 	r.rollBackClaimTokens()
+	r.rollBackClaimLaunchFailureTimes()
 	r.rollBackClaimStartingSince()
 	r.rollBackCapPrompt()
+	r.rollBackReleaseCyberPolicyHolds()
 	r.rollBackStackedSnapshotsAndTreeRun()
 	r.rollBackDeliveryBranch()
 	r.rollBackStepWaits()
@@ -489,10 +492,33 @@ func (r *stepRecordsRig) rollBackClaimTokens() {
 	}
 }
 
-// rollBackClaimStartingSince runs main's starting-time way back after rollBackClaimTokens.
-// It drops claims.starting_since and removes its version row. In the guide the cap-prompt way
-// back (rollBackCapPrompt) follows it, then release holds; this selected rollback runs the cap
-// prompt's and not the release holds', which deletes only its version row. No outbox, plan,
+// rollBackClaimLaunchFailureTimes runs the way back in the header of the migration whose name
+// ends _claim_launch_failure_times.up.sql after rollBackClaimTokens and before the starting
+// time's way back (docs/kubernetes.md,
+// docs/rollbacks/20261205212853_claim_launch_failure_times.md). It takes readmission off queued
+// supervise rows and paced_due, paced_passed_by, paced_left_ahead and paced_late off queued notices;
+// drops claims.launch_failure_times, claims.readmissions, issues.readmitted_generation,
+// issues.readmitted_seq, issues.children_wait_readmission, plan_tasks.children_wait_readmission
+// and plan_tasks.start_readmission; and deletes its version row, so the roll forward adds the
+// columns again. It touches nothing any way back after it reads.
+func (r *stepRecordsRig) rollBackClaimLaunchFailureTimes() {
+	r.t.Helper()
+	r.exec(r.wayBackEnding("_claim_launch_failure_times.up.sql"))
+}
+
+// rollBackReleaseCyberPolicyHolds runs the way back in the header of the migration whose name
+// ends _release_cyber_policy_holds.up.sql after rollBackCapPrompt and before the stacked merge
+// snapshots' way back (docs/kubernetes.md,
+// docs/rollbacks/20261205174728_release_cyber_policy_holds.md). It deletes only its version row,
+// so the roll forward runs it again.
+func (r *stepRecordsRig) rollBackReleaseCyberPolicyHolds() {
+	r.t.Helper()
+	r.exec(r.wayBackEnding("_release_cyber_policy_holds.up.sql"))
+}
+
+// rollBackClaimStartingSince runs main's starting-time way back after
+// rollBackClaimLaunchFailureTimes. It drops claims.starting_since and removes its version row.
+// The cap-prompt way back (rollBackCapPrompt) follows it, then release holds. No outbox, plan,
 // phases or start-count row is changed.
 func (r *stepRecordsRig) rollBackClaimStartingSince() {
 	r.t.Helper()
@@ -515,8 +541,8 @@ func (r *stepRecordsRig) rollBackCapPrompt() {
 }
 
 // rollBackStackedSnapshotsAndTreeRun runs the stacked snapshot and tree-run ways back after the
-// selected newer-release rollbacks, the cap prompt's (rollBackCapPrompt) last of them. The
-// snapshots' rollback removes its version row; tree run also restores design_news_current,
+// selected newer-release rollbacks, the release holds' (rollBackReleaseCyberPolicyHolds) last of
+// them. The snapshots' rollback removes its version row; tree run also restores design_news_current,
 // design_news_credits, design_news_openings and step_run_witness to the earlier definitions. Thus
 // the step-record rollback reads its own release's witness. Both version rows are removed for the
 // roll forward.
@@ -601,7 +627,8 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // the plan's tables and columns, so the roll forward creates them again empty. The way back of the
 // key of a phases row by its step runs before it (rollBackStepKey,
 // docs/rollbacks/20261203085337_phase_step_key.md), since this one drops step_task and step_place,
-// and that key with them. Newer selected ways back have already run. This helper first undoes
+// and that key with them. Newer selected ways back have already run, including the claim launch
+// failure times', starting time's, cap prompt's and release holds'. This helper first undoes
 // outbox kinds, replacing its foreign key with the kind check before task copies rewrites that
 // check. Then it undoes task copies, plan step agent names, earlier givers and the plan itself.
 // Each version row is removed so the reboot recreates the columns, tables and outbox foreign key.

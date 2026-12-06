@@ -205,7 +205,7 @@ func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if _, err := r.engine.StartPromotedWorker(fctx, tx, scope, claim.RoleTester, false); err != nil {
+		if _, err := r.engine.StartPromotedWorker(fctx, tx, scope, claim.RoleTester, false, nil); err != nil {
 			return err
 		}
 		return r.engine.SettleFact(fctx, tx)
