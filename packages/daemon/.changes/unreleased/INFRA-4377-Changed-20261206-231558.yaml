@@ -1,0 +1,29 @@
+kind: Changed
+body: |-
+    The texts an agent and an operator read say what a second agent of a role does. A worker's
+    prompt says that its task names the report of every earlier step, its own agent's earlier
+    step included; that a completion of a step another agent of its role works is refused
+    `HANDOFF_NOT_THE_STEPS_WORKER`; that each agent, two agents of one role included, answers an
+    update round for itself; and that the agent of another step is reached on its own claim
+    token, which `dispatch steps` names, never a topic built from its role; the architect's prompt
+    says the same of the agents of its issue, and that every agent an update round asks answers it.
+    The `Legion addressing` line of every launch says the same in place of "your topic with the
+    trailing `-<role>` replaced". The reviewer's prompt says that `Last reviewed commit` is the newest of its own
+    deciding reviews over its own steps, that another reviewer agent's review never sets it, so a
+    second reviewer agent's first round names `none`, and that only the agent of the reviewer
+    step the task stands at is told of a merge forward; the reviewer tells the implementer agent
+    whose step runs next which threads it accepted. The notes of an agent the memory guard or the
+    pod's kernel stopped say that the processes of that agent's slot ended and those of every
+    other agent, another agent of its role included, go on, and that the exit counts as a failed
+    launch of its own claim. `docs/kubernetes.md` and the troubleshooting page say the same, add
+    `HANDOFF_NOT_THE_STEPS_WORKER`, and say that a `pod-wait-held` notice can name a numbered slot
+    such as `implementer-2`. The late-round notice of an update round, the workspace-taken notice,
+    the message on a pod that went before its round was over, the `pod-wait-held` notice of a pod a
+    held suspension keeps, and the log lines of an update round name each agent by the slot of its
+    claim (`implementer`, `implementer-2`) where they named its role, which named two agents of one
+    role alike, and call the claims they list agents; that `pod-wait-held` notice names each start
+    that waits by its slot and says the pod was made without a slot for it, where it said the pod
+    was made before the deployment defined its role.
+time: 2026-12-06T23:15:58Z
+custom:
+    Issue: INFRA-4377

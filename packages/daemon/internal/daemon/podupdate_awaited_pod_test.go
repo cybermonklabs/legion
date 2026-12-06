@@ -780,16 +780,16 @@ func TestPodUpdateReadsThroughTheLauncherForAClaimWhoseLaunchWaitsOnThePod(t *te
 }
 
 // toldTakenRoles is the sentence of the issue's architect's workspace-taken notice that names the
-// roles whose work a replacement may have taken (workspaceTakenMessage, R7 of #5285): the claims
+// agents whose work a replacement may have taken (workspaceTakenMessage, R7 of #5285): the claims
 // no role was asked to push for (notAskedToPush), of a replacement through a process, or the
 // members that had not answered (lostClaims), of any other replacement.
-const toldTakenRoles = "These roles had not answered the round, and no process of these roles ran in the pod: "
+const toldTakenRoles = "These agents had not answered the round, and no process of these agents ran in the pod: "
 
 // wantToldTaken holds the rig to the one workspace-taken notice that a replacement over a read
 // that found work or failed queues for the issue's architect (roundReplaced, finishReplacement),
-// naming named, each a role with its state, in that order, under toldTakenRoles, or naming no role
-// where named is empty; and to no message on the issue, since the architect is the one told what a
-// replacement took. It answers the notice.
+// naming named, each an agent by its slot with its state, in that order, under toldTakenRoles, or
+// naming no agent where named is empty; and to no message on the issue, since the architect is the
+// one told what a replacement took. It answers the notice.
 func wantToldTaken(t *testing.T, rig *podUpdateRig, named ...string) string {
 	t.Helper()
 	if messages := rig.messages(); len(messages) != 0 {

@@ -34,7 +34,7 @@ send the command and its output to the architect's topic on your `Legion address
 ## Steps
 
 1. **Read the evidence**: the issue, the results recorded against its checks (`dispatch results --issue <issue>`), the pull request, and the thread of each plan task in `plan.md`.
-   Also read the tester's handoff (`dispatch handoff-read --issue <issue> --phase test`) where it has a tester step.
+   Read each tester step's handoff (`dispatch handoff-read --issue <issue> --phase test`, `--version <v>` for an earlier step).
    Read the GitHub review of the last worker step's head where it has a reviewer step.
    A pass must stand at the last worker step's head for every `before_merge` check, and the body's `Checks` block carries each.
 

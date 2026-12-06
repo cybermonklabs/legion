@@ -689,8 +689,13 @@ Legion uses GitHub's own review mechanisms rather than labels:
   are read at the phase they stand at (`record.StandsAt`), and a stopped task with plan rows
   refuses the report of the step its stop ended (`TASK_STOPPED`).
   `HANDOFF_STALE_ENTRY` comes once the issue has handed that role the phase again, and only
-  while the issue stands in that phase. A completion of another entry than the role's phases row
-  names, from a role whose phase the issue is no longer in, is answered
+  while the issue stands in that phase. It also comes for a late completion of another step of
+  the same agent, as of a role at two steps of one key: that entry is at or below the highest
+  entry the agent's other rows hold (`record.OtherStepsEntry`). A late completion of a step that
+  another agent of the role ran, such as the first implementer while `implementer-2` works the
+  step the task stands at, is refused `HANDOFF_NOT_THE_STEPS_WORKER`, since only the claim of the
+  agent of that step reports it. A completion of another entry than the phases row of the role's
+  step names, from a role whose phase the issue is no longer in, is answered
   `HANDOFF_NOT_CURRENT_PHASE` as well, before anything is recorded: the task of that entry was
   queued for the phase the issue has left, so the daemon drops it unsent and owes the claim none.
   One completion behind its entry goes on all the same: a verdict on the head the record holds,

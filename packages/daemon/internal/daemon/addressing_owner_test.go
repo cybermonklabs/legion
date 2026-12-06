@@ -84,7 +84,8 @@ func TestTheAddressingNamesTheIssuesOwnArchitect(t *testing.T) {
 	// The whole sentence a child's planner is told, so nothing but the architect it names moved.
 	want := "Legion addressing: your role topic is `" + notify.RoleTopicPrefix + string(mustClaimToken(t, child, claim.RolePlanner)) + "`" + owns(child) +
 		"the project's controller is `" + notify.RoleTopicPrefix + string(claim.ControllerToken("legion")) + "`; " +
-		"a sibling role on your issue is your topic with the trailing `-<role>` replaced."
+		"the agent of another step on your issue is reached on `" + notify.RoleTopicPrefix + "` followed by its own claim token, " +
+		"which `dispatch steps --issue " + child + "` names, and never on a token built from its role."
 	if got := addressing(child, claim.RolePlanner); got != want {
 		t.Errorf("the child's planner, while the child's architect works, is told %q; want %q", got, want)
 	}

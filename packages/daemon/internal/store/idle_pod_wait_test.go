@@ -74,7 +74,7 @@ func TestTheIdleViewCountsAStartThatWaitsForItsPodAsNoDelivery(t *testing.T) {
 	if view.Waiting {
 		t.Errorf("the view reads a delivery waiting, want none: the one start waits for its pod")
 	}
-	if !slices.Equal(view.StartsWaitingForPod, []claim.Role{"checker"}) {
+	if !slices.Equal(view.StartsWaitingForPod, []pods.PodWait{{Role: "checker", Slot: "checker"}}) {
 		t.Errorf("the view's starts waiting for the pod = %v, want [checker]", view.StartsWaitingForPod)
 	}
 
@@ -83,7 +83,7 @@ func TestTheIdleViewCountsAStartThatWaitsForItsPodAsNoDelivery(t *testing.T) {
 	if !view.Waiting {
 		t.Errorf("the view reads no delivery waiting, want the tester's start, whose try recorded no wait for the pod")
 	}
-	if !slices.Equal(view.StartsWaitingForPod, []claim.Role{"checker"}) {
+	if !slices.Equal(view.StartsWaitingForPod, []pods.PodWait{{Role: "checker", Slot: "checker"}}) {
 		t.Errorf("the view's starts waiting for the pod = %v, want [checker]: the tester's last error is no wait", view.StartsWaitingForPod)
 	}
 }

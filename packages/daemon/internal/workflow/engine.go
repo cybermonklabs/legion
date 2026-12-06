@@ -2534,20 +2534,22 @@ const (
 // stopped by the pod's kernel (shimwire.MemoryKillCauseKernelProtected): the role-init, the shim,
 // the agent and the helpers the launcher's classifier protects. The agent's end ends the shim's
 // (the shim returns the agent's exit), the shim's ends the role-init's, which ends every process
-// of the role with it, and the launcher reports that generation's exit. The daemon reads that as
-// the role's process gone, as it reads every exit a role's process makes on its own: it takes
-// back the task the turn was running, charges one launch failure, and relaunches the same
-// session, which is sent that task again, or fails the claim where the launch failures have
-// reached their limit (supervise's died, interrupted, relaunchAfterFailure), what
-// memoryKillRelaunch says. A helper of the agent's may end alone, which is why the note says what
-// follows only of the agent.
+// of the agent's slot with it, and the launcher reports that generation's exit. Each agent runs in
+// a slot of its own, so the processes of another agent, another agent of the same role among
+// them, go on. The daemon reads that as the agent's process gone, as it reads every exit an
+// agent's process makes on its own: it takes back the task the turn was running, charges one
+// launch failure to the agent's claim, and relaunches the same session, which is sent that task
+// again, or fails the claim where the launch failures have reached their limit (supervise's died,
+// interrupted, relaunchAfterFailure), what memoryKillRelaunch says. A helper of the agent's may
+// end alone, which is why the note says what follows only of the agent.
 const kernelProtectedKillEnd = "It was one of the processes that run your session, not a command you ran. " +
-	"If it was your agent, your turn ended with it, and so did every other process of your role. " + memoryKillRelaunch
+	"If it was your agent, your turn ended with it, and so did every other process of your agent. " +
+	"The processes of each other agent go on, another agent of your role included. " + memoryKillRelaunch
 
 // memoryKillRelaunch is what a role reads of what follows the end of its agent's process, which
 // ends its generation: one account, so every note of such an end says the same.
 const memoryKillRelaunch = "The daemon then starts the same session again and sends again any task that the turn was running. " +
-	"It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. "
+	"It counts each such exit of your agent's process as a failed launch of your claim, and at the limit of failed launches it fails your claim instead. "
 
 // guardAgentKillNote is what a role reads when a gVisor issue pod's memory guard stopped its own
 // agent, the Oh My Pi process its shim started (shimwire.MemoryKillCauseGuardAgent): that the
@@ -2556,15 +2558,17 @@ const memoryKillRelaunch = "The daemon then starts the same session again and se
 // commands it may end held less than its floor and where the wait after a kill passed with the
 // reading not fallen while the commands held more: the pod stayed near its limit, the agent had
 // grown by the floor or more since the pod's stay near the limit began, and ending the role's
-// commands would not have freed that memory; that the turn and every process of the role ended
-// with it, since the agent's end ends the generation; what follows (memoryKillRelaunch); and where
-// heavy work runs instead. It never says the session goes on.
+// commands would not have freed that memory; that the turn and every process of the agent's slot
+// ended with it, since the agent's end ends the generation, and that each other agent's processes
+// go on; what follows (memoryKillRelaunch); and where heavy work runs instead. It never says the
+// session goes on.
 func guardAgentKillNote(report shimwire.LauncherMemoryKill) string {
 	return "The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: " +
 		memoryGuardHeldSentence(report) +
 		"Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, " +
 		"and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. " +
-		"Your turn ended with your agent, and so did every other process of your role. " + memoryKillRelaunch + memoryKillHeavyWork
+		"Your turn ended with your agent, and so did every other process of your agent. " +
+		"The processes of each other agent go on, another agent of your role included. " + memoryKillRelaunch + memoryKillHeavyWork
 }
 
 // memoryGuardNote is what a role reads when the memory guard ended one of its processes: which

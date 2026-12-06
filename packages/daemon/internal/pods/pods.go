@@ -199,6 +199,14 @@ func (c IdleClaim) SuspensionHolds() bool {
 	return c.State == supervise.StateSuspended && c.SuspendedBy.Holds()
 }
 
+// PodWait is a start that waits for the issue's pod (IdleView.StartsWaitingForPod): the role of
+// its step, and the slot of the claim it acts on (claim.Token.SlotName), which tells two agents of
+// one role apart.
+type PodWait struct {
+	Role claim.Role
+	Slot claim.Agent
+}
+
 // IdleRoot is the tree root of the issue the idle rule is deciding, read with it.
 type IdleRoot struct {
 	Phase       phase.Phase
@@ -423,11 +431,13 @@ type IdleView struct {
 	// either: the pod cannot run it, so it is counted in StartsWaitingForPod instead. The rule
 	// reads only whether there is one, so the store reads only that.
 	Waiting bool
-	// StartsWaitingForPod are the roles, distinct and in the order their rows were queued, whose
-	// start waits for the issue's pod, built before the deployment defined them or, for a start on
-	// a task's own branch, by a daemon whose shim cannot adopt that branch (an outbox start row
-	// StartWaitsForPodSQL holds): only the pod's update round or its release lets them start.
-	StartsWaitingForPod []claim.Role
+	// StartsWaitingForPod are the starts, one for each slot and in the order their rows were
+	// queued, that wait for the issue's pod, built without the slot of the start's claim or before
+	// the deployment defined the role of its step or, for a start on a task's own branch, by a
+	// daemon whose shim cannot adopt that branch (an outbox start row StartWaitsForPodSQL holds):
+	// only the pod's update round or its release lets them start. Two agents of one role, such as
+	// `implementer` and `implementer-2`, are two starts.
+	StartsWaitingForPod []PodWait
 	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
 	HeldFor string
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
