@@ -638,7 +638,8 @@ export function pictureReference(attrs: {
   return { caption: alt === "" ? (named?.slug ?? "") : alt, named, route, source };
 }
 
-/** Draws a pending picture's caption without loading an image. */
+/** Draws a pending picture as the visible words "Uploading <caption>…", named
+ *  "Uploading <caption>", without loading an image. */
 export function pendingPictureSpec(attrs: {
   readonly alt?: unknown;
   readonly src?: unknown;
@@ -649,7 +650,7 @@ export function pendingPictureSpec(attrs: {
   return [
     "span",
     { "data-dispatch-pending-picture": "", role: "img", "aria-label": `Uploading ${caption}` },
-    caption,
+    `Uploading ${caption}…`,
   ];
 }
 
