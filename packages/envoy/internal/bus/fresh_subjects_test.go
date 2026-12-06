@@ -2,7 +2,9 @@ package bus
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,7 +12,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // freshSubjectsClient creates ENVOY_NOTIFICATIONS with this build's subjects, as a deployment of
@@ -447,6 +451,139 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 	case <-time.After(2 * firstStreamSubjectsRead):
 		t.Fatalf("the judgement of %s did not end within twice the read's own bound of %s", uncaptured, firstStreamSubjectsRead)
 	}
+}
+
+// A read of the deployed stream's subjects that a judgement starts while nats.go holds its
+// connection lock, as a reconnect's handshake holds it, waits for the lock before its bound
+// starts, so it lands once the lock is let go, and a publish's transport that joined it takes
+// JetStream on what it read (startRereadLocked, rereadForTransport). The client holds the subjects
+// it read at connect; a newer build adds notifications.x.>; the row holds the lock (HoldWriteLock)
+// and a fresh judgement (SubjectsAsk.Uncaptured) of a topic only that subject captures starts a
+// read. Once the read has outlasted firstStreamSubjectsRead, two publishes' transports
+// (PublishTakesJetStream) join it, each parked in the join's wait (parkedInJoin). The first one's
+// context ends while the lock is held: it answers core NATS, on the subjects the client holds, and
+// the read is still in flight with nothing sent. The row then lets the lock go: the second answers
+// JetStream, the client keeps that same read, by its number, with notifications.x.> in it, no
+// read has started since, the server took one STREAM.INFO in all (streamInfoReads), and the
+// judgement answers the topic captured.
+//
+// The control: with the status read removed from startRereadLocked's goroutine, the read arms its
+// bound before its request waits for the lock, spends it there and fails once the lock is let go,
+// so the second transport answers core NATS and the row fails.
+func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t *testing.T) {
+	// Not parallel: the read the publishes join must be answered within firstStreamSubjectsRead
+	// (2 s) on the wall clock once the row lets nats.go's connection lock go.
+	const topic = newerTopic
+	requireOnlyNewerCaptures(t)
+	uri := testnats.URL(t)
+	hold := testnats.StartHandshakeHold(t, uri)
+	client, js := freshSubjectsClientVia(t, uri, hold.URL())
+	reads := streamInfoReads(t, uri)
+	addNewerSubject(t, js)
+	atConnect := client.deployedSubjects.Load()
+	if atConnect == nil || slices.Contains(atConnect.subjects, newerSubject) || !client.UsesCoreTransport(topic) {
+		t.Fatalf("the client holds %+v and judges %s core %t; the row needs the subjects it read at its connect, without notifications.x.>",
+			atConnect, topic, client.UsesCoreTransport(topic))
+	}
+	if n := reads(); n != 0 {
+		t.Fatalf("the stream's subjects were read %d times since the newer build added notifications.x.>; the row needs none before the hold", n)
+	}
+	conn := client.ConnectedConn()
+	if conn == nil {
+		t.Fatal("the client is not connected")
+	}
+	type reread struct {
+		reading chan struct{}
+		seq     uint64
+		started time.Time
+	}
+	inFlight := func() reread {
+		client.subjectsRereadMu.Lock()
+		defer client.subjectsRereadMu.Unlock()
+		return reread{reading: client.subjectsRereading, seq: client.subjectsRereadSeq, started: client.subjectsRereadStarted}
+	}
+
+	release := hold.HoldWriteLock(t, conn)
+	if t.Failed() {
+		return
+	}
+	ctx := testwait.Context(t)
+	judged := make(chan bool, 1)
+	go func() { judged <- client.AskDeployedSubjects().Uncaptured(ctx, topic) }()
+	held := testwait.Until(t, "the judgement's read of the stream's subjects to start", func() (reread, bool) {
+		read := inFlight()
+		return read, read.reading != nil
+	})
+	testwait.Until(t, "the read to outlast firstStreamSubjectsRead, past which a publish's transport joins it", func() (time.Duration, bool) {
+		age := time.Since(held.started)
+		return age, age >= firstStreamSubjectsRead
+	})
+	ending, end := context.WithCancel(ctx)
+	defer end()
+	ended := parkedInJoin(t, "the transport of the publish whose context ends", func() bool { return client.PublishTakesJetStream(ending, topic) })
+	bounded, cancel := context.WithTimeout(ctx, publishBound)
+	defer cancel()
+	joined := parkedInJoin(t, "the transport of the publish that waits", func() bool { return client.PublishTakesJetStream(bounded, topic) })
+
+	end()
+	if testwait.Receive(t, "the transport of the publish whose context ended while the lock was held", ended) {
+		t.Fatalf("the publish's transport whose context ended while nats.go's connection lock was held answered JetStream for %s; the read it joined had not landed", topic)
+	}
+	testnats.RequireLockHeld(t, conn)
+	if now := inFlight(); now.reading != held.reading {
+		t.Fatalf("the read numbered %d ended while nats.go's connection lock was held; the row needs it in flight until the lock is let go", held.seq)
+	}
+	if n := reads(); n != 0 {
+		t.Fatalf("the stream's subjects were read %d times while nats.go's connection lock was held, want none: the read's request waits for the lock", n)
+	}
+
+	release()
+	if !testwait.Receive(t, "the transport of the publish that joined the read, once the lock was let go", joined) {
+		kept := client.deployedSubjects.Load()
+		t.Fatalf("the publish's transport that joined the read begun under nats.go's connection lock answered core NATS for %s once the lock was let go (its context: %v); the client keeps %v (read %d), the joined read is %d",
+			topic, bounded.Err(), kept.subjects, kept.seq, held.seq)
+	}
+	kept := client.deployedSubjects.Load()
+	if kept.seq != held.seq || !slices.Contains(kept.subjects, newerSubject) {
+		t.Fatalf("the client keeps %v (read %d), want the joined read %d with notifications.x.>", kept.subjects, kept.seq, held.seq)
+	}
+	if last := client.subjectsReadSeq.Load(); last != held.seq {
+		t.Fatalf("the client numbered read %d after the joined read %d; the row needs the joined read alone", last, held.seq)
+	}
+	if n := reads(); n != 1 {
+		t.Fatalf("the stream's subjects were read %d times for the joined read, want 1", n)
+	}
+	if testwait.Receive(t, "the judgement that started the read", judged) {
+		t.Fatalf("the judgement of %s answered uncaptured once the read with notifications.x.> landed", topic)
+	}
+}
+
+// parkedInJoin runs judge, a publish's transport (PublishTakesJetStream), on a goroutine of its
+// own, waits until that goroutine waits in rereadForTransport's one select, for the read it joined
+// or its context, and returns the channel judge's answer comes on. A judge that answers first
+// fails the row, naming what, since it joined no read.
+func parkedInJoin(t *testing.T, what string, judge func() bool) <-chan bool {
+	t.Helper()
+	ids, answer := make(chan uint64, 1), make(chan bool, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		answer <- judge()
+	}()
+	header := fmt.Sprintf("goroutine %d [", testwait.Receive(t, what+" to start", ids))
+	testwait.Until(t, what+" to wait in rereadForTransport for the read it joined", func() (string, bool) {
+		select {
+		case got := <-answer:
+			t.Fatalf("%s answered %t before it waited for the read in flight", what, got)
+		default:
+		}
+		for _, trace := range goroutinetest.Traces() {
+			if strings.HasPrefix(trace, header) {
+				return trace, strings.HasPrefix(trace, header+"select") && strings.Contains(trace, ".(*Client).rereadForTransport(")
+			}
+		}
+		return "no trace of its goroutine", false
+	})
+	return answer
 }
 
 // An ensure keeps the subjects as it leaves them over a read of them that started inside it and

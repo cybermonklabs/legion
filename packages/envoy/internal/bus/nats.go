@@ -3209,13 +3209,23 @@ func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsR
 
 // startRereadLocked starts a judgement's read of the deployed subjects on conn, within
 // firstStreamSubjectsRead, and returns the channel its end closes and its number, taken here,
-// before its request is sent. The caller holds subjectsRereadMu and has found no such read in
-// flight.
+// before its request is sent, as is the moment it started (subjectsRereadStarted), which a
+// publish's transport reads to decide whether to join it (rereadForTransport). The read runs on a
+// goroutine of its own that first reads conn's status, which waits for nats.go's connection lock:
+// nats.go arms the read's bound before its request waits for that lock, so a read begun while a
+// reconnect's handshake holds the lock would spend its whole bound there and fail once the lock
+// was let go. The status read waits out only a hold already in progress: a reconnect that begins
+// after it can still interrupt the request, which then fails as any read does. Neither the
+// caller's goroutine nor subjectsRereadMu waits for the lock. The caller holds subjectsRereadMu
+// and has found no such read in flight.
 func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 	reading := make(chan struct{})
 	seq := c.subjectsReadSeq.Add(1)
 	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, time.Now()
 	go func() {
+		// Wait out a hold of nats.go's connection lock in progress, so the read's bound starts
+		// only once its request can go out.
+		conn.Status()
 		c.readDeployedSubjectsAs(context.Background(), conn, firstStreamSubjectsRead, seq)
 		c.subjectsRereadMu.Lock()
 		c.subjectsRereading = nil
