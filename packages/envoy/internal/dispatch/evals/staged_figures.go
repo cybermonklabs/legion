@@ -20,10 +20,11 @@ import (
 // moved day (stagedSkipped), and a read's overlay of either layer (commitStaging, flipStaging)
 // each build their SQL from the parts below, so a read lays a staged figure over a stored one
 // everywhere the writer that moves it into the stored figures writes it, and nowhere else. The
-// read of a flip's staged day rows tests a moved day in a form equivalent to movedDays.folds
-// (flipDayUnmoved, flipMovedDays): one hash lookup of each staged row in the moved days of the
-// read's window, which its statement reads once, in place of a probe of each key its project
-// reads.
+// read of a flip's staged day rows tests a moved day in a form equivalent to movedDays.folds,
+// built from the same parts (movedDays.windowDays, movedDays.unmovedInWindow): a lookup of each
+// staged row in the moved days of the read's window, which its statement reads once and Postgres
+// hashes where the planner estimates they fit in hash_mem, in place of a probe of each key its
+// project reads.
 
 // stagedKind is one of the two kinds of staged figures (range figures and day figures): its names
 // in batch logs and errors, its stored and staged tables, the columns of its key past project_key
@@ -167,7 +168,7 @@ func (m movedDays) probe(extra string) string {
 // folds is the condition that a day staged figure s of kind k folds holds a day row a statement
 // moved since the rebuild began building, under any key its project reads and that key's own
 // spelling of s's eval id (evalIDAs). A read of a flip's staged day rows tests the same condition
-// in an equivalent form of its own (flipDayUnmoved).
+// in an equivalent form of its own (unmovedInWindow, over windowDays).
 func (m movedDays) folds(k stagedKind) string {
 	return m.probe(fmt.Sprintf("\n\t\t\t\t\tand m.eval_id = %s and m.day >= %s and m.day < %s", evalIDAs("o.owner", "s.eval_id", "s.project_key"), k.fromDay, k.toDay))
 }
@@ -181,12 +182,66 @@ func (m *movedDays) unmoved(k stagedKind) string {
 	return "\n\t\t\tand not " + m.folds(k)
 }
 
+// windowDays is the CTE (moved_days) of the days a statement moved since a batched flip's rebuild
+// began building that a statement of the flip's staged day rows reads once, of the stagings and
+// the window its own expressions name: of each project (projects, a text[] expression) with its
+// staging (stagings, a bigint[] expression in the order of projects), under each key the project
+// reads (owners, flipOwners), each eval and day of the window (from, to exclusive, date
+// expressions) that eval_rebuild_moved holds of the staging's rebuild and that key, of an eval id
+// that starts with the key, as the project's key, the rest of the eval id past the key (suffix,
+// evalIDSuffix) and the day. A lateral subquery reads each owner's rows by the leading columns of
+// eval_rebuild_moved's primary key (rebuild_id, project_key), so each owner's moved days are one
+// range of it. unmovedInWindow tests a staged row against it. The receiver is the probe form the
+// two stand in for (flipMoved, whose rebuild and owners are each staged row's own); they read the
+// rebuild and the owners from the statement's stagings instead, and none of its fields.
+func (movedDays) windowDays(projects, stagings, from, to string) string {
+	return fmt.Sprintf(`moved_days as materialized (select o.project_key, %s as suffix, m.day
+			from unnest(%s::text[], %s::bigint[]) as staging(project, id)
+			join owners o on o.project_key = staging.project
+			cross join lateral (select m.eval_id, m.day from eval_rebuild_moved m
+				where m.rebuild_id = staging.id and m.project_key = o.owner and m.day >= %s::date and m.day < %s::date) m
+			where starts_with(m.eval_id, o.owner))`, evalIDSuffix("m.eval_id", "o.owner"), projects, stagings, from, to)
+}
+
+// unmovedInWindow is the condition that leaves out of a statement's staged rows of kind k each
+// staged figure s that folds a moved day, tested as a lookup of s's project key, the rest of its
+// eval id past that key (evalIDSuffix) and its day (k.fromDay) in moved_days (windowDays): the
+// condition the receiver's unmoved(k) states (flipMoved, whose rebuild and owners are each staged
+// row's own). The two are equivalent where the statement joins each staged row s to its
+// project's staging (s.rebuild_id = staging.id and s.project_key = staging.project, over the
+// projects and stagings windowDays reads) and reads s's day in windowDays' window.
+// ReadStoredFiguresIn names each project once, so a staged row s of project P is joined to P's
+// staging id alone, s.rebuild_id, the one moved_days reads under P's owners. On dates,
+// `m.day >= k.fromDay and m.day < k.toDay` (movedDays.folds) is `m.day = k.fromDay` where k's span
+// is the one day k.fromDay, as stagedDays' is (s.day, s.day + 1), and that day lies in the window,
+// as s.day does; unmovedInWindow panics on a kind of any other span, which an equality lookup does
+// not test. The match of the eval id (evalIDAs), `m.eval_id = o.owner || substr(s.eval_id,
+// length(s.project_key) + 1)`, holds exactly where m.eval_id starts with o.owner and the rest of
+// it equals the rest of s.eval_id past its project key. Every column on both sides is not null
+// (primary-key columns, and keys owners filters to the projects read), so the `not in` meets no
+// null and holds exactly where no row of moved_days equals s's. Where the planner estimates
+// moved_days fits in hash_mem, Postgres hashes the uncorrelated `not in` (a hashed SubPlan): one
+// hash probe a staged row, where movedDays.probe reads each owner of s's project for each row;
+// where it estimates moved_days does not fit, it reads moved_days again for each staged row. The
+// read of a flip's staged day rows takes this form where the writers keep movedDays.folds: it
+// lays thousands of day rows at once, and in the probe form the probe of each owner for each row
+// is most of its database time. Its range rows keep the probe (flipMoved, rangesLaid), since a
+// range folds a span of days, which an equality lookup does not test.
+func (movedDays) unmovedInWindow(k stagedKind) string {
+	if k.toDay != k.fromDay+" + 1" {
+		panic("evals: a lookup in the moved days of a window tests one day of a staged figure, and the " +
+			k.what + " fold the days from " + k.fromDay + " to " + k.toDay)
+	}
+	return fmt.Sprintf("\n\t\t\tand (s.project_key, %s, %s) not in (select project_key, suffix, day from moved_days)",
+		evalIDSuffix("s.eval_id", "s.project_key"), k.fromDay)
+}
+
 // stagedLaid is a read's condition that staged row s of kind k lies over the stored figure of its
 // key: where a write of s would write it now (stagedKind.applies) and, where moved is non-nil,
 // where no day s folds was moved since its rebuild began building (movedDays.unmoved). It names
 // the stored rows in subqueries of its own alone, so the read's other conditions, which name s's
 // columns unqualified, read no other table's. A read of a flip's staged day rows joins
-// stagedKind.applies with a moved-day test of its own instead (flipDayUnmoved).
+// stagedKind.applies with the moved-day test of its own form instead (movedDays.unmovedInWindow).
 func stagedLaid(k stagedKind, moved *movedDays) string {
 	return "\n\t\t\tand " + k.applies() + moved.unmoved(k)
 }

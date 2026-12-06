@@ -184,10 +184,19 @@ func asReader(owner, project, evalID string) string {
 }
 
 // evalIDAs is asReader's rule in SQL: the eval id evalID, of the key of, under key, the same slug
-// (key || substr(evalID, length(of) + 1)), each argument an expression of the statement: an owner
-// key's eval id as a project reads it, or a project's eval id as an owner key stores it.
+// (key || substr(evalID, length(of) + 1), the rest past key being evalIDSuffix), each argument an
+// expression of the statement: an owner key's eval id as a project reads it, or a project's eval
+// id as an owner key stores it.
 func evalIDAs(key, evalID, of string) string {
-	return key + ` || substr(` + evalID + `, length(` + of + `) + 1)`
+	return key + ` || ` + evalIDSuffix(evalID, of)
+}
+
+// evalIDSuffix is the rest of the eval id evalID past the key of, its '/' and slug
+// (substr(evalID, length(of) + 1)), each argument an expression of the statement: the part
+// evalIDAs puts under another key, and what a lookup that matches eval ids across keys compares
+// (movedDays.windowDays, movedDays.unmovedInWindow).
+func evalIDSuffix(evalID, of string) string {
+	return `substr(` + evalID + `, length(` + of + `) + 1)`
 }
 
 // viaAsRead is via, the via_repository column of a day row of the owner o of eval_project_owners

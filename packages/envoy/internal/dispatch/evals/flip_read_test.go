@@ -247,8 +247,9 @@ func TestAFoldKeyReleaseKeepsEveryFirstPaintInOneState(t *testing.T) {
 //     stored figure, as a write whose fold answers the figures the rebuild staged against leaves
 //     them: each states the fold of the day rows that stand, the write's row among them, at once,
 //     since no staged figure that folds a day a statement moved since the rebuild began lies over
-//     the stored ones (flipMoved), which stand as the fold of those rows; and the same once the
-//     figures' read of the write's change (figureChanges) has read it;
+//     the stored ones (flipMoved.unmovedInWindow for the day rows, flipMoved for the range rows),
+//     which stand as the fold of those rows; and the same once the figures' read of the write's
+//     change (figureChanges) has read it;
 //   - and the same through each first-paint batch (the own cut's folded from its rows at its new
 //     generation, the others applied) and each later batch of every marked cut (applyAllStaged),
 //     after which every stored figure is the fold of the rows that stand (expectTruth) and the

@@ -324,59 +324,27 @@ const flipOwners = `owners as materialized (select o.project_key, o.owner from e
 
 // flipMoved is the moved-day lookup a read of a batched flip's staged range figures runs against
 // owners (flipOwners): each staged figure s names its own rebuild_id and project_key. A read of
-// the flip's staged day figures tests the same condition in a form of its own (flipDayUnmoved).
+// the flip's staged day figures tests the same condition in the form that reads the moved days of
+// its window once (flipMoved.windowDays, flipMoved.unmovedInWindow).
 var flipMoved = movedDays{rebuild: "s.rebuild_id", ownerWhere: " where o.project_key = s.project_key"}
-
-// flipMovedDays is the CTE (moved_days) of the days a statement moved since a batched flip's
-// rebuild began building that the statement of a read's staged day rows of the flip
-// (readStagedPaints) reads once, in that statement's own parameters: of each project it reads
-// ($1) with the project's staging ($2), under each key the project reads (owners), each eval and
-// day of the window ($4, $5) that eval_rebuild_moved holds of the staging's rebuild and that key,
-// of an eval id that starts with the key, as the project's key, the rest of the eval id past the
-// key (suffix) and the day. A lateral subquery reads each owner's rows by the leading columns of
-// eval_rebuild_moved's primary key (rebuild_id, project_key), so each owner's moved days are one
-// range of it.
-const flipMovedDays = `moved_days as materialized (select o.project_key, substr(m.eval_id, length(o.owner) + 1) as suffix, m.day
-			from unnest($1::text[], $2::bigint[]) as staging(project, id)
-			join owners o on o.project_key = staging.project
-			cross join lateral (select m.eval_id, m.day from eval_rebuild_moved m
-				where m.rebuild_id = staging.id and m.project_key = o.owner and m.day >= $4::date and m.day < $5::date) m
-			where starts_with(m.eval_id, o.owner))`
-
-// flipDayUnmoved is the condition that leaves out of a read of a batched flip's staged day rows
-// each staged figure s that folds a moved day: the condition flipMoved.unmoved(stagedDays) states,
-// tested as a lookup of s's project key, the rest of its eval id past that key and its day in
-// moved_days (flipMovedDays). The two are equivalent. ReadStoredFiguresIn names each project once,
-// so a staged row s of project P is joined to P's staging id alone, s.rebuild_id, the one
-// moved_days reads under P's owners. On dates, `m.day >= s.day and m.day < s.day + 1`
-// (movedDays.folds) is `m.day = s.day`, which lies in the window, as s.day does. The match of the
-// eval id (evalIDAs), `m.eval_id = o.owner || substr(s.eval_id, length(s.project_key) + 1)`,
-// holds exactly where m.eval_id starts with o.owner and the rest of it equals the rest of
-// s.eval_id past its project key. Every column on both sides is not null (primary-key columns,
-// and keys owners filters to $1), so the `not in` meets no null and holds exactly where no row of
-// moved_days equals s's. Postgres plans an uncorrelated `not in` whose rows fit in work_mem as
-// one hashed SubPlan: one hash probe a staged row, where movedDays.probe reads each owner of s's
-// project for each row. The read takes this form where the writers keep movedDays.folds: it lays
-// thousands of day rows at once, and the probe of each owner for each row was most of its
-// database time. Its range rows keep flipMoved (rangesLaid), since a range folds a span of days,
-// which an equality lookup does not test.
-const flipDayUnmoved = "\n\t\t\tand (s.project_key, substr(s.eval_id, length(s.project_key) + 1), s.day) not in (select project_key, suffix, day from moved_days)"
 
 // flipStaging is the layer of a batched flip's staged figures of a cut whose mark names it
 // (flipLaid): each lies over the stored row of its key wherever the batch that applies it would
-// write it now (stagedLaid, stagedKind.applies, flipMoved, and flipDayUnmoved for the day rows),
-// and nowhere else. A stored figure that a write moved since it was staged, or made, stands as
-// that write left it, and so does one of a day a write moved, whose figures the figures' read of
-// the write's change folds from the rows that stand (leaveToRefolds leaves them to no apply). The
-// statement of its range rows reads owners before them (flipOwners), and that of its day rows
-// owners and moved_days (flipMovedDays).
+// write it now (stagedLaid, stagedKind.applies, flipMoved, and for the day rows
+// flipMoved.unmovedInWindow), and nowhere else. A stored figure that a write moved since it was
+// staged, or made, stands as that write left it, and so does one of a day a write moved, whose
+// figures the figures' read of the write's change folds from the rows that stand (leaveToRefolds
+// leaves them to no apply). The statement of its range rows reads owners before them
+// (flipOwners), and that of its day rows owners and moved_days (flipMoved.windowDays), of the
+// projects ($1), the stagings ($2) and the window ($4 to $5) that statement of readStagedPaints
+// names.
 var flipStaging = stagedLayer{
 	what:       "flipped figures",
 	of:         func(cut builtCut) *int64 { return cut.flip },
 	with:       "with " + flipOwners + "\n\t\t",
-	daysWith:   "with " + flipOwners + ",\n\t\t" + flipMovedDays + "\n\t\t",
+	daysWith:   "with " + flipOwners + ",\n\t\t" + flipMoved.windowDays("$1", "$2", "$4", "$5") + "\n\t\t",
 	rangesLaid: stagedLaid(stagedRanges, &flipMoved),
-	daysLaid:   "\n\t\t\tand " + stagedDays.applies() + flipDayUnmoved,
+	daysLaid:   "\n\t\t\tand " + stagedDays.applies() + flipMoved.unmovedInWindow(stagedDays),
 }
 
 // readStagedPaints reads, in q, layer's stagedPaints of the served evals evalIDs, the day rows of
