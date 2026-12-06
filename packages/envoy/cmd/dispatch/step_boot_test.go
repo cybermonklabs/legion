@@ -46,6 +46,7 @@ func holdServingRegistry(t *testing.T, db *store.Store) func() {
 }
 
 func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
@@ -182,6 +183,8 @@ func assertReleaseWritesUnchanged(t *testing.T, before, after releaseWrites) {
 }
 
 func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) {
+	// Not parallel: it holds a ten-second quiet window in which the waiting process must write
+	// nothing; load could slow its readiness polls so fewer of them fall inside the window.
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	env["DISPATCH_PARENT_STATUS_RULE"] = "on"
@@ -204,6 +207,8 @@ func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) 
 }
 
 func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
+	// Not parallel: it orders its counter read behind a ten-second sleep for the Dispatch backends'
+	// idle statistics flush, which load could delay past the read.
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	env["DISPATCH_PARENT_STATUS_RULE"] = "on"
@@ -225,6 +230,7 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 }
 
 func TestAStepOnServerWritesNoAssetBytes(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
@@ -250,6 +256,8 @@ func TestAStepOnServerWritesNoAssetBytes(t *testing.T) {
 }
 
 func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
+	// Not parallel: its migrate wait --timeout releaseTestTimeout must exit 0 within 1500 ms, a
+	// wall-clock bound load could make a correct product miss.
 	for _, mode := range []string{"unset", "off"} {
 		t.Run(mode, func(t *testing.T) {
 			db := storetest.Open(t)
@@ -285,6 +293,7 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 }
 
 func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
+	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-dispatch")
 	build, err := hashReleaseExecutable(binary)
 	if err != nil {
@@ -323,6 +332,7 @@ func requireDecisionsReceipts(t *testing.T, db *store.Store, builds ...string) {
 }
 
 func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	a := cmdtest.Build(t, "envoy-dispatch")

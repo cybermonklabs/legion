@@ -121,6 +121,7 @@ func stepPostgresProxy(t *testing.T, env map[string]string, blocked *atomic.Bool
 }
 
 func TestReadyzNamesTheDatabaseWhileItIsUnreachableAndRecovers(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
@@ -137,6 +138,7 @@ func TestReadyzNamesTheDatabaseWhileItIsUnreachableAndRecovers(t *testing.T) {
 }
 
 func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
@@ -149,6 +151,7 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 }
 
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
+	t.Parallel()
 	for _, pass := range []string{"document-search-fill", "issue-sessions-fill", "dashboard-assets"} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
@@ -166,6 +169,7 @@ func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 }
 
 func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	env["DISPATCH_PARENT_STATUS_RULE"] = "on"
@@ -182,6 +186,8 @@ func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 }
 
 func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
+	// Not parallel: its migrate wait --timeout releaseTestTimeout must exit 0 within 1500 ms, a
+	// wall-clock bound load could make a correct product miss.
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	seedLegacyBootReviews(t, db, 1)
@@ -205,6 +211,7 @@ func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 }
 
 func TestReadyzNamesTheDatabaseWhileItWaitsToRegister(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
@@ -224,6 +231,7 @@ func TestReadyzNamesTheDatabaseWhileItWaitsToRegister(t *testing.T) {
 }
 
 func TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseIsBack(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
@@ -392,6 +400,7 @@ func (l *postgresLink) restore() {
 }
 
 func TestReadyzNamesThisBuildsAssetsPrunedWhileItWaitsToRegister(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
@@ -412,6 +421,7 @@ func TestReadyzNamesThisBuildsAssetsPrunedWhileItWaitsToRegister(t *testing.T) {
 }
 
 func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
@@ -456,6 +466,7 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 }
 
 func TestAProcessRollsBackRegistrationWhenAnOlderPruneDeletesItsBuild(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
@@ -501,6 +512,9 @@ func TestAProcessRollsBackRegistrationWhenAnOlderPruneDeletesItsBuild(t *testing
 }
 
 func TestReadyzAnswersWithinASecondWhileTheFileStoreProbeIsHeld(t *testing.T) {
+	// Not parallel: it holds steps to wall-clock bounds load could break (the /healthz client's 5 s
+	// timeout around the held bucket's two-second file-store probe, and /readyz's one second while
+	// that probe is held).
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
@@ -586,6 +600,7 @@ func TestReadyzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 }
 
 func TestReadyzIsReadyOverADatabaseANewerBuildMigratedFurther(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
@@ -596,6 +611,8 @@ func TestReadyzIsReadyOverADatabaseANewerBuildMigratedFurther(t *testing.T) {
 }
 
 func TestAReadyServerTurnsNotReadyWhileTheDatabaseIsUnreachable(t *testing.T) {
+	// Not parallel: it holds a step to a wall-clock bound load could break (/readyz's 1200 ms around
+	// the server's one-second health ping while the database is black-holed).
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
@@ -616,6 +633,7 @@ func checkReadyzDatabaseLoss(t *testing.T, p *dispatchProcess, blocked *atomic.B
 }
 
 func TestAStepOffServerAnswersReadyzOnceItListens(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	p := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{WebDist: migrateDashboard(t)})
 	waitReadyz(t, p)
@@ -624,6 +642,10 @@ func TestAStepOffServerAnswersReadyzOnceItListens(t *testing.T) {
 }
 
 func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
+	// Not parallel: it orders its scan-counter reads behind ten-second sleeps for Postgres's idle
+	// statistics flush, waits out three readiness poll periods in six seconds, and holds /readyz to
+	// 1200 ms around the server's one-second health ping while the database is black-holed; load
+	// could delay a flush past its read or break that bound.
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	env["DISPATCH_PARENT_STATUS_RULE"] = "on"
