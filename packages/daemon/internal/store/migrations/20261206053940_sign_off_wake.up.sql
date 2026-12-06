@@ -103,7 +103,7 @@ with standing as (
   select w.issue, w.task, w.place, w.generation,
     case
       when a.issue is null then 'the store counted no run of the acceptance'
-      when a.run <> 'ended' or a.record->>'role' is distinct from 'acceptance' or a.record->>'generation' is null
+      when a.run <> 'ended' or coalesce(a.record->>'role', '') <> 'acceptance' or a.record->>'generation' is null
         then 'an earlier release may have run the acceptance again after the run the store counted'
       when (a.record->>'generation')::bigint <> w.generation then 'none'
       when e.forward and not e.back then 'owed'

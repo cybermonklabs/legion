@@ -82,23 +82,21 @@ func signOffsUnproved(t *testing.T, st *Store) []string {
 }
 
 // The migration's backfill reads the sign-offs an earlier release made from the store's records
-// alone, and reads no timestamp. Each issue below stands past its acceptance and before any merger
-// start: a later step, the retro, or a hold for children. The sign-off is owed where the
-// acceptance's run ended at the issue's generation and either no start of the merge counted at that
-// generation (no merge at all, or one of an earlier run), or the step the task stands at was
-// entered from accepting at that generation by a move forward and waits for no agent and no
-// children (phases.entry_from): today's line in its retro, also held from it for a failed claim,
-// and a plan's reviewer after the owner's acceptance. It is used, and nothing is written, where
-// that step was entered back from the merge at that generation, and there is none where the
-// acceptance's counted run is of an earlier generation. Every other issue gets the reason the
-// records prove neither: a merge an earlier release moved uncounted, a merge of the generation
-// beside a step that waits for its agent, a hold for children, an entry of an earlier run or one
-// from a held parent's release, an acceptance an earlier release left uncounted, and one no start
-// counted at all, whose row is written. A merge of the sign-off's generation that started before
-// the acceptance by its timestamp, which the old chronology read as owed, is used: an entry from
-// the merge says it came after, and timestamps prove nothing. A legacy acceptance the boot opened
-// with no moment is backfilled from the records alone. An issue in accepting or in merging and a
-// plan with no acceptance get nothing.
+// alone. Each issue below stands past its acceptance and before any merger start: a later step,
+// the retro, or a hold for children. The sign-off is owed where the acceptance's run ended at the
+// issue's generation and either no start of the merge counted at that generation (no merge at
+// all, or one of an earlier run), or the step the task stands at was entered from accepting at
+// that generation by a move forward and waits for no agent and no children (phases.entry_from):
+// today's line in its retro, also held from it for a failed claim, and a plan's reviewer after
+// the owner's acceptance. It is used, and nothing is written, where that step was entered back
+// from the merge at that generation, and there is none where the acceptance's counted run is of
+// an earlier generation. Every other issue gets the reason the records prove neither: a merge an
+// earlier release moved uncounted, a merge of the generation beside a step that waits for its
+// agent, a hold for children, an entry of an earlier run or one from a held parent's release,
+// an acceptance an earlier release left uncounted, one whose row names another role or none, and
+// one no start counted at all, whose row is written. A legacy acceptance the boot opened with no
+// moment is backfilled from the records alone. An issue in accepting or in merging and a plan with
+// no acceptance get nothing.
 //
 // After a rollback to a release before step_starts, whose roll forward runs again before this
 // migration, an issue that release moved from the acceptance into a merge held for children is
@@ -219,6 +217,14 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 	s.issue("LEGION-323", "retro", 1, nil, nil)
 	s.start("LEGION-323", "default", "step", 5, "uncounted", "acceptance", 1, accepted)
 
+	// An acceptance row naming another role or none proves no sign-off.
+	s.issue("LEGION-324", "retro", 1, nil, nil)
+	s.start("LEGION-324", "default", "step", 5, "ended", "reviewer", 1, accepted)
+
+	s.issue("LEGION-325", "retro", 1, nil, nil)
+	s.exec(`insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
+		values ('LEGION-325', 'default', 'step', 5, 1, '', 'ended', $1, '{"generation": 1}')`, accepted)
+
 	if _, err := st.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +233,8 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 	if got := signOffsOwed(t, st); !slices.Equal(got, want) {
 		t.Fatalf("the backfill owes the sign-offs %v; want %v", got, want)
 	}
-	unproved := []string{"LEGION-309 1", "LEGION-318 1", "LEGION-319 1", "LEGION-320 1", "LEGION-321 1", "LEGION-322 1", "LEGION-323 1"}
+	unproved := []string{"LEGION-309 1", "LEGION-318 1", "LEGION-319 1", "LEGION-320 1", "LEGION-321 1", "LEGION-322 1", "LEGION-323 1",
+		"LEGION-324 1", "LEGION-325 1"}
 	if got := signOffsUnproved(t, st); !slices.Equal(got, unproved) {
 		t.Fatalf("the backfill could not prove the sign-offs %v; want %v", got, unproved)
 	}

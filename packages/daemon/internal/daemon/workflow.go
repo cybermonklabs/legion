@@ -3074,7 +3074,7 @@ func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
 // first. It queues nothing, and a boot that runs again opens nothing; it logs how many runs it
 // opened when it opened any, once its transaction has committed. It logs too, at every boot and
 // zero included, how many issues stand on a sign-off the backfill could not prove
-// (workflow.Engine.UnprovedSignOffs); the start each owes is named when it is written with no mark.
+// (record.Store.UnprovedSignOffs); the start each owes is named when it is written with no mark.
 func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
@@ -3087,7 +3087,7 @@ func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 		if opened != 0 {
 			store.OnCommit(ctx, func() { w.log.Info("opened the runs a start of an earlier release began", "count", opened) })
 		}
-		unproved, err := w.engine.UnprovedSignOffs(ctx, tx)
+		unproved, err := w.records.UnprovedSignOffs(ctx, tx, w.dispatchProject)
 		if err != nil {
 			return err
 		}

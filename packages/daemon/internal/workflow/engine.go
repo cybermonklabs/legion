@@ -3622,13 +3622,6 @@ func (e *Engine) logUnprovedStart(ctx context.Context, s TaskScope, reason strin
 	return nil
 }
 
-// UnprovedSignOffs is how many issues of the engine's project stand on a sign-off the backfill
-// could not prove (record.Store.UnprovedSignOffs): the merger's start each such sign-off owes
-// carries no sign-off mark unless a new sign-off of the same run comes first.
-func (e *Engine) UnprovedSignOffs(ctx context.Context, tx pgx.Tx) (int64, error) {
-	return e.store.UnprovedSignOffs(ctx, tx, e.cfg.Project)
-}
-
 func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, target record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, reason string) error {
 	// The row comes from the table of the task's walk: the line of its plan's task, or today's
 	// line for a run with no plan rows (Walk). issue and w are s's copy and walk, read again from s
