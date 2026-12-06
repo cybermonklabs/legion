@@ -113,10 +113,16 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 		}
 	}
 	if selected["old-boot-during-index"] {
-		pair := releaseBuilds(t)
-		binary := maintenanceBrokerFrom(t, module, true)
-		recordRuntimeTarget(t, e, binary, module)
-		t.Run("long-concurrent-build", func(t *testing.T) { runLongConcurrentBuild(t, binary, pair.Base, e) })
+		// The old serving process is the binary production runs during the roll: the broker the
+		// build extracted from the pinned production image, never a rebuild or the merge base.
+		if in.previous == "" {
+			e.unknown("old-boot-during-index", "long-concurrent-build", "the pinned production image's broker serves during the build", "the build extracted no previous serving broker; its previous/manifest.json says why")
+		} else {
+			binary := maintenanceBrokerFrom(t, module, true)
+			recordRuntimeTarget(t, e, binary, module)
+			old := previousBrokerIdentity(t, in.previous)
+			t.Run("long-concurrent-build", func(t *testing.T) { runLongConcurrentBuild(t, binary, in.previous, old, e) })
+		}
 	}
 	if selected["migration-runner-backend-disposal"] {
 		got := observeMigrationDisposal(t, module)

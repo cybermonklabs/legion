@@ -8,11 +8,14 @@ usage() {
 	cat <<'EOF'
 usage: audit-check.sh build --source-root DIR --head SHA --out DIR [--broker-only]
        audit-check.sh maintenance|locks|schema --binaries DIR --driver FILE --control-manifest FILE --out DIR
+                      [--previous-broker FILE]
 
 All paths must be absolute. build emits AUDIT_BINARIES, AUDIT_DRIVER,
 AUDIT_PREVIOUS_BROKER and AUDIT_CONTROLS. BASELINE_SHA independently names the
 merge-base lock/schema baseline; it never replaces the pinned previous image.
-DEV_BROKER_POSTGRES_URL overrides BROKER_TEST_DATABASE_URL.
+DEV_BROKER_POSTGRES_URL overrides BROKER_TEST_DATABASE_URL. --previous-broker is the binary
+build extracted from the pinned production image (AUDIT_PREVIOUS_BROKER); without it, a
+property that needs the previous serving broker is UNKNOWN.
 Exit 0: head properties and causal controls passed; 1: failure; 2: usage; 3: unjudged.
 Full builds, two-runner scenarios, controls and >300-second proof run in CI, not an issue pod.
 EOF
@@ -157,13 +160,13 @@ build_mode() (
 # All scenario and control runs use this same event/property runner. A control
 # requests only its declared causal/must-pass properties, avoiding repeated 305s
 # old-boot runs for unrelated mutants. Head must judge every property of its mode.
-run_child() { # <broker> <client> <driver> <label> <out> <source> <test> <properties>
-	local broker="$1" client="$2" driver="$3" label="$4" out="$5" source="$6" test="$7" properties="$8" work status=0 start=$SECONDS
+run_child() { # <broker> <client> <driver> <label> <out> <source> <test> <properties> <previous broker or "">
+	local broker="$1" client="$2" driver="$3" label="$4" out="$5" source="$6" test="$7" properties="$8" previous="$9" work status=0 start=$SECONDS
 	mkdir -p "$out" || return 1
 	work="$(mktemp -d "${TMPDIR:-/tmp}/audit-child.XXXXXX")" || return 1
 	(cd "$SCRIPT_DIR/../cmd/cipherd" && AUDIT_CHILD=1 AUDIT_BROKER="$broker" AUDIT_AGENT_SECRETS="$client" \
 		AUDIT_EVIDENCE_FILE="$out/evidence.jsonl" AUDIT_LABEL="$label" AUDIT_SCRIPTS="$SCRIPT_DIR" \
-		AUDIT_SOURCE_ROOT="$source" AUDIT_PROPERTIES="$properties" \
+		AUDIT_SOURCE_ROOT="$source" AUDIT_PROPERTIES="$properties" AUDIT_PREVIOUS_BROKER="$previous" \
 		go tool test2json -t -p github.com/sjawhar/envoy/cmd/cipherd "$driver" \
 		-test.v=test2json -test.run "^$test\$" -test.timeout 15m) >"$work/events.jsonl" 2>"$work/stderr" || status=$?
 	jq -c 'select(.Action != "output")' "$work/events.jsonl" >"$out/events.jsonl" || status=3
@@ -174,7 +177,7 @@ run_child() { # <broker> <client> <driver> <label> <out> <source> <test> <proper
 
 scenario_mode() {
 	local mode="$1"; shift
-	local binaries="" driver="" controls="" out="" check test properties
+	local binaries="" driver="" controls="" out="" previous="" check test properties
 	case "$mode" in
 	maintenance) check=c-maintenance-prerequisite; test=TestAuditRuntimeMaintenancePrerequisite; properties=migration-history,old-boot-during-index,invalid-index-retry,work-pool-capacity-auth,migration-runner-exclusion,migration-runner-idle,migration-runner-backend-disposal ;;
 	locks) check=c-ci-multiprocess; test=TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass; properties=cross-release-lock-exclusion,advisory-try-hold-bounded ;;
@@ -183,11 +186,12 @@ scenario_mode() {
 	esac
 	while [[ $# -gt 0 ]]; do
 		[[ $# -ge 2 ]] || { usage >&2; return 2; }
-		case "$1" in --binaries) binaries="$2" ;; --driver) driver="$2" ;; --control-manifest) controls="$2" ;; --out) out="$2" ;; *) usage >&2; return 2 ;; esac
+		case "$1" in --binaries) binaries="$2" ;; --driver) driver="$2" ;; --control-manifest) controls="$2" ;; --out) out="$2" ;; --previous-broker) previous="$2" ;; *) usage >&2; return 2 ;; esac
 		shift 2
 	done
 	absolute --binaries "$binaries" && absolute --driver "$driver" && absolute --out "$out" || return 2
 	[[ -z "$controls" ]] || absolute --control-manifest "$controls" || return 2
+	[[ -z "$previous" ]] || absolute --previous-broker "$previous" || return 2
 	need go && need jq || return 2
 	mkdir -p "$out" || return 1
 	out="$(cd "$out" && pwd -P)"
@@ -196,7 +200,7 @@ scenario_mode() {
 	if [[ ! -s "$binaries/manifest.json" || ! -x "$driver" || -z "${BROKER_TEST_DATABASE_URL:-}" || -z "${BASELINE_SHA:-}" ]]; then echo 'UNKNOWN: manifest, driver, database or BASELINE_SHA missing'; return 3; fi
 	head="$(jq -er .head "$binaries/manifest.json")" && broker="$(jq -er .broker.path "$binaries/manifest.json")" && client="$(jq -er .agent_secrets.path "$binaries/manifest.json")" && source="$(jq -er .broker.source_root "$binaries/manifest.json")" || return 3
 	if [[ ! -x "$broker" || ! -x "$client" || ! -d "$source/packages/envoy" ]]; then echo 'UNKNOWN: tested binary/source missing'; return 3; fi
-	run_child "$broker" "$client" "$driver" head "$out/head" "$source" "$test" "$properties" || return 3
+	run_child "$broker" "$client" "$driver" head "$out/head" "$source" "$test" "$properties" "$previous" || return 3
 	verdict="$CHILD_VERDICT"
 	local -a required
 	IFS=, read -r -a required <<<"$properties"
@@ -216,7 +220,7 @@ scenario_mode() {
 			source="$(jq -r .binary.source_root <<<"$control")"
 			selected="$(jq -r '(.must_fail + .must_pass | unique) | join(",")' <<<"$control")"
 			if [[ ! "$label" =~ ^[a-zA-Z0-9._-]+$ || "$control_broker" != /* || ! -x "$control_broker" || ! -d "$source/packages/envoy" || "$head_ok" != true ]]; then printf 'UNKNOWN: control %s (head unjudged or target missing)\n' "$label"; unknown=1; continue; fi
-			run_child "$control_broker" "$client" "$driver" "control:$label" "$out/controls/$label" "$source" "$test" "$selected" || { unknown=1; continue; }
+			run_child "$control_broker" "$client" "$driver" "control:$label" "$out/controls/$label" "$source" "$test" "$selected" "$previous" || { unknown=1; continue; }
 			status="$(control_verdict "$out/controls/$label/evidence.jsonl" "control:$label" "$CHILD_VERDICT" "$control")" || status=UNKNOWN
 			caught=false
 			case "$status" in PASS) caught=true ;; FAIL) failure=1 ;; *) unknown=1 ;; esac

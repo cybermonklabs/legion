@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -271,7 +272,28 @@ func runTwoMigrationCommands(t *testing.T, binary string, e *auditEvidence) {
 	runtimeAssertion(t, e, "migration-runner-exclusion", true, "A keeps its class through the build and version record; B starts only after release and cancellation writes nothing", map[string]any{"builder_pid": pid, "record_proofs": proofs, "version_records": recorded, "index_oid_unchanged": before == after})
 }
 
-func runLongConcurrentBuild(t *testing.T, binary string, base releaseBuild, e *auditEvidence) {
+// previousBrokerIdentity reads the image and digest the build recorded beside the previous
+// serving broker it extracted (audit-check.sh build's previous/manifest.json).
+func previousBrokerIdentity(t *testing.T, broker string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(broker), "manifest.json"))
+	if err != nil {
+		t.Fatalf("read the previous broker's manifest: %v", err)
+	}
+	var manifest struct {
+		Image, Platform string
+		Binary          struct{ Path, Sha256 string }
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil || manifest.Binary.Path != broker {
+		t.Fatalf("the previous broker's manifest names %q, want %q: %v", manifest.Binary.Path, broker, err)
+	}
+	return map[string]any{"image": manifest.Image, "platform": manifest.Platform, "binary_sha256": manifest.Binary.Sha256}
+}
+
+// runLongConcurrentBuild starts the head's explicit migrate command on a concurrent build of more
+// than 300 seconds, then boots oldBroker, the previous serving binary, and requires it to serve
+// health and an authenticated route within its 300-second startup bound while the build runs.
+func runLongConcurrentBuild(t *testing.T, binary, oldBroker string, oldIdentity map[string]any, e *auditEvidence) {
 	t.Helper()
 	dsn, f, db := prepareMaintenance(t, binary)
 	a := startExplicitRunner(t, binary, dsn, "maintenance-long-runner")
@@ -280,7 +302,7 @@ func runLongConcurrentBuild(t *testing.T, binary string, base releaseBuild, e *a
 	if e == nil {
 		assertRunnerClass(t, db, pid)
 	}
-	f.binary = base.Broker
+	f.binary = oldBroker
 	oldStarted := time.Now()
 	old := startBroker(t, brokerOptions{Binary: f.binary, NoWaitForListening: true, Env: append(f.baseEnv(dsn, "http://127.0.0.1:0"), f.signInEnv()...)})
 	listening := false
@@ -302,7 +324,7 @@ func runLongConcurrentBuild(t *testing.T, binary string, base releaseBuild, e *a
 		if err := db.QueryRow(testwait.Context(t), "select exists(select from pg_stat_activity where pid=$1 and state='active' and query like '%create index concurrently%')", pid).Scan(&active); err != nil {
 			t.Fatal(err)
 		}
-		runtimeAssertion(t, e, "old-boot-during-index", false, "previous broker serves within 300 seconds while the real concurrent build stays active", map[string]any{"old_listening": listening, "boot_seconds": bootDuration.Seconds(), "builder_active": active, "builder_pid": pid})
+		runtimeAssertion(t, e, "old-boot-during-index", false, "previous broker serves within 300 seconds while the real concurrent build stays active", map[string]any{"old_broker": oldIdentity, "old_listening": listening, "boot_seconds": bootDuration.Seconds(), "builder_active": active, "builder_pid": pid})
 		return
 	}
 	old.AwaitListening(t)
@@ -328,7 +350,7 @@ func runLongConcurrentBuild(t *testing.T, binary string, base releaseBuild, e *a
 	}
 	assertRunnerClass(t, db, pid)
 	requireRunnerExit(t, a, 0)
-	runtimeAssertion(t, e, "old-boot-during-index", true, "previous broker health and authenticated routes work within 300 seconds while concurrent build remains active beyond 300 seconds", map[string]any{"base_commit": base.Commit, "boot_seconds": bootDuration.Seconds(), "builder_pid": pid, "build_seconds": time.Since(started).Seconds(), "active_after_300s": active})
+	runtimeAssertion(t, e, "old-boot-during-index", true, "previous broker health and authenticated routes work within 300 seconds while concurrent build remains active beyond 300 seconds", map[string]any{"old_broker": oldIdentity, "boot_seconds": bootDuration.Seconds(), "builder_pid": pid, "build_seconds": time.Since(started).Seconds(), "active_after_300s": active})
 }
 
 func runInterruptedBuildRepair(t *testing.T, binary string) {
