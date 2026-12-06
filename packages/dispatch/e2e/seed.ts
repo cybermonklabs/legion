@@ -1,5 +1,11 @@
 import { resetFakeEnvoy } from "./agents";
-import { forgetSessions, quiesceDocuments, resetListSettings, resetLogins } from "./api";
+import {
+  forgetSessions,
+  quiesceDocuments,
+  releaseEventWrites,
+  resetListSettings,
+  resetLogins,
+} from "./api";
 import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
@@ -636,9 +642,11 @@ ${storeDeletes
  * (e2e/users.ts).
  *
  * It sets the list views' settings back to their defaults on every process
- * (`resetListSettings`), so a row that set one (`setListSettings`) leaves the next row none. A
- * previous release's build (`DISPATCH_E2E_BINARY_B`) serves no such hook, and no row of a run that
- * drives one sets them, so such a run resets none.
+ * (`resetListSettings`), so a row that set one (`setListSettings`) leaves the next row none. It
+ * releases every event hold (`releaseEventWrites`) before the quiesce and delete, so a write a row
+ * left parked (`holdEventWrite`) commits rather than holding the delete's lock on `events` back.
+ * A previous release's build (`DISPATCH_E2E_BINARY_B`) serves neither hook, and no row of a run
+ * that drives one uses them, so such a run resets neither.
  *
  * The two sides are the timing fixture's parts `reset-sql` and `reset-fakes` (e2e/measure.ts):
  * the fakes are one part, settled together so one failing still lets the others finish.
@@ -653,7 +661,11 @@ export async function resetDatabase(): Promise<void> {
     await restoreProcesses();
   }
   const resets = await Promise.allSettled([
-    measured("reset-sql", () => quiesceDocuments().then(resetDatabaseOnce)),
+    measured("reset-sql", () =>
+      (binaryB === undefined ? releaseEventWrites() : Promise.resolve())
+        .then(() => quiesceDocuments())
+        .then(resetDatabaseOnce)
+    ),
     measured("reset-fakes", async () => {
       const fakes = await Promise.allSettled([
         resetFakeEnvoy(),

@@ -785,6 +785,9 @@ type server struct {
 	// listSettings is this process's list view settings, which the list settings test hook sets
 	// and resets (PUT and DELETE /api/v1/live/_test/list-settings); its zero is each default.
 	listSettings listSettings
+	// listMarks are the event stream relay's counters of its read ahead for the list views' marks
+	// (relayReadAhead); a server a test builds directly counts nothing.
+	listMarks listMarkCounters
 
 	natsExit natsExitWait
 
@@ -792,8 +795,8 @@ type server struct {
 	// and set by a test before the socket it drives opens.
 	liveWriterBeforePick func(socket *liveSocket, takesStream bool)
 	// eventRelay is the live feed every events subscription and the delivery hub read (INFRA-66),
-	// on every server register mounts: it starts its listening connection on the first of them to
-	// subscribe and stops it with the last.
+	// and the list hub's marks (subscribeMarks), on every server register mounts: it starts its
+	// listening connection on the first of them to subscribe and stops it with the last.
 	eventRelay *eventStreamRelay
 	// testHooks carries every test hook to every process serving the database
 	// (test_hooks_fanout.go); nil without Deps.TestHooksEnabled, and on a server with no Store,
@@ -868,6 +871,10 @@ type server struct {
 	// slowWrites and leaves its record here, so a test can disarm a route and still read what the
 	// hook did before and since.
 	slowWriteRuns sync.Map
+	// eventHolds is the event-hold test hook's holds (event_hold_hook.go, PUT
+	// /api/v1/live/_test/event-holds/{name}), which park an event write of this process after its
+	// append; nil on a server without TestHooksEnabled, which mounts no hook.
+	eventHolds *eventHolds
 	// newIssueOverride is what the new-issue test hook last set
 	// (POST /api/v1/settings/new-issue/_test and POST /api/v2/_test/settings/new-issue), which GET
 	// /api/v1/settings/new-issue and GET /api/v2/settings/new-issue answer in place of the two
@@ -1043,8 +1050,8 @@ type Background struct {
 
 // waitBackground waits for every keyed handler and every delivery a request left running past
 // its client, then for every live socket and the subscriptions it ran, serving none that opens from
-// then on (liveSocketSet.wait), then for the delivery hub's goroutines, the list hub's worker and
-// reads, the relay's and the test hooks'
+// then on (liveSocketSet.wait), then for the delivery hub's goroutines, the list hub's worker,
+// reads and mark intake, the relay's and the test hooks'
 // listener. The detached work comes first because it is the only work lifetime does not stop: a
 // keyed handler is bounded by keyedHandlerLimit, and each delivery's listener calls have a
 // receipt timeout. Queued publishes also have the NATS exit deadline, if supplied; no such
@@ -1256,8 +1263,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	// The list views a live socket serves beside the delivery views, by kind (live_list_hub.go).
 	s.listHub = newListHub(s, lifetime, hubClockOf{s.clock()}, map[string]listKind{})
+	s.listMarks = registerListMarkCounters(deps.Metrics)
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
+	}
+	if deps.TestHooksEnabled {
+		s.eventHolds = s.startEventHolds(lifetime)
 	}
 	routes := s.routes()
 	if undecidable := s.undecidableWrites(routes); len(undecidable) > 0 {

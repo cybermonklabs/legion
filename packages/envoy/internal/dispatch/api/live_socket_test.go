@@ -1175,6 +1175,10 @@ func TestTheLiveTestHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 			{http.MethodPost, "/api/v1/live/_test/rotate"},
 			{http.MethodPut, "/api/v1/live/_test/list-settings"},
 			{http.MethodDelete, "/api/v1/live/_test/list-settings"},
+			{http.MethodPut, "/api/v1/live/_test/event-holds/h"},
+			{http.MethodGet, "/api/v1/live/_test/event-holds/h"},
+			{http.MethodDelete, "/api/v1/live/_test/event-holds/h"},
+			{http.MethodDelete, "/api/v1/live/_test/event-holds"},
 		} {
 			if response := dispatchRequest(t, rig.handler, hook.method, hook.path, nil, "alice"); response.Code != http.StatusNotFound {
 				t.Fatalf("%s %s without DISPATCH_TEST_HOOKS: status=%d, want 404", hook.method, hook.path, response.Code)

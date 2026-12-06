@@ -43,7 +43,9 @@ import (
 // between two reads of one view, the members of a view it reads and what it refuses, and the
 // source it starts with a view and stops with the view's last subscription (start). A source
 // marks the views its changes can move (listHub.mark) and counts the reads it makes of its own
-// (listHub.countRead).
+// (listHub.countRead). A kind an event can move takes the event stream relay's marks
+// (listKind.marks), which the hub's mark intake hands it while one of its views stands
+// (live_list_hub_marks.go).
 
 // listViewReaders is how many list view reads run at once on a process: a read costs about half a
 // second by the spec's own figures, and one ask event marks every reader who sees its project, so
@@ -94,6 +96,12 @@ type listKind struct {
 	// broker reader for every view of a login, one roster refresher for every view of a process)
 	// counts the views it serves itself.
 	start func(view *listView) (stop func())
+	// marks, when set, makes the kind's views take the relay's event marks (live_list_hub_marks.go):
+	// the hub calls it, under its lock, for each view of the kind and each mark, and marks the
+	// view where it answers true, which it does for an event that can move a row of that view for
+	// its reader. It reads the view's own fields, or what the kind keeps of it, and calls nothing
+	// of the hub. Nil is a kind no event moves.
+	marks func(view *listView, mark listMark) bool
 }
 
 // listViewAnswer is one read of a list view: body, the view's body, and source, what the read read
@@ -166,7 +174,7 @@ type listSub struct {
 
 // listHubNote is one thing the hub did, for a test's observe.
 type listHubNote struct {
-	what string // "read begin", "read end", "pool full", "wait"
+	what string // "read begin", "read end", "pool full", "wait", "marks taken", "marks closed"
 	view listViewKey
 	// at is the moment a "wait" note's worker armed its timer for, zero when it armed none
 	// because no view is due.
@@ -200,6 +208,10 @@ type listHub struct {
 	reading int
 	views   map[listViewKey]*listView
 	conns   map[deliveryLiveConn]map[string]*listSub
+	// marking counts the views whose kind takes marks (listKind.marks); while it is above 0 the
+	// mark intake runs (intakeMarks), and stopMarks ends it.
+	marking   int
+	stopMarks context.CancelFunc
 }
 
 // newListHub is the list hub of s's sockets, on clock, serving kinds. Nothing runs until the first
@@ -291,6 +303,9 @@ func (h *listHub) Subscribe(ctx context.Context, conn deliveryLiveConn, actor mo
 			marked: true, immediate: true, firstMark: now, lastMark: now,
 		}
 		h.views[key] = view
+		if kind.marks != nil {
+			h.takeMarksLocked()
+		}
 	}
 	sub := &listSub{id: frame.Sub, conn: conn, view: view}
 	if resume != nil {
@@ -380,6 +395,9 @@ func (h *listHub) dropLocked(conn deliveryLiveConn, id string, stops []func()) [
 	}
 	view.dropped = true
 	view.cancel()
+	if h.kinds[view.kind].marks != nil {
+		h.leaveMarksLocked()
+	}
 	if view.stop != nil {
 		stops = append(stops, view.stop)
 		view.stop = nil
@@ -425,8 +443,9 @@ func (h *listHub) countRead(kind, source, reader string) {
 	h.counters.readerReads.Inc([2]string{"kind", kind}, [2]string{"source", source}, [2]string{"reader", reader})
 }
 
-// wait marks the hub closed, so its worker does not start again, then returns once the worker and
-// every read it started have. It is called after the lifetime ended, which ends them all.
+// wait marks the hub closed, so its worker does not start again, then returns once the worker,
+// every read it started and the mark intake have. It is called after the lifetime ended, which
+// ends them all.
 func (h *listHub) wait() {
 	h.mu.Lock()
 	h.closed = true

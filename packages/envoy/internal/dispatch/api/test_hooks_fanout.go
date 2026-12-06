@@ -456,8 +456,8 @@ func (f *testHookFanout) unanswered(ctx context.Context, err error, what string)
 }
 
 // testHookOK is the body the test hooks that only report success answer: the live-socket
-// disconnect and rotate, the list view settings' set and reset, the document quiesce, the
-// agent-stream publish and the slow-write arm.
+// disconnect and rotate, the list view settings' set and reset, the event hold's arm and the
+// release of every hold, the document quiesce, the agent-stream publish and the slow-write arm.
 type testHookOK struct {
 	OK bool `json:"ok"`
 }

@@ -1415,6 +1415,51 @@ export function resetListSettings(options: ApiOptions = {}) {
 }
 
 /**
+ * `PUT /api/v1/live/_test/event-holds/{name}`: arms the hold `name` on the process that serves the
+ * call: the first event write there whose appended event has `hold.type` and names the issue
+ * `hold.issue` parks in its transaction just after its event row is inserted, so it holds the
+ * event horizon back, until `releaseEventWrite(name)` or the reset (`releaseEventWrites`)
+ * releases it. It is not fanned out: a row that holds a write runs on the one-process stack.
+ * Test-only endpoint (mounted when DISPATCH_TEST_HOOKS=1, see run-server.sh), called as a person:
+ * its body takes no `actor`.
+ */
+export function holdEventWrite(
+  name: string,
+  hold: Body<"/api/v1/live/_test/event-holds/{name}", "put">,
+  options: ApiOptions = {}
+) {
+  return put("/api/v1/live/_test/event-holds/{name}", { body: hold, params: { name } }, options);
+}
+
+/** `GET /api/v1/live/_test/event-holds/{name}`: `{armed, parked}` of the hold `name`, answered at
+ *  once: a row polls it until a write has parked. Test-only endpoint (mounted when
+ *  DISPATCH_TEST_HOOKS=1, see run-server.sh). */
+export function eventHold(name: string, options: ApiOptions = {}) {
+  return get(
+    "/api/v1/live/_test/event-holds/{name}",
+    { params: { name } },
+    { as: "agent", ...options }
+  );
+}
+
+/** `DELETE /api/v1/live/_test/event-holds/{name}`: releases the hold `name`, so the write parked at
+ *  it commits, and answers `{armed, parked}` as the hold stood. Test-only endpoint (mounted when
+ *  DISPATCH_TEST_HOOKS=1, see run-server.sh). */
+export function releaseEventWrite(name: string, options: ApiOptions = {}) {
+  return del(
+    "/api/v1/live/_test/event-holds/{name}",
+    { params: { name } },
+    { as: "agent", ...options }
+  );
+}
+
+/** `DELETE /api/v1/live/_test/event-holds`: releases every hold, which `resetDatabase` does before
+ *  each row. Test-only endpoint (mounted when DISPATCH_TEST_HOOKS=1, see run-server.sh). */
+export function releaseEventWrites(options: ApiOptions = {}) {
+  return del("/api/v1/live/_test/event-holds", {}, { as: "agent", ...options });
+}
+
+/**
  * Closes every live document on the server and waits for the settlements in flight, leaving it
  * able to load documents again. Test-only endpoint (mounted when DISPATCH_TEST_HOOKS=1, see
  * run-server.sh) that resetDatabase uses so its TRUNCATE cannot cross lock order with a
