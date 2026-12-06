@@ -9,7 +9,7 @@
     steps:
       - run: echo exempt-report
   pr-report:
-    needs: [changes, dispatch-browser-pr]
+    needs: [changes, worker-image]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:

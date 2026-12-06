@@ -6,8 +6,8 @@
 #
 # Every input of ci-ok.sh but the one GitHub read below comes from its environment, so each case
 # hands it the NEEDS ci.yaml's ci-ok job builds with `toJSON(needs)`, which ci-ok-report.sh builds
-# for its early post too, and the SELECTED_BY, PULL_REQUEST_ONLY and ALWAYS_RUN ci-ok-classes.sh
-# reads off ci.yaml's jobs, shrunk to four selected jobs: typecheck,
+# for its early post too, and the SELECTED_BY, PULL_REQUEST_ONLY, REQUEST_ONLY and ALWAYS_RUN
+# ci-ok-classes.sh reads off ci.yaml's jobs, shrunk to four selected jobs: typecheck,
 # envoy-client and docs, each selected by its own output, and worker-image, which also runs only
 # on a pull request. The always-run list is ci.yaml's own `changes` and lint, and a third job,
 # smoke-gate, for the cases that prove the list is read rather than hard-coded. Some cases pass
@@ -19,7 +19,9 @@
 # a filter miss, and to naming such a job as not run at this head, with the request that runs it,
 # in its log and its job summary, only where the pull request held it back. The request cases
 # judge a dispatch over the real ci.yaml's classes and the jobs its ci-ok job needs, and each of
-# their rows has a control: a copy of ci-ok.sh with one text changed, which the case fails.
+# their rows has a control: a copy of ci-ok.sh with one text changed, which the case fails. The R1
+# cases at the end judge the real ci.yaml's request-only jobs (REQUEST_ONLY), dispatch-browser-pr
+# among them, on every kind of run.
 #
 # A job that ends `failure` is asked about: ci-ok.sh reads the check runs on this run's head to
 # tell a job the platform killed from one the change broke (runner-shutdown.sh), so each case
@@ -106,6 +108,8 @@ check_runs changes lint typecheck envoy-client worker-image docs smoke-gate cont
 
 selected_by='{"typecheck": "typecheck", "envoy-client": "envoy_client", "worker-image": "worker_image", "docs": "docs"}'
 pull_request_only='["worker-image"]'
+# No job of this shrunk list starts only on a request; the R1 cases read the real ci.yaml's.
+request_only='{}'
 always_run='["changes", "lint"]'
 # The same list with a third always-run job, which ci-ok.sh must judge as it judges lint.
 three_always='["changes", "lint", "smoke-gate"]'
@@ -157,7 +161,7 @@ run_ci_ok() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
     GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS=$1 EVENT=${2:-pull_request} SELECTED_BY=$selected_by \
-    PULL_REQUEST_ONLY=$pull_request_only ALWAYS_RUN=${3:-$always_run} \
+    PULL_REQUEST_ONLY=$pull_request_only REQUEST_ONLY=$request_only ALWAYS_RUN=${3:-$always_run} \
     GITHUB_STEP_SUMMARY="$work/step-summary" "$ci_ok" 2>&1)
   status=$?
   set -e
@@ -426,16 +430,20 @@ dispatch_needs() {
 # matched_filters=all. ci-ok.sh reads no flag on a request, so none is written here.
 requested() { jq -nc '{requested_jobs: ($ARGS.positional | tojson), matched_filters: "all"}' --args "$@"; }
 
-# run_request <needs>: sets out, status and step_summary, as run_ci_ok does, for a
-# workflow_dispatch judged beside the real ci.yaml's classes.
-run_request() {
-  local saved_selected_by=$selected_by saved_pull_request_only=$pull_request_only
+# run_real <needs> <event>: sets out, status and step_summary, as run_ci_ok does, for a run of that
+# event judged beside the real ci.yaml's classes; run_request <needs>: the same for a
+# workflow_dispatch.
+run_real() {
+  local saved_selected_by=$selected_by saved_pull_request_only=$pull_request_only saved_request_only=$request_only
   selected_by=$(jq -c .selected_by <<<"$real_classes")
   pull_request_only=$(jq -c .pull_request_only <<<"$real_classes")
-  run_ci_ok "$1" workflow_dispatch "$(jq -c .always_run <<<"$real_classes")"
+  request_only=$(jq -c '.request_only // {}' <<<"$real_classes")
+  run_ci_ok "$1" "$2" "$(jq -c .always_run <<<"$real_classes")"
   selected_by=$saved_selected_by
   pull_request_only=$saved_pull_request_only
+  request_only=$saved_request_only
 }
+run_request() { run_real "$1" workflow_dispatch; }
 
 # ci_ok_copy <name> <file> <text> <replacement>: a copy of ci-ok.sh and the files it reads beside
 # it under $work/<name>, the one named <file> (ci-ok.sh or ci-ok.jq) with <text> replaced by
@@ -654,13 +662,17 @@ done
 # "", which reads as no request.
 main_outputs=$(jq -c '[.selected_by[]] | unique | map({key: ., value: "true"}) | from_entries
   + {matched_filters: "all", filter_verdicts: "{}", ref_is_main: "true", requested_jobs: "", refusal: ""}' <<<"$real_classes")
+# Every job passed but those whose if: admits only pull_request, and those that start only on a
+# request naming them (dispatch-browser-pr, R1 of INFRA-7844), which a dispatch of main skips.
 mapfile -t main_results < <(jq -r --argjson pr "$(jq -c .pull_request_only <<<"$real_classes")" \
-  '.[] | select(. != "changes") | . as $job | "\($job)=\(if $pr | index($job) then "skipped" else "success" end)"' <<<"$ci_ok_needs")
+  --argjson ro "$(jq -c '.request_only // {}' <<<"$real_classes")" \
+  '.[] | select(. != "changes") | . as $job
+   | "\($job)=\(if ($pr | index($job)) or ($ro | has($job)) then "skipped" else "success" end)"' <<<"$ci_ok_needs")
 two_builds_outputs='{"dispatch_two_builds": "true", "dispatch_two_builds_go": "true", "ref_is_main": "false"}'
 today_pass='^changes, lint and priority-conflicts succeeded, every job changes selected succeeded, and every other job succeeded or was skipped$'
 
 echo "case: the dispatch of main passes when every job passed, as today"
-# Every job passed but the two whose if: admits only pull_request, which a dispatch skips.
+# Every job passed but those main_results skips (above).
 run_request "$(dispatch_needs success "$main_outputs" "${main_results[@]}")"
 check "passes" "$(is "$status" 0)"
 check "with today's pass line" "$(contains "$out" "$today_pass")"
@@ -941,6 +953,7 @@ run_real_classes() {
     GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS=$needs_json EVENT=pull_request \
     SELECTED_BY="$(jq -c .selected_by <<<"$classes")" \
     PULL_REQUEST_ONLY="$(jq -c .pull_request_only <<<"$classes")" \
+    REQUEST_ONLY="$(jq -c '.request_only // {}' <<<"$classes")" \
     ALWAYS_RUN="$(jq -c .always_run <<<"$classes")" \
     GITHUB_STEP_SUMMARY="$work/step-summary" "$script_dir/ci-ok.sh" 2>&1)
   status=$?
@@ -1029,14 +1042,7 @@ same_head_jobs() {
 skip_run_needs=$(dispatch_needs success "{\"same_head_run\": \"$same_head_id\"}")
 # run_skip_run <needs>: sets out, status and step_summary, as run_ci_ok does, for a pull_request
 # run judged beside the real ci.yaml's classes.
-run_skip_run() {
-  local saved_selected_by=$selected_by saved_pull_request_only=$pull_request_only
-  selected_by=$(jq -c .selected_by <<<"$real_classes")
-  pull_request_only=$(jq -c .pull_request_only <<<"$real_classes")
-  run_ci_ok "$1" pull_request "$(jq -c .always_run <<<"$real_classes")"
-  selected_by=$saved_selected_by
-  pull_request_only=$saved_pull_request_only
-}
+run_skip_run() { run_real "$1" pull_request; }
 # same_head_error <ERE>: an ::error:: line names run same_head_id and matches the ERE.
 same_head_error() {
   { grep '^::error::' <<<"$out" || true; } | grep -E -- "\\b$same_head_id\\b" | grep -Eqi -- "$1" && echo true || echo false
@@ -1141,8 +1147,8 @@ check "negative control: a copy of ci-ok.sh that logs a requested job's error pa
 ci_ok=$script_dir/ci-ok.sh
 
 echo "case: a job=changes replacement is judged as a merge group of its outputs"
-# Every job its outputs select succeeded and the two that run only on a pull request, selected by
-# their outputs, were skipped: it passes with today's pass line, the pull-request-only jobs read as
+# Every job its outputs select succeeded, and those that run only on a pull request or only on a
+# request naming them were skipped: it passes with today's pass line, the pull-request-only jobs read as
 # unselected. One selected job skipped fails it, naming that job. Negative control: the copy of
 # ci-ok.sh that reads a request off the event, which judges the replacement as a request that
 # named nothing.
@@ -1166,5 +1172,80 @@ run_request "$(dispatch_needs success "$replacement_changes" "${main_results[@]}
 check "negative control: a copy of ci-ok.sh that reads a request off the event fails it" \
   "$( [ "$changes_replacement_passes" = true ] && [ "$status" -eq 1 ] && echo true || echo false)"
 ci_ok=$script_dir/ci-ok.sh
+
+# R1 of INFRA-7844 (its plan's D1): dispatch-browser-pr and dispatch-references start only on a
+# request naming them, so ci-ok judges a job of that kind only on a request, through
+# requested_jobs, and never through selected_by: without that, a merge group, a scheduled run or a
+# dispatch of main whose filter, or whose every-job selection, turns dispatch_browser_pr on would
+# fail ci-ok on the job's skip. The jobs are read here off each `if:` of the real ci.yaml, never off
+# ci-ok-classes.jq: an `if:` that holds the request term with the job's own id,
+# `contains(needs.changes.outputs.requested_jobs, '"<id>"')`, as a conjunct of its own and not as the
+# right side of a dispatch term's `||`.
+r1_request_only=$(yq -o=json '.jobs' "$real_workflow" | jq -c 'to_entries | map(.key as $id
+  | select(.value.if // "" | tostring | test("(?<![|][|] )contains[(]needs[.]changes[.]outputs[.]requested_jobs, \u0027\"" + $id + "\"\u0027[)]")) | .key)')
+# run_without_request_only <needs> <event>: run_real over the classes with no request-only class:
+# dispatch-browser-pr judged through selected_by by its output, as a program without the class
+# reads a job whose if: tests that output and no event, the negative control of the cases below.
+run_without_request_only() {
+  local saved_selected_by=$selected_by saved_pull_request_only=$pull_request_only saved_request_only=$request_only
+  selected_by=$(jq -c '.selected_by + {"dispatch-browser-pr": "dispatch_browser_pr"}' <<<"$real_classes")
+  pull_request_only=$(jq -c '.pull_request_only - ["dispatch-browser-pr"]' <<<"$real_classes")
+  request_only='{}'
+  run_ci_ok "$1" "$2" "$(jq -c .always_run <<<"$real_classes")"
+  selected_by=$saved_selected_by
+  pull_request_only=$saved_pull_request_only
+  request_only=$saved_request_only
+}
+r1_not_run_line='not run at this head: dispatch-browser-pr (selected by paths, held back on a pull request; only a request naming it starts it, never the merge queue, and `gh workflow run ci.yaml --ref <branch> -f job=dispatch-browser-pr -f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>` runs it here only for a check that names it)'
+
+echo "case: R1, the jobs of ci.yaml that start only on a request naming them are dispatch-browser-pr and dispatch-references"
+check "read off each if: of ci.yaml" "$(is "$r1_request_only" '["dispatch-browser-pr","dispatch-references"]')"
+
+echo "case: R1, a merge group, a schedule and a dispatch of main with dispatch_browser_pr true and dispatch-browser-pr skipped pass"
+# Negative control: the classes without the request-only class (run_without_request_only), which
+# fail each of the three on dispatch-browser-pr's skip.
+for spec in "merge_group|a merge group|{}" "schedule|a schedule|{}" "workflow_dispatch|a dispatch of main|{\"ref_is_main\": \"true\"}"; do
+  IFS='|' read -r event label extra <<<"$spec"
+  r1_outputs=$(jq -nc --argjson extra "$extra" '{dispatch_browser_pr: "true", dispatch_references: "true", requested_jobs: ""} + $extra')
+  r1_needs=$(dispatch_needs success "$r1_outputs" lint=success priority-conflicts=success)
+  run_real "$r1_needs" "$event"
+  check "$label: passes" "$(is "$status" 0)"
+  check "$label: names no error of dispatch-browser-pr" "$(is "$(contains "$out" '^::error::dispatch-browser-pr')" false)"
+  check "$label: says dispatch-browser-pr starts only on a request naming it" \
+    "$(contains "$out" "^dispatch-browser-pr: skipped (not selected: it starts only on a request naming it, and this $event run is no request)\$")"
+  run_without_request_only "$r1_needs" "$event"
+  check "$label: negative control, the classes without the request-only class fail it on dispatch-browser-pr's skip" \
+    "$(is "$status|$(contains "$out" '^::error::dispatch-browser-pr ended skipped, but changes selected it')" "1|true")"
+done
+
+echo "case: R1, a request of dispatch-browser-pr whose job failed fails"
+# Negative control: the copy of ci-ok.sh that logs a requested job's error, which passes it.
+run_request "$(dispatch_needs success "$(requested dispatch-browser-pr)" dispatch-browser-pr=failure)"
+r1_request_fails=$( [ "$status" -eq 1 ] && [ "$(contains "$out" '^::error::dispatch-browser-pr ended failure, but the request named it')" = true ] && echo true || echo false)
+check "fails, naming dispatch-browser-pr as requested" "$r1_request_fails"
+control r1-logs-requested ci-ok.sh "$requested_error" '["info", "\($job) ended \($result), but the request named it'
+run_request "$(dispatch_needs success "$(requested dispatch-browser-pr)" dispatch-browser-pr=failure)"
+check "negative control: a copy of ci-ok.sh that logs a requested job's error passes it" \
+  "$( [ "$r1_request_fails" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
+ci_ok=$script_dir/ci-ok.sh
+run_request "$(dispatch_needs success "$(requested dispatch-browser-pr)" dispatch-browser-pr=success)"
+check "and the same request whose job succeeded passes, naming it" \
+  "$(is "$status|$(contains "$out" '^the request of dispatch-browser-pr ran dispatch-browser-pr, and no other job started$')" "0|true")"
+
+echo "case: R1, on a pull request whose paths select dispatch-browser-pr, ci-ok names it as not run at this head, with its request, and never as a suite the queue runs"
+# Its output carries the pull-request hold term, so it is false on the pull request whatever its
+# filter said, and the filter's own verdict tells the hold from a filter miss. Negative control: the
+# classes without the request-only class, which name it as a suite the merge queue runs.
+r1_pr_needs=$(dispatch_needs success "$(with_verdicts '{"dispatch_browser_pr": "false"}' '{"dispatch_browser_pr": "true"}')" \
+  lint=success priority-conflicts=success)
+run_real "$r1_pr_needs" pull_request
+check "passes" "$(is "$status" 0)"
+check "names dispatch-browser-pr as not run at this head, with the request that runs it" \
+  "$(is "$(grep -cxF -- "$r1_not_run_line" <<<"$out" || true)" 1)"
+check "and no line of it names the merge queue as where it runs" \
+  "$(is "$(grep -F 'dispatch-browser-pr' <<<"$out" | grep -cF 'the merge queue runs' || true)" 0)"
+run_without_request_only "$r1_pr_needs" pull_request
+check "negative control: the classes without the request-only class name it as a suite the merge queue runs" \
+  "$(contains "$out" '^not run at this head: dispatch-browser-pr (selected by paths, held back on a pull request; the merge queue runs')"
 
 summary "ci-ok.sh fails unless every job changes selected succeeded"

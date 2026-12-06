@@ -2636,7 +2636,7 @@ check "names the job and both outputs" \
 echo "case: a job whose if: tests one output for 'true' and another for not 'true'"
 # The second output skips the job on a run that selects both, where ci-ok, which reads the job as
 # selected by the first, fails its skip: the job must be outside CI_OK_EXEMPT's accounting for such
-# a term, as dispatch-references is.
+# a term, as dispatch-references was while its if: held one (until INFRA-7844).
 root=$(fixture ci-ok-not-true-beside)
 replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' && " \
   "    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.image != 'true' && "
@@ -3487,9 +3487,9 @@ check "naming the gated caller" \
   "$(contains "$out" 'job rows of .github/workflows/suite.yaml, which job suite calls step "Build the app" runs `go build ./cmd/app ./other`')"
 check "and not the EXCLUDED one" "$(is "$(contains "$out" 'which job preview calls')" false)"
 
-# ci.yaml's dispatch-references runs only where the run's full lane does not
-# (.github/ci-notes/ci.md#the-reference-rows-preview-job): its if: also tests the gated caller's
-# output for not being 'true'. That term holds the job back where the other filter selected its
+# ci.yaml's dispatch-references ran only where the run's full lane did not until INFRA-7844
+# (.github/ci-notes/ci.md#the-reference-rows-preview-job): its if: also tested the gated caller's
+# output for not being 'true'. Such a term holds the job back where the other filter selected its
 # own job; it reads none of that filter's paths, so it gates the job on no filter of its own and
 # the EXCLUDED caller still hands its skip to the jobs it runs. Read as a gate, the term would make
 # the check ask the preview for a Run of every go command of the called file.
@@ -8755,13 +8755,15 @@ check "  and refuses nothing" "$(is "$out" "")"
 
 # The fixture copy ci-scope.test.sh builds (testdata/ci-scope/fixture-jobs.yaml, exempt-report in
 # CI_OK_EXEMPT and its output in the flag shape; ci-router-outputs.test.sh builds its own), and
-# references-report, the condition dispatch://INFRA-7837 agreed for its report on
-# dispatch-references: !cancelled() beside a skip guard on its caller, a job the list does not reach.
-references_report=$(job_block references-report "[changes, dispatch-references]" \
-  "\${{ !cancelled() && needs.dispatch-references.result != 'skipped' && $rerun }}")
+# names-report, the form dispatch://INFRA-7837 agreed for its report on a call the list does not
+# reach: !cancelled() beside a skip guard on that call. Its call is private-names, whose whole `if:`
+# is an event test, since dispatch-references, the call it first stood on, is a job a request may
+# name since INFRA-7844.
+names_report=$(job_block names-report "[changes, private-names]" \
+  "\${{ !cancelled() && needs.private-names.result != 'skipped' && $rerun }}")
 echo "case: rule 29 passes the fixture copy, whose jobs the list does not reach each reach their refused job through needs:"
 root=$(rules_root fixture)
-with_jobs "$root" "$(<"$script_dir/testdata/ci-scope/fixture-jobs.yaml")"$'\n'"$references_report" \
+with_jobs "$root" "$(<"$script_dir/testdata/ci-scope/fixture-jobs.yaml")"$'\n'"$names_report" \
   "$exempt_text" "$exempt_text"$'      "exempt-report",\n' \
   "$outputs_text" "$outputs_text$(flag_output exempt_report)"$'\n'
 request_rules "$root"
@@ -8840,16 +8842,16 @@ refused_by "$root" no-gate "job no-gate's \`if:\` holds no start gate" "$rule29_
 
 echo "case: rule 29 refuses unguarded-report, a job the list does not reach that would start on every dispatch"
 root=$(rules_root unguarded-report)
-with_jobs "$root" "$(job_block unguarded-report "[changes, dispatch-browser-pr]" "\${{ !cancelled() && $rerun }}")"
+with_jobs "$root" "$(job_block unguarded-report "[changes, worker-image]" "\${{ !cancelled() && $rerun }}")"
 refused_by "$root" unguarded-report \
-  "job unguarded-report's closure holds dispatch-browser-pr, which its \`if:\` refuses on every dispatch, reached through its need dispatch-browser-pr, and unguarded-report's \`if:\` holds \`!cancelled()\`" \
-  "with no top-level \`needs.dispatch-browser-pr.result != 'skipped'\`"
+  "job unguarded-report's closure holds worker-image, which its \`if:\` refuses on every dispatch, reached through its need worker-image, and unguarded-report's \`if:\` holds \`!cancelled()\`" \
+  "with no top-level \`needs.worker-image.result != 'skipped'\`"
 
 echo "case: rule 29 refuses failure-report, naming failure() and its refused need"
 root=$(rules_root failure-report)
-with_jobs "$root" "$(job_block failure-report "[changes, dispatch-browser-pr]" "\${{ failure() && $rerun }}")"
+with_jobs "$root" "$(job_block failure-report "[changes, worker-image]" "\${{ failure() && $rerun }}")"
 refused_by "$root" failure-report \
-  "job failure-report's closure holds dispatch-browser-pr, which its \`if:\` refuses on every dispatch, reached through its need dispatch-browser-pr, and failure-report's \`if:\` holds \`failure()\`"
+  "job failure-report's closure holds worker-image, which its \`if:\` refuses on every dispatch, reached through its need worker-image, and failure-report's \`if:\` holds \`failure()\`"
 
 echo "case: rule 29 refuses own-ref-is-main, naming ref_is_main as no flag"
 root=$(rules_root own-ref-is-main)
@@ -9005,6 +9007,63 @@ skip_term_on "$root"
 conjunct_on "$root" lint "needs.changes.outputs.same_head_run != 'true'"
 refused_by "$root" same-head-not-true \
   "job lint's \`if:\` holds the conjunct \`needs.changes.outputs.same_head_run != 'true'\`" "$rule29_list"
+
+# The request term (plan of INFRA-7844, D1): `contains(needs.changes.outputs.requested_jobs,
+# '"<id>"')` with the job's own id, beside its own flag, on dispatch-browser-pr and
+# dispatch-references, which start only on a request of them. request_term <id>: that term with
+# <id>. browser_request_ifs <root> <pr id> <references id>: the root's ci.yaml with the `if:` D1
+# gives the two jobs, each request term naming the id given (the ids of the jobs themselves are
+# D1's own form).
+request_term() { printf "contains(needs.changes.outputs.requested_jobs, '\"%s\"')" "$1"; }
+browser_request_ifs() {
+  R1_PR="needs.changes.outputs.dispatch_browser_pr == 'true' && $(request_term "$2") && $rerun" \
+    R1_REF="needs.changes.outputs.dispatch_references == 'true' && $(request_term "$3") && $rerun" \
+    yq -i '.jobs["dispatch-browser-pr"].if = strenv(R1_PR) | .jobs["dispatch-references"].if = strenv(R1_REF)' \
+    "$1/.github/workflows/ci.yaml"
+}
+
+echo "case: rule 29 accepts the request term with the job's own id"
+# Negative control: the rule as it stands at the base, which refuses the term as no form of its
+# list; and the term with another job's id, which the next case holds refused.
+root=$(rules_root request-term)
+browser_request_ifs "$root" dispatch-browser-pr dispatch-references
+request_rules "$root"
+check "passes" "$(is "$status" 0)"
+check "  and refuses nothing" "$(is "$out" "")"
+
+echo "case: rule 29 refuses the request term with another job's id"
+# A request of dispatch-references names dispatch-references, so a term naming it on
+# dispatch-browser-pr reads another job's request, and a request of dispatch-browser-pr, the one run
+# that should start it, leaves it skipped. Negative control: a rule that accepts the term with any
+# id, which passes it.
+root=$(rules_root request-term-other-id)
+browser_request_ifs "$root" dispatch-references dispatch-references
+refused_by "$root" request-term-other-id \
+  "job dispatch-browser-pr's \`if:\` holds \`$(request_term dispatch-references)\`, the request term with the id of dispatch-references, not its own" \
+  "$rule29_list"
+check "request-term-other-id: and not dispatch-references, whose term names its own id" \
+  "$(is "$(has "$out" "job dispatch-references's")" false)"
+
+echo "case: rule 29 refuses the request term on a job that does not need changes"
+# req-no-changes needs ci-images alone, so the requested_jobs its term reads is empty on every run
+# and no request of it starts it. Negative control: a rule that accepts the term on any job.
+root=$(rules_root request-term-no-changes)
+with_jobs "$root" "$(job_block req-no-changes ci-images "\${{ needs.changes.outputs.req_no_changes == 'true' && $(request_term req-no-changes) && $rerun }}")" \
+  "$outputs_text" "$outputs_text$(flag_output req_no_changes)"$'\n'
+refused_by "$root" request-term-no-changes \
+  "job req-no-changes's \`if:\` holds the request term with its own id, and req-no-changes does not need changes"
+
+echo "case: rule 29 refuses any other new form, a request term without its quotes among them"
+# Without the quotes round the id, dispatch-browser-pr's term would hold on a request of
+# dispatch-browser-pr-report too, whose requested_jobs holds that text. The form stays refused as
+# no form of the list, as neg-report's, never-dispatch's and odd-event's do above.
+root=$(rules_root request-term-unquoted)
+browser_request_ifs "$root" dispatch-browser-pr dispatch-references
+replace "$root/.github/workflows/ci.yaml" "$(request_term dispatch-browser-pr)" \
+  "contains(needs.changes.outputs.requested_jobs, 'dispatch-browser-pr')"
+refused_by "$root" request-term-unquoted \
+  "job dispatch-browser-pr's \`if:\` holds the conjunct \`contains(needs.changes.outputs.requested_jobs, 'dispatch-browser-pr')\`, which is no form of rule 29's list" \
+  "$rule29_list"
 
 # Rule 28: the producers file names, for each job, the producers its wait steps name. waits_for
 # <root> <producers> gives priority-conflicts' step, in ci.yaml's own text, the env that names them.

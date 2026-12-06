@@ -223,22 +223,21 @@ echo "case: a job id that names no job of ci.yaml is refused"
 refused "job=no-such-job" "no-such-job is no job of ci.yaml" JOB=no-such-job
 refused "job=Text-Checks, which differs from text-checks in case" "Text-Checks is no job of ci.yaml" JOB=Text-Checks
 
-echo "case: each job a request may not name is refused by name, with the reason"
-# The six jobs that do no work on a dispatch, and the router, the verdict and the queue's control,
+echo "case: the jobs a request may not name are private-names, changelog-fragments, worker-image and pr-title, each refused by name with its reason"
+# The four jobs that do no work on a dispatch, and the router, the verdict and the queue's control,
 # each with the reason the spec gives (spec v20, "Which jobs a request starts"), written here.
+# dispatch-browser-pr and dispatch-references left the four with R1 of INFRA-7844, which makes a
+# request of each the one run that starts it (the cases after the inventory below).
 declare -A not_requestable=(
   [private-names]="its \`if:\` admits no workflow_dispatch"
   [changelog-fragments]="its \`if:\` admits no workflow_dispatch"
-  [dispatch-references]="its \`if:\` admits no workflow_dispatch"
-  [dispatch-browser-pr]="its \`if:\` admits no workflow_dispatch"
   [worker-image]="its \`if:\` admits no workflow_dispatch"
   [pr-title]="it starts on a workflow_dispatch, but its steps skip on one"
   [changes]="it is the router, which every run has"
   [ci-ok]="it is the run's verdict, which every run has"
   [cancel-started]="it is the merge queue's control, which runs only on a merge group"
 )
-for job in private-names changelog-fragments dispatch-references dispatch-browser-pr worker-image pr-title \
-  changes ci-ok cancel-started; do
+for job in private-names changelog-fragments worker-image pr-title changes ci-ok cancel-started; do
   refused "job=$job" "$job cannot be requested: ${not_requestable[$job]}" JOB="$job"
 done
 
@@ -556,12 +555,52 @@ inventory() {
 }
 no_dispatch_reason="its \`if:\` admits no workflow_dispatch"
 refused_on_ci=()
-for job in private-names changelog-fragments dispatch-references dispatch-browser-pr worker-image pr-title; do
+for job in private-names changelog-fragments worker-image pr-title; do
   refused_on_ci+=("$job=${not_requestable[$job]}")
 done
 
-echo "case: a request of each job of ci.yaml but the six starts it and its closure, and turns on no flag of another job"
+echo "case: a request of each job of ci.yaml but the four starts it and its closure, and turns on no flag of another job"
 inventory "$ci" "$PRODUCERS" "${refused_on_ci[@]}"
+
+# R1 of INFRA-7844: dispatch-browser-pr's and dispatch-references' `if:` hold their own flag and the
+# request term with their own id, and no event test, so a request may name each, and the request
+# writes the flag the job's `if:` tests and requested_jobs, its closure alone. if_copy <dir> <job>
+# <if>: a copy of ci.yaml whose <job> has that `if:`; echoes its path. The negative control of each
+# case is the copy whose `if:` is the base's (9dd541ae), `github.event_name == 'pull_request'`
+# first, which refuses the request with that reason.
+if_copy() {
+  mkdir -p "$1"
+  cp "$ci" "$1/ci.yaml"
+  R1_JOB=$2 R1_IF=$3 yq -i '.jobs[strenv(R1_JOB)].if = strenv(R1_IF)' "$1/ci.yaml"
+  echo "$1/ci.yaml"
+}
+r1_rerun="(github.event_name != 'merge_group' || github.run_attempt == '1')"
+echo "case: a request of dispatch-browser-pr is accepted with closure [dispatch-browser-pr]"
+request dispatch-browser-pr
+check "job=dispatch-browser-pr is accepted: closure dispatch-browser-pr" \
+  "$(accepted_shape "$ci" "$PRODUCERS" dispatch-browser-pr "dispatch-browser-pr ")"
+check "it writes dispatch_browser_pr true" "$(is "$(out dispatch_browser_pr)" true)"
+check "and requested_jobs is [\"dispatch-browser-pr\"] alone" "$(is "$(out requested_jobs)" '["dispatch-browser-pr"]')"
+r1_base=$(if_copy "$work/r1-base-pr" dispatch-browser-pr \
+  "github.event_name == 'pull_request' && needs.changes.outputs.dispatch_browser_pr == 'true' && $r1_rerun")
+WORKFLOW=$r1_base request dispatch-browser-pr
+check "negative control: the base's if: refuses it, naming the event test" \
+  "$(is "$(refusal_shape)|$(holds "$(out refusal)" "job dispatch-browser-pr cannot be requested: $no_dispatch_reason")" "true|true")"
+
+echo "case: a request of dispatch-references is accepted with closure [dispatch-references]"
+# Its `if:` tests no other output, the full lane's dispatch_browser among them, so the request writes
+# that flag off and starts no full lane beside it.
+request dispatch-references
+check "job=dispatch-references is accepted: closure dispatch-references" \
+  "$(accepted_shape "$ci" "$PRODUCERS" dispatch-references "dispatch-references ")"
+check "it writes dispatch_references true and no dispatch_browser" \
+  "$(is "$(out dispatch_references)|$(out dispatch_browser)" "true|")"
+check "and requested_jobs is [\"dispatch-references\"] alone" "$(is "$(out requested_jobs)" '["dispatch-references"]')"
+r1_base=$(if_copy "$work/r1-base-references" dispatch-references \
+  "github.event_name == 'pull_request' && needs.changes.outputs.dispatch_references == 'true' && needs.changes.outputs.dispatch_browser != 'true' && $r1_rerun")
+WORKFLOW=$r1_base request dispatch-references
+check "negative control: the base's if: refuses it, naming the event test" \
+  "$(is "$(refusal_shape)|$(holds "$(out refusal)" "job dispatch-references cannot be requested: $no_dispatch_reason")" "true|true")"
 
 echo "case: on an accepted request the step gates are true, and start no job by themselves"
 request text-checks

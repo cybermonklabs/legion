@@ -205,6 +205,7 @@ verdict() {
     HEAD_SHA=abc123 EVENT=merge_group NEEDS=$needs \
     SELECTED_BY="$(jq -c .selected_by <<<"$classes")" \
     PULL_REQUEST_ONLY="$(jq -c .pull_request_only <<<"$classes")" \
+    REQUEST_ONLY="$(jq -c '.request_only // {}' <<<"$classes")" \
     ALWAYS_RUN="$(jq -c .always_run <<<"$classes")" \
     "$script_dir/ci-ok.sh" > "$work/verdict.out" 2>&1
   verdict_status=$?
@@ -507,13 +508,14 @@ check "maps each job one output of changes selects to that output" \
 check "names the one whose if: admits only pull_request" "$(is "$(jq -c .pull_request_only <<<"$classes")" '["worker-image"]')"
 check "names the ones no output gates, changes among them" "$(is "$(jq -c .always_run <<<"$classes")" '["changes","lint"]')"
 check "leaves the exempt job out of every class" \
-  "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[], .pull_request_only[]] | index("ci-ok")' <<<"$classes")" null)"
+  "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[], .pull_request_only[], (.request_only // {} | keys[])] | index("ci-ok")' <<<"$classes")" null)"
 check "and names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
+check "and none that starts only on a request naming it" "$(is "$(jq -c .request_only <<<"$classes")" '{}')"
 
 echo "case: a test that an output is not 'true' counts, and the list of matched filters selects no job"
-# dispatch-references' shape: its own output selects it, and the browser suite's output, tested for
-# not 'true', skips it on a run that selects that output, where ci-ok would fail that skip; so the
-# job is in no class, as it is in CI_OK_EXEMPT in ci.yaml. A job whose if: tests one output for not
+# The shape dispatch-references had until INFRA-7844: its own output selects it, and the browser
+# suite's output, tested for not 'true', skips it on a run that selects that output, where ci-ok
+# would fail that skip; so the job is in no class, and belongs in CI_OK_EXEMPT. A job whose if: tests one output for not
 # 'true' alone is skipped on exactly the runs that output selects, so it is in no class either. The
 # list gates steps, and no job is selected by it.
 cat > "$work/classes.yaml" <<'YAML'
@@ -658,8 +660,137 @@ check "runs changes, lint and priority-conflicts on every change, as ci.yaml's d
 check "and selects both fallbacks by tool_fallback" \
   "$(is "$(jq -c '[.selected_by["tool-fallback"], .selected_by["tool-fallback-arm"]]' <<<"$classes")" '["tool_fallback","tool_fallback"]')"
 check "puts every job but the exempt ones in one class, and none in two" \
-  "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[]] | sort' <<<"$classes")" \
+  "$(is "$(jq -c --argjson exempt "$(yq -o=json '.env.CI_OK_EXEMPT' "$real_workflow" | jq -c 'fromjson')" \
+    '[(.selected_by | keys[]), .always_run[], (.request_only // {} | keys[] | select(. as $j | $exempt | index($j) | not))] | sort' <<<"$classes")" \
     "$(yq -o=json '.' "$real_workflow" | jq -c '(.env.CI_OK_EXEMPT | fromjson) as $exempt | [.jobs | keys[] | select(. as $j | $exempt | index($j) | not)] | sort')")"
+
+# R1 of INFRA-7844 (its plan's D1): a job whose `if:` holds the request term with its own id,
+# `contains(needs.changes.outputs.requested_jobs, '"<id>"')`, starts only on a request naming it,
+# so ci-ok judges it only on a request, through requested_jobs, and never through selected_by.
+echo "case: R1, a job whose if: holds the request term with its own id is in the request-only class, mapped to its output, and in no other"
+# req-only holds the term with its own id; req-other holds it with another job's id, which starts it
+# on no request of its own, so its output selects it as any job's does; id-term holds the dispatch
+# term with its own id, `(... || contains(...))`, which every run but a request passes; exempt-req is
+# a job CI_OK_EXEMPT names that holds the term, which the class names too, since whether a job
+# starts only on a request is read off its if: whatever ci-ok does with its result (lane-verdicts.py
+# names each such output's job by it). Negative control: a copy of ci-ok-classes.jq that finds no
+# request term.
+cat > "$work/request-only-classes.yaml" <<'YAML'
+env:
+  CI_OK_EXEMPT: '["exempt-req"]'
+jobs:
+  req-only:
+    if: needs.changes.outputs.req_only == 'true' && contains(needs.changes.outputs.requested_jobs, '"req-only"') && (github.event_name != 'merge_group' || github.run_attempt == '1')
+  req-other:
+    if: needs.changes.outputs.req_other == 'true' && contains(needs.changes.outputs.requested_jobs, '"req-only"')
+  id-term:
+    if: ${{ !cancelled() && needs.changes.outputs.fallback == 'true' && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"id-term"'))) }}
+  exempt-req:
+    if: needs.changes.outputs.exempt_req == 'true' && contains(needs.changes.outputs.requested_jobs, '"exempt-req"')
+YAML
+request_only_want='{"req-only":"req_only","exempt-req":"exempt_req"}'
+request_selected_want='{"req-other":"req_other","id-term":"fallback"}'
+classes=$("$script_dir/ci-ok-classes.sh" "$work/request-only-classes.yaml")
+check "req-only and exempt-req are in the request-only class, each with its output" \
+  "$(is "$(jq -c '.request_only' <<<"$classes")" "$request_only_want")"
+check "req-other and id-term are selected by their outputs, and req-only by none" \
+  "$(is "$(jq -c '.selected_by' <<<"$classes")" "$request_selected_want")"
+check "and no job runs on every change, runs only on a pull request, or is in no class" \
+  "$(is "$(jq -c '[.always_run, .pull_request_only, .unclassified]' <<<"$classes")" '[[],[],{}]')"
+if copy=$(classes_copy no-request-term '$at != null and' 'false and'); then
+  classes=$("$copy" "$work/request-only-classes.yaml")
+  check "negative control: a copy that finds no request term selects req-only by its output" \
+    "$(is "$(jq -c '.selected_by["req-only"]' <<<"$classes")" '"req_only"')"
+else
+  check "classes_copy found the text it changes" false
+fi
+
+echo "case: R1, the real ci.yaml's request-only jobs are dispatch-browser-pr and dispatch-references, read off their if:"
+# The expected jobs are read here off each if: with yq, never off ci-ok-classes.jq.
+r1_read=$(yq -o=json '.jobs' "$real_workflow" | jq -c 'to_entries | map(.key as $id
+  | select(.value.if // "" | tostring | test("(?<![|][|] )contains[(]needs[.]changes[.]outputs[.]requested_jobs, \u0027\"" + $id + "\"\u0027[)]")) | .key)')
+check "read off their if:, they are dispatch-browser-pr and dispatch-references" \
+  "$(is "$r1_read" '["dispatch-browser-pr","dispatch-references"]')"
+classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
+check "and the request-only class names exactly those, each with its own output" \
+  "$(is "$(jq -c '.request_only' <<<"$classes")" '{"dispatch-browser-pr":"dispatch_browser_pr","dispatch-references":"dispatch_references"}')"
+check "and neither is selected by its output or read as pull request only" \
+  "$(is "$(jq -c '[.selected_by["dispatch-browser-pr"], (.pull_request_only | index("dispatch-browser-pr"))]' <<<"$classes")" '[null,null]')"
+
+# real_verdict <needs> <event> [<classes>]: ci-ok.sh's verdict over the classes ci-ok-classes.sh
+# reads off the real ci.yaml (or the classes given), as the ci-ok job hands them; sets out and
+# verdict_status.
+real_verdict() {
+  local classes=${3:-$("$script_dir/ci-ok-classes.sh" "$real_workflow")}
+  set +e
+  out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 \
+    HEAD_SHA=abc123 EVENT=$2 NEEDS=$1 \
+    SELECTED_BY="$(jq -c .selected_by <<<"$classes")" \
+    PULL_REQUEST_ONLY="$(jq -c .pull_request_only <<<"$classes")" \
+    REQUEST_ONLY="$(jq -c '.request_only // {}' <<<"$classes")" \
+    ALWAYS_RUN="$(jq -c .always_run <<<"$classes")" \
+    "$script_dir/ci-ok.sh" 2>&1)
+  verdict_status=$?
+  set -e
+}
+# The real ci-ok job's NEEDS: changes at the outputs given, each job given at its result, lint and
+# priority-conflicts succeeded, every other job ci-ok needs skipped. r1_needs <outputs> <job>=<result>...
+r1_needs() {
+  local outputs=$1 pair doc
+  shift
+  doc=$(yq -o=json '.jobs["ci-ok"].needs' "$real_workflow" | jq -c --argjson o "$outputs" \
+    'reduce (.[] | select(. != "changes")) as $j ({changes: {result: "success", outputs: $o}}; .[$j] = {result: "skipped", outputs: {}})
+     | .lint.result = "success" | .["priority-conflicts"].result = "success"')
+  for pair in "$@"; do
+    doc=$(jq -c --arg j "${pair%%=*}" --arg r "${pair#*=}" '.[$j] = {result: $r, outputs: {}}' <<<"$doc")
+  done
+  echo "$doc"
+}
+# The classes with no request-only class: dispatch-browser-pr judged through selected_by by its
+# output, as a program without the class reads a job whose if: tests that output and no event.
+r1_without=$("$script_dir/ci-ok-classes.sh" "$real_workflow" | jq -c \
+  '.selected_by += {"dispatch-browser-pr": "dispatch_browser_pr"} | .pull_request_only -= ["dispatch-browser-pr"] | .request_only = {}')
+
+echo "case: R1, over the real ci.yaml's classes, a merge group, a schedule and a dispatch of main with dispatch_browser_pr true and dispatch-browser-pr skipped pass"
+# Negative control: the classes without the request-only class, which fail each on the skip.
+for spec in "merge_group|{}" "schedule|{}" "workflow_dispatch|{\"ref_is_main\": \"true\"}"; do
+  IFS='|' read -r event extra <<<"$spec"
+  needs=$(r1_needs "$(jq -nc --argjson extra "$extra" '{dispatch_browser_pr: "true", dispatch_references: "true"} + $extra')")
+  real_verdict "$needs" "$event"
+  check "$event: passes" "$(is "$verdict_status" 0)"
+  check "$event: names no error of dispatch-browser-pr" "$(is "$(contains "$out" '^::error::dispatch-browser-pr')" false)"
+  real_verdict "$needs" "$event" "$r1_without"
+  check "$event: negative control, the classes without the request-only class fail it" \
+    "$(is "$verdict_status|$(contains "$out" '^::error::dispatch-browser-pr ended skipped, but changes selected it')" "1|true")"
+done
+
+echo "case: R1, over the real ci.yaml's classes, a request of dispatch-browser-pr whose job failed fails"
+# A request's verdict reads requested_jobs, whatever the job's class; the same request whose job
+# succeeded passes, its control.
+real_verdict "$(r1_needs '{"requested_jobs": "[\"dispatch-browser-pr\"]", "matched_filters": "all"}' lint=skipped priority-conflicts=skipped dispatch-browser-pr=failure)" workflow_dispatch
+check "fails, naming dispatch-browser-pr as requested" \
+  "$(is "$verdict_status|$(contains "$out" '^::error::dispatch-browser-pr ended failure, but the request named it')" "1|true")"
+real_verdict "$(r1_needs '{"requested_jobs": "[\"dispatch-browser-pr\"]", "matched_filters": "all"}' lint=skipped priority-conflicts=skipped dispatch-browser-pr=success)" workflow_dispatch
+check "control: the same request whose job succeeded passes" "$(is "$verdict_status" 0)"
+
+echo "case: R1, a decided merge group whose filter turned dispatch_browser_pr on posts a verdict that names only the job that decided it"
+# ci-ok-report.sh over the real ci.yaml: typecheck failed, and dispatch-browser-pr, which the
+# group's filter selected, was skipped by its if:. Negative control: a copy whose dispatch-browser-pr
+# tests its output alone, which the classes read as selected by it, so the post names its skip too.
+jobs typecheck=in_progress dispatch-browser-pr=completed/skipped
+r1_changes='{"result": "success", "outputs": {"typecheck": "true", "dispatch_browser_pr": "true", "dispatch_references": "true"}}'
+run_report "$r1_changes" merge_group failure "$real_workflow"
+check "posts a failing ci-ok" "$(is "$(posted)|$(field .conclusion)" "1|failure")"
+check "titled with typecheck" "$(contains "$(field .output.title)" '^typecheck decided this merge-group run: ')"
+check "naming no error of dispatch-browser-pr" "$(is "$(contains "$(field .output.summary)" 'dispatch-browser-pr ended')" false)"
+mkdir -p "$work/r1-selected/.github/workflows"
+cp "$real_workflow" "$work/r1-selected/.github/workflows/ci.yaml"
+R1_IF="needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')" \
+  yq -i '.jobs["dispatch-browser-pr"].if = strenv(R1_IF)' "$work/r1-selected/.github/workflows/ci.yaml"
+jobs typecheck=in_progress dispatch-browser-pr=completed/skipped
+run_report "$r1_changes" merge_group failure "$work/r1-selected/.github/workflows/ci.yaml"
+check "negative control: the copy that selects dispatch-browser-pr by its output names its skip" \
+  "$(contains "$(field .output.summary)" 'dispatch-browser-pr ended skipped, but changes selected it')"
 
 echo "case: post-check-run.sh called with no marker"
 # The marker's prefix is what tells a posted check run from a job's own check run of the same
@@ -947,12 +1078,12 @@ check "the step before the verdict reads ci-ok's classes off ci.yaml's jobs" \
   "$(is "$classes_at $(jq -r --argjson i "${classes_at:-0}" '.steps[$i] | "\(.id) \(.run)"' <<<"$ci_ok_job")" \
     "$((verdict_at - 1)) classes .github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml --outputs >> \"\$GITHUB_OUTPUT\"")"
 check "and the verdict takes each class from it" \
-  "$(is "$(jq -r --argjson i "$verdict_at" '.steps[$i].env | "\(.SELECTED_BY) \(.PULL_REQUEST_ONLY) \(.ALWAYS_RUN)"' <<<"$ci_ok_job")" \
-    "\${{ steps.classes.outputs.selected_by }} \${{ steps.classes.outputs.pull_request_only }} \${{ steps.classes.outputs.always_run }}")"
+  "$(is "$(jq -r --argjson i "$verdict_at" '.steps[$i].env | "\(.SELECTED_BY) \(.PULL_REQUEST_ONLY) \(.REQUEST_ONLY) \(.ALWAYS_RUN)"' <<<"$ci_ok_job")" \
+    "\${{ steps.classes.outputs.selected_by }} \${{ steps.classes.outputs.pull_request_only }} \${{ steps.classes.outputs.request_only }} \${{ steps.classes.outputs.always_run }}")"
 check "and ci.yaml's env writes no list of them" \
   "$(is "$(yq -o=json '.env | keys' "$script_dir/../workflows/ci.yaml" | jq -c 'map(select(. == "CI_OK_SELECTED_BY" or . == "CI_OK_PULL_REQUEST_ONLY" or . == "CI_OK_ALWAYS_RUN"))')" '[]')"
-check "and --outputs writes the three classes as step outputs, one line each" \
-  "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | tr '\n' ' ')" 'selected_by pull_request_only always_run unclassified ')"
+check "and --outputs writes the four classes and the unclassified jobs as step outputs, one line each" \
+  "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | tr '\n' ' ')" 'selected_by pull_request_only request_only always_run unclassified ')"
 age=$(jq -r .env.CI_OK_HOLD_AGE_SECONDS <<<"$hold")
 # The last pause (30 s), the last read's three 30-second attempts and their pauses (10 s and 20 s)
 # and a minute for the job to end, inside the queue's 180-minute check timeout.
