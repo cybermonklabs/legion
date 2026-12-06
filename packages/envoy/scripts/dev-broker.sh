@@ -292,6 +292,10 @@ if [ -n "${DEV_BROKER_BROKER_BIN:-}" ] && { [ ! -f "$DEV_BROKER_BROKER_BIN" ] ||
   echo "dev-broker: DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN) is no executable file" >&2
   exit 2
 fi
+if [ -n "${DEV_BROKER_AGENT_SECRETS_BIN:-}" ] && { [ ! -f "$DEV_BROKER_AGENT_SECRETS_BIN" ] || [ ! -x "$DEV_BROKER_AGENT_SECRETS_BIN" ]; }; then
+  echo "dev-broker: DEV_BROKER_AGENT_SECRETS_BIN ($DEV_BROKER_AGENT_SECRETS_BIN) is no executable file" >&2
+  exit 2
+fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agent-secrets-dev.XXXXXX")"
 BIN_DIR="$WORK_DIR/bin"
@@ -523,12 +527,20 @@ for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=d
     cp "$DEV_BROKER_BROKER_BIN" "$BROKER_BIN"
     continue
   fi
+  if [ "${entry%%=*}" = agent-secrets ] && [ -n "${DEV_BROKER_AGENT_SECRETS_BIN:-}" ]; then
+    cp "$DEV_BROKER_AGENT_SECRETS_BIN" "$BIN_DIR/agent-secrets"
+    continue
+  fi
   ( cd "$ENVOY_DIR" && GOTOOLCHAIN=go1.27.3 go build -o "$BIN_DIR/${entry%%=*}" "./cmd/${entry#*=}" )
 done
 # The end of the build, which github-profile-check.sh waits for under a bound of its own: on a
 # cold build cache the six builds take far longer than the start of what they built.
-if [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
+if [ -n "${DEV_BROKER_BROKER_BIN:-}" ] && [ -n "${DEV_BROKER_AGENT_SECRETS_BIN:-}" ]; then
+  echo "dev-broker: built four into $BIN_DIR; broker and agent-secrets are copies of DEV_BROKER_BROKER_BIN and DEV_BROKER_AGENT_SECRETS_BIN" >&2
+elif [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
   echo "dev-broker: built five into $BIN_DIR, and the broker is a copy of DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN)" >&2
+elif [ -n "${DEV_BROKER_AGENT_SECRETS_BIN:-}" ]; then
+  echo "dev-broker: built five into $BIN_DIR, and agent-secrets is a copy of DEV_BROKER_AGENT_SECRETS_BIN ($DEV_BROKER_AGENT_SECRETS_BIN)" >&2
 else
   echo "dev-broker: built all six into $BIN_DIR" >&2
 fi

@@ -75,15 +75,25 @@ dir="$(mktemp -d)"
 echo '{"secrets": []}' >"$dir/memory-secrets.json"
 echo registrar >"$dir/registrar-token"
 echo pod >"$dir/pod-token"
+mkdir "$dir/bin"
+if [ -n "${DEV_BROKER_AGENT_SECRETS_BIN:-}" ]; then
+  cp "$DEV_BROKER_AGENT_SECRETS_BIN" "$dir/bin/agent-secrets"
+else
+  cp "$(dirname "$0")/agent-secrets" "$dir/bin/agent-secrets"
+fi
 echo "dev-broker: ready."
 if [ -z "${STUB_NO_EXPORTS:-}" ]; then
   echo "  export AGENT_SECRETS_URL=http://127.0.0.1:9"
   echo "  export AGENT_SECRETS_APPROVER=ada@example.com"
   echo "  export DEV_BROKER_DIR=$dir"
+  echo "  export PATH=$dir/bin:$(dirname "$0"):$PATH"
   echo "  export DEV_BROKER_SERVICE=legion-daemon"
   echo "  export DEV_BROKER_POD_UID=00000000-0000-0000-0000-000000000001"
 fi
 trap 'exit 0' TERM
+if [ -n "${STUB_STACK_ENV:-}" ] && [ -n "${DEV_BROKER_AGENT_SECRETS_BIN:-}" ]; then
+  echo "client=$DEV_BROKER_AGENT_SECRETS_BIN" >>"$STUB_STACK_ENV"
+fi
 while :; do sleep 0.1; done
 EOF
 cat >"$WORK/bin/dev-airlock-stands" <<'EOF'
@@ -103,6 +113,7 @@ EOF
 # effect and print the 202 line although its reread is signed.
 cat >"$WORK/bin/agent-secrets" <<'EOF'
 #!/usr/bin/env bash
+if [ "$1" = --version ]; then echo 'agent-secrets built-stand-in'; exit 0; fi
 if [ "$1" = keygen ]; then
   touch "$3/key.pem"
   echo stub-thumbprint
@@ -214,6 +225,27 @@ run full -- --store memory
 judge "$([ "$(cat "$WORK/full.exit")" = 0 ] && has full 'store-forms-check: 7 rows ran, 7 passed' &&
   has full 'PASS set: the broker answered its reread; the store holds the write' && echo 0 || echo 1)" \
   "control 1: every form answering as it should passes, each write naming the broker's answer" "$(seen full)"
+
+# The supplied client actually runs the forms; its printed checksum differs from a build.
+released="$WORK/released-agent-secrets"
+cat >"$released" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = --version ]; then echo 'agent-secrets released-stand-in'; exit 0; fi
+printf '%s\n' "\$*" >>"\$STUB_CLIENT_CALLS"
+exec "$WORK/bin/agent-secrets" "\$@"
+EOF
+chmod +x "$released"
+run released DEV_BROKER_AGENT_SECRETS_BIN="$released" STUB_CLIENT_CALLS="$WORK/client-calls" -- --store memory
+released_hash="$(sha256sum "$released")"
+built_hash="$(sha256sum "$WORK/bin/agent-secrets")"
+judge "$([ "$(cat "$WORK/released.exit")" = 0 ] &&
+  has released 'store-forms-check: agent-secrets version: agent-secrets released-stand-in' &&
+  has released "store-forms-check: agent-secrets sha256: ${released_hash%% *}" &&
+  has full "store-forms-check: agent-secrets sha256: ${built_hash%% *}" &&
+  [ "${released_hash%% *}" != "${built_hash%% *}" ] &&
+  grep -qxF "client=$released" "$WORK/released.stack" &&
+  grep -q '^secret create ' "$WORK/client-calls" && echo 0 || echo 1)" \
+  "client stand-in: the supplied binary runs the rows, with its version and distinct checksum" "$(seen released)"
 
 run failed STUB_FAIL=show -- --store memory
 judge "$([ "$(cat "$WORK/failed.exit")" = 1 ] && grep -q '^FAIL show: ' "$WORK/failed.out" && has failed 'store-forms-check: 7 rows ran, 1 passed' && echo 0 || echo 1)" \

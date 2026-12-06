@@ -172,7 +172,7 @@ summary() {
 }
 
 dev_broker="$(command -v dev-broker.sh || echo "$SCRIPT_DIR/dev-broker.sh")"
-setsid bash "$dev_broker" >"$work/broker.out" 2>"$work/broker.err" &
+DEV_BROKER_AGENT_SECRETS_BIN="${DEV_BROKER_AGENT_SECRETS_BIN:-}" setsid bash "$dev_broker" >"$work/broker.out" 2>"$work/broker.err" &
 broker_pid=$!
 # dev-broker.sh builds the broker and its clients first, which a cold build cache makes slow: the
 # wait is 30 minutes, and ends at once when the stack exits.
@@ -202,6 +202,16 @@ if [ "$ready" != true ] || [ -z "${AGENT_SECRETS_URL:-}" ] || [ -z "${DEV_BROKER
   tail -20 "$work/broker.err" >&2 || true
   summary
 fi
+
+# Identify the exact client selected by the stack, not a different one on the caller's PATH.
+client="$(command -v agent-secrets)"
+echo "store-forms-check: agent-secrets version: $("$client" --version)"
+if command -v sha256sum >/dev/null; then
+  client_sha="$(sha256sum "$client")"
+else
+  client_sha="$(shasum -a 256 "$client")"
+fi
+echo "store-forms-check: agent-secrets sha256: ${client_sha%% *}"
 
 # The broker identity every form's reread is signed with: a pod session the stack's registrar
 # enrolls under its service, as the banner's own example enrolls one, whose key directory

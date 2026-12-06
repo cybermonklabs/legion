@@ -239,7 +239,9 @@ The machine must then let this user bind port 443.
 Without it, the proxy refuses a call to `api.github.test`, since the name resolves nowhere.
 `DEV_BROKER_GITHUB_PERMISSIONS` (`<owner>=<permission>:<level>,...`, several separated by spaces)
 sets what each installation holds in place of the stand's own map. `DEV_BROKER_BROKER_BIN`
-names a broker binary the script starts in place of the one it builds.
+and `DEV_BROKER_AGENT_SECRETS_BIN` name executable broker and `agent-secrets` binaries the
+script copies in place of building them. Without those settings, it builds from this checkout.
+`store-forms-check.sh` passes the client setting through and prints its version and SHA-256.
 `packages/envoy/scripts/github-profile-check.sh` sets the address and permissions and checks the
 installation-token profiles, dotted access words and App token on a stack of its own.
 

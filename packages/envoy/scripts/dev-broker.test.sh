@@ -1236,6 +1236,41 @@ wait "${instance_pid[1]}" 2>/dev/null || true
 instance_pid[1]=""
 printf 'PASS: DEV_BROKER_BROKER_BIN is the broker the stack starts, and the other five are built as before\n'
 
+# The client override is copied and executed, and replaces only the client build.
+override_client="${temporary_dir}/released-agent-secrets"
+printf '#!/usr/bin/env bash\necho "agent-secrets released-stand-in"\n' >"$override_client"
+chmod +x "$override_client"
+DEV_BROKER_AGENT_SECRETS_BIN="$override_client" run_instance 1 "$log1" "$docker_calls1" "$curl_calls1"
+if ! wait_for_ready "$log1"; then cat "$log1" >&2; exit 1; fi
+override_workdir="$(grep -o 'dev-broker: workdir [^ ]*' "$log1" | cut -d' ' -f3)"
+override_hash="$(sha256sum "$override_client")"
+copied_hash="$(sha256sum "$override_workdir/bin/agent-secrets")"
+if [[ "${override_hash%% *}" != "${copied_hash%% *}" ]] \
+  || [[ "$("$override_workdir/bin/agent-secrets" --version)" != "agent-secrets released-stand-in" ]] \
+  || grep -qxF './cmd/cipher' "${docker_calls1}.go" \
+  || [[ "$(wc -l <"${docker_calls1}.go")" -ne 5 ]]; then
+  echo "FAIL: the client override was not run in place of its build" >&2
+  exit 1
+fi
+kill -TERM "${instance_pid[1]}"
+wait "${instance_pid[1]}" 2>/dev/null || true
+instance_pid[1]=""
+run_instance 1 "$log1" "$docker_calls1" "$curl_calls1"
+if ! wait_for_ready "$log1"; then cat "$log1" >&2; exit 1; fi
+built_workdir="$(grep -o 'dev-broker: workdir [^ ]*' "$log1" | cut -d' ' -f3)"
+built_hash="$(sha256sum "$built_workdir/bin/agent-secrets")"
+if [[ "${built_hash%% *}" = "${override_hash%% *}" ]] || ! grep -qxF './cmd/cipher' "${docker_calls1}.go"; then
+  echo "FAIL: without an override the stack did not build a different client" >&2
+  exit 1
+fi
+kill -TERM "${instance_pid[1]}"
+wait "${instance_pid[1]}" 2>/dev/null || true
+instance_pid[1]=""
+printf 'PASS: the given agent-secrets binary runs without a client build; the default builds a different client\n'
+nonexec_client="${temporary_dir}/nonexec-client"
+printf 'not executable\n' >"$nonexec_client"
+mkdir "${temporary_dir}/client-directory"
+
 # --- DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes the profiles file without the namespaces list and
 # without github.demo.app, the two things a broker from before the namespaces list cannot read,
 # and with every other profile as every run above writes it. The banner names that file, as it
@@ -1263,7 +1298,10 @@ printf 'PASS: DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes a profiles file with
 
 # --- A DEV_BROKER_PROXIED_GITHUB_IP outside loopback, and a DEV_BROKER_BROKER_BIN that is no
 # executable file, are each refused with exit 2 before anything is created. ---
-for refused in "DEV_BROKER_PROXIED_GITHUB_IP=10.0.0.9" "DEV_BROKER_BROKER_BIN=${temporary_dir}/no-such-broker"; do
+for refused in "DEV_BROKER_PROXIED_GITHUB_IP=10.0.0.9" "DEV_BROKER_BROKER_BIN=${temporary_dir}/no-such-broker" \
+  "DEV_BROKER_AGENT_SECRETS_BIN=${temporary_dir}/missing-client" \
+  "DEV_BROKER_AGENT_SECRETS_BIN=${nonexec_client}" \
+  "DEV_BROKER_AGENT_SECRETS_BIN=${temporary_dir}/client-directory"; do
   : >"$docker_calls1"
   refused_status=0
   env "$refused" PATH="${fake_bin_dir}:${PATH}" \
