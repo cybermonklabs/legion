@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"os"
@@ -702,6 +703,80 @@ func TestUploadRecordsARetriedBrowserRowAsAFailure(t *testing.T) {
 	if len(rows) != 1 || rows[0].Status != statusFailure {
 		t.Errorf("the index rows of %s are %+v, want one failure", d, rows)
 	}
+}
+
+// withReport puts report in place of the staged browser-retry pair's Playwright report and
+// records its SHA-256 and length in the manifest, since the reader refuses a report whose bytes
+// differ from the manifest's.
+func withReport(t *testing.T, s staged, report []byte) {
+	t.Helper()
+	const rel = "testlogs/d000001/test.outputs/playwright-report.json"
+	if err := os.WriteFile(filepath.Join(s.results, filepath.FromSlash(rel)), report, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rehash(t, s.results, rel)
+}
+
+// End to end on the report a Dispatch browser target writes, whose Playwright configuration has a
+// project per browser, a file suite per spec file with describe suites inside it, and one retry
+// of a failed row on CI: staged in place of the browser-retry pair's report, a chromium row that
+// failed and passed on its retry makes the target's pass a failure of its digest, and no pass is
+// written for it. The same report with that row passing on its first try writes the pass.
+func TestUploadRecordsARetriedDispatchBrowserRowAsAFailure(t *testing.T) {
+	report, err := os.ReadFile(testdata("hand-made", "dispatch-shard-report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const row = "inbox.e2e.ts > the inbox > lists an ask the moment it is asked (failed on try 1)"
+	if rows, err := retriedRows(report); err != nil || !slices.Equal(rows, []string{row}) {
+		t.Fatalf("the report names %q (%v), want its one flaky row", rows, err)
+	}
+	d := digestOf(t, uploads, "browser-retry", "//:browser_retry_test")
+
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 322, event: "merge_group", branch: "gh-readonly-queue/main/pr-17-" + strings.Repeat("e", 40), attempts: oneAttempt("success")})
+	s := stage(t, uploads, "browser-retry", 322, 1)
+	withReport(t, s, report)
+	if _, err := os.Stat(filepath.Join(s.cache, "bazel-new", "ac", d[:2], d)); err != nil {
+		t.Fatalf("the fixture's cache artifact holds no pass for %s, so the case proves nothing: %v", d, err)
+	}
+	h.gh.addPair(322, s, t0.Add(10*time.Minute))
+	h.upload(322, 1, "workflow_run").require(t, 0, "failure "+bucket.Shared.AC(d), row)
+	h.requireFailure(bucket.Shared.AC(d))
+	for _, w := range h.fake.Writes() {
+		if w.Name == bucket.Shared.AC(d) && w.Kind != bucket.KindFailure {
+			t.Errorf("the upload wrote a %s at %s", w.Kind, w.Name)
+		}
+	}
+	if rows := rowsOf(t, h, bucket.Shared, d); len(rows) != 1 || rows[0].Status != statusFailure {
+		t.Errorf("the index rows of %s are %+v, want one failure", d, rows)
+	}
+
+	// The control: the row passed on its first try, so the report names no failed row and the
+	// target's pass is written.
+	var r map[string]any
+	if err := json.Unmarshal(report, &r); err != nil {
+		t.Fatal(err)
+	}
+	spec := r["suites"].([]any)[0].(map[string]any)["suites"].([]any)[0].(map[string]any)["specs"].([]any)[0].(map[string]any)
+	flaky := spec["tests"].([]any)[0].(map[string]any)
+	flaky["status"] = "expected"
+	flaky["results"] = flaky["results"].([]any)[1:]
+	flaky["results"].([]any)[0].(map[string]any)["retry"] = float64(0)
+	passed, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := retriedRows(passed); err != nil || len(rows) != 0 {
+		t.Fatalf("the control report names %q (%v), want no row", rows, err)
+	}
+	c := newHarness(t)
+	c.gh.addRun(runSpec{id: 323, event: "merge_group", branch: "gh-readonly-queue/main/pr-17-" + strings.Repeat("f", 40), attempts: oneAttempt("success")})
+	cs := stage(t, uploads, "browser-retry", 323, 1)
+	withReport(t, cs, passed)
+	c.gh.addPair(323, cs, t0.Add(10*time.Minute))
+	c.upload(323, 1, "workflow_run").require(t, 0)
+	c.requirePass(bucket.Shared.AC(d), cacheEntry(t, cs.cache, "ac", d))
 }
 
 // Under --flaky_test_attempts=2, a test that failed and then passed is a failure of its digest:

@@ -1,8 +1,8 @@
 # tools/bazelci/testdata
 
-The fixtures of `tools/bazelci/execlog`, `tools/bazelci/bep`, `tools/bazelci/bucket`, `tools/bazelci/cmd/bazel-cache` and `tools/bazelci/cmd/bazel-sweep`, each captured from the real program by `tools/bazelci/cmd/bazel-capture`, or, for GitHub's API (`github/`), saved whole from `gh api`.
-No fixture is written by hand.
-Each fixture directory holds `command.txt`, the exact commands that made it, setup commands included; the sections below list every command.
+The fixtures of `tools/bazelci/execlog`, `tools/bazelci/bep`, `tools/bazelci/bucket`, `tools/bazelci/cmd/bazel-cache` and `tools/bazelci/cmd/bazel-sweep`, each captured from the real program by `tools/bazelci/cmd/bazel-capture`, or, for GitHub's API (`github/`), saved whole from `gh api`, but the one of `hand-made/`.
+No other fixture is written by hand, and no capture writes into `hand-made/`: each capture makes its fixture directory anew, so a file written by hand beside a capture's output would go with its next run.
+Each captured fixture directory holds `command.txt`, the exact commands that made it, setup commands included; the sections below list every command.
 
 ## The workspaces the captures run
 
@@ -92,6 +92,7 @@ A CI job's cache flags are `--disk_cache=<new directory> --remote_cache=grpc://1
 | Fixture | Made by | What it holds |
 | --- | --- | --- |
 | `playwright/report.json` | `playwright` | Playwright 1.64.1's `--reporter=json` report (`PLAYWRIGHT_JSON_OUTPUT_FILE`) of one row that fails on its first try and passes on its retry: status `flaky`, results `failed` then `passed`. |
+| `hand-made/dispatch-shard-report.json` | by hand | A report in the shape of Playwright 1.64.1's `--reporter=json` (the version the root `bun.lock` resolves), as a Dispatch browser target writes it with `packages/dispatch/e2e/playwright.config.ts`: named projects, a file suite per spec file with a `describe` suite inside it, and one `chromium` row that fails on its first try and passes on its retry (status `flaky`, results `failed` then `passed`), beside rows that passed and a skipped `stub` row. It holds the fields `retriedRows` reads (`suites[].title`, `suites[].suites`, `specs[].title`, `tests[].projectName`, `results[].status`, `results[].retry`) and, beside them, part of `config`, each test's `expectedStatus` and `status`, each result's `duration`, and `stats`; the reporter's other fields are left out. It is written by hand because no capture here runs a Dispatch browser target; a report of a real CI run of one, with a row made flaky, can replace it. |
 | `bazel/<shape>/bep.json`, `execution-log.binpb.zst` | `bazel` | One build-event stream and compact execution log per shape: `cold`, `disk-hit`, `remote-hit` (through bazel-remote), `failure`, `timeout`, `sharded`, `flaky` (`--flaky_test_attempts=2`), `audit` (`--nocache_test_results --noremote_accept_cached`), `action-cache-hit` (`cachedLocally`, after `bazel shutdown`), and `expanded` (no cache; with `execution-log.json`, Bazel's own expanded log of a second run of the same targets). |
 | `bazel/cut/execution-log.binpb.zst` | `bazel` | The cold log cut inside its last spawn entry and compressed again (`cut/command.txt` says where). |
 | `bazel/variants/<name>/execution-log.binpb.zst` | `bazel` | The compact log of one run of `inputs_test` per variant: one equal key for its cold, cached and audit runs, and one changed key for each kind of input. |
