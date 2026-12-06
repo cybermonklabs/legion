@@ -8,8 +8,8 @@ module merge_window_full {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "./merge_window"
 
   var transitions: int
-  // The full model's start under either rank setting (R19), which no event changes.
-  action init = all { W::settingsInit, transitions' = 0 }
+  // The full model's start.
+  action init = all { W::init, transitions' = 0 }
   action step = all { W::step, transitions' = if (transitions < 3) transitions + 1 else 3 }
   // Directed replay source for the saved lost-enqueue regression, independent of simulator action/seed changes.
   // Keep the original choices: request 1 enters with its event lost, then request 2 enters with delivery.
@@ -64,7 +64,7 @@ module merge_window_checks {
   // stays, which approval-only reads as still ready.
   pure val closeHolderFacts = { ...W::initialFacts, prs: W::PRS.mapBy(n => {
     val p = W::initialPR(n)
-    { ...p, failedChecks: if (n == 3 or n == 4) Set("ci-ok") else Set() }
+    { ...p, checkResults: W::results(if (n == 3 or n == 4) "failed" else "passed") }
   }) }
   // The shared head of the window's spec, R6: 2 is the top ready request, 3 shares 2's head and ranks
   // below 1, 1 is ready between them, and every pair of distinct heads conflicts: topReachesQueue and
@@ -79,8 +79,8 @@ module merge_window_checks {
   // reconcile reads it: unread-as-none reads the link as no issue and lets 2 enter. The environment closes 1.
   pure val unreadIssueFacts = { ...closeHolderFacts, prs: closeHolderFacts.prs
     .setBy(1, p => { ...p, approvals: Set(1), rank: { ...p.rank, known: false, unread: "issue" } }) }
-  // 1 is ready at P0 and 3 (failed check, still a subject) does not conflict with it: ignore-conflicts names 1 as
-  // 3's holder. The environment closes 1.
+  // 1 is ready at board place B and 3 (failed check, still a subject) does not conflict with it: ignore-conflicts names
+  // 1 as 3's holder. The environment closes 1.
   pure val topReadyFacts = { ...closeHolderFacts, prs: closeHolderFacts.prs.setBy(1, p => { ...p, approvals: Set(1) }) }
   // A two-layer stack: 2 is a layer on 1's branch, both in stack 1. The lower layer 1 is approved
   // only at an older head, so it is a subject and is not ready, and 3, at 1's priority and board place
@@ -98,8 +98,8 @@ module merge_window_checks {
       .setBy(3, p => { ...p, rank: { ...p.rank, project: "A", priority: 1, boardRank: "B" } })
       .setBy(4, p => { ...p, status: "closed" }) }
   // The case of the run-rank decision: the top layer
-  // 2 ranks above 3, which ranks above the lower layer 1 and conflicts with it. 2's run is judged at
-  // 2's rank, and 1 alone inherits it (the native-stack inheritance decision),
+  // 2 (board B) ranks above 3 (board U), which ranks above the lower layer 1 (board V) and conflicts with it. 2's run is
+  // judged at 2's rank, and 1 alone inherits it (the native-stack inheritance decision),
   // so 3 holds neither request, and 3 waits for 2. 1's change also conflicts with 2's head, which the
   // layers of one stack ignore: the no-stacks fault, which does not. The per-layer-rank fault, the rule
   // before the run-rank decision, and the no-inheritance fault, the rule before the inheritance decision,
@@ -109,9 +109,9 @@ module merge_window_checks {
   pure val stackRankFacts = { ...W::initialFacts,
     conflicts: Set((1, 3), (3, 2), (1, 2)),
     prs: W::initialFacts.prs
-      .setBy(1, p => { ...p, approvals: Set(1), stack: 1, rank: { ...p.rank, project: "A", priority: 1, boardRank: "U" } })
-      .setBy(2, p => { ...p, baseRef: "p1", stack: 1, rank: { ...p.rank, project: "A", priority: 0, boardRank: "U" } })
-      .setBy(3, p => { ...p, rank: { ...p.rank, project: "A", priority: 1, boardRank: "B" } })
+      .setBy(1, p => { ...p, approvals: Set(1), stack: 1, rank: { ...p.rank, project: "A", priority: 1, boardRank: "V" } })
+      .setBy(2, p => { ...p, baseRef: "p1", stack: 1, rank: { ...p.rank, project: "A", priority: 0, boardRank: "B" } })
+      .setBy(3, p => { ...p, rank: { ...p.rank, project: "A", priority: 1, boardRank: "U" } })
       .setBy(4, p => { ...p, status: "closed" }) }
   // Finding 2 of the findings report, with request 1 closed:
   // 3 and 4 share head 4, 3 is the layer under 2, and 4 is ready and conflicts with 2, which ranks above it.
@@ -125,7 +125,7 @@ module merge_window_checks {
       .setBy(2, p => { ...p, baseRef: "p3", stack: 1, rank: W::rank(1, "A", "U") })
       .setBy(3, p => { ...p, head: 4, factsHead: 4, checksHead: 4, approvals: Set(3), rank: W::rank(1, "B", "U") })
       .setBy(4, p => { ...p, approvals: Set(4, 5), rank: { ...W::noPriority, issueKey: "ACME-3", boardRank: "V" } }) }
-  // R26 at its cap: 1 is queued, the cap is 1, 2 is closed, nothing conflicts, and 3 (P1 B U) and 4 (P0 A a) are ready,
+  // R26 at its cap: 1 is queued, the cap is 1, 2 is closed, nothing conflicts, and 3 (P1 B U) and 4 (P0 A B) are ready,
   // so every other rule frees both and both wait for the cap: no-cap frees them (capRespected). The environment
   // removes 1 from the queue, which frees a place for 4.
   pure val capFullFacts = { ...W::initialFacts,
@@ -133,9 +133,9 @@ module merge_window_checks {
     prs: W::initialFacts.prs
       .setBy(1, p => { ...p, queued: true })
       .setBy(2, p => { ...p, status: "closed" })
-      .setBy(4, p => { ...p, approvals: Set(4), rank: { ...p.rank, priority: 0 } }) }
-  // R26 with one free place: the same, at a cap of 2. 4 (P0) takes the place and 3 (P1) waits; cap-lowest-first gives
-  // the place to 3 (capByRank). The environment removes 1, which frees a place for each.
+      .setBy(4, p => { ...p, approvals: Set(4), rank: { ...p.rank, priority: 0, boardRank: "B" } }) }
+  // R26 with one free place: the same, at a cap of 2. 4 (board B) takes the place and 3 (board U) waits;
+  // cap-lowest-first gives the place to 3 (capByRank). The environment removes 1, which frees a place for each.
   pure val capRankFacts = { ...capFullFacts, queueCap: 2 }
   // R8: the initial state, where 2 holds 4. The environment passes read gaps: past the second the window gives way,
   // and 4's head, which it would otherwise hold, passes (someGaveWay); early-give-way gives way at the first

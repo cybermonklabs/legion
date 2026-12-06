@@ -24,7 +24,7 @@ module merge_window_fast_holder {
 
   pure val failedHolderFacts = { ...W::initialFacts,
     conflicts: Set((4, 2)),
-    prs: W::initialFacts.prs.setBy(4, p => { ...p, failedChecks: Set("ci-ok") }) }
+    prs: W::initialFacts.prs.setBy(4, p => { ...p, checkResults: W::results("failed") }) }
   action init = all { W::state' = failedHolderStart }
   action failHolderCheck = { nondet delivered = Set(true, false).oneOf() W::checks(2, true, delivered) }
   action enterDelivered(n: int): bool = W::enter(n, true)
@@ -51,9 +51,9 @@ module merge_window_fast_holder {
 /// planted fault restores the rule before one decision and deadlocks its scenario.
 /// - shared-head (`sharedHeadTopEntersTest`): every pair of distinct heads conflicts, 4 shares 2's head, and 3 ranks
 ///   between 2 and 4. The head is judged at 2's rank, so 2 enters; shared-head-per-member fails 2's head.
-/// - stack-rank (`stackRunRankTest`, with the lower layer numbered 4): 2 is a P0 layer on the P1 layer 4, 3 ranks
-///   between them, 4's change conflicts with 3, and 3's with 2. 2's run is judged at 2's rank and enters; no-inheritance
-///   holds 4 by 3, and nothing enters (finding 1).
+/// - stack-rank (`stackRunRankTest`, with the lower layer numbered 4): 2 is a layer at board place B on the layer 4 at
+///   V, 3 ranks between them at U, 4's change conflicts with 3, and 3's with 2. 2's run is judged at 2's rank and
+///   enters; no-inheritance holds 4 by 3, and nothing enters (finding 1).
 /// - shared-layer (`sharedHeadLayerOldRuleDeadlocksTest`): 3 and 4 share head 4, 3 is the layer under 2, and 4 is ready
 ///   and conflicts with 2, which ranks above it. same-stack-alias-deadlock names 2 at head 4, and nothing enters
 ///   (finding 2).
@@ -71,9 +71,9 @@ module merge_window_fast_top {
   pure val stackRankFacts = { ...W::initialFacts,
     conflicts: Set((4, 3), (3, 2)),
     prs: W::initialFacts.prs
-      .setBy(4, p => { ...p, rank: W::rank(1, "A", "U"), approvals: Set(4), stack: 1 })
-      .setBy(2, p => { ...p, rank: W::rank(0, "A", "U"), approvals: Set(2), baseRef: "p4", stack: 1 })
-      .setBy(3, p => { ...p, rank: W::rank(1, "A", "B"), approvals: Set(3) }) }
+      .setBy(4, p => { ...p, rank: W::rank(1, "A", "V"), approvals: Set(4), stack: 1 })
+      .setBy(2, p => { ...p, rank: W::rank(0, "A", "B"), approvals: Set(2), baseRef: "p4", stack: 1 })
+      .setBy(3, p => { ...p, rank: W::rank(1, "A", "U"), approvals: Set(3) }) }
   pure val sharedLayerFacts = { ...W::initialFacts,
     conflicts: Set((4, 2)),
     prs: W::initialFacts.prs

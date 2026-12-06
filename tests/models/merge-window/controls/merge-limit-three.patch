@@ -4,4 +4,4 @@
    pure val BUILD_LIMIT = 3
 -  pure val MERGE_LIMIT = 2
 +  pure val MERGE_LIMIT = 3
-   // One of each environment event per behavior, but a read gap, of which a behavior has READ_GAP + 1 so that it can
+   // One of each environment event per behavior, but READ_GAP + 1 read gaps (enough to pass the gap once)

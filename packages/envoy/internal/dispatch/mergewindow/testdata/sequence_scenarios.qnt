@@ -70,10 +70,11 @@ module dismissalReleasesHolder {
   action step = A::scripted
 }
 
-/// #2's issue loses its priority, so #2 ranks below #4 and holds it no more.
+/// #2's issue loses its priority and moves to #4's board place, so #2 no longer ranks above #4 and holds it no more:
+/// by board rank alone in the model (R1 at version 41), and by priority first in the window's code, alike.
 module rankChangeReleasesHolder {
   import windowActions(SCRIPT = [
-    { kind: "rank", n: 2, failed: false, delivered: true, priority: 5, board: "V" },
+    { kind: "rank", n: 2, failed: false, delivered: true, priority: 5, board: "a" },
     { kind: "evaluate", n: 0, failed: false, delivered: true, priority: 0, board: "" }
   ]) as A from "./sequence_actions"
   action init = A::init
@@ -82,13 +83,27 @@ module rankChangeReleasesHolder {
 
 /// #3's issue (P1, project B) moves to board place `V`, and a pass holds #3 by ready #2 (P1, project A, board `U`),
 /// which ranks above it in one board order across projects: a check run the window's code gives otherwise until
-/// INFRA-6648's change to CompareRank (Verification v28, c-sequence). #2's required check then fails, and the next
+/// INFRA-6648's change to CompareRank (Verification v33, c-sequence). #2's required check then fails, and the next
 /// pass frees #3: a step after the known failure that the replay must still drive and compare.
 module crossProjectRankGap {
   import windowActions(SCRIPT = [
     { kind: "rank", n: 3, failed: false, delivered: true, priority: 1, board: "V" },
     { kind: "evaluate", n: 0, failed: false, delivered: true, priority: 0, board: "" },
     { kind: "checks", n: 2, failed: true, delivered: true, priority: 0, board: "" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, priority: 0, board: "" }
+  ]) as A from "./sequence_actions"
+  action init = A::init
+  action step = A::scripted
+}
+
+/// The entry-boundary regression: board U request 3 is free while request 2 moves to board V at P0.
+/// Priority-first code holds 3 by 2. After that known refusal, the trace supplies an external entry,
+/// and a later evaluation must still be compared. This module does not change the sampled action set.
+module priorityRankEntryRefusal {
+  import windowActions(SCRIPT = [
+    { kind: "rank", n: 2, failed: false, delivered: true, priority: 0, board: "V" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, priority: 0, board: "" },
+    { kind: "enter", n: 3, failed: false, delivered: true, priority: 0, board: "" },
     { kind: "evaluate", n: 0, failed: false, delivered: true, priority: 0, board: "" }
   ]) as A from "./sequence_actions"
   action init = A::init

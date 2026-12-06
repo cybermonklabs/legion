@@ -2,9 +2,10 @@
 /// (model_sequence_test.go) drive the merge window through, each one of the merge-window model's
 /// actions (tests/models/merge-window/merge_window.qnt), which this module calls and does not change.
 /// Each step records itself in `taken`, so a trace says what the replay must drive: the action and its
-/// arguments. Each state also records `perProject`, the replay's rank control (merge_window.qnt, perProjectOf;
-/// Verification v28, c-sequence): the model's verdicts under PER_PROJECT, the window's code's rank until INFRA-6648's
-/// change to CompareRank, on the facts an evaluation of the state before posts, and at the start on the start's facts.
+/// arguments. Each state also records `rankControl`, the replay's rank control (merge_window.qnt, rankControlOf;
+/// Verification v33, c-sequence): the model's verdicts under the window's code's rank until INFRA-6648's change to
+/// CompareRank, and under the two rules between it and the model's, on the facts an evaluation of the state before
+/// posts, and at the start on the start's facts.
 /// A module that imports this one runs SCRIPT in order (`scripted`), or samples every step the replay drives
 /// (`sampled`), a GitHub event delivered or lost as the model allows.
 module windowActions {
@@ -17,17 +18,17 @@ module windowActions {
 
   var taken: Taken
   var phase: int
-  var perProject: W::PerProject
+  var rankControl: W::RankControl
 
   pure val started: Taken = { kind: "init", n: 0, failed: false, delivered: true, priority: 0, board: "" }
 
-  action init = all { W::init, taken' = started, phase' = 0, perProject' = W::perProjectAt(W::initialFacts) }
+  action init = all { W::init, taken' = started, phase' = 0, rankControl' = W::rankControlAt(W::initialFacts) }
 
   // The model's action t names, recorded in taken, with the rank control of the posts an evaluation of the state
   // before would write.
   action take(t: Taken): bool = all {
     taken' = t,
-    perProject' = W::perProjectOf(W::state),
+    rankControl' = W::rankControlOf(W::state),
     any {
       all { t.kind == "approve", W::approve(t.n, t.delivered) },
       all { t.kind == "dismiss", W::dismiss(t.n, t.delivered) },

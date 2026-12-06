@@ -7,7 +7,7 @@ module temporal_scenarios {
   // Only request 2 can enter: 1, 3 and 4 have a failed required check.
   pure val fixtureFacts = { ...initialFacts, prs: PRS.mapBy(n => {
     val p = initialPR(n)
-    { ...p, failedChecks: if (n == 2) Set() else Set("ci-ok") }
+    { ...p, checkResults: results(if (n == 2) "passed" else "failed") }
   }) }
   action scenarioInit = all { state' = startState(fixtureFacts, List()) }
 
@@ -21,7 +21,7 @@ module temporal_scenarios {
   // Queue-only readiness is lost by the dequeue fault; a second entrant can keep every post stale.
   pure val queueOnlyFacts = { ...fixtureFacts, prs: fixtureFacts.prs
     .setBy(2, p => { ...p, queued: true, approvals: Set(5) })
-    .setBy(3, p => { ...p, failedChecks: Set() }) }
+    .setBy(3, p => { ...p, checkResults: results("passed") }) }
   action queueOnlyInit = all { state' = startState(queueOnlyFacts, List(2)) }
   action queueOnlyStep = any {
     evaluate, reconcile, enterAny,

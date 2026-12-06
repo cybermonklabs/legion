@@ -4,40 +4,36 @@
 /// these runs is the model's own, computed by merge_window.qnt: a module here chooses only the start and the
 /// actions, in order, and adds no rule. `phase` orders the actions, so each run takes exactly one path.
 ///
-/// `perProject` records the replay's rank control (merge_window.qnt, perProjectAt; Verification v28, c-conformance):
-/// in each state, the verdicts the model's own rule gives under PER_PROJECT, the window's code's rank until INFRA-6648's
-/// change to CompareRank, on the facts an evaluation of the state before posts (perProjectOf), and at the start on the
-/// start's facts. A state's posts are the last evaluation's, so the replay reads the control whose facts are the posts'
-/// facts: the state's own where its posts are new, and the last one where they are not. It is test metadata: no rule,
-/// start or property of the model reads it.
+/// `rankControl` records the replay's rank control (merge_window.qnt, rankControlAt; Verification v33, c-conformance):
+/// in each state, the verdicts the model's own definitions give under the window's code's rank until INFRA-6648's
+/// change to CompareRank, and under the two rules between it and the model's, on the facts an evaluation of the state
+/// before posts (rankControlOf), and at the start on the start's facts. A state's posts are the last evaluation's, so
+/// the replay reads the control whose facts are the posts' facts: the state's own where its posts are new, and the
+/// last one where they are not. It is test metadata: no rule, start or property of the model reads it.
 
 /// The model's full step, which TestVerdictAgreesWithTheModel samples. It lists no action, so every
 /// action the model adds is sampled here; TestConflictOnlySampleTakesEveryNonOrderEvent requires that
-/// the sample takes each. It starts under either rank setting (R19), as the full model's
-/// `settingsInit` does, written out here so that the start's control can name the start's facts.
+/// the sample takes each. It starts at the model's start, written out here so that the start's control can name
+/// the start's facts.
 module conflictOnlyWindow {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
-  var perProject: W::PerProject
+  var rankControl: W::RankControl
 
-  action init = {
-    nondet order = W::RANK_ORDERS.oneOf()
-    val start = { ...W::initialFacts, rankOrder: order }
-    all { W::state' = W::startState(start, List()), perProject' = W::perProjectAt(start) }
-  }
-  action step = all { W::step, perProject' = W::perProjectOf(W::state) }
+  action init = all { W::state' = W::startState(W::initialFacts, List()), rankControl' = W::rankControlAt(W::initialFacts) }
+  action step = all { W::step, rankControl' = W::rankControlOf(W::state) }
 }
 
-/// The model's start alone, under the default setting: the posts of the model's saved race
-/// (tests/models/merge-window/traces/accepted-race.itf.json), which takes no evaluation and carries no perProject
+/// The model's start alone: the posts of the model's saved race
+/// (tests/models/merge-window/traces/accepted-race.itf.json), which takes no evaluation and carries no rankControl
 /// of its own, so the replay reads this run's control of the start.
 module modelStart {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
-  var perProject: W::PerProject
+  var rankControl: W::RankControl
 
-  action init = all { W::init, perProject' = W::perProjectAt(W::initialFacts) }
-  action step = all { W::stutter, perProject' = W::perProjectOf(W::state) }
+  action init = all { W::init, rankControl' = W::rankControlAt(W::initialFacts) }
+  action step = all { W::stutter, rankControl' = W::rankControlOf(W::state) }
 }
 
 /// Request 2 becomes a layer on 3's branch, in stack 1, and a later read of its stack is refused, then the
@@ -48,20 +44,19 @@ module staleStackRead {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
   var phase: int
-  var perProject: W::PerProject
+  var rankControl: W::RankControl
 
-  action init = all { W::init, phase' = 0, perProject' = W::perProjectAt(W::initialFacts) }
+  action init = all { W::init, phase' = 0, rankControl' = W::rankControlAt(W::initialFacts) }
   action restackLayer = all { phase == 0, W::restack(2, "p3", 1, true), phase' = 1 }
   action refuseStackRead = all { phase == 1, W::failedRead(2, "stack", 1), phase' = 2 }
   action evaluatePass = all { phase == 2, W::evaluate, phase' = 3 }
   action idle = all { phase == 3, W::stutter, phase' = 3 }
-  action step = all { any { restackLayer, refuseStackRead, evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
+  action step = all { any { restackLayer, refuseStackRead, evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
-/// Tied tops at a shared head: #3 (P1 A U) and #4 (P1 B U) share head 3, both ready, at one priority and one
-/// board place, so neither ranks above the other. #1 (P1 A B) and #2 (P1 B B) rank above both, in one board order
-/// across projects (R1 of the window's spec at version 37), and head 3's change conflicts with heads 1 and 2. Each
-/// top is held, so head 3 is held by #1 and #2.
+/// Tied tops at a shared head: #3 (P1 A U) and #4 (P1 B U) share head 3, both ready, at one board place, so
+/// neither ranks above the other. #1 (P1 A B) and #2 (P1 B B) rank above both, in one board order across projects
+/// (R1), and head 3's change conflicts with heads 1 and 2. Each top is held, so head 3 is held by #1 and #2.
 module tiedTopsAtSharedHead {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
@@ -75,12 +70,12 @@ module tiedTopsAtSharedHead {
         rank: { ...p.rank, priority: 1, project: "B", boardRank: "U" } }) }
 
   var phase: int
-  var perProject: W::PerProject
+  var rankControl: W::RankControl
 
-  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, perProject' = W::perProjectAt(startFacts) }
+  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, rankControl' = W::rankControlAt(startFacts) }
   action evaluatePass = all { phase == 0, W::evaluate, phase' = 1 }
   action idle = all { phase == 1, W::stutter, phase' = 1 }
-  action step = all { any { evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
+  action step = all { any { evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
 /// Tied ranks in a native stack: #3 (P1 A U) is the lower layer of stack 1 and #4 (P1 B U), at its own head, is
@@ -100,12 +95,12 @@ module tiedTopsInAStack {
         rank: { ...p.rank, priority: 1, project: "B", boardRank: "U" } }) }
 
   var phase: int
-  var perProject: W::PerProject
+  var rankControl: W::RankControl
 
-  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, perProject' = W::perProjectAt(startFacts) }
+  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, rankControl' = W::rankControlAt(startFacts) }
   action evaluatePass = all { phase == 0, W::evaluate, phase' = 1 }
   action idle = all { phase == 1, W::stutter, phase' = 1 }
-  action step = all { any { evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
+  action step = all { any { evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
 /// A holder's required check fails at its head while its approval stays: from the model's start, where
@@ -114,13 +109,13 @@ module failedHolderCheck {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
   var phase: int
-  var perProject: W::PerProject
+  var rankControl: W::RankControl
 
-  action init = all { W::init, phase' = 0, perProject' = W::perProjectAt(W::initialFacts) }
+  action init = all { W::init, phase' = 0, rankControl' = W::rankControlAt(W::initialFacts) }
   action failCheck = all { phase == 0, W::checks(2, true, true), phase' = 1 }
   action evaluatePass = all { phase == 1, W::evaluate, phase' = 2 }
   action idle = all { phase == 2, W::stutter, phase' = 2 }
-  action step = all { any { failCheck, evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
+  action step = all { any { failCheck, evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
 /// A ready request enters the queue on its passing verdict, then the evaluator runs: from the model's start,
@@ -131,20 +126,21 @@ module queuedEntry {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
   var phase: int
-  var perProject: W::PerProject
+  var rankControl: W::RankControl
 
-  action init = all { W::init, phase' = 0, perProject' = W::perProjectAt(W::initialFacts) }
+  action init = all { W::init, phase' = 0, rankControl' = W::rankControlAt(W::initialFacts) }
   action enterQueue = all { phase == 0, W::enter(2, true), phase' = 1 }
   action evaluatePass = all { phase == 1, W::evaluate, phase' = 2 }
   action idle = all { phase == 2, W::stutter, phase' = 2 }
-  action step = all { any { enterQueue, evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
+  action step = all { any { enterQueue, evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
 /// A queued request and an unqueued alias at one head: #3 is queued at head 3, and #4, at head 3 too, is
-/// ready and ranks above #3 (P0 A V against P1 B U), so #4 is the head's top. #1 (P0 A U, approved at its
-/// head) ranks above #4, and head 3's change conflicts with head 1. #4 is held by #1 and #3 stays queued; the
-/// head's one check passes for #3's stay in the queue (merge_window.qnt, evaluateHeadIn: a queued member
-/// preserves the shared check's success), where a failing check would have GitHub eject #3.
+/// ready and ranks above #3 (board V against a), so #4 is the head's top. #1 (board B, approved at its head)
+/// ranks above #4, and head 3's change conflicts with head 1. #4 is held by #1 and #3 stays queued; the head's
+/// one check passes for #3's stay in the queue (merge_window.qnt, evaluateHeadIn: a queued member preserves the
+/// shared check's success), where a failing check would have GitHub eject #3. #4 is at P0 and #3 at P1, so the
+/// code's priority first gives the same order.
 module queuedAliasHeld {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
@@ -153,17 +149,17 @@ module queuedAliasHeld {
     prs: W::initialFacts.prs
       .setBy(1, p => { ...p, approvals: Set(1) })
       .setBy(2, p => { ...p, approvals: Set() })
-      .setBy(3, p => { ...p, queued: true })
+      .setBy(3, p => { ...p, queued: true, rank: { ...p.rank, boardRank: "a" } })
       .setBy(4, p => { ...p, head: 3, factsHead: 3, checksHead: 3, approvals: Set(3),
         rank: { ...p.rank, priority: 0, project: "A", boardRank: "V" } }) }
 
   var phase: int
-  var perProject: W::PerProject
+  var rankControl: W::RankControl
 
-  action init = all { W::state' = W::startState(startFacts, List(3)), phase' = 0, perProject' = W::perProjectAt(startFacts) }
+  action init = all { W::state' = W::startState(startFacts, List(3)), phase' = 0, rankControl' = W::rankControlAt(startFacts) }
   action evaluatePass = all { phase == 0, W::evaluate, phase' = 1 }
   action idle = all { phase == 1, W::stutter, phase' = 1 }
-  action step = all { any { evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
+  action step = all { any { evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
 /// A refused read of #2's issue link, then the evaluator runs: from the model's start, #2 is ready and
@@ -173,13 +169,13 @@ module issueReadRefused {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
   var phase: int
-  var perProject: W::PerProject
+  var rankControl: W::RankControl
 
-  action init = all { W::init, phase' = 0, perProject' = W::perProjectAt(W::initialFacts) }
+  action init = all { W::init, phase' = 0, rankControl' = W::rankControlAt(W::initialFacts) }
   action refuseIssueRead = all { phase == 0, W::failedRead(2, "issue", 1), phase' = 1 }
   action evaluatePass = all { phase == 1, W::evaluate, phase' = 2 }
   action idle = all { phase == 2, W::stutter, phase' = 2 }
-  action step = all { any { refuseIssueRead, evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
+  action step = all { any { refuseIssueRead, evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
 /// A refused read of #2's checks, then the evaluator runs: from the model's start, #2 is approved at its
@@ -190,13 +186,13 @@ module checksReadRefused {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
   var phase: int
-  var perProject: W::PerProject
+  var rankControl: W::RankControl
 
-  action init = all { W::init, phase' = 0, perProject' = W::perProjectAt(W::initialFacts) }
+  action init = all { W::init, phase' = 0, rankControl' = W::rankControlAt(W::initialFacts) }
   action refuseChecksRead = all { phase == 0, W::failedRead(2, "checks", 1), phase' = 1 }
   action evaluatePass = all { phase == 1, W::evaluate, phase' = 2 }
   action idle = all { phase == 2, W::stutter, phase' = 2 }
-  action step = all { any { refuseChecksRead, evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
+  action step = all { any { refuseChecksRead, evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
 /// A refused read of #2's reviews, then the evaluator runs: from the model's start, #2 is approved at its
@@ -208,13 +204,13 @@ module reviewsReadRefused {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
   var phase: int
-  var perProject: W::PerProject
+  var rankControl: W::RankControl
 
-  action init = all { W::init, phase' = 0, perProject' = W::perProjectAt(W::initialFacts) }
+  action init = all { W::init, phase' = 0, rankControl' = W::rankControlAt(W::initialFacts) }
   action refuseReviewsRead = all { phase == 0, W::failedRead(2, "reviews", 1), phase' = 1 }
   action evaluatePass = all { phase == 1, W::evaluate, phase' = 2 }
   action idle = all { phase == 2, W::stutter, phase' = 2 }
-  action step = all { any { refuseReviewsRead, evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
+  action step = all { any { refuseReviewsRead, evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
 /// A refused conflict answer for the pair (4, 2), then the evaluator runs: from the model's start, #2 is
@@ -224,13 +220,13 @@ module conflictAnswerRefused {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
   var phase: int
-  var perProject: W::PerProject
+  var rankControl: W::RankControl
 
-  action init = all { W::init, phase' = 0, perProject' = W::perProjectAt(W::initialFacts) }
+  action init = all { W::init, phase' = 0, rankControl' = W::rankControlAt(W::initialFacts) }
   action refuseConflictAnswer = all { phase == 0, W::failedRead(4, "conflict", 2), phase' = 1 }
   action evaluatePass = all { phase == 1, W::evaluate, phase' = 2 }
   action idle = all { phase == 2, W::stutter, phase' = 2 }
-  action step = all { any { refuseConflictAnswer, evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
+  action step = all { any { refuseConflictAnswer, evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
 /// A member's own unread checks at a shared head: #3 is approved at head 2, which it shares with #2, and the
@@ -247,12 +243,12 @@ module sharedHeadOwnUnreadChecks {
         rank: { ...p.rank, project: "A" } }) }
 
   var phase: int
-  var perProject: W::PerProject
+  var rankControl: W::RankControl
 
-  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, perProject' = W::perProjectAt(startFacts) }
+  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, rankControl' = W::rankControlAt(startFacts) }
   action evaluatePass = all { phase == 0, W::evaluate, phase' = 1 }
   action idle = all { phase == 1, W::stutter, phase' = 1 }
-  action step = all { any { evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
+  action step = all { any { evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
 /// A member's own unread delivery rank at a shared head: #4 is at head 2, which it shares with #2, approved
@@ -266,18 +262,19 @@ module sharedHeadOwnUnreadRank {
       .setBy(4, p => { ...p, head: 2, factsHead: 2, checksHead: 2, rank: { ...p.rank, known: false, unread: "issue" } }) }
 
   var phase: int
-  var perProject: W::PerProject
+  var rankControl: W::RankControl
 
-  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, perProject' = W::perProjectAt(startFacts) }
+  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, rankControl' = W::rankControlAt(startFacts) }
   action evaluatePass = all { phase == 0, W::evaluate, phase' = 1 }
   action idle = all { phase == 1, W::stutter, phase' = 1 }
-  action step = all { any { evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
+  action step = all { any { evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
-/// Priority before board rank within one project, under the default setting: #1 (P0 A V), approved at its head,
-/// ranks above #2 (P1 A U) by priority, though #2's board place is earlier, and #2's change conflicts with #1's head,
-/// so #2 is held by #1. A rank order that compares board rank before priority frees #2.
-module priorityBeforeBoard {
+/// Board rank before priority within one project (R1 at version 41), which the window's code cannot give until
+/// INFRA-6648's change to CompareRank (Verification v33, c-conformance): #1 (P0 A V), approved at its head, ranks
+/// below #2 (P1 A U) by board rank, though above it by priority, and #2's change conflicts with #1's head, so #2 is
+/// free. The code orders by priority first, holds #2 by #1, and gives the rank control's verdict.
+module boardBeforePriority {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
   pure val startFacts = { ...W::initialFacts,
@@ -285,16 +282,32 @@ module priorityBeforeBoard {
       .setBy(1, p => { ...p, approvals: Set(1), rank: { ...p.rank, priority: 0, project: "A", boardRank: "V" } }) }
 
   var phase: int
-  var perProject: W::PerProject
+  var rankControl: W::RankControl
 
-  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, perProject' = W::perProjectAt(startFacts) }
+  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, rankControl' = W::rankControlAt(startFacts) }
   action evaluatePass = all { phase == 0, W::evaluate, phase' = 1 }
   action idle = all { phase == 1, W::stutter, phase' = 1 }
-  action step = all { any { evaluatePass, idle }, perProject' = W::perProjectOf(W::state) }
+  action step = all { any { evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
+}
+
+/// Board order within one project at one priority, which the model and the window's code give alike: from the
+/// model's start, the evaluator runs, and #4 (P1 A a), whose change conflicts with ready #2 (P1 A U), is held by #2.
+/// A rank order that puts two issues of one project against their board order frees #4 (the planted fault
+/// code-board-order-reversed).
+module boardOrderInProject {
+  import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
+
+  var phase: int
+  var rankControl: W::RankControl
+
+  action init = all { W::init, phase' = 0, rankControl' = W::rankControlAt(W::initialFacts) }
+  action evaluatePass = all { phase == 0, W::evaluate, phase' = 1 }
+  action idle = all { phase == 1, W::stutter, phase' = 1 }
+  action step = all { any { evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
 /// Two projects' issues of one priority ranked apart by board rank, which the window's code cannot do until
-/// INFRA-6648's change to CompareRank (Verification v28, c-conformance): from the model's start, #3's issue (P1 B)
+/// INFRA-6648's change to CompareRank (Verification v33, c-conformance): from the model's start, #3's issue (P1 B)
 /// moves to board place `V`, and the evaluator runs. #3's change conflicts with ready #2 (P1 A U), which ranks above
 /// it in one board order across projects (R1), so #3 is held by #2, where the code ranks the two equal and frees #3,
 /// the rank control's verdict. Then #2's required check fails and the evaluator runs again: #2 is no longer ready, and
@@ -303,9 +316,9 @@ module crossProjectRankGap {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
   var phase: int
-  var perProject: W::PerProject
+  var rankControl: W::RankControl
 
-  action init = all { W::init, phase' = 0, perProject' = W::perProjectAt(W::initialFacts) }
+  action init = all { W::init, phase' = 0, rankControl' = W::rankControlAt(W::initialFacts) }
   action rerank = all { phase == 0, W::changeRank(3, 1, "V"), phase' = 1 }
   action evaluateRank = all { phase == 1, W::evaluate, phase' = 2 }
   action failHolderCheck = all { phase == 2, W::checks(2, true, true), phase' = 3 }
@@ -313,6 +326,96 @@ module crossProjectRankGap {
   action idle = all { phase == 4, W::stutter, phase' = 4 }
   action step = all {
     any { rerank, evaluateRank, failHolderCheck, evaluateAgain, idle },
-    perProject' = W::perProjectOf(W::state),
+    rankControl' = W::rankControlOf(W::state),
   }
+}
+
+/// An unfinished blocked_by prerequisite ranked up to the issue it blocks (R19 at version 41), which the window's
+/// code cannot do until INFRA-6648's change to CompareRank (Verification v33, c-conformance): from the model's start,
+/// #4's issue (ACME-3, board a) becomes a start prerequisite of #1's issue (ACME-1, board B), #4 is approved at its
+/// head, and the evaluator runs. #4 ranks at #1's board place, above #2 (board U), so #2, whose head #4's change
+/// conflicts with, holds nothing of it, and #4 is free; the code ranks #4 at its own board place, holds it by #2,
+/// and gives the rank control's verdict.
+module blockedByRaised {
+  import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
+
+  var phase: int
+  var rankControl: W::RankControl
+
+  action init = all { W::init, phase' = 0, rankControl' = W::rankControlAt(W::initialFacts) }
+  action block = all { phase == 0, W::changeBlocking(4, 1, false), phase' = 1 }
+  action approvePrerequisite = all { phase == 1, W::approve(4, true), phase' = 2 }
+  action evaluatePass = all { phase == 2, W::evaluate, phase' = 3 }
+  action idle = all { phase == 3, W::stutter, phase' = 3 }
+  action step = all { any { block, approvePrerequisite, evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
+}
+
+/// A complete repository read ages to the bound and then past it. At the bound #4 is still held by #2.
+/// A cap is configured before the next gap, so the give-way must bypass it too. The reconcile renews the
+/// complete read, and the next evaluation holds #4 again under the cap.
+module readGapRecovery {
+  import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
+
+  var phase: int
+  var rankControl: W::RankControl
+
+  action init = all { W::init, phase' = 0, rankControl' = W::rankControlAt(W::initialFacts) }
+  action ageToBound = all { phase == 0, W::readGap, phase' = 1 }
+  action evaluateAtBound = all { phase == 1, W::evaluate, phase' = 2 }
+  action capRepository = all { phase == 2, W::configureCap(1), phase' = 3 }
+  action agePastBound = all { phase == 3, W::readGap, phase' = 4 }
+  action evaluatePastBound = all { phase == 4, W::evaluate, phase' = 5 }
+  action readRepository = all { phase == 5, W::reconcile, phase' = 6 }
+  action evaluateRenewedRead = all { phase == 6, W::evaluate, phase' = 7 }
+  action idle = all { phase == 7, W::stutter, phase' = 7 }
+  action step = all {
+    any { ageToBound, evaluateAtBound, capRepository, agePastBound, evaluatePastBound, readRepository, evaluateRenewedRead, idle },
+    rankControl' = W::rankControlOf(W::state),
+  }
+}
+
+/// A repository never read completely is Not judged before and at the bound, gives way past it, and
+/// returns to ordinary verdicts after the reconcile's first complete read (neverReadRepositoryTest).
+module neverReadRecovery {
+  import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
+
+  pure val startFacts = { ...W::initialFacts, everRead: false }
+
+  var phase: int
+  var rankControl: W::RankControl
+
+  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, rankControl' = W::rankControlAt(startFacts) }
+  action ageToBound = all { phase == 0, W::readGap, phase' = 1 }
+  action evaluateAtBound = all { phase == 1, W::evaluate, phase' = 2 }
+  action agePastBound = all { phase == 2, W::readGap, phase' = 3 }
+  action evaluatePastBound = all { phase == 3, W::evaluate, phase' = 4 }
+  action readRepository = all { phase == 4, W::reconcile, phase' = 5 }
+  action evaluateFirstRead = all { phase == 5, W::evaluate, phase' = 6 }
+  action idle = all { phase == 6, W::stutter, phase' = 6 }
+  action step = all {
+    any { ageToBound, evaluateAtBound, agePastBound, evaluatePastBound, readRepository, evaluateFirstRead, idle },
+    rankControl' = W::rankControlOf(W::state),
+  }
+}
+
+/// capStackTest's unapproved lower layer: ready #2 at board B is stacked on unapproved #1 at board V,
+/// so #2 waits for layer #1 under a cap of 1. It takes no place and counts above no one; ready #3 at
+/// board U takes the place (capBlockedLayerCountsAboveNoOneTest). Every check is passed at its head.
+module capLayerWait {
+  import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
+
+  pure val startFacts = { ...W::initialFacts,
+    conflicts: Set(), queueCap: 1,
+    prs: W::initialFacts.prs
+      .setBy(1, p => { ...p, stack: 1, approvals: Set(), rank: { ...p.rank, priority: 1, boardRank: "V" } })
+      .setBy(2, p => { ...p, stack: 1, baseRef: "p1", rank: { ...p.rank, priority: 0, boardRank: "B" } })
+      .setBy(4, p => { ...p, status: "closed" }) }
+
+  var phase: int
+  var rankControl: W::RankControl
+
+  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, rankControl' = W::rankControlAt(startFacts) }
+  action evaluatePass = all { phase == 0, W::evaluate, phase' = 1 }
+  action idle = all { phase == 1, W::stutter, phase' = 1 }
+  action step = all { any { evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }

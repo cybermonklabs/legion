@@ -5,6 +5,7 @@ package mergewindow_test
 //ci:reads packages/envoy/internal/dispatch/mergewindow/testdata/sequence_scenarios.qnt The rank replay regression runs crossProjectRankGap without changing its expectations
 
 import (
+	"errors"
 	"maps"
 	"math/big"
 	"reflect"
@@ -43,7 +44,7 @@ func TestReplayRankFailuresStaySeparate(t *testing.T) {
 		count := newModelReplayCount()
 		later := false
 		replayModelVerdicts(t, trace, count, func(p modelPost) {
-			later = later || p.head == 3 && p.members[3].kind == "free" && len(p.facts.prs[2].failedChecks) > 0
+			later = later || p.head == 3 && p.members[3].kind == "free" && p.facts.prs[2].checkResults[modelRequired] == modelFailed
 		}, nil)
 		if !later || count.states != 5 || count.rank.compared != 40 || count.rank.agreed != 36 || count.rank.knownFailures() != 4 || count.rank.differed != 0 {
 			t.Fatalf("later=%t states=%d tally=%+v; want all five states, 40 comparisons = 36 agreements + 4 known failures", later, count.states, count.rank)
@@ -94,12 +95,12 @@ func TestReplayRankFailuresStaySeparate(t *testing.T) {
 		for head, v := range judged {
 			latest[head] = mergewindowtest.PostedCheckRun{Title: v.Title, Conclusion: v.Conclusion}
 		}
-		count := &sequenceCount{checks: map[string]int{}, rank: newRankTally()}
+		count := newSequenceCount()
 		if _, err := compareSequencePosts(next.posts, control, latest, count); err != nil || count.rank.agreed != 3 || count.rank.knownFailures() != 1 {
 			t.Fatalf("sequence classification: err=%v tally=%+v", err, count.rank)
 		}
 		latest[4] = mergewindowtest.PostedCheckRun{Title: freeTitle(4), Conclusion: "success"}
-		count = &sequenceCount{checks: map[string]int{}, rank: newRankTally()}
+		count = newSequenceCount()
 		_, err = compareSequencePosts(next.posts, control, latest, count)
 		if err == nil || !strings.Contains(err.Error(), "head 4:") || count.rank.knownFailures() != 1 || count.rank.differed != 1 {
 			t.Fatalf("sequence hid unrelated check error: err=%v tally=%+v", err, count.rank)
@@ -128,7 +129,7 @@ func TestReplayRankFailuresStaySeparate(t *testing.T) {
 		driver.h.GitHub.Edit(4, func(p *mergewindowtest.Pull) { p.Queued = true })
 		rank := driver.ranks[4]
 		driver.h.Issue(driver.issue(rank), "P"+rank.project, 0, rank.boardRank)
-		count := &sequenceCount{checks: map[string]int{}, rank: newRankTally()}
+		count := newSequenceCount()
 		known, err := driver.compare(next.recorded, next, control, count)
 		if err == nil || !strings.Contains(err.Error(), "GitHub's merge queue") || !strings.Contains(err.Error(), "Dispatch's records") || len(known) == 0 || count.rank.knownFailures() != 1 || count.owedNothing != 1 {
 			t.Fatalf("live unrelated assertions were hidden: known=%v err=%v tally=%+v owesNothing=%d", known, err, count.rank, count.owedNothing)
@@ -137,9 +138,131 @@ func TestReplayRankFailuresStaySeparate(t *testing.T) {
 	})
 }
 
+func TestSequenceEntryRankFailuresStaySeparate(t *testing.T) {
+	traces := modelreplay.Quint(t).Run(t, modelreplay.RunOptions{
+		Main: sequenceScenarioFile, Module: "priorityRankEntryRefusal", Seed: "6540", Traces: 1, Samples: 1, Steps: 4,
+	})
+	if len(traces) != 1 || len(traces[0].States) != 5 {
+		t.Fatalf("entry regression returned %d traces; want one complete five-state trace", len(traces))
+	}
+	trace := traces[0]
+	vars := sequenceVarsOf(t, trace)
+	states := make([]sequenceState, len(trace.States))
+	for i, state := range trace.States {
+		decoded, err := decodeSequenceState(state, vars)
+		if err != nil {
+			t.Fatal(err)
+		}
+		states[i] = decoded
+	}
+	before := states[2]
+	control := before.control
+	judged, err := codeVerdicts(before.posts[0].facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest := map[int]mergewindowtest.PostedCheckRun{}
+	for head, v := range judged {
+		latest[head] = mergewindowtest.PostedCheckRun{Head: sequenceCommit(head), Title: v.Title, Conclusion: v.Conclusion}
+	}
+	t.Run("exact-model-control-refusal", func(t *testing.T) {
+		got, err := codeCheck(latest[3])
+		want := windowCheck{kind: "held", holders: []int{2}}
+		if err != nil || !reflect.DeepEqual(got, want) || !postedCheck(before, 3).passes {
+			t.Fatalf("entry boundary: actual=%+v want=%+v model=%+v err=%v", got, want, postedCheck(before, 3), err)
+		}
+		gap, _, err := compareSequenceEntry(3, 3, before.posts, control, latest)
+		if err != nil || gap != priorityGap {
+			t.Fatalf("gap=%q err=%v; want the priority rank refusal", gap, err)
+		}
+	})
+	for name, change := range map[string]func(map[int]mergewindowtest.PostedCheckRun){
+		"missing-check": func(runs map[int]mergewindowtest.PostedCheckRun) { delete(runs, 3) },
+		"wrong-head": func(runs map[int]mergewindowtest.PostedCheckRun) {
+			run := runs[3]
+			run.Head = sequenceCommit(4)
+			runs[3] = run
+		},
+		"malformed-check": func(runs map[int]mergewindowtest.PostedCheckRun) {
+			run := runs[3]
+			run.Title = "not a window verdict"
+			runs[3] = run
+		},
+		"unrelated-holder": func(runs map[int]mergewindowtest.PostedCheckRun) {
+			run := runs[3]
+			run.Title = "Held by #4"
+			runs[3] = run
+		},
+		"unrelated-conclusion": func(runs map[int]mergewindowtest.PostedCheckRun) {
+			run := runs[3]
+			run.Conclusion = "success"
+			runs[3] = run
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runs := maps.Clone(latest)
+			change(runs)
+			gap, _, err := compareSequenceEntry(3, 3, before.posts, control, runs)
+			if err == nil || gap != "" {
+				t.Fatalf("unrelated entry error disappeared beside the priority gap: gap=%q err=%v", gap, err)
+			}
+		})
+	}
+	t.Run("missing-control", func(t *testing.T) {
+		if gap, _, err := compareSequenceEntry(3, 3, before.posts, nil, latest); err == nil || gap != "" {
+			t.Fatalf("missing control accepted: gap=%q err=%v", gap, err)
+		}
+	})
+	t.Run("stale-control", func(t *testing.T) {
+		stale := *control
+		stale.facts.base++
+		if gap, _, err := compareSequenceEntry(3, 3, before.posts, &stale, latest); err == nil || gap != "" {
+			t.Fatalf("stale control accepted: gap=%q err=%v", gap, err)
+		}
+	})
+	requireDatabase(t)
+	origin := mergewindowtest.NewOrigin(t)
+	t.Run("continues-all-states-without-agreement-credit", func(t *testing.T) {
+		count := newSequenceCount()
+		later := false
+		replaySequence(t, origin, trace, count, func(_, next sequenceState) {
+			later = later || next.taken.kind == "evaluate" && postedCheck(next, 3).kind == "queued"
+		}, nil)
+		if count.states != 5 || count.steps != 4 || count.entered != 1 || !later || count.checks["queued"] == 0 ||
+			count.entryRefusals.compared != 1 || count.entryRefusals.known[priorityGap] != 1 || count.entryRefusals.agreed != 0 {
+			t.Fatalf("entry continuation omitted a state, later assertion, or separate refusal count: later=%t counts=%+v", later, count)
+		}
+	})
+	t.Run("queue-assertion-after-external-entry-still-fails", func(t *testing.T) {
+		driver := newWindowDriver(t, origin, states[0])
+		for _, state := range states[1:3] {
+			if err := driver.step(state.taken); err != nil {
+				t.Fatal(err)
+			}
+		}
+		count := newSequenceCount()
+		realCheck := driver.posted()[3]
+		if err := driver.sequenceStep(states[3].taken, before.posts, control, count, t.Name()+" state 3 (enter)"); err != nil {
+			t.Fatal(err)
+		}
+		if count.rank.agreed != 0 || count.entryRefusals.agreed != 0 || count.entryRefusals.known[priorityGap] != 1 ||
+			!reflect.DeepEqual(driver.posted()[3], realCheck) || !slices.Contains(driver.h.GitHub.Queue(), 3) {
+			t.Fatal("external input gained agreement credit, changed the real check, or failed to reach the queue")
+		}
+		if _, err := driver.compare(before.recorded, states[3], control, count); err != nil {
+			t.Fatal(err)
+		}
+		driver.h.GitHub.Edit(3, func(p *mergewindowtest.Pull) { p.Queued = false })
+		if _, err := driver.compare(before.recorded, states[3], control, count); err == nil || !strings.Contains(err.Error(), "GitHub's merge queue") {
+			t.Fatalf("queue assertion after the injected entry did not fail: %v", err)
+		}
+	})
+}
+
 // Strict record shapes and unsupported-producer refusals use actual model data, not a synthetic schema. The
 // queue cap's and the read gap's facts and verdicts decode, into the code's terms where the two name them
-// apart; a malformed one still fails.
+// apart; a malformed one still fails. The check results and the blocked_by facts decode strictly, and each state
+// that needs INFRA-8208's readiness code is refused with its reason.
 func TestModelDecoderBoundaries(t *testing.T) {
 	trace := rankGapTrace(t)
 	vars := modelVarsOf(t, trace)
@@ -154,9 +277,34 @@ func TestModelDecoderBoundaries(t *testing.T) {
 			r["prs"] = prs
 		}
 	}
+	withRank := func(change func(modelreplay.Record)) func(modelreplay.Record) {
+		return withPull(func(p modelreplay.Record) {
+			rank := maps.Clone(p["rank"].(modelreplay.Record))
+			change(rank)
+			p["rank"] = rank
+		})
+	}
+	// #1 of the start (head 1, its checks read there), approved at its head, with the check results given read at
+	// checksHead.
+	approvedWith := func(results modelreplay.Map, checksHead int64) func(modelreplay.Record) {
+		return func(p modelreplay.Record) {
+			p["approvals"] = modelreplay.Set{big.NewInt(1)}
+			p["checkResults"] = results
+			p["checksHead"] = big.NewInt(checksHead)
+		}
+	}
+	refusals := map[string]refusalReason{
+		"base-conflict-producer-still-required": refusedBase,
+		"resolution-producer-still-required":    refusedResolution,
+		"running-check-producer-still-required": refusedCheck,
+		"missing-check-producer-still-required": refusedCheck,
+		"unnamed-check-producer-still-required": refusedCheck,
+		"older-checks-producer-still-required":  refusedCheck,
+	}
 	for name, change := range map[string]func(modelreplay.Record){
 		"unknown-field":                         func(r modelreplay.Record) { r["newFact"] = true },
 		"missing-field":                         func(r modelreplay.Record) { delete(r, "conflicts") },
+		"removed-rank-setting":                  func(r modelreplay.Record) { r["rankOrder"] = "priority-first" },
 		"malformed-queue-cap":                   func(r modelreplay.Record) { r["queueCap"] = "1" },
 		"missing-queue-cap":                     func(r modelreplay.Record) { delete(r, "queueCap") },
 		"malformed-read-age":                    func(r modelreplay.Record) { r["readAge"] = true },
@@ -167,12 +315,24 @@ func TestModelDecoderBoundaries(t *testing.T) {
 		"malformed-base-conflict":               withPull(func(p modelreplay.Record) { p["baseConflict"] = "false" }),
 		"missing-resolution-history":            withPull(func(p modelreplay.Record) { delete(p, "resolvedFrom") }),
 		"malformed-resolution-history":          withPull(func(p modelreplay.Record) { p["resolvedFrom"] = true }),
+		"missing-check-results":                 withPull(func(p modelreplay.Record) { delete(p, "checkResults") }),
+		"removed-failed-checks":                 withPull(func(p modelreplay.Record) { p["failedChecks"] = modelreplay.Set{} }),
+		"malformed-check-results":               withPull(func(p modelreplay.Record) { p["checkResults"] = modelreplay.Set{"ci-ok"} }),
+		"unknown-check-result":                  withPull(func(p modelreplay.Record) { p["checkResults"] = modelreplay.Map{{Key: "ci-ok", Value: "pending"}} }),
+		"missing-blocks":                        withRank(func(r modelreplay.Record) { delete(r, "blocks") }),
+		"malformed-blocks":                      withRank(func(r modelreplay.Record) { r["blocks"] = "ACME-1" }),
+		"missing-finished":                      withRank(func(r modelreplay.Record) { delete(r, "finished") }),
+		"malformed-finished":                    withRank(func(r modelreplay.Record) { r["finished"] = "false" }),
 		"base-conflict-producer-still-required": withPull(func(p modelreplay.Record) { p["baseConflict"] = true }),
 		"resolution-producer-still-required": withPull(func(p modelreplay.Record) {
 			p["approvals"] = modelreplay.Set{big.NewInt(5)}
 			p["carriedFrom"] = modelreplay.Set{big.NewInt(5)}
 			p["resolvedFrom"] = modelreplay.Set{big.NewInt(5)}
 		}),
+		"running-check-producer-still-required": withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "running"}}, 1)),
+		"missing-check-producer-still-required": withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "missing"}}, 1)),
+		"unnamed-check-producer-still-required": withPull(approvedWith(modelreplay.Map{}, 1)),
+		"older-checks-producer-still-required":  withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "passed"}}, 5)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := maps.Clone(facts)
@@ -181,6 +341,10 @@ func TestModelDecoderBoundaries(t *testing.T) {
 			d.facts(r, "facts")
 			if d.err == nil {
 				t.Fatal("malformed or unsupported model input was accepted")
+			}
+			refusal, refused := errors.AsType[*modelRefusal](d.err)
+			if want, ok := refusals[name]; ok != refused || ok && refusal.reason != want {
+				t.Fatalf("refused %t for %+v; want refused %t for %q", refused, refusal, ok, want)
 			}
 			t.Log(d.err)
 		})
@@ -200,6 +364,32 @@ func TestModelDecoderBoundaries(t *testing.T) {
 		"never-read": {
 			func(r modelreplay.Record) { r["everRead"] = false },
 			func(f modelFacts) bool { return !f.everRead },
+		},
+		"blocked-by-facts": {
+			withRank(func(r modelreplay.Record) {
+				r["blocks"] = modelreplay.Set{"ACME-2", "EXAMPLE-1"}
+				r["finished"] = true
+			}),
+			func(f modelFacts) bool {
+				return slices.Equal(f.prs[1].rank.blocks, []string{"ACME-2", "EXAMPLE-1"}) && f.prs[1].rank.finished
+			},
+		},
+		"blocked-by-unread": {
+			withRank(func(r modelreplay.Record) {
+				r["known"] = false
+				r["unread"] = "blocked-by"
+			}),
+			func(f modelFacts) bool { return !f.prs[1].rank.known && f.prs[1].rank.unread == "blocked-by" },
+		},
+		// A running check where no approval stands needs no readiness of version 41: the code and the model alike
+		// count the pull request not ready.
+		"running-check-without-approval": {
+			withPull(func(p modelreplay.Record) { p["checkResults"] = modelreplay.Map{{Key: "ci-ok", Value: "running"}} }),
+			func(f modelFacts) bool { return f.prs[1].checkResult(modelRequired) == modelRunning },
+		},
+		"failed-check-at-the-head": {
+			withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "failed"}}, 1)),
+			func(f modelFacts) bool { return slices.Equal(f.prs[1].failedChecks(), []string{modelRequired}) },
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

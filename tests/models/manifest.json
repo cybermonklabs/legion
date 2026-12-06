@@ -1996,8 +1996,8 @@
           "violates": "topReachesQueue"
         },
         {
-          "name": "code-board-rank-before-priority",
-          "patch": "tests/models/merge-window/faults/code-board-rank-before-priority.patch",
+          "name": "code-board-order-reversed",
+          "patch": "tests/models/merge-window/faults/code-board-order-reversed.patch",
           "violates": "verdictAgreesWithTheModel"
         },
         {

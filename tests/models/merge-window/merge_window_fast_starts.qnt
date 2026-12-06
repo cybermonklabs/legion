@@ -11,32 +11,36 @@ module merge_window_fast_starts {
   pure val failedHolderStart = {
     badEntry: false, badWindowExit: false,
     counts: Map(
-      "approve" -> 0, "base-conflict" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "dismiss" -> 0, "gap" -> 0,
-      "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "person" -> 0, "push" -> 0,
-      "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
+      "approve" -> 0, "base-conflict" -> 0, "blocking" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "dismiss" -> 0,
+      "gap" -> 0, "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "person" -> 0,
+      "push" -> 0, "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
     ),
     entered: false,
     facts: {
       base: 0, conflicts: Set((4, 2)), everRead: true,
       prs: Map(
         2 -> {
-          approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
-          factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
+          approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+          number: 2, queued: false,
           rank: {
-            boardRank: "U", hasIssue: true, issueKey: "ACME-2", known: true, priority: 1, project: "A", unread: ""
+            blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "ACME-2", known: true,
+            priority: 1, project: "A", unread: ""
           },
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         },
         4 -> {
-          approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4, draft: false,
-          factsHead: 4, failedChecks: Set("ci-ok"), head: 4, headRef: "p4", number: 4, queued: false,
+          approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "failed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p4",
+          number: 4, queued: false,
           rank: {
-            boardRank: "a", hasIssue: true, issueKey: "ACME-3", known: true, priority: 1, project: "A", unread: ""
+            blocks: Set(), boardRank: "a", finished: false, hasIssue: true, issueKey: "ACME-3", known: true,
+            priority: 1, project: "A", unread: ""
           },
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         }
       ),
-      queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+      queueCap: 0, readAge: 0, unreadConflicts: Set()
     },
     freed: false, groups: List(), landed: Set(), lastExit: { actor: "none", cause: "none", members: Set() },
     ownPush: Set(), pending: Set(2, 4),
@@ -46,23 +50,27 @@ module merge_window_fast_starts {
           base: 0, conflicts: Set((4, 2)), everRead: true,
           prs: Map(
             2 -> {
-              approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
-              factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
+              approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+              number: 2, queued: false,
               rank: {
-                boardRank: "U", hasIssue: true, issueKey: "ACME-2", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "ACME-2", known: true,
+                priority: 1, project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             },
             4 -> {
-              approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4, draft: false,
-              factsHead: 4, failedChecks: Set("ci-ok"), head: 4, headRef: "p4", number: 4, queued: false,
+              approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "failed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p4",
+              number: 4, queued: false,
               rank: {
-                boardRank: "a", hasIssue: true, issueKey: "ACME-3", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "a", finished: false, hasIssue: true, issueKey: "ACME-3", known: true,
+                priority: 1, project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set()
         },
         head: 2, present: true,
         verdict: {
@@ -80,23 +88,27 @@ module merge_window_fast_starts {
           base: 0, conflicts: Set((4, 2)), everRead: true,
           prs: Map(
             2 -> {
-              approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
-              factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
+              approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+              number: 2, queued: false,
               rank: {
-                boardRank: "U", hasIssue: true, issueKey: "ACME-2", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "ACME-2", known: true,
+                priority: 1, project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             },
             4 -> {
-              approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4, draft: false,
-              factsHead: 4, failedChecks: Set("ci-ok"), head: 4, headRef: "p4", number: 4, queued: false,
+              approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "failed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p4",
+              number: 4, queued: false,
               rank: {
-                boardRank: "a", hasIssue: true, issueKey: "ACME-3", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "a", finished: false, hasIssue: true, issueKey: "ACME-3", known: true,
+                priority: 1, project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set()
         },
         head: 4, present: true,
         verdict: {
@@ -115,23 +127,27 @@ module merge_window_fast_starts {
       base: 0, conflicts: Set((4, 2)), everRead: true,
       prs: Map(
         2 -> {
-          approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
-          factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
+          approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+          number: 2, queued: false,
           rank: {
-            boardRank: "U", hasIssue: true, issueKey: "ACME-2", known: true, priority: 1, project: "A", unread: ""
+            blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "ACME-2", known: true,
+            priority: 1, project: "A", unread: ""
           },
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         },
         4 -> {
-          approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4, draft: false,
-          factsHead: 4, failedChecks: Set("ci-ok"), head: 4, headRef: "p4", number: 4, queued: false,
+          approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "failed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p4",
+          number: 4, queued: false,
           rank: {
-            boardRank: "a", hasIssue: true, issueKey: "ACME-3", known: true, priority: 1, project: "A", unread: ""
+            blocks: Set(), boardRank: "a", finished: false, hasIssue: true, issueKey: "ACME-3", known: true,
+            priority: 1, project: "A", unread: ""
           },
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         }
       ),
-      queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+      queueCap: 0, readAge: 0, unreadConflicts: Set()
     },
     stackLanded: false, tailPending: false, wasHeld: Set()
   }
@@ -140,40 +156,46 @@ module merge_window_fast_starts {
   pure val sharedHeadStart = {
     badEntry: false, badWindowExit: false,
     counts: Map(
-      "approve" -> 0, "base-conflict" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "dismiss" -> 0, "gap" -> 0,
-      "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "person" -> 0, "push" -> 0,
-      "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
+      "approve" -> 0, "base-conflict" -> 0, "blocking" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "dismiss" -> 0,
+      "gap" -> 0, "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "person" -> 0,
+      "push" -> 0, "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
     ),
     entered: false,
     facts: {
       base: 0, conflicts: Set((2, 3), (2, 4), (3, 2), (3, 4), (4, 2), (4, 3)), everRead: true,
       prs: Map(
         2 -> {
-          approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
-          factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
+          approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+          number: 2, queued: false,
           rank: {
-            boardRank: "U", hasIssue: true, issueKey: "ACME-2", known: true, priority: 1, project: "A", unread: ""
+            blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "ACME-2", known: true,
+            priority: 1, project: "A", unread: ""
           },
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         },
         3 -> {
-          approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 3, draft: false,
-          factsHead: 3, failedChecks: Set(), head: 3, headRef: "p3", number: 3, queued: false,
+          approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 3, draft: false, factsHead: 3, head: 3, headRef: "p3",
+          number: 3, queued: false,
           rank: {
-            boardRank: "V", hasIssue: true, issueKey: "EXAMPLE-1", known: true, priority: 1, project: "A", unread: ""
+            blocks: Set(), boardRank: "V", finished: false, hasIssue: true, issueKey: "EXAMPLE-1", known: true,
+            priority: 1, project: "A", unread: ""
           },
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         },
         4 -> {
-          approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
-          factsHead: 2, failedChecks: Set(), head: 2, headRef: "p4", number: 4, queued: false,
+          approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p4",
+          number: 4, queued: false,
           rank: {
-            boardRank: "a", hasIssue: true, issueKey: "ACME-3", known: true, priority: 1, project: "A", unread: ""
+            blocks: Set(), boardRank: "a", finished: false, hasIssue: true, issueKey: "ACME-3", known: true,
+            priority: 1, project: "A", unread: ""
           },
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         }
       ),
-      queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+      queueCap: 0, readAge: 0, unreadConflicts: Set()
     },
     freed: false, groups: List(), landed: Set(), lastExit: { actor: "none", cause: "none", members: Set() },
     ownPush: Set(), pending: Set(2, 3, 4),
@@ -183,32 +205,37 @@ module merge_window_fast_starts {
           base: 0, conflicts: Set((2, 3), (2, 4), (3, 2), (3, 4), (4, 2), (4, 3)), everRead: true,
           prs: Map(
             2 -> {
-              approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
-              factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
+              approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+              number: 2, queued: false,
               rank: {
-                boardRank: "U", hasIssue: true, issueKey: "ACME-2", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "ACME-2", known: true,
+                priority: 1, project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             },
             3 -> {
-              approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 3, draft: false,
-              factsHead: 3, failedChecks: Set(), head: 3, headRef: "p3", number: 3, queued: false,
+              approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 3, draft: false, factsHead: 3, head: 3, headRef: "p3",
+              number: 3, queued: false,
               rank: {
-                boardRank: "V", hasIssue: true, issueKey: "EXAMPLE-1", known: true, priority: 1, project: "A",
-                unread: ""
+                blocks: Set(), boardRank: "V", finished: false, hasIssue: true, issueKey: "EXAMPLE-1", known: true,
+                priority: 1, project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             },
             4 -> {
-              approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
-              factsHead: 2, failedChecks: Set(), head: 2, headRef: "p4", number: 4, queued: false,
+              approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p4",
+              number: 4, queued: false,
               rank: {
-                boardRank: "a", hasIssue: true, issueKey: "ACME-3", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "a", finished: false, hasIssue: true, issueKey: "ACME-3", known: true,
+                priority: 1, project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set()
         },
         head: 2, present: true,
         verdict: {
@@ -230,32 +257,37 @@ module merge_window_fast_starts {
           base: 0, conflicts: Set((2, 3), (2, 4), (3, 2), (3, 4), (4, 2), (4, 3)), everRead: true,
           prs: Map(
             2 -> {
-              approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
-              factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
+              approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+              number: 2, queued: false,
               rank: {
-                boardRank: "U", hasIssue: true, issueKey: "ACME-2", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "ACME-2", known: true,
+                priority: 1, project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             },
             3 -> {
-              approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 3, draft: false,
-              factsHead: 3, failedChecks: Set(), head: 3, headRef: "p3", number: 3, queued: false,
+              approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 3, draft: false, factsHead: 3, head: 3, headRef: "p3",
+              number: 3, queued: false,
               rank: {
-                boardRank: "V", hasIssue: true, issueKey: "EXAMPLE-1", known: true, priority: 1, project: "A",
-                unread: ""
+                blocks: Set(), boardRank: "V", finished: false, hasIssue: true, issueKey: "EXAMPLE-1", known: true,
+                priority: 1, project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             },
             4 -> {
-              approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
-              factsHead: 2, failedChecks: Set(), head: 2, headRef: "p4", number: 4, queued: false,
+              approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p4",
+              number: 4, queued: false,
               rank: {
-                boardRank: "a", hasIssue: true, issueKey: "ACME-3", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "a", finished: false, hasIssue: true, issueKey: "ACME-3", known: true,
+                priority: 1, project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set()
         },
         head: 3, present: true,
         verdict: {
@@ -273,32 +305,37 @@ module merge_window_fast_starts {
           base: 0, conflicts: Set((2, 1), (3, 2), (4, 1), (4, 2)), everRead: true,
           prs: Map(
             2 -> {
-              approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
-              factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
+              approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+              number: 2, queued: false,
               rank: {
-                boardRank: "U", hasIssue: true, issueKey: "ACME-2", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "ACME-2", known: true,
+                priority: 1, project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             },
             3 -> {
-              approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 3, draft: false,
-              factsHead: 3, failedChecks: Set(), head: 3, headRef: "p3", number: 3, queued: false,
+              approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 3, draft: false, factsHead: 3, head: 3, headRef: "p3",
+              number: 3, queued: false,
               rank: {
-                boardRank: "U", hasIssue: true, issueKey: "EXAMPLE-1", known: true, priority: 1, project: "B",
-                unread: ""
+                blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "EXAMPLE-1", known: true,
+                priority: 1, project: "B", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             },
             4 -> {
-              approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4, draft: false,
-              factsHead: 4, failedChecks: Set(), head: 4, headRef: "p4", number: 4, queued: false,
+              approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p4",
+              number: 4, queued: false,
               rank: {
-                boardRank: "a", hasIssue: true, issueKey: "ACME-3", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "a", finished: false, hasIssue: true, issueKey: "ACME-3", known: true,
+                priority: 1, project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set()
         },
         head: 4, present: false, verdict: { members: Map(), passes: true }
       }
@@ -308,31 +345,37 @@ module merge_window_fast_starts {
       base: 0, conflicts: Set((2, 3), (2, 4), (3, 2), (3, 4), (4, 2), (4, 3)), everRead: true,
       prs: Map(
         2 -> {
-          approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
-          factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
+          approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+          number: 2, queued: false,
           rank: {
-            boardRank: "U", hasIssue: true, issueKey: "ACME-2", known: true, priority: 1, project: "A", unread: ""
+            blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "ACME-2", known: true,
+            priority: 1, project: "A", unread: ""
           },
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         },
         3 -> {
-          approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 3, draft: false,
-          factsHead: 3, failedChecks: Set(), head: 3, headRef: "p3", number: 3, queued: false,
+          approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 3, draft: false, factsHead: 3, head: 3, headRef: "p3",
+          number: 3, queued: false,
           rank: {
-            boardRank: "V", hasIssue: true, issueKey: "EXAMPLE-1", known: true, priority: 1, project: "A", unread: ""
+            blocks: Set(), boardRank: "V", finished: false, hasIssue: true, issueKey: "EXAMPLE-1", known: true,
+            priority: 1, project: "A", unread: ""
           },
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         },
         4 -> {
-          approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
-          factsHead: 2, failedChecks: Set(), head: 2, headRef: "p4", number: 4, queued: false,
+          approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p4",
+          number: 4, queued: false,
           rank: {
-            boardRank: "a", hasIssue: true, issueKey: "ACME-3", known: true, priority: 1, project: "A", unread: ""
+            blocks: Set(), boardRank: "a", finished: false, hasIssue: true, issueKey: "ACME-3", known: true,
+            priority: 1, project: "A", unread: ""
           },
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         }
       ),
-      queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+      queueCap: 0, readAge: 0, unreadConflicts: Set()
     },
     stackLanded: false, tailPending: false, wasHeld: Set()
   }
@@ -341,34 +384,46 @@ module merge_window_fast_starts {
   pure val stackRankStart = {
     badEntry: false, badWindowExit: false,
     counts: Map(
-      "approve" -> 0, "base-conflict" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "dismiss" -> 0, "gap" -> 0,
-      "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "person" -> 0, "push" -> 0,
-      "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
+      "approve" -> 0, "base-conflict" -> 0, "blocking" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "dismiss" -> 0,
+      "gap" -> 0, "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "person" -> 0,
+      "push" -> 0, "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
     ),
     entered: false,
     facts: {
       base: 0, conflicts: Set((3, 2), (4, 3)), everRead: true,
       prs: Map(
         2 -> {
-          approvals: Set(2), baseConflict: false, baseRef: "p4", carriedFrom: Set(), checksHead: 2, draft: false,
-          factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
-          rank: { boardRank: "U", hasIssue: true, issueKey: "A", known: true, priority: 0, project: "A", unread: "" },
+          approvals: Set(2), baseConflict: false, baseRef: "p4", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+          number: 2, queued: false,
+          rank: {
+            blocks: Set(), boardRank: "B", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 0,
+            project: "A", unread: ""
+          },
           resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
         },
         3 -> {
-          approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 3, draft: false,
-          factsHead: 3, failedChecks: Set(), head: 3, headRef: "p3", number: 3, queued: false,
-          rank: { boardRank: "B", hasIssue: true, issueKey: "A", known: true, priority: 1, project: "A", unread: "" },
+          approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 3, draft: false, factsHead: 3, head: 3, headRef: "p3",
+          number: 3, queued: false,
+          rank: {
+            blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 1,
+            project: "A", unread: ""
+          },
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         },
         4 -> {
-          approvals: Set(4), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4, draft: false,
-          factsHead: 4, failedChecks: Set(), head: 4, headRef: "p4", number: 4, queued: false,
-          rank: { boardRank: "U", hasIssue: true, issueKey: "A", known: true, priority: 1, project: "A", unread: "" },
+          approvals: Set(4), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p4",
+          number: 4, queued: false,
+          rank: {
+            blocks: Set(), boardRank: "V", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 1,
+            project: "A", unread: ""
+          },
           resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
         }
       ),
-      queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+      queueCap: 0, readAge: 0, unreadConflicts: Set()
     },
     freed: false, groups: List(), landed: Set(), lastExit: { actor: "none", cause: "none", members: Set() },
     ownPush: Set(), pending: Set(2, 3, 4),
@@ -378,31 +433,37 @@ module merge_window_fast_starts {
           base: 0, conflicts: Set((3, 2), (4, 3)), everRead: true,
           prs: Map(
             2 -> {
-              approvals: Set(2), baseConflict: false, baseRef: "p4", carriedFrom: Set(), checksHead: 2, draft: false,
-              factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
+              approvals: Set(2), baseConflict: false, baseRef: "p4", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+              number: 2, queued: false,
               rank: {
-                boardRank: "U", hasIssue: true, issueKey: "A", known: true, priority: 0, project: "A", unread: ""
+                blocks: Set(), boardRank: "B", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 0,
+                project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
             },
             3 -> {
-              approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 3, draft: false,
-              factsHead: 3, failedChecks: Set(), head: 3, headRef: "p3", number: 3, queued: false,
+              approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 3, draft: false, factsHead: 3, head: 3, headRef: "p3",
+              number: 3, queued: false,
               rank: {
-                boardRank: "B", hasIssue: true, issueKey: "A", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 1,
+                project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             },
             4 -> {
-              approvals: Set(4), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4, draft: false,
-              factsHead: 4, failedChecks: Set(), head: 4, headRef: "p4", number: 4, queued: false,
+              approvals: Set(4), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p4",
+              number: 4, queued: false,
               rank: {
-                boardRank: "U", hasIssue: true, issueKey: "A", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "V", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 1,
+                project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set()
         },
         head: 2, present: true,
         verdict: {
@@ -420,31 +481,37 @@ module merge_window_fast_starts {
           base: 0, conflicts: Set((3, 2), (4, 3)), everRead: true,
           prs: Map(
             2 -> {
-              approvals: Set(2), baseConflict: false, baseRef: "p4", carriedFrom: Set(), checksHead: 2, draft: false,
-              factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
+              approvals: Set(2), baseConflict: false, baseRef: "p4", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+              number: 2, queued: false,
               rank: {
-                boardRank: "U", hasIssue: true, issueKey: "A", known: true, priority: 0, project: "A", unread: ""
+                blocks: Set(), boardRank: "B", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 0,
+                project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
             },
             3 -> {
-              approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 3, draft: false,
-              factsHead: 3, failedChecks: Set(), head: 3, headRef: "p3", number: 3, queued: false,
+              approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 3, draft: false, factsHead: 3, head: 3, headRef: "p3",
+              number: 3, queued: false,
               rank: {
-                boardRank: "B", hasIssue: true, issueKey: "A", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 1,
+                project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             },
             4 -> {
-              approvals: Set(4), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4, draft: false,
-              factsHead: 4, failedChecks: Set(), head: 4, headRef: "p4", number: 4, queued: false,
+              approvals: Set(4), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p4",
+              number: 4, queued: false,
               rank: {
-                boardRank: "U", hasIssue: true, issueKey: "A", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "V", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 1,
+                project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set()
         },
         head: 3, present: true,
         verdict: {
@@ -462,31 +529,37 @@ module merge_window_fast_starts {
           base: 0, conflicts: Set((3, 2), (4, 3)), everRead: true,
           prs: Map(
             2 -> {
-              approvals: Set(2), baseConflict: false, baseRef: "p4", carriedFrom: Set(), checksHead: 2, draft: false,
-              factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
+              approvals: Set(2), baseConflict: false, baseRef: "p4", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+              number: 2, queued: false,
               rank: {
-                boardRank: "U", hasIssue: true, issueKey: "A", known: true, priority: 0, project: "A", unread: ""
+                blocks: Set(), boardRank: "B", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 0,
+                project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
             },
             3 -> {
-              approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 3, draft: false,
-              factsHead: 3, failedChecks: Set(), head: 3, headRef: "p3", number: 3, queued: false,
+              approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 3, draft: false, factsHead: 3, head: 3, headRef: "p3",
+              number: 3, queued: false,
               rank: {
-                boardRank: "B", hasIssue: true, issueKey: "A", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 1,
+                project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             },
             4 -> {
-              approvals: Set(4), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4, draft: false,
-              factsHead: 4, failedChecks: Set(), head: 4, headRef: "p4", number: 4, queued: false,
+              approvals: Set(4), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p4",
+              number: 4, queued: false,
               rank: {
-                boardRank: "U", hasIssue: true, issueKey: "A", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "V", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 1,
+                project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set()
         },
         head: 4, present: true,
         verdict: {
@@ -505,25 +578,37 @@ module merge_window_fast_starts {
       base: 0, conflicts: Set((3, 2), (4, 3)), everRead: true,
       prs: Map(
         2 -> {
-          approvals: Set(2), baseConflict: false, baseRef: "p4", carriedFrom: Set(), checksHead: 2, draft: false,
-          factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
-          rank: { boardRank: "U", hasIssue: true, issueKey: "A", known: true, priority: 0, project: "A", unread: "" },
+          approvals: Set(2), baseConflict: false, baseRef: "p4", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+          number: 2, queued: false,
+          rank: {
+            blocks: Set(), boardRank: "B", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 0,
+            project: "A", unread: ""
+          },
           resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
         },
         3 -> {
-          approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 3, draft: false,
-          factsHead: 3, failedChecks: Set(), head: 3, headRef: "p3", number: 3, queued: false,
-          rank: { boardRank: "B", hasIssue: true, issueKey: "A", known: true, priority: 1, project: "A", unread: "" },
+          approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 3, draft: false, factsHead: 3, head: 3, headRef: "p3",
+          number: 3, queued: false,
+          rank: {
+            blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 1,
+            project: "A", unread: ""
+          },
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         },
         4 -> {
-          approvals: Set(4), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4, draft: false,
-          factsHead: 4, failedChecks: Set(), head: 4, headRef: "p4", number: 4, queued: false,
-          rank: { boardRank: "U", hasIssue: true, issueKey: "A", known: true, priority: 1, project: "A", unread: "" },
+          approvals: Set(4), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p4",
+          number: 4, queued: false,
+          rank: {
+            blocks: Set(), boardRank: "V", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 1,
+            project: "A", unread: ""
+          },
           resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
         }
       ),
-      queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+      queueCap: 0, readAge: 0, unreadConflicts: Set()
     },
     stackLanded: false, tailPending: false, wasHeld: Set()
   }
@@ -532,36 +617,46 @@ module merge_window_fast_starts {
   pure val sharedLayerStart = {
     badEntry: false, badWindowExit: false,
     counts: Map(
-      "approve" -> 0, "base-conflict" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "dismiss" -> 0, "gap" -> 0,
-      "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "person" -> 0, "push" -> 0,
-      "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
+      "approve" -> 0, "base-conflict" -> 0, "blocking" -> 0, "cap" -> 0, "checks" -> 0, "close" -> 0, "dismiss" -> 0,
+      "gap" -> 0, "group-failed" -> 0, "group-timed-out" -> 0, "issue" -> 0, "lost" -> 0, "main" -> 0, "person" -> 0,
+      "push" -> 0, "rank" -> 0, "reopen" -> 0, "stack" -> 0, "unread" -> 0
     ),
     entered: false,
     facts: {
       base: 0, conflicts: Set((4, 2)), everRead: true,
       prs: Map(
         2 -> {
-          approvals: Set(2), baseConflict: false, baseRef: "p3", carriedFrom: Set(), checksHead: 2, draft: false,
-          factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
-          rank: { boardRank: "U", hasIssue: true, issueKey: "A", known: true, priority: 1, project: "A", unread: "" },
+          approvals: Set(2), baseConflict: false, baseRef: "p3", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+          number: 2, queued: false,
+          rank: {
+            blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 1,
+            project: "A", unread: ""
+          },
           resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
         },
         3 -> {
-          approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4, draft: false,
-          factsHead: 4, failedChecks: Set(), head: 4, headRef: "p3", number: 3, queued: false,
-          rank: { boardRank: "U", hasIssue: true, issueKey: "B", known: true, priority: 1, project: "B", unread: "" },
+          approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p3",
+          number: 3, queued: false,
+          rank: {
+            blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "B", known: true, priority: 1,
+            project: "B", unread: ""
+          },
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         },
         4 -> {
-          approvals: Set(4, 5), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4, draft: false,
-          factsHead: 4, failedChecks: Set(), head: 4, headRef: "p4", number: 4, queued: false,
+          approvals: Set(4, 5), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p4",
+          number: 4, queued: false,
           rank: {
-            boardRank: "V", hasIssue: true, issueKey: "ACME-3", known: true, priority: 5, project: "A", unread: ""
+            blocks: Set(), boardRank: "V", finished: false, hasIssue: true, issueKey: "ACME-3", known: true,
+            priority: 5, project: "A", unread: ""
           },
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         }
       ),
-      queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+      queueCap: 0, readAge: 0, unreadConflicts: Set()
     },
     freed: false, groups: List(), landed: Set(), lastExit: { actor: "none", cause: "none", members: Set() },
     ownPush: Set(), pending: Set(2, 3, 4),
@@ -571,31 +666,37 @@ module merge_window_fast_starts {
           base: 0, conflicts: Set((4, 2)), everRead: true,
           prs: Map(
             2 -> {
-              approvals: Set(2), baseConflict: false, baseRef: "p3", carriedFrom: Set(), checksHead: 2, draft: false,
-              factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
+              approvals: Set(2), baseConflict: false, baseRef: "p3", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+              number: 2, queued: false,
               rank: {
-                boardRank: "U", hasIssue: true, issueKey: "A", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 1,
+                project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
             },
             3 -> {
-              approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4, draft: false,
-              factsHead: 4, failedChecks: Set(), head: 4, headRef: "p3", number: 3, queued: false,
+              approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p3",
+              number: 3, queued: false,
               rank: {
-                boardRank: "U", hasIssue: true, issueKey: "B", known: true, priority: 1, project: "B", unread: ""
+                blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "B", known: true, priority: 1,
+                project: "B", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             },
             4 -> {
-              approvals: Set(4, 5), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4,
-              draft: false, factsHead: 4, failedChecks: Set(), head: 4, headRef: "p4", number: 4, queued: false,
+              approvals: Set(4, 5), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p4",
+              number: 4, queued: false,
               rank: {
-                boardRank: "V", hasIssue: true, issueKey: "ACME-3", known: true, priority: 5, project: "A", unread: ""
+                blocks: Set(), boardRank: "V", finished: false, hasIssue: true, issueKey: "ACME-3", known: true,
+                priority: 5, project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set()
         },
         head: 2, present: true,
         verdict: {
@@ -613,32 +714,37 @@ module merge_window_fast_starts {
           base: 0, conflicts: Set((2, 1), (3, 2), (4, 1), (4, 2)), everRead: true,
           prs: Map(
             2 -> {
-              approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 2, draft: false,
-              factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
+              approvals: Set(2), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+              number: 2, queued: false,
               rank: {
-                boardRank: "U", hasIssue: true, issueKey: "ACME-2", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "ACME-2", known: true,
+                priority: 1, project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             },
             3 -> {
-              approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 3, draft: false,
-              factsHead: 3, failedChecks: Set(), head: 3, headRef: "p3", number: 3, queued: false,
+              approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 3, draft: false, factsHead: 3, head: 3, headRef: "p3",
+              number: 3, queued: false,
               rank: {
-                boardRank: "U", hasIssue: true, issueKey: "EXAMPLE-1", known: true, priority: 1, project: "B",
-                unread: ""
+                blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "EXAMPLE-1", known: true,
+                priority: 1, project: "B", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             },
             4 -> {
-              approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4, draft: false,
-              factsHead: 4, failedChecks: Set(), head: 4, headRef: "p4", number: 4, queued: false,
+              approvals: Set(5), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p4",
+              number: 4, queued: false,
               rank: {
-                boardRank: "a", hasIssue: true, issueKey: "ACME-3", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "a", finished: false, hasIssue: true, issueKey: "ACME-3", known: true,
+                priority: 1, project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set()
         },
         head: 3, present: false, verdict: { members: Map(), passes: true }
       },
@@ -647,31 +753,37 @@ module merge_window_fast_starts {
           base: 0, conflicts: Set((4, 2)), everRead: true,
           prs: Map(
             2 -> {
-              approvals: Set(2), baseConflict: false, baseRef: "p3", carriedFrom: Set(), checksHead: 2, draft: false,
-              factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
+              approvals: Set(2), baseConflict: false, baseRef: "p3", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+              number: 2, queued: false,
               rank: {
-                boardRank: "U", hasIssue: true, issueKey: "A", known: true, priority: 1, project: "A", unread: ""
+                blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 1,
+                project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
             },
             3 -> {
-              approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4, draft: false,
-              factsHead: 4, failedChecks: Set(), head: 4, headRef: "p3", number: 3, queued: false,
+              approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p3",
+              number: 3, queued: false,
               rank: {
-                boardRank: "U", hasIssue: true, issueKey: "B", known: true, priority: 1, project: "B", unread: ""
+                blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "B", known: true, priority: 1,
+                project: "B", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             },
             4 -> {
-              approvals: Set(4, 5), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4,
-              draft: false, factsHead: 4, failedChecks: Set(), head: 4, headRef: "p4", number: 4, queued: false,
+              approvals: Set(4, 5), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+              checkResults: Map("ci-ok" -> "passed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p4",
+              number: 4, queued: false,
               rank: {
-                boardRank: "V", hasIssue: true, issueKey: "ACME-3", known: true, priority: 5, project: "A", unread: ""
+                blocks: Set(), boardRank: "V", finished: false, hasIssue: true, issueKey: "ACME-3", known: true,
+                priority: 5, project: "A", unread: ""
               },
               resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
             }
           ),
-          queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+          queueCap: 0, readAge: 0, unreadConflicts: Set()
         },
         head: 4, present: true,
         verdict: {
@@ -694,27 +806,37 @@ module merge_window_fast_starts {
       base: 0, conflicts: Set((4, 2)), everRead: true,
       prs: Map(
         2 -> {
-          approvals: Set(2), baseConflict: false, baseRef: "p3", carriedFrom: Set(), checksHead: 2, draft: false,
-          factsHead: 2, failedChecks: Set(), head: 2, headRef: "p2", number: 2, queued: false,
-          rank: { boardRank: "U", hasIssue: true, issueKey: "A", known: true, priority: 1, project: "A", unread: "" },
+          approvals: Set(2), baseConflict: false, baseRef: "p3", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 2, draft: false, factsHead: 2, head: 2, headRef: "p2",
+          number: 2, queued: false,
+          rank: {
+            blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "A", known: true, priority: 1,
+            project: "A", unread: ""
+          },
           resolvedFrom: Set(), stack: 1, stackKnown: true, status: "open", unread: Set()
         },
         3 -> {
-          approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4, draft: false,
-          factsHead: 4, failedChecks: Set(), head: 4, headRef: "p3", number: 3, queued: false,
-          rank: { boardRank: "U", hasIssue: true, issueKey: "B", known: true, priority: 1, project: "B", unread: "" },
+          approvals: Set(3), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p3",
+          number: 3, queued: false,
+          rank: {
+            blocks: Set(), boardRank: "U", finished: false, hasIssue: true, issueKey: "B", known: true, priority: 1,
+            project: "B", unread: ""
+          },
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         },
         4 -> {
-          approvals: Set(4, 5), baseConflict: false, baseRef: "main", carriedFrom: Set(), checksHead: 4, draft: false,
-          factsHead: 4, failedChecks: Set(), head: 4, headRef: "p4", number: 4, queued: false,
+          approvals: Set(4, 5), baseConflict: false, baseRef: "main", carriedFrom: Set(),
+          checkResults: Map("ci-ok" -> "passed"), checksHead: 4, draft: false, factsHead: 4, head: 4, headRef: "p4",
+          number: 4, queued: false,
           rank: {
-            boardRank: "V", hasIssue: true, issueKey: "ACME-3", known: true, priority: 5, project: "A", unread: ""
+            blocks: Set(), boardRank: "V", finished: false, hasIssue: true, issueKey: "ACME-3", known: true,
+            priority: 5, project: "A", unread: ""
           },
           resolvedFrom: Set(), stack: 0, stackKnown: true, status: "open", unread: Set()
         }
       ),
-      queueCap: 0, rankOrder: "priority-first", readAge: 0, unreadConflicts: Set()
+      queueCap: 0, readAge: 0, unreadConflicts: Set()
     },
     stackLanded: false, tailPending: false, wasHeld: Set()
   }

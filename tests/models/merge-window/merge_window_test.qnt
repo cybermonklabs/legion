@@ -1,23 +1,20 @@
 module merge_window_test {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)).* from "./merge_window"
-  // The default rank setting's order, PRIORITY_FIRST (R1), which a case reads unless it names a setting.
-  pure def compareRank(a: DeliveryRank, b: DeliveryRank): int = compareRankIn(PRIORITY_FIRST, a, b)
 
-  // Each literal expectation catches a wrong decision in the model's pure rule.
+  // Each literal expectation catches a wrong decision in the model's pure rule (R1 at version 41: board rank alone).
   run rankTest = all {
-    assert(compareRank(rank(0, "A", "V"), rank(1, "A", "U")) == -1),
+    assert(compareRank(rank(0, "A", "V"), rank(1, "A", "U")) == 1),
     assert(compareRank(rank(1, "A", "U"), rank(1, "A", "V")) == -1),
     assert(compareRank(rank(1, "A", "B"), rank(1, "A", "a")) == -1),
     assert(compareRank(rank(1, "A", "U"), rank(1, "B", "V")) == -1),
     assert(compareRank(rank(1, "A", "U"), rank(1, "B", "U")) == 0),
-    assert(compareRank(rank(1, "A", "U"), noPriority) == -1),
-    assert(compareRank(rank(3, "A", "U"), noPriority) == -1),
+    assert(compareRank(rank(1, "A", "U"), noPriority) == 0),
+    assert(compareRank(rank(3, "A", "U"), noPriority) == 0),
     assert(compareRank(noPriority, noIssue) == -1),
     assert(compareRank(noIssue, noIssue) == 0),
   }
 
-  // The window's spec at version 37, R1 (INFRA-6534, #r-rank): a pull request's delivery rank is its issue's resolved
-  // priority (P0 above P1 above P2 above P3 above none), then the issue's own board rank, one order across all
+  // The window's spec at version 37, R1 (INFRA-6534, #r-rank), which version 41 keeps: one board order across all
   // projects, and a pull request with no issue ranks lowest. Each case below fails on the rule before version 37,
   // which compared board ranks within one project only and ranked two projects' issues of one priority equal.
 
@@ -35,118 +32,234 @@ module merge_window_test {
       assert(compareRank(rank(1, "A", "U"), rank(1, "B", "U")) == 0),
       assert(judge({ ...f, prs: f.prs.setBy(1, p => { ...p, rank: rank(1, "B", "B") }) }, 2).holders == Set(1)),
       assert(judge({ ...f, prs: f.prs.setBy(1, p => { ...p, rank: rank(1, "B", "V") }) }, 2) == verdict(2, "free", Set(), Set())),
-      assert(not(ranksAbove(PRIORITY_FIRST, Set(unread), Set(rank(1, "A", "U"))))),
-      assert(not(ranksAbove(PRIORITY_FIRST, Set(rank(0, "A", "B")), Set(unread)))),
-      assert(maximalRanks(PRIORITY_FIRST, Set(unread, rank(0, "A", "B"))) == Set(unread, rank(0, "A", "B"))),
+      assert(not(ranksAbove(RANK_RULE, Set(unread), Set(rank(1, "A", "U"))))),
+      assert(not(ranksAbove(RANK_RULE, Set(rank(0, "A", "B")), Set(unread)))),
+      assert(maximalRanks(RANK_RULE, Set(unread, rank(0, "A", "B"))) == Set(unread, rank(0, "A", "B"))),
     }
   }
 
-  // Priority decides first, across projects and board places: P0 at the last board place of one project ranks above
-  // P1 at the first board place of the other, and board rank orders issues only within one priority. These five
-  // ranks of two projects are one strict order.
-  run rankPriorityBeforeBoardAcrossProjectsTest = {
-    val order = List(rank(0, "B", "a"), rank(1, "A", "B"), rank(1, "B", "U"), rank(1, "A", "V"), rank(3, "B", "B"))
-    assert(order.indices().forall(i => order.indices().forall(j =>
-      compareRank(order.nth(i), order.nth(j)) == (if (i < j) -1 else if (i > j) 1 else 0))))
-  }
-
-  // An issue with no priority (5) ranks below every priority, at any board place of either project, and issues with
-  // no priority are ordered by board rank across projects too.
-  run rankNoPriorityBelowEveryPriorityTest = all {
-    assert(compareRank(rank(3, "A", "a"), rank(5, "B", "B")) == -1),
-    assert(compareRank(rank(1, "B", "a"), rank(5, "A", "B")) == -1),
-    assert(compareRank(rank(5, "B", "B"), noPriority) == -1),
-    assert(compareRank(noPriority, rank(5, "B", "B")) == 1),
-  }
-
   // A pull request with no issue ranks below every issue of either project, with a priority or none, and two with no
-  // issue rank equal. Of ranks of both projects and no issue, only the earliest board place of the highest priority
-  // is strictly below no other.
+  // issue rank equal. Of ranks of both projects and no issue, only the earliest board place is strictly below no other.
   run rankNoIssueLowestTest = all {
     assert(Set(rank(0, "A", "a"), rank(1, "B", "a"), rank(5, "A", "a"), rank(5, "B", "a"))
       .forall(r => compareRank(r, noIssue) == -1 and compareRank(noIssue, r) == 1)),
     assert(compareRank(noIssue, noIssue) == 0),
-    assert(maximalRanks(PRIORITY_FIRST, Set(rank(1, "A", "U"), rank(1, "B", "B"), rank(5, "B", "a"), noIssue)) == Set(rank(1, "B", "B"))),
+    assert(maximalRanks(RANK_RULE, Set(rank(1, "A", "U"), rank(1, "B", "B"), rank(5, "B", "a"), noIssue)) == Set(rank(1, "B", "B"))),
   }
 
-  // The window's spec at version 37, R19, and the model's spec at version 31, R2: one setting for all projects ranks
-  // every issue by priority first, then its own board rank in one order across projects (PRIORITY_FIRST, the
-  // default), or by board rank alone (BOARD_ALONE). Under both a pull request with no issue ranks lowest. PER_PROJECT
-  // is no setting: the window's code's order until INFRA-6648's change, which the Go verdict replay alone reads.
-  run rankSettingsTest = all {
-    assert(RANK_ORDERS == Set(PRIORITY_FIRST, BOARD_ALONE) and not(RANK_ORDERS.contains(PER_PROJECT))),
-    assert(initialFacts.rankOrder == PRIORITY_FIRST),
-    // Priority first: priority decides before board rank.
-    assert(compareRankIn(PRIORITY_FIRST, rank(0, "B", "a"), rank(1, "A", "B")) == -1),
-    // Board alone: board rank decides whatever the priority, in one order across projects; one board place ranks
-    // equal at any priorities; an issue with no priority takes its board place too.
-    assert(compareRankIn(BOARD_ALONE, rank(1, "A", "B"), rank(0, "B", "a")) == -1),
-    assert(compareRankIn(BOARD_ALONE, rank(0, "B", "a"), rank(1, "A", "B")) == 1),
-    assert(compareRankIn(BOARD_ALONE, rank(0, "B", "U"), rank(1, "A", "U")) == 0),
-    assert(compareRankIn(BOARD_ALONE, rank(5, "A", "B"), rank(0, "B", "U")) == -1),
-    // No issue ranks lowest under both settings, and two with no issue rank equal.
-    assert(RANK_ORDERS.forall(o => and {
-      compareRankIn(o, rank(5, "A", "a"), noIssue) == -1, compareRankIn(o, noIssue, rank(0, "B", "B")) == 1,
-      compareRankIn(o, noIssue, noIssue) == 0,
-    })),
-    // The code's order: priority first, board rank within one project, two projects' issues of one priority equal.
-    assert(compareRankIn(PER_PROJECT, rank(1, "A", "B"), rank(1, "B", "U")) == 0),
-    assert(compareRankIn(PER_PROJECT, rank(1, "A", "B"), rank(1, "A", "U")) == -1),
-    assert(compareRankIn(PER_PROJECT, rank(0, "B", "a"), rank(1, "A", "B")) == -1),
+  // ## Rank and readiness at the window's spec version 41 (R1, R2 and R19; the model's spec at version 34, R2)
+  //
+  // R1 and R19: a pull request's delivery rank is its issue's own board rank, in one order across all projects, and
+  // priority orders nothing. An unfinished start prerequisite (`blocked_by`) ranks at least as high as each issue that
+  // it blocks. R2: outside the queue a pull request is ready only once every required check has passed at its head; a
+  // required check still running, or not run, leaves it not ready.
+
+  // Board rank decides across priorities and projects: four ranks of two projects at four priorities, one at each
+  // board place, are one strict order by board place alone. A ready request at an earlier board place holds the request
+  // whose change conflicts with its head, whatever the two priorities.
+  run rankBoardAloneAcrossPrioritiesTest = {
+    val order = List(rank(3, "B", "B"), rank(5, "A", "U"), rank(0, "B", "V"), rank(1, "A", "a"))
+    val f = { ...initialFacts, prs: initialFacts.prs.setBy(1, p => { ...p, approvals: Set(1), rank: rank(3, "B", "B") }) }
+    all {
+      assert(order.indices().forall(i => order.indices().forall(j =>
+        compareRank(order.nth(i), order.nth(j)) == (if (i < j) -1 else if (i > j) 1 else 0)))),
+      assert(judge(f, 2) == verdict(2, "held", Set(1), Set())),
+    }
   }
 
-  // The window reads the setting from its facts. 1 (P1 board B), approved at its head, and 2 (P0 board U) are issues
-  // of one project, and 2's change conflicts with 1's head. Priority first, 2 ranks above 1 and is free; by board
-  // rank alone, 1 ranks above 2 and holds it, and 3 (board U, another project, P1) ranks equal to 2 and holds nothing.
-  pure def settingFacts(order: str): Facts = { ...initialFacts, rankOrder: order, prs: initialFacts.prs
+  // Priority orders nothing: issues at one board place rank equal at any priorities, in one project or two, and an
+  // issue with no priority (5) takes its board place like any other. A ready P0 request at a later board place, or at
+  // the same one, holds nothing of the P1 request 2, whose change conflicts with its head.
+  run rankPriorityIgnoredTest = {
+    val f = { ...initialFacts, prs: initialFacts.prs.setBy(1, p => { ...p, approvals: Set(1) }) }
+    all {
+      assert(compareRank(rank(0, "A", "U"), rank(1, "A", "U")) == 0),
+      assert(compareRank(rank(0, "A", "U"), rank(5, "B", "U")) == 0),
+      assert(compareRank(rank(5, "A", "B"), rank(0, "B", "U")) == -1),
+      assert(compareRank(rank(0, "A", "a"), rank(5, "A", "V")) == 1),
+      assert(judge({ ...f, prs: f.prs.setBy(1, p => { ...p, rank: rank(0, "A", "V") }) }, 2) == verdict(2, "free", Set(), Set())),
+      assert(judge({ ...f, prs: f.prs.setBy(1, p => { ...p, rank: rank(0, "B", "U") }) }, 2) == verdict(2, "free", Set(), Set())),
+    }
+  }
+
+  // The verdict reads the one rule. 1 (P1 board B), approved at its head, and 2 (P0 board U) are issues of one project,
+  // and 2's change conflicts with 1's head: 1 ranks above 2 by board rank, holds it, and head 2 fails.
+  pure val boardFacts: Facts = { ...initialFacts, prs: initialFacts.prs
     .setBy(1, p => { ...p, approvals: Set(1), rank: { ...p.rank, priority: 1, boardRank: "B" } })
     .setBy(2, p => { ...p, rank: { ...p.rank, priority: 0 } }) }
-  run rankSettingVerdictTest = all {
-    assert(judge(settingFacts(PRIORITY_FIRST), 2) == verdict(2, "free", Set(), Set())),
-    assert(judge(settingFacts(BOARD_ALONE), 2) == verdict(2, "held", Set(1), Set())),
-    assert(not(evaluateHead(settingFacts(BOARD_ALONE), 2).passes) and evaluateHead(settingFacts(PRIORITY_FIRST), 2).passes),
+  run rankBoardVerdictTest = all {
+    assert(judge(boardFacts, 2) == verdict(2, "held", Set(1), Set())),
+    assert(not(evaluateHead(boardFacts, 2).passes)),
   }
 
-  // The environment fixes the setting at the start (settingsInit, either setting) and no event changes it: a rank
-  // change, an issue link, a lost approval, the reconcile that reads it and a pass keep a board-alone start's setting
-  // in the facts, in Dispatch's records and in the posts.
-  action boardAloneInit = all { state' = startState({ ...initialFacts, rankOrder: BOARD_ALONE }, List()) }
-  run settingsInitTest = settingsInit
-    .then(inspect(and { RANK_ORDERS.contains(state.facts.rankOrder), state.facts == { ...initialFacts, rankOrder: state.facts.rankOrder } }))
-  run settingStaysTest = boardAloneInit
-    .then(changeRank(4, 0, "B")).then(changeIssue(3, true, "A")).then(approve(1, false)).then(reconcile).then(evaluate)
+  // Free places go by board rank, not by priority: 3 (P1 board U) ranks above 4 (P0 board a) and takes the one place.
+  run capByBoardRankTest = {
+    val f = { ...capFacts(2, true), prs: capFacts(2, true).prs.setBy(4, p => { ...p, rank: { ...p.rank, priority: 0, boardRank: "a" } }) }
+    all {
+      assert(evaluateHead(f, 3).members.get(3) == verdict(3, "free", Set(), Set())),
+      assert(evaluateHead(f, 4).members.get(4) == capWaits(4, 1, 2, 0)),
+    }
+  }
+
+  // R19: 4 (P1 board a), approved at its head, is an unfinished start prerequisite of 1's issue (ACME-1, board B), and
+  // 2's change (board U) conflicts with 4's head. 4 ranks at least as high as 1, so its effective rank is 1's and it
+  // holds 2. Finished, or with no blocked_by link, 4 keeps its own rank and holds nothing.
+  pure def blockingFacts(blocks: Set[str], finished: bool): Facts = { ...initialFacts, conflicts: Set((2, 4)),
+    prs: initialFacts.prs.setBy(4, p => { ...p, approvals: Set(4), rank: { ...p.rank, blocks: blocks, finished: finished } }) }
+  run blockedByRaisesThePrerequisiteTest = {
+    val raised = blockingFacts(Set("ACME-1"), false)
+    val finished = blockingFacts(Set("ACME-1"), true)
+    val unlinked = blockingFacts(Set(), false)
+    all {
+      assert(effectiveRanks(raised, chainsOf(raised)).get(4) == Set(raised.prs.get(1).rank)),
+      assert(judge(raised, 2) == verdict(2, "held", Set(4), Set())),
+      assert(not(evaluateHead(raised, 2).passes)),
+      assert(effectiveRanks(finished, chainsOf(finished)).get(4) == Set(finished.prs.get(4).rank)),
+      assert(judge(finished, 2) == verdict(2, "free", Set(), Set())),
+      assert(judge(unlinked, 2) == verdict(2, "free", Set(), Set())),
+    }
+  }
+
+  // The rule is transitive: 3 (EXAMPLE-1, board U), ready, is an unfinished start prerequisite of 4's issue (ACME-3),
+  // which is one of 1's (ACME-1, board B), so 3 takes 1's rank too and holds 2 (board U), whose change conflicts with
+  // 3's head. A finished prerequisite in the middle passes nothing on: with 4 finished, 3 takes 4's own rank, which is
+  // below its own, and holds nothing.
+  pure def blockingChainFacts(middleFinished: bool): Facts = { ...initialFacts, conflicts: Set((2, 3)), prs: initialFacts.prs
+    .setBy(3, p => { ...p, rank: { ...p.rank, blocks: Set("ACME-3") } })
+    .setBy(4, p => { ...p, rank: { ...p.rank, blocks: Set("ACME-1"), finished: middleFinished } }) }
+  run blockedByTransitiveTest = {
+    val chain = blockingChainFacts(false)
+    val broken = blockingChainFacts(true)
+    all {
+      assert(effectiveRanks(chain, chainsOf(chain)).get(3) == Set(chain.prs.get(1).rank)),
+      assert(effectiveRanks(chain, chainsOf(chain)).get(4) == Set(chain.prs.get(1).rank)),
+      assert(judge(chain, 2) == verdict(2, "held", Set(3), Set())),
+      assert(effectiveRanks(broken, chainsOf(broken)).get(3) == Set(broken.prs.get(3).rank)),
+      assert(judge(broken, 2) == verdict(2, "free", Set(), Set())),
+    }
+  }
+
+  // A failed read of a prerequisite's blocked_by facts leaves its effective rank unread, as a failed read of its rank
+  // does (R8): 2, whose change conflicts with 4's head, is Not judged on it, and so is 4 itself. A dependant whose rank
+  // was not read leaves its prerequisite's effective rank unread too.
+  run blockedByUnreadTest = {
+    val raised = blockingFacts(Set("ACME-1"), false)
+    val unread = { ...raised, prs: raised.prs.setBy(4, p => { ...p, rank: { ...p.rank, known: false, unread: "blocked-by" } }) }
+    val dependantUnread = { ...raised, prs: raised.prs.setBy(1, p => { ...p, rank: { ...p.rank, known: false, unread: "rank" } }) }
+    all {
+      assert(judge(unread, 2) == verdict(2, "not-judged", Set(), Set("blocked-by"))),
+      assert(judge(unread, 4) == verdict(4, "not-judged", Set(), Set("blocked-by"))),
+      assert(unreadRanks(effectiveRanks(dependantUnread, chainsOf(dependantUnread)).get(4)) == Set("rank")),
+      assert(judge(dependantUnread, 2) == verdict(2, "not-judged", Set(), Set("rank"))),
+    }
+  }
+
+  // Dispatch's blocked_by links and an issue's status are its own records: one change of them per behavior, which no
+  // transport loses and which wakes the evaluator. A failed read of them leaves the issue's rank unread until the
+  // reconcile reads it again.
+  run blockingEventTest = init
+    .then(changeBlocking(4, 1, false))
     .then(inspect(and {
-      state.facts.rankOrder == BOARD_ALONE, state.recorded.rankOrder == BOARD_ALONE,
-      current(state, 2), state.posted.get(2).facts.rankOrder == BOARD_ALONE,
+      state.facts.prs.get(4).rank.blocks == Set("ACME-1"), not(state.facts.prs.get(4).rank.finished),
+      state.recorded == state.facts, state.pending == PRS, state.counts.get("blocking") == 1,
+    }))
+    .then(changeBlocking(4, 1, true)).fail()
+  run blockedByFailedReadTest = init
+    .then(failedRead(4, "blocked-by", 1))
+    .then(inspect(and {
+      not(state.facts.prs.get(4).rank.known), state.facts.prs.get(4).rank.unread == "blocked-by", state.recorded == state.facts,
+    }))
+    .then(reconcile)
+    .then(inspect(state.recorded.prs.get(4).rank.known))
+
+  // R2 (version 41): outside the queue every required check must have passed at the head. A required check still
+  // running, or not run (missing, or not named at all), leaves the pull request not ready, as do checks read only at
+  // an older head, none of which has passed at this head. Nothing is unread: the checks fact was read. A queued pull
+  // request stays ready.
+  run requiredCheckRunningOrMissingTest = {
+    val p = initialPR(2)
+    all {
+      assert(readiness(p) == { ready: true, unread: "" }),
+      assert(readiness({ ...p, checkResults: Map("ci-ok" -> "running") }) == { ready: false, unread: "" }),
+      assert(readiness({ ...p, checkResults: Map("ci-ok" -> "missing") }) == { ready: false, unread: "" }),
+      assert(readiness({ ...p, checkResults: Map() }) == { ready: false, unread: "" }),
+      assert(readiness({ ...p, checkResults: Map("ci-ok" -> "running", "optional" -> "passed") }) == { ready: false, unread: "" }),
+      assert(readiness({ ...p, head: 6, factsHead: 6, approvals: Set(6) }) == { ready: false, unread: "" }),
+      assert(ready({ ...p, queued: true, checkResults: Map("ci-ok" -> "running") })),
+    }
+  }
+  // GitHub runs a pushed head's required check. Until it passes there, the pull request is not ready, in GitHub's facts
+  // and in Dispatch's records, which hold only the older head's checks until the reconcile reads the new head's.
+  run pushedHeadWaitsForItsChecksTest = init
+    .then(push(2, true, false, 6, true))
+    .then(inspect(and {
+      state.facts.prs.get(2).carriedFrom == Set(2), not(ready(state.facts.prs.get(2))),
+      state.recorded.prs.get(2).checksHead == 2, not(ready(state.recorded.prs.get(2))),
+    }))
+    .then(reconcile)
+    .then(inspect(not(ready(state.recorded.prs.get(2)))))
+    .then(checks(2, false, true))
+    .then(inspect(and { ready(state.facts.prs.get(2)), ready(state.recorded.prs.get(2)) }))
+  // A checks event carries each required check's result at GitHub's head: passed, failed, still running or missing.
+  run checkResultEventTest = init
+    .then(reportChecks(2, "running", true))
+    .then(inspect(and {
+      state.facts.prs.get(2).checkResults == Map("ci-ok" -> "running"), not(ready(state.facts.prs.get(2))),
+      state.recorded == state.facts,
     }))
 
-  // Verification v24, c-conformance: the Go verdict replay leaves out a post whose verdicts change when two projects'
-  // issues of one priority rank equal, as the window's code ranks them. The model's start is no such post; a start
-  // where a ready request of another project at one priority and an earlier board place holds another is one.
-  run tiesChangeVerdictsTest = all {
-    assert(not(tiesChangeVerdicts(initialFacts))),
-    assert(tiesChangeVerdicts({ ...initialFacts, prs: initialFacts.prs.setBy(1, p => { ...p, approvals: Set(1), rank: rank(1, "B", "B") }) })),
+  // The Go replays' rank control (Verification v33, c-conformance): the window's code orders by priority first, then
+  // board rank within one project, ranks two projects' issues of one priority equal, and reads no blocked_by fact
+  // (CODE_RANK). Each of the two rules between it and the model's removes one more of the code's gaps, so a replay can
+  // tell which gap a known failure comes from.
+  run rankControlTest = {
+    val crossTie = { ...initialFacts, prs: initialFacts.prs.setBy(1, p => { ...p, approvals: Set(1), rank: rank(1, "B", "B") }) }
+    val raised = blockingFacts(Set("ACME-1"), false)
+    val unread = { ...raised, prs: raised.prs.setBy(4, p => { ...p, rank: { ...p.rank, known: false, unread: "blocked-by" } }) }
+    all {
+      assert(compareRankIn(CODE_RANK, rank(1, "A", "B"), rank(1, "B", "U")) == 0),
+      assert(compareRankIn(CODE_RANK, rank(1, "A", "B"), rank(1, "A", "U")) == -1),
+      assert(compareRankIn(CODE_RANK, rank(0, "B", "a"), rank(1, "A", "B")) == -1),
+      assert(compareRankIn(CODE_RANK, rank(5, "A", "a"), noIssue) == -1 and compareRankIn(CODE_RANK, noIssue, noIssue) == 0),
+      // The model's start gives one verdict under every rule.
+      assert(verdictsUnder(CODE_RANK, initialFacts) == verdictsOf(initialFacts)),
+      // Two projects' issues of one priority: 1 (P1 B board B) holds 2 (P1 A board U) in one board order; the code
+      // ranks them equal, and the rule between that fixes this gap alone holds 2 too.
+      assert(verdictsOf(crossTie).get(2).members.get(2).holders == Set(1)),
+      assert(rankControlAt(crossTie).code.get(2).members.get(2) == verdict(2, "free", Set(), Set())),
+      assert(rankControlAt(crossTie).oneOrder.get(2).members.get(2).holders == Set(1)),
+      // Priority first: 2 (P0) ranks above 1 (P1 board B) in the code and in the rule between, and below it by board
+      // rank alone.
+      assert(rankControlAt(boardFacts).oneOrder.get(2).members.get(2) == verdict(2, "free", Set(), Set())),
+      assert(rankControlAt(boardFacts).ownBoard.get(2).members.get(2).holders == Set(1)),
+      // blocked_by: the code reads no link, so 4 keeps its own rank and holds nothing, and its unread blocked_by
+      // facts are no unread rank; the model's rule alone raises 4.
+      assert(rankControlAt(raised).ownBoard.get(2).members.get(2) == verdict(2, "free", Set(), Set())),
+      assert(rankControlAt(unread).code.get(2).members.get(2) == verdict(2, "free", Set(), Set())),
+      assert(rankControlAt(unread).ownBoard.get(4).members.get(4).kind == "free"),
+    }
   }
 
-  // The rows of plan-window's TestReadyPullRequest (plan-window:311-325) that the model's records carry.
-  // `ci-ok` stands for the required set; checksHead 0 is ChecksHead "".
+  // The rows of plan-window's TestReadyPullRequest (plan-window:311-325) that the model's records carry, at the
+  // window's spec version 41 (R2). `ci-ok` stands for the required set; checksHead 0 is ChecksHead "".
   run readinessTest = {
     val p = initialPR(2)
     val moved = { ...p, head: 6, factsHead: 6, checksHead: 6 }
     all {
       assert(readiness(p) == { ready: true, unread: "" }),
       assert(readiness(moved) == { ready: false, unread: "" }),
-      assert(readiness({ ...p, failedChecks: Set("ci-ok") }) == { ready: false, unread: "" }),
-      assert(readiness({ ...moved, approvals: Set(6), checksHead: 2, failedChecks: Set("ci-ok") }) == { ready: true, unread: "" }),
-      assert(ready({ ...p, failedChecks: Set("merge-window", "optional") })),
-      assert(ready({ ...p, queued: true, approvals: Set(), failedChecks: Set("ci-ok") })),
+      assert(readiness({ ...p, checkResults: Map("ci-ok" -> "failed") }) == { ready: false, unread: "" }),
+      // A failure at an older head does not count, and no check has passed at this one: not ready (version 41).
+      assert(readiness({ ...moved, approvals: Set(6), checksHead: 2, checkResults: Map("ci-ok" -> "failed") }) == { ready: false, unread: "" }),
+      assert(ready({ ...p, checkResults: Map("ci-ok" -> "passed", "merge-window" -> "failed", "optional" -> "failed") })),
+      assert(ready({ ...p, queued: true, approvals: Set(), checkResults: Map("ci-ok" -> "failed") })),
       assert(ready({ ...moved, carriedFrom: Set(p.head) })),
       assert(readiness({ ...p, approvals: Set() }) == { ready: false, unread: "" }),
       assert(readiness({ ...p, unread: Set("reviews") }) == { ready: false, unread: "reviews" }),
       assert(readiness({ ...p, queued: true, unread: Set("reviews") }) == { ready: true, unread: "" }),
       assert(readiness({ ...p, checksHead: 0 }) == { ready: false, unread: "checks" }),
       assert(readiness({ ...p, unread: Set("checks") }) == { ready: false, unread: "checks" }),
-      assert(readiness({ ...p, unread: Set("checks"), failedChecks: Set("ci-ok") }) == { ready: false, unread: "checks" }),
+      assert(readiness({ ...p, unread: Set("checks"), checkResults: Map("ci-ok" -> "failed") }) == { ready: false, unread: "checks" }),
       assert(readiness({ ...p, factsHead: 6 }) == { ready: false, unread: "state" }),
       // No approval stands at the head, so Ready needs no checks fact.
       assert(readiness({ ...moved, unread: Set("checks") }) == { ready: false, unread: "" }),
@@ -179,9 +292,12 @@ module merge_window_test {
     .then(evaluate)
     .then(inspect(and { ready(state.facts.prs.get(2)), namesHolder(4, 2), state.counts.get("base-conflict") == 2 }))
 
+  // A carried approval makes the pushed head ready once its required check has passed there (version 41).
   run conflictFreeMergeCarriesApprovalTest = init
     .then(push(2, true, false, 6, true))
     .then(reconcile)
+    .then(inspect(not(ready(state.facts.prs.get(2)))))
+    .then(checks(2, false, true))
     .then(inspect(and {
       ready(state.facts.prs.get(2)), state.facts.prs.get(2).carriedFrom == Set(2),
       state.facts.prs.get(2).resolvedFrom == Set(), state.recorded == state.facts,
@@ -190,6 +306,7 @@ module merge_window_test {
   run resolvingMergeNeedsNewApprovalTest = init
     .then(push(2, true, true, 6, true))
     .then(reconcile)
+    .then(checks(2, false, true))
     .then(inspect(and {
       readiness(state.facts.prs.get(2)) == { ready: false, unread: "" },
       state.facts.prs.get(2).carriedFrom == Set(2), state.facts.prs.get(2).resolvedFrom == Set(2),
@@ -264,6 +381,7 @@ module merge_window_test {
   run conflictFreeMergeKeepsResolutionBarrierTest = resolvedHolderInit
     .then(push(2, true, false, 7, true))
     .then(reconcile)
+    .then(checks(2, false, true))
     .then(inspect(and {
       not(ready(state.facts.prs.get(2))), state.facts.prs.get(2).resolvedFrom == Set(2),
       ready(approved(state.facts.prs.get(2), 6)),
@@ -306,10 +424,10 @@ module merge_window_test {
 
   run sharedHeadTest = {
     // 4 moves to 2's head, with its facts read there. It is approved only at the older head 5, so it is not ready
-    // and nothing its readiness needs is unread.
+    // and nothing its readiness needs is unread. Its issue is at 1's board place, so 1 does not rank above it.
     val f = { ...initialFacts, prs: initialFacts.prs
       .setBy(1, p => { ...p, approvals: Set(1) })
-      .setBy(4, p => { ...p, head: 2, factsHead: 2, rank: rank(0, "B", "U") }) }
+      .setBy(4, p => { ...p, head: 2, factsHead: 2, rank: rank(0, "B", "B") }) }
     val v = evaluateHead(f, 2)
     // The same move with 4's facts still read at its old head 4: its own `state` is unread.
     val stale = { ...f, prs: f.prs.setBy(4, p => { ...p, factsHead: 4 }) }
@@ -420,9 +538,9 @@ module merge_window_test {
     .then(groupResult(0, "failed"))
     .then(inspect(state.groups.nth(0).result != state.groups.nth(1).result))
 
-  // Request 4 rises above 1 and 2 before the pass, so every posted verdict passes and all four enter on those posts;
-  // a fourth group exceeds the build limit. (After a pass with 1 and 2 queued, 4's conflicts with their heads would
-  // hold it at any rank, R25.)
+  // Request 4 rises to board place B before the pass, above 2 and equal to 1, which is not ready, so every posted
+  // verdict passes and all four enter on those posts; a fourth group exceeds the build limit. (After a pass with 1 and
+  // 2 queued, 4's conflicts with their heads would hold it at any rank, R25.)
   run buildLimitTest = init.then(changeRank(4, 0, "B")).then(evaluate)
     .then(enter(1, true)).then(enter(2, true)).then(enter(3, true)).then(enter(4, true))
     .then(build).then(build).then(build)
@@ -520,15 +638,15 @@ module merge_window_test {
   }
 
   // The case of the run-rank decision: a ready top
-  // layer (2) on a lower layer (1) of lower rank, and a ready pull request (3) between them whose
-  // change conflicts with the lower layer's. The run is judged at the top layer's rank, so 3 does
+  // layer (2, board B) on a lower layer (1, board V) of lower rank, and a ready pull request (3, board U) between them
+  // whose change conflicts with the lower layer's. The run is judged at the top layer's rank, so 3 does
   // not hold it, and 3 waits for the top layer.
   pure def rankStack(lowerApproved: bool): Facts = stackOf({ ...initialFacts,
     conflicts: Set((1, 3), (3, 2)),
     prs: initialFacts.prs
-      .setBy(1, p => { ...p, rank: rank(1, "A", "U"), approvals: if (lowerApproved) Set(1) else Set() })
-      .setBy(2, p => { ...p, rank: rank(0, "A", "U"), approvals: Set(2) })
-      .setBy(3, p => { ...p, rank: rank(1, "A", "B"), approvals: Set(3) })
+      .setBy(1, p => { ...p, rank: rank(1, "A", "V"), approvals: if (lowerApproved) Set(1) else Set() })
+      .setBy(2, p => { ...p, rank: rank(0, "A", "B"), approvals: Set(2) })
+      .setBy(3, p => { ...p, rank: rank(1, "A", "U"), approvals: Set(3) })
       .setBy(4, p => { ...p, status: "closed" }) }, 1, 2, 1)
   action rankStackInit = all { state' = startState(rankStack(true), List()) }
 
@@ -536,11 +654,11 @@ module merge_window_test {
     val approved = rankStack(true)
     val unapproved = rankStack(false)
     all {
-      assert(compareRank(rank(0, "A", "U"), rank(1, "A", "B")) == -1),
-      assert(compareRank(rank(1, "A", "B"), rank(1, "A", "U")) == -1),
+      assert(compareRank(rank(0, "A", "B"), rank(1, "A", "U")) == -1),
+      assert(compareRank(rank(1, "A", "U"), rank(1, "A", "V")) == -1),
       // Strictly dominated lower-layer ranks are removed from the run's effective rank.
-      assert(runRanksWith(approved, chainsOf(approved), 2, false) == Set(rank(0, "A", "U"))),
-      assert(runRanksWith(unapproved, chainsOf(unapproved), 2, false) == Set(rank(0, "A", "U"))),
+      assert(runRanksWith(approved, chainsOf(approved), 2, false) == Set(rank(0, "A", "B"))),
+      assert(runRanksWith(unapproved, chainsOf(unapproved), 2, false) == Set(rank(0, "A", "B"))),
       assert(judge(approved, 2).kind == "free"),
       assert(judge(unapproved, 2).kind == "free"),
       assert(judge(approved, 3).holders == Set(2)),
@@ -700,7 +818,7 @@ module merge_window_test {
   // highest effective rank of any ready upper layer that still needs it, also when the lower
   // layer is requested alone; the rank is computed again when readiness or the stack changes; and
   // another pull request at a layer's head imports no holder from that layer's stack. In
-  // `rankStack`, 1 (P1 `U`) is the lower layer, 2 (P0) the ready upper layer, and 3 (P1 `B`)
+  // `rankStack`, 1 (board `V`) is the lower layer, 2 (board `B`) the ready upper layer, and 3 (board `U`)
   // ranks between them, with 1's change conflicting with 3 and 3's with 2: the A, B and C of the
   // decision.
 
@@ -729,7 +847,7 @@ module merge_window_test {
     all {
       assert(judge(f, 1).kind == "free"),
       assert(judge({ ...f, prs: f.prs.setBy(2, p => { ...p, approvals: Set() }) }, 1).holders == Set(3)),
-      assert(judge({ ...f, prs: f.prs.setBy(2, p => { ...p, failedChecks: Set("ci-ok") }) }, 1).holders == Set(3)),
+      assert(judge({ ...f, prs: f.prs.setBy(2, p => { ...p, checkResults: Map("ci-ok" -> "failed") }) }, 1).holders == Set(3)),
       assert(judge({ ...f, prs: f.prs.setBy(2, p => { ...p, baseRef: "main", stack: 0 }) }, 1).holders == Set(3)),
       assert(judge({ ...f, prs: f.prs.setBy(2, p => { ...p, stackKnown: false }) }, 1).holders == Set(3)),
     }
@@ -739,8 +857,8 @@ module merge_window_test {
   // version 37). 1 (P1 `V`, project A) is the lower layer of 2 (P1 `U`, project B), so 2's earlier board place
   // strictly dominates 1's own rank and 1's ranks are 2's alone. 3 (P1 `U`, project A) ranks above 1's own rank and
   // equal to 2's, so it holds nothing: the lower layer's own rank gives 3 no order over the run. A holder at an
-  // earlier board place than 2's, 3 (P1 `B`, project A), and a holder above both priorities, 3 at P0, hold the lower
-  // layer and the run.
+  // earlier board place than 2's, 3 (P1 `B`, project A), holds the lower layer and the run, and so does one there at
+  // P0: priority adds nothing.
   pure def mixedStack(holder: DeliveryRank): Facts = { ...rankStack(true), prs: rankStack(true).prs
     .setBy(1, p => { ...p, rank: rank(1, "A", "V") })
     .setBy(2, p => { ...p, rank: rank(1, "B", "U") })
@@ -764,14 +882,14 @@ module merge_window_test {
     }
   }
 
-  // A holder's rank is its effective rank too. 1 (P1 `V`) is the lower layer of a ready P0 layer
-  // 2, and 3 (P1 `U`) ranks above 1's own rank but below 2's. 3's change conflicts with 1, which
+  // A holder's rank is its effective rank too. 1 (board `V`) is the lower layer of a ready layer
+  // 2 (board `B`), and 3 (board `U`) ranks above 1's own rank but below 2's. 3's change conflicts with 1, which
   // 2's run lands, so 1 holds 3.
   pure val holderStackFacts: Facts = stackOf({ ...initialFacts,
     conflicts: Set((3, 1)),
     prs: initialFacts.prs
       .setBy(1, p => { ...p, rank: rank(1, "A", "V"), approvals: Set(1) })
-      .setBy(2, p => { ...p, rank: rank(0, "A", "U"), approvals: Set(2) })
+      .setBy(2, p => { ...p, rank: rank(0, "A", "B"), approvals: Set(2) })
       .setBy(3, p => { ...p, rank: rank(1, "A", "U"), approvals: Set(3) })
       .setBy(4, p => { ...p, status: "closed" }) }, 1, 2, 1)
   run nativeStackHolderTakesTheUpperRankTest = all {
@@ -796,7 +914,7 @@ module merge_window_test {
 
   // Finding 2 answered: at head 4, which 3 (the layer under 2) and 4 share, 2 is in 3's stack, so
   // it holds nothing there, and the head passes. A genuine holder outside the stack, 1 made ready
-  // at P0 with a conflict from head 4, still holds the head, and is the only holder named.
+  // at board place B with a conflict from head 4, still holds the head, and is the only holder named.
   run sharedHeadLayerNamesNoStackHolderTest = {
     val f = sharedHeadLayerFacts
     val v = evaluateHead(f, 4)
@@ -925,7 +1043,7 @@ module merge_window_test {
       prs: twoLayerFacts.prs.setBy(1, p => { ...p, queued: true }) }
     val alias = { ...initialFacts, conflicts: Set((2, 4)), prs: initialFacts.prs
       .setBy(4, p => { ...p, head: 2, factsHead: 2, checksHead: 2, queued: true }) }
-    // 1 and 3 share head 1 and are both ready; 1 ranks top (P0); 4 (P1 board a) is queued and head 1 conflicts
+    // 1 and 3 share head 1 and are both ready; 1 ranks top (board B); 4 (board a) is queued and head 1 conflicts
     // with it.
     val shared = { ...initialFacts, conflicts: Set((1, 4)), prs: initialFacts.prs
       .setBy(1, p => { ...p, approvals: Set(1) })
@@ -972,7 +1090,7 @@ module merge_window_test {
     .then(evaluate)
     .then(inspect(and {
       current(state, 2), state.posted.get(2).verdict.members.get(2) == verdict(2, "held", Set(4), Set()),
-      top(2), not(rankedAbove(state.facts.rankOrder, ctxOf(state.facts), 4, 2)),
+      top(2), not(rankedAbove(ctxOf(state.facts), 4, 2)),
       holdersReady, holdersHigher, holdersConflict, highestNeverHeld, stackNeverHoldsItself, queuedConflictNeverFree,
     }))
 
@@ -1049,7 +1167,7 @@ module merge_window_test {
     }))
   // A whole-queue read clears obsolete positives as well as filling missed enqueues. Losing a departure is
   // an old recorded snapshot, not an explicitly refused queue read; the latter is outside this model's schema.
-  // The entrant is 1, ready at P0 with no conflict with head 2: the start's post holds 3 for the queued 4 (R25).
+  // The entrant is 1, ready at board place B with no conflict with head 2: the start's post holds 3 for the queued 4 (R25).
   run queueReadClearsLostDepartureTest = queuedConflictAliasInit
     .then(removeByPerson(4, false))
     .then(inspect(and {
@@ -1072,7 +1190,7 @@ module merge_window_test {
   // top is itself queued (judgedFor .. inQueue), the one case production frees; a head-wide exemption that skips
   // every member wherever any request at the head is queued reads no member's kind and misses this fault.
   run queuedTopAliasAboveQueuedConflictCaughtTest = {
-    // 1 (P0, top) and 3 (P1) share head 1; 3 is queued and 1 is its unqueued top alias; 2 is queued at head 2, and
+    // 1 (board B, top) and 3 (board U) share head 1; 3 is queued and 1 is its unqueued top alias; 2 is queued at head 2, and
     // head 1 conflicts with it.
     val f = { ...initialFacts, conflicts: Set((1, 2)), prs: initialFacts.prs
       .setBy(1, p => { ...p, approvals: Set(1) })
@@ -1193,13 +1311,14 @@ module merge_window_test {
   // than the repository's cap, and it lets in the highest effective rank first. A repository with no cap keeps the
   // rule before R26, so every case above, at cap 0, keeps its meaning.
 
-  // Nothing conflicts. 1 is queued when queuedOne holds, else closed; 2 is closed; 3 (P1 B U) and 4 (P0 A a) are ready.
+  // Nothing conflicts. 1 is queued when queuedOne holds, else closed; 2 is closed; 3 (P1 B U) and 4 (P0 A B) are ready,
+  // and 4 ranks above 3 by board rank.
   pure def capFacts(cap: int, queuedOne: bool): Facts = { ...initialFacts,
     conflicts: Set(), queueCap: cap,
     prs: initialFacts.prs
       .setBy(1, p => if (queuedOne) { ...p, queued: true } else { ...p, status: "closed" })
       .setBy(2, p => { ...p, status: "closed" })
-      .setBy(4, p => { ...p, approvals: Set(4), rank: { ...p.rank, priority: 0 } }) }
+      .setBy(4, p => { ...p, approvals: Set(4), rank: { ...p.rank, priority: 0, boardRank: "B" } }) }
   pure def capWaits(n: int, qlen: int, cap: int, above: int): PullRequestVerdict =
     { ...verdict(n, "waits-for-cap", Set(), Set()), wait: { length: qlen, cap: cap, above: above } }
 
@@ -1242,17 +1361,6 @@ module merge_window_test {
     }
   }
 
-  // Places go by the rank setting (R19): by board rank alone, 3 (P1 board U) ranks above 4 (P0 board a) and takes the
-  // one free place, where priority first gives it to 4.
-  run capByBoardAloneTest = {
-    val boardAlone = { ...capFacts(2, true), rankOrder: BOARD_ALONE }
-    all {
-      assert(evaluateHead(boardAlone, 3).members.get(3) == verdict(3, "free", Set(), Set())),
-      assert(evaluateHead(boardAlone, 4).members.get(4) == capWaits(4, 1, 2, 0)),
-      assert(evaluateHead(capFacts(2, true), 4).members.get(4) == verdict(4, "free", Set(), Set())),
-    }
-  }
-
   // Two places, two requests freed: they may enter in either order, and the cap still holds.
   action capTwoPlacesInit = all { state' = startState(capFacts(2, false), List()) }
   run capTwoPlacesEitherOrderTest = capTwoPlacesInit
@@ -1267,19 +1375,19 @@ module merge_window_test {
     .then(enter(3, true))
     .then(inspect(state.queue == List(4, 3)))
 
-  // A stack's run takes a place for each of its layers. 2 (P0) is a ready layer on 1, which takes 2's rank; 3 (P1 B)
-  // is ready, and 4 is closed. Nothing conflicts.
+  // A stack's run takes a place for each of its layers. 2 (board B) is a ready layer on 1 (board V), which takes 2's
+  // rank; 3 (board U) is ready, and 4 is closed. Nothing conflicts.
   pure def capStack(lowerApprovals: Set[int]): Facts = stackOf({ ...initialFacts,
     conflicts: Set(), queueCap: 1,
     prs: initialFacts.prs
-      .setBy(1, p => { ...p, rank: rank(1, "A", "U"), approvals: lowerApprovals })
-      .setBy(2, p => { ...p, rank: rank(0, "A", "U"), approvals: Set(2) })
-      .setBy(3, p => { ...p, rank: rank(1, "B", "B"), approvals: Set(3) })
+      .setBy(1, p => { ...p, rank: rank(1, "A", "V"), approvals: lowerApprovals })
+      .setBy(2, p => { ...p, rank: rank(0, "A", "B"), approvals: Set(2) })
+      .setBy(3, p => { ...p, rank: rank(1, "B", "U"), approvals: Set(3) })
       .setBy(4, p => { ...p, status: "closed" }) }, 1, 2, 1)
   run capStackTest = {
     // The lower layer, ready at the upper layer's rank, takes the one place; the upper layer then finds none.
     val ready = capStack(Set(1))
-    // The lower layer is approved only at an older head: not ready, but the ready P0 run it carries goes first, and
+    // The lower layer is approved only at an older head: not ready, but the ready run at board B it carries goes first, and
     // a run that needs more places than the cap takes them when it is first and the queue is empty.
     val unready = capStack(Set(5))
     // The lower layer has no approval, so it is no subject: the run cannot enter, and the upper layer waits for it.
@@ -1351,7 +1459,7 @@ module merge_window_test {
     }))
   // The architect's decision on R26 (README, "The queue cap and the read gap"), (a): a layer whose run waits for a
   // lower layer that is not freed is not freed by every other rule, since its run cannot land (root R7), so it takes
-  // no place and counts above no one. 1 (P0) is approved and stacked on 4, whose approval is dismissed; 3 (P1 B) is
+  // no place and counts above no one. 1 (board B) is approved and stacked on 4, whose approval is dismissed; 3 (board U) is
   // ready, and the cap of 1 has one free place: 1 waits for its layer 4, and 3 takes the place.
   run capBlockedLayerCountsAboveNoOneTest = init
     .then(approve(1, true))
@@ -1378,8 +1486,8 @@ module merge_window_test {
   run capTieStopsEqualRanksTest = all { state' = startState(capTieFacts, List(1)) }
     .then(inspect(and {
       subjectsAt(state.facts, 2) == Set(2, 4),
-      not(ranksAbove(PRIORITY_FIRST, capRanksAt(state.facts, ctxOf(state.facts), 2), capRanksAt(state.facts, ctxOf(state.facts), 3))),
-      not(ranksAbove(PRIORITY_FIRST, capRanksAt(state.facts, ctxOf(state.facts), 3), capRanksAt(state.facts, ctxOf(state.facts), 2))),
+      not(ranksAbove(RANK_RULE, capRanksAt(state.facts, ctxOf(state.facts), 2), capRanksAt(state.facts, ctxOf(state.facts), 3))),
+      not(ranksAbove(RANK_RULE, capRanksAt(state.facts, ctxOf(state.facts), 3), capRanksAt(state.facts, ctxOf(state.facts), 2))),
       state.posted.get(2).verdict.members.get(2) == capWaits(2, 1, 2, 0),
       state.posted.get(2).verdict.members.get(4) == capWaits(4, 1, 2, 0),
       state.posted.get(3).verdict.members.get(3) == capWaits(3, 1, 2, 2),
