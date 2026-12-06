@@ -461,36 +461,45 @@ A temporal property cannot be simulated (`manifest.Property.ChecksStage` keeps i
 
 | Fault | Named property | Form at `ci` | Time |
 | --- | --- | --- | --- |
-| `own-push-only` | `staleBecomesCurrent` | TLC on `merge_window_fast_holder` | 89.4 s, 86.5 s of it the transpile |
+| `own-push-only` | `staleBecomesCurrent` | TLC on `merge_window_fast_holder` | 49.2 s, 47.3 s of it the transpile |
 | `approval-only` | `holdersReadyAtCi` | simulator, fixtures | 16.1 s |
 | `window-dequeues` | `windowNeverDequeuesAtCi` | simulator, fixtures | 13.8 s |
 | `unread-as-none-at-ci` | `entryRespectsCurrentAtCi` | simulator, fixtures | 14.4 s |
 | `ignore-conflicts-at-ci` | `holdersConflictAtCi` | simulator, fixtures | 15.8 s |
 | `no-queue-hold-at-ci` | `queuedConflictNeverFreeAtCi` | simulator, fixtures | 13.4 s |
-| `shared-head-per-member` | `topReachesQueue` | TLC on `merge_window_fast_top` (`shared-head`) | 91.0 s |
+| `shared-head-per-member` | `topReachesQueue` | TLC on `merge_window_fast_top` (`shared-head`) | 67.2 s |
 | `top-layer-only-at-ci` | `entryRespectsCurrentAtCi` | simulator, fixtures | 13.8 s |
 | `no-stacks-at-ci` | `stackNeverHoldsItselfAtCi` | simulator, fixtures | 16.8 s |
 | `per-layer-rank-at-ci` | `holdersHigherAtCi` | simulator, fixtures | 16.3 s |
-| `no-inheritance` | `topReachesQueue` | TLC on `merge_window_fast_top` (`stack-rank`) | 92.1 s |
+| `no-inheritance` | `topReachesQueue` | TLC on `merge_window_fast_top` (`stack-rank`) | 61.3 s |
 | `same-stack-alias-at-ci` | `stackNeverHoldsItselfAtCi` | simulator, fixtures | 16.9 s |
-| `same-stack-alias-deadlock` | `topReachesQueue` | TLC on `merge_window_fast_top` (`shared-layer`) | 89.5 s |
+| `same-stack-alias-deadlock` | `topReachesQueue` | TLC on `merge_window_fast_top` (`shared-layer`) | 65.2 s |
 | `no-order-hold-at-ci` | `orderEntrySafeAtCi` | simulator, fixtures | 14.8 s |
 | `no-order-inheritance-at-ci` | `orderConflictAcyclicAtCi` | simulator, fixtures | 16.1 s |
 | `order-after-entry-at-ci` | `queuedWorkPreservedAtCi` | simulator, fixtures | 14.2 s |
-| `no-order-release` | `orderHolderEventuallyReleased` | TLC on `merge_window_fast_order` | 79.7 s |
+| `no-order-release` | `orderHolderEventuallyReleased` | TLC on `merge_window_fast_order` | 57.5 s |
 | `no-cap-at-ci` | `capRespectedAtCi` | simulator, fixtures (`cap-full`) | 21.6 s |
 | `cap-lowest-first-at-ci` | `capByRankAtCi` | simulator, fixtures (`cap-rank`) | 21.4 s |
 | `early-give-way-at-ci` | `giveWayOnlyPastReadGapAtCi` | simulator, fixtures (`give-way`) | 16.5 s |
-| `code-board-rank-before-priority` | `verdictAgreesWithTheModel` | `go-tests`: `TestVerdictAgreesWithTheModel` on the patched tree | about 191 s, estimated |
-| `code-approval-alone` | `verdictAgreesWithTheModel` | the same | about 191 s, estimated |
-| `code-reconcile-returns-before-read` | `windowSequenceAgreesWithTheModel` | `go-tests`: `TestWindowSequenceAgreesWithTheModel` on the patched tree | about 119 s, estimated |
-| `code-window-dequeues` | `windowSequenceAgreesWithTheModel` | the same | about 119 s, estimated |
+| `code-board-rank-before-priority` | `verdictAgreesWithTheModel` | `go-tests`: `TestVerdictAgreesWithTheModel` on the patched tree | no result: unpatched replay failed |
+| `code-approval-alone` | `verdictAgreesWithTheModel` | the same | no result: unpatched replay failed |
+| `code-reconcile-returns-before-read` | `windowSequenceAgreesWithTheModel` | `go-tests`: `TestWindowSequenceAgreesWithTheModel` on the patched tree | no result: unpatched replay failed |
+| `code-window-dequeues` | `windowSequenceAgreesWithTheModel` | the same | no result: unpatched replay failed |
 
 The simulator times are this revision's, from `run merge-window --depth ci --stage simulate --jobs 2` on 2026-12-06 in a development pod (2 CPUs), each the whole check, about 10 s of which is Quint's start: the 15 holds gave no violation in 77.4 s, every witness was observed in 29.6 s, `noRaceAtCi` and `noRaceInTwoTransitionsAtCi` were violated in 12.2 s and 13.1 s, and each fault above was caught; the simulate stage took 77.6 s and the faults 130.5 s, 208.1 s in all at 2 slots ("Results at this revision").
 The `tests` leg took 151 s in the same pod on 2026-12-06 after the literal starts (`run merge-window --depth ci --stage typecheck --stage test --jobs 2`): the types 13.2 s and 16.8 s, then `merge_window_test.qnt` in 130.2 s beside `merge_window_fast_test.qnt` in 22.4 s, every case passing.
-The Go replays took 191 s (`TestVerdictAgreesWithTheModel`), 119 s (`TestWindowSequenceAgreesWithTheModel`), 36 s (`TestCapturedTraceIsAcceptedByTheModel`) and 72 s and 123 s (the two samplers) in a pod at an earlier revision.
-A code fault reruns its replay on a patched tree, and a Go fault starts only once the `go-tests` stage has ended ([Planted faults](../README.md#planted-faults)), so the `go` leg runs in three steps. With `--jobs 4` on the 4-vCPU runner: the types, 16 s; the five replays side by side on four slots, as long as the longest, 191 s (the other slots take 123 s, 119 s and 72 + 36 s); then the four code faults side by side, 191 s for the two verdict reruns, if a caught fault takes as long as its replay.
-That is an estimated 398 s, without the Go build of each tree, so the `go` leg does not fit its 5 minutes: it is about 100 s over, and the second step alone is over 3 minutes. A fault whose replay stops at its first disagreement takes less, which no run has measured yet. Until the Go replays read the record shapes of the queue cap and the read gap, they refuse the model's traces ("Trace contract for the Go replays").
+The `exhaustive` leg passed twice at `bef502d6` in a build Job (amd64, 4 CPUs, 16 GiB, `--jobs 4`): 171.0 s without `--enforce-limit`, then 161.4 s with it.
+Each run decided all 11 temporal rows and caught all five temporal faults, with no FAIL, NORESULT or NOTRUN.
+The table's TLC times come from the enforced run, with the literal starts below.
+These are build-cluster measurements, not measurements of the arm64 CI runner.
+
+The `go` leg at `da4a2663` did not pass in the same build class.
+Its cold run took 541.2 s, including about 270 s of Go build time.
+The warm run with `--enforce-limit` took 232.6 s but still failed.
+The verdict replay refused cap and read-gap states whose producers were not on its base.
+The sequence replay disagreed at state 5 of sampled trace 13, and the explicit-order test was absent.
+Both code-fault baselines failed, so none of the four code faults ran.
+These runs do not measure a passing Go leg or establish its compliance with the five-minute limit.
 The TLC times are those of one run of the earlier single `search` leg (`simulate` and `exhaustive` together) at `e55be2e7`, in build Job `model-mw-fast-5whgx` on 2026-12-06 (amd64, a 4-CPU and 16 GiB limit, `--jobs 4`). Without `--enforce-limit` every check passed in 323.8 s, over the 5-minute limit; with it, the five temporal faults gave no result at the limit. TLC itself took 4 to 12 s per check (15 to 469 states). The time is in the eight transpiles, 72 to 87 s each: the three unpatched instances and one patched tree for each temporal fault. One `quint compile --target json` of `merge_window_fast_holder` alone took 33 s and wrote 115 MB. The stages' wall times there were: types 20.7 s, `simulate` 93.0 s, `exhaustive` 190.1 s, and the faults 216.6 s, side by side on the four slots. So the fast check splits that leg in two, `simulate` and `exhaustive`, each a job of its own on its own runner; no check moves out of `ci` and no bound changes. The two legs' times on the CI runner are owed.
 
 ### Literal starts
@@ -846,11 +855,18 @@ At the window's spec version 37 two controls changed, and each ran again on 2026
 
 ## Results at this revision
 
-These were measured with the shared runner and its pinned Quint 0.35.0 and Rust evaluator 0.8.0, in a development pod of 2 CPUs. A sample is no proof. At this revision no TLC or Apalache run has run, and the Go verdict replay has run only in a scratch copy that carries #7087, as its rows say. The TLC times of the fast check's instances are those of the revision before root spec v37 ("The fast check at `ci`").
+The results use the shared runner, pinned Quint 0.35.0 and Rust evaluator 0.8.0.
+Development-pod runs use 2 CPUs unless the row says otherwise.
+A sample is no proof.
+The fast temporal instances passed TLC at `bef502d6` with Apalache 0.62.4 translating them.
+No full-environment TLC proof or bounded Apalache verification ran at this revision.
+The Go leg at `da4a2663`, whose base includes the queue-conflict fix, still failed as described below.
 The rows dated 2026-12-06 under "This revision" ran on the files as this change leaves them; the rows under "The revision before root spec v37" ran on the model of the queue cap and the read gap, before the rank of one board order and R19's setting. The rows on `validate`, the stages, `list`, `select`, `reads` and the census ran on top of the runner change by which a deep row with simulations continues across build Jobs when each simulation fits one Job; the rows about the queue cap's red and green cases and the old rule ran earlier the same day, on the runner commit `24137c8d98440c273a29c633add2e390730eeff9`. The rows below them ran at earlier revisions.
 
 | Command | Result |
 | --- | --- |
+| Fast exhaustive leg at `bef502d6`, build Job `model-mw-fast-8mfdc` (2026-12-06, amd64, 4 CPUs, 16 GiB): `run merge-window --depth ci --leg exhaustive --jobs 4`, then the same with `--enforce-limit` | Both exited 0: 171.0 s and 161.4 s wall time. Each decided all 11 temporal rows and caught all five faults. No FAIL, NORESULT or NOTRUN. Each run kept one worker, a 3 GiB heap and its 240-second bound. |
+| Go leg at `da4a2663`, build Job `model-mw-golegs-m52cd` (2026-12-06, amd64, 4 CPUs, 16 GiB, Postgres): `run merge-window --depth ci --leg go --jobs 4`, then the same with `--enforce-limit` | Both exited 1: 541.2 s cold and 232.6 s warm. The verdict replay refused cap/read-gap states. The sequence replay disagreed on sampled trace 13. The explicit-order test was absent. Captured-trace and sampler tests passed. All four code faults gave NORESULT because their unpatched baselines failed. |
 | This revision, the window's spec at version 37 (2026-12-06): the four R1 cases (`rankOneBoardOrderAcrossProjectsTest`, `rankPriorityBeforeBoardAcrossProjectsTest`, `rankNoPriorityBelowEveryPriorityTest`, `rankNoIssueLowestTest`) on the rank before version 37 (`quint test --match`, seed 6540) | 4 failed, the first at `compareRank(rank(1, "A", "B"), rank(1, "B", "U")) == -1`. With only the rank changed, the cases that read two projects' issues of one priority as equal failed: `rankTest`, `nativeStackMixedProjectsTest`, `inheritedRankCycleTest` and `orderUnreadIncomparableRankStillNotJudgedTest`, now `orderUnreadEqualRankStillNotJudgedTest`; each was restated as "Delivery rank" and the cases' comments say |
 | This revision: the six cases of R19's setting (`rankSettingsTest`, `rankSettingVerdictTest`, `settingsInitTest`, `settingStaysTest`, `tiesChangeVerdictsTest`, `capByBoardAloneTest`) on a `compareRankIn` that read no setting (2026-12-06) | 5 failed; `settingsInitTest`, which reads only the start, passed |
 | This revision: `orderUnreadEqualRankStillNotJudgedTest`, restated by the decision dispatch://INFRA-6540/comment/b08666b6-19ec-41a5-88db-4f9e34255870, on the model that compared the optimistic and pessimistic ranks by how they order (`orderAlike`, since removed) (2026-12-06) | failed at `evaluateHead(f, 1).members.get(1) == verdict(1, "not-judged", Set(), Set("order"))`: that model gave Held by 3 with nothing unread, where INFRA-7889's `covers` names the unread order |
