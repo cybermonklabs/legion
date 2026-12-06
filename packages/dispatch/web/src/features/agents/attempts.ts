@@ -12,10 +12,13 @@ import type { AgentPart } from "../refs/AgentName";
 /** Whether a stop withdrew the message from the session `sessionId`. Dispatch lists attempts in
  *  ascending order and marks the message's newest attempt that names the session or, when the
  *  message's target is a role the session holds, that is queued and names no session
- *  (`recordWithdrawals` in the Go API). The browser does not know which roles the session holds,
- *  so it reads the newest attempt that names the session, or that is queued and names no session
- *  while `target`, the message's address, is a role (`deferredForRole`), and answers whether
- *  that attempt carries `withdrawn_at`. An attempt that names another session never decides. */
+ *  (`recordWithdrawals` in the Go API). Such an attempt can fail afterwards, still naming no
+ *  session, and keep its mark (the settle of a kept copy whose forward was not confirmed,
+ *  `settleKeptDelivery` in the Go outbox). The browser does not know which roles the session
+ *  holds, so it reads the newest attempt that names the session, or that names no session while
+ *  `target`, the message's address, is a role (`deferredForRole`) and is queued or carries
+ *  `withdrawn_at`, and answers whether that attempt carries `withdrawn_at`. An attempt that names
+ *  another session never decides. */
 export function withdrawnFromSession(
   deliveries: readonly MessageDelivery[] | null | undefined,
   sessionId: string,
@@ -27,7 +30,8 @@ export function withdrawnFromSession(
     if (attempt === undefined) continue;
     if (
       attempt.session_id === sessionId ||
-      (attempt.state === "queued" && deferredForRole(target, attempt.session_id))
+      (deferredForRole(target, attempt.session_id) &&
+        (attempt.state === "queued" || attempt.withdrawn_at != null))
     ) {
       return attempt.withdrawn_at != null;
     }

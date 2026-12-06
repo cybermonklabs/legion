@@ -23,7 +23,7 @@ delete from outbox where kind = 'supervise' and payload ? 'exitWake';
 commit;
 ```
 
-The header of `20261203120000_child_architect_silent.up.sql` carries the first three statements as its last paragraph, which `migrations.WayBack` returns.
+The way back in the header of `20261203120000_child_architect_silent.up.sql` (`migrations.WayBack`), its last paragraph, runs the first three statements as one transaction of their own.
 The fourth is the way back of a payload key, which no migration writes, and the doc of `record.SuperviseRequest.ExitWake` names this section for it.
 The outbox deletes the rows it finished, so each row the deletes take is one still to run.
 The block drops the column, and every mark with it, and deletes the migration's version row and no kind of `outbox_kinds`, so a roll forward applies the migration again.

@@ -28,6 +28,7 @@ import { useSending } from "../../hooks/useSending";
 import { switchMessageInput } from "../agent-view/use-session-switch";
 import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageComposer";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { queuedWait } from "../conversation/delivery";
 import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
@@ -1082,9 +1083,7 @@ test("an outcome follows the delivery read after the answer", async () => {
       ])
     );
     await waitFor(() => expect(outcomeOf("planner-session")).toContain("Sent"));
-    expect(outcomeOf("reviewer-session")).toContain(
-      "Queued. Its agent is not running. The listener delivers the message if the agent starts within 72 hours."
-    );
+    expect(outcomeOf("reviewer-session")).toContain(`Queued. ${queuedWait}`);
     expect(outcomeOf("builder-session")).toContain(`Failed: ${refusedCopy}`);
     expect(getBroadcast).toHaveBeenCalledWith("broadcast-1");
   } finally {
@@ -1105,9 +1104,7 @@ test("an outcome follows the delivery read after the answer", async () => {
     await write(user, "Comment", body);
     await user.click(screen.getByRole("button", { name: "Send" }));
     await screen.findByRole("region", { name: "Where your message went" });
-    expect(outcomeOf("planner-session")).toContain(
-      "Queued. Its agent is not running. The listener delivers the message if the agent starts within 72 hours."
-    );
+    expect(outcomeOf("planner-session")).toContain(`Queued. ${queuedWait}`);
     messageRead.resolve({
       message: message("planner-session", body, [attempt("planner-session", "failed", failure)]),
       replies: [],
@@ -1140,9 +1137,7 @@ test("a failed delivery read keeps the answer's outcomes", async () => {
     await user.click(screen.getByRole("button", { name: "Send" }));
     await screen.findByRole("region", { name: "Where your message went" });
     await screen.findByText(/Could not read where it went since: the read broke\./);
-    expect(outcomeOf("planner-session")).toContain(
-      "Queued. Its agent is not running. The listener delivers the message if the agent starts within 72 hours."
-    );
+    expect(outcomeOf("planner-session")).toContain(`Queued. ${queuedWait}`);
     await user.click(screen.getByRole("button", { name: "Done" }));
     expect(dialog.onClose).toHaveBeenCalledTimes(1);
   } finally {
@@ -1164,9 +1159,7 @@ test("a failed delivery read keeps the answer's outcomes", async () => {
     await screen.findByText(/Could not read where it went since: the read broke\./);
     expect(getBroadcast).toHaveBeenCalledWith("broadcast-1");
     for (const session of ["planner-session", "reviewer-session"]) {
-      expect(outcomeOf(session)).toContain(
-        "Queued. Its agent is not running. The listener delivers the message if the agent starts within 72 hours."
-      );
+      expect(outcomeOf(session)).toContain(`Queued. ${queuedWait}`);
     }
     await user.click(screen.getByRole("button", { name: "Done" }));
     expect(many.onClose).toHaveBeenCalledTimes(1);

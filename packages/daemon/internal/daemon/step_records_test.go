@@ -213,12 +213,13 @@ var stepRecordsSeven = []stepWant{
 // left. The walk stops with Dispatch down and the review sent back, so the implementer's second
 // run is open and the outbox holds the issue's step records and its other writes unsent, beside a
 // count of starts of each step that ran. With the daemon stopped, the operator's ways back run,
-// newest first: the delivery branch's (rollBackDeliveryBranch), the waited starts' and the step
-// wait's (rollBackStepWaits), then the held task's (rollBackHeldTask), then the silent child
-// architect's (rollBackChildArchitectSilent), then the claim session agent's
-// (rollBackClaimSessionAgent), then the key of a phases row by its step's
-// (rollBackStepKey), then the roll forward's as its header carries it
-// (internal/textcheck holds it to docs/kubernetes.md), and every outbox row and every count stands
+// newest first: the stacked merge snapshots' and the tree run's
+// (rollBackStackedSnapshotsAndTreeRun), then the delivery branch's (rollBackDeliveryBranch), then
+// the waited starts' and the step wait's (rollBackStepWaits), then the held task's
+// (rollBackHeldTask), then the silent child architect's (rollBackChildArchitectSilent), then the
+// claim session agent's (rollBackClaimSessionAgent), then the key of a phases row by its step's
+// (rollBackStepKey), then the roll forward's as its header carries it (rollBackStepRecords;
+// internal/textcheck holds it to docs/kubernetes.md), and every outbox row and every count stands
 // after the last two as it stood before them. The earlier release came before the owner's plan
 // and the outbox kinds too, so the rollback also takes, once this release's reads of the walk's
 // rows are done, newest first (rollBackOwnersPlans), the outbox kinds' way back, which writes the
@@ -229,12 +230,13 @@ var stepRecordsSeven = []stepWant{
 // the rows this release reads of it: the issue in testing, and the tester's entry raised again with
 // its last handoff cleared; none of that release's deliveries stands in the store. The newer image
 // boots, its Migrate applying the roll forward, those migrations, the key by step, the claim
-// session agent's, the silent child architect's, the held task's, the step wait's two and the
-// delivery branch's again, which leaves the issue with no plan rows, so it walks today's line. The
-// walk ends at done, and the read holds the implementer's run that the earlier release ended
-// stopped at the moment the way back kept, under the id its start wrote, the tester's run that
-// release started as a record of its own at the next count, started when its entry was raised,
-// and the tester's run this release counted under its own id.
+// session agent's, the silent child architect's, the held task's, the step wait's two, the
+// delivery branch's, the tree run's and the stacked merge snapshots' again, which leaves the issue
+// with no plan rows, so it walks today's line. The walk ends at done, and the read holds the
+// implementer's run that the earlier release ended stopped at the moment the way back kept, under
+// the id its start wrote, the tester's run that release started as a record of its own at the next
+// count, started when its entry was raised, and the tester's run this release counted under its
+// own id.
 func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)

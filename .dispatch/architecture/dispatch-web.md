@@ -118,10 +118,12 @@ The prior outcome can stay visible when the next turn offers Stop. The transcrip
 depends on the streamed messages and tool results, stored reads, session ID and viewer. Turn,
 settings, commands and context frames do not rebuild it.
 
-The live view reads `withdrawn_at` only on the latest attempt to this session. It shows the mark
-on the stored message or the streamed user turn that replaces it, using the same `dispatch:<id>`
+The live view reads `withdrawn_at` only on the newest attempt that names this session or, for a
+message to a role, names no session and is queued or carries a withdrawal. It shows the mark on
+the stored message or the streamed user turn that replaces it, using the same `dispatch:<id>`
 key. A stopped answer refreshes that session's stored read. A
 `message.withdrawn` receipt refreshes the stopped session's read and any cached agent conversation
 containing the message ID as a root or reply. Issue message reads, or broadcast reads for an
 issue-less receipt, still refresh. Send again creates a new message in the selected mode. The Inbox
-thread also uses the latest attempt to the viewed session to decide whether to show withdrawal.
+thread also decides whether to show withdrawal from the newest attempt that names the viewed
+session or, for a message to a role, names no session and is queued or carries a withdrawal.

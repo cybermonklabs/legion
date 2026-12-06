@@ -4,6 +4,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { BroadcastCreated, Comment, Message, MessageRead } from "../web/src/api/types";
+import { queuedWait } from "../web/src/features/conversation/delivery";
 import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   agentRow,
@@ -230,7 +231,7 @@ function attemptWords(attempt: { state: string; error: string | null } | undefin
     case "pending":
       return "On its way";
     case "queued":
-      return "Queued. Its agent is not running. The listener delivers the message if the agent starts within 72 hours.";
+      return `Queued. ${queuedWait}`;
     case "failed":
       return `Failed: ${attempt.error ?? "no reason was recorded"}`;
     default:
@@ -646,9 +647,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await broadcastRead;
     await page.unroute(/\/api\/v1\/broadcasts\/[^/]+$/);
     await expect(outcomeOf(page, running.session_id)).toContainText("Sent");
-    await expect(outcomeOf(page, stalled.session_id)).toContainText(
-      "Queued. Its agent is not running. The listener delivers the message if the agent starts within 72 hours."
-    );
+    await expect(outcomeOf(page, stalled.session_id)).toContainText(`Queued. ${queuedWait}`);
     await expect(outcomeOf(page, unknown.session_id)).toContainText("Left out: no live session");
     await dialog.getByRole("button", { name: "Done" }).click();
     await expect(dialog).toHaveCount(0);
@@ -690,9 +689,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
       `notifications.agent.${unknown.session_id}`,
     ]);
     const queuedOutcome = outcomeOf(page, unknown.session_id);
-    await expect(queuedOutcome).toContainText(
-      "Queued. Its agent is not running. The listener delivers the message if the agent starts within 72 hours."
-    );
+    await expect(queuedOutcome).toContainText(`Queued. ${queuedWait}`);
     await expect(queuedOutcome).toContainText(unknown.session_id);
     expect(await queuedOutcome.textContent()).not.toContain("Left out");
     await dialog.getByRole("button", { name: "Done" }).click();

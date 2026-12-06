@@ -17,9 +17,11 @@
 -- row, so a roll forward applies the migration again. Run it with every daemon that shares the
 -- database stopped, before the earlier release starts.
 --
+-- begin;
 -- delete from outbox where kind in ('notice', 'controller_notice')
 --   and payload->>'kind' = 'child-architect-silent';
 -- alter table claims drop column if exists silent_reported_at;
 -- delete from schema_version where version = 20261203120000;
+-- commit;
 
 alter table claims add column silent_reported_at timestamptz;

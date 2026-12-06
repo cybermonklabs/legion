@@ -51,11 +51,20 @@ test("an attempt that names no session does not decide when the target is a sess
   expect(withdrawnFromSession(deliveries, "X", "session:X")).toBe(false);
 });
 
-// A stop marks an attempt that names no session only while it is queued, so a newer failed one
-// does not decide, whatever it carries: attempt 1 to X does, and no stop marked it.
-test("an attempt that names no session and is no longer queued does not decide", () => {
-  const deliveries = [attempt(1, "X", "sent"), attempt(2, "", "failed", true)];
+// A stop marks an attempt that names no session only while it is queued, so a failed one with no
+// mark is one no stop marked, and it does not decide: attempt 1 to X does, and no stop marked it.
+test("an attempt that names no session, is no longer queued and carries no withdrawal does not decide", () => {
+  const deliveries = [attempt(1, "X", "sent"), attempt(2, "", "failed")];
   expect(withdrawnFromSession(deliveries, "X", "role:R")).toBe(false);
+});
+
+// A stop marked attempt 2 while it was queued, and it failed afterwards, still naming no session
+// (the settle of a kept copy whose forward was not confirmed, settleKeptDelivery in
+// packages/envoy/internal/dispatch/outbox/role_expiry_notices.go). It keeps the mark, so it
+// decides for the role's holder.
+test("an attempt that names no session and carries a withdrawal decides after it failed", () => {
+  const deliveries = [attempt(1, "X", "sent"), attempt(2, "", "failed", true)];
+  expect(withdrawnFromSession(deliveries, "X", "role:R")).toBe(true);
 });
 
 test("an attempt to another session never decides", () => {

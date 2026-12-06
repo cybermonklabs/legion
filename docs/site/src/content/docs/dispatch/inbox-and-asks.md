@@ -365,8 +365,8 @@ A resend replaces every earlier Dispatch refusal for that recipient at the desti
 
 **Send** stays where you pressed it while the message is on its way, and takes no second press.
 If the server refuses the message, **Send** comes back with the error. Once the server answers,
-the dialog shows where the message went, for each recipient: sent, stored for later, failed with
-its error, or left out with its reason. It updates as each delivery settles. **Done** closes the
+the dialog shows where the message went, for each recipient: sent, queued, failed with its error,
+or left out with its reason. It updates as each delivery settles. **Done** closes the
 dialog and puts the focus back where you were: the **New message** control, or the row you were
 on.
 
