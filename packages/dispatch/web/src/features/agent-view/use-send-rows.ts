@@ -1,4 +1,5 @@
 import type { AgentConversationMessage, MessageWithTrees } from "@legion/contracts";
+import { AGENT_CONVERSATION_RECENT_ROOTS } from "@legion/contracts/dispatch-api-limits";
 import { type RefObject, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { compareTimestamps } from "../../lib/timestamps";
@@ -6,10 +7,6 @@ import { type HeldSend, stoppable, useSessionSendLandings } from "../conversatio
 import { isViewer } from "../refs/actor";
 import { type DispatchTurn, matchTurnBody, type StreamPosition } from "./conversation";
 import { type KeyedMessage, messageKey } from "./dispatch-marks";
-
-// Match the recent root window in listAgentConversation. Unread conversations in the GET are
-// independent of this cap on local acknowledgements.
-const RECENT_SENDS = 50;
 
 interface SendAttempt {
   readonly rowKey: string;
@@ -57,8 +54,10 @@ function landingStore() {
           : { ...attempt, kind: "posted", message: answer };
       const ordinal = ++count;
       const next = new Map(recent);
+      // Match the recent root window in answerAgentConversation. Unread conversations in the GET
+      // are independent of this cap on local acknowledgements.
       for (const [key, landing] of next) {
-        if (ordinal - landing.ordinal < RECENT_SENDS) break;
+        if (ordinal - landing.ordinal < AGENT_CONVERSATION_RECENT_ROOTS) break;
         next.delete(key);
       }
       next.delete(slot.rowKey);

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -1408,6 +1409,16 @@ var agentConversationRootsCTE = `
 			  on unread.root_id = c.id
 		)`
 
+var agentConversationQuery = agentConversationRootsCTE + `,
+		ranked as (
+			select *, row_number() over (order by moved desc, id desc) as rank from roots
+		)
+		select ` + messageColumns + `, unread
+		from ranked
+		where rank <= ` + strconv.Itoa(contracts.AgentConversationRecentRoots) + ` or unread
+		order by moved desc, id desc
+	`
+
 // listAgentConversation answers GET /api/v1/agents/{session_id}/conversation, the read of one
 // session's conversation: the rows answerAgentConversation answers.
 func (s *server) listAgentConversation(w http.ResponseWriter, r *http.Request) {
@@ -1441,21 +1452,14 @@ func (s *server) answerAgentConversation(w http.ResponseWriter, r *http.Request)
 	}
 	// Newest activity first: a conversation moves up when anyone replies anywhere in it, so the
 	// newest one the Agents page opens on is the one that last moved, not the one last started.
-	// The window is the 50 that moved last, plus every conversation holding a reply this viewer
-	// has not read, in one activity order. The unread term has no ceiling: it is exactly what
-	// `unread_replies` counts (both read the shared unreadDirectRepliesCTE), so the count and the
-	// window can never disagree. Bounding it would reopen LEGION-301's defect at a higher
-	// threshold - a reply counted, never shown, and then marked read by a watermark that only
-	// moves forward.
-	result, err := s.readAgentConversations(r.Context(), actor, agentConversationRootsCTE+`,
-		ranked as (
-			select *, row_number() over (order by moved desc, id desc) as rank from roots
-		)
-		select `+messageColumns+`, unread
-		from ranked
-		where rank <= 50 or unread
-		order by moved desc, id desc
-	`, unreadDirectRepliesArgs(actor.ID, &sessionID), wantsDisplayTrees(r))
+	// The window is bounded by contracts.AgentConversationRecentRoots for conversations that
+	// moved last, plus every conversation holding a reply this viewer has not read, in one activity
+	// order. The unread term has no ceiling: it is exactly what `unread_replies` counts (both read
+	// the shared unreadDirectRepliesCTE), so the count and the window can never disagree. Bounding
+	// it would reopen LEGION-301's defect at a higher threshold - a reply counted, never shown,
+	// and then marked read by a watermark that only moves forward.
+	result, err := s.readAgentConversations(r.Context(), actor, agentConversationQuery,
+		unreadDirectRepliesArgs(actor.ID, &sessionID), wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

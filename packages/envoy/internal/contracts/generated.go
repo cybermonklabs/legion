@@ -175,6 +175,13 @@ const HandoffBodiesMaxIDs = 20
 // and the page's loader read one number.
 const HandoffBodiesMaxBytes = 1048576
 
+// AgentConversationRecentRoots is how many of one session's conversations GET
+// /api/v1/agents/{session_id}/conversation and GET /api/v1/agents/{session_id}/messages answer
+// beyond the unread ones: the ones that moved last. Generated from AGENT_CONVERSATION_RECENT_ROOTS
+// in packages/contracts so the server's window and the dashboard's record of the sends it saw
+// land are one number.
+const AgentConversationRecentRoots = 50
+
 // SearchQueryMax is the longest GET /api/v1/search query, in UTF-16 units. Generated from
 // SEARCH_QUERY_MAX in packages/contracts so the server's refusal and the `dispatch search`
 // command's cannot drift apart.

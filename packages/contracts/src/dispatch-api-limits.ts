@@ -36,6 +36,17 @@ export type MessageDeliveryMode = DeliveryCapability;
  */
 export const HANDOFF_BODIES_MAX_BYTES = 1_048_576;
 
+/**
+ * How many of one session's conversations `GET /api/v1/agents/{session_id}/conversation` and
+ * `GET /api/v1/agents/{session_id}/messages` answer beyond the unread ones: the ones that moved
+ * last. Past them the two routes answer every conversation holding a reply of the session's that
+ * the caller has not read, with no bound, so the window and the `unread_replies` count cannot
+ * disagree. The dashboard keeps the last this many sends it saw land until its read of the
+ * conversation holds them. Generated into Go as `contracts.AgentConversationRecentRoots`, which
+ * the server's read (`answerAgentConversation`) enforces.
+ */
+export const AGENT_CONVERSATION_RECENT_ROOTS = 50;
+
 /** The longest `IDEMPOTENCY_KEY_HEADER` value, in characters. */
 export const IDEMPOTENCY_KEY_MAX = 128;
 

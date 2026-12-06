@@ -525,7 +525,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			}
 			if _, err := events.NewBroker().Append(ctx, tx, model.Event{
 				IssueKey: &r.issue, Type: "ask.edited", Actor: docs.SettlementActor,
-				Payload: model.NewAskEditEventPayload(answered, previous, docs.SettlementActor, model.ReferenceChanges{}),
+				Payload: model.NewAskEditEventPayload(answered, previous, docs.SettlementActor, model.ReferenceChanges{}, ""),
 			}); err != nil {
 				t.Fatalf("append the earlier release's ask.edited: %v", err)
 			}
