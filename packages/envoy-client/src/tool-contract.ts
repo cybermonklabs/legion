@@ -228,7 +228,7 @@ export interface ToolArgumentsByOperation {
   };
   readonly slackPost: {
     readonly channel: string;
-    readonly thread_ts: string;
+    readonly thread_ts?: string;
     readonly text: string;
   };
 }
@@ -330,15 +330,18 @@ export const envoyToolSpecs = [
   {
     name: "slack_post",
     description:
-      "Reply in a Slack thread as the Legion Slack app, with the bot token the secrets broker grants this session (LEGION_SLACK_BOT_TOKEN); the session never holds it. channel is the Slack channel id (a mention's channel_id); thread_ts is the thread's root ts: the mention's thread_ts, or its own ts when it has none. Answers the new message's ts. A refusal carries Slack's own error code (not_in_channel: the app is not in that channel) or the broker's state (waiting for approval, denied). Sent once and never retried: after 'Slack did not answer' the reply may already be in the thread, so do not post it again.",
+      "Post as the Legion Slack app. With thread_ts, the call replies in that thread. Without thread_ts, it posts a new message in the channel. The secrets broker grants this session the bot token (LEGION_SLACK_BOT_TOKEN). The session never holds the token. channel is the Slack channel id (a mention's channel_id). thread_ts is the thread's root ts. For a mention, use its thread_ts, or its own ts when it has none. Answers the new message's ts. A refusal carries Slack's own error code (such as not_in_channel when the app is not in that channel). Broker refusals carry the broker's state (waiting for approval, denied). Sent once and never retried. After 'Slack did not answer', the message may already be posted, so do not post it again.",
     arguments: (schema) => ({
       channel: schema.string({ min: 1 }).describe("Slack channel id, such as C0123ABCD."),
       thread_ts: schema
         .string({ min: 1 })
-        .describe("The thread's root ts, which keeps the reply in the mention's thread."),
+        .optional()
+        .describe(
+          "The thread's root ts to reply in that thread. Leave it out to post a new message in the channel."
+        ),
       text: schema
         .string({ min: 1, max: SLACK_POST_TEXT_MAX })
-        .describe(`The reply, in Slack mrkdwn, at most ${SLACK_POST_TEXT_MAX} characters.`),
+        .describe(`The message, in Slack mrkdwn, at most ${SLACK_POST_TEXT_MAX} characters.`),
     }),
     operation: EnvoyToolOperation.slackPost,
   },

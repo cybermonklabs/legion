@@ -597,7 +597,9 @@ describe("message metadata", () => {
     ).toEqual({ topic: "t", message: "m", urgency: "high" });
   });
 
-  test("takes a Slack reply's channel, thread and text, the text at most the listener's cap", () => {
+  test("takes a Slack post's channel, optional thread and text within the listener's cap", () => {
+    const message = { channel: "C00000000", text: "Filed as ACME-12." };
+    expect(parseEnvoyToolArguments("slackPost", message)).toEqual(message);
     const reply = {
       channel: "C00000000",
       thread_ts: "1700000000.000100",
@@ -617,10 +619,9 @@ describe("message metadata", () => {
     })();
     if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
     expect(failure.problems).toEqual([
-      "thread_ts is required (string)",
       `text is 1 characters over the ${SLACK_POST_TEXT_MAX}-character limit (${SLACK_POST_TEXT_MAX + 1}/${SLACK_POST_TEXT_MAX})`,
     ]);
-    expect(failure.message).toContain("slack_post was not called: 2 problems");
+    expect(failure.message).toContain("slack_post was not called: 1 problem");
   });
 });
 

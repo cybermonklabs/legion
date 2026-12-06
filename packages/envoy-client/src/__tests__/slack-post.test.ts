@@ -112,7 +112,7 @@ function brokerEnvironment(mode: string, slackURL: string) {
 const reply = { channel: "C00000000", threadTs: "1700000000.000100", text: "Filed as ACME-12." };
 
 describe("postSlackReply", () => {
-  test("posts through the broker's exec form with the granted token and answers Slack's ts", async () => {
+  test("replies in the thread the call names with the broker's granted token and answers Slack's ts", async () => {
     const slack = fakeSlack({ ok: true, channel: "C00000000", ts: "1700000000.000200" });
     const { env, args } = brokerEnvironment("granted", slack.url);
 
@@ -139,6 +139,31 @@ describe("postSlackReply", () => {
       "0s",
     ]);
     expect(argv.slice(argv.indexOf("--") + 1, argv.indexOf("--") + 3)).toEqual(["bun", "-e"]);
+  });
+
+  test("posts a new channel message when the call names no thread", async () => {
+    const slack = fakeSlack({ ok: true, channel: "C00000000", ts: "1700000000.000200" });
+    const { env, args } = brokerEnvironment("granted", slack.url);
+
+    const posted = await postSlackReply(
+      { channel: "C00000000", text: "Filed as ACME-12." },
+      { env }
+    );
+
+    expect(slack.calls).toHaveLength(1);
+    const body = slack.calls[0]?.body;
+    expect(body).toEqual({ channel: "C00000000", text: "Filed as ACME-12." });
+    expect(body).not.toHaveProperty("thread_ts");
+    expect(posted).toEqual({ channel: "C00000000", ts: "1700000000.000200" });
+    expect(posted).not.toHaveProperty("threadTs");
+    const argv = readFileSync(args, "utf-8").trimEnd().split("\n");
+    expect(argv.slice(0, argv.indexOf("--"))).toEqual([
+      SLACK_BOT_TOKEN_SECRET,
+      "--reason",
+      "slack_post: new message in Slack channel C00000000",
+      "--wait",
+      "0s",
+    ]);
   });
 
   test("a pending grant posts nothing and names the broker's state", async () => {
@@ -367,7 +392,7 @@ describe("postSlackReply", () => {
     const { env } = brokerEnvironment("granted", url);
 
     await expect(postSlackReply(reply, { env })).rejects.toThrow(
-      "the reply may have been posted, and posting it again may put it in the thread twice"
+      "the reply may have been posted, and posting it again may post it twice"
     );
   });
 
