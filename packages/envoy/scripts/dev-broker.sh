@@ -540,7 +540,7 @@ for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=d
 done
 # The completion marker github-profile-check.sh waits for also reports the loop's copies.
 echo "dev-broker: built $built_count, copied ${#copied[@]} into $BIN_DIR" >&2
-for copy in "${copied[@]}"; do
+for copy in "${copied[@]+"${copied[@]}"}"; do
   echo "dev-broker: copied $copy" >&2
 done
 
