@@ -249,7 +249,9 @@ func unfinishedHeads(runs []mergegroupcancel.Run, branch string) []string {
 // A run whose earlier force-cancel's result is unknown is read first, and asked again only while it
 // is unfinished. Each POST is recorded attempting before it is sent (RecordAttempt) and its answer
 // after (RecordAnswer); a 202 and a 409 are done, any other answer fails the event, which a
-// repeated delivery opens again (RecordEvent).
+// repeated delivery opens again (RecordEvent). A POST the pass's lost claim or its process's stop
+// cut before GitHub answered is recorded unknown, and the pass ends there (failed). An answer that
+// cannot be recorded leaves the row attempting, and the pass leaves its claim to lapse (lapse).
 func (p *pass) act(ctx context.Context, decision mergegroupcancel.Decision, r result) result {
 	p.logDecision(decision)
 	if len(decision.Cancels) == 0 {
@@ -330,15 +332,21 @@ func (p *pass) act(ctx context.Context, decision mergegroupcancel.Decision, r re
 			return r
 		}
 		status, err := p.forceCancel(ctx, id)
-		if err != nil && errors.Is(err, errStopped) {
-			p.recordAnswer(ctx, id, 0)
-			r.stopped = true
-			return r
+		if errors.Is(err, errStopped) || errors.Is(err, errShutdown) {
+			// No answer was read: the row is unknown, so the pass that works the event next
+			// reads the run before it asks again.
+			if !p.recordAnswer(ctx, id, 0) {
+				return p.lapse(r, fmt.Sprintf("the force-cancel of run %d got no answer, and its row could not be recorded unknown", id))
+			}
+			return p.failed(err, r)
 		}
-		p.recordAnswer(ctx, id, status)
+		recorded := p.recordAnswer(ctx, id, status)
 		accepted := err == nil && (status == 202 || status == 409)
 		p.log.Info("dispatch: merge group cancel force-cancel", "run_id", id, "status", known(status, status != 0), "accepted", accepted, "error", errText(err))
 		r.answers = append(r.answers, fmt.Sprintf("%d=%s", id, statusText(status)))
+		if !recorded {
+			return p.lapse(r, fmt.Sprintf("the answer to the force-cancel of run %d could not be recorded", id))
+		}
 		if _, limited := githubapp.AsRateLimit(err); limited {
 			return p.failed(err, r)
 		}
@@ -371,8 +379,10 @@ func (p *pass) forceCancel(ctx context.Context, id int64) (int, error) {
 
 // recordAnswer records the answer to the pass's force-cancel of run id: status, or unknown for 0.
 // It is written past the end of the pass's context, bounded by recordTimeout, so an answer GitHub
-// gave is kept by a pass its shutdown or its lost claim ends.
-func (p *pass) recordAnswer(ctx context.Context, id int64, status int) {
+// gave is kept by a pass its shutdown or its lost claim ends. It answers false where the record
+// failed, which leaves the row attempting under the pass's owner token: the pass must then leave
+// its claim to lapse (lapse) rather than release or decide the event and forget that token.
+func (p *pass) recordAnswer(ctx context.Context, id int64, status int) bool {
 	recording, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 	defer cancel()
 	written, err := RecordAnswer(recording, p.w.DB, p.ev.Repo, id, p.token, status, p.clock.Now())
@@ -380,9 +390,11 @@ func (p *pass) recordAnswer(ctx context.Context, id int64, status int) {
 	case err != nil:
 		p.log.Error("dispatch: merge group cancel: record the answer to a force-cancel; its row stays attempting until a pass taking the event over marks it unknown",
 			"run_id", id, "status", status, "error", err)
+		return false
 	case !written:
 		p.log.Warn("dispatch: merge group cancel: another pass attempted the run since; its row stands", "run_id", id, "status", status)
 	}
+	return true
 }
 
 // readToken and writeToken take the read token and the write token of the event's repository,
@@ -412,13 +424,15 @@ func (p *pass) takeToken(ctx context.Context, permissions string, take func(cont
 	return nil
 }
 
-// failed is r once a read or a request failed with err: a pass that lost its claim stops; a rate
-// limit delays the event until it ends, unless it ends past the event's deadline; anything else,
-// the event's deadline among them, hands the event to CI's own act, never deciding on what was
-// read so far.
+// failed is r once a read or a request failed with err: a pass whose process is stopping releases
+// the event (shutdown), whatever err is; a pass that lost its claim stops; a rate limit delays the
+// event until it ends, unless it ends past the event's deadline; anything else, the event's
+// deadline among them, hands the event to CI's own act, never deciding on what was read so far.
 func (p *pass) failed(err error, r result) result {
 	limited, isLimit := githubapp.AsRateLimit(err)
 	switch {
+	case p.stopping():
+		return p.shutdown(err, r)
 	case errors.Is(err, errStopped):
 		r.stopped = true
 	case isLimit:
@@ -437,10 +451,30 @@ func (p *pass) failed(err error, r result) result {
 	return r
 }
 
-// storeFailed is r once a store statement failed: the event is looked at again storeRetry on.
+// storeFailed is r once a store statement failed: the event is looked at again storeRetry on, or
+// at once by another process where this one is stopping (shutdown).
 func (p *pass) storeFailed(err error, r result) result {
+	if p.stopping() {
+		return p.shutdown(err, r)
+	}
 	p.log.Error("dispatch: merge group cancel: a store statement failed; the event is looked at again", "error", err)
 	r.next, r.why = p.clock.Now().Add(storeRetry), "a store statement failed"
+	return r
+}
+
+// shutdown is r once err ended the pass while its process is stopping: nothing read so far decides
+// the event. finish persists the snapshots r holds and releases the event, due at once, and
+// Release's notification wakes another process to resume it.
+func (p *pass) shutdown(err error, r result) result {
+	p.log.Info("dispatch: merge group cancel: the process is stopping; the event is released, due at once, for another process to resume", "error", err)
+	r.next, r.why = p.clock.Now(), "the process is stopping; another process resumes the event"
+	return r
+}
+
+// lapse is r once the pass cannot settle a force-cancel row left attempting, for the reason why
+// (result.lapse): the pass makes no further request, and finish leaves its claim to lapse.
+func (p *pass) lapse(r result, why string) result {
+	r.lapse, r.why = true, why
 	return r
 }
 

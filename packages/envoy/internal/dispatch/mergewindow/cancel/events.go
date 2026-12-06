@@ -244,14 +244,26 @@ func Decide(ctx context.Context, db DB, id int64, token string, decidedAt time.T
 	return ownedWrite("decide merge group event", id, tag.RowsAffected(), err)
 }
 
-// Release ends token's hold on event id and leaves it open, for a claim at its next due time.
-// Release only once every request of the pass has ended: the next claim waits for neither the
-// claim's expiry nor its request deadline. It answers ErrNotOwner where token no longer holds the
-// event.
-func Release(ctx context.Context, db DB, id int64, token string) error {
-	tag, err := db.Exec(ctx, `update merge_group_cancel_events
+// release ends $2's hold on event $1 and notifies channel $3 with the event's repository, in one
+// statement, so the notification goes out at the release's commit, and only where a row was
+// released.
+const release = `
+	with released as (
+		update merge_group_cancel_events
 		set owner_token = null, claim_expires_at = null, request_deadline = null
-		where id = $1 and owner_token = $2`, id, token)
+		where id = $1 and owner_token = $2
+		returning repo
+	)
+	select pg_notify($3, repo) from released`
+
+// Release ends token's hold on event id and leaves it open, for a claim at its next due time, and
+// notifies Channel with the event's repository in the same statement, so a worker of another
+// process wakes and claims an event due at once without waiting for anything else. Release only
+// once every request of the pass has ended: the next claim waits for neither the claim's expiry
+// nor its request deadline. It answers ErrNotOwner where token no longer holds the event, and
+// then notifies nothing.
+func Release(ctx context.Context, db DB, id int64, token string) error {
+	tag, err := db.Exec(ctx, release, id, token, Channel)
 	return ownedWrite("release merge group event", id, tag.RowsAffected(), err)
 }
 

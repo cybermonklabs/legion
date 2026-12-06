@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -18,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -1126,6 +1129,173 @@ var lifeRows = []struct {
 			t.Fatalf("outcome lines %v, want the lapsed worker's stop", r.lines(outcomeLine, "guid-b"))
 		}
 	}},
+	{"shutdown-releases-event", func(t *testing.T, r *rig) {
+		// Worker one takes the destroyed group's first snapshot in a pass of its own; its next pass
+		// takes the second, and its process stops while the fake holds the runs' listing.
+		a := r.removal(3901)
+		id := r.record(destroyedOf("guid-a", a, "dequeued"))
+		one := r.worker("one", r.db.Pool)
+		if next := one.Pass(t.Context()); !next.Equal(t0.Add(10 * time.Second)) {
+			t.Fatalf("the first snapshot's pass answered %s, want the second snapshot due at 10s", next.Sub(t0))
+		}
+		r.clock.Set(t0.Add(12 * time.Second))
+		r.stopMidRequest(one, "one", func(req request) bool { return req.Kind == "list" })
+		released := r.requireReleased(id, "guid-a")
+		if released.First == nil || released.Second == nil || !released.Second.At.Equal(t0.Add(12*time.Second)) {
+			t.Fatalf("the released event holds snapshots %+v and %+v, want both, the second taken at 12s by the stopped pass", released.First, released.Second)
+		}
+		two := r.worker("two", r.otherPool())
+		r.drain(two)
+		for _, req := range r.gh.sent() {
+			if req.Worker == "two" && req.Kind == "ref" {
+				t.Fatalf("worker two sent %s, want it to resume from the snapshots the stopped pass persisted", req)
+			}
+		}
+		r.requirePosts(a.ID)
+		if post := r.gh.of("cancel")[0]; post.Worker != "two" || post.Status != http.StatusAccepted {
+			t.Fatalf("the force-cancel is %s, want worker two's, answered 202", post)
+		}
+		r.requireOutcome(id, "guid-a", cancel.OutcomeCancelled)
+		if line := r.outcome("guid-a"); line["worker"] != "two" {
+			t.Fatalf("the outcome line is %v, want worker two's", line)
+		}
+	}},
+	{"shutdown-mid-force-cancel", func(t *testing.T, r *rig) {
+		// Worker one force-cancels the first of the two older groups' runs, and its process stops
+		// while the fake holds the POST of the second, so no answer to it is read.
+		a := groupRun(4001, 7, 1, 4001, ago(10))
+		c := groupRun(4002, 7, 3, 4002, ago(8))
+		b := groupRun(4003, 7, 2, 4003, ago(5))
+		r.gh.add(a, c, b)
+		id := r.record(startedOf("guid-b", b))
+		r.clock.Set(t0.Add(5 * time.Second))
+		r.stopMidRequest(r.worker("one", r.db.Pool), "one", func(req request) bool { return req.Kind == "cancel" && req.Run == c.ID })
+		r.requireReleased(id, "guid-b")
+		r.requirePosts(a.ID, c.ID)
+		if rows := calls(t, r.db.Pool, a.ID, c.ID); len(rows) != 2 || !rows[0].Accepted() || rows[1].State != cancel.CallUnknown {
+			t.Fatalf("the stopped pass's calls are %+v, want run %d answered 202 and run %d, whose POST the stop cut, unknown", rows, a.ID, c.ID)
+		}
+		two := r.worker("two", r.otherPool())
+		r.drain(two)
+		r.requirePosts(a.ID, c.ID, c.ID)
+		if again := r.gh.of("cancel")[2]; again.Worker != "two" || again.Status != http.StatusAccepted {
+			t.Fatalf("the repeat of run %d is %s, want worker two's, answered 202", c.ID, again)
+		}
+		if reads := r.runReads("two"); !slices.Equal(reads, []int64{c.ID}) {
+			t.Fatalf("worker two read runs %v, want run %d once, before it asked again", reads, c.ID)
+		}
+		if lines := r.logs.Lines("result is unknown and the run is unfinished"); !strings.Contains(lines, `"worker":"two"`) {
+			t.Fatalf("no line of worker two naming run %d's earlier result unknown:\n%s", c.ID, r.logs.String())
+		}
+		if lines := r.logs.Lines("recorded as accepted already"); !strings.Contains(lines, `"worker":"two"`) || !strings.Contains(lines, fmt.Sprint(a.ID)) {
+			t.Fatalf("no line of worker two skipping run %d, recorded accepted:\n%s", a.ID, r.logs.String())
+		}
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+	}},
+	{"takeover-mark-failure-lapses", func(t *testing.T, r *rig) {
+		// A worker stops after GitHub took its force-cancel of run a and before Postgres recorded
+		// the answer, as the unknown-attempt rows' worker does; the worker that takes the event
+		// over cannot mark that row unknown, so it leaves its own claim to lapse.
+		a, b := r.olderAndAsking(4101, 4102)
+		crashing := r.otherPool()
+		var crashed sync.Once
+		r.gh.change(func(f *fakeGitHub) { f.onCancel = func(int64) { crashed.Do(crashing.Close) } })
+		id := r.record(startedOf("guid-b", b))
+		r.worker("stopped", crashing).Pass(t.Context())
+		r.requirePosts(a.ID)
+		stoppedRows := calls(t, r.db.Pool, a.ID)
+		if len(stoppedRows) != 1 || stoppedRows[0].State != cancel.CallAttempting {
+			t.Fatalf("the stopped worker's call is %+v, want left attempting", stoppedRows)
+		}
+		r.clock.Set(t0.Add(61 * time.Second))
+		failing := &failingDB{DB: r.db.Pool, fail: markUnknownSQL}
+		if due := r.worker("failing", failing).Pass(t.Context()); !due.Equal(t0.Add(121 * time.Second)) {
+			t.Fatalf("the pass whose mark failed answered %s, want its own claim's expiry, 2m1s", due.Sub(t0))
+		}
+		if refused := failing.refused.Load(); refused != 1 {
+			t.Fatalf("the store refused %d statements, want MarkUnknown's one", refused)
+		}
+		held := r.requireLapsed(id, "guid-b", "failing", t0.Add(121*time.Second))
+		if held.Owner == stoppedRows[0].Owner {
+			t.Fatalf("the event is held by the stopped worker's token %s, want the token of the pass that took it over", held.Owner)
+		}
+		if rows := calls(t, r.db.Pool, a.ID); len(rows) != 1 || rows[0] != stoppedRows[0] {
+			t.Fatalf("the call after the failed mark is %+v, want it as the stopped worker left it: %+v", rows, stoppedRows)
+		}
+		for _, req := range r.gh.sent() {
+			if req.Worker == "failing" {
+				t.Fatalf("the pass whose mark failed sent %s, want no request", req)
+			}
+		}
+		next := r.worker("next", r.db.Pool)
+		r.takeOverAfterLapse(next, "next", t0.Add(121*time.Second))
+		r.requirePosts(a.ID, a.ID)
+		if again := r.gh.of("cancel")[1]; again.Worker != "next" || again.Status != http.StatusAccepted {
+			t.Fatalf("the repeat is %s, want the next worker's, answered 202", again)
+		}
+		if reads := r.runReads("next"); !slices.Equal(reads, []int64{a.ID}) {
+			t.Fatalf("the next worker read runs %v, want run %d once, before it asked again", reads, a.ID)
+		}
+		if lines := r.logs.Lines("result is unknown and the run is unfinished"); !strings.Contains(lines, `"worker":"next"`) {
+			t.Fatalf("no line of the next worker naming the earlier result unknown:\n%s", r.logs.String())
+		}
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+	}},
+	{"unrecorded-cut-answer-lapses", func(t *testing.T, r *rig) {
+		// Worker one's process stops while the fake holds its force-cancel of run a, and the store
+		// refuses the record of that call unknown, so the row stays attempting under its token.
+		a, b := r.olderAndAsking(4201, 4202)
+		id := r.record(startedOf("guid-b", b))
+		r.clock.Set(t0.Add(5 * time.Second))
+		failing := &failingDB{DB: r.db.Pool, fail: recordAnswerSQL}
+		r.stopMidRequest(r.worker("one", failing), "one", func(req request) bool { return req.Kind == "cancel" })
+		if refused := failing.refused.Load(); refused != 1 {
+			t.Fatalf("the store refused %d statements, want RecordAnswer's one", refused)
+		}
+		held := r.requireLapsed(id, "guid-b", "one", t0.Add(65*time.Second))
+		if rows := calls(t, r.db.Pool, a.ID); len(rows) != 1 || rows[0].State != cancel.CallAttempting || rows[0].Owner != held.Owner {
+			t.Fatalf("the call after the refused record is %+v, want it attempting under worker one's token %s", rows, held.Owner)
+		}
+		next := r.worker("next", r.db.Pool)
+		r.takeOverAfterLapse(next, "next", t0.Add(65*time.Second))
+		r.requirePosts(a.ID, a.ID)
+		if again := r.gh.of("cancel")[1]; again.Worker != "next" || again.Status != http.StatusAccepted {
+			t.Fatalf("the repeat is %s, want the next worker's, answered 202", again)
+		}
+		if reads := r.runReads("next"); !slices.Equal(reads, []int64{a.ID}) {
+			t.Fatalf("the next worker read runs %v, want run %d once, before it asked again", reads, a.ID)
+		}
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+	}},
+	{"unrecorded-202-lapses", func(t *testing.T, r *rig) {
+		// GitHub takes worker one's force-cancel of run a, and the store refuses the record of
+		// its 202, so the row stays attempting under worker one's token; the run has completed by
+		// the time the next worker reads it.
+		a, b := r.olderAndAsking(4301, 4302)
+		a.ReadStatus = "completed"
+		id := r.record(startedOf("guid-b", b))
+		failing := &failingDB{DB: r.db.Pool, fail: recordAnswerSQL}
+		if due := r.worker("one", failing).Pass(t.Context()); !due.Equal(t0.Add(time.Minute)) {
+			t.Fatalf("the pass whose record failed answered %s, want its claim's expiry, 1m0s", due.Sub(t0))
+		}
+		if refused := failing.refused.Load(); refused != 1 {
+			t.Fatalf("the store refused %d statements, want RecordAnswer's one", refused)
+		}
+		held := r.requireLapsed(id, "guid-b", "one", t0.Add(time.Minute))
+		if rows := calls(t, r.db.Pool, a.ID); len(rows) != 1 || rows[0].State != cancel.CallAttempting || rows[0].Owner != held.Owner {
+			t.Fatalf("the call after the refused record is %+v, want it attempting under worker one's token %s", rows, held.Owner)
+		}
+		next := r.worker("next", r.db.Pool)
+		r.takeOverAfterLapse(next, "next", t0.Add(time.Minute))
+		r.requirePosts(a.ID)
+		if reads := r.runReads("next"); !slices.Equal(reads, []int64{a.ID}) {
+			t.Fatalf("the next worker read runs %v, want run %d once", reads, a.ID)
+		}
+		if lines := r.logs.Lines("result is unknown and the run has completed"); !strings.Contains(lines, `"worker":"next"`) {
+			t.Fatalf("no line of the next worker finding the run completed:\n%s", r.logs.String())
+		}
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+	}},
 	{"missing-actions-write", func(t *testing.T, r *rig) {
 		_, b := r.olderAndAsking(3701, 3702)
 		r.gh.change(func(f *fakeGitHub) {
@@ -1277,6 +1447,157 @@ func unknownRow(completed bool) func(t *testing.T, r *rig) {
 		}
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 	}
+}
+
+// stopMidRequest runs a pass of w, the worker named name, whose process stops while the fake holds
+// a request of w's that holding names: the pass's context is cancelled once the fake holds the
+// request, and stopMidRequest returns once the pass has.
+func (r *rig) stopMidRequest(w *cancel.Worker, name string, holding func(request) bool) {
+	r.t.Helper()
+	held := make(chan struct{}, 1)
+	r.gh.change(func(f *fakeGitHub) {
+		f.hold = func(req request) bool {
+			if req.Worker != name || !holding(req) {
+				return false
+			}
+			select {
+			case held <- struct{}{}:
+			default:
+			}
+			return true
+		}
+	})
+	ctx, stop := context.WithCancel(r.t.Context())
+	defer stop()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.Pass(ctx)
+	}()
+	testwait.Receive(r.t, "the request of "+name+" the fake holds", held)
+	stop()
+	testwait.Receive(r.t, "the pass of "+name+", whose process stopped", done)
+	r.gh.change(func(f *fakeGitHub) { f.hold = nil })
+}
+
+// requireReleased fails the row unless event id of guid is open, held by no pass and due at once,
+// with no outcome line, and the stopped pass's line says its process is stopping. It answers the
+// event.
+func (r *rig) requireReleased(id int64, guid string) cancel.Event {
+	r.t.Helper()
+	now := r.clock.Now()
+	events := due(r.t, r.db.Pool, now)
+	if len(events) != 1 || events[0].ID != id || events[0].Owner != "" || !events[0].ClaimExpiresAt.IsZero() ||
+		!events[0].RequestDeadline.IsZero() || !events[0].NextDueAt.Equal(now) {
+		r.t.Fatalf("the open events due at %s are %+v, want %s alone, held by no pass and due at once; decided %q, outcome lines %v",
+			now.Sub(t0), events, guid, decision(r.t, r.db.Pool, id), r.lines(outcomeLine, guid))
+	}
+	if lines := r.lines(outcomeLine, guid); len(lines) != 0 {
+		r.t.Fatalf("the outcome lines of %s are %v, want none from a pass whose process stopped", guid, lines)
+	}
+	if _, ok := logtest.LineWhere(r.lines("dispatch: merge group cancel waits", guid), func(line map[string]any) bool {
+		why, _ := line["why"].(string)
+		return strings.Contains(why, "the process is stopping")
+	}); !ok {
+		r.t.Fatalf("no line of %s saying the process is stopping:\n%s", guid, r.logs.String())
+	}
+	return events[0]
+}
+
+// failingDB is a store that refuses each statement fail names, as one whose connection dropped
+// would: the statement is not sent and answers errRefused. Every other statement goes to DB. Exec
+// and Query are the routes of the statements a row refuses (RecordAnswer's, MarkUnknown's).
+type failingDB struct {
+	cancel.DB
+	fail    func(sql string) bool
+	refused atomic.Int32
+}
+
+var errRefused = errors.New("the test's store refused the statement")
+
+func (d *failingDB) refuses(sql string) bool {
+	if !d.fail(sql) {
+		return false
+	}
+	d.refused.Add(1)
+	return true
+}
+
+func (d *failingDB) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if d.refuses(sql) {
+		return pgconn.CommandTag{}, errRefused
+	}
+	return d.DB.Exec(ctx, sql, args...)
+}
+
+func (d *failingDB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if d.refuses(sql) {
+		return nil, errRefused
+	}
+	return d.DB.Query(ctx, sql, args...)
+}
+
+// markUnknownSQL and recordAnswerSQL name MarkUnknown's statement and RecordAnswer's, by text each
+// alone holds. A row counts what its store refused, so a statement that no longer holds its text
+// fails the row rather than passing it unrefused.
+func markUnknownSQL(sql string) bool { return strings.Contains(sql, "set state = 'unknown'") }
+
+func recordAnswerSQL(sql string) bool {
+	return strings.Contains(sql, "then 'answered' else 'unknown'")
+}
+
+// requireLapsed fails the row unless event id of guid is open and still held under an owner token,
+// its claim and request deadline lapsing at expiry, with no release, and worker logged that it left
+// its claim to lapse. It answers the event.
+func (r *rig) requireLapsed(id int64, guid, worker string, expiry time.Time) cancel.Event {
+	r.t.Helper()
+	var held *cancel.Event
+	for _, e := range due(r.t, r.db.Pool, r.clock.Now()) {
+		if e.ID == id {
+			held = &e
+		}
+	}
+	if held == nil || held.Owner == "" || !held.ClaimExpiresAt.Equal(expiry) || !held.RequestDeadline.Equal(expiry) {
+		r.t.Fatalf("event %s is %+v, want it open and still held, its claim and request deadline lapsing at %s; decided %q",
+			guid, held, expiry.Sub(t0), decision(r.t, r.db.Pool, id))
+	}
+	if lines := r.logs.Lines("the claim is left to lapse"); !strings.Contains(lines, `"worker":"`+worker+`"`) || !strings.Contains(lines, guid) {
+		r.t.Fatalf("no line of worker %s leaving its claim on %s to lapse:\n%s", worker, guid, r.logs.String())
+	}
+	if waits := r.lines("dispatch: merge group cancel waits", guid); len(waits) != 0 {
+		r.t.Fatalf("lines %v of %s released, want the claim left to lapse", waits, guid)
+	}
+	return *held
+}
+
+// takeOverAfterLapse holds next, the worker named name, to the lapsing claim on the one open
+// event: a pass before expiry claims nothing, sends nothing and answers expiry. It then moves the
+// clock to expiry, drains next's passes and fails the row unless next took the event over.
+func (r *rig) takeOverAfterLapse(next *cancel.Worker, name string, expiry time.Time) {
+	r.t.Helper()
+	sent := len(r.gh.sent())
+	if due := next.Pass(r.t.Context()); !due.Equal(expiry) {
+		r.t.Fatalf("beside the lapsing claim worker %s answered %s, want the claim's expiry, %s", name, due.Sub(t0), expiry.Sub(t0))
+	}
+	if early := r.gh.sent()[sent:]; len(early) != 0 {
+		r.t.Fatalf("worker %s sent %v while the lapsing claim lasted", name, early)
+	}
+	r.clock.Set(expiry)
+	r.drain(next)
+	if lines := r.logs.Lines("took the event over"); !strings.Contains(lines, `"worker":"`+name+`"`) {
+		r.t.Fatalf("no line of worker %s taking the event over:\n%s", name, r.logs.String())
+	}
+}
+
+// runReads is the run of each read by ID worker sent, in order.
+func (r *rig) runReads(worker string) []int64 {
+	var reads []int64
+	for _, req := range r.gh.of("run") {
+		if req.Worker == worker {
+			reads = append(reads, req.Run)
+		}
+	}
+	return reads
 }
 
 // kinds counts reqs by what each asked for.

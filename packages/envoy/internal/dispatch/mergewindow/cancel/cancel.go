@@ -29,9 +29,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Channel is the Postgres notification channel RecordEvent notifies at its commit, with the
-// event's repository as the payload, whenever it records an event or opens one again: the cancel
-// worker's wake.
+// Channel is the Postgres notification channel the cancel worker wakes on, with the event's
+// repository as the payload: RecordEvent notifies it at its commit whenever it records an event or
+// opens one again, and Release whenever it releases an event, so a worker of another process
+// claims a released event that is due without waiting for the old claim's expiry.
 const Channel = "dispatch_merge_group_cancel"
 
 // Retention is how long an event is kept after Dispatch last received it (Purge): the 72 hours

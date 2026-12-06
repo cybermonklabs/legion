@@ -71,6 +71,11 @@ var errStopped = errors.New("the pass no longer holds the event's claim")
 // errDeadline is an event whose deadline (eventBudget) passed before the pass could decide it.
 var errDeadline = errors.New("the event's deadline passed before the pass could decide it")
 
+// errShutdown ends a pass whose process is stopping (pass.stopping): the pass sends no further
+// request, decides nothing on what it read so far, and releases the event due at once for another
+// process to resume.
+var errShutdown = errors.New("the process is stopping")
+
 // Worker is the merge-group cancel's claiming worker: one pass at start, then one on each wake of
 // Channel and at each due time a pass returned (Run). A pass claims the due open events one at a
 // time (Claim), each durably before any GitHub request, works each, and returns the earliest time
@@ -255,17 +260,31 @@ type pass struct {
 	clock       clock.Clock
 	log         *slog.Logger
 	hold        *hold
+	// process is the context Worker.work was given, which ends as the process stops. The hold's
+	// ends then too, and also once the claim is lost, so only process tells a shutdown apart.
+	process context.Context
 	// deadline is the event's: eventBudget after its receipt.
 	deadline time.Time
 }
 
+// stopping reports whether the pass's process is stopping.
+func (p *pass) stopping() bool {
+	return p.process.Err() != nil
+}
+
 // result is what a pass's work of an event came to: a decision (outcome), or the time the event is
-// next due, with the snapshots to persist either way; or a pass that lost its claim (stopped).
+// next due, with the snapshots to persist either way; or a pass that lost its claim (stopped); or
+// a pass that leaves its claim to lapse (lapse).
 type result struct {
 	outcome Outcome
 	why     string
 	next    time.Time
 	stopped bool
+	// lapse is a pass that could not settle a force-cancel row left attempting, its own or a
+	// taken-over pass's: it neither releases nor decides the event, either of which would forget
+	// its owner token, so the next claim, once the claim's expiry and request deadline have
+	// passed, is a takeover whose MarkUnknown marks that row unknown.
+	lapse bool
 	// first and second are the event's snapshots, persisted where the event does not hold them
 	// yet; last is a read the pass made that is no snapshot, kept for the outcome line.
 	first, second, last *RefSnapshot
@@ -287,7 +306,7 @@ func (w *Worker) work(ctx context.Context, claimed Claimed) {
 		reason = "absent"
 	}
 	p := &pass{
-		w: w, ev: ev, token: ev.Owner, clock: w.clock(), deadline: ev.ReceivedAt.Add(eventBudget),
+		w: w, ev: ev, token: ev.Owner, clock: w.clock(), process: ctx, deadline: ev.ReceivedAt.Add(eventBudget),
 		log: w.log().With("event_id", ev.ID, "delivery_guid", ev.GUID, "action", string(ev.Action), "repo", ev.Repo,
 			"workflow", ev.Workflow, "head_ref", ev.HeadRef, "head_sha", ev.HeadSHA, "reason", reason, "received_at", ev.ReceivedAt),
 	}
@@ -298,7 +317,7 @@ func (w *Worker) work(ctx context.Context, claimed Claimed) {
 	if claimed.PreviousOwner != "" {
 		r = p.takeOver(ctx, claimed.PreviousOwner)
 	}
-	if !r.stopped && r.next.IsZero() {
+	if !r.stopped && !r.lapse {
 		r = p.run(p.hold.ctx)
 	}
 	p.finish(ctx, r)
@@ -306,7 +325,8 @@ func (w *Worker) work(ctx context.Context, claimed Claimed) {
 
 // takeOver marks unknown each force-cancel the pass whose claim this one took over left
 // attempting (MarkUnknown): whether GitHub took it is not known, so the decision's call of that
-// run reads the run before it asks again (act).
+// run reads the run before it asks again (act). Where the mark fails, the pass leaves its claim to
+// lapse (lapse), so the next claim takes the event over again and marks those rows.
 func (p *pass) takeOver(ctx context.Context, previous string) result {
 	calls, err := MarkUnknown(ctx, p.w.DB, p.ev.ID, p.token)
 	switch {
@@ -314,7 +334,7 @@ func (p *pass) takeOver(ctx context.Context, previous string) result {
 		return result{stopped: true}
 	case err != nil:
 		p.log.Error("dispatch: merge group cancel: mark the force-cancels a taken-over pass left attempting unknown", "error", err)
-		return result{next: p.clock.Now().Add(storeRetry), why: "a store statement failed"}
+		return p.lapse(result{}, "the force-cancels the taken-over pass left attempting could not be marked unknown")
 	}
 	p.log.Info("dispatch: merge group cancel: took the event over from a pass whose claim and request deadline had passed",
 		"previous_owner", previous, "unknown_attempts", len(calls))
@@ -342,7 +362,9 @@ func (p *pass) run(ctx context.Context) result {
 
 // finish records r: the decision, or the progress and the release of the claim, and writes the
 // event's outcome line or its progress line. Its writes outlast the pass's context, bounded by
-// recordTimeout, so a pass its process's shutdown ends still releases its event at once.
+// recordTimeout, so a pass its process's shutdown ends still releases its event at once. A pass
+// that leaves its claim to lapse persists the snapshots it took, which keeps its owner token, and
+// neither releases nor decides the event.
 func (p *pass) finish(ctx context.Context, r result) {
 	p.hold.stop()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
@@ -360,6 +382,15 @@ func (p *pass) finish(ctx context.Context, r result) {
 	}
 	var err error
 	switch {
+	case r.lapse:
+		if r.first != nil || r.second != nil {
+			if err := persist(now); err != nil {
+				p.log.Error("dispatch: merge group cancel: persist the snapshots of an event whose claim is left to lapse", "error", err)
+			}
+		}
+		p.log.Warn("dispatch: merge group cancel: the claim is left to lapse, with the event neither released nor decided, so the pass that takes it over once the claim and its request deadline have passed marks the force-cancels left attempting unknown",
+			"why", r.why, "claim_expires_at", p.hold.expiry(), "answers", r.answers)
+		return
 	case r.stopped:
 		if err := Release(ctx, p.w.DB, p.ev.ID, p.token); err != nil && !errors.Is(err, ErrNotOwner) {
 			p.log.Error("dispatch: merge group cancel: release an event whose claim was lost", "error", err)

@@ -260,7 +260,7 @@ func (p *pass) readRef(ctx context.Context, kind, branch string) (string, error)
 // readRefs is one snapshot of the removed branch and its base, taken at the start of the branch's
 // read. A base read that failed or found no base reads as unknown (an empty Base), which the
 // decision refuses to cancel on (mergegroupcancel.Decision.Unknown); a branch read that failed,
-// and a rate limit or the pass's end on either, is an error.
+// and a rate limit, the pass's end or its process's stop on either, is an error.
 func (p *pass) readRefs(ctx context.Context, branch, base string) (RefSnapshot, error) {
 	snapshot := RefSnapshot{At: p.clock.Now()}
 	var err error
@@ -269,7 +269,7 @@ func (p *pass) readRefs(ctx context.Context, branch, base string) (RefSnapshot, 
 	}
 	snapshot.Base, err = p.readRef(ctx, "base_ref", base)
 	if err != nil {
-		if _, limited := githubapp.AsRateLimit(err); limited || errors.Is(err, errStopped) || errors.Is(err, errDeadline) {
+		if _, limited := githubapp.AsRateLimit(err); limited || errors.Is(err, errStopped) || errors.Is(err, errDeadline) || errors.Is(err, errShutdown) {
 			return RefSnapshot{}, err
 		}
 		p.log.Warn("dispatch: merge group cancel: the base read failed, so this snapshot's base is unknown", "base", base, "error", err)
@@ -300,8 +300,8 @@ func (p *pass) merged(ctx context.Context, head, base string) (bool, error) {
 // deadline has not passed, each attempt ending by the earlier of the two. A read GitHub answered
 // with an outage (a 408 or a 5xx), or that got no answer, is sent again, readAttempts in all. A
 // rate limit, held by the limits every process shares or answered by GitHub, is a
-// *githubapp.RateLimitError, and the pass's end is errStopped or errDeadline. Every other status is
-// the caller's.
+// *githubapp.RateLimitError, and the pass's end is errStopped, errDeadline or errShutdown. Every
+// other status is the caller's.
 func (p *pass) get(ctx context.Context, kind, path string) ([]byte, int, http.Header, error) {
 	for attempt := 1; ; attempt++ {
 		attemptCtx, cancel, err := p.request(ctx, kind)
@@ -338,14 +338,16 @@ func retried(err error) bool {
 }
 
 // request is the context one request of the pass is sent under: the hold's, which ends once the
-// claim is lost, with the earlier of the claim's request deadline as last confirmed and the
-// event's deadline, and each of its attempts written as a request line of kind. It is errStopped
-// once the claim has expired as last confirmed or been lost, and errDeadline once the event's
-// deadline has passed.
+// claim is lost or the process stops, with the earlier of the claim's request deadline as last
+// confirmed and the event's deadline, and each of its attempts written as a request line of kind.
+// It is errShutdown once the process is stopping, errStopped once the claim has expired as last
+// confirmed or been lost, and errDeadline once the event's deadline has passed.
 func (p *pass) request(ctx context.Context, kind string) (context.Context, context.CancelFunc, error) {
 	now := p.clock.Now()
 	end, ok := p.hold.live(now)
 	switch {
+	case p.stopping():
+		return nil, nil, errShutdown
 	case !ok:
 		return nil, nil, errStopped
 	case !now.Before(p.deadline):
@@ -357,9 +359,13 @@ func (p *pass) request(ctx context.Context, kind string) (context.Context, conte
 	return githubapp.WithRequestObserver(bounded, p.requestLine(kind)), cancel, nil
 }
 
-// ended is the pass's end where a request failed because of it: errStopped or errDeadline, and nil
-// where the pass may still send.
+// ended is the pass's end where a request failed because of it: errShutdown, errStopped or
+// errDeadline, and nil where the pass may still send. A stopping process is checked first, so its
+// pass releases the event for another process rather than stop or hand it off.
 func (p *pass) ended() error {
+	if p.stopping() {
+		return errShutdown
+	}
 	now := p.clock.Now()
 	if _, ok := p.hold.live(now); !ok {
 		return errStopped

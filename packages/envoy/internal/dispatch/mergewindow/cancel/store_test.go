@@ -422,6 +422,59 @@ func TestARenewalByAStaleOwnerIsRefused(t *testing.T) {
 	}
 }
 
+// A release leaves the event open and held by no pass, and notifies cancel.Channel once, naming the
+// event's repository, in the same statement, so a worker of another process claims it at once,
+// before the released claim's expiry and request deadline. A release by a token that does not hold
+// the event is refused, changes nothing and notifies nothing.
+func TestAReleaseNotifiesTheChannelWithTheEventsRepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := openPool(t)
+	notified := listen(t, pool)
+	// A marker of another repository, never due in this test, whose notification follows each
+	// step, so a notification a step made in error, or a second one it made, comes before it.
+	marker := func(guid string) {
+		t.Helper()
+		m := delivery(guid)
+		m.Repo = "acme/gadgets"
+		record(t, pool, m, at(1_000_000))
+		if got := notified(); got != "acme/gadgets" {
+			t.Fatalf("the notification before marker %s = %q, want the marker's own acme/gadgets: the step before it notified in error", guid, got)
+		}
+	}
+	record(t, pool, delivery("guid-a"), at(0))
+	if got := notified(); got != "acme/widgets" {
+		t.Fatalf("the delivery's notification = %q, want acme/widgets", got)
+	}
+	held := claim(t, pool, at(0))
+
+	if err := cancel.Release(ctx, pool, held.ID, "a token that holds nothing"); !errors.Is(err, cancel.ErrNotOwner) {
+		t.Fatalf("a release by a token that does not hold the event = %v, want ErrNotOwner", err)
+	}
+	marker("guid-marker-1")
+	if events := due(t, pool, at(0)); len(events) != 1 || events[0].Owner != held.Owner {
+		t.Fatalf("the event after a refused release = %+v, want it still held by %s", events, held.Owner)
+	}
+
+	if err := cancel.Release(ctx, pool, held.ID, held.Owner); err != nil {
+		t.Fatalf("the owner's release: %v", err)
+	}
+	if got := notified(); got != "acme/widgets" {
+		t.Fatalf("the release's notification = %q, want the event's repository, acme/widgets", got)
+	}
+	marker("guid-marker-2")
+	if events := due(t, pool, at(0)); len(events) != 1 || events[0].Owner != "" || !events[0].ClaimExpiresAt.IsZero() || !events[0].RequestDeadline.IsZero() {
+		t.Fatalf("the released event = %+v, want it open and held by no pass", events)
+	}
+	if again := claim(t, pool, at(1)); again.ID != held.ID || again.PreviousOwner != "" {
+		t.Fatalf("the claim at 1 s took %+v, want the released event, held by no pass, before its old claim expired at 30 s", again)
+	}
+
+	if err := cancel.Release(ctx, pool, held.ID, held.Owner); !errors.Is(err, cancel.ErrNotOwner) {
+		t.Fatalf("a second release by the released token = %v, want ErrNotOwner", err)
+	}
+	marker("guid-marker-3")
+}
+
 // A force-cancel GitHub answered 202 or 409 is never asked again, by the pass that asked, by a
 // pass that took the event over, or by another event's pass. One answered another status, or not
 // answered, is asked again; one whose request has not been answered refuses a second; and none is
