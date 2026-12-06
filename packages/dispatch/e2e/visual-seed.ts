@@ -20,6 +20,7 @@
  *  The seed takes seconds, so a second crossing fails the seed by name. */
 import { writeFileSync } from "node:fs";
 
+import { sql } from "./psql";
 import type { ReviewSeed, VisualSeed } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { resetDatabase } from "./seed";
@@ -96,6 +97,11 @@ if (corpus.crossing !== undefined) {
       `${calendarDay(corpus.start, VISUAL_TIME_ZONE)} in ${VISUAL_TIME_ZONE}.`
   );
 }
+
+// Refresh planner statistics before the visual rows start: the harness database starts from an
+// unanalysed template, so without ANALYZE the ask backlink count inside GET /api/v1/inbox scans
+// block tuples in a nested loop for 5 to 7 s per read until autovacuum catches up.
+await sql("ANALYZE");
 
 // A write that fails is the whole run's failure and not the container's: without this file every
 // row of the visual spec skips itself, and the run would pass having compared nothing. So the
