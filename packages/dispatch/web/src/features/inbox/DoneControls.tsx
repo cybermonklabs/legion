@@ -14,14 +14,15 @@ import type { MyAnswerRow, MyAnswerToken } from "../../api/types";
 import { controlPadding } from "../../components/control-names";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { textMutedOnCanvas } from "../../theme/classes";
 import {
   linkText,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
   surfaceMutedBg,
+  textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { AgentName } from "../refs/AgentName";
 import { refusedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import {
@@ -41,8 +42,11 @@ const ACT_CONTROL = `shrink-0 rounded-lg border text-sm font-medium ${controlPad
 
 /** The marker of a row's Agree, which `a` presses on the row in hand (`Inbox.tsx`). */
 export const DONE_AGREE_SELECTOR = "[data-done-agree]";
-/** The marker of a row's Change answer, which `r` presses on the row in hand (`Inbox.tsx`). */
-export const DONE_CHANGE_SELECTOR = "[data-done-change]";
+/** The marker of the drawer's card of an answered ask (`DonePane.tsx`'s `AnsweredCard`). */
+const DONE_CARD_SELECTOR = "[data-done-card]";
+/** The marker of a row's Change answer, which `r` presses on the row in hand (`Inbox.tsx`): the
+ *  act line's, or on the drawer's card, whose act line draws none, the ask's card's own. */
+export const DONE_CHANGE_SELECTOR = `[data-done-change], ${DONE_CARD_SELECTOR} ${ASK_CHANGE_ANSWER_SELECTOR}`;
 
 /** What Done hands every answered ask it draws, through context rather than props: the row, the
  *  reading column's head and the drawer's card each draw the act line, and only the list holds
@@ -78,6 +82,10 @@ export interface DoneView {
   /** The change press `press` opened is over: its form closed, or the card that drew it went.
    *  The same function on every render. */
   readonly changeEnded: (press: number) => void;
+  /** Keeps the row of `answered` at the place it has, so a change of its answer saved from the
+   *  ask's card moves no row (R4): what Change answer's press does, and what a press of the ask's
+   *  card's own Change answer does in Done's column and card (`DonePane.tsx`). */
+  readonly keepPlace: (answered: AnsweredAsk) => void;
 }
 
 export const DoneViewContext = createContext<DoneView | undefined>(undefined);
@@ -169,13 +177,17 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
  * current one, the answer Agree can mark; then Change answer where Dispatch changes that answer,
  * or, in its place, why it does not, in the Answered by you page's words. A row of an ask the
  * reader only replied on draws none. One press each: Agree marks, and Change answer opens the
- * ask's card in its change form (`DoneView.changeAnswer`).
+ * ask's card in its change form (`DoneView.changeAnswer`). The reading column's head leaves
+ * Change answer out (`change`), since the ask's card under it draws its own.
  */
 export function DoneActLine({
   answered,
+  change = true,
   className = "pl-6",
 }: {
   answered: AnsweredAsk;
+  /** Whether the line draws Change answer; the reason it cannot change is drawn either way. */
+  change?: boolean;
   /** Where the line starts: the row's text indent, or the head's own edge. */
   className?: string;
 }): ReactNode {
@@ -184,25 +196,31 @@ export function DoneActLine({
   if (answer === undefined) return null;
   const reason = unchangeableReason(answer);
   const eventId = answer.event_id;
+  let changeSlot: ReactNode = null;
+  if (reason !== undefined) {
+    changeSlot = (
+      <span className={`text-xs ${textSecondaryOnCanvas}`} data-done-unchangeable="">
+        {reason}
+      </span>
+    );
+  } else if (change) {
+    changeSlot = (
+      <button
+        className={ACT_CONTROL}
+        data-done-change={answered.id}
+        onClick={() => view?.changeAnswer(answered)}
+        type="button"
+      >
+        {DONE_WORDS.change}
+      </button>
+    );
+  }
   return (
     <div className={`flex flex-wrap items-center gap-2 ${className}`} data-done-act-line="">
       {answer.current && eventId !== undefined ? (
         <AgreeControl answer={{ ...answer, event_id: eventId }} />
       ) : null}
-      {reason === undefined ? (
-        <button
-          className={ACT_CONTROL}
-          data-done-change={answered.id}
-          onClick={() => view?.changeAnswer(answered)}
-          type="button"
-        >
-          {DONE_WORDS.change}
-        </button>
-      ) : (
-        <span className={`text-xs ${textMutedOnCanvas}`} data-done-unchangeable="">
-          {reason}
-        </span>
-      )}
+      {changeSlot}
     </div>
   );
 }
@@ -239,14 +257,14 @@ export function DoneActWords({ answered }: { answered: AnsweredAsk }): ReactNode
   const token = answer?.through_token;
   if (answer === undefined || token === undefined || !answeredThroughApproveToken(answer)) {
     return (
-      <span className={`shrink-0 text-sm ${textMutedOnCanvas}`} data-done-handled="">
+      <span className={`shrink-0 text-sm ${textSecondaryOnCanvas}`} data-done-handled="">
         {handledWord(answered)}
       </span>
     );
   }
   return (
     <span
-      className={`flex min-w-0 shrink items-baseline gap-1 text-sm ${textMutedOnCanvas}`}
+      className={`flex min-w-0 shrink items-baseline gap-1 text-sm ${textSecondaryOnCanvas}`}
       data-done-handled=""
       data-done-token=""
     >

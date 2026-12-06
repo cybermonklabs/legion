@@ -636,6 +636,20 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     reason: "It draws InboxPage, the same component as / (web/src/app.tsx).",
   },
   {
+    kind: "excluded",
+    name: "answers-redirect",
+    pattern: "/answers",
+    reason:
+      "It sends its reader on to Done (`/?show=done`, web/src/app.tsx), which the `done` entry reviews.",
+  },
+  {
+    kind: "excluded",
+    name: "replies-redirect",
+    pattern: "/replies",
+    reason:
+      "It sends its reader on to the Inbox's Reply rows (web/src/app.tsx), InboxPage, which the `inbox` entry reviews.",
+  },
+  {
     kind: "reviewed",
     // Not shot: its one non-trivial state is a capability probe that is briefly out, which is
     // what a comparison would flake on (e2e/machine-login.e2e.ts).

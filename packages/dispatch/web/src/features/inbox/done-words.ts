@@ -63,7 +63,6 @@ export const DONE_WORDS = {
     approved: "You approved",
     changes: "You requested changes",
     replied: "You replied",
-    throughToken: (agent: string) => `${agent} answered for you`,
     current: "current",
     agreed: "Agreed",
     loadingAsk: "Loading the ask",

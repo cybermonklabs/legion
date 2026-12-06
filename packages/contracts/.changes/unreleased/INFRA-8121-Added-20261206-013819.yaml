@@ -5,7 +5,10 @@ body: |-
   scopes, for an answer made through a personal token) and `waiting_on_person`;
   `@legion/contracts/dispatch-api-v2` is unchanged. The new routes `PUT /api/v1/asks/{id}/agreement`
   and `GET /api/v1/me/agreements` add `AnswerAgreementInput`, `AnswerAgreement`,
-  `MyAgreementsResponse`, `MyAgreementRow` and `MyAgreementChange`.
+  `MyAgreementsResponse`, `MyAgreementRow`, `MyAgreementChange` and `MyAgreementToken`: a mark
+  records who made it, and `AnswerAgreement` and `MyAgreementRow` carry the optional
+  `through_token` (`MyAgreementToken`: the session, and the token's name for a personal token) on
+  a mark made through a personal token or a signed-in session, and none on one made in the browser.
   `fixtures/dispatch-api/my-answers-head.json` records a `/api/v1` answers read that holds each new
   property, and `fixtures/dispatch-api/my-answers-head-v2.json` the `/api/v2` read of the same rows.
 time: 2026-12-06T01:38:19Z

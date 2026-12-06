@@ -3072,7 +3072,7 @@ Migration `0082_answers_by_person` adds two partial indexes for `GET /api/v1/me/
 one on `events` for user-authored `ask.answered` events, which the route filters to events whose actor is the answer's user, and one on `comments` for user replies on asks.
 Building them takes `SHARE` on `events` and `comments`; its census answers `0` because it refuses and rewrites no row.
 
-Migration `20261206012053_answer_agreements` creates `answer_agreements`, a person's agree marks (`PUT /api/v1/asks/{id}/agreement` and `GET /api/v1/me/agreements`, Routes below): one row per canonical login and answer, the answer named by the id of its `ask.answered` event (`answer_event_id`, the primary key's second column) and its `at` (`answer_at`), beside the ask (`ask_id`, which references `asks` with `on delete cascade`) and the moment of the first mark (`agreed_at`).
+Migration `20261206012053_answer_agreements` creates `answer_agreements`, a person's agree marks (`PUT /api/v1/asks/{id}/agreement` and `GET /api/v1/me/agreements`, Routes below): one row per canonical login and answer, the answer named by the id of its `ask.answered` event (`answer_event_id`, the primary key's second column) and its `at` (`answer_at`), beside the ask (`ask_id`, which references `asks` with `on delete cascade`), the moment of the first mark by its kind of maker (`agreed_at`), and who made the mark, as an answer event's act records it: `token_id`, the personal token the write presented, and `session`, the session its act named (a signed-in session's token records it alone), both null for a mark made in the browser.
 `answer_agreements_login_agreed` on `(login, agreed_at desc, answer_event_id desc)` serves a person's marks newest first, and `answer_agreements_ask_login` on `(ask_id, login)` a person's marks on the asks a read names.
 It creates a table and its indexes, taking `SHARE ROW EXCLUSIVE` on `asks` for the foreign key, and reads and rewrites no row; the previous release neither reads nor writes the table, and its census answers `0`.
 
@@ -6849,8 +6849,10 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/me/agreements?ask=&limit=&offset=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
   List the caller's agree marks, newest mark first, `{rows, total, limit, offset}`.
-  A row names the marked answer by `ask_id` and `answer_event_id`, with the answer's `answer_at`, when the caller marked it (`agreed_at`), whether that answer is still the ask's current one (`current`), and `change`, the first answer the ask took after it (`answer_event_id`, `at` and `by`, the actor its event records, with the act of an agent that gave it for the person), absent while it took none.
+  A row names the marked answer by `ask_id` and `answer_event_id`, with the answer's `answer_at`, when the mark's maker marked it (`agreed_at`), whether that answer is still the ask's current one (`current`), and `change`, the first answer the ask took after it (`answer_event_id`, `at` and `by`, the actor its event records, with the act of an agent that gave it for the person), absent while it took none.
   So once an answer changes, the read answers the old mark on the old answer's event followed by the change, and no mark on the new answer.
+  A mark a personal token or a signed-in session made carries `through_token`: the `session` its write named and, for a personal token, `token_name`, the name the token's row holds now, each absent where there is none; a mark made in the browser carries none.
+  Only a row without `through_token` is the person's own agreement: a mark an agent made for the person, such as the owner proxy through the person's token, is its own word, not theirs.
   A personal token holding `person` reads its person's marks, as the owner proxy does.
   `ask` narrows the list to one comma list of at most 200 ask ids; a list given twice, past 200 ids or holding an item that is no ask id is `400 INVALID_QUERY`.
   `limit` is 1–200 (default 50), `offset` is 0 or more, and an invalid value is `400 INVALID_QUERY`.
@@ -7744,9 +7746,10 @@ Each item below names a path with its method and identity, then its purpose.
   Only the answer the ask holds now can be marked or unmarked: an event that records none of the ask's answers is `409 ANSWER_NOT_FOUND`, and an answer the ask no longer holds is `409 ANSWER_NOT_CURRENT`, each writing nothing; an ask that does not exist is `404 NOT_FOUND`.
   The ask's answer is read under the ask's owner lock, which every change of an answer takes first, so no change commits between that read and the mark.
   A mark endorses that one answer and stays on it when the answer changes, so a later answer carries no mark: a changed answer is the person's disagreement (`GET /api/v1/me/agreements`, above).
-  A mark the caller already holds keeps its first `agreed_at`.
+  A mark records who made it, as an answer event's act records who gave an answer: the personal token the request presented and the session it named (`?session=` for a personal token, the session a signed-in session's token proves), and neither for a mark made in the browser.
+  The row records its latest maker: a mark by the other kind of maker than the row's (the browser over a personal token or a signed-in session, or either of those over the browser) replaces the maker and `agreed_at`, and a mark by the same kind keeps the first `agreed_at`.
   Each person reads and writes their own marks alone, keyed on their canonical login, so a second person's request on the same answer neither changes nor shows the first person's mark.
-  Answers `{ask_id, answer_event_id, agreed, agreed_at}`, `agreed_at` null once the mark is off.
+  Answers `{ask_id, answer_event_id, agreed, agreed_at, through_token}`, `agreed_at` null once the mark is off, and `through_token` as `GET /api/v1/me/agreements` carries it (above), absent on a mark made in the browser and once the mark is off.
 
 - `/api/v1/asks/{id}/resolve` (POST; cookie, trusted header, or bearer)
 

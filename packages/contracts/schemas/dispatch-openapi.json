@@ -3064,7 +3064,7 @@
     },
     "/api/v1/asks/{id}/agreement": {
       "put": {
-        "description": "Mark, or with agreed false take off, the caller's agreement with one answer of an ask, named by answer_event_id, the event_id GET /api/v1/me/answers carries on the answer's row. Only the answer the ask holds now can be marked or unmarked: an event that records none of the ask's answers is 409 ANSWER_NOT_FOUND, and an answer the ask no longer holds is 409 ANSWER_NOT_CURRENT. A mark the caller already holds keeps its first agreed_at. Each person reads and writes their own marks alone. {ask_id, answer_event_id, agreed, agreed_at}.",
+        "description": "Mark, or with agreed false take off, the caller's agreement with one answer of an ask, named by answer_event_id, the event_id GET /api/v1/me/answers carries on the answer's row. Only the answer the ask holds now can be marked or unmarked: an event that records none of the ask's answers is 409 ANSWER_NOT_FOUND, and an answer the ask no longer holds is 409 ANSWER_NOT_CURRENT. A mark records who made it: through_token names the agent that made it, a personal token or a signed-in session (its session, and token_name for a personal token), and a mark made in the browser carries none, so only a mark without through_token is the person's own agreement. A mark by the other kind of maker (the browser over an agent, or the reverse) replaces the maker and agreed_at; a mark the same kind already holds keeps its first agreed_at. Each person reads and writes their own marks alone. {ask_id, answer_event_id, agreed, agreed_at, through_token}.",
         "operationId": "putApiV1AsksByIdAgreement",
         "parameters": [
           {
@@ -10003,7 +10003,7 @@
     },
     "/api/v1/me/agreements": {
       "get": {
-        "description": "The caller's own agree marks, newest mark first: each row names the marked answer by its ask and answer_event_id, with the answer's at, when the caller marked it, whether it is still the ask's current answer, and change, the first answer the ask took after it (its answer_event_id, at and the actor that gave it), absent while it took none. ask narrows the list to one comma list of at most 200 ask ids; pages with limit (1-200, default 50) and offset; {rows, total, limit, offset}. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "The caller's own agree marks, newest mark first: each row names the marked answer by its ask and answer_event_id, with the answer's at, when the mark's maker marked it, whether it is still the ask's current answer, change, the first answer the ask took after it (its answer_event_id, at and the actor that gave it), absent while it took none, and through_token, the agent that made the mark, a personal token or a signed-in session (its session, and token_name for a personal token), absent on a mark made in the browser: only a mark without through_token is the person's own agreement. ask narrows the list to one comma list of at most 200 ask ids; pages with limit (1-200, default 50) and offset; {rows, total, limit, offset}. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1MeAgreements",
         "parameters": [
           {
@@ -16146,6 +16146,9 @@
           },
           "ask_id": {
             "type": "string"
+          },
+          "through_token": {
+            "$ref": "#/components/schemas/MyAgreementToken"
           }
         },
         "required": [
@@ -29219,6 +29222,9 @@
           },
           "current": {
             "type": "boolean"
+          },
+          "through_token": {
+            "$ref": "#/components/schemas/MyAgreementToken"
           }
         },
         "required": [
@@ -29228,6 +29234,17 @@
           "agreed_at",
           "current"
         ],
+        "type": "object"
+      },
+      "MyAgreementToken": {
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "token_name": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "MyAgreementsResponse": {

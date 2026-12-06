@@ -10,9 +10,20 @@
 --
 -- login is the canonical person login (model.CanonicalLogin), the form user_ask_snooze (0048) and
 -- the other per-person tables key on, so one person holds one mark on an answer however their
--- identity source spells their login. agreed_at is the moment of the first mark: marking the same
--- answer again keeps it. A deleted ask takes its marks with it. answer_event_id names no foreign
--- key: events is the log, which no per-person row references.
+-- identity source spells their login. agreed_at is the moment of the first mark by its kind of
+-- maker (below): marking the same answer again keeps it. A deleted ask takes its marks with it.
+-- answer_event_id names no foreign key: events is the log, which no per-person row references.
+--
+-- token_id and session record who made the mark, as an answer event's act records them
+-- (model.ActorAct, built by api's actingPerson): token_id the personal token the request
+-- presented, and session the session the act names, which a signed-in session's token (`dispatch
+-- login`) records alone. A mark made in the browser leaves both null. A mark a personal token or a
+-- signed-in session made is the person's agent's word, not the person's own, so GET
+-- /api/v1/me/agreements names its agent (through_token) and the owner proxy counts only a mark
+-- with none as the person's agreement. The row records its latest maker: a later mark by the
+-- other kind of maker (the browser over an agent, or an agent over the browser) replaces the
+-- maker and agreed_at, and a later mark by the same kind replaces the maker alone. token_id names
+-- no foreign key either: a token deleted afterwards leaves the mark's record of it.
 --
 -- answer_agreements_login_agreed reads one person's marks newest first, and
 -- answer_agreements_ask_login a person's marks on the asks a page names.
@@ -27,6 +38,8 @@ create table answer_agreements (
     answer_event_id bigint not null,
     answer_at timestamptz not null,
     agreed_at timestamptz not null default now(),
+    token_id text,
+    session text,
     primary key (login, answer_event_id)
 );
 

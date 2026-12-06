@@ -5,8 +5,11 @@
  * `my-answers-head-v2.json` for `/api/v2`) are held to the merge base's schema of each route,
  * which `__tests__/route-schema.ts` took from `8added0b` with only the components the route
  * reaches (`__fixtures__/answers-read-*-at-8added0b.json`, whose head says how to write them
- * again). A property the head renamed would leave the base schema's required one missing, and
- * the last row holds the check to failing on exactly that.
+ * again). The base schema is held closed: each object takes the properties it declares and the
+ * ones INFRA-8121 adds (`ADDED`), which a deployed client ignores, and no other. A property the
+ * head renamed is then one the base does not declare, and a renamed required one is missing too:
+ * the last two rows hold the check to failing on exactly that, for a required property and for an
+ * optional one.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -18,9 +21,65 @@ function json<T>(path: string): T {
   return JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8")) as T;
 }
 
+type Json = RouteSchema["schema"];
+
+/** Each read's properties INFRA-8121 adds, by the component that gains them: a client deployed
+ *  before it reads none of them, so ignores them. Any other property the base does not declare is
+ *  one the head renamed, or added without naming it here. */
+const ADDED: Record<"v1" | "v2", Readonly<Record<string, readonly string[]>>> = {
+  v1: { MyAnswerRow: ["event_id", "through_token", "waiting_on_person"] },
+  v2: {},
+};
+
+/** `value` with every object schema in it, at any depth, that leaves `additionalProperties`
+ *  unsaid taking no property it does not declare. */
+function closedSchema(value: Json): Json {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(closedSchema);
+  const out: Record<string, Json> = {};
+  for (const [key, member] of Object.entries(value as Record<string, Json>)) {
+    // `properties` maps each name to its schema: each schema is closed, never the map.
+    out[key] =
+      key === "properties" && member !== null && typeof member === "object"
+        ? Object.fromEntries(
+            Object.entries(member as Record<string, Json>).map(([name, schema]) => [
+              name,
+              closedSchema(schema),
+            ])
+          )
+        : closedSchema(member);
+  }
+  if ("properties" in out && !("additionalProperties" in out)) out.additionalProperties = false;
+  return out;
+}
+
+/** The merge base's `extract` closed (`closedSchema`), with `added` declared on each component
+ *  that gains them, as any value. */
+function closedBase(
+  extract: RouteSchema,
+  added: Readonly<Record<string, readonly string[]>>
+): RouteSchema {
+  const schemas: Record<string, Json> = {};
+  for (const [name, component] of Object.entries(extract.components.schemas)) {
+    const closed = closedSchema(component) as Record<string, Json>;
+    const names = added[name] ?? [];
+    schemas[name] =
+      names.length === 0
+        ? closed
+        : {
+            ...closed,
+            properties: {
+              ...(closed.properties as Record<string, Json>),
+              ...Object.fromEntries(names.map((property) => [property, true])),
+            },
+          };
+  }
+  return { ...extract, components: { schemas } };
+}
+
 const BASE = {
-  v1: json<RouteSchema>("./__fixtures__/answers-read-v1-at-8added0b.json"),
-  v2: json<RouteSchema>("./__fixtures__/answers-read-v2-at-8added0b.json"),
+  v1: closedBase(json<RouteSchema>("./__fixtures__/answers-read-v1-at-8added0b.json"), ADDED.v1),
+  v2: closedBase(json<RouteSchema>("./__fixtures__/answers-read-v2-at-8added0b.json"), ADDED.v2),
 };
 const HEAD_ANSWERS = {
   v1: json<Record<string, unknown>>(
@@ -87,13 +146,22 @@ describe.each(["v1", "v2"] as const)("the %s answers read", (version) => {
   });
 
   // The control: renaming a property of the answer is the change a deployed client cannot read,
-  // and the merge base's schema names it: the base's required `ask_id` is missing, and the v2
-  // row, which takes no property it does not declare, also refuses the new name.
+  // and the merge base's schema names it twice: the base's required `ask_id` is missing, and the
+  // row, which takes no property the base does not declare, refuses the new name.
   test("the merge base's schema refuses the answer with a property renamed, naming it", () => {
     const changed = renamed(HEAD_ANSWERS[version], ROWS[version], "ask_id", "ask");
     expect(errorsUnder(BASE[version], changed)).toEqual([
       `/${ROWS[version]}/1 must have required property 'ask_id'`,
-      ...(version === "v2" ? [`/${ROWS[version]}/1 must NOT have additional properties`] : []),
+      `/${ROWS[version]}/1 must NOT have additional properties`,
+    ]);
+  });
+
+  // The same control for an optional property: a renamed `answer` leaves nothing required
+  // missing, so only a property the merge base's schema does not declare can name it.
+  test("the merge base's schema refuses the answer with an optional property renamed", () => {
+    const changed = renamed(HEAD_ANSWERS[version], ROWS[version], "answer", "answers");
+    expect(errorsUnder(BASE[version], changed)).toEqual([
+      `/${ROWS[version]}/1 must NOT have additional properties`,
     ]);
   });
 });

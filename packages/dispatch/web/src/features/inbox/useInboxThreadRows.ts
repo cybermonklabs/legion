@@ -18,9 +18,11 @@ import { useMotionHold } from "./motion-hold";
  *  array, so the motion hold is handed the same one on every render. */
 const NO_THREADS: readonly MyReplyRow[] = [];
 
-/** Done's Agree marks as its reads of them answered: the marks by the event id of the answer
- *  each endorses; whether every read that can answer has (`known`), so a mark the list has not
- *  read is never drawn as no mark; and the first refusal among them. */
+/** Done's Agree marks as its reads of them answered: the reader's own marks, by the event id of
+ *  the answer each endorses - a mark written through a personal token (`through_token`) is the
+ *  agent's, so it draws no Agreed and leaves Agree unpressed; whether every read that can answer
+ *  has (`known`), so a mark the list has not read is never drawn as no mark; and the first
+ *  refusal among them. */
 export interface DoneMarks {
   readonly byEvent: ReadonlyMap<number, MyAgreementRow>;
   readonly error: Error | undefined;
@@ -47,7 +49,9 @@ function marksByAnswer(
   let error: Error | undefined;
   let known = true;
   for (const result of results) {
-    for (const mark of result.data?.rows ?? []) byEvent.set(mark.answer_event_id, mark);
+    for (const mark of result.data?.rows ?? []) {
+      if (mark.through_token === undefined) byEvent.set(mark.answer_event_id, mark);
+    }
     if (result.error !== null) error ??= result.error;
     if (result.data === undefined && (result.error !== null || result.fetchStatus !== "idle")) {
       known = false;

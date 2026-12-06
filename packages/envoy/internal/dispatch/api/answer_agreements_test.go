@@ -269,12 +269,19 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 	}
 }
 
+// markToken is a mark's through_token as this file reads it.
+type markToken struct {
+	Session   string `json:"session"`
+	TokenName string `json:"token_name"`
+}
+
 // agreementWrite is PUT /api/v1/asks/{id}/agreement's answer as this file reads it.
 type agreementWrite struct {
-	AskID         string  `json:"ask_id"`
-	AnswerEventID int64   `json:"answer_event_id"`
-	Agreed        bool    `json:"agreed"`
-	AgreedAt      *string `json:"agreed_at"`
+	AskID         string     `json:"ask_id"`
+	AnswerEventID int64      `json:"answer_event_id"`
+	Agreed        bool       `json:"agreed"`
+	AgreedAt      *string    `json:"agreed_at"`
+	ThroughToken  *markToken `json:"through_token"`
 }
 
 // agreementRow is one row of GET /api/v1/me/agreements as this file reads it.
@@ -289,6 +296,7 @@ type agreementRow struct {
 		At            time.Time   `json:"at"`
 		By            model.Actor `json:"by"`
 	} `json:"change"`
+	ThroughToken *markToken `json:"through_token"`
 }
 
 // agreementsPage is GET /api/v1/me/agreements as this file reads it.
@@ -424,6 +432,171 @@ func TestAnAgreeMarkIsThePersonsOwnAndOnlyOnTheCurrentAnswer(t *testing.T) {
 		http.StatusConflict, "ANSWER_NOT_CURRENT")
 	if refused := agreementsOf(t, handler, "alice", ""); len(refused.Rows) != 0 {
 		t.Fatalf("after the refused marks alice's agreements = %+v, want none", refused)
+	}
+}
+
+// tokenAgreesWith marks, through the personal token token and naming session, the answer event
+// records on the ask askID, failing unless the route answers 200 with that mark.
+func tokenAgreesWith(t *testing.T, handler http.Handler, token, session, askID string, event int64) agreementWrite {
+	t.Helper()
+	response := agentRequest(t, handler, http.MethodPut, "/api/v1/asks/"+askID+"/agreement?session="+session,
+		map[string]any{"answer_event_id": event, "agreed": true}, token)
+	if response.Code != http.StatusOK {
+		t.Fatalf("session %s marks answer event %d of ask %s through a personal token: status=%d body=%s",
+			session, event, askID, response.Code, response.Body.String())
+	}
+	written := decodeBody[agreementWrite](t, response)
+	if written.AskID != askID || written.AnswerEventID != event || !written.Agreed || written.AgreedAt == nil {
+		t.Fatalf("session %s's mark on answer event %d of ask %s answered %+v, want that mark", session, event, askID, written)
+	}
+	return written
+}
+
+// markOf is the one row of page that marks the answer event records.
+func markOf(t *testing.T, page agreementsPage, event int64) agreementRow {
+	t.Helper()
+	var found []agreementRow
+	for _, row := range page.Rows {
+		if row.AnswerEventID == event {
+			found = append(found, row)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("the agreements read holds %d marks on answer event %d, want one: %+v", len(found), event, page.Rows)
+	}
+	return found[0]
+}
+
+// requireMadeThrough fails unless token names the personal token name, presented by session, as
+// the mark's maker.
+func requireMadeThrough(t *testing.T, what string, token *markToken, session, name string) {
+	t.Helper()
+	if token == nil {
+		t.Fatalf("%s carries no through_token, want one naming the token %q of session %s that made it", what, name, session)
+	}
+	if token.Session != session || token.TokenName != name {
+		t.Fatalf("%s through_token = %+v, want session %q and token %q", what, *token, session, name)
+	}
+}
+
+// requireMadeInBrowser fails unless token is absent: the person made the mark in the browser.
+func requireMadeInBrowser(t *testing.T, what string, token *markToken) {
+	t.Helper()
+	if token != nil {
+		t.Fatalf("%s carries through_token %+v, want none: the person made it in the browser", what, *token)
+	}
+}
+
+// R3, read by the owner proxy: a mark records who made it. A mark the owner proxy writes through
+// the person's personal token, holding person and approve, names the session and the token that
+// made it (through_token), in the route's answer and in the read, so no reader takes it for the
+// person's own agreement; a mark the person makes in the browser names none. The row records its
+// latest maker: the person's mark in the browser over the proxy's replaces the maker, and the
+// proxy's over the person's replaces it back, while a second mark by the same maker keeps the
+// first agreed_at.
+func TestAnAgreeMarkRecordsWhetherAPersonalTokenMadeIt(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "MAKER", "Who agreed", "A spec")
+	proxy := mintPersonalToken(t, handler, "alice", "owner-proxy", []string{model.ScopePerson, model.ScopeApprove})
+	const proxySession = "session-owner-proxy"
+	proxyAsk := openAskAs(t, handler, issue.Key, "session-asking", "Which transport?")
+	tokenAnswer(t, handler, proxyAsk, proxy.Token, proxySession, "Yes")
+	browserAsk := openAskAs(t, handler, issue.Key, "session-asking", "Which region?")
+	browserAnswer(t, handler, browserAsk, "alice", "No", nil)
+	proxyEvent := answerEventIDsOf(t, database, proxyAsk)[0]
+	browserEvent := answerEventIDsOf(t, database, browserAsk)[0]
+
+	byProxy := tokenAgreesWith(t, handler, proxy.Token, proxySession, proxyAsk, proxyEvent)
+	requireMadeThrough(t, "the owner proxy's mark as the route answers it", byProxy.ThroughToken, proxySession, "owner-proxy")
+	byAlice := agreeWith(t, handler, "alice", browserAsk, browserEvent, true)
+	requireMadeInBrowser(t, "alice's browser mark as the route answers it", byAlice.ThroughToken)
+	read := agreementsOf(t, handler, "alice", "")
+	requireMadeThrough(t, "the owner proxy's mark in alice's agreements", markOf(t, read, proxyEvent).ThroughToken, proxySession, "owner-proxy")
+	requireMadeInBrowser(t, "alice's browser mark in alice's agreements", markOf(t, read, browserEvent).ThroughToken)
+	// The proxy reads the same of its own mark through the token.
+	viaToken := agentRequest(t, handler, http.MethodGet, "/api/v1/me/agreements?ask="+proxyAsk, nil, proxy.Token)
+	if viaToken.Code != http.StatusOK {
+		t.Fatalf("the owner proxy's token reads alice's agreements: status=%d body=%s", viaToken.Code, viaToken.Body.String())
+	}
+	requireMadeThrough(t, "the owner proxy's mark as its token reads it", markOf(t, decodeBody[agreementsPage](t, viaToken), proxyEvent).ThroughToken,
+		proxySession, "owner-proxy")
+
+	// Alice agrees in the browser with the answer the proxy marked: the mark is hers now.
+	overProxy := agreeWith(t, handler, "alice", proxyAsk, proxyEvent, true)
+	requireMadeInBrowser(t, "alice's browser mark over the proxy's, as the route answers it", overProxy.ThroughToken)
+	requireMadeInBrowser(t, "alice's browser mark over the proxy's, in alice's agreements",
+		markOf(t, agreementsOf(t, handler, "alice", ""), proxyEvent).ThroughToken)
+	if again := agreeWith(t, handler, "alice", proxyAsk, proxyEvent, true); *again.AgreedAt != *overProxy.AgreedAt || again.ThroughToken != nil {
+		t.Fatalf("alice's second browser mark answered %+v, want her first one's agreed_at %s and no through_token", again, *overProxy.AgreedAt)
+	}
+
+	// The proxy marks it again through the token: the mark is the proxy's again.
+	overAlice := tokenAgreesWith(t, handler, proxy.Token, proxySession, proxyAsk, proxyEvent)
+	requireMadeThrough(t, "the proxy's mark over alice's, as the route answers it", overAlice.ThroughToken, proxySession, "owner-proxy")
+	requireMadeThrough(t, "the proxy's mark over alice's, in alice's agreements",
+		markOf(t, agreementsOf(t, handler, "alice", ""), proxyEvent).ThroughToken, proxySession, "owner-proxy")
+	again := tokenAgreesWith(t, handler, proxy.Token, proxySession, proxyAsk, proxyEvent)
+	requireMadeThrough(t, "the proxy's second mark", again.ThroughToken, proxySession, "owner-proxy")
+	if *again.AgreedAt != *overAlice.AgreedAt {
+		t.Fatalf("the proxy's second mark answered agreed_at %s, want its first one's %s", *again.AgreedAt, *overAlice.AgreedAt)
+	}
+
+	// Taken off, the mark names no maker.
+	if off := agreeWith(t, handler, "alice", proxyAsk, proxyEvent, false); off.ThroughToken != nil {
+		t.Fatalf("alice's unmark answered through_token %+v, want none: no mark is left", *off.ThroughToken)
+	}
+}
+
+// R3, read by the owner proxy: a mark a signed-in session makes for its person is an agent's mark
+// too. A dev box session's broker-issued token acting as its person (personScopedTokenAnswer),
+// which proves its session and presents no personal token, writes a mark that names that session
+// and no token (through_token), in the route's answer and in the read, so no reader takes it for
+// the person's own agreement. The person's mark in the browser over it replaces the maker, and the
+// session's over the person's replaces it back, while a second mark by the session keeps the
+// first agreed_at.
+func TestAnAgreeMarkASignedInSessionMadeNamesThatSession(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	const token = "a-signed-in-session-token"
+	rig.broker.Says(token, personScopedTokenAnswer(caller.jkt))
+	issue := createInteractionIssue(t, rig.handler, "SIGNED", "Agreed by a signed-in session", "A spec")
+	askID := openAskAs(t, rig.handler, issue.Key, "session-asking", "Which transport?")
+	browserAnswer(t, rig.handler, askID, brokerTestPerson, "Yes", nil)
+	event := answerEventIDsOf(t, rig.database, askID)[0]
+
+	// sessionAgrees marks the answer through the session's token, which names its session itself.
+	sessionAgrees := func(what string) agreementWrite {
+		t.Helper()
+		response := rig.serve(caller.presenting(t, http.MethodPut, "/api/v1/asks/"+askID+"/agreement", token,
+			map[string]any{"answer_event_id": event, "agreed": true}))
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
+		}
+		written := decodeBody[agreementWrite](t, response)
+		if written.AskID != askID || written.AnswerEventID != event || !written.Agreed || written.AgreedAt == nil {
+			t.Fatalf("%s answered %+v, want the mark on answer event %d of ask %s", what, written, event, askID)
+		}
+		return written
+	}
+
+	bySession := sessionAgrees("the signed-in session marks alice's answer")
+	requireMadeThrough(t, "the signed-in session's mark as the route answers it", bySession.ThroughToken, brokerTestSession, "")
+	requireMadeThrough(t, "the signed-in session's mark in alice's agreements",
+		markOf(t, agreementsOf(t, rig.handler, brokerTestPerson, ""), event).ThroughToken, brokerTestSession, "")
+
+	overSession := agreeWith(t, rig.handler, brokerTestPerson, askID, event, true)
+	requireMadeInBrowser(t, "alice's browser mark over the session's, as the route answers it", overSession.ThroughToken)
+	requireMadeInBrowser(t, "alice's browser mark over the session's, in alice's agreements",
+		markOf(t, agreementsOf(t, rig.handler, brokerTestPerson, ""), event).ThroughToken)
+
+	overAlice := sessionAgrees("the signed-in session marks the answer over alice's mark")
+	requireMadeThrough(t, "the session's mark over alice's, as the route answers it", overAlice.ThroughToken, brokerTestSession, "")
+	again := sessionAgrees("the signed-in session marks the answer a second time")
+	requireMadeThrough(t, "the session's second mark", again.ThroughToken, brokerTestSession, "")
+	if *again.AgreedAt != *overAlice.AgreedAt {
+		t.Fatalf("the session's second mark answered agreed_at %s, want its first one's %s", *again.AgreedAt, *overAlice.AgreedAt)
 	}
 }
 

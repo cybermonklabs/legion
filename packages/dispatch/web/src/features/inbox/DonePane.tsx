@@ -7,7 +7,7 @@
  */
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useContext, useEffect, useState } from "react";
+import { type MouseEvent, type ReactNode, useContext, useEffect, useState } from "react";
 
 import { askThreadQuery } from "../../api/queries";
 import type { AskRead, MyAnswerRow } from "../../api/types";
@@ -22,6 +22,7 @@ import {
   linkText,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
+import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { PostPreview } from "../refs/PostBody";
@@ -58,8 +59,9 @@ const PANE_LABEL = "Selected answered ask";
 /** The reading column's head for an answered ask: the issue or document it belongs to, whose
  *  link opens that issue or document itself, as the Answered by you page's did; **Open page** -
  *  the ask's own page, which `o` follows; **Copy ref**; Move to Inbox while its thread is
- *  dismissed; and the row's own act line, Agree and Change answer. On a phone the head stands in
- *  the reading view's More (`PaneHead`). */
+ *  dismissed; and the row's own act line without Change answer - Agree, and why the answer
+ *  cannot change where it cannot - since the ask's card under the head draws its own Change
+ *  answer. On a phone the head stands in the reading view's More (`PaneHead`). */
 function AnsweredPaneHead({ answered }: { answered: AnsweredAsk }): ReactNode {
   const [newest] = answered.entries;
   const reference = answeredReferenceRoute(answered);
@@ -75,7 +77,7 @@ function AnsweredPaneHead({ answered }: { answered: AnsweredAsk }): ReactNode {
       </WorkspaceLink>
       {reference === undefined ? null : <CopyRefButton route={reference} />}
       {answered.thread === undefined ? null : <DismissControl shown thread={answered.thread} />}
-      <DoneActLine answered={answered} className="" />
+      <DoneActLine answered={answered} change={false} className="" />
     </PaneHead>
   );
 }
@@ -310,46 +312,77 @@ function DoneRecord({ answered }: { answered: AnsweredAsk }): ReactNode {
   );
 }
 
+/** What a click inside Done's column or card of `answered` does on its way to the ask's card: a
+ *  press of the card's own Change answer keeps the row at its place (`DoneView.keepPlace`), as
+ *  the row's Change answer does, so the list keeps its place after a save (R4). The card is the
+ *  Inbox's own and knows nothing of Done, so the press is heard as it passes. */
+function useKeepPlaceOnChange(answered: AnsweredAsk): (event: MouseEvent) => void {
+  const view = useContext(DoneViewContext);
+  return (event) => {
+    const target = event.target;
+    if (target instanceof Element && target.closest(ASK_CHANGE_ANSWER_SELECTOR) !== null) {
+      view?.keepPlace(answered);
+    }
+  };
+}
+
 /**
  * The reading column of an answered ask: its head, then the ask, then the record under it. The
  * ask is its own card (`DoneAskCard`); while the reader has its thread dismissed it is that
  * thread as the thread column draws an ask's thread (`AskThreadPane`) - the card with its thread
  * and its read mark, or a decision block's ask inside its document - save while a press of
- * Change answer is on for it, when the card stands in its change form there instead.
+ * Change answer is on for it, when the card stands in its change form there instead. The card's
+ * own Change answer is the column's one, and keeps the row's place (`useKeepPlaceOnChange`).
  */
 export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode {
   const view = useContext(DoneViewContext);
+  const keepPlace = useKeepPlaceOnChange(answered);
   const head = <AnsweredPaneHead answered={answered} />;
   const record = <DoneRecord answered={answered} />;
   const thread = answered.thread === undefined ? undefined : inboxThreadRow(answered.thread);
   const changeOn = view?.changing?.askId === answered.id && view.changing.open;
+  // `contents`: the column's frame lays out as if the element that hears the press were not here.
   if (thread?.kind === "ask" && !changeOn) {
-    return <AskThreadPane frame={{ after: record, head, label: PANE_LABEL }} thread={thread} />;
+    return (
+      <div className="contents" onClickCapture={keepPlace}>
+        <AskThreadPane frame={{ after: record, head, label: PANE_LABEL }} thread={thread} />
+      </div>
+    );
   }
   return (
-    <PaneFrame head={head} label={PANE_LABEL}>
-      <div data-inbox-pane-body="answered">
-        <DoneAskCard answered={answered} />
-        {record}
-      </div>
-    </PaneFrame>
+    <div className="contents" onClickCapture={keepPlace}>
+      <PaneFrame head={head} label={PANE_LABEL}>
+        <div data-inbox-pane-body="answered">
+          <DoneAskCard answered={answered} />
+          {record}
+        </div>
+      </PaneFrame>
+    </div>
   );
 }
 
 /**
- * The drawer's card of an answered ask, which reads no column: the act line; the ask's card in
- * place, its change form opening there - or, while the reader has its thread dismissed and no
- * press of Change answer is on for it, that thread as a thread's card draws it (`ThreadBody`);
- * the record; and the card's controls: **Open**, the ask's own page, and with a dismissed thread
- * the thread card's own three, Open, Mark read and Move to Inbox (`ThreadCardControls`).
+ * The drawer's card of an answered ask, which reads no column: the act line, Agree or why the
+ * answer cannot change; the ask's card in place, with its own Change answer, the card's one,
+ * which `r` presses and which keeps the row's place (`useKeepPlaceOnChange`) - or, while the
+ * reader has its thread dismissed and no press of Change answer is on for it, that thread as a
+ * thread's card draws it (`ThreadBody`), the ask's card in it; the record; and the card's
+ * controls: **Open**, the ask's own page, and with a dismissed thread the thread card's own
+ * three, Open, Mark read and Move to Inbox (`ThreadCardControls`).
  */
 export function AnsweredCard({ answered }: { answered: AnsweredAsk }): ReactNode {
   const view = useContext(DoneViewContext);
+  const keepPlace = useKeepPlaceOnChange(answered);
   const thread = answered.thread;
   const changeOn = view?.changing?.askId === answered.id && view.changing.open;
   return (
-    <div className="flex flex-col gap-2" data-inbox-pane-body="answered">
-      <DoneActLine answered={answered} className="" />
+    <div
+      className="flex flex-col gap-2"
+      data-done-card=""
+      data-inbox-pane-body="answered"
+      onClickCapture={keepPlace}
+    >
+      <DoneActLine answered={answered} change={false} className="" />
       {thread === undefined || changeOn ? (
         <DoneAskCard answered={answered} />
       ) : (

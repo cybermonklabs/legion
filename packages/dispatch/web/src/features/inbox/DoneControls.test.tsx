@@ -70,6 +70,7 @@ function view(
     changeOpened: () => undefined,
     changeOwed: () => false,
     changing: undefined,
+    keepPlace: () => undefined,
     marks,
   };
   return { changed, done };

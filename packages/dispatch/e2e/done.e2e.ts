@@ -36,6 +36,7 @@ import { drawer, peekTrigger } from "./inbox-drawer";
 import {
   closeAssigneeFilter,
   hidePhoneOptions,
+  inboxSearchBox,
   openAssigneeFilter,
   pickAssignee,
   searchInbox,
@@ -198,7 +199,8 @@ async function listPlace(page: Page): Promise<{ order: string[]; scroll: number 
 }
 
 /** Where a row's act line stands against its line two, read in one pass: under it, starting at
- *  the text's indent, and Agree before Change answer where both stand. */
+ *  the text's indent, Agree before Change answer, and which of the two the row carries
+ *  (`both`, `agree`, `change` or `none`), so a row missing one fails where it should carry both. */
 function placement(item: Locator) {
   return item.evaluate((node) => {
     const context = node.querySelector("[data-inbox-row-context]")?.getBoundingClientRect();
@@ -207,10 +209,19 @@ function placement(item: Locator) {
     if (context === undefined || line === null || first === undefined) return "no act line";
     const agree = line.querySelector("[data-done-agree]")?.getBoundingClientRect();
     const change = line.querySelector("[data-done-change]")?.getBoundingClientRect();
+    const controls =
+      agree !== undefined && change !== undefined
+        ? "both"
+        : agree !== undefined
+          ? "agree"
+          : change !== undefined
+            ? "change"
+            : "none";
     return {
       agreeFirst: agree === undefined || change === undefined || agree.left < change.left,
       atTextIndent: Math.abs(first.left - context.left) <= 2,
       underLineTwo: line.getBoundingClientRect().top >= context.bottom - 1,
+      controls,
     };
   });
 }
@@ -226,12 +237,13 @@ function watchPagesLeft(page: Page): string[] {
 }
 
 /** The change form Change answer opened for `askId`, in the Inbox: the card's change mode,
- *  seeded with the current answer, with no page between. */
+ *  seeded with the current answer, `current`, with no page between. */
 async function expectChangeForm(
   page: Page,
   left: readonly string[],
   askId: string,
-  what: string
+  what: string,
+  current: string = SHIP
 ): Promise<Locator> {
   const card = answerCard(page, askId);
   await expect(
@@ -241,7 +253,7 @@ async function expectChangeForm(
   expect(left, `${what}: Change answer opens its form with no page between`).toEqual([]);
   expect(new URL(page.url()).pathname, `${what}: the address stays the Inbox's`).toBe("/");
   await expect(
-    card.getByRole("radio", { exact: true, name: SHIP }),
+    card.getByRole("radio", { exact: true, name: current }),
     `${what}: the change form holds the current answer`
   ).toBeChecked();
   return card;
@@ -413,12 +425,21 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       seed.closed,
       seed.approval,
     ];
+    // Agree stands while the reader's newest answer is current; Change answer where Dispatch
+    // changes it; main's reason in its place on the approval, the closed and the reopened question.
+    const carries = (id: string) =>
+      id === seed.approval ? "agree" : id === seed.closed || id === seed.reopened ? "none" : "both";
     for (const id of answered) {
       await expect
         .poll(() => placement(row(page, id)), {
-          message: `${at}: ${name(id)}: Agree and Change answer stand on a third line, under line two at the text's indent, Agree first`,
+          message: `${at}: ${name(id)}: Agree and Change answer stand on a third line, under line two at the text's indent, Agree first, and the row carries ${carries(id)}`,
         })
-        .toEqual({ agreeFirst: true, atTextIndent: true, underLineTwo: true });
+        .toEqual({
+          agreeFirst: true,
+          atTextIndent: true,
+          controls: carries(id),
+          underLineTwo: true,
+        });
       await expect(
         actLineOf(row(page, id)).locator("button:not([data-done-agree]):not([data-done-change])"),
         `${at}: ${name(id)}: the act line draws no control but Agree and Change answer`
@@ -558,6 +579,10 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       press: () => page.keyboard.press("Enter"),
     });
 
+    // R4 by the pointer, at every width: one click of Change answer on the question whose
+    // answer was changed once, its current answer Hold saved back to Ship.
+    await pointerChange(page, seed, seed.changed, at);
+
     // After both changes the view still draws no mark of disagreement: the changed rows say
     // Answer changed, and their act lines hold Agree and Change answer alone.
     for (const id of [seed.proxy, seed.browser]) {
@@ -653,6 +678,39 @@ async function changeAndKeepPlace(
     [{ change: newEvent, current: false, event: oldEvent }],
     `${what}: the route returns the old mark on the old answer's event_id, followed by the change`
   );
+}
+
+/** Change answer on `askId` pressed once with the pointer, its answer Hold saved back to Ship:
+ *  the form opens with no page between, the server holds the new answer, and the list keeps its
+ *  place. The keys' presses are `changeAndKeepPlace`'s. */
+async function pointerChange(
+  page: Page,
+  seed: DoneItems,
+  askId: string,
+  at: string
+): Promise<void> {
+  const what = `${at}: ${seed.names.get(askId)}, Change answer pressed with the pointer`;
+  await centreRow(row(page, askId));
+  const before = await settledValue(`${what}: the list's place`, () => listPlace(page));
+  expect(
+    before.scroll,
+    `${what}: the list is scrolled when Change answer is pressed`
+  ).toBeGreaterThan(0);
+  const left = watchPagesLeft(page);
+  await changeOf(row(page, askId)).click();
+  const card = await expectChangeForm(page, left, askId, what, HOLD);
+  await saveChange(card, SHIP);
+  await expect
+    .poll(async () => (await getAsk(askId)).ask.answer?.selected, {
+      message: `${what}: after a save the server holds the new answer`,
+    })
+    .toEqual([SHIP]);
+  await leaveReadingView(page);
+  await expect
+    .poll(() => listPlace(page), {
+      message: `${what}: after a save the list keeps its place, its scroll position and its row order (before: ${JSON.stringify(before)})`,
+    })
+    .toEqual(before);
 }
 
 // SLOW(>=2s): c-done-items at one width; `doneItems` says what it costs.
@@ -777,6 +835,19 @@ async function expectBackInInbox(threadId: string): Promise<void> {
  *  reading view's More, which this opens (`headControls`). */
 function headOf(page: Page): Promise<Locator> {
   return isPhone(page) ? headControls(page) : Promise.resolve(inboxPane(page));
+}
+
+/** The row the Inbox's keys act on, by its id: the focused row, else the row the reading column
+ *  shows (`aria-current`); null when there is none. */
+function rowInHand(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () =>
+      document.activeElement?.closest("[data-inbox-row]")?.getAttribute("data-inbox-row") ??
+      document
+        .querySelector('[data-inbox-row][aria-current="true"]')
+        ?.getAttribute("data-inbox-row") ??
+      null
+  );
 }
 
 /** Presses the selection bar's Select all: in the bar from 768 px, under its More selection
@@ -994,6 +1065,145 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
         await expect(page.getByText("Every row selected", { exact: true })).toBeVisible();
         await page.getByRole("button", { exact: true, name: "Clear selection" }).click();
         await expect(page.getByText("Every row selected", { exact: true })).toHaveCount(0);
+      },
+    },
+    {
+      action: "j and k: the next row and the previous row",
+      id: "K1",
+      main: "features/inbox/Inbox.tsx:2159-2173",
+      reach: async () => {
+        await done();
+        const drawn = await drawnIds(inboxList(page));
+        await page.keyboard.press("j");
+        await expect.poll(() => rowInHand(page)).not.toBeNull();
+        const first = await rowInHand(page);
+        const next = drawn[drawn.indexOf(first ?? "") + 1];
+        await page.keyboard.press("j");
+        await expect.poll(() => rowInHand(page)).toBe(next);
+        await page.keyboard.press("k");
+        await expect.poll(() => rowInHand(page)).toBe(first);
+      },
+    },
+    {
+      action: "x and Shift+X: mark the row in hand, then every row from it to another",
+      id: "K2",
+      main: "features/inbox/Inbox.tsx:2400-2424",
+      reach: async () => {
+        await done();
+        const marked = inboxList(page).getByRole("checkbox", { checked: true });
+        await page.keyboard.press("j");
+        await expect.poll(() => rowInHand(page)).not.toBeNull();
+        await page.keyboard.press("x");
+        await expect(marked).toHaveCount(1);
+        await page.keyboard.press("j");
+        await page.keyboard.press("j");
+        await page.keyboard.press("Shift+X");
+        await expect(marked).toHaveCount(3);
+      },
+    },
+    {
+      action: "y: copy the reference of the row in hand",
+      id: "K3",
+      main: "features/inbox/Inbox.tsx:2272-2290",
+      reach: async () => {
+        await done();
+        await page.keyboard.press("j");
+        await expect.poll(() => rowInHand(page)).not.toBeNull();
+        const inHand = (await rowInHand(page)) ?? "";
+        await page.evaluate(() => navigator.clipboard.writeText(""));
+        await page.keyboard.press("y");
+        await expect
+          .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+          .toContain(inHand.replace(/^reply:/u, ""));
+      },
+    },
+    {
+      action: "o: open the shown row's issue, document or thread",
+      id: "K4",
+      main: "features/inbox/Inbox.tsx:2245-2270",
+      reach: async () => {
+        await done();
+        await selectRow(page, thread(0).id);
+        await page.keyboard.press("o");
+        await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/issues\/CEN-/u);
+      },
+    },
+    {
+      action: "f: the search box",
+      id: "K5",
+      main: "features/inbox/Inbox.tsx:2566-2585",
+      reach: async () => {
+        await done();
+        await page.keyboard.press("f");
+        await expect(inboxSearchBox(page)).toBeFocused();
+      },
+    },
+    {
+      action: "l: the focus into the reading pane of the shown row",
+      id: "K6",
+      main: "features/inbox/Inbox.tsx:2370-2398",
+      reach: async () => {
+        await done();
+        await selectRow(page, thread(0).id);
+        await page.evaluate(() => {
+          if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        });
+        const focusedInPane = () =>
+          inboxPane(page).evaluate((pane) => pane.contains(document.activeElement));
+        expect(await focusedInPane()).toBe(false);
+        await page.keyboard.press("l");
+        await expect.poll(focusedInPane).toBe(true);
+      },
+    },
+    {
+      action: "a dismissed thread row's title, a link to the thread",
+      id: "K7",
+      main: "features/inbox/Inbox.tsx:755-761 (ThreadTitle; below 1280 px it opens the row)",
+      reach: async () => {
+        await done();
+        const { id, threadId } = thread(0);
+        const dismissed = (await listMyReplies({ state: "dismissed" })).rows ?? [];
+        const ref = dismissed.find((one) => one.thread_id === threadId)?.ref;
+        if (ref === undefined) throw new Error("the Dismissed read names no page of thread 0");
+        const title = row(page, id).locator("[data-inbox-row-head] a[href]").first();
+        await expect(title).toHaveAttribute("href", ref);
+        await title.click();
+        if (hasReadingPane(page)) {
+          await expect
+            .poll(() => {
+              const url = new URL(page.url());
+              return `${url.pathname}${url.search}${url.hash}`;
+            })
+            .toBe(ref);
+        } else {
+          await expect(readingView(page)).toBeVisible();
+        }
+      },
+    },
+    {
+      action: "Open page in a dismissed thread's reading pane",
+      id: "K8",
+      main: "features/inbox/ReadingPaneHead.tsx:185-196",
+      reach: async () => {
+        await done();
+        await selectRow(page, thread(0).id);
+        await (await headOf(page)).getByRole("link", { exact: true, name: "Open page" }).click();
+        await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/issues\/CEN-/u);
+      },
+    },
+    {
+      action: "Copy reference in a dismissed thread's reading pane",
+      id: "K9",
+      main: "features/inbox/ReadingPaneHead.tsx:214",
+      reach: async () => {
+        await done();
+        const { id, threadId } = thread(0);
+        await selectRow(page, id);
+        await page.evaluate(() => navigator.clipboard.writeText(""));
+        await (await headOf(page)).locator("[data-copy-ref] button").first().click();
+        await expect
+          .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+          .toContain(threadId);
       },
     },
     {

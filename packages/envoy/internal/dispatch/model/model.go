@@ -3197,9 +3197,10 @@ type MyAnswersResponse struct {
 }
 
 // MyAgreementRow is one of the caller's agree marks: the answer it endorses, named by the id of
-// that answer's ask.answered event and its `at`, when the caller marked it, whether that answer is
-// still its ask's current one, and the first answer the ask took after it, absent while it took
-// none.
+// that answer's ask.answered event and its `at`, when its maker marked it, whether that answer is
+// still its ask's current one, the first answer the ask took after it, absent while it took none,
+// and the agent's act the mark was made through (a personal token or a signed-in session), absent
+// on a mark the person made in the browser.
 type MyAgreementRow struct {
 	AskID         string             `json:"ask_id"`
 	AnswerEventID int64              `json:"answer_event_id"`
@@ -3207,6 +3208,19 @@ type MyAgreementRow struct {
 	AgreedAt      time.Time          `json:"agreed_at"`
 	Current       bool               `json:"current"`
 	Change        *MyAgreementChange `json:"change,omitempty"`
+	// ThroughToken names the agent's act that made the mark - a personal token, or a session the
+	// person signed in - so a mark the person's agent made for them (the owner proxy of
+	// dispatch://INFRA-2897) is not read as the person's own word: only a mark without it, made in
+	// the browser, is the person's agreement.
+	ThroughToken *MyAgreementToken `json:"through_token,omitempty"`
+}
+
+// MyAgreementToken is the agent's act an agree mark was made through: the session the act of the
+// mark's write named, and the name of the personal token it presented as its row of agent_tokens
+// holds it now, each absent where there is none (a signed-in session presents no personal token).
+type MyAgreementToken struct {
+	Session   string `json:"session,omitempty"`
+	TokenName string `json:"token_name,omitempty"`
 }
 
 // MyAgreementChange is the first answer an ask took after a marked one: the id of its

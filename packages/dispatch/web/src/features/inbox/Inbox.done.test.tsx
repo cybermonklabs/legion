@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { answerAgreements, answerThreadReads } from "../../__tests__/send-answers";
@@ -305,12 +305,10 @@ test("a presses Agree and r presses Change answer on the focused answered row", 
   }
 });
 
-// R4 and the Answered by you page's own row: one press opens the ask's card in its change form,
-// seeded with the current answer, with no page between; Save sends the change; the list keeps
-// its place, the row reads Answer changed, and the record shows the replaced answer.
-test("Change answer opens the seeded form in the column; after Save the row keeps its place and the record shows the change", async () => {
-  const widthWas = widenToReadingPane();
-  const user = userEvent.setup();
+/** Done over `ask-newer`, answered at 05:00, and `ask-1`, answered before it: a save of ask-1's
+ *  change to Hold (event 105) is then the newest act of all, which would put ask-1 first if the
+ *  list did not keep its place. Answers what each change sent. */
+function changeReads(): AnswerAskInput[] {
   const holdAnswer: AskAnswer = {
     at: "2026-10-08T09:00:00Z",
     selected: ["Hold"],
@@ -349,6 +347,30 @@ test("Change answer opens the seeded form in the column; after Save the row keep
     return answeredQuestion(holdAnswer);
   });
   restores.push(answerAsk);
+  return sent;
+}
+
+/** The change `changeReads` answers, made in the open form inside `form`: Hold, no text, Save. */
+async function saveHold(user: UserEvent, form: HTMLElement) {
+  await user.click(await within(form).findByRole("radio", { name: "Hold" }));
+  await user.clear(within(form).getByLabelText("Your answer"));
+  await user.click(within(form).getByRole("button", { name: "Save answer" }));
+}
+
+/** The record's answers of `ask-1` inside `root`. */
+function ask1Answers(root: HTMLElement): HTMLElement[] {
+  return [
+    ...root.querySelectorAll<HTMLElement>('li[data-answer-row="ask-1"][data-done-entry="answer"]'),
+  ];
+}
+
+// R4 and the Answered by you page's own row: one press opens the ask's card in its change form,
+// seeded with the current answer, with no page between; Save sends the change; the list keeps
+// its place, the row reads Answer changed, and the record shows the replaced answer.
+test("Change answer opens the seeded form in the column; after Save the row keeps its place and the record shows the change", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  const sent = changeReads();
   const { unmount } = renderInbox("/?show=done");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-newer", "ask-1"]));
@@ -363,9 +385,7 @@ test("Change answer opens the seeded form in the column; after Save the row keep
     expect(card).not.toBeNull();
     expect(within(card).queryByText(/Answered by/)).not.toBeInTheDocument();
     await waitFor(() => expect(card.contains(document.activeElement)).toBe(true));
-    await user.click(within(card).getByRole("radio", { name: "Hold" }));
-    await user.clear(within(card).getByLabelText("Your answer"));
-    await user.click(within(card).getByRole("button", { name: "Save answer" }));
+    await saveHold(user, card);
     await waitFor(() =>
       expect(sent).toEqual([
         { expected_answer_at: SHIP_ANSWER.at, expected_edited_at: null, selected: ["Hold"] },
@@ -381,11 +401,7 @@ test("Change answer opens the seeded form in the column; after Save the row keep
       "false"
     );
     // The record: the new answer, current, over the one it replaced, Changed since.
-    const entries = [
-      ...pane.querySelectorAll<HTMLElement>(
-        'li[data-answer-row="ask-1"][data-done-entry="answer"]'
-      ),
-    ];
+    const entries = ask1Answers(pane);
     expect(entries).toHaveLength(2);
     const [top, older] = entries as [HTMLElement, HTMLElement];
     expect(within(top).getByText("Hold")).toBeTruthy();
@@ -395,6 +411,60 @@ test("Change answer opens the seeded form in the column; after Save the row keep
   } finally {
     unmount();
     widthWas();
+  }
+});
+
+// R4 at the reading column's width, from the column: its one Change answer is the ask's card's
+// own, and a save there keeps the list's place as the row's press does.
+test("the column's Change answer keeps the list's place after a save", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  const sent = changeReads();
+  const { unmount } = renderInbox("/?show=done&item=ask-1");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-newer", "ask-1"]));
+    const pane = await screen.findByTestId("inbox-pane");
+    const card = await waitFor(() => {
+      const found = pane.querySelector<HTMLElement>('[data-answer-card="ask-1"]');
+      if (found === null) throw new Error("no card");
+      return found;
+    });
+    await user.click(await within(card).findByRole("button", { name: "Change answer" }));
+    await saveHold(user, card);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await waitFor(() => expect(ask1Answers(pane)).toHaveLength(2));
+    expect(rowIds()).toEqual(["ask-newer", "ask-1"]);
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+// R4 in the drawer, where the row is the card: `r` on the card in hand presses the card's own
+// Change answer, its one, and a save there keeps the list's place.
+test("r on a drawer card opens that card's change form, and a save keeps the list's place", async () => {
+  const user = userEvent.setup();
+  const sent = changeReads();
+  const { unmount } = renderInbox("/?show=done", { pane: false });
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-newer", "ask-1"]));
+    await waitFor(() =>
+      expect(
+        within(row("ask-1").querySelector('[data-answer-card="ask-1"]') as HTMLElement).getByRole(
+          "button",
+          { name: "Change answer" }
+        )
+      ).toBeTruthy()
+    );
+    row("ask-1").focus();
+    await user.keyboard("r");
+    expect(await within(row("ask-1")).findByRole("button", { name: "Save answer" })).toBeTruthy();
+    await saveHold(user, row("ask-1"));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await waitFor(() => expect(ask1Answers(row("ask-1"))).toHaveLength(2));
+    expect(rowIds()).toEqual(["ask-newer", "ask-1"]);
+  } finally {
+    unmount();
   }
 });
 
@@ -565,6 +635,18 @@ test("the record draws each answer's chosen options from their trees, its text, 
       "aria-pressed",
       "true"
     );
+    // One Change answer in the column: the ask's card's own. The head draws Agree and no second
+    // Change answer.
+    await waitFor(() =>
+      expect(
+        within(pane.querySelector('[data-answer-card="ask-1"]') as HTMLElement).getByRole(
+          "button",
+          { name: "Change answer" }
+        )
+      ).toBeTruthy()
+    );
+    expect(within(pane).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
+    expect(pane.querySelector("header [data-done-agree]")).not.toBeNull();
     // The head opens the ask's own page, as the server names it, and its owner link the issue.
     expect(pane.querySelector("[data-inbox-owner]")).toHaveAttribute(
       "href",
@@ -575,6 +657,74 @@ test("the record draws each answer's chosen options from their trees, its text, 
       "href",
       "/issues/CORE-1"
     );
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+// The contract of dispatch://INFRA-8121/comment/b838d8f7-5e35-44c0-b6f1-f62629cb1649's last point:
+// a mark written through a personal token is the agent's, not the reader's own Agree. So it draws
+// no Agreed in the record and leaves the row's Agree unpressed; the reader's own mark on the
+// answer before it, read in the same read, draws its Agreed.
+test("a mark made through a personal token draws no Agreed and leaves Agree unpressed", async () => {
+  const widthWas = widenToReadingPane();
+  const earlier = "2026-10-08T02:00:00Z";
+  doneReads({
+    answers: () =>
+      answersPage([
+        answerEntry({ event_id: 101 }),
+        answerEntry({
+          answer: { ...SHIP_ANSWER, at: earlier, selected: ["Hold"] },
+          at: earlier,
+          current: false,
+          event_id: 100,
+        }),
+      ]),
+    marks: {
+      limit: 200,
+      offset: 0,
+      rows: [
+        {
+          agreed_at: "2026-10-08T04:00:00Z",
+          answer_at: SHIP_ANSWER.at,
+          answer_event_id: 101,
+          ask_id: "ask-1",
+          current: true,
+          through_token: { session: "session-agent", token_name: "ship-bot" },
+        },
+        {
+          agreed_at: "2026-10-08T02:30:00Z",
+          answer_at: earlier,
+          answer_event_id: 100,
+          ask_id: "ask-1",
+          current: false,
+        },
+      ],
+      total: 2,
+    },
+  });
+  restores.push(
+    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+  );
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const entryAt = (at: string) =>
+      [
+        ...pane.querySelectorAll<HTMLElement>(
+          'li[data-answer-row="ask-1"][data-done-entry="answer"]'
+        ),
+      ].find((entry) => entry.querySelector("time")?.getAttribute("datetime") === at);
+    // The reader's own mark draws: the marks are read, and the record draws what they hold.
+    await waitFor(() =>
+      expect(entryAt(earlier)?.querySelector("[data-done-entry-agreed]")).not.toBeNull()
+    );
+    expect(entryAt(SHIP_ANSWER.at)).toBeDefined();
+    expect(entryAt(SHIP_ANSWER.at)?.querySelector("[data-done-entry-agreed]")).toBeNull();
+    const agree = row("ask-1").querySelector<HTMLElement>("[data-done-agree]") as HTMLElement;
+    expect(agree).toHaveAttribute("aria-pressed", "false");
+    expect(agree.textContent).toBe("Agree");
   } finally {
     unmount();
     widthWas();
@@ -901,7 +1051,8 @@ function pane(): HTMLElement {
 // Completeness #2: an answered ask whose thread the reader dismissed is that thread's row, so it
 // keeps what main's Dismissed view drew of the thread: the thread column's own body for an ask's
 // thread (`AskThreadBody`, with the thread's read mark), the record under it, and the head's act
-// line and Move to Inbox. Change answer draws the ask's change form there until the form closes.
+// line and Move to Inbox. The column's one Change answer is the thread's card's own, which draws
+// the ask's change form there until the form closes.
 test("an answered ask whose thread is dismissed opens as its thread, and Change answer draws the form there until it closes", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
@@ -931,21 +1082,22 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
     expect(
       head().querySelector('[data-inbox-dismiss="reply:ask-1"]')?.getAttribute("aria-label")
     ).toBe("Move to Inbox: Which release path?");
+    // One Change answer in the column: the thread's card's own, none in the head.
+    const thread = () => pane().querySelector('[data-inbox-thread="ask-1"]') as HTMLElement;
+    const change = await within(thread()).findByRole("button", { name: "Change answer" });
+    expect(within(pane()).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
+    expect(head().querySelector("[data-done-change]")).toBeNull();
 
-    await user.click(head().querySelector('[data-done-change="ask-1"]') as HTMLElement);
-    const card = await waitFor(() => {
-      const found = pane().querySelector<HTMLElement>('[data-answer-card="ask-1"]');
-      if (found === null) throw new Error("no change form");
-      return found;
-    });
-    expect(await within(card).findByRole("button", { name: "Save answer" })).toBeTruthy();
-    expect(pane().querySelector('[data-inbox-thread="ask-1"]')).toBeNull();
+    await user.click(change);
+    expect(await within(thread()).findByRole("button", { name: "Save answer" })).toBeTruthy();
     expect(pane().querySelector('[data-done-record="ask-1"]')).not.toBeNull();
 
-    await user.click(within(card).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(pane().querySelector('[data-inbox-thread="ask-1"]')).not.toBeNull());
-    expect(pane().querySelector("[data-answer-card]")).toBeNull();
-    expect(within(pane()).queryByRole("button", { name: "Save answer" })).toBeNull();
+    await user.click(within(thread()).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(within(pane()).queryByRole("button", { name: "Save answer" })).toBeNull()
+    );
+    expect(pane().querySelector('[data-inbox-thread="ask-1"]')).not.toBeNull();
+    expect(within(pane()).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
   } finally {
     unmount();
     widthWas();
@@ -990,6 +1142,13 @@ test("the drawer's card of an answered ask draws the record, and with a dismisse
     expect(threaded.querySelector("[data-answer-card]")).toBeNull();
     expect(threaded.querySelector("[data-done-act-line]")).not.toBeNull();
     expect(threaded.querySelector('[data-done-record="ask-1"]')).not.toBeNull();
+    // One Change answer on the card: its thread's card's own, none on the act line.
+    await within(threaded.querySelector('[data-inbox-thread="ask-1"]') as HTMLElement).findByRole(
+      "button",
+      { name: "Change answer" }
+    );
+    expect(within(threaded).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
+    expect(threaded.querySelector("[data-done-change]")).toBeNull();
     expect(within(threaded).getByRole("link", { name: "Open" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/asks/ask-1"
@@ -1017,6 +1176,13 @@ test("the drawer's card of an answered ask draws the record, and with a dismisse
       "/issues/CORE-1/asks/ask-plain"
     );
     expect(within(plain).queryByRole("button", { name: "Mark read" })).toBeNull();
+    // One Change answer on this card too: the ask's card's own.
+    await within(plain.querySelector('[data-answer-card="ask-plain"]') as HTMLElement).findByRole(
+      "button",
+      { name: "Change answer" }
+    );
+    expect(within(plain).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
+    expect(plain.querySelector("[data-done-change]")).toBeNull();
   } finally {
     unmount();
   }

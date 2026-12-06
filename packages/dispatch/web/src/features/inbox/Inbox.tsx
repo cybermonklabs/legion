@@ -1772,11 +1772,22 @@ function InboxBody({
   const byId = new Map(shown.map((row) => [rowId(row), row]));
   // What a press that names the list's own narrowing rather than ids carries: the read mark of
   // the list read the reader is looking at, and undefined where no such press may be made at
-  // all - the server knows the list's five fields and nothing of the text typed in the search
+  // all - the server knows the list's filter fields and nothing of the text typed in the search
   // box or of Done's Answered by, so a press that sent the narrowing under either would act on
-  // rows they hid. **Mark all read** and a **Select all** dismiss read this one name.
+  // rows they hid. **Mark all read** reads this one name.
   const narrowingMark =
     words.length === 0 && answeredByChosen.length === 0 ? threads.asOf : undefined;
+  // The same for Done's **Select all** Move to Inbox, which names the narrowing only where it is
+  // exactly the dismissed threads Done lists. Its body carries no Assignee value, and its kinds are
+  // the thread kinds the Type filter names (`inboxWriteScope`): an ask type names none, which the
+  // server reads as every kind, and an answered ask is drawn by its ask's type while it carries
+  // the reply thread the press restores. So under any Type value, or an Assignee selection naming
+  // anybody but the reader, the press names the rows it holds instead.
+  const restoreMark =
+    (filters.type ?? []).length === 0 &&
+    (selection.length === 0 || isOwnList(selection, viewer ?? ""))
+      ? narrowingMark
+      : undefined;
   // The bar's **Mark all read**, over exactly this list: its filters, the read mark of the list
   // read it is showing, and the rows it is showing. Done offers none, so it passes no read mark
   // either: nothing there is left to mark.
@@ -1838,7 +1849,7 @@ function InboxBody({
     snoozeRefused,
     snoozing: bulkSnoozing,
   } = useInboxSelection({
-    asOf: narrowingMark,
+    asOf: restoreMark,
     candidates,
     drawnIds,
     filters,
@@ -1952,17 +1963,20 @@ function InboxBody({
     const id = focusedRow()?.dataset.inboxRow;
     if (id !== undefined) openRow(id, target);
   };
-  /** Change answer's press, on a row of Done or in its reading column's head (R4): the ask's card
-   *  opens in its change form with no page between - the row is selected and its card opens in
-   *  the reading column, or below 1280 px in the row's reading view, and in the drawer in the
-   *  card itself. The row keeps the place it had (`keptAt`), so a save moves no row. The form
+  /** Keeps the row of `answered` at the place it has (`keptAt`), so a change of its answer saved
+   *  from the ask's card moves no row (R4). */
+  const keepPlace = (answered: AnsweredAsk) =>
+    setKeptAt((current) =>
+      current.has(answered.id) ? current : new Map(current).set(answered.id, answered.handledAt)
+    );
+  /** Change answer's press, on a row of Done (R4): the ask's card opens in its change form with
+   *  no page between - the row is selected and its card opens in the reading column, or below
+   *  1280 px in the row's reading view. The row keeps the place it had (`keepPlace`). The form
    *  takes the focus once, unless the reader has moved it elsewhere while the ask is read. */
   const changeAnswer = (answered: AnsweredAsk) => {
     const from = document.activeElement;
     let taken = false;
-    setKeptAt((current) =>
-      current.has(answered.id) ? current : new Map(current).set(answered.id, answered.handledAt)
-    );
+    keepPlace(answered);
     setChanging((current) => ({
       askId: answered.id,
       open: true,
@@ -1985,11 +1999,12 @@ function InboxBody({
         changeOpened,
         changeOwed: (press) => press > changeSpent.current,
         changing,
+        keepPlace,
         marks: threads.marks,
       }
     : undefined;
-  /** The act line control `selector` names on the row the keys act on: the row the column or
-   *  the reading view shows, else the focused row; null where it draws none. */
+  /** The Done control `selector` names on the row the keys act on: the row the column or the
+   *  reading view shows, else the focused row; null where it draws none. */
   const doneControlInHand = (selector: string): HTMLElement | null => {
     const row = keysOnShownRow ? paneSelection.selectedRow() : focusedRow();
     return row?.querySelector<HTMLElement>(selector) ?? null;
