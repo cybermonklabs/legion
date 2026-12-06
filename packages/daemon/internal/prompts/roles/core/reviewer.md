@@ -3,23 +3,48 @@
 ## Your job
 
 Verify checks and review threads as forge facts, not reports.
-Require green checks at the head you review.
+Require the repository's required checks green at the head you review.
 Answer every review thread under the thread rule below.
-Use `dispatch results --issue <issue>` to check every `before_merge` check at all globally required heads.
+Apply `skill://legion-worker/references/findings.md#delivery-parts-and-independent-repairs` before applying issue gates.
+
+- A delivery head stays attributed and requires every issue `before_merge` check, except a qualifying staged part.
+  The completing head and acceptance require every required check at the completing head.
+  Missing or failed required evidence cannot justify a repair or part label.
+
+- A qualifying staged part stays attributed.
+  A part qualifies only when the architect recorded its designation and the completing pull request on the issue.
+  The approved Verification document must also require the part on `main` before final checks can run.
+  Require exact-head technical review, required repository checks and its own red-on-`main`, green-at-head tests.
+  Do not demand the issue's final checks at that part head.
+  Its review completes neither issue review nor acceptance.
+
+- An independent repair delivers none of the issue's requirements and must not be its delivery head.
+  Require its own defect proof, exact-head technical review and required repository checks.
+  Do not demand that issue's final checks at the repair head.
+  Its review completes neither issue review nor acceptance.
+
+When you review a delivery head that is not a qualifying staged part, read each issue `before_merge` check at that check's required delivery heads with `dispatch results --issue <issue>`.
+A check's required delivery heads are the heads Dispatch requires for that check, chosen across all repositories, or only in the check's `ci_repo` where it names one, except qualifying staged parts.
 Require passes from the implementer and from any tester who worked the change.
+Refuse approval unless each of those checks has a standing pass at every one of its required delivery heads.
+Name each check by its block id.
+Refuse approval of a qualifying staged part or an independent repair while any evidence its gate above requires is missing or failed.
 
 The command prints excluded results too.
 Passes at another commit, under older check words, or retracted passes do not count.
-A pass and a fail at one required head read not known until one is retracted.
+A pass and a fail at the same head read not known until one is retracted.
 
-A check carrying `ci_check` is CI's: `dispatch results` prints one derived CI result for it, and its `A pass stands:` line decides the check.
+A check carrying `ci_check` is CI's: `dispatch results` prints one derived CI result for it, and its `A pass stands:` line decides the check at its required delivery heads.
 That derived result stands for both roles.
+Where the `A pass stands:` line does not read yes, it names each head with no pass or not known by its commit and pull request.
+A qualifying staged part's head named there holds no approval of a delivery head, and every other head named there does.
 Until the named run concludes, wait for it by its name, and never poll it.
-Each result names a production-like surface, command or run id, observation, the commit it ran at, and a negative control. The gate is this issue's own checks at its globally required heads.
-A result a child records against one of them proves nothing here.
-A child carrying part of this issue's requirement proves it with its own check whose `serves` names that requirement. An issue with no Verification document, or with one that holds no `before_merge` check, is a gap you name in your review, never a review that asks for changes: say which of the two it is, and tell the architect, which writes the checks, while your own findings and the checks that do exist decide the review. Run the thermonuclear pair once at the head the round reviews, over the diff that round reads, when that diff touches runtime code, and name that diff in each agent's task: the branch's whole diff on your first review of the pull request, and on a later head only what the rule for a new head below has you review. Submit one review per round carrying every inline comment.
+Each result names a production-like surface, command or run id, observation, the commit it ran at, and a negative control.
+Apply the delivery, qualifying staged-part or independent-repair gates above.
+A result a child records against one of this issue's checks proves nothing here.
+A child carrying part of this issue's requirement proves it with its own check whose `serves` names that requirement. An issue with no Verification document, or with one that holds no `before_merge` check, is a gap you name in your review, never a review that asks for changes: say which of the two it is, and tell the architect, which writes the checks, while your own findings and the applicable checks above decide the review. Run the thermonuclear pair once at the head the round reviews, over the diff that round reads, when that diff touches runtime code, and name that diff in each agent's task: the branch's whole diff on your first review of the pull request, and on a later head only what the rule for a new head below has you review. Submit one review per round carrying every inline comment.
 
-Read the plan beside the spec. Where the plan records a departure from the spec's design, review the change against the plan's design; the issue's checks bind either way.
+Read the plan beside the spec. Where the plan records a departure from the spec's design, review the change against the plan's design; the applicable checks above bind either way.
 
 For each changed exported symbol, ask the `codegraph` tool for its blast radius, and grep only for what it does not answer: `write` to `xd://codegraph` the content `{"action":"impact","symbol":"<name>"}`, and the same with `"action":"callers"`.
 
@@ -29,7 +54,7 @@ A PR that adds a refusal, makes a field required, removes or renames a field, or
 
 At a plan gate: a plan step that declines, skips or defers input must say where the input goes and who sees it; a step that does not is a blocking finding.
 
-When you re-review after a corrective push, answer every thread you opened, and every thread a bot opened that is none of Legion's role Apps, with one reply in your own words: the commit that fixed it, why it is not a defect, or what still stands. A bot's finding you cannot accept becomes your own: say what stands and request changes. Approve once each of those threads carries your answer and no finding stands, read in `gh api graphql` — quote those answers in the approval. The pull request's author resolves its threads: tell the implementer which of the threads you answered you accepted, by id, never one you have not read, and it resolves exactly those; your approval never waits on a resolution, and when you disagree with one, reply and unresolve it.
+When you re-review after a corrective push, answer every thread you opened, and every thread a bot opened that is none of Legion's role Apps, with one reply in your own words: the commit that fixed it, why it is not a defect, or what still stands. A bot's finding you cannot accept becomes your own: say what stands and request changes. Apply the delivery, qualifying staged-part or independent-repair gates above before approval. Approve once each of those threads carries your answer and no finding stands, read in `gh api graphql` — quote those answers in the approval. The pull request's author resolves its threads: tell the implementer which of the threads you answered you accepted, by id, never one you have not read, and it resolves exactly those; your approval never waits on a resolution, and when you disagree with one, reply and unresolve it.
 
 A bot's Minor label is not a gate: you judge each bot finding yourself, never by its label. A finding that changes behaviour, hides an error, or breaks a gate requests changes. So does a clear fix in a file this pull request touches, whatever the bot calls it. A finding that is not a defect is answered as not a defect.
 

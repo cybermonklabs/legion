@@ -1,93 +1,144 @@
 # A finding outside your issue
 
-Read it when you find a problem your issue does not cover (a defect in another component, repository or tool, a gap in Legion itself), when another agent needs an action, or when a production check look fails.
-It holds for every Legion role and its subagents, and replaces the filing step of `skill://dispatch-first`.
-A child's own architect opens no ask itself: it sends the finding to the architect above it, and the root's architect opens the ask.
+Read this for problems outside your issue, actions another agent needs, or a failed production check look.
+Every Legion role and subagent uses it instead of `skill://dispatch-first`'s filing step.
+A child's architect sends findings to the architect above it.
+The root architect opens that ask.
 
-## Fix it yourself, else write to the controller, and ask only for a decision
+## Fix, report or ask
 
-A finding outside your issue never becomes a `dispatch issue` you file.
+File no `dispatch issue` for a finding outside your issue.
 Take the first step that fits:
 
-1. **Fix it yourself.**
-   A defect that stops your work, and a defect with a clear fix, are your tree's to fix, in any repository your credentials reach, in a separate pull request of your tree, from the default branch.
-   The implementer makes the fix, and a tester or a reviewer sends it to the implementer with its evidence (a tester with its red test, the reviewer in its review).
-   Say so in the PR body.
-   A phase worker whose issue cannot carry the fix sends it to the architect that owns its issue with `envoy_publish`;
-   that architect puts it in its own pull request from the default branch or files a child.
-   If your fix touches files that another tree's open pull request changes, tell that tree's architect in a comment on the issue of that pull request, which mentions its role (`--mention 'role:legion-<its project>-<its root's key, lower case>-architect'`), names your pull request and says that you make the fix, and go on: do not wait for an answer.
+1. Fix blocking defects or defects with clear fixes wherever your credentials reach.
+   The implementer makes your tree's separate pull request from the default branch.
+   The tester or reviewer sends the implementer its red test or review.
+   State the purpose in the PR body.
+   Follow [Delivery, parts and independent repairs](#delivery-parts-and-independent-repairs) before attributing or reviewing it.
+   If a phase worker's issue cannot carry the fix, notify its owning architect with `envoy_publish`.
+   That architect makes its own pull request from the default branch or files a child.
+   If another tree's open pull request touches those files, comment on its issue that you make the fix.
+   Mention its architect (`--mention 'role:legion-<its project>-<its root's key, lower case>-architect'`).
+   Name your pull request.
+   Do not wait for an answer.
 
-2. **Write to the controller.**
-   A defect in a repository your token does not reach goes to the controller of the project that repository maps to, or of your own project when Dispatch maps it to none, which files it.
-   After the merge, the tester writes each clear defect a production check finds to that controller.
-   How: [Write by a mention](#write-by-a-mention).
+2. Report defects outside your token's access to the controller of the repository's project.
+   Use your project's controller when Dispatch maps the repository to no project.
+   That controller files them.
+   After merge, the tester reports each clear defect a production check finds to that controller.
+   Follow [Write by a mention](#write-by-a-mention).
 
-3. **Ask.**
-   A defect goes to a person only when it needs a person's decision, a deploy window or work much larger than your own.
-   So does a finding that needs a person's authority, taste or risk appetite (whether it is wanted, which design, a change of scope, cost or risk).
-   It is a `dispatch ask`, with one recommendation where its options are real choices (*What the ask says*).
-   An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods.
-   It takes no ask.
+3. Use `dispatch ask` only for a person's decision, a deploy window or work much larger than your own.
+   This includes whether work is wanted, and authority, taste, risk appetite, scope, cost and design decisions.
+   Follow [What the ask says](#what-the-ask-says).
+   A Legion or tool upgrade needs no ask or window from a person, even when it restarts or replaces a daemon, running sessions or pods.
 
-A human-only to-do, such as a deploy that only a person may make, is a `dispatch ask` too.
+A human-only action, such as a deploy only a person may make, also needs a `dispatch ask`.
 
-A problem inside your issue is fixed in your change.
-A phase worker's problem inside its tree but outside its issue goes to the architect its `Legion addressing` line names.
-A fault of Legion's own machinery that holds your phase is a finding too, never a request to another session to act on your agent or your session;
-tell the owning architect too where a stop rule says so.
+Fix problems inside your issue in your change.
+Send a phase worker's other problems in its tree to the architect its `Legion addressing` line names.
+Treat Legion machinery that holds your phase as a finding, not an agent or session action request.
+Tell the owning architect too where a stop rule requires it.
 
 Search first (`skill://dispatch-first`).
-An open issue that tracks the problem gets your evidence, or what you fixed, as a comment.
-It is no reason to wait: wait only when it is claimed, it is `in_progress`, and its holder said on Envoy that it works on it now.
-Then tell that holder what you need and by when, and fix it yourself once that time has passed.
-An open ask about it (`dispatch open-asks --project <PROJECT>`) gets your evidence as a reply (`dispatch comment --issue <the ask's issue> --reply-to-ask '<ask id>' --body-file -`); open no second one.
+Comment your evidence or fix on an open issue that tracks the problem.
+Wait only when it is claimed, `in_progress`, and its holder said on Envoy it works on it now.
+Tell that holder what you need and by when.
+Fix it yourself after that time.
+Reply to an open ask about it (`dispatch open-asks --project <PROJECT>`) with your evidence:
+`dispatch comment --issue <the ask's issue> --reply-to-ask '<ask id>' --body-file -`.
+Open no second ask.
+
+## Delivery, parts and independent repairs
+
+1. Keep every pull request that delivers an issue requirement attributed to that issue.
+   Gate each delivery head on every required `before_merge` check, except qualifying parts in step 2.
+   Gate the completing head and acceptance on every required check at that head.
+   Missing or failed evidence cannot remove delivery gates through a repair or part label.
+
+2. Have the architect record each staged part and the completing pull request on the issue.
+   Keep parts attributed.
+   Apply part gates only if approved Verification requires the part on `main` before final issue checks can run.
+   Require a clean exact-head technical review and green required repository checks.
+   Require its own tests red on `main` and green at its head.
+   Do not demand final issue checks at the part head.
+   Part review completes neither issue review nor acceptance.
+
+3. Require an independent repair to deliver none of the issue's requirements.
+   Require its own defect proof, clean exact-head technical review and green required repository checks.
+   Do not count it as that issue's delivery head.
+   Do not demand that issue's final checks at the repair head.
+   Its review completes neither issue review nor acceptance.
+
+4. When the issue's repository adds automatic `Dispatch:` trailers, use a separate jj repository for the repair.
+   Another workspace shares that scope.
+   Keep `Omp-Session:` and `Legion-Role:` trailers.
+   Disable no attribution or safety system.
+
+5. Exclude the issue the repair was found in, `<KEY>`, from the repair's five attribution sources:
+   - `<KEY>`'s structured external link to the pull request.
+   - A GitHub issue `<KEY>` links and the PR body cites, including bare `#<number>` citations.
+   - `<KEY>` in the branch name.
+   - `<KEY>` in the PR title or body, including `Dispatch:` trailers.
+   - `<KEY>` in any commit message, including a `Dispatch:` trailer.
+
+6. The repair's implementer records its URL, exact head, proof and review in an ordinary issue or task comment.
+   Add no structured external link.
+   After Dispatch reads the repair, that implementer runs `dispatch results --issue <KEY>`.
+   It confirms the repair is absent from that issue's heads.
+   Record no check pass on repair code that lacks the work the check proves.
 
 ## Write by a mention
 
-Write on Dispatch: a comment that mentions a role.
-Dispatch delivers the mention and retries it, so check no liveness first.
-The controller forwards no message from one agent to another.
-Mention the controller of the project the repository maps to on that project's report issue, or, where a rule sends the defect to another tree, that tree's root architect on its issue.
-The steps, the comment's form and what to do with each reply the controller writes are in `skill://legion-worker/references/findings-steps.md#write-by-a-mention`: read them before you write.
+Write a Dispatch comment that mentions a role.
+Dispatch delivers the mention and retries it.
+Check no liveness first.
+The controller forwards no message between agents.
+Mention the repository's project controller on that project's report issue.
+For a defect routed to another tree, mention its root architect on that tree's issue.
+Read the steps, comment form and reply actions in `skill://legion-worker/references/findings-steps.md#write-by-a-mention` before writing.
 
 ## Another agent that needs an action
 
-The actions on an agent (stop, retry, suspend, resume the agent, compact, and start it in a fresh session) are the project's controller's alone:
-neither you nor your architect can take one.
-When another agent needs one, ask the controller with a `dispatch comment` on that agent's issue, `<KEY>`, that mentions the controller's role.
-Read its form in `skill://legion-worker/references/findings-steps.md#another-agent-that-needs-an-action` before you write the comment.
-Send the controller no `envoy_publish` for it: Dispatch delivers the mention and retries it.
-The controller replies under your comment with what it ran, or why it ran nothing; wait for nothing.
+Only the project's controller stops, retries, suspends, resumes, compacts or starts an agent in a fresh session.
+Ask through a `dispatch comment` on that agent's issue, `<KEY>`, mentioning the controller's role.
+Read the form in `skill://legion-worker/references/findings-steps.md#another-agent-that-needs-an-action` before writing.
+Send no `envoy_publish` for it.
+The controller replies there with what it ran or why it ran nothing.
+Wait for nothing.
 
 ## What the ask says
 
-The question stands alone in at most 2,000 characters, the `Ref:` line `--ref` appends included.
-Its first line is `Finding from <your role token>`.
-Then the concrete case: what went wrong, where and to whom (`dispatch://<KEY>`, the machine, file, command or session, the numbers);
-where the fix belongs, saying plainly when it is not Legion's;
-the decision a person must make, each option's effect, and your recommendation with its reason where the options are real choices (`skill://dispatch/SKILL.md#asks-and-ask-blocks`).
-Offer only the real choices.
-Evidence the decision does not need goes in a comment posted first and cited by `--ref`:
+Write a self-contained question within 2,000 characters, including the `Ref:` line that `--ref` appends.
+Start with `Finding from <your role token>`.
+State the case: what failed, where, to whom and the numbers (`dispatch://<KEY>`, machine, file, command or session).
+State where the fix belongs, including when it is not Legion's.
+State the person's decision and each option's effect.
+For real choices, give one recommendation with its reason.
+Follow `skill://dispatch/SKILL.md#asks-and-ask-blocks`.
+Offer only real choices.
+Put other evidence in a comment first.
+Cite that comment with `--ref`:
 
 ```bash
 dispatch comment --issue '<ASK KEY>' --body-file - <<'EOF'
 <the evidence: commands, output with its time, file:line, links>
 EOF
-# Keep `File it for Legion` only when both role GitHub Apps are installed on the repository where the fix belongs.
+# Offer `File it for Legion` only when both role GitHub Apps are installed where the fix belongs.
 dispatch ask --issue '<ASK KEY>' --ref 'dispatch://<ASK KEY>/comment/<id>' --question-file - \
   --option 'File an issue: <what it would track, and who would work it>' \
   --option 'File it for Legion: Legion works it once it is filed' \
   --option 'Do not file: <what stays as it is, and what that costs>' <<'EOF'
 Finding from <your role token>
-<what went wrong, where and to whom, with dispatch://<KEY> and the numbers; where the fix belongs; what each option does to whom; where the options are real choices, your recommendation and why>
+<the case, fix location, decision, options and recommendation described above>
 EOF
 ```
 
 ## Tell the controller about the ask
 
-The answer reaches only the ask's followers.
-Once the ask is open, `envoy_publish` `dispatch://<ASK KEY>/ask/<id>` to the controller topic with `expects_reply: false`;
-the controller files what the answer asks for, and you file nothing.
-When the listener only kept that publish, do nothing more: the controller's catch-up finds it.
-An ask on your own issue holds its acceptance.
-A production check look names the comment or the ask in its result and summary.
+Only the ask's followers receive its answer.
+`envoy_publish` the open ask (`dispatch://<ASK KEY>/ask/<id>`) to the controller topic with `expects_reply: false`.
+Only the controller files what the answer requests.
+If the listener only keeps the publish, leave it for the controller's catch-up.
+An ask on your own issue holds acceptance.
+Name the comment or ask in the production check look's result and summary.
