@@ -334,10 +334,12 @@ func (s *DecisionStep) probe(ctx context.Context) (decisionStepWork, error) {
 // no run cures, so it fails neither phase 1 nor the boot, and phase 1 owes nothing for it
 // (graphcensus.AsksOwed): it is logged for a person, and the project census names the row.
 //
-// A pass an error stopped still reports the rows its committed batches stated, and those stay,
-// but it counted no rows left: it answers neither Complete nor a Remaining above zero, where a
-// pass that counted is Complete exactly when it left none (graphcensus.BackfillAsks). So its line
-// names no remaining, rather than a zero no count gave, and the error it answers says why.
+// Any other error stops phase 1 where it stands, and every batch committed before it stays.
+// Where it stops the asks pass or the follower pass, graphcensus.BackfillAsks still answers that
+// pass with the rows its committed batches stated, but the pass counted no rows left: it is not
+// Complete, and its Remaining is a zero no count gave (graphcensus.KindBackfill). So its line
+// names no remaining, and the error the step answers says why. Where it stops an object kind,
+// BackfillAsks answers neither that kind nor any pass after it, so no line names them.
 // kept for one release: decisions-step
 func (s *DecisionStep) backfill(ctx context.Context) error {
 	done, err := graphcensus.BackfillAsks(ctx, s.database)

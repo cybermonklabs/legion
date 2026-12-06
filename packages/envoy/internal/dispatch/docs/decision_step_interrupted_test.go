@@ -87,8 +87,8 @@ func TestAnInterruptedAsksPassReportsWhatItCommittedAndNoUncountedRemaining(t *t
 	if after, left := countAskMarks(t, database); after != interruptedAsks || left != 0 {
 		t.Fatalf("%d asks name their node and %d name none after the second boot, want all %d marked", after, left, interruptedAsks)
 	}
-	if owed, err := graphcensus.AsksOwed(ctx, database); err != nil || owed {
-		t.Fatalf("phase 1 owes a row %t (%v) after the second boot, want nothing owed", owed, err)
+	if stillOwed, err := graphcensus.AsksOwed(ctx, database); err != nil || stillOwed {
+		t.Fatalf("phase 1 owes a row %t (%v) after the second boot, want nothing owed", stillOwed, err)
 	}
 	line = asksPassLine(t, finished)
 	if rows, ok := line["rows"]; !ok || rows.Int64() != owed {

@@ -88,16 +88,12 @@ var askRowsLock = `
 // ask.opened and the highest of the three types that write an answer state. Its rows are one probe
 // of events_ask_payload_id (migration 0030) by the ask, and the read names that index's own type
 // list, ask.edited included, as every read of it does (events' openedEventTypes): a list of the
-// three alone also implies the predicate of events_issue_ask_turns, which on the seeded
-// database's statistics the planner ANDed in, read whole, for each ask. The aggregate holds no
-// order and no limit, and its FILTERs leave it no min/max shortcut, so no plan of it reads events
-// in id order. As it stood, two subqueries ordered by id with a limit, it could: the planner holds
-// no statistics of payload->>'id' for a partial index and takes 0.5% of each type's events to
-// match it, so on a large enough log it priced a walk of events_pkey to the ask's first match
-// below that probe, and the asks' events stand late in the log. Over a seeded copy of 427,625
-// events, the last 27,625 of them the asks', each ask of a batch read 413,122 events for its
-// ask.opened and 13,183 for its answer, 12.5 s for a batch of 200, against one probe an ask and
-// 2.5 ms for the batch (TestTheAskBatchReadsEachAsksEventsByOneProbe).
+// three alone also implies the predicate of events_issue_ask_turns, which the planner can then
+// AND in, read whole, for each ask. The aggregate holds no order and no limit, and its FILTERs
+// prevent the min/max shortcut based on event id ordering. Without expression statistics, the
+// planner's 0.5% fallback can make an ordered walk of events_pkey to the ask's first match look
+// cheaper than the probe, even when an ask's events stand late in the log
+// (TestTheAskBatchReadsEachAsksEventsByOneProbe).
 var askRowsRead = `
 	select owed.id::text, owed.author, owed.created_at, owed.state, owed.answer, owed.resolution,
 	       owed.anchor_address, owed.owner_address, owed.document_address,
@@ -451,10 +447,12 @@ type AsksBackfill struct {
 // another project (graphstore.ErrProjectMoved) is one no run cures, so it holds back neither the
 // rest of that pass nor the asks passes after it, as backfillAt runs them past it: the run answers
 // every such row in Moved, after all of them, and no error. Any other error stops it where it
-// stands, and every batch committed before it stays. An asks pass it stops is still answered,
-// with the rows, nodes and tuples of its committed batches, but it counted nothing left, so it is
-// neither Complete nor holds a Remaining above zero; every pass that ends counts, and is Complete
-// exactly when its Remaining is zero.
+// stands, and every batch committed before it stays. Where it stops the asks pass or the follower
+// pass, that pass is still answered, with the rows, nodes and tuples of its committed batches, but
+// it counted nothing left: it is not Complete, and its Remaining is a zero no count gave
+// (KindBackfill). Where it stops an object kind, neither that kind nor any pass after it is
+// answered (backfillObjectNodes). Every pass that ends counts, and is Complete exactly when its
+// Remaining is zero.
 //
 // kept for one release: decisions-step
 func BackfillAsks(ctx context.Context, database *store.Store) (AsksBackfill, error) {
