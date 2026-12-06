@@ -3,7 +3,7 @@
  *  without it: through the controls it holds, or through the keys of the row it is in.
  *
  *  Firefox makes a box that scrolls a Tab stop of its own, whether or not it holds controls
- *  (`e2e/playwright.config.ts`, the clause above the `firefox` project), so a reader on the
+ *  (`e2e/README.md`, "The Playwright configuration", the paragraph of `firefox`), so a reader on the
  *  keyboard lands on it, and a box with no role and no name is a stop nothing names. The first
  *  row finds every such box on each page of the review corpus by its computed style, at a desktop
  *  and a phone width, rather than by a list of sites, and on three pages of an issue it seeds
@@ -17,7 +17,10 @@
  *  carries `@firefox`, and runs in `chromium` too, which makes a stop only of a box that holds no
  *  focusable control and whose content runs past it: the sweep reads styles, which no engine
  *  changes, and a walk there meets a subset of the stops Firefox makes. `e2e/scroll-box-stops.ts`
- *  holds the readers. */
+ *  holds the readers.
+ *
+ *  @stack real the rows seed an issue's comment, spec note, ask and handoff through the server and
+ *  read the pages it serves, the review corpus among them. */
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   answerAsk,
@@ -55,7 +58,7 @@ import { expect, type Page, test } from "./test";
 import { withAlice } from "./users";
 
 /** The widths the sweep reads each page at: the review's desktop, and a phone, below the 768 px
- *  from which the shell draws its sidebar (`packages/dispatch/README.md`, "Projects"). */
+ *  from which the shell draws its sidebar (`e2e/README.md`, "Projects"). */
 const SWEEP_SIZES = [
   { height: 800, width: 1280 },
   { height: 844, width: 390 },

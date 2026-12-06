@@ -2,7 +2,7 @@
  *
  *  Firefox makes a box that scrolls a Tab stop of its own, whether or not it holds controls;
  *  Chromium does so only for one that holds no focusable control and whose content runs past it
- *  (`e2e/playwright.config.ts`, the clause above the `firefox` project). So every such box must
+ *  (`e2e/README.md`, "The Playwright configuration", the paragraph of `firefox`). So every such box must
  *  have a fitting role and an accessible name, or be kept from taking the focus
  *  (`tabindex="-1"`) where its content is reachable without it: through the controls it holds, or
  *  through the keys of a tree that brings the focus back to it. A box with no control that runs
