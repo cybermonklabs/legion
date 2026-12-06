@@ -8,7 +8,7 @@
 //   - NATS: the real nats-server, with the grants production renders, as its own user for each
 //     process (rig_nats_live_test.go).
 //   - Envoy: the listener release production pins (testenvoy.PinnedBinary), built from that
-//     commit, with production's 5-minute session age and its own NATS user, which every pane and
+//     commit, with production's 2-hour session age and its own NATS user, which every pane and
 //     the daemon reach through a front (rigFront, rig_runtime_live_test.go). A run that leaves it
 //     out (rigLeaveOutEnv) starts none and points the front at a socket that never answers, so a
 //     proof's steps read what a missing listener does to them.
@@ -78,10 +78,10 @@ const (
 	// rigModelProvider is the provider name the run's models.yml gives the model, the stand-in's
 	// or the gateway's.
 	rigModelProvider = "rig-model"
-	// rigSessionAge is the session bucket's age production's listener runs with:
-	// session.BucketMaxAge at testenvoy.PinnedRevision, which the deployment repository sets
-	// nothing over.
-	rigSessionAge = 5 * time.Minute
+	// rigSessionAge is the session bucket's age production's listener runs with: the
+	// ENVOY_SESSION_MAX_AGE the deployment repository sets on it, which is also
+	// session.BucketMaxAge at testenvoy.PinnedRevision.
+	rigSessionAge = 2 * time.Hour
 )
 
 // rigLeaveOutEnv names a part a run leaves out, which a negative control of a proof sets:
