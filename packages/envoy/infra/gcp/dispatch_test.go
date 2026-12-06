@@ -424,7 +424,7 @@ func TestDispatchAppIdTakesTheLargestIdDispatchReads(t *testing.T) {
 	args.AppId = "9223372036854775807"
 	m, err := runDispatch(t, args, true)
 	require.NoError(t, err)
-	require.Equal(t, "9223372036854775807", containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch"))["DISPATCH_APP_ID"])
+	require.Equal(t, "9223372036854775807", appEnv(t, m)["DISPATCH_APP_ID"])
 }
 
 func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
