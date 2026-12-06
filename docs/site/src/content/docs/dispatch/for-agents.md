@@ -36,8 +36,9 @@ passes with no warning.
 `dispatch proxy --dry-run` checks the proxy's arguments and its environment instead. It prints the
 Dispatch server, the session and the socket that the proxy would use, and starts nothing.
 `dispatch login` takes no `--dry-run`.
-The `dispatch` skill in this repository, `skills/dispatch/SKILL.md`, teaches the workflow. The
-[command reference](/legion/dispatch/reference/tools/) lists every command's flags.
+The `using-dispatch` skill, `skills/using-dispatch/SKILL.md`, explains work records and delivery answers.
+The `asking-well` skill, `skills/asking-well/SKILL.md`, covers questions for a person.
+The [command reference](/legion/dispatch/reference/tools/) lists every command's flags.
 
 Dispatch is a record for the people who decide, not a log of the agent's work. Progress belongs in
 the agent's own transcript and its pull request. Anything a person must read, answer, or approve

@@ -411,20 +411,9 @@ type PodUpdateOpen struct {
 // each commit and each file the role did not push, the pod's test database and its caches. A
 // named service is in no activity report, so it holds nothing and goes with the pod.
 //
-// So the text gives five steps, in this order (dispatch://INFRA-4203 R2): push, let each subagent
-// and each background job the role started finish or stop it and push what it made, put a scratch
-// file needed as evidence on Dispatch, answer, and end the turn. The push comes first, so a job
-// that outlives endsAt never keeps a role from pushing its own commits. The answer comes after the
-// work, so a role that follows the steps answers with nothing of its own running. A role whose
-// work finishes after its answer pushes what that work made and answers again with the same
-// round, which podUpdateSignalled records in place of the first answer. The text goes to role, and
-// the reviewer pushes only what its role text lets it push, so its step 1 says that and its text
-// asks no commit or push of what its work made (pushLimitedByRoleText).
-//
-// The step to answer is the one step a role can be unable to do: the op list its `legion` tool
-// holds is a closed enum compiled into its plugin, and a plugin below PodUpdateContract has no
-// ready_for_update in it. Such a role is told to do the first three steps all the same, because
-// its round ends at endsAt whatever it does.
+// Push precedes waiting for background work so an overdue job cannot prevent preservation.
+// Reviewers push only what their role text lets them push (pushLimitedByRoleText).
+// Plugins older than PodUpdateContract cannot answer ready_for_update, but must still preserve work.
 //
 // Only the role's own push keeps its work: the daemon saves nothing of the disk before the pod
 // goes, so the text says that work not pushed before the pod goes is lost. The daemon reads the
@@ -484,7 +473,7 @@ This message can arrive while you are in a turn. Do these five steps, in this or
 
 %[5]s
 2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s.%[6]s
-3. If you need a scratch file as evidence, put it on Dispatch.
+3. Keep evidence files on this issue's branch or in the deployment's storage. Link them from Dispatch.
 4. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[1]s".
 5. End your turn.
 

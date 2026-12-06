@@ -73,12 +73,9 @@ test("every relative link resolves to a file inside the staged partition", () =>
 // This plugin's skills reach every session with Dispatch, including one with no other plugin
 // installed (the Envoy entry injects dispatch-first into each request), so a task agent they
 // dispatch must come with this plugin (`agents/`, which ships none today) or with Oh My Pi itself
-// (what `omp agents unpack` writes, read off the pinned binary rather than listed here). A
-// `skill://legion-*` mention in these skills is held to no such partition, on purpose: each is a
-// sentence conditioned on a Legion role (skills/dispatch-writing-specs/SKILL.md,
-// skills/dispatch-first/SKILL.md), inert
-// for a person and right for a pane with both plugins, and `brokenSkillLinks` above resolves a
-// `skill://<name>/<path>` link against the repository's skills/ for the same reason.
+// (what `omp agents unpack` writes, read off the pinned binary rather than listed here).
+// Legacy skills can refer to Legion-only skills because their callers install both plugins.
+// Cross-plugin file links resolve against the repository's skills directory.
 test.skipIf(omp === undefined && !onActions)(
   "every task agent the staged skills dispatch is one this plugin ships or Oh My Pi bundles",
   async () => {

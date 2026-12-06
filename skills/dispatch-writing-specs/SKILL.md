@@ -1,13 +1,16 @@
 ---
 name: dispatch-writing-specs
-description: "Use when you write or change a spec, ask, comment or message a person reads, in a session with Dispatch. It replaces superpowers' brainstorming there."
+description: "Use when writing or changing a spec or its implementation plan in a session with Dispatch."
 ---
 
 # Writing specs
 
 ## The conversation
 
-Reach shared understanding at the least cost of the person's time. A spec is a conversation, not a document you write and then ask about. A Legion phase worker writes none (`skill://legion-worker`).
+Reach shared understanding at the least cost of the person's time.
+Use this skill for the Dispatch document.
+It complements brainstorming, which develops the design.
+A role's own guidance supplies its approval gate and planning responsibilities.
 
 1. Read the issue, the code and what the person wrote.
 2. Send what you found and the questions it leaves open, a few at a time, before the spec states a design.
@@ -32,23 +35,18 @@ Part | Content
 
 ## Rules for the text
 
-For each spec, ask, comment and message:
+For the spec:
 
 - Write in `skill://asd-ste100`'s strict mode.
 - Write about the current design, never the person or how people reached it, and never quote or upload their words.
 - Link each source where the person wrote it. With no link, state the design.
-- Treat a person's stated preference or past answer as evidence of their taste, never as a decision that settles the question. A commit attributed to a person is not their decision.
+- Treat a stated preference as evidence of taste. Follow a recorded decision while its underlying facts remain unchanged.
 - In a spec, cite code by file and symbol, never a line number.
 - Keep only text a reader needs to understand, decide, build or check, and say what each issue you name does for them (`skill://plain-words`).
-- In an ask, ask block, comment or message, name a requirement or check by what it is, never its number.
 
 ## Questions
 
-- Name the concrete case and its numbers, then the choice in those terms, never "Which option?".
-- A choice inside what the person asked for, one their messages favour, routine cleanup, sequencing, naming, a choice between equivalent options, and a fix you can make are yours.
-- Ask with an [ask block](skill://dispatch/SKILL.md#asks-and-ask-blocks), by that section's rules, short and self-contained: a person answers it with no other reading.
-- Measure each claim the ask rests on, its premise and each option's precondition. A claim you cannot measure stays out of the ask until it is measured. Call an option unavailable only where a precondition demonstrably fails. No unmeasured number goes in a premise.
-- Before you pass a question on as one only an attended or privileged act answers, try the source that answers it, then the other records holding it. Keep a privileged read for what only the live system knows.
+Read `skill://asking-well` before asking a person.
 
 ## Each version
 

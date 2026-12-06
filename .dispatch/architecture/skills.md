@@ -8,6 +8,12 @@ The daemon's embedded role workflow lives in `packages/daemon/internal/prompts/`
 Repository-specific procedures live in `.legion/roles/` and the guides those files name.
 The root and package `ARCHITECTURE.md` files hold design guidance and link these component notes.
 
+`dispatch-first` is the shared injected routing text.
+`using-dispatch` explains work records and delivery answers, while `asking-well` covers questions for a person.
+`dispatch-writing-specs` covers specs and plans, and `plain-words` covers all text a person reads.
+Both Envoy plugins ship these skills.
+The legacy `dispatch`, `outside-message` and `approval-review` skills remain available until their callers are removed.
+
 The architect and the planner give each plan task that they write an estimate, as the block's `size`.
 The estimate is the task's expected working time, in minutes or hours.
 `legion-architect/references/plan.md` states this rule, and so do the two roles' prompts under `packages/daemon/internal/prompts/`.

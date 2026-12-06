@@ -91,16 +91,17 @@ stage=$work/stage
 staged=$stage/packages/$package
 mkdir -p "$staged"
 shopt -s nullglob dotglob
+# Explicit destinations avoid the trailing-slash directory form that sandbox filesystems can reject.
 for path in "$root"/*; do
-  [ "${path##*/}" = packages ] || ln -s "$path" "$stage/"
+  [ "${path##*/}" = packages ] || ln -s "$path" "$stage/${path##*/}"
 done
 for path in "$root"/packages/*; do
-  [ "${path##*/}" = "$package" ] || ln -s "$path" "$stage/packages/"
+  [ "${path##*/}" = "$package" ] || ln -s "$path" "$stage/packages/${path##*/}"
 done
 for path in "$src"/*; do
   case "${path##*/}" in
   dist) ;;
-  node_modules) ln -s "$path" "$staged/" ;;
+  node_modules) ln -s "$path" "$staged/node_modules" ;;
   *) cp -a "$path" "$staged/" ;;
   esac
 done

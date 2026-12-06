@@ -1144,23 +1144,16 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	return resolved, nil
 }
 
-// destinations collects an event's destinations, each subject once: a subject an earlier route
-// already reaches is not added again, and neither is one a fallback row owns
-// (mentionDeliveries.held), which the fallback pass publishes or settles (publishFallbackCopies).
-// comment is the new comment whose mention attempts a settle or a hold of one of its copies writes
-// through, and delivered the destinations the event reached, or NATS refused for good, before
-// this read (batchEvent.delivered). mentions is what the event's mentions did (a new comment's
-// alone), and mentionPending whether a session's copy was held back for a mention still being
-// sent (leftTo). failed holds the settles and the holds of held-back copies that failed, which
-// end no list: each backs the event off once the destinations the list does name are sent (err).
+// destinations separates selection from mention effects, so a write answer cannot settle an
+// attempt or keep a fallback copy. Each subject is selected once, excluding copies already
+// owned by the fallback pass.
 type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
-	comment        mentionComment
+	actions        []mentionAction
 	delivered      map[string]struct{}
 	mentions       mentionDeliveries
 	mentionPending bool
-	failed         []error
 }
 
 func (d *destinations) add(subject, label, id string) {
@@ -1254,16 +1247,6 @@ func (d *destinations) addSessions(sessionIDs []string, label string) {
 	}
 }
 
-// err joins cause, the lookup or the route failure that ended the list, with the settles and the
-// holds of held-back copies that failed (destinations.failed): each of those backs the event off
-// once the destinations the list names are sent, and holds none of them back.
-func (d *destinations) err(cause error) error {
-	if len(d.failed) == 0 {
-		return cause
-	}
-	return errors.Join(append([]error{cause}, d.failed...)...)
-}
-
 // eventDestinations lists item's destinations in the order they are sent and recorded: its owner's
 // topic (item.item.Topic), then - for an event that notifies and is not a targeted message - its
 // owner's route, its claimant route, its primary document's sessions and its author routes, then
@@ -1279,18 +1262,62 @@ func (d *destinations) err(cause error) error {
 // which backs the event off once they are sent. So a recipient read the batch has no answer for
 // (unansweredRecipients) still lets the owner topic, the route and the claimant go first. A settle
 // or a hold of a held-back copy that failed ends no list and is returned with the whole of it
-// (destinations.err).
+// (eventDestinations).
 //
 // ctx and deps are what such a settle or hold runs on (mentionComment): the batch's context and
 // its store. A pass over a lookup that answers nothing (wanted) reads no attempt, so it makes
 // neither.
 func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lookup) (*destinations, error) {
+	var failed []mentionAction
+	var failures []error
+	for {
+		selected, err := selectEventDestinations(item, look)
+		performed := false
+		comment := mentionComment{ctx: ctx, deps: deps, event: item.event, id: payloadString(item.event.Payload, "id")}
+		for _, action := range selected.actions {
+			repeated := false
+			for _, prior := range failed {
+				repeated = repeated || action.same(prior)
+			}
+			if repeated {
+				continue
+			}
+			performed = true
+			if action.state == mentionAbandoned {
+				settled, settleErr := comment.settleAbandoned(action.outcomes.kind, action.key)
+				if settleErr != nil {
+					action.outcomes.states[action.key] = mentionSending
+					failures, failed = append(failures, settleErr), append(failed, action)
+					continue
+				}
+				action.outcomes.states[action.key] = settled
+			} else {
+				if holdErr := comment.holdFallbackCopy(action.outcomes.kind, action.key, action.destination); holdErr != nil {
+					failures, failed = append(failures, holdErr), append(failed, action)
+					continue
+				}
+				selected.mentions.held[action.destination] = struct{}{}
+			}
+		}
+		if !performed {
+			if len(failures) == 0 {
+				return selected, err
+			}
+			return selected, errors.Join(err, errors.Join(failures...))
+		}
+		// A sender may have claimed the attempt while settlement waited on its owner.
+		// Select again from the state the transaction actually committed.
+	}
+}
+
+// selectEventDestinations reads routing and attempt state without settling attempts or keeping
+// fallback copies. The publisher executes actions and selects again. Write answers do neither.
+func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
 	var err error
 	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")
-		d.comment = mentionComment{ctx: ctx, deps: deps, event: event, id: commentID}
 		if d.mentions, err = look.mentionDeliveries(commentID); err != nil {
 			return d, err
 		}
@@ -1303,23 +1330,23 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 	if event.Notify && !targeted {
 		if !suppressesCurrentRoute(event.Payload, routing.route, d) {
 			if err := addRoute(d, routing.route); err != nil {
-				return d, d.err(err)
+				return d, err
 			}
 		}
 		addClaimantRoute(event, routing.claimant, d)
 		if err := addPrimaryDocumentAuthors(event, routing, look, d); err != nil {
-			return d, d.err(err)
+			return d, err
 		}
 		if err := addAuthorRoutes(event, routing, look, d); err != nil {
-			return d, d.err(err)
+			return d, err
 		}
 	}
 	if err := addFollowerRoutes(event, look, d); err != nil {
-		return d, d.err(err)
+		return d, err
 	}
 	addAnswerParties(event, d)
 	addPreviousClaimant(event, d)
-	return d, d.err(nil)
+	return d, nil
 }
 
 // addRoute adds the owner's route: a session route is the session's own subject, and a role route

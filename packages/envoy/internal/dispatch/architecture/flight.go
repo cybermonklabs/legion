@@ -96,6 +96,9 @@ type syncFlight struct {
 	// moved in between. A retry round stamps it again.
 	headAt time.Time
 	source model.ArchitectureSource
+	// eventID is assigned only after the accepted attempt commits and publishes its event.
+	// Shared waiters observe this identity, never the starter's response collector.
+	eventID int64
 	// err is the error the flight ended with, which every caller it answers
 	// takes beside its source.
 	err error
@@ -265,13 +268,13 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		// over notes.MaxFileSize, notes.Parse, the projection) is no GitHub read: last_error
 		// records it, and the attempt does not.
 		githubreads.NoteFailure(ctx, importErr)
-		return i.failed(ctx, parent, source, importErr)
+		return i.failed(ctx, parent, source, importErr, flight)
 	}
 	flight.headAt = time.Now()
 	commit, importErr := i.github.Ref(ctx, token, owner, name, source.Branch)
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
-		return i.failed(ctx, parent, source, importErr)
+		return i.failed(ctx, parent, source, importErr, flight)
 	}
 	if source.LastError == nil && source.LastCommit != nil && *source.LastCommit == commit {
 		return i.touch(ctx, source, commit)
@@ -279,7 +282,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	listing, importErr := i.github.Dir(ctx, token, owner, name, commit, SourceDir, notes.IsNote)
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
-		return i.failed(ctx, parent, source, importErr)
+		return i.failed(ctx, parent, source, importErr, flight)
 	}
 	if source.LastError == nil && source.LastTreeSha != nil && *source.LastTreeSha == listing.SHA {
 		return i.touch(ctx, source, commit)
@@ -296,19 +299,19 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		if !errors.Is(importErr, notes.ErrFileTooLarge) && !errors.Is(importErr, notes.ErrSetTooLarge) {
 			githubreads.NoteFailure(ctx, importErr)
 		}
-		return i.failed(ctx, parent, source, importErr)
+		return i.failed(ctx, parent, source, importErr, flight)
 	}
 	parsed, importErr := notes.Parse(files)
 	if importErr != nil {
-		return i.failed(ctx, parent, source, importErr)
+		return i.failed(ctx, parent, source, importErr, flight)
 	}
-	updated, importErr := i.project(ctx, source, commit, listing.SHA, files, parsed)
+	updated, importErr := i.project(ctx, source, commit, listing.SHA, files, parsed, flight)
 	// A projection PostgreSQL refused, or one whose ids another source of the project holds, is
 	// recorded like any other import failure. A source that moved or was deleted while the sync
 	// ran has nothing to record it on, and one another sync recorded first is retried.
 	if importErr != nil && !errors.Is(importErr, errSourceMoved) && !errors.Is(importErr, ErrNoSource) &&
 		!errors.Is(importErr, errSuperseded) {
-		return i.failed(ctx, parent, source, importErr)
+		return i.failed(ctx, parent, source, importErr, flight)
 	}
 	return updated, importErr
 }
@@ -323,12 +326,12 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 // still listening does not come into it: a flight has no single caller, and
 // nobody being there was never a reason to lose the fact that GitHub timed
 // out.
-func (i *Importer) failed(ctx, parent context.Context, source loadedSource, importErr error) (model.ArchitectureSource, error) {
+func (i *Importer) failed(ctx, parent context.Context, source loadedSource, importErr error, flight *syncFlight) (model.ArchitectureSource, error) {
 	recordCtx := ctx
 	if ctx.Err() != nil {
 		recordCtx = parent
 	}
-	updated, err := i.recordFailure(recordCtx, source, importErr)
+	updated, err := i.recordFailure(recordCtx, source, importErr, flight)
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}

@@ -9,6 +9,7 @@ import {
 import { refusalWithCode } from "./failures";
 import { linkFor } from "./links";
 import { namedPerson } from "./render-item";
+import { withWriteRecipients } from "./results";
 
 /** One source's answer to `dispatch architecture-sync`: its imported commit, or the recorded
  *  failure and what of that source's model stays up. A source re-saved on another branch has no
@@ -53,22 +54,25 @@ export async function projectCommand(context: CommandContext): Promise<DispatchT
   // a Dispatch older than that answer, and the output then names nobody rather than a person it
   // was not given.
   const projectDefault = namedPerson(project.default_assignee);
-  return {
-    // The default assignee is on the create's own line: the project's unowned work lands on
-    // that person, and every question on an issue nobody holds reaches them, so the agent
-    // reads who that is without a second command.
-    text:
-      `Created project ${project.key} (${project.name}) at ${project.created_at}: ${href}` +
-      (projectDefault === undefined
-        ? ""
-        : `\nIts unowned work lands on ${projectDefault}: a question on an issue nobody holds reaches them.`),
-    details: {
-      project: project.key,
-      name: project.name,
-      created_at: project.created_at,
-      ...defined("default_assignee", projectDefault),
+  return withWriteRecipients(
+    {
+      // The default assignee is on the create's own line: the project's unowned work lands on
+      // that person, and every question on an issue nobody holds reaches them, so the agent
+      // reads who that is without a second command.
+      text:
+        `Created project ${project.key} (${project.name}) at ${project.created_at}: ${href}` +
+        (projectDefault === undefined
+          ? ""
+          : `\nIts unowned work lands on ${projectDefault}: a question on an issue nobody holds reaches them.`),
+      details: {
+        project: project.key,
+        name: project.name,
+        created_at: project.created_at,
+        ...defined("default_assignee", projectDefault),
+      },
     },
-  };
+    project
+  );
 }
 
 /** `dispatch projects`: every project Dispatch holds, by key. A project whose proven-sessions
@@ -108,10 +112,13 @@ export async function projectUpdateCommand(context: CommandContext): Promise<Dis
     throw refusalWithCode(error);
   }
   const setting = project.proven_sessions ? "on" : "off";
-  return {
-    text: `Project ${project.key} (${project.name}): proven sessions ${setting}.`,
-    details: { project: project.key, proven_sessions: project.proven_sessions },
-  };
+  return withWriteRecipients(
+    {
+      text: `Project ${project.key} (${project.name}): proven sessions ${setting}.`,
+      details: { project: project.key, proven_sessions: project.proven_sessions },
+    },
+    project
+  );
 }
 
 /** `dispatch architecture-sync`: import one project's architecture model from its sources. */
@@ -121,20 +128,24 @@ export async function architectureSyncCommand(
   const { args, client } = context;
   const project = stringArg(args, "project");
   const repo = optionalString(args, "repo");
-  const sources =
+  const answer =
     repo === undefined
       ? await client.syncArchitectureSources(project)
-      : [await client.syncArchitectureSource(project, repo)];
-  return {
-    text: sources.map((source) => architectureSyncLines(project, source)).join("\n"),
-    details: {
-      project,
-      sources: sources.map((source) => ({
-        repo: source.repo,
-        branch: source.branch,
-        commit: source.last_commit,
-        error: source.last_error,
-      })),
+      : await client.syncArchitectureSource(project, repo);
+  const sources = Array.isArray(answer) ? answer : "value" in answer ? answer.value : [answer];
+  return withWriteRecipients(
+    {
+      text: sources.map((source) => architectureSyncLines(project, source)).join("\n"),
+      details: {
+        project,
+        sources: sources.map((source) => ({
+          repo: source.repo,
+          branch: source.branch,
+          commit: source.last_commit,
+          error: source.last_error,
+        })),
+      },
     },
-  };
+    answer
+  );
 }

@@ -68,7 +68,7 @@ import {
   routeText,
 } from "./render-issue";
 import { formatCheckResults, recorderPhrase } from "./render-results";
-import { notSubscribed } from "./results";
+import { notSubscribed, withWriteRecipients } from "./results";
 import { specCheckResultCommand, specCheckResultsCommand } from "./spec-check-results";
 import { issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
 
@@ -87,7 +87,7 @@ function componentsChange(input: IssueComponentsInput, after: IssueComponents): 
 }
 
 const architectureComponentsAction =
-  'Review the `dispatch` skill, "Architecture components", to attach it to the parts it changes or mark it as non-architectural with a reason.';
+  "Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.";
 
 /** What both claim results say when the server answers `legion_managed_status`: on an issue
  *  Legion runs, its daemon owns the status. One copy, since the claim and the release
@@ -215,25 +215,28 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
     // Dispatch answers an `external` reference it already holds with that issue and nothing
     // new, so no related-item check was made and "search before you rely on this being new"
     // does not apply: the first line says so instead.
-    return {
-      text: [
-        created.created
-          ? `Created ${created.key}: ${created.title} → ${href}${suffixes}`
-          : `Dispatch already holds ${created.key}: ${created.title} → ${href}; nothing was created${suffixes}`,
-        ...(created.created
-          ? relatedCheckLines(created.advice?.suggestions, {
-              project: created.project,
-              text: title,
-              linkBase,
-            })
-          : []),
-        ...adviceLines,
-      ].join("\n"),
-      details: {
-        issue: created.key,
-        ...(created.advice === undefined ? {} : { advice: created.advice }),
+    return withWriteRecipients(
+      {
+        text: [
+          created.created
+            ? `Created ${created.key}: ${created.title} → ${href}${suffixes}`
+            : `Dispatch already holds ${created.key}: ${created.title} → ${href}; nothing was created${suffixes}`,
+          ...(created.created
+            ? relatedCheckLines(created.advice?.suggestions, {
+                project: created.project,
+                text: title,
+                linkBase,
+              })
+            : []),
+          ...adviceLines,
+        ].join("\n"),
+        details: {
+          issue: created.key,
+          ...(created.advice === undefined ? {} : { advice: created.advice }),
+        },
       },
-    };
+      created
+    );
   } catch (error) {
     if (!(error instanceof DispatchServiceError) || error.code !== "POSSIBLE_DUPLICATE") {
       throw error;
@@ -246,7 +249,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
           const href = linkFor(candidate.href, linkBase);
           return `${candidate.key} [${candidate.status}] ${candidate.title} → ${href}`;
         }),
-        "Read each issue above. If one is the same work, fold this into it by the duplicate rule of skill://dispatch-first.",
+        "Read each issue above. If one is the same work, fold this into it by the duplicate rule of skill://using-dispatch.",
         "If none is, run dispatch issue again with --force, and write in the new issue's spec why it is not each issue named here.",
       ].join("\n"),
       details: { duplicates: candidates },
@@ -322,6 +325,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       closingNote = {
         id: message.id,
         ref: dispatchChildRef(dispatchIssueRef(issueKey), "message", message.id),
+        answer: message,
       };
     } catch (error) {
       if (error instanceof DispatchWriteLandedError) {
@@ -502,19 +506,23 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const adviceLines = renderAdvice(input.tool, after.key, after.advice, {
     setsStatus: status !== undefined,
   });
-  return {
-    text: [
-      `${after.key}: ${changes.join("; ")}${await notSubscribed(issueTopic(after.key), input.subscriptions)}`,
-      ...adviceLines,
-    ].join("\n"),
-    details: {
-      issue: after.key,
-      status: after.status,
-      external_links: (after.external_links ?? []).map((link) => link.url),
-      ...(closingNote === undefined ? {} : { message: closingNote.id }),
-      ...(after.advice === undefined ? {} : { advice: after.advice }),
+  return withWriteRecipients(
+    {
+      text: [
+        `${after.key}: ${changes.join("; ")}${await notSubscribed(issueTopic(after.key), input.subscriptions)}`,
+        ...adviceLines,
+      ].join("\n"),
+      details: {
+        issue: after.key,
+        status: after.status,
+        external_links: (after.external_links ?? []).map((link) => link.url),
+        ...(closingNote === undefined ? {} : { message: closingNote.id }),
+        ...(after.advice === undefined ? {} : { advice: after.advice }),
+      },
     },
-  };
+    after,
+    { additional: closingNote ? [closingNote.answer] : [] }
+  );
 }
 
 /** `dispatch claim`: take the issue's claim for this session, or release the one it holds. */
@@ -562,10 +570,13 @@ export async function claimCommand(context: CommandContext): Promise<DispatchToo
       ? `${claimed}; ${LEGION_OWNS_STATUS} Release the claim when you stop. ${reaches}`
       : `${claimed}; a claim moves nothing, so move it to in_progress with dispatch issue-update when you start, and release the claim when you stop. ${reaches}`;
   }
-  return {
-    text: `${text}${await notSubscribed(issueTopic(issueKey), input.subscriptions)}`,
-    details: { issue: issueKey, status: after.status, claim: held },
-  };
+  return withWriteRecipients(
+    {
+      text: `${text}${await notSubscribed(issueTopic(issueKey), input.subscriptions)}`,
+      details: { issue: issueKey, status: after.status, claim: held },
+    },
+    after
+  );
 }
 
 /** `dispatch search`: the issues, documents and items matching one query; at a cut, the text each
@@ -850,14 +861,17 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
       actor,
       reason: stringArg(args, "reason"),
     });
-    return {
-      text: `Retracted result ${retraction.result_id}. ${actorText(retraction.actor)} retracted it at ${retraction.created_at}. The reason: ${retraction.reason}\n\nThe result stays readable, and it proves nothing from now on. Record a new result where the check still needs one.`,
-      details: {
-        result: retraction.result_id,
-        reason: retraction.reason,
-        created_at: retraction.created_at,
+    return withWriteRecipients(
+      {
+        text: `Retracted result ${retraction.result_id}. ${actorText(retraction.actor)} retracted it at ${retraction.created_at}. The reason: ${retraction.reason}\n\nThe result stays readable, and it proves nothing from now on. Record a new result where the check still needs one.`,
+        details: {
+          result: retraction.result_id,
+          reason: retraction.reason,
+          created_at: retraction.created_at,
+        },
       },
-    };
+      retraction
+    );
   }
   const issue = stringArg(args, "issue");
   // Each optional field is omitted rather than passed as `undefined`: the input's optional
@@ -916,16 +930,19 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     recorded.role_notice === undefined || recorded.role_notice === ""
       ? ""
       : `\n\n${recorded.role_notice}`;
-  return {
-    text: `Recorded ${stored.verdict} for check ${stored.check_block_id} of ${stored.check_issue_key} at ${stored.commit_sha}, ${recorder}${notice}\n\nPull request body line:\n${recorded.line}`,
-    details: {
-      issue,
-      result: stored.id,
-      check: stored.check_block_id,
-      verdict: stored.verdict,
-      line: recorded.line,
+  return withWriteRecipients(
+    {
+      text: `Recorded ${stored.verdict} for check ${stored.check_block_id} of ${stored.check_issue_key} at ${stored.commit_sha}, ${recorder}${notice}\n\nPull request body line:\n${recorded.line}`,
+      details: {
+        issue,
+        result: stored.id,
+        check: stored.check_block_id,
+        verdict: stored.verdict,
+        line: recorded.line,
+      },
     },
-  };
+    recorded
+  );
 }
 
 /** `dispatch results`: each check of an issue's Verification document with every result recorded

@@ -45,11 +45,11 @@ the task agents under `agents/` (legacy) and `profiles/rebuilt/agents/`. The roo
 preserves ordinary installs. Rebuilt launches add the rebuilt agent-only extension root first,
 so its same-name definitions win, and hide legacy-only names with the native
 `task.disabledAgents` runtime setting. Existing disabled names remain disabled. Agents
-declare their model as a role the operator maps (`docs/kubernetes.md`, "Model roles"). The Dispatch
-and Envoy skills, the text skills and the secrets broker's client (`agent-secrets`, `asd-ste100`,
-`dispatch`, `dispatch-first`, `dispatch-writing-specs`, `envoy`, `outside-message` and
-`plain-words`) ship in `@sjawhar/pi-envoy`; a link from a Legion skill into one of them is written
-`skill://dispatch/...`, which resolves by name once both are installed.
+declare their model as a role the operator maps (`docs/kubernetes.md`, "Model roles").
+The Dispatch and Envoy skills ship in `@sjawhar/pi-envoy`.
+`using-dispatch` covers work records, `asking-well` covers questions for a person, and `dispatch-writing-specs` covers specs and plans.
+The legacy `dispatch`, `outside-message` and `approval-review` skills remain there for callers that still name them.
+Cross-plugin links use names such as `skill://using-dispatch`, which resolve once both plugins are installed.
 
 The manifest names no `omp.skills`, because Oh My Pi gives every session each skill such a
 directory holds. The extension's `resources_discover` hook selects from `LEGION_ROLE_PROFILE`:

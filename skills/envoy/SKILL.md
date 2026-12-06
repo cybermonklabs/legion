@@ -7,6 +7,7 @@ description: Use when you message or reply to another agent session, find a sess
 
 Envoy carries events and messages between agent sessions.
 Each Envoy tool's description holds the topic guide, the session states and what each answer means; this skill holds what they leave out.
+Envoy shows each message's sender. Start with the content, without introducing yourself or your role.
 
 Delivery is at-least-once and can come out of order across topics: drop a repeated `id`, and of two deliveries that conflict, act on the one with the later `at`.
 
@@ -29,7 +30,6 @@ envoy_send(session_id="<id>", message="Review complete: <url>", in_reply_to="<id
 
 - A `task` subagent registers no session of its own: `envoy_whoami`'s `session_id` is the parent's, and the parent forwards a reply to your `agent://` address.
   Never give a peer the `subagent` field of `envoy_whoami`: it is not an address.
-- Start the message with who you are and where a reply reaches you ("From <name>, a subagent of session <id>; a reply to <id> reaches me"), because the recipient sees only the parent as sender.
   An empty `session_id` means your messages carry no sender at all.
 - A publish to a role your parent holds reaches nobody, because the listener drops a role message whose holder is its source. `write` to the parent's `agent://` address instead.
 

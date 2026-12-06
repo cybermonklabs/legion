@@ -535,21 +535,23 @@ pane that still loads the pre-split package beside the new ones.
 
 The tarball is self-contained: it ships `dist/envoy.js` — bundling every dependency except the OMP
 host packages (`@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined) —
-`dist/THIRD_PARTY_NOTICES`, and the eleven skills it ships: the eight every session with Dispatch
-reads, `agent-secrets`, `asd-ste100`, `dispatch`, `dispatch-first`, `dispatch-writing-specs`,
-`envoy`, `outside-message` and `plain-words`; `approval-review`, which only a session judging an
-approval request reads; and the reviewer's pair, `thermonuclear-code-quality` and
-`thermonuclear-deep-review`, which ships here so one copy of each rubric reaches both harnesses.
-All eleven are staged from the repository's `skills/` at `dist/skills`. The manifest declares
-`omp.skills: ["dist/skills"]` alongside `omp.extensions`:
+`dist/THIRD_PARTY_NOTICES`, and thirteen skills staged from the repository's `skills/` at `dist/skills`.
+`using-dispatch` explains the work record, `asking-well` covers questions for a person, and
+`dispatch-writing-specs` covers specs and plans.
+The injected `dispatch-first` routes sessions to those skills.
+`envoy`, `agent-secrets`, `asd-ste100` and `plain-words` cover messaging, credentials and writing.
+The reviewer's pair, `thermonuclear-code-quality` and `thermonuclear-deep-review`, ships here so
+one copy of each rubric reaches both harnesses.
+The legacy `dispatch`, `outside-message` and `approval-review` skills remain shipped for callers that still name them.
+The manifest declares `omp.skills: ["dist/skills"]` alongside `omp.extensions`:
 OMP's own plugin discovery only reads `skill://`-resolvable skills from `<plugin root>/skills` or
 from directories a manifest's `omp.skills` array names, and this package ships skills at
 `dist/skills` (not the plugin root itself), so the field is required for every session to see them
 at all. `extensions/envoy.ts` reads `dist/skills/dispatch-first/SKILL.md` at load (in a repository
 checkout, the same file under `skills/`) for the `dispatch-first` context it injects, so a package
 without it fails to load naming the file. The Legion skills and the task agents Legion's prompts
-dispatch ship in `@sjawhar/pi-legion`; a link from one of its skills into `dispatch` is written
-`skill://dispatch/...`, which resolves by name once both are installed.
+dispatch ship in `@sjawhar/pi-legion`.
+Links between plugins use names such as `skill://using-dispatch`, which resolve once both are installed.
 
 `scripts/pi-plugin-prepack.sh` at the repository root is both plugins' `prepack` and the one place
 that says which skills each ships: it builds this package's one entry, writes the notices,
