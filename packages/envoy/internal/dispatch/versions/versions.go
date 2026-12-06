@@ -137,6 +137,13 @@ func SearchSizeOf(alias string) string {
 	return "pg_column_size(" + colPrefix(alias) + "search)"
 }
 
+// SetSearch returns the assignment, for the set list of an update of artifact_versions, that
+// stores value, a SQL expression, as the row's search vector. The artifact_versions_search trigger
+// runs on inserts and updates of markdown, so a search-only update keeps the supplied vector.
+func SetSearch(value string) string {
+	return "search = " + value
+}
+
 // IsDocument returns a SQL boolean predicate true for document version rows (whole or delta) and
 // false for file version rows.
 func IsDocument(alias string) string {

@@ -258,11 +258,15 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/issues/{key}/messages", class: noVersion, handler: "(*server).listIssueMessagesV2"},
 	// Calls referenceRowsV2 -> loadReferenceRowsV2 -> referenceRowsV2Statement (versions.SizeOf) and returns items[].artifact.latest_version_size.
 	{route: "GET /api/v2/issues/{key}/references", class: returnsVersionText, handler: "(*server).listIssueReferencesV2"},
+	// getRoleHolders -> readIssueRoleHolderSet reads issues and issue_role_session_holders only.
+	{route: "GET /api/v2/issues/{key}/role-holder-session-set", class: noVersion, handler: "(*server).getIssueRoleHolderSessionSet"},
 	{route: "GET /api/v2/issues/{key}/role-holder-set", class: noVersion, handler: "(*server).getIssueRoleHolders"},
 	{route: "GET /api/v2/issues/{key}/step-tasks", class: noVersion, handler: "(*server).listIssueStepTasksV2"},
 	{route: "GET /api/v2/issues/{key}/steps", class: noVersion, handler: "(*server).listIssueStepsV2"},
 	{route: "GET /api/v2/issues/{key}/subscribers", class: noVersion, handler: "(*server).listIssueSubscribersV2"},
 	{route: "GET /api/v2/known-sessions", class: noVersion, handler: "(*server).listKnownSessionsV2"},
+	// legion.ListAdmissionBlocks reads legion_settings and legion_current; AdmissionOf decodes stored JSON.
+	{route: "GET /api/v2/legion/admission-blocks", class: noVersion, handler: "(*server).getLegionAdmissionBlocks"},
 	{route: "GET /api/v2/limit-set", class: noVersion, handler: "(*server).getLimits"},
 	{route: "GET /api/v2/machine-logins", class: noVersion, handler: "(*server).listMachineLoginsV2"},
 	{route: "GET /api/v2/me", class: noVersion, handler: "(*server).getMeV2"},
