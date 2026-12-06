@@ -123,8 +123,7 @@ const JJ_REVERT_PARTS = [
 /** The duplicate template's test for a source holding a `Legion-Role` line. Such a source is a
  * role's commit whatever the line's value, so a pane with no role, or with another role, must
  * still treat it as Legion's, and the test reads the key alone. An `Omp-Session` line alone does
- * not make a source Legion's: a person's own panes write that line alone too, and such a commit
- * keeps its author through the push only while its description stays as it is. */
+ * not make a source Legion's: a person's own panes write that line alone too. */
 const HOLDS_ROLE_LINE = `trailers.any(|t| t.key() == "Legion-Role")`;
 
 /** A trailer the overlay writes: its key, then a value the writer checked. */

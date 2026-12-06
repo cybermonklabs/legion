@@ -660,12 +660,11 @@ describe("exportJjSessionAttribution", () => {
         `the running pair\n\n${pair}`
       );
       expect(await duplicateOf(undefined)).toBe("");
-      // A commit of a person outside Legion that holds no Legion-Role line keeps its description
-      // whole, so the push, which sets the author of a commit from its first Legion-Role line,
-      // keeps its author too (packages/daemon/cmd/legion/jj.go): one with no trailer, one with
-      // another trailer, and one with a session line alone, as a person's own pane writes. One
-      // that holds a Legion-Role line is Legion's whatever its role, with or without a session
-      // line, and takes the running pair after it.
+      // A commit of a person outside Legion that holds no Legion-Role line, a session line alone
+      // included, keeps its description whole, so the push, which sets the author of a commit from
+      // its first Legion-Role line, keeps its author too (packages/daemon/cmd/legion/jj.go). One
+      // that holds a Legion-Role line is Legion's whatever its role, and takes the running pair
+      // after it.
       const outside = "outside@example.invalid";
       expect(await duplicateOf("outside, no trailer", outside)).toBe("outside, no trailer\n");
       const signedOff = `outside, signed off\n\nSigned-off-by: Outside Author <${outside}>`;
