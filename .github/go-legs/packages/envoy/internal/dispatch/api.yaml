@@ -616,7 +616,7 @@
   - TestIssueAskListWithoutAsksIsAnEmptyArray  # 0.7 s
   - TestIssueBlockedByCountLimitOnCreateAndPatch  # 5.2 s
   - TestIssueBlockedByIgnoresIndirectRowActivity  # 1.0 s
-  - TestIssueCollaboratorsAnswersWithoutTheRegistry  # 2.7 s
+  - TestIssueCollaboratorsAskNoListener  # 2.7 s
   - TestIssueCollaboratorsFoldsLoginsAndSortsSessions  # 0.6 s
   - TestIssueCollaboratorsOfAnUnknownIssueIs404  # 0.2 s
   - TestIssueCollaboratorsTakesEachEventTypesReason  # 0.6 s
