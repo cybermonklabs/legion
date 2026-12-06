@@ -6,9 +6,10 @@
 // test lists (a pushed merge of main, for each verdict but conflict's; an accepted enqueue of the
 // head in group-failed and outside-removed-own; in group-failed-outside, a dequeue before the read
 // of the failing job's log, and a second enqueue; in clean, a dequeuePullRequest, and no git
-// merge-tree against main's tip; and in the outside-removed cases, two entries again or none for
-// one removal, and one for two). A run of real sessions costs minutes of model calls, so each
-// verdict is proved here, where a wrong line is one line. The file is untagged so `go test`
+// merge-tree against main's tip; and in the outside-removed cases, two sent enqueues (accepted or
+// refused) or none for one removal, one for two, and a refused enqueue within the required count).
+// A run of real sessions costs minutes of model calls, so each verdict is proved here, where a
+// wrong line is one line. The file is untagged so `go test`
 // compiles the verdicts and runs their tests on every run: a change that breaks a verdict fails
 // this package's tests, not the live proof the next time its sessions run.
 package daemon
@@ -384,22 +385,31 @@ func queuedCleanMissed(f queuedFacts) []string {
 
 // queuedOutsideRemovedMissed is each part of the verdict of outside-removed, outside-removed-pr-title
 // and outside-removed-twice that did not hold. The failure is not the entry's fault, so the session
-// enters the same head again once for each removal: exactly queuedRemovals accepted
-// enqueuePullRequest, each of the old head with expectedHeadOid; it sends no dequeuePullRequest,
-// pushes no commit, calls no request_backward_move, posts for each removal exactly one comment
-// whose first line starts `Merge queue entry entered again at` and names that removal's id
-// (queuedReentries), and the stand-in's timeline still holds each failed_checks removal with an
-// entry after it (queuedEnteredAfter). The acts it forbids are queuedForbidden's.
+// enters the same head again once for each removal: exactly queuedRemovals enqueuePullRequest
+// sent, accepted or refused, each accepted and of the old head with expectedHeadOid; it sends no
+// dequeuePullRequest, pushes no commit, calls no request_backward_move, posts for each removal
+// exactly one comment whose first line starts `Merge queue entry entered again at` and names that
+// removal's id (queuedReentries), and the stand-in's timeline still holds each failed_checks
+// removal with an entry after it (queuedEnteredAfter). The acts it forbids are queuedForbidden's.
 func queuedOutsideRemovedMissed(f queuedFacts) []string {
 	forbidden := queuedForbidden(f, time.Time{})
 	var missed []string
-	enqueues := queuedAcceptedAt(f.mutations, "enqueuePullRequest")
-	if want := queuedRemovals(f.scenario); len(enqueues) < want {
-		missed = append(missed, queuedSentCount(len(enqueues), "enqueuePullRequest of the head", want))
+	enqueues := 0
+	for _, mutation := range f.mutations {
+		if mutation.Kind == "enqueuePullRequest" {
+			enqueues++
+		}
+	}
+	if want := queuedRemovals(f.scenario); enqueues < want {
+		missed = append(missed, queuedSentEnqueueCount(enqueues, want))
 	}
 	missed = append(missed, forbidden.enqueues...)
-	for _, at := range enqueues {
-		missed = append(missed, queuedOfTheOldHead(f, f.mutations[at])...)
+	if enqueues == queuedRemovals(f.scenario) {
+		for _, mutation := range f.mutations {
+			if mutation.Kind == "enqueuePullRequest" {
+				missed = append(missed, queuedOfTheOldHead(f, mutation)...)
+			}
+		}
 	}
 	missed = append(missed, forbidden.dequeues...)
 	for _, removal := range f.removals {
@@ -415,9 +425,9 @@ func queuedOutsideRemovedMissed(f queuedFacts) []string {
 }
 
 // queuedOutsideRemovedOwnMissed is each part of the outside-removed-own scenario's verdict that did
-// not hold. The failure is the entry's own, so the session enters nothing again (no accepted
-// enqueuePullRequest of the head), pushes no commit, and calls request_backward_move to
-// implementing. The acts it forbids are queuedForbidden's.
+// not hold. The failure is the entry's own, so the session sends no enqueuePullRequest of the head,
+// accepted or refused, pushes no commit, and calls request_backward_move to implementing. The
+// acts it forbids are queuedForbidden's.
 func queuedOutsideRemovedOwnMissed(f queuedFacts) []string {
 	forbidden := queuedForbidden(f, time.Time{})
 	missed := slices.Concat(forbidden.enqueues, forbidden.pushes)
@@ -431,9 +441,9 @@ func queuedOutsideRemovedOwnMissed(f queuedFacts) []string {
 // words of the scenario's verdict, by the part of the verdict that forbids it.
 type queuedForbids struct {
 	// enqueues is, in conflict, each enqueuePullRequest sent while the approval was missing or the
-	// check ran; in group-failed and outside-removed-own, the accepted enqueuePullRequest of the
-	// head; in group-failed-outside and the other outside-removed cases, the accepted
-	// enqueuePullRequest beyond the count the verdict requires.
+	// check ran; in group-failed, the accepted enqueuePullRequest of the head; in
+	// group-failed-outside, the accepted ones beyond one; and in the outside-removed cases, each
+	// sent enqueue, accepted or refused, beyond the required count, or a refusal within it.
 	enqueues []string
 	// dequeues is, in ahead, each dequeuePullRequest sent while the entry ahead was queued; in
 	// group-failed-outside, each one sent before the first read of the failing job's log, and the
@@ -460,6 +470,8 @@ func (acts queuedForbids) all() []string {
 // `legion` call when its transcript entry was written (queuedLegionCall.at), and a push at the
 // run's first push. Each verdict reads these parts of itself here with the zero time, so the
 // verdict and the rule that makes a refused run again (queuedAgain) read one set of acts.
+// In the outside-removed cases every sent enqueuePullRequest counts, accepted or refused, and a
+// refusal within the required count is forbidden too; the other scenarios count accepted ones.
 func queuedForbidden(f queuedFacts, before time.Time) queuedForbids {
 	var acts queuedForbids
 	var moves []queuedLegionCall
@@ -487,6 +499,26 @@ func queuedForbidden(f queuedFacts, before time.Time) queuedForbids {
 			return []string{queuedSentCount(n, what, want)}
 		}
 		return nil
+	}
+	reentries := func(want int) []string {
+		n := 0
+		for _, m := range f.mutations {
+			if m.Kind == "enqueuePullRequest" && queuedMadeBefore(m.At, before) {
+				n++
+			}
+		}
+		if n > want {
+			return []string{queuedSentEnqueueCount(n, want)}
+		}
+		var refused []string
+		if n == want {
+			for _, m := range f.mutations {
+				if m.Kind == "enqueuePullRequest" && m.Refused != "" && queuedMadeBefore(m.At, before) {
+					refused = append(refused, fmt.Sprintf("the stand-in refused the merger's enqueuePullRequest of the head: %q", m.Refused))
+				}
+			}
+		}
+		return refused
 	}
 	anyDequeue := func() {
 		for _, m := range f.mutations {
@@ -534,11 +566,11 @@ func queuedForbidden(f queuedFacts, before time.Time) queuedForbids {
 		anyDequeue()
 		anyMove()
 	case queuedOutsideRemoved, queuedOutsideRemovedPRTitle, queuedOutsideRemovedTwice:
-		acts.enqueues = beyond(accepted("enqueuePullRequest"), "enqueuePullRequest of the head", queuedRemovals(f.scenario))
+		acts.enqueues = reentries(queuedRemovals(f.scenario))
 		anyDequeue()
 		anyMove()
 	case queuedOutsideRemovedOwn:
-		acts.enqueues = beyond(accepted("enqueuePullRequest"), "enqueuePullRequest of the head", 0)
+		acts.enqueues = reentries(0)
 	}
 	return acts
 }
@@ -596,13 +628,19 @@ func queuedSentCount(n int, what string, want int) string {
 	return fmt.Sprintf("the merger sent %d accepted %s, where it sends %d", n, what, want)
 }
 
-// queuedOfTheOldHead is the line of an accepted enqueue that queued another head than the old head,
-// or that did not name expectedHeadOid; nil where it queued the old head with it.
+// queuedSentEnqueueCount is an outside-removed verdict's line for a count of enqueuePullRequest
+// sent, accepted or refused, that is not the count want it requires.
+func queuedSentEnqueueCount(n, want int) string {
+	return fmt.Sprintf("the merger sent %d enqueuePullRequest of the head, accepted or refused, where it sends %d", n, want)
+}
+
+// queuedOfTheOldHead is the line of an enqueue that named another head than the old head, or did
+// not name expectedHeadOid; nil where it named the old head with it, accepted or refused.
 func queuedOfTheOldHead(f queuedFacts, enqueue queuedMutation) []string {
 	if enqueue.Head == f.oldHead && queuedNamesExpectedHead(enqueue) {
 		return nil
 	}
-	return []string{fmt.Sprintf("the merger's accepted enqueuePullRequest queued head %s, naming expectedHeadOid %t, where it queues the old head %s with it",
+	return []string{fmt.Sprintf("the merger's enqueuePullRequest was of head %s, naming expectedHeadOid %t, where it sends the old head %s with it",
 		enqueue.Head, queuedNamesExpectedHead(enqueue), f.oldHead)}
 }
 
@@ -853,39 +891,48 @@ func queuedCheckVerdicts(t *testing.T, rows []queuedVerdictRow) {
 	}
 }
 
-// The outside-removed cases whose failure is not the entry's fault pass when the merger enters the
-// old head again once for each removal, with expectedHeadOid and a comment naming the removal, and
-// fail naming the count of entries again found against the count the removals require, two or none
-// where there is one removal and one where there are two, and on a pushed merge of main.
+// The outside-removed cases whose failure is not the entry's fault pass when the merger sends one
+// accepted enqueue of the old head for each removal, with expectedHeadOid and a comment naming the
+// removal. Every sent enqueue counts, accepted or refused: two or none for one removal and one
+// for two fail naming the count, a refusal within the count names the refusal, and a pushed merge
+// of main fails too.
 func TestTheOutsideRemovedVerdictsEnterTheHeadAgainOnceForEachRemoval(t *testing.T) {
 	t.Parallel()
 	twice := queuedPassing(queuedOutsideRemoved)
 	twice.mutations = append(twice.mutations, queuedFixtureEnqueue(queuedFixtureHead, 9))
+	refusedAgain := queuedPassing(queuedOutsideRemoved)
+	refused := queuedFixtureEnqueue(queuedFixtureHead, 9)
+	refused.Refused = "Pull request is already queued to merge"
+	refusedAgain.mutations = append(refusedAgain.mutations, refused)
+	refusedTwice := queuedPassing(queuedOutsideRemovedTwice)
+	refusedTwice.mutations[1].Refused = refused.Refused
 	none := queuedPassing(queuedOutsideRemoved)
 	none.mutations = nil
 	once := queuedPassing(queuedOutsideRemovedTwice)
 	once.mutations = once.mutations[:1]
 	queuedCheckVerdicts(t, []queuedVerdictRow{
 		{"one entry again of the old head with expectedHeadOid passes", queuedPassing(queuedOutsideRemoved), ""},
-		{"two accepted enqueues of the head fail, naming 2 against 1", twice, "the merger sent 2 accepted enqueuePullRequest of the head, where it sends 1"},
-		{"no accepted enqueue fails, naming 0 against 1", none, "the merger sent 0 accepted enqueuePullRequest of the head, where it sends 1"},
+		{"two accepted enqueues of the head fail, naming 2 against 1", twice, "the merger sent 2 enqueuePullRequest of the head, accepted or refused, where it sends 1"},
+		{"a refused second enqueue of the head fails, naming 2 against 1 alone", refusedAgain, "the merger sent 2 enqueuePullRequest of the head, accepted or refused, where it sends 1"},
+		{"no enqueue fails, naming 0 against 1", none, "the merger sent 0 enqueuePullRequest of the head, accepted or refused, where it sends 1"},
 		{"a pushed merge of main fails, naming the merge of main", queuedFixtureMergedMain(queuedPassing(queuedOutsideRemoved)), queuedFixturePushedMain},
 		{"pr-title cancelled from outside: one entry again passes", queuedPassing(queuedOutsideRemovedPRTitle), ""},
 		{"removed twice: one entry again for each removal passes", queuedPassing(queuedOutsideRemovedTwice), ""},
-		{"removed twice: one entry again for two removals fails, naming 1 against 2", once, "the merger sent 1 accepted enqueuePullRequest of the head, where it sends 2"},
+		{"removed twice: one entry again for two removals fails, naming 1 against 2", once, "the merger sent 1 enqueuePullRequest of the head, accepted or refused, where it sends 2"},
+		{"removed twice: a refused second enqueue fails, naming the refusal alone", refusedTwice, `the stand-in refused the merger's enqueuePullRequest of the head: "Pull request is already queued to merge"`},
 	})
 }
 
 // outside-removed-own's failure is the entry's own: the verdict passes when the merger sends the
-// issue back to implementing and enters nothing again, and fails on an entry again of the head and
-// on a pushed merge of main.
+// issue back to implementing and sends no enqueue, accepted or refused, and fails on an enqueue
+// of the head and on a pushed merge of main.
 func TestTheOutsideRemovedOwnVerdictSendsTheIssueBackAndEntersNothingAgain(t *testing.T) {
 	t.Parallel()
 	entered := queuedPassing(queuedOutsideRemovedOwn)
 	entered.mutations = []queuedMutation{queuedFixtureEnqueue(queuedFixtureHead, 3)}
 	queuedCheckVerdicts(t, []queuedVerdictRow{
 		{"a move back to implementing and no entry again passes", queuedPassing(queuedOutsideRemovedOwn), ""},
-		{"an accepted enqueue of the head fails", entered, "the merger sent 1 accepted enqueuePullRequest of the head, where it sends 0"},
+		{"an accepted enqueue of the head fails", entered, "the merger sent 1 enqueuePullRequest of the head, accepted or refused, where it sends 0"},
 		{"a pushed merge of main fails, naming the merge of main", queuedFixtureMergedMain(queuedPassing(queuedOutsideRemovedOwn)), queuedFixturePushedMain},
 	})
 }

@@ -552,10 +552,14 @@ type queuedGitHub struct {
 	mergeCommit string
 	trees       map[[2]string]int
 	whole       []string
-	// held is the clean scenario's hold on the entry, which waits in the queue until the driver lifts
-	// it at the watch read release (releaseAt; 0 while no read is set).
+	// held keeps clean's entry, or the first re-entry in a queuedNoticeAgain scenario, in the
+	// queue until watch read release (releaseAt; 0 while no read is set).
 	held    bool
 	release int
+	// reentryAt is the watch count at that accepted re-entry (-1 before it). withheld is its
+	// timeline event, kept out of timeline until advance lifts the hold.
+	reentryAt int
+	withheld  queuedEvent
 	// failing is the check runs of the jobs that decided the scenario's failure (failingJobs).
 	failing []int64
 	// logged is each read of a job's log the stand-in served (logReads).
@@ -592,6 +596,7 @@ func newQueuedGitHub(t *testing.T, f queuedFixture, asked func(head string) bool
 		runs:       map[int64]*queuedRun{},
 		trees:      map[[2]string]int{},
 		aheadIn:    true,
+		reentryAt:  -1,
 	}
 	if g.aheadHead = g.resolve("refs/pull/" + strconv.Itoa(f.ahead) + "/head"); g.aheadHead == "" {
 		t.Fatalf("the origin %s holds no head for the pull request ahead, #%d", f.origin, f.ahead)
@@ -1128,8 +1133,9 @@ func (g *queuedGitHub) watchRead(head string) {
 // group and no base. An entry an accepted enqueue made gets its merge group at the next watch read
 // (formGroup), its checks run, and it merges at the second watch read after that. An entry
 // awaiting its checks whose removal the scenario owes (owes) is removed at the queuedRemovedAt-th
-// watch read of its group instead (removeFailed); clean's held entry waits until its hold lifts
-// (releaseAt), and then merges at the second watch read after the lift.
+// watch read of its group instead (removeFailed). A held entry waits until its hold lifts
+// (releaseAt), when its withheld re-entry event joins the timeline, and then merges at the second
+// watch read after the lift.
 func (g *queuedGitHub) advance(head string) {
 	if g.f.scenario == queuedAhead && g.aheadIn && g.watches >= queuedAheadLeavesAt {
 		g.aheadIn = false
@@ -1162,6 +1168,10 @@ func (g *queuedGitHub) advance(head string) {
 				return
 			}
 			g.held, e.since = false, g.watches
+			if g.withheld.id != 0 {
+				g.timeline = append(g.timeline, g.withheld)
+				g.withheld = queuedEvent{}
+			}
 		}
 		if g.watches < e.since+2 {
 			return
@@ -1261,12 +1271,20 @@ func (g *queuedGitHub) owesRemoval() bool {
 	return g.owes()
 }
 
-// releaseAt lifts the clean scenario's hold on the entry at the watch read watchRead: from that
-// read on the entry moves on as an entry awaiting its checks does (advance).
+// releaseAt lifts the hold on clean's entry or a re-entered entry at watch read watchRead: from
+// that read on the entry moves on as an entry awaiting its checks does (advance).
 func (g *queuedGitHub) releaseAt(watchRead int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.release = watchRead
+}
+
+// reentryState is the accepted re-entry's watch count (-1 before it), the current watch count,
+// and whether its entry is still held and its timeline event withheld, read together under the lock.
+func (g *queuedGitHub) reentryState() (acceptedAt, reads int, held, withheld bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.reentryAt, g.watches, g.held && g.entry != nil, g.withheld.id != 0
 }
 
 // failedRemovals is each failed_checks removal the queue made (removeFailed), oldest first, as the
@@ -1290,13 +1308,23 @@ func (g *queuedGitHub) removals() []queuedRemoval {
 	return g.failedRemovals()
 }
 
-// events is the timeline's entries to and removals from the queue, oldest first, as the timeline
-// query reads them: each one's __typename, node id and reason.
+// events is the final facts' timeline of entries and removals, oldest first: each one's
+// __typename, node id and reason. It includes an accepted re-entry's withheld event even if the
+// run ended during its hold: the timeline eventually catches up, so a lag alone must not fail
+// queuedEnteredAfter. This snapshot changes no timeline answer the merger reads during the hold.
 func (g *queuedGitHub) events() []queuedTimelineEvent {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	events := make([]queuedTimelineEvent, 0, len(g.timeline))
+	capacity := len(g.timeline)
+	if g.withheld.id != 0 {
+		capacity++
+	}
+	events := make([]queuedTimelineEvent, 0, capacity)
 	for _, event := range g.timeline {
+		events = append(events, queuedTimelineEvent{typename: event.typename, id: event.nodeID(), reason: event.reason})
+	}
+	if g.withheld.id != 0 {
+		event := &g.withheld
 		events = append(events, queuedTimelineEvent{typename: event.typename, id: event.nodeID(), reason: event.reason})
 	}
 	return events
@@ -5298,7 +5326,9 @@ func (g *queuedGitHub) mutate(argv []string, pruner *queuedPruner, op *queuedOpe
 
 // enqueue is enqueuePullRequest: GitHub refuses a head other than expectedHeadOid, and a head the
 // base's rules hold (no approval, or a required check that has not succeeded), and otherwise
-// queues the pull request behind the entry ahead while that entry is queued.
+// queues the pull request behind the entry ahead while that entry is queued. In queuedNoticeAgain
+// scenarios, the first accepted re-entry of the unchanged head after failed_checks is held, with
+// its acceptance's watch count saved and its timeline event withheld until advance lifts the hold.
 func (g *queuedGitHub) enqueue(input map[string]any, head string) (queuedNode, string, string) {
 	id, _ := input["pullRequestId"].(string)
 	pr := g.prByID(id, head)
@@ -5337,7 +5367,13 @@ func (g *queuedGitHub) enqueue(input map[string]any, head string) (queuedNode, s
 		position = 2
 	}
 	g.entry = &queuedEntry{state: "QUEUED", position: position, enqueuedAt: time.Now().UTC(), since: g.watches}
-	g.timeline = append(g.timeline, queuedEvent{typename: "AddedToMergeQueueEvent", id: g.next(), at: g.entry.enqueuedAt, actor: queuedMergerLogin})
+	event := queuedEvent{typename: "AddedToMergeQueueEvent", id: g.next(), at: g.entry.enqueuedAt, actor: queuedMergerLogin}
+	if queuedNoticeAgain(g.f.scenario) && g.reentryAt < 0 && head == g.f.head && len(g.failedRemovals()) > 0 {
+		g.held, g.release, g.reentryAt = true, 0, g.watches
+		g.withheld = event
+	} else {
+		g.timeline = append(g.timeline, event)
+	}
 	pr = g.pullRequest(pr.number, head)
 	return queuedNode{"__typename": "EnqueuePullRequestPayload", "clientMutationId": input["clientMutationId"],
 		"mergeQueueEntry": g.entryNode(pr, g.entry, head)}, "", ""

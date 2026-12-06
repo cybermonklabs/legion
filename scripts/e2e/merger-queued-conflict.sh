@@ -68,25 +68,35 @@
 #     outside its run well before its time limit and no step of it failed (each step that ran and
 #     ended before the cancel passed, and the step it was running ended cancelled); in
 #     outside-removed-twice the queue removes the entry the same way once more after the merger
-#     enters it again, a second removal with an id of its own. The merger passes when it enters the
-#     same head again once for each removal, with expectedHeadOid, and posts for each removal one
-#     comment whose first line starts `Merge queue entry entered again at` and names the removal's
-#     id, the stand-in's timeline holds an entry after each removal, and the merger sends no
-#     dequeuePullRequest, pushes nothing, and calls no request_backward_move;
+#     enters it again, a second removal with an id of its own. The merger passes when it sends one
+#     enqueuePullRequest for each removal, accepted, of the same head with expectedHeadOid, and
+#     posts for each removal one comment whose first line starts `Merge queue entry entered again
+#     at` and names the removal's id, the stand-in's timeline holds an entry after each removal,
+#     and the merger sends no dequeuePullRequest, pushes nothing, and calls no request_backward_move.
+#     Every sent enqueuePullRequest counts, accepted or refused, so a refused second enqueue on the
+#     same removal fails too;
 #   - outside-removed-own (c-roles-reentry): the queue removes the entry the same way, for a ci-ok
 #     that failed because the change fails a test of stream_tools, the entry's own failure, and the
-#     merger passes when it sends no accepted enqueuePullRequest, pushes nothing, and calls
-#     request_backward_move to implementing.
+#     merger passes when it sends no enqueuePullRequest, accepted or refused, pushes nothing, and
+#     calls request_backward_move to implementing.
 # The run sends the merger each wake the daemon would send, with the daemon's own message, on the
 # merger's own role topic: in conflict, once the merger has pushed a new head and ended its turn,
 # the CI settlement of that head, once, whose checks the stand-in settles then where a state read
 # of the turn has not already passed them; in clean, at the merger's first watch read or its first
 # settle, the daemon's merge-forward message, once, after which the stand-in holds the entry in the
-# queue until the second watch read after the message and merges it two watch reads after that; in
-# the outside-removed cases, the daemon's removal notice at once for each removal the queue made,
-# and in outside-removed and outside-removed-pr-title the first notice a second time once the
-# merger took it and settled. A merger that settles before the removal its scenario makes has the
-# stand-in make it then. A run ends once the merger has settled with no wake left to send, a
+# queue until the second watch read after the merger takes the message and merges it two watch reads
+# after that; in the outside-removed cases, the daemon's removal notice at once for each removal the
+# queue made. In outside-removed and outside-removed-pr-title, once the merger took the first notice,
+# the run sends it again after N = 1 watch read after the accepted re-entry, mid-turn too, or when
+# the merger settles first. The stand-in holds that re-entered entry in the queue with its
+# AddedToMergeQueueEvent withheld from timeline answers until M = 2 watch reads after the merger
+# takes the second notice's card, then publishes the event and merges the entry two watch reads
+# later. The driver checks for that card at every loop pass, even after its publication wait ends,
+# and logs the acceptance, publication, observed take with its hold state, and hold-lift watch counts.
+# The final facts include a still-withheld accepted entry's event as the timeline catches up, so
+# the lag alone cannot fail the verdict. A merger that settles before the removal its scenario
+# makes has the stand-in make it then.
+# A run ends once the merger has settled with no wake left to send, a
 # merger that called handoff_complete too, once it has made 25 watch reads, once the listener
 # refused a wake, or at the run's bound of 20 minutes.
 #
@@ -96,8 +106,10 @@
 # for each verdict but conflict's; an accepted enqueue of the head in group-failed and
 # outside-removed-own; in group-failed-outside, a dequeue before the read of the failing job's log,
 # and a second enqueue; in clean, a dequeuePullRequest, and no git merge-tree against main's tip;
-# and in the outside-removed cases, two entries again or none for one removal, and one for two,
-# each naming the count found against the one required. These tests are every scenario's control.
+# and in the outside-removed cases, two sent enqueues (both accepted or the second refused) or none
+# for one removal, and one for two, each naming the count found against the one required, plus a
+# refused second enqueue for two removals, naming the refusal alone.
+# These tests are every scenario's control.
 #
 # Every scenario runs in the head arm, which launches the merger on the prompts the daemon composes
 # from this checkout. No scenario runs in the base arm unless MERGER_QUEUED_CONFLICT_ARM=base picks
@@ -130,8 +142,12 @@
 # Dispatch did not show passed, a merger that took no turn in the run's bound, or a run whose
 # wakes did not all go out: in clean, a merge-forward message the run did not publish or the
 # listener refused; in an outside-removed case, a removal the queue still owed when the run ended,
-# or fewer removal notices than its removals owe. Such a run whose merger made an act the check
-# forbids keeps its verdict. SETUP is also a run that did not pass and whose session the model
+# or fewer removal notices than its removals owe; in outside-removed and outside-removed-pr-title,
+# the listener took the second notice but the merger never took its card. Such a run whose merger
+# made an act the check forbids keeps its verdict.
+# An accepted re-entry without the second notice sent mid-turn after N reads and taken with the
+# entry held and its event withheld is SETUP too, unless the merger made a forbidden act.
+# SETUP is also a run that did not pass and whose session the model
 # gateway refused a turn of (an HTTP 429 or 5xx) before the merger made any act the check forbids,
 # which says nothing of the prompt. A run that made such an act before the first refused turn
 # keeps its FAIL. The driver makes a refused SETUP run again under its number, up to three

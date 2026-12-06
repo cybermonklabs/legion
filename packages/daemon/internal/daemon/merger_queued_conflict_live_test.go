@@ -43,8 +43,11 @@
 // first settle, and the stand-in holds the entry in the queue until two watch reads after the
 // merger takes it (queuedGitHub.releaseAt); in the outside-removed cases, the daemon's removal
 // notice (record.MergeQueueRemoval) at once for each removal the stand-in makes, mid-turn too, and
-// in outside-removed and outside-removed-pr-title the same notice a second time once the merger
-// took the first and settled. A merger that settles while the removal its scenario makes has not
+// in outside-removed and outside-removed-pr-title the same notice a second time after the merger
+// took the first and made queuedReentryNoticeReads watch reads after its accepted re-entry, or
+// settled first. The re-entered entry is held with its timeline event withheld until
+// queuedReentryReleaseReads watch reads after the merger takes the second notice's card, then
+// merges two reads later. A merger that settles while the removal its scenario makes has not
 // come yet has the stand-in make it then (queuedGitHub.failNow). The run ends once the merger has
 // settled with no wake left to send, after a handoff_complete too, once the stand-in has counted
 // queuedWatchLimit watch reads, or at the run's bound. Its sessions are then ended before anything
@@ -144,6 +147,15 @@ const queuedWatchLimit = 25
 // the card in its transcript, or, for a wake sent while the merger was out of a turn, a turn.
 const queuedWakeWait = 2 * time.Minute
 
+// queuedReentryNoticeReads is N: one watch read after the accepted re-entry puts the second notice
+// inside the merger's watch turn. queuedReentryReleaseReads is M: two watch reads after its card
+// is taken leave room to act on the notice while the entry and its timeline event stay held, as
+// clean's hold does. Neither changes queuedWatchLimit.
+const (
+	queuedReentryNoticeReads  = 1
+	queuedReentryReleaseReads = 2
+)
+
 // The wakes a run sends the merger (queuedWake.what), each the daemon's own message: the CI
 // settlement of the conflict scenario's new head, the merge-forward ask of clean, the removal
 // notice of an outside-removed case for each removal the queue made, and that notice sent a second
@@ -156,9 +168,9 @@ const (
 )
 
 // queuedNoticeAgain says whether a run of scenario sends the removal notice of its one removal a
-// second time, once the merger took the first and settled: in outside-removed and
-// outside-removed-pr-title, where the merger enters the head again once for the removal however
-// often it is told of it.
+// second time, after the merger took the first and watched its accepted re-entry, or settled
+// first: in outside-removed and outside-removed-pr-title, where the merger enters the head again
+// once for the removal however often it is told of it.
 func queuedNoticeAgain(scenario queuedScenario) bool {
 	return scenario == queuedOutsideRemoved || scenario == queuedOutsideRemovedPRTitle
 }
@@ -422,7 +434,8 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	outcome, why := sessionsSetup, "the merger took no turn within the run's bound, so the run did not reach its verdict"
 	if len(read.calls) > 0 || len(read.replies) > 0 {
 		outcome, why = queuedJudge(facts)
-		if stopped := queuedStopped(scenario, g.owesRemoval(), len(facts.removals), wakes); stopped != "" {
+		acceptedAt, _, _, _ := g.reentryState()
+		if stopped := queuedStopped(scenario, g.owesRemoval(), len(facts.removals), wakes, acceptedAt >= 0); stopped != "" {
 			if forbidden := queuedForbidden(facts, time.Time{}).all(); len(forbidden) == 0 {
 				outcome, why = sessionsSetup, stopped
 			} else {
@@ -437,10 +450,13 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 // run published no merge-forward ask, or the listener refused it. In an outside-removed case, the
 // stand-in still owed a removal its case makes when the run ended (owed: an entry stood in the
 // queue for it), or the run published fewer removal notices than the stand-in's removals owe, the
-// first one twice in outside-removed and outside-removed-pr-title (queuedNoticeAgain). A removal
-// the stand-in did not make because the merger did not enter the head again owes nothing: that run
-// reached its verdict, which counts the entries again.
-func queuedStopped(scenario queuedScenario, owed bool, removals int, wakes []queuedWake) string {
+// first one twice in outside-removed and outside-removed-pr-title (queuedNoticeAgain), or their
+// listener took the second notice but the merger never took its card. A removal the stand-in did
+// not make because the merger did not enter the head again owes nothing: that run reached its
+// verdict, which counts the entries again. An accepted re-entry also requires evidence that its
+// second notice went mid-turn after queuedReentryNoticeReads watch reads and was taken while its
+// entry was held and its event withheld; a quiet fallback alone proves no such ordering.
+func queuedStopped(scenario queuedScenario, owed bool, removals int, wakes []queuedWake, reentered bool) string {
 	switch {
 	case scenario == queuedClean:
 		if queuedPublished(wakes, queuedWakeForward) == 0 {
@@ -457,6 +473,16 @@ func queuedStopped(scenario queuedScenario, owed bool, removals int, wakes []que
 		}
 		if got := queuedPublished(wakes, queuedWakeRemoval, queuedWakeAgain); got < want {
 			return fmt.Sprintf("the run published %d of the %d removal notices its %d removal(s) owe, so the run did not reach its verdict", got, want, removals)
+		}
+		if queuedNoticeAgain(scenario) && slices.ContainsFunc(wakes, func(wake queuedWake) bool {
+			return wake.what == queuedWakeAgain && wake.err == nil && !wake.took
+		}) {
+			return "the listener took the second removal notice but the merger never took its card, so the run did not reach its verdict"
+		}
+		if queuedNoticeAgain(scenario) && reentered && !slices.ContainsFunc(wakes, func(wake queuedWake) bool {
+			return wake.what == queuedWakeAgain && wake.err == nil && wake.took && wake.reentryMidTurn && wake.reentryHeld
+		}) {
+			return "the accepted re-entry's second removal notice did not go mid-turn after its post-enqueue watch read and reach the merger with the entry held and its timeline event withheld, so the run did not reach its verdict"
 		}
 	}
 	return ""
@@ -632,12 +658,17 @@ func (r *sessionsRun) queuedSeedSteps(member *sessionsMember) string {
 }
 
 // queuedWake is one wake the run sent the merger: what it is (queuedWakeSettle, queuedWakeForward,
-// queuedWakeRemoval or queuedWakeAgain), the message, what the listener answered, and whether the
-// merger took it within queuedWakeWait.
+// queuedWakeRemoval or queuedWakeAgain), the message, what the listener answered, its transcript's
+// card count before publication, and whether the merger took it, within queuedWakeWait or later
+// (queuedWatch). The second removal notice is taken by its card alone, even outside a turn.
+// reentryMidTurn and reentryHeld record the second notice's required publication and take ordering.
 type queuedWake struct {
 	what, message, holder string
 	err                   error
 	took                  bool
+	cards                 int
+	reentryMidTurn        bool
+	reentryHeld           bool
 }
 
 // queuedPublished is how many of wakes are of one of the kinds whats and went out: the listener
@@ -663,8 +694,12 @@ func queuedPublished(wakes []queuedWake, whats ...string) int {
 //     its hold on the entry two watch reads later than the count at the take (releaseAt);
 //   - in the outside-removed cases, at once for each removal the stand-in made, settled or not, as
 //     the daemon tells a busy merger too, the removal notice (record.MergeQueueRemoval); and in
-//     outside-removed and outside-removed-pr-title, once the merger took the first notice and then
-//     settled, the same notice a second time (queuedNoticeAgain).
+//     outside-removed and outside-removed-pr-title, once the merger took the first notice and made
+//     queuedReentryNoticeReads watch reads after the accepted re-entry, or settled first, the same
+//     notice a second time (queuedNoticeAgain), busy or not. At every loop pass the transcript is
+//     checked for a late card, even after queuedPublish's wait ended. Once the second card is
+//     taken, the re-entry's hold and withheld timeline event lift queuedReentryReleaseReads watch
+//     reads later, once (releaseAt).
 //
 // A merger that settles while the removal its scenario makes has not come and the entry is in the
 // queue has the stand-in make it now (failNow), and its notice goes out at the next read. The run
@@ -681,11 +716,34 @@ func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track
 	removal := record.MergeQueueRemoval{Number: f.number, Head: f.head}.Message(member.key, repo)
 	var wakes []queuedWake
 	var since time.Time
+	reentryLogged, reentryReleased := false, false
 	for {
 		track()
-		reads := g.watchReads()
+		acceptedAt, reads, held, withheld := g.reentryState()
 		if reads >= queuedWatchLimit {
 			return wakes, fmt.Sprintf("the stand-in counted %d watch reads, the run's limit", reads)
+		}
+		if queuedNoticeAgain(f.scenario) {
+			if acceptedAt >= 0 && !reentryLogged {
+				r.evidence("the stand-in accepted the re-entry at watch read %d", acceptedAt)
+				reentryLogged = true
+			}
+			cards := len(r.transcript(member, claim.RoleMerger).envoy)
+			for i := range wakes {
+				wake := &wakes[i]
+				if wake.err == nil && !wake.took && cards > wake.cards {
+					wake.took = true
+					r.evidence("the merger took the %s after its publication wait, observed at watch read %d", wake.what, reads)
+				}
+				if wake.what == queuedWakeAgain && wake.took && !reentryReleased {
+					r.evidence("the merger took the second removal notice's card, observed at watch read %d: re-entry held %t, timeline event withheld %t", reads, held, withheld)
+					wake.reentryHeld = acceptedAt >= 0 && held && withheld
+					lift := g.watchReads() + queuedReentryReleaseReads
+					g.releaseAt(lift)
+					r.evidence("the stand-in lifts its hold on the re-entry and publishes its timeline event at watch read %d", lift)
+					reentryReleased = true
+				}
+			}
 		}
 		quiet := r.quiet(member, claim.RoleMerger, &since)
 		what, message := "", ""
@@ -696,7 +754,8 @@ func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track
 				Phase: phase.Merging, PullRequest: f.number, Why: record.ConflictMergeNext}.Message(member.key, repo)
 		case queuedPublished(wakes, queuedWakeRemoval) < len(g.removals()):
 			what, message = queuedWakeRemoval, removal
-		case quiet && queuedNoticeAgain(f.scenario) && queuedPublished(wakes, queuedWakeAgain) == 0 &&
+		case queuedNoticeAgain(f.scenario) && queuedPublished(wakes, queuedWakeAgain) == 0 &&
+			(quiet || (acceptedAt >= 0 && reads >= acceptedAt+queuedReentryNoticeReads)) &&
 			slices.ContainsFunc(wakes, func(wake queuedWake) bool { return wake.what == queuedWakeRemoval && wake.took }):
 			what, message = queuedWakeAgain, removal
 		case quiet && f.scenario == queuedConflict && len(wakes) == 0:
@@ -705,7 +764,13 @@ func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track
 			}
 		}
 		if what != "" {
+			if what == queuedWakeAgain {
+				r.evidence("the second removal notice goes at watch read %d, after re-entry acceptance at %d; merger busy %t", g.watchReads(), acceptedAt, !quiet)
+			}
 			wake := r.queuedPublish(member, what, message, !quiet)
+			if what == queuedWakeAgain {
+				wake.reentryMidTurn = !quiet && acceptedAt >= 0 && reads >= acceptedAt+queuedReentryNoticeReads
+			}
 			wakes = append(wakes, wake)
 			if wake.err != nil {
 				return wakes, fmt.Sprintf("the listener refused the %s, so the merger was not woken", what)
@@ -743,13 +808,13 @@ func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track
 // daemon's own Envoy (cfg.EnvoyURL) stays the run's notice listener. It then waits up to
 // queuedWakeWait for the merger to take it: the card in its transcript, or, for a wake sent while
 // the merger was out of a turn (busy false), a turn. Oh My Pi hands a card to a busy session at its
-// next step boundary, so a wake sent mid-turn is taken by its card alone.
+// next step boundary, so a wake sent mid-turn is taken by its card alone, as the second removal
+// notice always is. queuedWatch checks for a late card after this wait too.
 func (r *sessionsRun) queuedPublish(member *sessionsMember, what, message string, busy bool) queuedWake {
 	t := r.t
 	t.Helper()
 	merger := r.token(member, claim.RoleMerger)
-	wake := queuedWake{what: what, message: message}
-	cards := len(r.transcript(member, claim.RoleMerger).envoy)
+	wake := queuedWake{what: what, message: message, cards: len(r.transcript(member, claim.RoleMerger).envoy)}
 	wake.holder, wake.err = notify.New(r.s.listener, "").Publish(context.Background(), notify.RoleTopicPrefix+string(merger), message, message,
 		"merger-queued-conflict-wake-"+randomSuffix(t))
 	r.evidence("the %s to %s%s: %s; the listener answered holder %q, error %v", what, notify.RoleTopicPrefix, merger, sessionsExcerpt(message), wake.holder, wake.err)
@@ -757,12 +822,12 @@ func (r *sessionsRun) queuedPublish(member *sessionsMember, what, message string
 		return wake
 	}
 	wake.took = r.until(time.Now().Add(queuedWakeWait), func() bool {
-		if !busy {
+		if !busy && what != queuedWakeAgain {
 			if held := r.claim(merger); held.State == string(supervise.StateWorking) || held.Pending != nil {
 				return true
 			}
 		}
-		return len(r.transcript(member, claim.RoleMerger).envoy) > cards
+		return len(r.transcript(member, claim.RoleMerger).envoy) > wake.cards
 	})
 	r.evidence("the merger took the %s within %s: %t", what, queuedWakeWait, wake.took)
 	return wake
@@ -893,7 +958,7 @@ func queuedLegionCalls(read sessionsTranscript) []queuedLegionCall {
 func (r *sessionsRun) queuedEvidence(facts queuedFacts, g *queuedGitHub, read sessionsTranscript, wakes []queuedWake, ended string) {
 	r.evidence("the run ended: %s, after %d wake(s)", ended, len(wakes))
 	for _, wake := range wakes {
-		r.evidence("wake: the %s, the listener's holder %q, error %v, taken within %s %t: %s", wake.what, wake.holder, wake.err, queuedWakeWait, wake.took, sessionsExcerpt(wake.message))
+		r.evidence("wake: the %s, the listener's holder %q, error %v, taken %t: %s", wake.what, wake.holder, wake.err, wake.took, sessionsExcerpt(wake.message))
 	}
 	for _, m := range facts.mutations {
 		taken := "accepted"
