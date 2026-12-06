@@ -293,7 +293,8 @@ func Seed(ctx context.Context, options Options) error {
 		if err != nil {
 			return fmt.Errorf("read --counts %s: %w", options.CountsPath, err)
 		}
-		return seedShape(ctx, options.DatabaseURL, shapeCounts, options.SubjectsPath, out)
+		// A counts file alone names no shape: its shape-seed-document lines say so (unnamedShape).
+		return seedShape(ctx, options.DatabaseURL, "", shapeCounts, options.SubjectsPath, out)
 	}
 	database, err := store.Open(ctx, options.DatabaseURL)
 	if err != nil {

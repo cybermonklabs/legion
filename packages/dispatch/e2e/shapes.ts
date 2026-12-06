@@ -7,7 +7,6 @@
  *   of which carries its count, its date and its source, with the copies' floors (`COPY_FLOORS`).
  * - `production-10x`: ten times each count of `production`, the floors and the subject issues'
  *   parts included, with the census's number of projects, each project's issues ten times.
- *   A copy's largest document is capped at what the document service can seed; total blocks stay tenfold.
  * - `ci`: the counts the browser lane runs: the subject issue at the counts `SHAPES.ci` of
  *   `question-map-load.e2e.ts` held before this module, and one hundredth of each other count of
  *   `production`, the floors included, at least 1, with the census's number of projects. A
@@ -40,7 +39,6 @@
  */
 
 import { readFileSync } from "node:fs";
-import { MARKDOWN_DOCUMENT_MAX_ELEMENTS } from "@legion/contracts";
 
 import { stackValue } from "./harness-ports";
 import {
@@ -70,16 +68,6 @@ const COPY_KINDS = [
 
 /** The seconds of the census's day. */
 const DAY_SECONDS = 86_400;
-
-/** Each paragraph `copyDocumentMarkdown` in packages/envoy/cmd/dispatch-seed/shape.go writes
- *  weighs five elements: its paragraph weighs three and its two text nodes one each. */
-const COPY_DOCUMENT_BLOCK_ELEMENTS = 5;
-
-/** The most blocks the document service can seed in a new copy document. The document node
- *  weighs zero beyond its blocks (`pmdoc.elementWeight`), leaving the whole budget for them. */
-export const copyDocumentBlockCap = Math.floor(
-  MARKDOWN_DOCUMENT_MAX_ELEMENTS / COPY_DOCUMENT_BLOCK_ELEMENTS
-);
 
 type SubjectIssueKind = (typeof SUBJECT_ISSUE_KINDS)[number];
 type LargestCensusKind = (typeof LARGEST_CENSUS_KINDS)[number];
@@ -371,19 +359,7 @@ export function shapesFromCensus(census: unknown): Readonly<Record<ShapeName, Sh
   return {
     ci,
     production: resolved(parts, true),
-    "production-10x": resolved(
-      {
-        ...tenfold,
-        copies: copiesBy((copy) => ({
-          ...tenfold.copies[copy],
-          largest_document_blocks: Math.min(
-            tenfold.copies[copy].largest_document_blocks,
-            copyDocumentBlockCap
-          ),
-        })),
-      },
-      true
-    ),
+    "production-10x": resolved(tenfold, true),
     empty: resolved({ ...scaled(parts, () => 0), other_projects: [] }, false),
   };
 }

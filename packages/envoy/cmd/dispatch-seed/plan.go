@@ -116,14 +116,17 @@ type documentPlan struct {
 // liveSpecPlan carries what writeLiveSpec writes a document through the run's document service
 // with (seedRun.documents): the author the issue-create steps credit, the markdown seeded as the
 // document, its name and the role it plays (model.ArtifactRoleVerification or
-// model.ArtifactRolePlan, "" for none), and the blocks it holds, which bound the wait for its
-// settlement.
+// model.ArtifactRolePlan, "" for none), the blocks it holds, which bound the wait for its
+// settlement, and, for a copy's document, the number copyDocumentMarkdown writes it as (0 for
+// none), whose paragraphs a document heavier than a new document may be grows by
+// (growLiveDocument).
 type liveSpecPlan struct {
-	Actor    model.Actor
-	Markdown string
-	Name     string
-	Role     string
-	Blocks   int
+	Actor      model.Actor
+	Markdown   string
+	Name       string
+	Role       string
+	Blocks     int
+	CopyNumber int
 }
 
 // askPlan is one ask. Exactly one of Issue and Document owns it (asks_one_owner); an anchored ask

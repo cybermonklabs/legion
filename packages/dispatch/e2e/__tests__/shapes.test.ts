@@ -2,10 +2,9 @@
  *  `production`, `production-10x` and `empty`.
  *
  *  `production` is the dated census of `e2e/shapes/census.json` with the copies' floors,
- *  `production-10x` ten times each of its counts except a copy's capped largest document, `ci`
- *  the question-map load row's former `ci` counts for the subject issue and one hundredth of each
- *  other count, at least 1, with the raises a seed needs, and `empty` no row at all.
- *  `bun run shapes:counts` writes a shape's
+ *  `production-10x` ten times each of its counts, `ci` the question-map load row's former `ci`
+ *  counts for the subject issue and one hundredth of each other count, at least 1, with the
+ *  raises a seed needs, and `empty` no row at all. `bun run shapes:counts` writes a shape's
  *  resolved counts as JSON, and `dispatch-seed --counts` reads that file in Go: the rule that
  *  derives a shape is written once, here in TypeScript, and the seed's testdata holds the bytes
  *  this module writes. The module is the only table of shape counts under `e2e/`.
@@ -17,7 +16,6 @@ import { fileURLToPath } from "node:url";
 
 import {
   ci,
-  copyDocumentBlockCap,
   empty,
   eventRateOf,
   production,
@@ -229,7 +227,7 @@ test("every count path of a shape is listed", () => {
   ]);
 });
 
-test("production-10x is ten times each production count, except a copy's capped largest document", () => {
+test("production-10x is ten times each count of production", () => {
   expect(shapeNamed("production-10x"), "shapeNamed and the named export are one shape").toBe(
     tenTimes
   );
@@ -237,13 +235,8 @@ test("production-10x is ten times each production count, except a copy's capped 
   const wrong: string[] = [];
   for (const [path, count] of countsOf(production)) {
     const found = tenfold.get(path);
-    const capped = path.startsWith("copies.") && path.endsWith(".largest_document_blocks");
-    const wanted = capped ? Math.min(count * 10, copyDocumentBlockCap) : count * 10;
-    if (found !== wanted) {
-      const rule = capped
-        ? `the lesser of ten times production's ${count} and the cap ${copyDocumentBlockCap}`
-        : `ten times production's ${count}`;
-      wrong.push(`${path}: production-10x holds ${found}, not ${wanted}, ${rule}`);
+    if (found !== count * 10) {
+      wrong.push(`${path}: production-10x holds ${found}, not ten times production's ${count}`);
     }
     tenfold.delete(path);
   }
@@ -514,8 +507,7 @@ test("every copy keeps its documents' rule", () => {
       if (
         largest_document_blocks > document_blocks ||
         document_blocks > documents * largest_document_blocks ||
-        (document_blocks > 0 && documents < 1) ||
-        largest_document_blocks > copyDocumentBlockCap
+        (document_blocks > 0 && documents < 1)
       ) {
         wrong.push(
           `${name}'s ${copy}: ${documents} documents, ${document_blocks} document_blocks, ` +

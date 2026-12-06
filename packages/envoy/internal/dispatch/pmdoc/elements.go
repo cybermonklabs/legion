@@ -27,7 +27,7 @@ import (
 // to 379 elements a kibibyte, so prose passes to the 1 MiB cap and the densest, a comparison matrix,
 // to about 173 KiB; smaller files run denser, up to 1,421 a kibibyte for a 147-byte test fixture of
 // empty list items.
-const MaxDocumentElements = contracts.MarkdownDocumentMaxElements
+const MaxDocumentElements = 65_536
 
 // nodeGuard is how many times MaxDocumentElements goldmark may make nodes, lines and table cells,
 // counted while it parses, before the parse stops. Markdown counts there at most about twice what

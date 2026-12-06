@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -61,14 +60,17 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 	subjectsThird := filepath.Join(t.TempDir(), "subjects-third.json")
 	seeds := []struct {
 		database *store.Store
+		shape    string
 		counts   ShapeCounts
 		subjects string
-	}{{first, ciCounts, subjectsFirst}, {second, ciCounts, subjectsSecond}, {third, variant, subjectsThird}}
+	}{{first, "ci", ciCounts, subjectsFirst}, {second, "ci", ciCounts, subjectsSecond}, {third, "", variant, subjectsThird}}
 	failures := make([]error, len(seeds))
 	started := time.Now()
 	var seeding sync.WaitGroup
 	for index, each := range seeds {
-		seeding.Go(func() { failures[index] = seedCounts(ctx, each.database, each.counts, each.subjects, io.Discard) })
+		seeding.Go(func() {
+			failures[index] = seedCounts(ctx, each.database, each.shape, each.counts, each.subjects, io.Discard)
+		})
 	}
 	seeding.Wait()
 	for index, failure := range failures {
@@ -683,11 +685,6 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		paragraphs := ciCounts
 		paragraphs.LargestIssue.Paragraphs = ciCounts.LargestIssue.Requirements + ciCounts.LargestIssue.Questions - 1
 		refused("paragraphs", paragraphs, "largest_issue.paragraphs", "largest_issue.requirements", "largest_issue.questions")
-		// A copy's largest document cannot exceed what the document service stores.
-		document := ciCounts
-		document.Copies.MostParts.LargestDocumentBlocks = copyDocumentBlockCap + 1
-		document.Copies.MostParts.DocumentBlocks = copyDocumentBlockCap + 1
-		refused("document-cap", document, "copies.most_parts.largest_document_blocks", strconv.Itoa(copyDocumentBlockCap))
 
 		// A database that already holds rows is refused before migrating or writing.
 		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, first), CountsPath: ciPath, Migrate: true, Out: io.Discard})
@@ -695,7 +692,7 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 	})
 
 	t.Run("two seeds of one counts file write the same rows", func(t *testing.T) {
-		assertSameShapeRows(t, first, second)
+		assertSameShapeRows(t, first, second, nil, nil)
 		secondRawSubjects, err := os.ReadFile(subjectsSecond)
 		if err != nil {
 			t.Fatalf("read second subjects file: %v", err)
@@ -740,90 +737,44 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 	})
 }
 
-// The cap is tight for the seed's own paragraph writer and the service it writes through:
-// exactly the cap is stored, and one block more is refused without leaving an artifact.
-func TestCountsCapDocumentIsStoredAndOneBlockMoreIsRefused(t *testing.T) {
-	ctx := context.Background()
-	f := newSeedLockFixture(t)
-	f.withDocumentService(t)
-	for _, blocks := range []int{copyDocumentBlockCap, copyDocumentBlockCap + 1} {
-		index := f.nextLiveDocument()
-		document := &f.run.plan.documents[index]
-		document.LiveSpec.Markdown = copyDocumentMarkdown(1037, blocks)
-		document.LiveSpec.Blocks = blocks
-		err := f.run.writeLiveSpec(ctx, index)
-		if blocks == copyDocumentBlockCap {
-			if err != nil {
-				t.Fatalf("store a copy document of exactly %d blocks: %v", blocks, err)
-			}
-			// Large documents defer their block index, so read the stored document itself.
-			got, err := f.run.documents.TextWithAsks(ctx, document.ID, false)
-			if err != nil {
-				t.Fatalf("read the stored %d-block document: %v", blocks, err)
-			}
-			if got.Markdown != document.LiveSpec.Markdown {
-				t.Errorf("the stored %d-block document did not read back whole", blocks)
-			}
-			rows, err := f.database.Pool.Query(ctx, `
-				select version::text, encode(update, 'hex') from doc_updates
-				where artifact_id = $1::uuid order by version
-			`, document.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			persisted := crdt.New(crdt.WithFormatCleanup(false))
-			var version, update, content string
-			_, err = pgx.ForEachRow(rows, []any{&version, &update}, func() error {
-				content = decodedShapeUpdate(t, persisted, map[string]any{
-					"artifact_id": document.ID, "version": version, "update": update,
-				})
-				return nil
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if content != document.LiveSpec.Markdown {
-				t.Errorf("the persisted updates did not reconstruct the exact %d-block document", blocks)
-			}
-			t.Logf("stored a copy document of %d blocks", blocks)
-			continue
-		}
-		if !errors.Is(err, pmdoc.ErrTooManyElements) {
-			t.Fatalf("store %d blocks: %v, want pmdoc.ErrTooManyElements", blocks, err)
-		}
-		var artifacts int
-		if err := f.database.Pool.QueryRow(ctx, `select count(*) from artifacts where id = $1::uuid`, document.ID).Scan(&artifacts); err != nil {
-			t.Fatal(err)
-		}
-		if artifacts != 0 {
-			t.Errorf("the refused %d-block document left %d artifacts", blocks, artifacts)
-		}
-		t.Logf("refused a copy document of %d blocks: %v", blocks, err)
-	}
-}
-
-// Capping the largest document redistributes blocks, without dropping any or putting a document
-// past the cap. copyDocumentBlocks already shares all but the largest's evenly among the others.
-func TestCountsCopyDocumentsKeepTheirTotalsAndStayWithinTheCap(t *testing.T) {
+// TestCountsCopyDocumentsKeepTheirTotalsAndTheirLargest holds each counts file's copies to their
+// layout: copyDocumentBlocks lays out exactly the copy's documents and its document_blocks, its
+// largest document holds largest_document_blocks itself, with none of its blocks moved into the
+// others, and the documents the seed grows past the new-document limit (growLiveDocument), those
+// heavier than a new document may be, are the largest of INFRA-3149's copy at production-10x
+// alone: its 56,000 blocks (dispatch://INFRA-7740/spec R2).
+func TestCountsCopyDocumentsKeepTheirTotalsAndTheirLargest(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"ci", "production", "production-10x", "empty"} {
 		counts, err := readShapeCounts(filepath.Join("testdata", "counts-"+name+".json"))
 		if err != nil {
 			t.Fatal(err)
 		}
+		var grown []string
 		for _, copy := range counts.Copies.each() {
 			total, largest := 0, 0
 			blocks := copyDocumentBlocks(copy.counts)
-			for _, count := range blocks {
+			for number, count := range blocks {
 				total += count
 				largest = max(largest, count)
-				if count > copyDocumentBlockCap {
-					t.Errorf("%s copies.%s holds a document of %d blocks, above the cap %d", name, copy.name, count, copyDocumentBlockCap)
+				if heavierThanNew(copyDocumentMarkdown(number+1, count)) {
+					grown = append(grown, fmt.Sprintf("copies.%s document %d of %d blocks", copy.name, number+1, count))
 				}
 			}
 			if len(blocks) != copy.counts.Documents || total != copy.counts.DocumentBlocks || largest != copy.counts.LargestDocumentBlocks {
 				t.Errorf("%s copies.%s lays out %d documents, %d blocks, largest %d; want %d, %d, %d",
 					name, copy.name, len(blocks), total, largest, copy.counts.Documents, copy.counts.DocumentBlocks, copy.counts.LargestDocumentBlocks)
 			}
+			if len(blocks) > 0 && blocks[len(blocks)-1] != copy.counts.LargestDocumentBlocks {
+				t.Errorf("%s copies.%s's last document holds %d blocks, not its largest_document_blocks %d", name, copy.name, blocks[len(blocks)-1], copy.counts.LargestDocumentBlocks)
+			}
+		}
+		var want []string
+		if name == "production-10x" {
+			want = []string{fmt.Sprintf("copies.most_parts document %d of 56000 blocks", counts.Copies.MostParts.Documents)}
+		}
+		if !slices.Equal(grown, want) {
+			t.Errorf("%s: the documents heavier than a new document may be are %q, want %q", name, grown, want)
 		}
 	}
 }
@@ -879,9 +830,12 @@ type leftOutValue struct {
 
 // shapeReading is what a database's rows say of who wrote them, which leftOut's rows read: the
 // documents the document service wrote (those holding a doc_updates row) with their keys and the
-// people who wrote them, and the block asks its settlement opened with the issues that hold them.
+// people who wrote them, the block asks its settlement opened with the issues that hold them, and,
+// by column (updated_at, last_event_at), the issues whose column holds the time of an event the
+// service appended on them.
 type shapeReading struct {
 	live, liveRefKeys, liveAuthors, blockAsks, blockAskIssues map[string]bool
+	serviceDated                                              map[string]map[string]bool
 }
 
 // leftOutMark stands in a kept value for the part of it a writer makes.
@@ -908,8 +862,8 @@ var leftOut = []leftOutValue{
 	{table: "block_refs", column: "created_at", rows: ofLiveDocument("artifact_id"),
 		writer: "the document service's block index, at its statement's now() (docs.Service.IndexDocumentReferences)"},
 	{table: "comment_blocks", column: "created_at", writer: "the column's default, now()"},
-	{table: "doc_updates", column: "update", part: "its client id and clock",
-		writer: "the document service's ygo update: compared in its decoded content (decoded_content), left out in its client id and clock (docs.Service.SeedText, docs.decodeStoredState)"},
+	{table: "doc_updates", column: "update", part: "its client id and clock, but in a grown document's editing-room updates",
+		writer: "the document service's ygo update: compared in its decoded content (decoded_content), left out in its client id and clock, which the service's own CRDT documents draw (crdt.New in docs' encodeDocumentTree for SeedText, and in ygo's provider/websocket server.go for the room a settlement writes into; docs.decodeStoredState). An editing-room update of a document grown past the new-document limit is the seed's (growLiveDocument): it is compared struct by struct as well (editing_room_update), its client id and clocks included, but for the client id of the document's creation, which an origin of its first update names"},
 	{table: "doc_updates", column: "created_at", writer: "the column's default, now()"},
 	{table: "document_blocks", column: "created_at", writer: "the column's default, now()"},
 	{table: "document_blocks", column: "changed_at", rows: ofLiveDocument("artifact_id"),
@@ -936,8 +890,10 @@ var leftOut = []leftOutValue{
 		writer: "the block index's statements of a document's blocks (refs.IndexBlocks, the server's own), and the document service's of a block ask and of the person who first writes through it, at their statements' now()"},
 	{table: "graph_tuples", column: "seq",
 		writer: "the bigserial's sequence at each append's insert, which numbers the tuples in the order the appends of the issue and document batches, committing on several connections at once, run (inPreparedBatches, shapeBatchWriters)"},
-	{table: "issues", column: "updated_at", rows: issueOfABlockAsk,
-		writer: "the trigger that dates an issue's row at now() when the document service's append moves its last_seq"},
+	{table: "issues", column: "updated_at", rows: issueDatedByTheDocumentService("updated_at"),
+		writer: "the trigger that dates an issue's row at now() when the document service's append moves its last_seq: an issue holding a block ask, or one whose updated_at is the time of an event the document service appended on it"},
+	{table: "issues", column: "last_event_at", rows: issueDatedByTheDocumentService("last_event_at"),
+		writer: "the trigger that moves an issue's last_event_at to its newest event, where that event is one the document service appended (a version's artifact.version, a block ask's ask.opened) at its transaction's now(): the time of such an event, which a grow row's issue, holding no event of the seed's own, reads"},
 	{table: "message_blocks", column: "created_at", writer: "the column's default, now()"},
 	{table: "refs", column: "created_at", rows: referenceOfALiveDocument,
 		writer: "the document service's reference index of a document it writes, at its statement's now() (docs.Service.IndexDocumentReferences)"},
@@ -950,6 +906,8 @@ var leftOut = []leftOutValue{
 		keep: withoutCoverageXmins, writer: "search_coverage_issue_inputs (20261124011834), which reads the rows' xmin"},
 	{table: "search_items", column: "written_at", rows: itemOfTheDocumentService,
 		writer: "the search table's batch over a document the document service writes or a block ask, at the item's time, that service's now() (store.DrainSearchItemsQueue)"},
+	{table: "search_term_queue", column: "xid",
+		writer: "the column's default, pg_current_xact_id(), the id of the transaction that queued the row (20261101182508_search_term_queue), which a seed's term statistics build consumes and a grow row leaves queued"},
 	{table: "search_term_totals", column: "refreshed_at", writer: "the related-terms build's now() (api.RefreshEverySearchTermStats)"},
 	{table: "search_term_totals", column: "snapshot_at", writer: "the related-terms build's now() (api.RefreshEverySearchTermStats)"},
 	{table: "search_term_totals", column: "snapshot", writer: "the related-terms build, the transaction snapshot (txids) it read"},
@@ -1028,9 +986,14 @@ func tupleOfTheBlockIndex(row map[string]any, reading *shapeReading) bool {
 	return false
 }
 
-// issueOfABlockAsk picks the issues holding a block ask, on which the document service appends.
-func issueOfABlockAsk(row map[string]any, reading *shapeReading) bool {
-	return reading.blockAskIssues[fmt.Sprint(row["key"])]
+// issueDatedByTheDocumentService picks the issues whose column holds a time the document service's
+// appends dated it at: an issue holding a block ask, on which the service appends, where the column
+// is updated_at, and any issue whose column holds the time of an event the service appended on it.
+func issueDatedByTheDocumentService(column string) func(map[string]any, *shapeReading) bool {
+	return func(row map[string]any, reading *shapeReading) bool {
+		key := fmt.Sprint(row["key"])
+		return (column == "updated_at" && reading.blockAskIssues[key]) || reading.serviceDated[column][key]
+	}
 }
 
 // referenceOfALiveDocument picks the references a document the document service wrote holds.
@@ -1060,7 +1023,8 @@ func withoutCoverageXmins(value any, _ map[string]any) any {
 func readShape(t *testing.T, database *store.Store) *shapeReading {
 	t.Helper()
 	reading := &shapeReading{live: map[string]bool{}, liveRefKeys: map[string]bool{}, liveAuthors: map[string]bool{},
-		blockAsks: map[string]bool{}, blockAskIssues: map[string]bool{}}
+		blockAsks: map[string]bool{}, blockAskIssues: map[string]bool{},
+		serviceDated: map[string]map[string]bool{"updated_at": {}, "last_event_at": {}}}
 	rows, err := database.Pool.Query(context.Background(), `
 		select 'live', a.id::text, a.ref_key, a.created_by->>'id' from artifacts a
 		where exists (select 1 from doc_updates u where u.artifact_id = a.id)
@@ -1080,6 +1044,24 @@ func readShape(t *testing.T, database *store.Store) *shapeReading {
 		return nil
 	}); err != nil {
 		t.Fatalf("read who wrote the documents and the block asks: %v", err)
+	}
+	// The events the document service appends: a version's artifact.version and a block ask's
+	// ask.opened (appendedByTheDocumentService).
+	dated, err := database.Pool.Query(context.Background(), `
+		select i.key, bool_or(e.created_at = i.updated_at), bool_or(e.created_at = i.last_event_at)
+		from issues i join events e on e.issue_key = i.key
+		where e.type = 'artifact.version' or (e.type = 'ask.opened' and e.payload->>'block_id' is not null)
+		group by i.key
+	`)
+	if err != nil {
+		t.Fatalf("read the issue times the document service's events dated: %v", err)
+	}
+	var updated, lastEvent bool
+	if _, err := pgx.ForEachRow(dated, []any{&key, &updated, &lastEvent}, func() error {
+		reading.serviceDated["updated_at"][key], reading.serviceDated["last_event_at"][key] = updated, lastEvent
+		return nil
+	}); err != nil {
+		t.Fatalf("read the issue times the document service's events dated: %v", err)
 	}
 	return reading
 }
@@ -1130,7 +1112,10 @@ type shapeTable struct {
 // shapeRows reads every table of database's schema that holds a row, by name, and answers the
 // tables pg_class lists with a row, which the comparison must read: a table the catalogue's
 // columns name no column of, or whose every column leftOut takes out, is one it does not read.
-func shapeRows(t *testing.T, database *store.Store) (map[string]*shapeTable, []string) {
+// grown is the documents database's seed grew past the new-document limit, by artifact id, with
+// the versions their editing-room updates were stored at (their shape-seed-document lines): each
+// of those rows of doc_updates is compared struct by struct too (editing_room_update).
+func shapeRows(t *testing.T, database *store.Store, grown map[string]editingRoomSpan) (map[string]*shapeTable, []string) {
 	t.Helper()
 	ctx := context.Background()
 	rows, err := database.Pool.Query(ctx, `
@@ -1185,7 +1170,7 @@ func shapeRows(t *testing.T, database *store.Store) (map[string]*shapeTable, []s
 		if name == "doc_updates" {
 			// Replay each document's updates in the order docs.eachUpdateThrough reads them.
 			query += ` order by artifact_id, version`
-			each.columns = append(each.columns, "decoded_content")
+			each.columns = append(each.columns, "decoded_content", "editing_room_update")
 		}
 		rows, err := database.Pool.Query(ctx, query)
 		if err != nil {
@@ -1197,6 +1182,9 @@ func shapeRows(t *testing.T, database *store.Store) (map[string]*shapeTable, []s
 		}
 		var artifact string
 		var document *crdt.Doc
+		// creation is the clients of the update the document was made with, its first, which the
+		// document service encoded in a CRDT document of its own (docs' encodeDocumentTree).
+		var creation map[uint64]bool
 		for _, text := range texts {
 			decoder := json.NewDecoder(strings.NewReader(text))
 			decoder.UseNumber()
@@ -1209,8 +1197,21 @@ func shapeRows(t *testing.T, database *store.Store) (map[string]*shapeTable, []s
 					artifact = id
 					// As docs.newDocumentCopy does, replay without adding format-cleanup writes.
 					document = crdt.New(crdt.WithFormatCleanup(false))
+					creation = nil
 				}
 				row["decoded_content"] = decodedShapeUpdate(t, document, row)
+				version, err := strconv.ParseInt(fmt.Sprint(row["version"]), 10, 64)
+				if err != nil {
+					t.Fatalf("read the version of a doc_updates row of %s: %v", artifact, err)
+				}
+				if span, ok := grown[artifact]; ok {
+					if version == 1 {
+						creation = updateClients(t, rowUpdate(t, row))
+					}
+					if version >= span.first && version <= span.last {
+						row["editing_room_update"] = editingRoomUpdate(t, rowUpdate(t, row), creation)
+					}
+				}
 			}
 			for _, value := range leftOut {
 				if value.table != name || (value.rows != nil && !value.rows(row, reading)) {
@@ -1234,14 +1235,21 @@ func shapeRows(t *testing.T, database *store.Store) (map[string]*shapeTable, []s
 	return compared, held
 }
 
-// decodedShapeUpdate reads the content after this row's update, not its random CRDT client id or
-// clock. It uses the server's decoder (docs.decodeStoredState) and Proof reader (docs.treeOf).
-func decodedShapeUpdate(t *testing.T, document *crdt.Doc, row map[string]any) string {
+// rowUpdate is the update a row of doc_updates, read whole (row_to_json), stores.
+func rowUpdate(t *testing.T, row map[string]any) []byte {
 	t.Helper()
 	update, err := hex.DecodeString(strings.TrimPrefix(fmt.Sprint(row["update"]), `\x`))
 	if err != nil {
 		t.Fatalf("decode doc_updates bytea for %s at version %s: %v", row["artifact_id"], row["version"], err)
 	}
+	return update
+}
+
+// decodedShapeUpdate reads the content after this row's update, not its random CRDT client id or
+// clock. It uses the server's decoder (docs.decodeStoredState) and Proof reader (docs.treeOf).
+func decodedShapeUpdate(t *testing.T, document *crdt.Doc, row map[string]any) string {
+	t.Helper()
+	update := rowUpdate(t, row)
 	if err := crdt.ApplyUpdateV1(document, update, nil); err != nil {
 		t.Fatalf("apply doc_updates for %s at version %s: %v", row["artifact_id"], row["version"], err)
 	}
@@ -1298,11 +1306,13 @@ func canonicalRows(t *testing.T, table *shapeTable) []string {
 // either seed holds the same values in both, the values leftOut names aside. Its inventory comes
 // first: each table pg_class lists with a row that the comparison does not read fails, by name,
 // so a table a later writer fills cannot be left out unseen. A table whose rows differ is named,
-// with the columns whose values differ and up to three rows only one seed holds.
-func assertSameShapeRows(t *testing.T, first, second *store.Store) {
+// with the columns whose values differ and up to three rows only one seed holds. firstGrown and
+// secondGrown are the documents each seed grew past the new-document limit (shapeRows), nil for
+// none.
+func assertSameShapeRows(t *testing.T, first, second *store.Store, firstGrown, secondGrown map[string]editingRoomSpan) {
 	t.Helper()
-	firstTables, firstHeld := shapeRows(t, first)
-	secondTables, secondHeld := shapeRows(t, second)
+	firstTables, firstHeld := shapeRows(t, first, firstGrown)
+	secondTables, secondHeld := shapeRows(t, second, secondGrown)
 	for _, held := range [][]string{firstHeld, secondHeld} {
 		for _, table := range held {
 			if firstTables[table] == nil || secondTables[table] == nil {
@@ -1386,9 +1396,9 @@ func onlyIn(a, b []string) []string {
 // nodes), and is passed over too.
 func timesOnOrAfter(t *testing.T, database, template *store.Store, day time.Time, roster []string) []string {
 	t.Helper()
-	tables, _ := shapeRows(t, database)
+	tables, _ := shapeRows(t, database, nil)
 	migrated := map[string]map[string]bool{}
-	templateTables, _ := shapeRows(t, template)
+	templateTables, _ := shapeRows(t, template, nil)
 	for name, table := range templateTables {
 		migrated[name] = map[string]bool{}
 		for _, row := range canonicalRows(t, table) {

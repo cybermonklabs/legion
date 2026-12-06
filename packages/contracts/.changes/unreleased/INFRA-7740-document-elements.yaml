@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  `MARKDOWN_DOCUMENT_MAX_ELEMENTS` exports the server's unchanged 65,536-element markdown
-  write limit, generated into Go as `contracts.MarkdownDocumentMaxElements`. The named data
-  shapes derive a new copy document's seed capacity from this shared limit instead of
-  generating documents the service refuses (INFRA-7740).
-time: 2026-12-06T09:33:54Z
-custom:
-  Issue: INFRA-7740

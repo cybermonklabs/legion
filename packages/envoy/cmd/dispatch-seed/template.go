@@ -257,7 +257,7 @@ func (s templateStep) build(ctx context.Context, conn *pgx.Conn, server *url.URL
 	if err := resetEmbeddingsAutovacuum(ctx, buildURL); err != nil {
 		return err
 	}
-	if err := seedShape(ctx, buildURL, counts, s.subjectsPath, stdout); err != nil {
+	if err := seedShape(ctx, buildURL, s.shape, counts, s.subjectsPath, stdout); err != nil {
 		return fmt.Errorf("seed %s: %w", building, err)
 	}
 	if _, err := conn.Exec(ctx, "alter database "+identifier(building)+" with allow_connections false"); err != nil {

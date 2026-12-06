@@ -269,12 +269,23 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, draft documentDr
 }
 
 // writeLiveSpec writes document index, one of a --counts shape's documents of its subject issues
-// (documentPlan.LiveSpec), in a transaction of its own, through the run's document service as an
-// issue's create writes a spec and an upload a new document: the artifact's node and row, under
-// the document's name and with the role it plays, then the service's ledger joined to the
-// transaction, which seeds the text, queues its first version, records its task progress, indexes
-// its references and commits the transaction once the block index's queued writes land.
+// (documentPlan.LiveSpec), through the run's document service: as a new document
+// (createLiveDocument) where its markdown is no heavier than a new document may be, and otherwise
+// as a real document grows past that limit (growLiveDocument).
 func (r *seedRun) writeLiveSpec(ctx context.Context, index int) error {
+	if heavierThanNew(r.plan.documents[index].LiveSpec.Markdown) {
+		return r.growLiveDocument(ctx, index)
+	}
+	return r.createLiveDocument(ctx, index, r.plan.documents[index].LiveSpec.Markdown)
+}
+
+// createLiveDocument writes document index new, holding markdown, in a transaction of its own,
+// through the run's document service as an issue's create writes a spec and an upload a new
+// document: the artifact's node and row, under the document's name and with the role it plays,
+// then the service's ledger joined to the transaction, which seeds the text, queues its first
+// version, records its task progress, indexes its references and commits the transaction once the
+// block index's queued writes land.
+func (r *seedRun) createLiveDocument(ctx context.Context, index int, markdown string) error {
 	document := r.plan.documents[index]
 	live := document.LiveSpec
 	var issueKey *string
@@ -312,7 +323,7 @@ func (r *seedRun) writeLiveSpec(ctx context.Context, index int) error {
 		Ref:      refs.ArtifactRef(issueKey, projectKey, nil, document.Slug, "doc", document.Primary),
 		Project:  projectKey,
 	})
-	rendered, err := r.documents.SeedText(documentCtx, document.ID, live.Markdown, live.Actor)
+	rendered, err := r.documents.SeedText(documentCtx, document.ID, markdown, live.Actor)
 	if err != nil {
 		return fmt.Errorf("seed spec text: %w", err)
 	}

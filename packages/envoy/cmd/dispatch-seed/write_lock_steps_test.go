@@ -197,15 +197,17 @@ func newSeedLockFixture(t *testing.T) *seedLockFixture {
 	t.Helper()
 	ctx := context.Background()
 	database := storetest.Open(t)
+	// The project and the issue are dated at the seed's base time, as the seed dates its own, so two
+	// fixtures hold the same rows (the grow row compares two).
 	if _, err := database.Pool.Exec(ctx,
-		`insert into projects (key, name, default_assignee) values ($1, 'Seed lock order', $2)`,
-		seedLockProject, seedAuthor.ID); err != nil {
+		`insert into projects (key, name, default_assignee, created_at) values ($1, 'Seed lock order', $2, $3)`,
+		seedLockProject, seedAuthor.ID, baseTime); err != nil {
 		t.Fatalf("create the project: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into issues (key, project_key, number, title, created_by, rank)
-		values ($1, $2, 1, 'The seed''s comments', $3::jsonb, 'n')
-	`, seedLockIssue, seedLockProject, seedActor); err != nil {
+		insert into issues (key, project_key, number, title, created_by, rank, created_at, updated_at)
+		values ($1, $2, 1, 'The seed''s comments', $3::jsonb, 'n', $4, $4)
+	`, seedLockIssue, seedLockProject, seedActor, baseTime); err != nil {
 		t.Fatalf("create the issue: %v", err)
 	}
 	kind, author, ok := graphstore.AuthorOf(seedAuthor)

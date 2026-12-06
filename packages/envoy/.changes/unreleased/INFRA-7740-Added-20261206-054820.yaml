@@ -3,10 +3,11 @@ body: |-
   `dispatch-seed --counts <file>` seeds every kind of a named shape of the web app's measures
   (`ci`, `production`, `production-10x` and `empty`, from a dated census of production), runs no
   migration, and refuses a database the migrations of its build have not reached (INFRA-7740).
-  At `production-10x`, a copy's `largest_document_blocks` is capped at 13,107: the server's
-  shared 65,536-element limit divided by the seed paragraph's five elements, rounded down.
-  The project count stays fixed. Every other count stays tenfold, including the total
-  `document_blocks`, and `--counts` refuses a largest document above this cap before writing.
+  At `production-10x` every count but the project count is tenfold, so INFRA-3149's copy's
+  largest document holds 56,000 blocks, more than the server lets a new document weigh: the seed
+  makes it new within that limit through the document service, adds the rest of its blocks as
+  editing-room updates through `AppendUpdatesWithCredit` and settles them, then prints one
+  `shape-seed-document {json}` line with its blocks, seconds, peak resident memory and struct count.
   Each ordinary issue's primary document starts at the same time as its `issue.created`
   event, so its first text version agrees with its creation history.
   `--counts <file> --template-on <server url> --shape <name>` finds or makes the shape's template

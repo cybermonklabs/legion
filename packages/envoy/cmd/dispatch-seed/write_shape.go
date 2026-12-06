@@ -30,7 +30,9 @@ func settleBound(blocks int) time.Duration {
 // a seed's own, which a measure's data set never takes. Before any write it refuses a database that
 // already holds data (refuseFilledDatabase) and one the migrations of the seed's build have not
 // reached (refuseUnmigratedDatabase), then prints `dispatch-seed: the seed ran no migration`.
-func seedShape(ctx context.Context, databaseURL string, counts ShapeCounts, subjectsPath string, out io.Writer) error {
+// shapeName is the shape's name where the caller was handed one (the template step's --shape),
+// and "" for a counts file alone.
+func seedShape(ctx context.Context, databaseURL, shapeName string, counts ShapeCounts, subjectsPath string, out io.Writer) error {
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
@@ -43,7 +45,7 @@ func seedShape(ctx context.Context, databaseURL string, counts ShapeCounts, subj
 		return err
 	}
 	fmt.Fprintln(out, "dispatch-seed: the seed ran no migration")
-	return seedCounts(ctx, database, counts, subjectsPath, out)
+	return seedCounts(ctx, database, shapeName, counts, subjectsPath, out)
 }
 
 // refuseUnmigratedDatabase refuses database, which databaseURL names, where its newest applied
@@ -102,6 +104,8 @@ func refuseUnmigratedDatabase(ctx context.Context, database *store.Store, databa
 // the writers of the default data set where a row of the shape is one of theirs, settles the work
 // the writes owe, and writes the --subjects file when subjectsPath is not empty. At the `empty`
 // shape it writes the harness's people alone, and the subjects file says the shape is empty.
+// shapeName is the shape's name, which each shape-seed-document line names (growLiveDocument), or
+// "" where the caller was handed none.
 //
 // The steps run in the order the rows need. The issues come before every row that names one, the
 // documents written as rows and the other issues' own events before the document service writes
@@ -111,7 +115,7 @@ func refuseUnmigratedDatabase(ctx context.Context, database *store.Store, databa
 // in the document service's ledger and settles and drains again, and only then shuts the service
 // down. The asks, comments, messages, files and priorities follow, then the day's events, which
 // take the newest ids, and last the event publication, the counters and the owed work.
-func seedCounts(ctx context.Context, database *store.Store, counts ShapeCounts, subjectsPath string, out io.Writer) error {
+func seedCounts(ctx context.Context, database *store.Store, shapeName string, counts ShapeCounts, subjectsPath string, out io.Writer) error {
 	if err := counts.validate(); err != nil {
 		return err
 	}
@@ -146,14 +150,16 @@ func seedCounts(ctx context.Context, database *store.Store, counts ShapeCounts, 
 		counts.Priorities, counts.DayEvents, shapeEventsDay, randomSeed, baseTime.Format(time.RFC3339))
 
 	run := &seedRun{
-		database:  database,
-		out:       out,
-		started:   time.Now(),
-		plan:      shape.plan,
-		bands:     map[string]int{},
-		random:    newRunRandom(),
-		documents: documents,
-		writers:   shapeBatchWriters,
+		database:    database,
+		out:         out,
+		started:     time.Now(),
+		plan:        shape.plan,
+		bands:       map[string]int{},
+		random:      newRunRandom(),
+		documents:   documents,
+		editingRoom: docs.NewPgVersioned(database),
+		shape:       shapeName,
+		writers:     shapeBatchWriters,
 	}
 	// The priorities are the default data set's (writePriorities), at the count of the shape and
 	// with no member: the advances relations are the plan's sizes, which the shape leaves at 0.

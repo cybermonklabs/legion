@@ -64,6 +64,16 @@ type seedRun struct {
 	// set, whose documents go in as rows.
 	documents *docs.Service
 
+	// editingRoom is the store a --counts shape's document grows through past the new-document
+	// limit (growLiveDocument), as a browser's edits reach it from an editing room: a store of its
+	// own on the run's database, as another process's room holds one. nil for the default data set.
+	editingRoom *docs.PgVersioned
+
+	// shape is the name of the shape the run seeds, which its template step was handed (--shape),
+	// for the shape-seed-document line of each document it grows; "" where it was handed a counts
+	// file alone.
+	shape string
+
 	// writers is how many connections the steps whose rows are drawn before they are written
 	// (inPreparedBatches) commit their batches over at once: shapeBatchWriters for a --counts shape
 	// (seedCounts), and 0, one batch after the other in plan order, for the default data set.

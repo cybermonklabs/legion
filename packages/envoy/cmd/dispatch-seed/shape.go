@@ -12,20 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
-
-// copyDocumentBlockElements is the weight of each paragraph copyDocumentMarkdown writes:
-// three for its paragraph and one for each of its two text nodes (pmdoc.elementWeight).
-// e2e/shapes.ts derives the same cap with this weight.
-const copyDocumentBlockElements = 5
-
-// copyDocumentBlockCap is the most blocks the document service can seed in a new copy document.
-// Its document node weighs zero beyond the blocks, leaving the whole element budget for them.
-const copyDocumentBlockCap = contracts.MarkdownDocumentMaxElements / copyDocumentBlockElements
 
 // SubjectIssueCounts are the counts of the subject issue A in a resolved shape.
 type SubjectIssueCounts struct {
@@ -310,9 +300,6 @@ func (c ShapeCounts) validate() error {
 		}
 		if counts.Asks < counts.WaitingAsks {
 			return fmt.Errorf("%s.asks is %d and %s.waiting_asks %d: the waiting asks are among its asks", name, counts.Asks, name, counts.WaitingAsks)
-		}
-		if counts.LargestDocumentBlocks > copyDocumentBlockCap {
-			return fmt.Errorf("%s.largest_document_blocks is %d, above the document cap of %d blocks", name, counts.LargestDocumentBlocks, copyDocumentBlockCap)
 		}
 		if counts.LargestDocumentBlocks > counts.DocumentBlocks || counts.DocumentBlocks > counts.Documents*counts.LargestDocumentBlocks {
 			return fmt.Errorf("%s holds %d documents, %d document_blocks and %d largest_document_blocks: its largest document holds at most its blocks, and its documents hold them with none above its largest",
@@ -712,6 +699,7 @@ func newShapePlan(counts ShapeCounts) (*shapePlan, error) {
 			}
 			shape.liveDocuments = append(shape.liveDocuments, addDocument(issue, slug, primary, &liveSpecPlan{
 				Actor: shapeReaderActor, Markdown: copyDocumentMarkdown(number+1, blocks), Name: name, Role: role, Blocks: blocks,
+				CopyNumber: number + 1,
 			}))
 		}
 	}
@@ -1114,12 +1102,20 @@ func copyDocumentName(number int) (string, string, bool) {
 // copyDocumentMarkdown is document number of a copy holding blocks blocks, each a one-sentence
 // paragraph, as scale-seed.ts's generatedDocument writes one; with no block it is empty.
 func copyDocumentMarkdown(number, blocks int) string {
-	if blocks == 0 {
+	return copyDocumentParagraphs(number, 0, blocks)
+}
+
+// copyDocumentParagraphs is the paragraphs from to to (counted from 0, to excluded) of document
+// number of a copy, as copyDocumentMarkdown writes them: the markdown of copyDocumentMarkdown with
+// from 0, and the rest of a longer document's from from on, which a document grown past the
+// new-document limit adds (growLiveDocument). With no paragraph it is empty.
+func copyDocumentParagraphs(number, from, to int) string {
+	if to <= from {
 		return ""
 	}
-	paragraphs := make([]string, blocks)
-	for index := range paragraphs {
-		paragraphs[index] = fmt.Sprintf("Paragraph %d of record %d of the copy.", index+1, number)
+	paragraphs := make([]string, 0, to-from)
+	for index := from; index < to; index++ {
+		paragraphs = append(paragraphs, fmt.Sprintf("Paragraph %d of record %d of the copy.", index+1, number))
 	}
 	return strings.Join(paragraphs, "\n\n") + "\n"
 }

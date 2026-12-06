@@ -315,10 +315,13 @@ func TestTheSeedsQuestionAnswerTakesTheStoreLockOrder(t *testing.T) {
 }
 
 // withDocumentService gives the fixture's run the document service a --counts shape writes its
-// subject issues' documents through, over the fixture's database, shut down when the test ends.
+// subject issues' documents through, over the fixture's database, shut down when the test ends,
+// and the editing room's store a document heavier than a new document may be grows through, as
+// seedCounts gives a run both.
 func (f *seedLockFixture) withDocumentService(t *testing.T) {
 	t.Helper()
 	f.run.documents = docs.New(docs.Deps{Store: f.database, Events: events.NewBroker(), Origins: seedOrigins})
+	f.run.editingRoom = docs.NewPgVersioned(f.database)
 	t.Cleanup(func() {
 		if err := f.run.documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)

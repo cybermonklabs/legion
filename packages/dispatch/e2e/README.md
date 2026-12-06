@@ -371,9 +371,8 @@ The four shapes are:
 - `production`: each count of the census, with the copies' floors (`COPY_FLOORS`), the parts of a copy the census does not count.
 
 - `production-10x`: ten times each count of `production`, with the census's number of projects, so each project holds ten times its issues.
-  A copy's `largest_document_blocks` is the lesser of ten times its production count and the new-document cap.
-  The cap is 13,107 blocks, derived from the shared 65,536-element limit and the seed's five-element paragraphs.
-  Its total `document_blocks` remains tenfold, with the remaining blocks in its other documents.
+  A copy's largest document is ten times its production count as well: INFRA-3149's copy's holds 56,000 blocks, more than the server lets a new document weigh.
+  The seed makes such a document new within that limit and adds the rest of its blocks as editing-room updates, as a browser's edits grow a real document (`packages/envoy/cmd/dispatch/README.md`, "A large test database").
 
 - `ci`: the counts the browser lane runs: one hundredth of each count of `production`, at least 1, with the census's number of projects and the subject issue at the counts `e2e/question-map-load.e2e.ts` held before the module.
   A few counts are then raised so that the parts of the shape hold together, as `shapesFromCensus` says.
