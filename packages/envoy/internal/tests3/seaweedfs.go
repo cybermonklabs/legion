@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testtmp"
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testservicetiming"
 )
 
@@ -320,11 +321,13 @@ func tail(path string) string {
 }
 
 // script writes text as the script name in the directory beside s, where every run of a step of
-// that script runs it (runScriptWithin), and answers its path.
+// that script runs it (runScriptWithin), and answers its path. The tests that start servers run
+// in parallel, each starting commands beside another's write, so it writes under the fork lock
+// (testexec.WriteFile).
 func (s server) script(t testing.TB, name, text string) string {
 	t.Helper()
 	path := filepath.Join(s.dir, name)
-	if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
+	if err := testexec.WriteFile(path, []byte(text), 0o755); err != nil {
 		t.Fatalf("write %s beside the S3-compatible server: %v", name, err)
 	}
 	return path

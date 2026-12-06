@@ -10,6 +10,7 @@ go_library(
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testtmp",
+        "//packages/envoy/testexec",
         "//packages/envoy/testservicetiming",
     ],
 )

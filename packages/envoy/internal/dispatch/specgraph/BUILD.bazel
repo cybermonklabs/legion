@@ -94,6 +94,9 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         ":specgraph",  # keep
+        # TestGoCodeFindsTests's control runs go in testdata/citations/repo without GOWORK=off,
+        # where the go command finds the repository's go.work, which does not use that module.
+        "//:go_work",  # keep
         "//packages/envoy/cmd/spec-check:files_testdata_all",  # keep
     ],
     embed = [":specgraph"],
