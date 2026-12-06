@@ -224,7 +224,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 		return err
 	}
 	var dropped *record.DroppedMergeForward
-	if before := pullRequestOfTaskIn(cleared, s.pullRequestTask()); before != nil {
+	if before := s.pullRequestIn(cleared); before != nil {
 		if asked, open := record.OpenMergeForward(*before); open && !asked.Withdrawn {
 			dropped = &record.DroppedMergeForward{Head: asked.Head, Base: asked.Base, Role: asked.Asked()}
 		}
@@ -578,7 +578,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return false, err
 	}
-	pr := pullRequestOfTaskIn(prs, s.pullRequestTask())
+	pr := s.pullRequestIn(prs)
 	if record.IssueMerged(pr) {
 		return false, nil
 	}
@@ -934,7 +934,7 @@ func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack, prs []r
 	// The pull request the return reads is that of the task whose start it sends: its row alone
 	// among each task's (pullRequestOfTaskIn), the issue's own for a plan of one task and a run with
 	// no plan rows.
-	pr := pullRequestOfTaskIn(prs, s.pullRequestTask())
+	pr := s.pullRequestIn(prs)
 	w := s.walk
 	back := s
 	back.issue.Phase, back.issue.Hold, back.issue.ChildrenWait = held.Start, nil, nil

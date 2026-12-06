@@ -791,9 +791,9 @@ func StandingOfTask(issue Issue, stored *StoredPlan, task PlanTask, line []phase
 		return issue.Phase, issue.Hold
 	case at == phase.Admitted && issue.Phase == phase.AwaitingPerson:
 		return issue.Phase, issue.Hold
-	case task.State == TaskWaiting && task.Place.Kind == "" && !otherTaskStarted(stored, task.Task):
+	case task.State == TaskWaiting && task.Place.Kind == "" && !otherTaskStarted(stored, task.TaskID()):
 		return issue.Phase, issue.Hold
-	case task.State == TaskDone && issue.Phase == phase.Verifying && slices.Contains(line, phase.Merging) && stored.mergedLast(task.Task):
+	case task.State == TaskDone && issue.Phase == phase.Verifying && slices.Contains(line, phase.Merging) && stored.mergedLast(task.TaskID()):
 		return issue.Phase, nil
 	}
 	return at, hold
@@ -867,27 +867,28 @@ func heldStartOf(issue Issue, task PlanTask, stored *StoredPlan) phase.Phase {
 // wait (the gate issueStandsAt uses), and the phase of the start that wait holds of task
 // (heldStartOf) is at. Where stored is non-nil, only a running task of stored holds a start, as
 // StandingOfTask reads it; a task the plan does not hold, a task that is not running and the empty
-// phase are never held. Where stored is nil, a run with no plan rows, ChildrenWait.Start is held.
-func StartHeldByChildren(issue Issue, stored *StoredPlan, task string, at phase.Phase) bool {
+// phase are never held. A run with no plan rows reads StartHeldByChildrenNoPlanRows.
+func StartHeldByChildren(issue Issue, stored *StoredPlan, task TaskID, at phase.Phase) bool {
 	if issue.Phase != phase.AwaitingChildren || issue.ChildrenWait == nil || at == "" {
 		return false
 	}
-	var row PlanTask
-	if stored != nil {
-		var ok bool
-		row, ok = stored.TaskOf(task)
-		if !ok || row.State != TaskRunning {
-			return false
-		}
+	row, ok := stored.TaskOf(task)
+	if !ok || row.State != TaskRunning {
+		return false
 	}
 	return heldStartOf(issue, row, stored) == at
 }
 
+// StartHeldByChildrenNoPlanRows reads the start held on an issue with no plan rows.
+func StartHeldByChildrenNoPlanRows(issue Issue, at phase.Phase) bool {
+	return issue.Phase == phase.AwaitingChildren && issue.ChildrenWait != nil && at != "" && issue.ChildrenWait.Start == at
+}
+
 // otherTaskStarted says whether a task of stored other than task has left its wait: running,
 // held, stopped, done or left.
-func otherTaskStarted(stored *StoredPlan, task string) bool {
+func otherTaskStarted(stored *StoredPlan, task TaskID) bool {
 	return slices.ContainsFunc(stored.Tasks, func(row PlanTask) bool {
-		return row.Task != task && row.State != TaskWaiting
+		return row.Task != task.id && row.State != TaskWaiting
 	})
 }
 
@@ -5099,7 +5100,8 @@ func NoPlanRowsClaim(project, issue string, role claim.Role) (claim.Token, error
 // names its role alone reaches (SuperviseRequest.ClaimOf). Its readers each hold such work:
 //   - a pull request of no task, of a run with no plan rows or on a branch no one task of a plan
 //     of several holds (PullRequest.Task ""), whose roles a message about it reaches (workflow's
-//     stepWorkers.ofPullRequestTask, through addressRoles, oneAgent and askAgain);
+//     stepWorkers.ofNamingNoTask, through addressRoles, oneAgentNamingNoTask and
+//     askAgainForPullRequest);
 //   - a supervise row of role that names no claim, a production check's start, close or suspend,
 //     whose claim the workflow compares with a retro's agent (workflow's retroHoldsRole,
 //     stopIssueAfterRetro), spares from an issue's close (workflow's leave) or reads the look id of

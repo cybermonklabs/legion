@@ -288,9 +288,9 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 	serving, entry, _ := claimServes(c, *issue)
 	row := position.roleRow(c.Role)
 	var held bool
-	switch task, named := record.TaskOf(position.task); {
-	case named:
-		held = record.MergeForwardHolds(position.pullRequest, *issue, task, issue.Phase, c.Role)
+	switch {
+	case position.task != (record.TaskID{}):
+		held = record.MergeForwardHolds(position.pullRequest, *issue, position.task, issue.Phase, c.Role)
 	case !position.noStep:
 		held = record.MergeForwardHoldsNoPlanRows(position.pullRequest, issue.Phase, c.Role)
 	}

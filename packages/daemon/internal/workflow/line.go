@@ -93,7 +93,7 @@ func (w Walk) taskID() record.TaskID {
 // and its places, and the ids of its records, stay where the release before put them. Each takes
 // the type of its role among Legion's own (record.BuiltinDeployment), whatever the deployment
 // defines. They are read once.
-var todaysSteps = planSteps(record.BuiltinDeployment, "", 0, defaultTask, config.Project{}.RunsByDefault())
+var todaysSteps = planSteps(record.BuiltinDeployment, "", 0, defaultTaskID, config.Project{}.RunsByDefault())
 
 // todaysWalk is the walk of a run with no plan rows: the task default walking todaysSteps on
 // today's line, phase.Order, which merges, with Stored false.
@@ -211,12 +211,13 @@ func waitClaimOf(w *Walk, place record.TaskPlace) (record.ActClaim, bool) {
 
 // placeClaim is the claim the act at place of a task whose plan steps are steps runs on
 // (record.PlaceClaim), as an issue's running steps read it (record.RunningStep.Claim): of the plan
-// step stepOf finds there, and for the merge, and a retro no step of the type implementation runs,
-// of the role that works it. A step of the key owner, no act and a step place the task does not
-// hold run on none.
+// step stepOf finds there, and for the merge, which no plan step works, of the role that works it.
+// A retro always has its step: stepOf answers the task's last step of the type implementation, and
+// every stored task holds the implementer's (plan.Refusals, which register_plan and the default
+// steps pass). A step of the key owner, no act and a step place the task does not hold run on none.
 func placeClaim(steps []record.PlanStep, place record.TaskPlace) (record.ActClaim, bool) {
 	step, planned := stepOf(steps, place)
-	if !planned && place.Kind != record.PlaceMerge && place.Kind != record.PlaceRetro {
+	if !planned && place.Kind != record.PlaceMerge {
 		return record.ActClaim{}, false
 	}
 	return record.PlaceClaim(step, planned, place)

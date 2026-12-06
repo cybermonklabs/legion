@@ -1019,7 +1019,8 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, n
 // running there either, as a run with no plan rows held from merging is not in merging.
 func taskMergingAt(issue record.Issue, stored *record.StoredPlan, pr *record.PullRequest, number int) string {
 	if pr != nil {
-		if task, ok := stored.TaskOf(pr.Task); ok {
+		id, _ := record.TaskOf(pr.Task)
+		if task, ok := stored.TaskOf(id); ok {
 			switch {
 			case task.Place.Kind != record.PlaceMerge:
 				return fmt.Sprintf("task %s stands at %s, not at its merge", task.Task, taskPlaceWords(stored, task))

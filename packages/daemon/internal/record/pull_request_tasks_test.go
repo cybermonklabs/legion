@@ -119,6 +119,58 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 	})
 }
 
+// The batched read of each issue's pull request rows answers them in task order whatever order
+// their branches sort in (TaskPullRequestRowsOf), as the read of one issue does
+// (TaskPullRequestRows). LEGION-208's plan holds task b, which started first and so holds the
+// issue's own branch legion/LEGION-208, and task a, which needs b and merges and started after it,
+// so holds legion/LEGION-208.a (AssignTaskBranch): branch order puts b's #42 first, task order a's
+// #41. The batch of LEGION-208 and of LEGION-209, an issue with no plan rows, reads a's row and then
+// b's for LEGION-208, the order its single-issue read gives.
+//
+// The fault it catches is a batch left in the branch order its query reads the rows in, which reads
+// b's row first.
+func TestTheBatchedPullRequestReadIsInTaskOrderWhereTheBranchesSortOtherwise(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue, noPlan := issueFixture(planIssue), issueFixture("LEGION-209")
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, records.PutIssue(ctx, tx, noPlan))
+		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}
+		putPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"b"},
+				Merges: true, State: TaskWaiting},
+			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+		}, nil)
+		for _, task := range []string{"b", "a"} {
+			if _, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, task); err != nil {
+				t.Fatalf("give task %s its branch: %v", task, err)
+			}
+		}
+		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(planIssue, "a", "legion/LEGION-208.a", 41)))
+		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(planIssue, "b", "legion/LEGION-208", 42)))
+		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(noPlan.Key, "", "legion/LEGION-209", 43)))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		single, err := records.TaskPullRequestRows(ctx, tx, planIssue)
+		must(t, err)
+		want := []string{"a#LEGION-208.a", "b#LEGION-208"}
+		if got := tasksAndBranchesOf(single); !reflect.DeepEqual(got, want) {
+			t.Fatalf("the pull requests of %s = %v, want %v: each task's, in task order (the case's premise)", planIssue, got, want)
+		}
+		batched, err := records.TaskPullRequestRowsOf(ctx, tx, []string{planIssue, noPlan.Key})
+		must(t, err)
+		if got := tasksAndBranchesOf(batched[planIssue]); !reflect.DeepEqual(got, want) {
+			t.Fatalf("the batch reads the pull requests of %s as %v, want %v: in task order, not in the order their branches sort in", planIssue, got, want)
+		}
+		if got := tasksAndBranchesOf(batched[noPlan.Key]); !reflect.DeepEqual(got, []string{"#LEGION-209"}) {
+			t.Fatalf("the batch reads the pull requests of %s as %v, want its one row of no task", noPlan.Key, got)
+		}
+	})
+}
+
 // A pull request's task is the task that holds the branch it is on, read whenever the row is read,
 // so the record holds no task a branch contradicts. #41 is recorded on legion/LEGION-208 while
 // LEGION-208 has no plan rows, so it reads the task "", which is its merge's. Then a plan of two

@@ -775,7 +775,11 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	}
 	recipients := []roleRecipient{{issue: owner, role: claim.RoleArchitect, row: issue.Key}}
 	at := record.StandsAt(issue)
-	steps := slices.Clip(ownSteps(issue.RunningAt(at), task))
+	steps := issue.RunningAt(at)
+	if task != (record.TaskID{}) {
+		steps = ownSteps(steps, task)
+	}
+	steps = slices.Clip(steps)
 	stopped, ok, err := e.store.StoppedStep(ctx, tx, issue)
 	if err != nil {
 		return err
@@ -790,7 +794,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		if step.Role == claim.RoleArchitect {
 			continue
 		}
-		recipients = append(recipients, roleRecipient{issue: issue.Key, role: step.Role, row: issue.Key, task: step.Task})
+		recipients = append(recipients, roleRecipient{issue: issue.Key, role: step.Role, row: issue.Key, task: step.TaskID()})
 	}
 	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, nil)
 	if err != nil {

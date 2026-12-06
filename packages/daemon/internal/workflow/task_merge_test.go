@@ -384,11 +384,12 @@ func TestOfTwoDoneTasksThatMergeTheLastToMergeStandsInVerifying(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if s.Task() != "b" || s.issue.Phase != phase.Verifying {
+		if s.Task().String() != "b" || s.issue.Phase != phase.Verifying {
 			t.Errorf("the scope of the step %s stands in = task %q in %s, want task b in verifying, the last task to merge", issue.Key, s.Task(), s.issue.Phase)
 		}
 		for task, want := range map[string]phase.Phase{"a": phase.Done, "b": phase.Verifying} {
-			copied, err := engine.scopeOf(ctx, tx, verifying, task)
+			id, _ := record.TaskOf(task)
+			copied, err := engine.scopeOf(ctx, tx, verifying, id)
 			if err != nil {
 				return err
 			}

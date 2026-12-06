@@ -2498,7 +2498,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
 			return nil
 		}
-		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
+		if task, named := record.TaskOf(payload.OwnerStep.Task); named {
+			payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, task, payload.Reason)
+		} else {
+			payload.Reason, err = withTextInForceNamingNoTask(ctx, r.pool, r.records, row.Issue, issue.Generation, payload.Reason)
+		}
+		if err != nil {
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
 	}

@@ -397,7 +397,7 @@ var errUnapplied = errors.New("the record did not take GitHub's answer")
 // that asks for a read of the head it left (workflow's askMergeState).
 func (w *workflowRuntime) readMergeState(ctx context.Context, issue string) (record.MergeState, bool, *record.PullRequest, error) {
 	ctx = githubrate.WithCaller(ctx, callerMergeStateReads)
-	stored, err := issueRecord(ctx, w.pool, w.records, issue, "")
+	stored, err := issueRecordSelectedTask(ctx, w.pool, w.records, issue)
 	if err != nil {
 		return record.MergeStateUnread, false, nil, err
 	}

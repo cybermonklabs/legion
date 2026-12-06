@@ -192,7 +192,7 @@ func readsOfRole(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 		}
 		merging, ok := stored.MergingTask()
 		task, _ := record.TaskOf(running.Task)
-		routeRow = record.PhaseRowAt(rows, role, task, running.Place, stored.Steps[running.Task], ok && running.Task == merging, record.StandsAt(issue))
+		routeRow = record.PhaseRowAt(rows, role, task, running.Place, stored.Steps[running.Task], ok && task == merging, record.StandsAt(issue))
 		return nil
 	})
 	return engineRow, routeRow

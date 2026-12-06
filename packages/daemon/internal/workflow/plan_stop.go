@@ -39,7 +39,7 @@ import (
 // task's state is the caller's to have read: a task done or left is no task to stop
 // (StopTask refuses it).
 func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said string, end StepEnd) (*intake.Refusal, error) {
-	if refusal := stopRefusal(s.issue, s.walk.Task); refusal != nil {
+	if refusal := stopRefusal(s.issue, s.walk.taskID()); refusal != nil {
 		return refusal, nil
 	}
 	if !s.walk.Stored {
@@ -48,7 +48,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 		}
 		// The scope of the stopped task of the plan the first step settled.
 		var err error
-		if s, err = e.scopeOf(ctx, tx, s.issue, s.walk.Task); err != nil {
+		if s, err = e.scopeOf(ctx, tx, s.issue, s.walk.taskID()); err != nil {
 			return nil, err
 		}
 	}
@@ -155,7 +155,7 @@ func (e *Engine) stopLeavesClaim(ctx context.Context, tx pgx.Tx, s TaskScope, wr
 	if err != nil {
 		return false, err
 	}
-	_, busy := claimBusyIn(running, written, s.plan, act, s.walk.Task)
+	_, busy := claimBusyIn(running, written, s.plan, act, s.walk.taskID())
 	return busy, nil
 }
 
@@ -274,10 +274,10 @@ func heldStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue record.I
 // pass takes it back (ReturnFromChildren). Every other place an issue of the workflow stands is
 // one a hold is from, held itself among them, since a held issue's place is the phase its hold is
 // from (record.StandsAt).
-func stopRefusal(issue record.Issue, task string) *intake.Refusal {
+func stopRefusal(issue record.Issue, task record.TaskID) *intake.Refusal {
 	at := record.StandsAt(issue)
 	if at == phase.AwaitingPerson {
-		return intake.TaskAwaitsPerson(issue.Key, task)
+		return intake.TaskAwaitsPerson(issue.Key, task.String())
 	}
 	if at == phase.AwaitingChildren {
 		return refused(waitingOnChildren, fmt.Sprintf("%s waits in awaiting_children, which no hold is from, so Legion cannot stop task %s there. This stop changed nothing.",
@@ -364,7 +364,8 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if err != nil {
 		return intake.Result{}, err
 	}
-	target, onPlan := scopeOrNoPlan(*issue, stored, fact.Task)
+	task, _ := record.TaskOf(fact.Task)
+	target, onPlan := scopeOrNoPlan(*issue, stored, task)
 	if !onPlan {
 		var tasks []string
 		for _, task := range stored.Tasks {
@@ -423,7 +424,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	notice := record.Notice{Kind: "task-stopped", Role: target.walk.endingRole(from), Phase: from, StoppedBy: fact.By,
 		Reason: why + ", the architect " + string(fact.By)}
 	// The tasks that need the stopped task wait for it, and the notice names them (tasksWaitingOn).
-	switch waiting := tasksWaitingOn(stored, w.Task); len(waiting) {
+	switch waiting := tasksWaitingOn(stored, w.taskID()); len(waiting) {
 	case 0:
 	case 1:
 		notice.Reason += fmt.Sprintf(". Task %s needs it and waits; each other task goes on.", waiting[0])
@@ -483,7 +484,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	if !s.walk.Stored || len(steps) == 0 {
 		return fmt.Errorf("restart task %s of %s: its line %v holds no first step", s.walk.Task, s.issue.Key, s.walk.Line)
 	}
-	row, ok := s.plan.TaskOf(s.walk.Task)
+	row, ok := s.plan.TaskOf(s.walk.taskID())
 	if !ok {
 		return fmt.Errorf("restart task %s of %s: its plan holds no such task", s.walk.Task, s.issue.Key)
 	}

@@ -352,7 +352,8 @@ func cutoverStopped(t *testing.T, m mergingIssue) bool {
 	t.Helper()
 	var stopped bool
 	m.on(t, func(ctx context.Context, tx pgx.Tx, root, child record.Issue) error {
-		s, err := m.engine.scopeOf(ctx, tx, child, "b")
+		task, _ := record.TaskOf("b")
+		s, err := m.engine.scopeOf(ctx, tx, child, task)
 		if err != nil {
 			return err
 		}

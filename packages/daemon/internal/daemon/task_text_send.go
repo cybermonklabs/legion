@@ -45,7 +45,13 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 		}
 		own = carried.Task
 	}
-	rewritten, err := withTextInForce(ctx, w.pool, w.records, c.Issue, d.Generation, d.PlanTask, own)
+	var rewritten string
+	var err error
+	if task, named := record.TaskOf(d.PlanTask); named {
+		rewritten, err = withTextInForce(ctx, w.pool, w.records, c.Issue, d.Generation, task, own)
+	} else {
+		rewritten, err = withTextInForceNamingNoTask(ctx, w.pool, w.records, c.Issue, d.Generation, own)
+	}
 	if err != nil {
 		return "", nil, fmt.Errorf("read the text of the task of %s's held task: %w", c.Token, err)
 	}
@@ -65,8 +71,7 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 
 // withTextInForce is task, a task a send is about to send, with the text of the block of its own
 // plan task as the plan in force gives it now (record.PlanTask.BlockText) in its owners part
-// (workflow.SentTask): planTask is the plan task the task was made for, and "" for one that names
-// none, which reads as the plan's one task where the plan holds one. It is the one read and
+// (workflow.SentTask): planTask is the plan task the task was made for. It is the one read and
 // rewrite of that text. A task that holds no owners part (workflow.HoldsTaskText) is answered as
 // it is, with no read of the record, and so is a task the record holds no such text for: issue is
 // not recorded, its generation is not generation, it has no plan at its generation, or that plan
@@ -77,24 +82,48 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 //
 // The issue and its plan are separate reads, so they are made in one read-only transaction that
 // reads one snapshot (repeatable read): a version taken between them is read whole or not at all.
-func withTextInForce(ctx context.Context, pool *store.Pool, records record.Store, issue string, generation uint64, planTask, task string) (string, error) {
+func withTextInForce(ctx context.Context, pool *store.Pool, records record.Store, issue string, generation uint64, planTask record.TaskID, task string) (string, error) {
 	if !workflow.HoldsTaskText(task) {
 		return task, nil
 	}
-	rewritten := task
+	plan, err := planForTaskText(ctx, pool, records, issue, generation)
+	if err != nil {
+		return "", err
+	}
+	if plan == nil {
+		return task, nil
+	}
+	return workflow.SentTask(task, planTask, plan), nil
+}
+
+// withTextInForceNamingNoTask is withTextInForce for a task that names no plan task: it reads as
+// the plan's one task where the plan holds one (workflow.SentTaskNamingNoTask).
+func withTextInForceNamingNoTask(ctx context.Context, pool *store.Pool, records record.Store, issue string, generation uint64, task string) (string, error) {
+	if !workflow.HoldsTaskText(task) {
+		return task, nil
+	}
+	plan, err := planForTaskText(ctx, pool, records, issue, generation)
+	if err != nil {
+		return "", err
+	}
+	if plan == nil {
+		return task, nil
+	}
+	return workflow.SentTaskNamingNoTask(task, plan), nil
+}
+
+// planForTaskText reads the issue and its plan in one snapshot at the delivery's generation.
+func planForTaskText(ctx context.Context, pool *store.Pool, records record.Store, issue string, generation uint64) (*record.StoredPlan, error) {
+	var plan *record.StoredPlan
 	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := records.Issue(ctx, tx, issue)
 		if err != nil || stored == nil || stored.Generation != generation {
 			return err
 		}
-		plan, err := records.Plan(ctx, tx, stored.Key, stored.Generation)
-		if err != nil || plan == nil {
-			return err
-		}
-		rewritten = workflow.SentTask(task, planTask, plan)
-		return nil
+		plan, err = records.Plan(ctx, tx, stored.Key, stored.Generation)
+		return err
 	}); err != nil {
-		return "", err
+		return nil, err
 	}
-	return rewritten, nil
+	return plan, nil
 }

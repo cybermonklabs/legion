@@ -1672,7 +1672,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	recipients := make([]roleRecipient, 0, len(members)+1)
 	for _, member := range members {
 		for _, running := range OpenStepsOf(member) {
-			recipients = append(recipients, roleRecipient{issue: member.Key, role: running.Role, row: member.Key, task: running.Task, agent: running.ToldAgent()})
+			recipients = append(recipients, roleRecipient{issue: member.Key, role: running.Role, row: member.Key, task: running.TaskID(), agent: running.ToldAgent()})
 		}
 	}
 	recipients = append(recipients, roleRecipient{issue: root.Tree, role: claim.RoleArchitect, row: root.Tree})

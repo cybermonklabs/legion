@@ -118,7 +118,8 @@ func TestAMissingPullRequestIsOfTheCompletingTask(t *testing.T) {
 	server, listed := listingStandIn(t)
 	w := readRuntime(pool, server.URL, quietLogger())
 
-	_, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", "b")
+	task, _ := record.TaskOf("b")
+	_, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", task)
 	if got := listed(); err != nil || len(got) != 1 || got[0] != "acme:legion/CAPTURE-1.b" {
 		t.Fatalf("the read listed the open pull requests on %v, %v; want b's branch alone, no error", got, err)
 	}
@@ -152,7 +153,8 @@ func TestTheReadAfterACompletionJudgesTheCompletingTasksPullRequest(t *testing.T
 		close(stopped)
 	}()
 
-	w.handoffCompleted("CAPTURE-1", "b")
+	task, _ := record.TaskOf("b")
+	w.handoffCompleted("CAPTURE-1", task)
 	testwait.Eventually(t, "the completion's read to ask GitHub for a pull request of CAPTURE-1", func() bool {
 		return github.count("/repos/acme/widgets/pulls/87")+github.count("/repos/acme/widgets/pulls") > 0
 	})
@@ -289,7 +291,12 @@ func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 			server, listed := listingStandIn(t)
 			w := readRuntime(pool, server.URL, quietLogger())
 
-			_, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", tc.task)
+			var err error
+			if task, named := record.TaskOf(tc.task); named {
+				_, err = w.readIssuePullRequest(context.Background(), "CAPTURE-1", task)
+			} else {
+				_, err = w.readIssuePullRequestSelectedTask(context.Background(), "CAPTURE-1")
+			}
 			if got := listed(); err != nil || len(got) != 1 || got[0] != "acme:"+tc.branch {
 				t.Fatalf("the read listed the open pull requests on %v, %v; want the held task's branch %s alone, no error", got, err, tc.branch)
 			}
@@ -335,7 +342,13 @@ func TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges(t *tes
 		{"two tasks that no task needs, the row raised before the plan: none merges", apart, "", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			task, judged := judgedTask(tc.stored, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleImplementer, StepTask: tc.row}, tc.named)
+			var task record.PlanTask
+			var judged bool
+			if named, names := record.TaskOf(tc.named); names {
+				task, judged = judgedTask(tc.stored, named)
+			} else {
+				task, judged = judgedTaskSelectedByRecord(tc.stored, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleImplementer, StepTask: tc.row})
+			}
 			if task.Task != tc.want || judged != tc.judged {
 				t.Fatalf("the read judges task %q (%t), want %q (%t)", task.Task, judged, tc.want, tc.judged)
 			}

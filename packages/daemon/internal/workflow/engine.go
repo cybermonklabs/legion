@@ -1389,7 +1389,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if s.walk.State.Over() {
 		s = s.withMergeSlots(s.plan.TasksThatMerge(prs))
 	}
-	pr := pullRequestOfTaskIn(prs, s.pullRequestTask())
+	pr := s.pullRequestIn(prs)
 	// The merger whose task entered verifying can still report the turn that made the merge.
 	if fact.Role == claim.RoleMerger && issue.Phase == phase.Verifying && issue.MergerCompletionOwed &&
 		record.IssueMerged(pr) && pr.Number == issue.Merge.Number {
@@ -2832,7 +2832,13 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	s, refusal, err := e.heldScope(ctx, tx, *issue, fact.Task)
+	var s TaskScope
+	var refusal *intake.Refusal
+	if task, named := record.TaskOf(fact.Task); named {
+		s, refusal, err = e.heldScope(ctx, tx, *issue, task)
+	} else {
+		s, refusal, err = e.heldScopeNamingNoTask(ctx, tx, *issue)
+	}
 	if err != nil || refusal != nil || !standsHeld(s.issue) {
 		return intake.Result{Refusal: refusal}, err
 	}
@@ -3575,7 +3581,13 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	s, refusal, err := e.signOffRefusal(ctx, tx, *issue, fact.Task)
+	var s TaskScope
+	var refusal *intake.Refusal
+	if task, named := record.TaskOf(fact.Task); named {
+		s, refusal, err = e.signOffRefusal(ctx, tx, *issue, task)
+	} else {
+		s, refusal, err = e.signOffRefusalNamingNoTask(ctx, tx, *issue)
+	}
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
@@ -3637,7 +3649,12 @@ func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.Sign
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
 		return refusal, false, err
 	}
-	s, refusal, err := e.signOffRefusal(ctx, tx, *issue, fact.Task)
+	var s TaskScope
+	if task, named := record.TaskOf(fact.Task); named {
+		s, refusal, err = e.signOffRefusal(ctx, tx, *issue, task)
+	} else {
+		s, refusal, err = e.signOffRefusalNamingNoTask(ctx, tx, *issue)
+	}
 	if err != nil || refusal != nil {
 		return refusal, false, err
 	}
@@ -3672,18 +3689,9 @@ func transitionSnapshot(issue record.Issue, pr *record.PullRequest) Snapshot {
 // children is refused with the wait's code (waitingRefusal), which names where the return takes
 // it on the walk of the task that stands at the wait (standingScope), or on today's line where
 // none does while several tasks merge: the wait is the issue's own.
-func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, *intake.Refusal, error) {
+func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID) (TaskScope, *intake.Refusal, error) {
 	if issue.Phase == phase.AwaitingChildren {
-		waiting, ok, err := e.standingScope(ctx, tx, issue)
-		if err != nil {
-			return TaskScope{}, nil, err
-		}
-		w := waiting.walk
-		if !ok {
-			w = todaysWalk()
-		}
-		result, err := e.waitingRefusal(ctx, tx, issue, w, actSignOff, claim.RoleArchitect)
-		return TaskScope{}, result.Refusal, err
+		return e.signOffWaitingRefusal(ctx, tx, issue)
 	}
 	s, ok, refusal, err := e.actScope(ctx, tx, issue, task, phase.Accepting)
 	if err != nil || refusal != nil {
@@ -3692,6 +3700,40 @@ func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if !ok {
 		return TaskScope{}, refused("SIGNOFF_OUTSIDE_ACCEPTING", fmt.Sprintf("%s is in phase %s, not accepting; this sign-off changed nothing", issue.Key, issue.Phase)).Refusal, nil
 	}
+	return e.signOffAcceptanceRefusal(ctx, tx, s)
+}
+
+// signOffRefusalNamingNoTask judges a sign-off of the task selected by the record.
+func (e *Engine) signOffRefusalNamingNoTask(ctx context.Context, tx pgx.Tx, issue record.Issue) (TaskScope, *intake.Refusal, error) {
+	if issue.Phase == phase.AwaitingChildren {
+		return e.signOffWaitingRefusal(ctx, tx, issue)
+	}
+	s, ok, refusal, err := e.actScopeNamingNoTask(ctx, tx, issue, phase.Accepting)
+	if err != nil || refusal != nil {
+		return TaskScope{}, refusal, err
+	}
+	if !ok {
+		return TaskScope{}, refused("SIGNOFF_OUTSIDE_ACCEPTING", fmt.Sprintf("%s is in phase %s, not accepting; this sign-off changed nothing", issue.Key, issue.Phase)).Refusal, nil
+	}
+	return e.signOffAcceptanceRefusal(ctx, tx, s)
+}
+
+// signOffWaitingRefusal judges the issue's wait before selecting any task.
+func (e *Engine) signOffWaitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue) (TaskScope, *intake.Refusal, error) {
+	waiting, ok, err := e.standingScope(ctx, tx, issue)
+	if err != nil {
+		return TaskScope{}, nil, err
+	}
+	w := waiting.walk
+	if !ok {
+		w = todaysWalk()
+	}
+	result, err := e.waitingRefusal(ctx, tx, issue, w, actSignOff, claim.RoleArchitect)
+	return TaskScope{}, result.Refusal, err
+}
+
+// signOffAcceptanceRefusal judges the hold on the selected acceptance.
+func (e *Engine) signOffAcceptanceRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskScope, *intake.Refusal, error) {
 	held, err := e.acceptanceHeld(ctx, tx, s.issue)
 	if err != nil {
 		return TaskScope{}, nil, err
@@ -4413,7 +4455,7 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 			if !ok {
 				continue
 			}
-			if refusal := stopRefusal(s.issue, s.walk.Task); refusal != nil {
+			if refusal := stopRefusal(s.issue, s.walk.taskID()); refusal != nil {
 				e.logOnCommit(ctx, "workflow: a task whose step names a role the deployment no longer defines is not stopped where it stands",
 					"issue", issue.Key, "task", s.walk.Task, "step", lost.Position, "reason", refusal.Message)
 				continue
@@ -4608,21 +4650,19 @@ func (w stepWorkers) ofStep(step record.RunningStep) (claim.Token, error) {
 // role's latest row in that task (record.TaskClaim), and for a run with no plan rows the role's one
 // claim (record.NoPlanRowsClaim).
 func (w stepWorkers) ofScope(s TaskScope, role claim.Role) (claim.Token, error) {
-	if task, named := record.TaskOf(s.walk.Task); named && s.walk.Stored {
-		return record.TaskClaim(w.project, w.issue.Key, role, task, w.rows)
+	if s.walk.Stored {
+		return record.TaskClaim(w.project, w.issue.Key, role, s.walk.taskID(), w.rows)
 	}
 	return record.NoPlanRowsClaim(w.project, w.issue.Key, role)
 }
 
-// ofPullRequestTask is the claim of role's worker on the task of a pull request of the issue, task
-// being its record.PullRequest.Task: the claim of the role's latest row in that task
-// (record.TaskClaim); and where task is "", a pull request of a run with no plan rows or on a branch
-// no one task of a plan of several holds, which names no task, the role's own claim
-// (record.ClaimNamingNoTask).
-func (w stepWorkers) ofPullRequestTask(role claim.Role, task string) (claim.Token, error) {
-	if id, named := record.TaskOf(task); named {
-		return record.TaskClaim(w.project, w.issue.Key, role, id, w.rows)
-	}
+// ofPullRequestTask reads role's claim on the named task of a pull request.
+func (w stepWorkers) ofPullRequestTask(role claim.Role, task record.TaskID) (claim.Token, error) {
+	return record.TaskClaim(w.project, w.issue.Key, role, task, w.rows)
+}
+
+// ofNamingNoTask reads role's claim for work that names no plan task or step.
+func (w stepWorkers) ofNamingNoTask(role claim.Role) (claim.Token, error) {
 	return record.ClaimNamingNoTask(w.project, w.issue.Key, role)
 }
 

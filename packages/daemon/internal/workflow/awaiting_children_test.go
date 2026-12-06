@@ -939,8 +939,8 @@ func TestEachTaskOfAWaitingParentStandsAtTheStartItHolds(t *testing.T) {
 			t.Parallel()
 			walks := walksOf(cwParent, tc.stored)
 			for _, s := range scopesOn(issue, tc.stored) {
-				if s.issue.Phase != tc.want[s.Task()] {
-					t.Errorf("the copy of %s read for task %s stands in %s, want %s", cwParent, s.Task(), s.issue.Phase, tc.want[s.Task()])
+				if s.issue.Phase != tc.want[s.Task().String()] {
+					t.Errorf("the copy of %s read for task %s stands in %s, want %s", cwParent, s.Task(), s.issue.Phase, tc.want[s.Task().String()])
 				}
 				if got, hold := derivedStanding(s.issue, walks, false); got != phase.AwaitingChildren || hold != nil {
 					t.Errorf("a write of %s through the copy read for task %s stands in %s (hold %+v), want awaiting_children", cwParent, s.Task(), got, hold)

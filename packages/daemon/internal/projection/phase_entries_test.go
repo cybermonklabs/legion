@@ -357,3 +357,61 @@ func TestAnIssueShowsTheEntryItsStepsWorkerWasGiven(t *testing.T) {
 			view.EntryQueuedAt, view.EntryConfirmedAt, queued, confirmed)
 	}
 }
+
+// Two rows hold the tester's role of a child at testing on a plan of two tasks: the row of
+// task-2's step 2, which runs on the tester's own claim, and the row of task-1's step 2, which a
+// keyed agent worked and which stands above it at a later entry, though that step runs no longer.
+// The entry the view shows is the role's highest, task-1's, and the entry given and the handshake
+// are the running step's worker's, the tester's own claim's (record.RoleStepsClaim, over the
+// issue's running steps and each one's own row).
+//
+// The fault it catches is a view that reads the worker off the claim the role's latest row names,
+// whatever step runs (it shows the keyed agent's given entry and handshake).
+func TestAnIssueShowsTheEntryItsRunningStepsWorkerWasGivenNotTheLatestRows(t *testing.T) {
+	const project = "LEGION"
+	queued, confirmed := projectedAt.Add(-6*time.Minute), projectedAt.Add(-5*time.Minute)
+	keyedQueued, keyedConfirmed := projectedAt.Add(-3*time.Minute), projectedAt.Add(-2*time.Minute)
+	keyed, err := claim.AgentToken("legion", "LEGION-20", "implementer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	step2 := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+	store := projectionStore{
+		issues: []record.Issue{
+			{Key: "LEGION-10", Project: project, Tree: "LEGION-10", Phase: phase.Testing, Generation: 1,
+				Status: "testing", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "a"},
+			{Key: "LEGION-20", Project: project, Tree: "LEGION-10", Phase: phase.Testing, Generation: 1,
+				Status: "testing", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "b",
+				Running: []record.RunningStep{{Task: "task-2", Place: step2, Role: claim.RoleTester, Phase: phase.Testing}}},
+		},
+		phases: map[string][]record.PhaseRow{
+			"LEGION-20": {
+				{Issue: "LEGION-20", Role: claim.RoleTester, Claim: realToken("LEGION-20", claim.RoleTester), Entry: 5, StepTask: "task-2", StepPlace: 2},
+				{Issue: "LEGION-20", Role: claim.RoleTester, Claim: keyed, Entry: 6, StepTask: "task-1", StepPlace: 2},
+			},
+		},
+		planTasks: []record.PlanTask{
+			{Issue: "LEGION-20", Generation: 1, Task: "task-1", State: record.TaskDone, Place: step2},
+			{Issue: "LEGION-20", Generation: 1, Task: "task-2", Needs: []string{"task-1"}, State: record.TaskRunning, Place: step2},
+		},
+	}
+	claims := []supervise.Claim{
+		{Token: keyed, Issue: "LEGION-20", Role: claim.RoleTester, State: supervise.StateIdle, Session: "ses_keyed",
+			GivenEntry: 6, Handshake: supervise.EntryHandshake{Entry: 6, Generation: 1, QueuedAt: keyedQueued, ConfirmedAt: keyedConfirmed}},
+		{Token: realToken("LEGION-20", claim.RoleTester), Issue: "LEGION-20", Role: claim.RoleTester, State: supervise.StateWorking,
+			Session: "ses_tester", GivenEntry: 5, Handshake: supervise.EntryHandshake{Entry: 5, Generation: 1, QueuedAt: queued, ConfirmedAt: confirmed}},
+	}
+	got, err := Project(context.Background(), Inputs{Store: store, Project: project, Claims: claims, Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	view := got.Issues["LEGION-20"]
+	if view.PhaseEntry != 6 || view.GivenEntry != 5 {
+		t.Fatalf("LEGION-20 is projected with entry %d given %d, want entry 6 given 5: the running step's worker was given 5, the keyed agent of task-1's row 6",
+			view.PhaseEntry, view.GivenEntry)
+	}
+	if !sameInstant(view.EntryQueuedAt, &queued) || !sameInstant(view.EntryConfirmedAt, &confirmed) {
+		t.Fatalf("LEGION-20 is projected with its entry queued %v and confirmed %v, want the running step's worker's %v and %v",
+			view.EntryQueuedAt, view.EntryConfirmedAt, queued, confirmed)
+	}
+}

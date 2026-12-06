@@ -73,14 +73,15 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return err
 	}
 	steps := map[claim.Role]record.MergeForwardStep{asker: record.MergeForwardAsk}
-	recipients := []roleRecipient{{issue: issue.Key, role: asker, row: issue.Key, task: pr.Task}}
+	task, _ := record.TaskOf(pr.Task)
+	recipients := []roleRecipient{{issue: issue.Key, role: asker, row: issue.Key, task: task}}
 	if worker, held := e.mergeForwardWorker(issue, *pr, at, record.MergeForwardHold); held && worker != asker {
 		steps[worker] = record.MergeForwardHold
-		recipients = append(recipients, roleRecipient{issue: issue.Key, role: worker, row: issue.Key, task: pr.Task})
+		recipients = append(recipients, roleRecipient{issue: issue.Key, role: worker, row: issue.Key, task: task})
 	}
 	if withdrawnBy(*pr, asker) {
 		steps[claim.RoleImplementer] = record.MergeForwardWithdrawn
-		recipients = append(recipients, roleRecipient{issue: issue.Key, role: claim.RoleImplementer, row: issue.Key, task: pr.Task})
+		recipients = append(recipients, roleRecipient{issue: issue.Key, role: claim.RoleImplementer, row: issue.Key, task: task})
 	}
 	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, nil)
 	if err != nil {
@@ -130,7 +131,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 // conflict. An outstanding ask carried to another phase is reconsidered with no fresh rules.
 func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 	issue, w := s.issue, s.walk
-	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, s.pullRequestTask())
+	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, s.pullRequestTask().String())
 	if err != nil || pr == nil {
 		return err
 	}
@@ -279,7 +280,12 @@ func (e *Engine) askAgainAtLaunch(ctx context.Context, tx pgx.Tx, issue record.I
 	if err != nil {
 		return err
 	}
-	pr, err := askAgain(ctx, e.store, tx, issue, stored, fact.Role, token, task, fact.Launch, e.now(), workers, nil)
+	var pr *record.PullRequest
+	if task == (record.TaskID{}) {
+		pr, err = askAgainNamingNoTask(ctx, e.store, tx, issue, stored, fact.Role, token, fact.Launch, e.now(), workers, nil)
+	} else {
+		pr, err = askAgain(ctx, e.store, tx, issue, stored, fact.Role, token, task, fact.Launch, e.now(), workers, nil)
+	}
 	if err != nil || pr == nil {
 		return err
 	}
@@ -350,7 +356,12 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 	if merger := held[token]; merger != nil && !supervise.FailedOrRetired(merger.State) {
 		launch = merger.Launch
 	}
-	pr, err := askAgain(ctx, e.store, tx, issue, s.plan, claim.RoleMerger, token, s.pullRequestTask(), launch, e.now(), &workers, nil)
+	var pr *record.PullRequest
+	if s.plan == nil {
+		pr, err = askAgainNamingNoTask(ctx, e.store, tx, issue, s.plan, claim.RoleMerger, token, launch, e.now(), &workers, nil)
+	} else {
+		pr, err = askAgain(ctx, e.store, tx, issue, s.plan, claim.RoleMerger, token, s.walk.taskID(), launch, e.now(), &workers, nil)
+	}
 	if err != nil || pr == nil {
 		return err
 	}
@@ -396,7 +407,12 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return err
 	}
-	pr := pullRequestOfTaskIn(prs, task)
+	var pr *record.PullRequest
+	if task != (record.TaskID{}) {
+		pr = pullRequestOfTaskIn(prs, task)
+	} else {
+		pr = pullRequestNamingNoTaskIn(prs)
+	}
 	if pr == nil {
 		return nil
 	}
@@ -411,22 +427,22 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 // send of a step's work, SendOwedEntry and repairSilence; the failure's clause, owedAskClause), and
 // otherwise, on the issue itself, the task the claim of the worker on role's steps works (agentTask,
 // over that claim, record.RoleStepsClaim, read from workers, the issue's phases rows where the
-// caller read them, else here): the reader holds the role alone. A run with no plan rows reads "",
-// whose row is the issue's own.
-func (e *Engine) workerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, workers *stepWorkers, run *record.RoleRun) (string, error) {
-	if issue.ViewTask != "" || stored == nil {
-		return issue.ViewTask, nil
+// caller read them, else here): the reader holds the role alone. The zero result names no task,
+// including a run with no plan rows, whose pull request is read by the taskless function.
+func (e *Engine) workerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, workers *stepWorkers, run *record.RoleRun) (record.TaskID, error) {
+	if task, named := record.TaskOf(issue.ViewTask); named || stored == nil {
+		return task, nil
 	}
 	if workers == nil {
 		read, err := e.workersOf(ctx, tx, issue)
 		if err != nil {
-			return "", err
+			return record.TaskID{}, err
 		}
 		workers = &read
 	}
 	token, err := workers.ofRole(role)
 	if err != nil {
-		return "", err
+		return record.TaskID{}, err
 	}
 	return agentTask(ctx, e.store, tx, issue, stored, role, token, workers, run)
 }
@@ -436,15 +452,16 @@ func (e *Engine) workerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // of the head is still owed to the asked role where issue stands (record.OwedMergeForward) and no
 // row of that ask is queued for that role and head (queueAsk). token is the claim of role's worker.
 // Where role is the role asked, that is the claim the ask goes to. Where role is another, the ask
-// goes only where token is also the claim of the worker on the
-// asked role's step of task, the ask's pull request's (stepWorkers.ofPullRequestTask): one agent
-// works both steps, so a launch of that claim is a launch of the asked role's. The row names the
-// asked role and carries launch
+// goes only where token is also the claim of the worker on the asked role's step of task, the ask's
+// pull request's (askAgainForPullRequest reads it with stepWorkers.ofPullRequestTask, and with
+// stepWorkers.ofNamingNoTask, the asked role's own claim, for askAgainNamingNoTask's pull request of
+// no task): one agent works both steps, so a launch of that claim is a launch of the asked role's.
+// The row names the asked role and carries launch
 // (record.MergeForwardMessage.SentLaunch), and the record's ask is left as it is: the launch is
 // recorded only once a row of the ask is delivered (MergeForwardAskEnded), and while the row is
-// queued no second one is written. It answers the pull request of task (record.PullRequest.Task,
-// "" for a run with no plan rows, whose row is the issue's own), the task its caller reads, as its
-// row alone among each task's (record.Store.TaskPullRequestRows), which no caller writes back, nil
+// queued no second one is written. It answers the named task's pull-request row
+// (record.Store.TaskPullRequestRows), which no caller writes back. A caller naming no task uses
+// askAgainNamingNoTask instead. It answers nil
 // where it sent nothing. Launch 0 is no launch: a claim that failed or retired, or one the daemon
 // holds none of, is asked at the ready of its next launch. A pull request that is not open, a tree
 // that lingers and the pull request of a stopped task of a plan of several (stoppedTaskView) tell
@@ -459,7 +476,7 @@ func (e *Engine) workerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // queuedRow).
 // prs is the caller's read of the issue's task pull requests, nil where askAgain reads them.
 func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
-	task string, launch uint64, now time.Time, workers *stepWorkers, prs []record.PullRequest) (*record.PullRequest, error) {
+	task record.TaskID, launch uint64, now time.Time, workers *stepWorkers, prs []record.PullRequest) (*record.PullRequest, error) {
 	if launch == 0 || !record.InWorkflow(issue) {
 		return nil, nil
 	}
@@ -469,7 +486,27 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 			return nil, err
 		}
 	}
-	pr := pullRequestOfTaskIn(prs, task)
+	return askAgainForPullRequest(ctx, store, tx, issue, stored, role, token, pullRequestOfTaskIn(prs, task), launch, now, workers)
+}
+
+// askAgainNamingNoTask reads the pull request whose branch names no plan task.
+func askAgainNamingNoTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
+	launch uint64, now time.Time, workers *stepWorkers, prs []record.PullRequest) (*record.PullRequest, error) {
+	if launch == 0 || !record.InWorkflow(issue) {
+		return nil, nil
+	}
+	if prs == nil {
+		var err error
+		if prs, err = store.TaskPullRequestRows(ctx, tx, issue.Key); err != nil {
+			return nil, err
+		}
+	}
+	return askAgainForPullRequest(ctx, store, tx, issue, stored, role, token, pullRequestNamingNoTaskIn(prs), launch, now, workers)
+}
+
+// askAgainForPullRequest judges and sends the ask on the selected pull request.
+func askAgainForPullRequest(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
+	pr *record.PullRequest, launch uint64, now time.Time, workers *stepWorkers) (*record.PullRequest, error) {
 	if pr == nil {
 		return nil, nil
 	}
@@ -486,7 +523,14 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 			}
 			workers = &read
 		}
-		if owner, err := workers.ofPullRequestTask(asked.Asked(), pr.Task); err != nil || owner != token {
+		var owner claim.Token
+		var err error
+		if task, named := record.TaskOf(pr.Task); named {
+			owner, err = workers.ofPullRequestTask(asked.Asked(), task)
+		} else {
+			owner, err = workers.ofNamingNoTask(asked.Asked())
+		}
+		if err != nil || owner != token {
 			return nil, err
 		}
 	}
@@ -619,7 +663,12 @@ func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, ke
 	if err != nil {
 		return false, err
 	}
-	pr, err := askAgain(ctx, store, tx, *issue, stored, ask.Role, token, asked.Task, launch, now, nil, prs)
+	var pr *record.PullRequest
+	if task, named := record.TaskOf(asked.Task); named {
+		pr, err = askAgain(ctx, store, tx, *issue, stored, ask.Role, token, task, launch, now, nil, prs)
+	} else {
+		pr, err = askAgainNamingNoTask(ctx, store, tx, *issue, stored, ask.Role, token, launch, now, nil, prs)
+	}
 	return pr != nil, err
 }
 
@@ -675,7 +724,7 @@ func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return "", err
 	}
-	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, task)
+	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, task.String())
 	if err != nil || pr == nil {
 		return "", err
 	}
@@ -728,7 +777,13 @@ func (e *Engine) holdOf(ctx context.Context, tx pgx.Tx, issue record.Issue, pr r
 		}
 		workers = &read
 	}
-	own, err := oneAgent(*workers, pr.Task, worker, pr.MergeForward.Asked())
+	var own bool
+	var err error
+	if task, named := record.TaskOf(pr.Task); named {
+		own, err = oneAgent(*workers, task, worker, pr.MergeForward.Asked())
+	} else {
+		own, err = oneAgentNamingNoTask(*workers, worker, pr.MergeForward.Asked())
+	}
 	return mergeHold{worker: worker, own: own}, workers, err
 }
 
@@ -738,7 +793,8 @@ func (e *Engine) holdOf(ctx context.Context, tx pgx.Tx, issue record.Issue, pr r
 // (addressRoles).
 func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, role claim.Role, step record.MergeForwardStep, why record.ConflictWhy,
 	workers *stepWorkers) error {
-	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: issue.Key, role: role, row: issue.Key, task: pr.Task}}, nil, workers)
+	task, _ := record.TaskOf(pr.Task)
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: issue.Key, role: role, row: issue.Key, task: task}}, nil, workers)
 	if err != nil {
 		return err
 	}
@@ -807,12 +863,22 @@ func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.
 // holdStartedWorker and owedAskClause read) and the completion's fence (mergedForwardRefusalOf).
 // The owed answer (api's owedBy) and the idle view's record of each claim (record.FillIdleClaims)
 // still read the hold by role (record.MergeForwardHolds).
-func oneAgent(workers stepWorkers, task string, a, b claim.Role) (bool, error) {
+func oneAgent(workers stepWorkers, task record.TaskID, a, b claim.Role) (bool, error) {
 	first, err := workers.ofPullRequestTask(a, task)
 	if err != nil {
 		return false, err
 	}
 	second, err := workers.ofPullRequestTask(b, task)
+	return err == nil && first == second, err
+}
+
+// oneAgentNamingNoTask compares the roles' own claims for work naming no task.
+func oneAgentNamingNoTask(workers stepWorkers, a, b claim.Role) (bool, error) {
+	first, err := workers.ofNamingNoTask(a)
+	if err != nil {
+		return false, err
+	}
+	second, err := workers.ofNamingNoTask(b)
 	return err == nil && first == second, err
 }
 
@@ -884,7 +950,8 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 	var recipients []roleRecipient
 	worker, told := e.mergeForwardWorker(issue, *pr, at, record.MergeForwardLanded)
 	if told && record.MergeForwardOwedAt(*asked, at) {
-		recipients = append(recipients, roleRecipient{issue: issue.Key, role: worker, row: issue.Key, task: pr.Task})
+		task, _ := record.TaskOf(pr.Task)
+		recipients = append(recipients, roleRecipient{issue: issue.Key, role: worker, row: issue.Key, task: task})
 	}
 	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, nil)
 	if err != nil {
@@ -1032,12 +1099,21 @@ func pullRequestNumbered(prs []record.PullRequest, number int) *record.PullReque
 	return nil
 }
 
-// pullRequestOfTaskIn is the pull request of prs, each task's of an issue in task order
-// (record.Store.TaskPullRequests, TaskPullRequestRows), whose task is task
-// (record.PullRequest.Task), nil for none: the first, as record.Store.PullRequestOfTask reads it,
-// which for the task "" of a run with no plan rows is the row on the issue's own branch.
-func pullRequestOfTaskIn(prs []record.PullRequest, task string) *record.PullRequest {
-	if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Task == task }); at >= 0 {
+// pullRequestOfTaskIn reads the named task's first pull request from the caller's rows.
+// The zero task selects no row. Work naming no task reads pullRequestNamingNoTaskIn.
+func pullRequestOfTaskIn(prs []record.PullRequest, task record.TaskID) *record.PullRequest {
+	if task == (record.TaskID{}) {
+		return nil
+	}
+	if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Task == task.String() }); at >= 0 {
+		return &prs[at]
+	}
+	return nil
+}
+
+// pullRequestNamingNoTaskIn reads the first pull request whose branch names no plan task.
+func pullRequestNamingNoTaskIn(prs []record.PullRequest) *record.PullRequest {
+	if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Task == "" }); at >= 0 {
 		return &prs[at]
 	}
 	return nil
@@ -1056,14 +1132,14 @@ func pullRequestOfTaskIn(prs []record.PullRequest, task string) *record.PullRequ
 // nor the role's latest row names the task. token is the claim of the worker on role's step, "" for
 // none, which names nothing of its work. workers is the issue's phases rows where the caller read
 // them (the ready's, claimReady, and the hold's, holdSentWorker), nil for none, and agentTask then
-// reads them itself, only for a claim given an entry. A run with no plan rows (stored nil) reads "",
-// whose row is the issue's own, and a plan of one task its one task, which holds the issue's branch
-// (record.StoredPlan.TaskOfBranch), so either reads the issue's own pull request. run is
-// claimReady's read of this claim's run where supplied; other callers read only its claim.
+// reads them itself, only for a claim given an entry. The zero result names no task: either the run
+// has no plan rows, or no task of its plan can be identified. The caller still holds stored to tell
+// those cases apart. A plan of one task reads its one task's pull request on the issue's branch.
+// run is claimReady's read of this claim's run where supplied; other callers read only its claim.
 func agentTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
-	workers *stepWorkers, run *record.RoleRun) (string, error) {
+	workers *stepWorkers, run *record.RoleRun) (record.TaskID, error) {
 	if stored == nil {
-		return "", nil
+		return record.TaskID{}, nil
 	}
 	work := record.ClaimWork{Role: role, Token: token}
 	var rows []record.PhaseRow
@@ -1074,7 +1150,7 @@ func agentTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.
 		} else {
 			claims, err := store.RoleClaims(ctx, tx, []claim.Token{token})
 			if err != nil {
-				return "", err
+				return record.TaskID{}, err
 			}
 			held = claims[token]
 		}
@@ -1085,7 +1161,7 @@ func agentTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.
 			} else {
 				var err error
 				if rows, err = store.Phases(ctx, tx, issue.Key); err != nil {
-					return "", err
+					return record.TaskID{}, err
 				}
 			}
 		}
@@ -1095,10 +1171,10 @@ func agentTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.
 		task, named = stored.OneTask()
 	}
 	if named {
-		return task.String(), nil
+		return task, nil
 	}
 	if len(stored.Merging()) > 1 {
-		return "", nil
+		return record.TaskID{}, nil
 	}
 	merging, _ := stored.MergingTask()
 	return merging, nil
@@ -1293,7 +1369,12 @@ func (e *Engine) mergedForwardRefusalOf(ctx context.Context, tx pgx.Tx, issue re
 		return mergedForwardFence{}, false, err
 	}
 	asked := pr.MergeForward.Asked()
-	one, err := oneAgent(workers, pr.Task, role, asked)
+	var one bool
+	if task, named := record.TaskOf(pr.Task); named {
+		one, err = oneAgent(workers, task, role, asked)
+	} else {
+		one, err = oneAgentNamingNoTask(workers, role, asked)
+	}
 	if err != nil {
 		return mergedForwardFence{}, false, err
 	}

@@ -32,9 +32,10 @@ const issueRead = 30 * time.Second
 // reached it), whether that head can be merged into its base and GitHub's own merge state
 // (applyMergeability), and a deciding review the daemon has not recorded (readReviews), in that
 // order. The task is the one a completion names, or the one an open pull request is of at the
-// start (taskRead), and "" reads the task the record judges (judgedTask); a run with no plan rows
-// reads the issue's own pull request. A task whose record holds no open pull request is looked up
-// by its branch instead (openPullRequestOn), and the opened its webhook would have carried is
+// start (taskRead). A read naming no task calls readIssuePullRequestSelectedTask, which reads
+// the record-selected task or the issue's own pull request for a run with no plan rows.
+// A task with no open pull request recorded is looked up by its branch instead (openPullRequestOn).
+// The opened its webhook would have carried is
 // applied first, so the reads that follow judge the pull request that leaves.
 //
 // It is the backstop for a webhook that never arrived: GitHub can fail to deliver one, and
@@ -61,13 +62,27 @@ const issueRead = 30 * time.Second
 // (readIssuesAtStart, ladderAtStart), which a handoff's read does not.
 // A read whose reviews read must stop - ctx ended, or GitHub's rate limit, which the ladder's reads
 // would meet as well - answers false.
-func (w *workflowRuntime) readIssuePullRequest(ctx context.Context, issue, task string) (bool, error) {
+func (w *workflowRuntime) readIssuePullRequest(ctx context.Context, issue string, task record.TaskID) (bool, error) {
 	ctx = githubrate.WithCaller(ctx, callerPullRequestReads)
 	recorded, err := w.issuePullRequest(ctx, issue, task)
 	if err != nil || recorded == nil {
 		return false, err
 	}
-	pr := *recorded
+	return w.readRecordedPullRequest(ctx, *recorded)
+}
+
+// readIssuePullRequestSelectedTask reads the task selected by the issue's record.
+func (w *workflowRuntime) readIssuePullRequestSelectedTask(ctx context.Context, issue string) (bool, error) {
+	ctx = githubrate.WithCaller(ctx, callerPullRequestReads)
+	recorded, err := w.issuePullRequestSelectedTask(ctx, issue)
+	if err != nil || recorded == nil {
+		return false, err
+	}
+	return w.readRecordedPullRequest(ctx, *recorded)
+}
+
+// readRecordedPullRequest applies GitHub's current observation of the selected row.
+func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record.PullRequest) (bool, error) {
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	github, pull, err := w.readPullRequest(read, pr)
 	cancel()
@@ -102,8 +117,8 @@ func (w *workflowRuntime) readIssuePullRequest(ctx context.Context, issue, task 
 	return pull.State == "open" && (pull.mergeability() == record.MergeabilityUnknown || answerIncomplete(fact)), nil
 }
 
-// issuePullRequest is the open pull request the per-issue read judges for key and task (task ""
-// for the task the record judges): the pull request of the task the read judges
+// issuePullRequest is the open pull request the per-issue read judges for key and the named task:
+// the pull request of the task the read judges
 // (issueRecords.task), the record's when it holds one open, and otherwise the one GitHub shows open
 // on that task's branch (openPullRequestOn), applied as the intake.PullRequestOpened its webhook
 // would have carried - naming the repository as that webhook's fact would (heardSpelling), a reopen
@@ -112,10 +127,27 @@ func (w *workflowRuntime) readIssuePullRequest(ctx context.Context, issue, task 
 // repository to read, one whose task's branch GitHub holds no open pull request on - which an
 // implementing task's architect is told of (tellMissing) - and one whose opened the workflow
 // declined, which leaves the record as it was and nothing for the reads that follow to judge.
-func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string) (*record.PullRequest, error) {
+func (w *workflowRuntime) issuePullRequest(ctx context.Context, key string, task record.TaskID) (*record.PullRequest, error) {
 	recorded, err := issueRecord(ctx, w.pool, w.records, key, task)
-	if err != nil || recorded.issue == nil || !recorded.judged {
+	if err != nil {
 		return nil, err
+	}
+	return w.issuePullRequestFromRecord(ctx, key, recorded)
+}
+
+// issuePullRequestSelectedTask finds the pull request of the record-selected task.
+func (w *workflowRuntime) issuePullRequestSelectedTask(ctx context.Context, key string) (*record.PullRequest, error) {
+	recorded, err := issueRecordSelectedTask(ctx, w.pool, w.records, key)
+	if err != nil {
+		return nil, err
+	}
+	return w.issuePullRequestFromRecord(ctx, key, recorded)
+}
+
+// issuePullRequestFromRecord finds and records the pull request on the selected branch.
+func (w *workflowRuntime) issuePullRequestFromRecord(ctx context.Context, key string, recorded issueRecords) (*record.PullRequest, error) {
+	if recorded.issue == nil || !recorded.judged {
+		return nil, nil
 	}
 	issue, pr := recorded.issue, recorded.pullRequest()
 	if pr != nil && pr.State == record.PullRequestOpen {
@@ -149,7 +181,12 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...); err != nil {
 		return nil, fmt.Errorf("apply the open pull request %s#%d read from GitHub: %w", repo, pull.Number, err)
 	}
-	again, err := issueRecord(ctx, w.pool, w.records, key, recorded.task)
+	var again issueRecords
+	if recorded.planned {
+		again, err = issueRecord(ctx, w.pool, w.records, key, recorded.task)
+	} else {
+		again, err = issueRecordSelectedTask(ctx, w.pool, w.records, key)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +256,7 @@ func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords
 // pull request of the issue, by task, as its row alone (record.Store.TaskPullRequestRows).
 type issueRecords struct {
 	issue   *record.Issue
-	task    string
+	task    record.TaskID
 	branch  string
 	judged  bool
 	planned bool
@@ -232,7 +269,9 @@ func (r issueRecords) pullRequest() *record.PullRequest {
 	if !r.judged {
 		return nil
 	}
-	at := slices.IndexFunc(r.prs, func(pr record.PullRequest) bool { return pr.Task == r.task && (r.planned || pr.Branch == r.branch) })
+	at := slices.IndexFunc(r.prs, func(pr record.PullRequest) bool {
+		return pr.Task == r.task.String() && (r.planned || pr.Branch == r.branch)
+	})
 	if at < 0 {
 		return nil
 	}
@@ -250,64 +289,74 @@ func (r issueRecords) implementing() (record.RunningStep, bool) {
 		return record.RunningStep{}, r.issue.Phase == phase.Implementing
 	}
 	steps := r.issue.RunningAt(phase.Implementing)
-	at := slices.IndexFunc(steps, func(step record.RunningStep) bool { return step.Task == r.task && !r.issue.HoldsStep(step) })
+	at := slices.IndexFunc(steps, func(step record.RunningStep) bool { return step.Task == r.task.String() && !r.issue.HoldsStep(step) })
 	if at < 0 {
 		return record.RunningStep{}, false
 	}
 	return steps[at], true
 }
 
-// judgedTask is the task of stored, the plan of an issue at its generation, whose pull request the
-// per-issue read judges, and whether it has one, for a plan of any count of tasks, one among them:
-// the task named, which a completion names (handoffCompleted) or an open pull request is of at the
-// start (issuesInWorkflow), none where the plan holds no such task; else the task whose step the
-// issue's implementer runs or ran last (implementer's record.PhaseRow.StepTask), where the plan
-// holds it; else, for an implementer's row raised before the plan, which names no step, or one of a
-// task a later version took off the plan, the task that merges (record.StoredPlan.MergingTask),
-// none where no one task merges. So the one task of a plan of one is judged whatever the row names,
-// as the issue's own pull request was. An issue with no plan rows judges its own work, the zero
-// task, on the issue's branch.
-func judgedTask(stored *record.StoredPlan, implementer record.PhaseRow, named string) (record.PlanTask, bool) {
-	switch {
-	case stored == nil:
+// judgedTask reads the named task of stored, or the issue's own work for a run with no plan rows.
+// It never selects another task when the plan does not hold the named task.
+func judgedTask(stored *record.StoredPlan, named record.TaskID) (record.PlanTask, bool) {
+	if stored == nil {
 		return record.PlanTask{}, true
-	case named != "":
-		return stored.TaskOf(named)
 	}
-	if task, ok := stored.TaskOf(implementer.StepTask); ok {
-		return task, true
+	return stored.TaskOf(named)
+}
+
+// judgedTaskSelectedByRecord reads the implementer's last task, then the unique merge task.
+func judgedTaskSelectedByRecord(stored *record.StoredPlan, implementer record.PhaseRow) (record.PlanTask, bool) {
+	if stored == nil {
+		return record.PlanTask{}, true
+	}
+	if id, named := record.TaskOf(implementer.StepTask); named {
+		if task, ok := stored.TaskOf(id); ok {
+			return task, true
+		}
 	}
 	merging, _ := stored.MergingTask()
 	return stored.TaskOf(merging)
 }
 
-// implementerDecides says whether the implementer's phases row can change what judgedTask answers
-// for stored and named, so that issueRecord reads the phases rows only where it can. judgedTask
-// answers before it reads the row where stored is nil (the zero task) and where a task is named
-// (TaskOf(named)). Otherwise it answers TaskOf(StepTask), StepTask being the task the row names
-// ("" for no row, read as the zero row), where the plan holds that task, and else TaskOf(merging),
-// merging being the task that merges ("" where no one task does). Where every task of the plan is
-// merging - a plan of one task that merges, or a plan of none - TaskOf finds a task only for
-// merging, so each row, and no row, is answered TaskOf(merging). So the row decides only where the
-// plan holds a task other than the one that merges, as a plan of several tasks does.
-func implementerDecides(stored *record.StoredPlan, named string) bool {
-	if stored == nil || named != "" {
+// implementerDecides says whether the implementer's row can change the record-selected task.
+// A plan with a task other than its unique merge task needs that row (judgedTaskSelectedByRecord).
+// A named-task read never reads the row to choose its task.
+func implementerDecides(stored *record.StoredPlan) bool {
+	if stored == nil {
 		return false
 	}
 	merging, _ := stored.MergingTask()
-	return slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.Task != merging })
+	return slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.Task != merging.String() })
 }
 
-// issueRecord is key's records as the reads of its pull requests read them (issueRecords), in one
-// transaction, for the task named (judgedTask; "" for the task the record judges): what the
-// per-issue read and the merge-state ladder read before they read GitHub (issuePullRequest,
-// readMergeState, readBase). The implementer's phases row is read only where it can change the
-// task judged (implementerDecides), and only for a read that names no task, whose row is the
-// implementer's latest (record.RowNamingNoTask, which lists this read among its readers). The pull requests are their rows alone
-// (record.Store.TaskPullRequestRows), with none of what they remember of their settled heads: each
-// caller reads their columns to decide what to read of GitHub and builds the facts it applies from
-// them, and none writes the record back.
-func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, key, named string) (issueRecords, error) {
+// issueRecord reads key's records for the named task in one read-only transaction.
+// Pull requests are rows alone, with no settled-head history, and are never written back.
+func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, key string, named record.TaskID) (issueRecords, error) {
+	var read issueRecords
+	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if read.issue, err = records.Issue(ctx, tx, key); err != nil || read.issue == nil {
+			return err
+		}
+		stored, err := records.Plan(ctx, tx, key, read.issue.Generation)
+		if err != nil {
+			return err
+		}
+		task, judged := judgedTask(stored, named)
+		read.task, read.branch, read.judged, read.planned = task.TaskID(), task.BranchOf(key), judged, stored != nil
+		read.prs, err = records.TaskPullRequestRows(ctx, tx, key)
+		return err
+	}); err != nil {
+		return issueRecords{}, fmt.Errorf("read the record of %s: %w", key, err)
+	}
+	return read, nil
+}
+
+// issueRecordSelectedTask reads the task selected by the record, including a run with no plan rows.
+// It reads what issueRecord reads, and also the implementer's latest row (record.RowNamingNoTask)
+// where that row can select the task (implementerDecides).
+func issueRecordSelectedTask(ctx context.Context, pool *store.Pool, records record.Store, key string) (issueRecords, error) {
 	var read issueRecords
 	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -319,15 +368,15 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 			return err
 		}
 		var implementer record.PhaseRow
-		if implementerDecides(stored, named) {
+		if implementerDecides(stored) {
 			rows, err := records.Phases(ctx, tx, key)
 			if err != nil {
 				return err
 			}
 			implementer = record.RowNamingNoTask(rows, claim.RoleImplementer)
 		}
-		task, judged := judgedTask(stored, implementer, named)
-		read.task, read.branch, read.judged, read.planned = task.Task, task.BranchOf(key), judged, stored != nil
+		task, judged := judgedTaskSelectedByRecord(stored, implementer)
+		read.task, read.branch, read.judged, read.planned = task.TaskID(), task.BranchOf(key), judged, stored != nil
 		read.prs, err = records.TaskPullRequestRows(ctx, tx, key)
 		return err
 	}); err != nil {
@@ -371,7 +420,13 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		computing, err := w.readIssuePullRequest(ctx, read.issue, read.task)
+		var computing bool
+		var err error
+		if read.task == (record.TaskID{}) {
+			computing, err = w.readIssuePullRequestSelectedTask(ctx, read.issue)
+		} else {
+			computing, err = w.readIssuePullRequest(ctx, read.issue, read.task)
+		}
 		if err == nil {
 			if computing {
 				w.ladderAtStart(ctx, read.issue)
@@ -407,7 +462,13 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 // (readOnceOnBase). A task whose record cannot be read, or holds no open pull request, has nothing
 // to hand.
 func (w *workflowRuntime) startReadFailed(ctx context.Context, read taskRead) {
-	recorded, err := issueRecord(ctx, w.pool, w.records, read.issue, read.task)
+	var recorded issueRecords
+	var err error
+	if read.task == (record.TaskID{}) {
+		recorded, err = issueRecordSelectedTask(ctx, w.pool, w.records, read.issue)
+	} else {
+		recorded, err = issueRecord(ctx, w.pool, w.records, read.issue, read.task)
+	}
 	pr := recorded.pullRequest()
 	if err != nil || pr == nil || pr.State != record.PullRequestOpen {
 		if err != nil && ctx.Err() == nil {
@@ -472,10 +533,12 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]taskRead, err
 	}
 	reads := make([]taskRead, 0, len(open)+len(waiting))
 	for _, pr := range open {
-		reads = append(reads, taskRead{issue: pr.Issue, task: pr.Task})
+		task, _ := record.TaskOf(pr.Task)
+		reads = append(reads, taskRead{issue: pr.Issue, task: task})
 	}
 	for _, handedOff := range waiting {
-		reads = append(reads, taskRead{issue: handedOff.Issue.Key, task: handedOff.Task})
+		task, _ := record.TaskOf(handedOff.Task)
+		reads = append(reads, taskRead{issue: handedOff.Issue.Key, task: task})
 	}
 	slices.SortFunc(reads, compareTaskReads)
 	return slices.Compact(reads), nil
@@ -484,24 +547,25 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]taskRead, err
 // taskRead is one read of the pull request of one task of an issue: one a completion asks for
 // (handoffCompleted), naming the task of its plan whose step completed, or one the start makes
 // (issuesInWorkflow), naming the task of an open pull request or of an implementer's handoff that
-// waits for one; "" for an issue with no plan rows, and for a read of the task the record judges
-// (judgedTask).
+// waits for one. The zero task calls the record-selected read, including a run with no plan rows
+// (issueRecordSelectedTask), rather than passing an empty selector to a named-task helper.
 type taskRead struct {
-	issue, task string
+	issue string
+	task  record.TaskID
 }
 
 // compareTaskReads orders reads by their issues and then their tasks.
 func compareTaskReads(a, b taskRead) int {
-	return cmp.Or(cmp.Compare(a.issue, b.issue), cmp.Compare(a.task, b.task))
+	return cmp.Or(cmp.Compare(a.issue, b.issue), cmp.Compare(a.task.String(), b.task.String()))
 }
 
 // handoffCompleted queues the read of the pull request of task, the task of issue's plan whose step
-// completed ("" for an issue with no plan rows), for readHandedOff, once the API has recorded a
+// completed (the zero TaskID for a run with no plan rows), for readHandedOff, once the API has recorded a
 // worker's completion of its phase (the handoff route's own hook): the daemon decides that task's
 // next step on its pull request's state, and this is when it is read. It only records the read and
 // wakes it, so the route answers the agent without waiting for GitHub, and the read runs on the
 // runtime's own goroutine, outside the completion's transaction.
-func (w *workflowRuntime) handoffCompleted(issue, task string) {
+func (w *workflowRuntime) handoffCompleted(issue string, task record.TaskID) {
 	w.handedOff.add(taskRead{issue: issue, task: task})
 }
 
@@ -521,7 +585,13 @@ func (w *workflowRuntime) readHandedOff(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			if _, err := w.readIssuePullRequest(ctx, read.issue, read.task); err != nil {
+			var err error
+			if read.task == (record.TaskID{}) {
+				_, err = w.readIssuePullRequestSelectedTask(ctx, read.issue)
+			} else {
+				_, err = w.readIssuePullRequest(ctx, read.issue, read.task)
+			}
+			if err != nil {
 				w.log.Warn("read the pull request of an issue whose agent handed off; the record stands as it was until the next read",
 					"issue", read.issue, "task", read.task, "error", err)
 			}

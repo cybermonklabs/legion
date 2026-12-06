@@ -15,15 +15,16 @@ import (
 // whose outbox the message is written to, which differs from issue only for an architect told of
 // an issue below its own. task is the plan task of the step the message is about, which names the
 // recipient's claim (stepWorkers.ofPullRequestTask): the task of the running step the recipient
-// works, or of the pull request the message is about (record.PullRequest.Task); "" where it names
-// none, an architect's and every role's of a run with no plan rows among them. agent is the agent of
+// works, or of the pull request the message is about (record.PullRequest.Task). The zero task
+// names none, including an architect and every role of a run with no plan rows: its recipient's
+// claim is the role's own (stepWorkers.ofNamingNoTask). agent is the agent of
 // the running step the recipient works, where the sender names one (tellGateMoved, whose opening
 // each agent's own record of the news settles), "" otherwise.
 type roleRecipient struct {
 	issue string
 	role  claim.Role
 	row   string
-	task  string
+	task  record.TaskID
 	agent claim.Agent
 }
 
@@ -40,7 +41,8 @@ type addressedRole struct {
 
 // addressRoles resolves the claim token of each recipient, the claim of the worker on the
 // recipient's role's step of its task (stepWorkers.ofPullRequestTask over the recipients' issues'
-// phases rows, read in tx in one statement, record.Store.PhasesOfIssues), in the given order and
+// phases rows, read in tx in one statement, record.Store.PhasesOfIssues), or the role's own claim
+// for a recipient whose task is zero (stepWorkers.ofNamingNoTask), in the given order and
 // without duplicates, so a role named twice, or two roles one agent works, is told once. A
 // recipient with no role is a phase no worker holds, and is skipped. workers is the phases rows of
 // one issue where the caller read them in this fact (a ready's, claimReady), nil for none: the
@@ -78,7 +80,13 @@ func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, re
 		if read(recipient.issue) {
 			of = *workers
 		}
-		token, err := of.ofPullRequestTask(recipient.role, recipient.task)
+		var token claim.Token
+		var err error
+		if recipient.task == (record.TaskID{}) {
+			token, err = of.ofNamingNoTask(recipient.role)
+		} else {
+			token, err = of.ofPullRequestTask(recipient.role, recipient.task)
+		}
 		if err != nil {
 			if unnamable == nil {
 				return nil, err

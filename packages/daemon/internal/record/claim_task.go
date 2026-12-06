@@ -59,13 +59,14 @@ func ClaimTaskOf(issue Issue, stored *StoredPlan, rows []PhaseRow, work ClaimWor
 	if stored == nil {
 		return TaskID{}, false
 	}
-	if work.Task != "" {
-		return taskOfPlan(stored, work.Task)
+	if task, named := TaskOf(work.Task); named {
+		return taskOfPlan(stored, task)
 	}
 	if work.Entry > 0 {
 		for _, row := range rows {
 			if row.Role == work.Role && row.Entry == work.Entry {
-				return taskOfPlan(stored, row.StepTask)
+				task, _ := TaskOf(row.StepTask)
+				return taskOfPlan(stored, task)
 			}
 		}
 	}
@@ -74,7 +75,7 @@ func ClaimTaskOf(issue Issue, stored *StoredPlan, rows []PhaseRow, work ClaimWor
 		if !runs {
 			return TaskID{}, false
 		}
-		return taskOfPlan(stored, step.Task)
+		return taskOfPlan(stored, step.TaskID())
 	}
 	var held TaskID
 	for _, task := range HeldTasks(issue, stored) {
@@ -114,8 +115,7 @@ func CompletionTaskOf(issue Issue, stored *StoredPlan, rows []PhaseRow, work Cla
 	if len(stored.Merging()) > 1 {
 		return TaskID{}, false
 	}
-	merging, _ := stored.MergingTask()
-	return TaskOf(merging)
+	return stored.MergingTask()
 }
 
 // RolesOwnClaim says whether work's token is its role's own claim (claim.NewToken): a token that
@@ -129,13 +129,12 @@ func (w ClaimWork) RolesOwnClaim() bool {
 	return !named || agent == claim.Agent(w.Role)
 }
 
-// taskOfPlan is the TaskID of id where stored holds a task of that id, and false otherwise, for ""
-// among them.
-func taskOfPlan(stored *StoredPlan, id string) (TaskID, bool) {
+// taskOfPlan is id where stored holds that task, and false otherwise.
+func taskOfPlan(stored *StoredPlan, id TaskID) (TaskID, bool) {
 	if _, ok := stored.TaskOf(id); !ok {
 		return TaskID{}, false
 	}
-	return TaskOf(id)
+	return id, true
 }
 
 // stepOfAgent is the running step of agent on issue, false where it runs none: ClaimTaskOf's third

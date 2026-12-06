@@ -59,13 +59,13 @@ func TestTheBaseOfATask(t *testing.T) {
 		{"e", "main"},
 		{"r", "main"},
 	} {
-		if base, err := stored.BaseOf(issue, tc.task); err != nil || base != tc.base {
+		if base, err := stored.BaseOf(issue, TaskID{id: tc.task}); err != nil || base != tc.base {
 			t.Errorf("BaseOf(%s) = %s, %v, want %s", tc.task, base, err, tc.base)
 		}
 	}
 
 	one := basePlan(baseTask{"a", nil, "", []string{"implementer", "reviewer"}})
-	if base, err := one.BaseOf(issue, "a"); err != nil || base != "main" {
+	if base, err := one.BaseOf(issue, TaskID{id: "a"}); err != nil || base != "main" {
 		t.Errorf("BaseOf(a) of a plan of one task = %s, %v, want main", base, err)
 	}
 }
@@ -88,7 +88,7 @@ func TestTheBaseOfATaskOrANeedThePlanDoesNotHoldIsAnError(t *testing.T) {
 		{"x", "task x"},
 		{"c", "needs b"},
 	} {
-		base, err := stored.BaseOf(issue, tc.task)
+		base, err := stored.BaseOf(issue, TaskID{id: tc.task})
 		if err == nil || !strings.Contains(err.Error(), tc.names) {
 			t.Errorf("BaseOf(%s) = %q, %v, want an error naming %q", tc.task, base, err, tc.names)
 		}

@@ -174,7 +174,7 @@ func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) err
 			continue
 		}
 		for _, step := range waiting {
-			if err := e.handOn(ctx, tx, key, step.Task); err != nil {
+			if err := e.handOn(ctx, tx, key, step.TaskID()); err != nil {
 				return err
 			}
 		}
@@ -191,7 +191,7 @@ func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) err
 // mark or return task saved in record.PlanTask.WaitedStart. No handoff is cleared: the start
 // that left the act waiting cleared its row already. A person's decision during the wait
 // stands; a review-App review during the wait decides nothing (earlierRound).
-func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
+func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key string, id record.TaskID) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return err
@@ -408,7 +408,8 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 			}
 		}
 		stood.Generation = row.Generation
-		w, onPlan := walkOfRunEnd(stood.Key, ranPlan, row.Place.Task, merging)
+		task, _ := record.TaskOf(row.Place.Task)
+		w, onPlan := walkOfRunEnd(stood.Key, ranPlan, task, merging)
 		stood.Hold = nil
 		var onWalk bool
 		if onPlan {
@@ -430,7 +431,7 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 
 // walkOfRunEnd reads the walk of the run that ends. A planned step needs no
 // merge slots; a retro or merge uses the slots the run holds.
-func walkOfRunEnd(key string, stored *record.StoredPlan, task string, merging []string) (Walk, bool) {
+func walkOfRunEnd(key string, stored *record.StoredPlan, task record.TaskID, merging []string) (Walk, bool) {
 	if stored == nil {
 		return todaysWalk(), true
 	}
@@ -508,7 +509,8 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	if now.Generation != run.generation {
 		return true, nil
 	}
-	s, onPlan := scopeOrNoPlan(now, stored, run.place.Task)
+	task, _ := record.TaskOf(run.place.Task)
+	s, onPlan := scopeOrNoPlan(now, stored, task)
 	if !onPlan {
 		return true, nil
 	}

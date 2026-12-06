@@ -102,7 +102,7 @@ func TestAVersionThatAddsANeedOnATaskAtAStepIsTaken(t *testing.T) {
 	tasks := tasksIn(stored)
 	assertTask(t, tasks, "c", record.TaskDone, stepPlace(1))
 	assertTask(t, tasks, "d", record.TaskRunning, stepPlace(1))
-	if id, ok := stored.TaskOfBranch(root.Key, branch); !ok || id != "c" || tasks["c"].Branch != branch {
+	if id, ok := stored.TaskOfBranch(root.Key, branch); !ok || id.String() != "c" || tasks["c"].Branch != branch {
 		t.Fatalf("branch %q maps to task %q (%t), want c with its branch unchanged", branch, id, ok)
 	}
 	seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.Repo, Number: 42, Branch: tasks["d"].Branch, Base: "main", State: record.PullRequestOpen})
@@ -177,7 +177,8 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 			t.Error("accepted plan kept removed task d")
 		}
 		stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
-		if base, err := stored.BaseOf(root, "c"); err != nil || base != "main" {
+		task, _ := record.TaskOf("c")
+		if base, err := stored.BaseOf(root, task); err != nil || base != "main" {
 			t.Errorf("base of task c = %q (error: %v), want main", base, err)
 		}
 		return

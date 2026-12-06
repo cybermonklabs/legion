@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // entryRepairTask is one task of putEntryRepairPlan: its id, the roles of its steps in order, where
@@ -158,6 +159,53 @@ func TestTheEntryRepairSendsEachStepTheEntryOfItsOwnRow(t *testing.T) {
 				if starts := roleStarts(t, pool, tc.key, tc.held); len(starts) != 0 {
 					t.Fatalf("the entry repair queued %+v for the %s, whose step is held", starts, tc.held)
 				}
+			}
+		})
+	}
+}
+
+// The entry repair weighs the claim of b's retro against the entry of b's retro's own row, whatever
+// row of another task stands above it: with task a held at its retro beside b's, a's retro row at a
+// later entry than b's, the implementer's claim, which the daemon suspended, is sent b's entry where
+// it was given less, and nothing where it was given b's entry already, though a's row names more.
+//
+// The fault it catches is a repair that weighs the claim against the entry of the role's latest
+// row, whatever task it names (it sends the claim given b's entry that entry's work again).
+func TestTheEntryRepairWeighsAClaimGivenItsStepsEntryByThatRow(t *testing.T) {
+	retro := record.TaskPlace{Kind: record.PlaceRetro}
+	for _, tc := range []struct {
+		name  string
+		key   string
+		given int64
+		sent  bool
+	}{
+		{name: "the claim was given less than b's entry", key: "LEGION-766", given: seededEntry - 1, sent: true},
+		{name: "the claim was given b's entry", key: "LEGION-767", given: seededEntry},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			const root = "LEGION-765"
+			seedTreeAndMember(t, pool, root, tc.key, phase.Retro, 1, false)
+			putEntryRepairPlan(t, pool, tc.key, []entryRepairTask{
+				{id: "a", roles: []string{"implementer"}, place: retro, state: record.TaskHeld},
+				{id: "b", roles: []string{"implementer"}, place: retro, state: record.TaskRunning},
+			}, []record.PhaseRow{
+				{Role: claim.RoleImplementer, StepTask: "b", StepPlace: 0, Entry: seededEntry},
+				{Role: claim.RoleImplementer, StepTask: "a", StepPlace: 0, Entry: seededEntry + 2},
+			})
+			token := putWorkerClaim(t, pool, root, tc.key, claim.RoleImplementer, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
+			markGivenEntry(t, pool, token, tc.given)
+
+			tick(t, pool, quiet(t, 1), "converge-pass-1")
+			starts := roleStarts(t, pool, tc.key, claim.RoleImplementer)
+			if !tc.sent {
+				if len(starts) != 0 {
+					t.Fatalf("the entry repair queued %+v for the implementer, whose claim was given entry %d, b's retro's", starts, tc.given)
+				}
+				return
+			}
+			if len(starts) != 1 || starts[0].Phase != phase.Retro || starts[0].Entry != seededEntry || starts[0].PlanTask != "b" {
+				t.Fatalf("the entry repair queued %+v for the implementer, want one start of b's retro at entry %d", starts, seededEntry)
 			}
 		})
 	}

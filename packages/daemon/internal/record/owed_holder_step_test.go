@@ -94,7 +94,7 @@ func TestTheNewsStartOfAHolderNamesTheTaskOfItsOwnStep(t *testing.T) {
 			if !held || holder.Role != claim.RoleImplementer || holder.Phase != phase.Implementing {
 				t.Fatalf("the holder of the implementer agent's news = %+v (held %t), want the implementer's claim at implementing", holder, held)
 			}
-			if holder.PlanTask != tc.task || holder.Entry != tc.entry {
+			if holder.PlanTask.String() != tc.task || holder.Entry != tc.entry {
 				t.Errorf("the holder's start names plan task %q at entry %d, want plan task %q, its own step's, at entry %d, its role's highest",
 					holder.PlanTask, holder.Entry, tc.task, tc.entry)
 			}
@@ -104,7 +104,7 @@ func TestTheNewsStartOfAHolderNamesTheTaskOfItsOwnStep(t *testing.T) {
 			// The start settleNews queues for the holder, as the outbox's fence and the supervisor's
 			// judge read it.
 			start := SuperviseRequest{Op: "start", Tree: tc.member.Tree, Role: holder.Role, Generation: tc.member.Generation, News: true,
-				Phase: holder.Phase, PlanTask: holder.PlanTask}
+				Phase: holder.Phase, PlanTask: holder.PlanTask.String()}
 			if !tc.member.HoldsStart(start) {
 				t.Errorf("HoldsStart of the news start of %s for plan task %q = false, want true: no hold holds the holder's step", start.Phase, start.PlanTask)
 			}

@@ -568,7 +568,8 @@ func (e *Engine) mergedPullRequestForClose(ctx context.Context, tx pgx.Tx, issue
 		if !record.IssueMerged(pr) {
 			continue
 		}
-		row, ok := stored.TaskOf(pr.Task)
+		task, _ := record.TaskOf(pr.Task)
+		row, ok := stored.TaskOf(task)
 		if !ok || row.State.Over() || row.Place.Kind != record.PlaceMerge {
 			continue
 		}

@@ -66,7 +66,8 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 	}); err != nil {
 		return fmt.Errorf("read the plan of %s for the branch of its task %s: %w", issue.Key, payload.Task, err)
 	}
-	task, ok := stored.TaskOf(payload.Task)
+	id, _ := record.TaskOf(payload.Task)
+	task, ok := stored.TaskOf(id)
 	if !ok {
 		r.log.Info("outbox task branch of a task the plan no longer holds; finished without acting", "row", row.ID, "issue", issue.Key,
 			"task", payload.Task, "generation", payload.Generation)
@@ -74,7 +75,8 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 	}
 	needs := make([]record.PlanTask, 0, len(task.Needs))
 	for _, id := range task.Needs {
-		need, ok := stored.TaskOf(id)
+		needID, _ := record.TaskOf(id)
+		need, ok := stored.TaskOf(needID)
 		if !ok {
 			return fmt.Errorf("make the branch of task %s of %s: it needs %s, which its plan holds no task of", task.Task, issue.Key, id)
 		}
@@ -122,7 +124,7 @@ func (r *outbox) writeJoinConflicts(ctx context.Context, row record.OutboxRow, j
 		if err != nil {
 			return err
 		}
-		now, holds := stored.TaskOf(joined.Task)
+		now, holds := stored.TaskOf(joined.TaskID())
 		switch {
 		case holds && sameJoin(now, joined):
 			written = true

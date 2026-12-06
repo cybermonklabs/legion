@@ -46,10 +46,10 @@ func phaseFinishedBy(ctx context.Context, store record.Store, tx pgx.Tx, issue r
 	}
 	var pr *record.PullRequest
 	var err error
-	if issue.ViewTask != "" {
+	if task, named := record.TaskOf(issue.ViewTask); named {
 		var prs []record.PullRequest
 		prs, err = store.TaskPullRequestRows(ctx, tx, issue.Key)
-		pr = pullRequestOfTaskIn(prs, issue.ViewTask)
+		pr = pullRequestOfTaskIn(prs, task)
 	} else {
 		pr, err = store.MergePullRequestRow(ctx, tx, issue.Key)
 	}
@@ -289,7 +289,13 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 		}
 	}
 	if start.Task != "" && start.Role == claim.RoleReviewer && !start.RoundNamed {
-		named, err := ReviewerTask(ctx, tx, store, issue, start.PlanTask, start.Task)
+		var named string
+		var err error
+		if task, names := record.TaskOf(start.PlanTask); names {
+			named, err = ReviewerTask(ctx, tx, store, issue, task, start.Task)
+		} else {
+			named, err = ReviewerTaskNamingNoTask(ctx, tx, store, issue, start.Task)
+		}
 		if err != nil {
 			return record.OutboxRow{}, err
 		}
@@ -307,28 +313,41 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 // and the daemon's start executor names a start of the reviewer queued for news alone through it,
 // which carries no task for the queue to name and is composed only when it runs (the daemon's
 // newsForStart).
-func ReviewerTask(ctx context.Context, tx pgx.Tx, store record.Store, issue, planTask, task string) (string, error) {
-	standing, err := store.Issue(ctx, tx, issue)
+func ReviewerTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string, planTask record.TaskID, task string) (string, error) {
+	standing, rows, err := reviewRoundRows(ctx, tx, store, issue)
 	if err != nil {
 		return "", err
+	}
+	return namingTheReviewRound(task, claim.RoleReviewer, standing, record.TaskRowOf(rows, claim.RoleReviewer, planTask)), nil
+}
+
+// ReviewerTaskNamingNoTask names the round on a start that names no plan task.
+func ReviewerTaskNamingNoTask(ctx context.Context, tx pgx.Tx, store record.Store, issue, task string) (string, error) {
+	standing, rows, err := reviewRoundRows(ctx, tx, store, issue)
+	if err != nil {
+		return "", err
+	}
+	return namingTheReviewRound(task, claim.RoleReviewer, standing, record.RowNamingNoTask(rows, claim.RoleReviewer)), nil
+}
+
+// reviewRoundRows reads the phase and rows used to name a reviewer's round.
+func reviewRoundRows(ctx context.Context, tx pgx.Tx, store record.Store, issue string) (phase.Phase, []record.PhaseRow, error) {
+	standing, err := store.Issue(ctx, tx, issue)
+	if err != nil {
+		return "", nil, err
 	}
 	// An issue the record does not hold stands in no phase and holds no row, so its reviewer's
 	// task names neither a commit nor an entry.
 	var standsIn phase.Phase
-	var row record.PhaseRow
+	var rows []record.PhaseRow
 	if standing != nil {
-		rows, err := store.Phases(ctx, tx, issue)
+		rows, err = store.Phases(ctx, tx, issue)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		standsIn = standing.Phase
-		if named, ok := record.TaskOf(planTask); ok {
-			row = record.TaskRowOf(rows, claim.RoleReviewer, named)
-		} else {
-			row = record.RowNamingNoTask(rows, claim.RoleReviewer)
-		}
 	}
-	return namingTheReviewRound(task, claim.RoleReviewer, standsIn, row), nil
+	return standsIn, rows, nil
 }
 
 // status queues the Dispatch write for a status the workflow has just given issue. reason is the
@@ -666,7 +685,7 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 	if err != nil {
 		return false, err
 	}
-	holder, busy := claimBusyIn(running, on, s.plan, act, w.Task)
+	holder, busy := claimBusyIn(running, on, s.plan, act, w.taskID())
 	behind := ""
 	if !busy {
 		waiters, err := e.store.AgentWaiters(ctx, tx, issue.Key, issue.Generation)
@@ -674,7 +693,7 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 			return false, err
 		}
 		for _, waiter := range waiters {
-			if waits, ok := waiter.Claim(); !ok || waits != act || record.StartHeldByChildren(on, s.plan, waiter.Task, waiter.Phase) {
+			if waits, ok := waiter.Claim(); !ok || waits != act || record.StartHeldByChildren(on, s.plan, waiter.TaskID(), waiter.Phase) {
 				continue
 			}
 			if waiter.Task != w.Task {
@@ -758,10 +777,24 @@ func (e *Engine) retroFollowsItsStep(ctx context.Context, tx pgx.Tx, s *TaskScop
 // session keeps the held act's work until the owner's retry resumes it there, and another task's
 // act started on that claim meanwhile would take the session from it; a stopped task's act is no
 // running step, so it frees its claim. Both waitForAgent and handOn read this rule.
-func claimBusyIn(running []record.RunningStep, issue record.Issue, plan *record.StoredPlan, act record.ActClaim, task string) (record.RunningStep, bool) {
+// A retro held before its start for children (holdBeforeRetro, HoldForChildren) occupies no claim.
+// Unlike a hold after an act started, that hold starts no worker (StartHeldRetro starts it later).
+func claimBusyIn(running []record.RunningStep, issue record.Issue, plan *record.StoredPlan, act record.ActClaim, task record.TaskID) (record.RunningStep, bool) {
 	at := slices.IndexFunc(running, func(step record.RunningStep) bool {
 		runs, ok := step.Claim()
-		return ok && runs == act && step.Task != task && !record.StartHeldByChildren(issue, plan, step.Task, step.Phase)
+		if !ok || runs != act || step.Task == task.String() {
+			return false
+		}
+		if plan == nil {
+			return !record.StartHeldByChildrenNoPlanRows(issue, step.Phase)
+		}
+		if step.Phase == phase.Retro {
+			held, ok := plan.TaskOf(step.TaskID())
+			if ok && held.State == record.TaskHeld && held.Place.Kind == record.PlaceRetro && held.HoldReason == record.HoldForChildren {
+				return false
+			}
+		}
+		return !record.StartHeldByChildren(issue, plan, step.TaskID(), step.Phase)
 	})
 	if at < 0 {
 		return record.RunningStep{}, false
@@ -1245,7 +1278,7 @@ func startAtOf(s TaskScope) *record.StartAt {
 // issue's branch on a next change as every other start does.
 func startRequest(s TaskScope, role claim.Role, task string, entry int64, marks startMarks) record.SuperviseRequest {
 	issue := s.issue
-	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: task, PlanTask: s.pullRequestTask(),
+	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: task, PlanTask: s.pullRequestTask().String(),
 		Generation: issue.GenerationOf("start", role), Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend, Decided: marks.decided,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && role == claim.RoleReviewer, RuleResume: marks.ruleResume,
 		FreshSession: marks.freshSession, StartAt: startAtOf(s)}

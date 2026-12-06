@@ -3321,9 +3321,10 @@ func scanPullRequest(row scanner) (*PullRequest, error) {
 		stored.Tasks[i] = PlanTask{Task: task.Task, Branch: task.Branch, Needs: task.Needs, State: task.State,
 			Place: TaskPlace{Kind: task.Place.Kind, Position: task.Place.Position}}
 	}
-	pr.Task, _ = stored.TaskOfBranch(pr.Issue, pr.Branch)
+	task, _ := stored.TaskOfBranch(pr.Issue, pr.Branch)
+	pr.Task = task.String()
 	merging, ok := stored.MergingTask()
-	pr.merges = len(stored.Tasks) == 0 || ok && pr.Task == merging
+	pr.merges = len(stored.Tasks) == 0 || ok && task == merging
 	if err := json.Unmarshal(failing, &pr.Failing); err != nil {
 		return nil, fmt.Errorf("decode failing checks: %w", err)
 	}

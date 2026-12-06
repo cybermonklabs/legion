@@ -127,7 +127,12 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 	}
 	for _, row := range due {
 		issue := byKey[row.Issue]
-		pr := pullRequestOfTaskIn(pulls[row.Issue], row.StepTask)
+		var pr *record.PullRequest
+		if task, named := record.TaskOf(row.StepTask); named {
+			pr = pullRequestOfTaskIn(pulls[row.Issue], task)
+		} else {
+			pr = pullRequestNamingNoTaskIn(pulls[row.Issue])
+		}
 		if issue == nil || !record.InWorkflow(*issue) || deferredReviewOf(row, pr) == nil {
 			if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 				return err

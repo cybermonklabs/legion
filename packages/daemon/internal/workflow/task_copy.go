@@ -28,8 +28,8 @@ import (
 // plan's row of the task names (record.PlanTask.BranchOf), so the start's text names the task's
 // working copy (standingPart) with no read of its own.
 func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
-	issue, task := s.issue, s.walk.Task
-	branch, err := e.store.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, task)
+	issue, task := s.issue, s.walk.taskID()
+	branch, err := e.store.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, task.String())
 	if err != nil {
 		return err
 	}
@@ -47,7 +47,7 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 	if branch == claim.IssueBranch(issue.Key) && len(row.Needs) == 0 {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.TaskBranch{Generation: issue.Generation, Task: task})
+	return e.enqueue(ctx, tx, issue.Key, record.TaskBranch{Generation: issue.Generation, Task: task.String()})
 }
 
 // nameStartBranch names start's branch where it is not the issue's own: the branch of the task
@@ -73,9 +73,9 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 	if !slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.BranchOf(key) != own }) {
 		return nil
 	}
-	id := start.PlanTask
+	id, named := record.TaskOf(start.PlanTask)
 	token := start.Claim
-	if id == "" {
+	if !named {
 		issue, err := store.Issue(ctx, tx, key)
 		if err != nil {
 			return err
@@ -97,7 +97,7 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 				task, named = stored.OneTask()
 			}
 			if named {
-				id = task.String()
+				id = task
 			}
 		}
 	}

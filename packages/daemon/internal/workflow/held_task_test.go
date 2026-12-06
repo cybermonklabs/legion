@@ -215,7 +215,7 @@ func TestAHeldTasksStepTakesNoWork(t *testing.T) {
 					issue.Key, open, issue.Running)
 			}
 			s, ok, err := engine.PromotedScope(ctx, tx, issue, record.ClaimWork{Role: claim.RoleImplementer, Task: "b"})
-			if err == nil && (!ok || s.Task() != "b") {
+			if err == nil && (!ok || s.Task().String() != "b") {
 				t.Errorf("a promotion of the implementer names task %q (found %t), want b, whose retro takes work", s.Task(), ok)
 			}
 			return err

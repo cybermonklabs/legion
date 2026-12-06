@@ -77,7 +77,8 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 		read func(w *workflowRuntime) error
 	}{
 		{"the read after b's completion", func(w *workflowRuntime) error {
-			_, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", "b")
+			task, _ := record.TaskOf("b")
+			_, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", task)
 			return err
 		}},
 		{"the start read", func(w *workflowRuntime) error {
@@ -110,29 +111,41 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 	}
 }
 
-// A conflicting head's read for a pull request that names no task weighs the reviewer's latest row
-// (record.RowNamingNoTask), the row with the highest entry, and no other row of the role: the whole
-// answer is needed where that row reviewed the head, and not where only another row did.
+// A conflicting head's read weighs the reviewer's row of the pull request's task: for a pull request
+// that names no task, the reviewer's latest row (record.RowNamingNoTask), the row with the highest
+// entry, and no other row of the role; for a pull request of task a, a's latest row
+// (record.TaskRowOf), whatever row of task b stands above it. The whole answer is needed where that
+// row reviewed the head, and not where only another row did.
+//
+// The fault the rows of task a catch is the read of the role's latest row whatever task the pull
+// request names, which weighs b's newer row: it reads no need where a's own row reviewed the head,
+// and a need where only b's row did.
 func TestAConflictingHeadIsWeighedAgainstTheReviewersRowNow(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	seedCapture(t, pool, phase.Reviewing, "needs_review")
-	reviewer := func(entry int64, head string) record.PhaseRow {
-		return record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, StepTask: "a", StepPlace: int(entry), Entry: entry,
+	reviewer := func(task string, entry int64, head string) record.PhaseRow {
+		return record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, StepTask: task, StepPlace: int(entry), Entry: entry,
 			HandoffRecord: "review", HandoffVersion: 1, HandoffCommit: head}
 	}
 	pr := record.PullRequest{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86, State: record.PullRequestOpen, HeadSHA: "conflicting"}
 	for _, tc := range []struct {
-		name   string
+		name string
+		// task is the pull request's task (record.PullRequest.Task), "" for none.
+		task   string
 		rows   []record.PhaseRow
 		needed bool
 	}{
-		{"the row now reviewed the head", []record.PhaseRow{reviewer(1, "earlier"), reviewer(3, "conflicting"), reviewer(2, "older")}, true},
-		{"only another row reviewed the head", []record.PhaseRow{reviewer(1, "conflicting"), reviewer(3, "earlier"), reviewer(2, "conflicting")}, false},
+		{"the row now reviewed the head", "", []record.PhaseRow{reviewer("a", 1, "earlier"), reviewer("a", 3, "conflicting"), reviewer("a", 2, "older")}, true},
+		{"only another row reviewed the head", "", []record.PhaseRow{reviewer("a", 1, "conflicting"), reviewer("a", 3, "earlier"), reviewer("a", 2, "conflicting")}, false},
+		{"task a's row reviewed the head beneath task b's newer row", "a", []record.PhaseRow{reviewer("a", 1, "conflicting"), reviewer("b", 2, "earlier")}, true},
+		{"only task b's newer row reviewed the head of task a", "a", []record.PhaseRow{reviewer("a", 1, "earlier"), reviewer("b", 2, "conflicting")}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := &workflowRuntime{pool: pool, records: phaseRowsRecords{Store: record.NewStore(), rows: tc.rows}}
-			needed, err := w.conflictingReviewNeedsRollup(context.Background(), pr)
+			of := pr
+			of.Task = tc.task
+			needed, err := w.conflictingReviewNeedsRollup(context.Background(), of)
 			if err != nil {
 				t.Fatalf("weigh the conflicting head: %v", err)
 			}

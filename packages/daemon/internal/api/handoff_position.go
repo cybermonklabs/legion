@@ -18,8 +18,8 @@ import (
 // completionPosition is where issue key stands as the completion route reads it, in one repeatable-read
 // snapshot: the issue record, the root's tree run (record.Issue.TreeRun, not necessarily the
 // root's current issue generation), whether the tree lingers, and the
-// task of its plan whose step completes (completingTask; "" for an issue with no plan rows at its
-// generation, which walks today's line), its pass — that task's count of returns to an earlier
+// task of its plan whose step completes (completingTask; the zero TaskID for an issue with no plan
+// rows at its generation, which walks today's line), its pass — that task's count of returns to an earlier
 // step, which an issue with no plan rows keeps on its implementer's phases row
 // (record.ImplementerCounts), which tells each implementing, testing, and reviewing pass from the
 // last — the place the task stands at (record.PlanTask.Place) and the task's steps, the issue's
@@ -41,15 +41,14 @@ import (
 // is the issue itself, as before tasks. recorded is the issue itself whatever its plan, the record
 // a refusal about the issue reads (the done issue's, CHECK_LOOK_NOT_SERVED). noStep says the
 // completion is of no task of the plan, and of no phase of it. Of an issue with no plan rows, task
-// and taskState are "", branch the issue's own and the pull request the issue's own row, as before
-// tasks.
+// is the zero TaskID, taskState is "", branch and pullRequest are the issue's own, as before tasks.
 type completionPosition struct {
 	issue           *record.Issue
 	recorded        *record.Issue
 	taskState       record.TaskState
 	treeGeneration  uint64
 	lingers         bool
-	task            string
+	task            record.TaskID
 	noStep          bool
 	branch          string
 	pass            int
@@ -75,9 +74,9 @@ type completionPosition struct {
 // of the implementer's row, the handoff record it last named for a file-backed phase
 // (record.PhaseRow.LastHandoff). p holds an issue.
 func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
-	switch task, named := record.TaskOf(p.task); {
-	case named:
-		return record.PhaseRowAt(p.rows, role, task, p.at, p.steps, p.merges, record.StandsAt(*p.issue))
+	switch {
+	case p.task != (record.TaskID{}):
+		return record.PhaseRowAt(p.rows, role, p.task, p.at, p.steps, p.merges, record.StandsAt(*p.issue))
 	case p.noStep:
 		return record.RowNamingNoTask(p.rows, role)
 	}
@@ -119,8 +118,8 @@ func (s *server) handoffPosition(ctx context.Context, key string, c supervise.Cl
 				pos.noStep = true
 			} else {
 				merging, merges := stored.MergingTask()
-				pos.task, pos.taskState, pos.branch, counts = task.Task, task.State, task.BranchOf(key), task.Counts
-				pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], merges && task.Task == merging
+				pos.task, pos.taskState, pos.branch, counts = task.TaskID(), task.State, task.BranchOf(key), task.Counts
+				pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], merges && task.TaskID() == merging
 				// A completion of a plan of several tasks is keyed and judged where its task
 				// stands, by the rule the workflow reads its copy of the issue for that task with
 				// (workflow's scopeStanding, over record.StandingOfTask), on the line that task
@@ -150,7 +149,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, c supervise.Cl
 			if err != nil {
 				return err
 			}
-			if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Task == pos.task }); at >= 0 {
+			if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Task == pos.task.String() }); at >= 0 {
 				pr := prs[at]
 				pos.pullRequest = &pr
 				if issue.Phase == phase.Verifying && issue.MergerCompletionOwed && record.IssueMerged(&pr) && pr.Number == issue.Merge.Number {
@@ -192,7 +191,7 @@ func completingTask(issue record.Issue, stored *record.StoredPlan, rows []record
 	if !named {
 		return record.PlanTask{}, false
 	}
-	return stored.TaskOf(task.String())
+	return stored.TaskOf(task)
 }
 
 // completingWork is what names the work a turn of claim c completes (record.ClaimWork): its role

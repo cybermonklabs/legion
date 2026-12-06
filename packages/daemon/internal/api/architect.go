@@ -1615,12 +1615,12 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
 	}
-	if req.Task != "" && req.Task != task {
+	if req.Task != "" && req.Task != task.String() {
 		switch {
 		case !planned:
 			refusal := intake.TaskOfNoPlan(grant.Issue, req.Task)
 			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		case task == "":
+		case task == (record.TaskID{}):
 			s.writeFailure(w, r, http.StatusBadRequest, "TASK_NOT_GRANTS", fmt.Sprintf("a phase worker moves only the task of its own step of %s, and its claim works no step of %s, so not %q", grant.Issue, grant.Issue, req.Task))
 		default:
 			s.writeFailure(w, r, http.StatusBadRequest, "TASK_NOT_GRANTS", fmt.Sprintf("a phase worker moves only the task of its own step of %s, %q, not %q", grant.Issue, task, req.Task))
@@ -1628,21 +1628,21 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, PhaseEntry: work.Entry, Task: task}, PhaseBackwardResponse{})
+		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, PhaseEntry: work.Entry, Task: task.String()}, PhaseBackwardResponse{})
 }
 
 // taskOfClaim is the task of the plan of issue key whose step the claim whose turn's work is work
 // works (record.ClaimTaskOf, on the issue's phases rows), else the plan's one task, read in a
-// snapshot of its own, and whether the issue's run has plan rows: "" and false for an issue with no
-// plan rows and an issue the record does not hold, whose move is the issue's, and "" and true for a
-// claim whose work names no task of a plan of several, whose move the workflow reads on its own
+// snapshot of its own, and whether the issue's run has plan rows: the zero task and false for a
+// run with no plan rows or an unrecorded issue, whose move is the issue's; the zero task and true
+// for unidentified work in a plan of several, whose move the workflow reads on its own
 // fallback or refuses. The claim's token and its agent's name never name the task: two tasks'
 // steps of one role run on the role's one claim.
-func (s *server) taskOfClaim(ctx context.Context, key string, work record.ClaimWork) (string, bool, error) {
-	var task string
+func (s *server) taskOfClaim(ctx context.Context, key string, work record.ClaimWork) (record.TaskID, bool, error) {
+	var task record.TaskID
 	var planned bool
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		task, planned = "", false
+		task, planned = record.TaskID{}, false
 		issue, err := s.records.Issue(ctx, tx, key)
 		if err != nil || issue == nil {
 			return err
@@ -1663,7 +1663,7 @@ func (s *server) taskOfClaim(ctx context.Context, key string, work record.ClaimW
 			id, named = stored.OneTask()
 		}
 		if named {
-			task = id.String()
+			task = id
 		}
 		return nil
 	})

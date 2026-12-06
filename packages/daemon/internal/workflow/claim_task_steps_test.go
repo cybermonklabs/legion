@@ -99,7 +99,7 @@ func TestAPromotionAndAnOwedEntryAreReadOnTheTaskTheyName(t *testing.T) {
 	} {
 		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 			s, ok, err := engine.PromotedScope(ctx, tx, issue, tc.work)
-			if err == nil && (!ok || s.Task() != "b") {
+			if err == nil && (!ok || s.Task().String() != "b") {
 				t.Errorf("%s is read on task %q (found %t), want b", tc.name, s.Task(), ok)
 			}
 			return err

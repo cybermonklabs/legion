@@ -173,8 +173,8 @@ type TaskPlace struct {
 
 // StepPlace is the place task stands at as the count of starts keys it: the start of the step
 // running there raises that count (RaiseStepStarts), and its record's id names it.
-func (p TaskPlace) StepPlace(task string) StepPlace {
-	return StepPlace{Task: task, Kind: p.Kind, Place: p.Position}
+func (p TaskPlace) StepPlace(task TaskID) StepPlace {
+	return StepPlace{Task: task.String(), Kind: p.Kind, Place: p.Position}
 }
 
 // Started says whether a task standing at p has started its work: it stands at a step, its retro
@@ -366,9 +366,9 @@ type StoredPlan struct {
 // mergedLast says whether task, a task of p whose line holds the merge, is the task whose merge
 // the issue's merge snapshot names, the one its verifying waits on (StandingOfTask): MergedTask
 // where more than one task of p merges, and the one task that merges otherwise.
-func (p *StoredPlan) mergedLast(task string) bool {
+func (p *StoredPlan) mergedLast(task TaskID) bool {
 	if p.MergedTask != "" {
-		return task == p.MergedTask
+		return task.id == p.MergedTask
 	}
 	return len(p.Tasks) <= 1 || len(p.Merging()) <= 1
 }
@@ -384,11 +384,11 @@ func (p *StoredPlan) Task() (PlanTask, error) {
 
 // TaskOf is the task of p whose id is id, and whether p holds one: a nil plan, of a generation with
 // no plan rows, holds none.
-func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
-	if p == nil {
+func (p *StoredPlan) TaskOf(id TaskID) (PlanTask, bool) {
+	if p == nil || id.id == "" {
 		return PlanTask{}, false
 	}
-	at := slices.IndexFunc(p.Tasks, func(task PlanTask) bool { return task.Task == id })
+	at := slices.IndexFunc(p.Tasks, func(task PlanTask) bool { return task.Task == id.id })
 	if at < 0 {
 		return PlanTask{}, false
 	}
@@ -410,29 +410,30 @@ func (p *StoredPlan) OneTask() (TaskID, bool) {
 // It is the fallback for the issue's merge pull request, the merge a clear saves (clearedMerge)
 // and the task that takes the issue's branch before its start (takesIssueBranch).
 // Merging gives the tasks that merge under the plan in force.
-func (p *StoredPlan) MergingTask() (string, bool) {
+func (p *StoredPlan) MergingTask() (TaskID, bool) {
 	tasks := make([]plan.Task, len(p.Tasks))
 	for i, row := range p.Tasks {
 		tasks[i] = row.Block()
 	}
 	if sinks := plan.Sinks(tasks); len(sinks) == 1 {
-		return sinks[0], true
+		return TaskOf(sinks[0])
 	}
-	return "", false
+	return TaskID{}, false
 }
 
 // BaseOf returns the base of a task's pull request: the default branch for a task with no needs,
 // the task that merges and a task with no step of the type implementation, the need's branch for a
 // task with one need, and the task's join branch (claim.JoinBranchSuffix) for any other. A task
 // the plan does not hold, or a need of the task it does not hold, is an error naming it.
-func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
+func (p StoredPlan) BaseOf(issue Issue, id TaskID) (string, error) {
 	task, ok := p.TaskOf(id)
 	if !ok {
 		return "", fmt.Errorf("the base of task %s of %s: its plan holds no such task", id, issue.Key)
 	}
 	var first PlanTask
 	for i, name := range task.Needs {
-		need, ok := p.TaskOf(name)
+		needID, _ := TaskOf(name)
+		need, ok := p.TaskOf(needID)
 		if !ok {
 			return "", fmt.Errorf("the base of task %s of %s: it needs %s, which its plan holds no task of", id, issue.Key, name)
 		}
@@ -452,8 +453,8 @@ func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 }
 
 // implements reports whether the task has a step of type implementation.
-func (p StoredPlan) implements(id string) bool {
-	return slices.ContainsFunc(p.Steps[id], func(step PlanStep) bool { return step.Type == plan.TypeImplementation })
+func (p StoredPlan) implements(id TaskID) bool {
+	return slices.ContainsFunc(p.Steps[id.String()], func(step PlanStep) bool { return step.Type == plan.TypeImplementation })
 }
 
 // HoldsStarts says whether a task of p holds the start that the open Dispatch children of its issue
@@ -474,17 +475,17 @@ func (p *StoredPlan) HoldsStarts() bool {
 // counts it as given). An unstarted task holds it only when its first start will take it
 // (takesIssueBranch). A started task takes precedence over an unstarted one. If several
 // started tasks have no branch, the issue's branch belongs to none of them.
-func (p StoredPlan) TaskOfBranch(issueKey, branch string) (string, bool) {
+func (p StoredPlan) TaskOfBranch(issueKey, branch string) (TaskID, bool) {
 	if branch == "" {
-		return "", false
+		return TaskID{}, false
 	}
 	for _, task := range p.Tasks {
 		if task.Branch == branch {
-			return task.Task, true
+			return TaskOf(task.Task)
 		}
 	}
 	if branch != claim.IssueBranch(issueKey) {
-		return "", false
+		return TaskID{}, false
 	}
 	merging, merges := p.MergingTask()
 	var started, takes string
@@ -501,11 +502,11 @@ func (p StoredPlan) TaskOfBranch(issueKey, branch string) (string, bool) {
 	}
 	switch {
 	case starts == 1:
-		return started, true
+		return TaskOf(started)
 	case starts > 1:
-		return "", false
+		return TaskID{}, false
 	}
-	return takes, takes != ""
+	return TaskOf(takes)
 }
 
 // takesIssueBranch says whether task, a task of a plan whose task that merges is merging (ok false
@@ -515,8 +516,8 @@ func (p StoredPlan) TaskOfBranch(issueKey, branch string) (string, bool) {
 // the issue's branch. A plan whose task that merges needs another starts that other first, and
 // which of its tasks starts first is not known before then.
 // With several merging tasks there is no single merge task from which to predict that branch.
-func takesIssueBranch(task PlanTask, merging string, ok bool) bool {
-	return ok && merging == task.Task && len(task.Needs) == 0
+func takesIssueBranch(task PlanTask, merging TaskID, ok bool) bool {
+	return ok && merging.id == task.Task && len(task.Needs) == 0
 }
 
 // unstarted says whether t has not started its work: it waits, or a stop took it before its first
@@ -813,7 +814,8 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 		case err != nil:
 			return nil, fmt.Errorf("%s: read the task of the issue's merge: %w", describe, err)
 		default:
-			plan.MergedTask, _ = plan.TaskOfBranch(issue, branch)
+			task, _ := plan.TaskOfBranch(issue, branch)
+			plan.MergedTask = task.String()
 		}
 	}
 	return plan, nil

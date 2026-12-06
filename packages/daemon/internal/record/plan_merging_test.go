@@ -86,7 +86,7 @@ func TestAMergedTaskStaysMergedWhenAVersionNeedsIt(t *testing.T) {
 				{Task: "b", State: TaskDone, Place: tc.place},
 				{Task: "f", State: TaskWaiting, Needs: []string{"b"}},
 			}, map[string]PullRequestState{"b": tc.pr})
-			if got, want := WorkMerged("b", prs), tc.pr == PullRequestMerged; got != want {
+			if got, want := WorkMerged(TaskID{id: "b"}, prs), tc.pr == PullRequestMerged; got != want {
 				t.Errorf("WorkMerged(b) = %t, want %t", got, want)
 			}
 			if got := stored.Merging(); !slices.Equal(got, []string{"f"}) {

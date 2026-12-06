@@ -38,7 +38,8 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: "head-42", state: "blocked", reason: "GitHub answers blocked for head head-42"}
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		addressed, err := engine.addressRoles(ctx, tx, root.Project, []roleRecipient{{issue: root.Key, role: claim.RoleReviewer, row: root.Key, task: "a"}}, nil, nil)
+		task, _ := record.TaskOf("a")
+		addressed, err := engine.addressRoles(ctx, tx, root.Project, []roleRecipient{{issue: root.Key, role: claim.RoleReviewer, row: root.Key, task: task}}, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -71,6 +72,49 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	}
 	if want := notify.RoleTopicPrefix + string(keyed); topic != want {
 		t.Fatalf("the stuck round's notice names the topic %s, want %s", topic, want)
+	}
+}
+
+// Named selectors never interpret the zero task as work on an unnamed pull request.
+func TestTypedTaskSelectorsDoNotSelectUnnamedWork(t *testing.T) {
+	t.Parallel()
+	a, _ := record.TaskOf("a")
+	b, _ := record.TaskOf("b")
+	prs := []record.PullRequest{{Number: 40}, {Task: "a", Number: 41}, {Task: "b", Number: 42}}
+	if got := pullRequestOfTaskIn(prs, record.TaskID{}); got != nil {
+		t.Fatalf("the zero task selects %+v, want no pull request", got)
+	}
+	if got := pullRequestOfTaskIn(prs, b); got != &prs[2] {
+		t.Fatalf("task b selects %+v, want its own pull request", got)
+	}
+	if got := pullRequestNamingNoTaskIn(prs); got != &prs[0] {
+		t.Fatalf("work naming no task selects %+v, want the unnamed pull request", got)
+	}
+	steps := []record.RunningStep{{Task: "a", Role: claim.RoleImplementer}, {Task: "b", Role: claim.RoleTester}}
+	if got := ownSteps(steps, record.TaskID{}); len(got) != 0 {
+		t.Fatalf("the zero task selects %+v, want no steps", got)
+	}
+	if got := ownSteps(steps, b); len(got) != 1 || got[0] != steps[1] {
+		t.Fatalf("task b selects %+v, want only b's step", got)
+	}
+	shared := wakeTokenOf(t, "LEGION-208", claim.RoleReviewer)
+	workers := stepWorkers{issue: record.Issue{Key: "LEGION-208"}, project: wakeProjectToken(t), rows: []record.PhaseRow{
+		{Role: claim.RoleImplementer, StepTask: "a", Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)},
+		{Role: claim.RoleTester, StepTask: "a", Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester)},
+		{Role: claim.RoleImplementer, StepTask: "b", Claim: shared},
+		{Role: claim.RoleTester, StepTask: "b", Claim: shared},
+	}}
+	if got, err := workers.ofPullRequestTask(claim.RoleTester, b); err != nil || got != shared {
+		t.Fatalf("task b's tester claim = %s, %v; want %s", got, err, shared)
+	}
+	if got, err := oneAgent(workers, b, claim.RoleImplementer, claim.RoleTester); err != nil || !got {
+		t.Fatalf("task b's two roles share an agent = %t, %v; want true", got, err)
+	}
+	if got, err := oneAgent(workers, a, claim.RoleImplementer, claim.RoleTester); err != nil || got {
+		t.Fatalf("task a's two roles share an agent = %t, %v; want false", got, err)
+	}
+	if got, err := oneAgentNamingNoTask(workers, claim.RoleImplementer, claim.RoleTester); err != nil || got {
+		t.Fatalf("roles naming no task share an agent = %t, %v; want false", got, err)
 	}
 }
 

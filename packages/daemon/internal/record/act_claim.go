@@ -65,10 +65,10 @@ func (s RunningStep) ToldAgent() claim.Agent {
 }
 
 // PlaceClaim is the claim the act at place of a task runs on (ActClaim), where step is the plan
-// step whose agent works place (planned; false where none does: a merge, and the retro of a task
-// with no step of the type implementation): the act read as an issue's running steps read the act
-// there (stepOfRow, RunningStep.Claim), so an act that waits and an act that runs are keyed by one
-// rule.
+// step whose agent works place (planned; false where none does: a merge, which no plan step works,
+// since every stored task holds a step of the type implementation, whose agent works its retro):
+// the act read as an issue's running steps read the act there (stepOfRow, RunningStep.Claim), so
+// an act that waits and an act that runs are keyed by one rule.
 func PlaceClaim(step PlanStep, planned bool, place TaskPlace) (ActClaim, bool) {
 	row := pods.RunningRow{Task: step.Task, Kind: place.Kind, Position: place.Position}
 	if planned {

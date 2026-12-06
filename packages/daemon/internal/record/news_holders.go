@@ -292,7 +292,7 @@ func (c *NewsClaims) RootArchitect() (NewsHolder, bool) {
 type OwedHolder struct {
 	NewsHolder
 	Entry    int64
-	PlanTask string
+	PlanTask TaskID
 	Run      RoleRun
 }
 
@@ -354,15 +354,15 @@ func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *News
 // startRequest), so the start is judged on the issue's standing (PhaseHoldsNamingNoTask); and where
 // a new generation cleared its step's row or a release before wrote it, until that step's entry
 // moves the row to it.
-func holderPlanTask(rows []PhaseRow, holder NewsHolder) string {
-	if holder.Task.String() == "" {
-		return ""
+func holderPlanTask(rows []PhaseRow, holder NewsHolder) TaskID {
+	if holder.Task == (TaskID{}) {
+		return TaskID{}
 	}
-	row, found := StepRowOf(rows, holder.Role, holder.Task, holder.Place.Position)
+	_, found := StepRowOf(rows, holder.Role, holder.Task, holder.Place.Position)
 	if found != RowOfTheStep {
-		return ""
+		return TaskID{}
 	}
-	return row.StepTask
+	return holder.Task
 }
 
 // NewsStartQueued says whether run holds a news-only start still to run (SuperviseRequest.News):

@@ -108,7 +108,8 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 					return err
 				}
 				for _, task := range tc.starts {
-					s, err := engine.scopeOf(ctx, tx, root, task)
+					id, _ := record.TaskOf(task)
+					s, err := engine.scopeOf(ctx, tx, root, id)
 					if err != nil {
 						return err
 					}

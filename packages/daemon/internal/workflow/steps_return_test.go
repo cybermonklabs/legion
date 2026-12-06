@@ -612,7 +612,8 @@ func TestTheWalkTakesTheTaskItsReadNames(t *testing.T) {
 			if task == "" {
 				s, walked = firstScope(t.Context(), tx, engine, read)
 			} else {
-				s, walked = engine.scopeOf(t.Context(), tx, read, task)
+				id, _ := record.TaskOf(task)
+				s, walked = engine.scopeOf(t.Context(), tx, read, id)
 			}
 			w = s.walk
 			return nil

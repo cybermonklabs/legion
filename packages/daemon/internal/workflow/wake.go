@@ -620,7 +620,12 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil {
 		return nil, err
 	}
-	roles := settlementWakeRoles(*issue, reached, task)
+	var roles []claim.Role
+	if task == (record.TaskID{}) {
+		roles = settlementWakeRolesOfIssue(*issue, reached)
+	} else {
+		roles = settlementWakeRoles(*issue, reached, task)
+	}
 	if len(roles) == 0 {
 		return nil, nil
 	}
@@ -640,7 +645,10 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil {
 		return nil, err
 	}
-	steps := ownSteps(OpenStepsOf(reached), task)
+	steps := OpenStepsOf(reached)
+	if task != (record.TaskID{}) {
+		steps = ownSteps(steps, task)
+	}
 	var woke, asked []claim.Token
 	for _, role := range roles {
 		var claims []claim.Token
@@ -700,16 +708,26 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 // each role once, in the steps' order, and after them, where that task stands at its owner's
 // acceptance (taskAtAcceptance) and issue is in the workflow, the issue's own architect, which
 // never falls back to an ancestor's. An issue of one task, a run with no plan rows and a pull
-// request on a branch no one task holds reach every step of issue (task ""). An issue of one task
-// in accepting has no step that takes work, so it wakes its architect alone.
-func settlementWakeRoles(issue, reached record.Issue, task string) []claim.Role {
+// request on a branch no one task holds reach every step through settlementWakeRolesOfIssue.
+// An issue of one task in accepting has no step that takes work, so it wakes its architect alone.
+func settlementWakeRoles(issue, reached record.Issue, task record.TaskID) []claim.Role {
+	return settlementRoles(issue, ownSteps(OpenStepsOf(reached), task), taskAtAcceptance(reached, task))
+}
+
+// settlementWakeRolesOfIssue names the roles reached by a settlement of the whole issue.
+func settlementWakeRolesOfIssue(issue, reached record.Issue) []claim.Role {
+	return settlementRoles(issue, OpenStepsOf(reached), issueAtAcceptance(reached))
+}
+
+// settlementRoles names the distinct roles of reached steps and an unheld acceptance.
+func settlementRoles(issue record.Issue, steps []record.RunningStep, acceptance bool) []claim.Role {
 	var roles []claim.Role
-	for _, step := range ownSteps(OpenStepsOf(reached), task) {
+	for _, step := range steps {
 		if !slices.Contains(roles, step.Role) {
 			roles = append(roles, step.Role)
 		}
 	}
-	if taskAtAcceptance(reached, task) && record.InWorkflow(issue) {
+	if acceptance && record.InWorkflow(issue) {
 		roles = append(roles, claim.RoleArchitect)
 	}
 	return roles
@@ -718,14 +736,14 @@ func settlementWakeRoles(issue, reached record.Issue, task string) []claim.Role 
 // taskAtAcceptance says whether task of issue stands at its owner's acceptance, the architect's
 // step: whether it works the issue at accepting by the one rule of a task's work at a phase
 // (record.Issue.TaskWorksAt: a running step of task in accepting that no hold holds, its own task's
-// or the issue's from accepting, record.Issue.HoldsStep), and for task "" whether any running step
-// in accepting is so (record.Issue.RunningAt): an issue of one task, a run with no plan rows and a
-// pull request on a branch no one task holds. A hold the issue stands in from another phase, for
-// another task's step, holds no acceptance.
-func taskAtAcceptance(issue record.Issue, task string) bool {
-	if id, named := record.TaskOf(task); named {
-		return issue.TaskWorksAt(id, phase.Accepting)
-	}
+// or the issue's from accepting, record.Issue.HoldsStep). A hold from another phase holds no
+// acceptance. A settlement of the whole issue reads issueAtAcceptance instead.
+func taskAtAcceptance(issue record.Issue, task record.TaskID) bool {
+	return issue.TaskWorksAt(task, phase.Accepting)
+}
+
+// issueAtAcceptance reads any unheld acceptance when a settlement reaches the whole issue.
+func issueAtAcceptance(issue record.Issue) bool {
 	return slices.ContainsFunc(issue.RunningAt(phase.Accepting), func(step record.RunningStep) bool { return !issue.HoldsStep(step) })
 }
 

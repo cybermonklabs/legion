@@ -417,7 +417,7 @@ func TestAnIncompleteStartReadQueuesALadderWhenTheIssueRecordReadFails(t *testin
 	armed := &armedFailure{}
 	rig.w.records = failingIssueRecords{Store: rig.w.records, armed: armed}
 	ctx := context.Background()
-	if computing, err := rig.w.readIssuePullRequest(ctx, "CAPTURE-1", ""); !computing || err != nil {
+	if computing, err := rig.w.readIssuePullRequestSelectedTask(ctx, "CAPTURE-1"); !computing || err != nil {
 		t.Fatalf("start read reports computing %t with error %v, want an incomplete merge state", computing, err)
 	}
 	armed.on.Store(true)
@@ -614,7 +614,7 @@ func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability r
 	if running, waiting := ladders(rig.w); running != 0 || waiting != 0 {
 		t.Fatalf("%d issues are queued for a read and %d ladders are running, want none after the reads", waiting, running)
 	}
-	read, err := issueRecord(context.Background(), rig.pool, rig.w.records, "CAPTURE-1", "")
+	read, err := issueRecordSelectedTask(context.Background(), rig.pool, rig.w.records, "CAPTURE-1")
 	if err != nil {
 		t.Fatal(err)
 	}

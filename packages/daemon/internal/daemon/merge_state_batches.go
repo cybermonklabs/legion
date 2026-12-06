@@ -517,7 +517,7 @@ func (w *workflowRuntime) readBase(ctx context.Context, key string) {
 		if !place.climb && place.due.After(now) {
 			continue
 		}
-		recorded, err := issueRecord(ctx, w.pool, w.records, issue, "")
+		recorded, err := issueRecordSelectedTask(ctx, w.pool, w.records, issue)
 		if err != nil {
 			if ctx.Err() == nil {
 				w.log.Warn("github: read the record of a pull request owed a merge-state read", "issue", issue, "error", err)

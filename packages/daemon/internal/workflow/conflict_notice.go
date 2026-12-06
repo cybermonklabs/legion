@@ -57,7 +57,8 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue rec
 		}
 		role = claim.RoleArchitect
 	}
-	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: owner, role: role, row: issue.Key, task: pr.Task}},
+	task, _ := record.TaskOf(pr.Task)
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: owner, role: role, row: issue.Key, task: task}},
 		e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number), nil)
 	if err != nil || len(addressed) == 0 {
 		return err
@@ -149,7 +150,12 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 		if err != nil {
 			return err
 		}
-		pr := pullRequestOfTaskIn(prs, task)
+		var pr *record.PullRequest
+		if task != (record.TaskID{}) {
+			pr = pullRequestOfTaskIn(prs, task)
+		} else {
+			pr = pullRequestNamingNoTaskIn(prs)
+		}
 		if !conflictNoticeOwed(owner, pr) {
 			return nil
 		}

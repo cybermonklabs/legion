@@ -21,6 +21,8 @@ import (
 // recorded.
 const defaultTask = plan.DefaultTask
 
+var defaultTaskID, _ = record.TaskOf(defaultTask)
+
 // StepAgent is what the daemon reads of a step's agent where it writes the step's end, the one
 // write of a step's record that names either field (endRun): the session its claim records now,
 // and the model that answered it last in that session as `<provider>/<model>`, or the model alone
@@ -144,7 +146,7 @@ func placeOnWalk(w Walk, site stepSite) (place record.StepPlace, role stepRole, 
 	if role, typ, ok = stepOfWalk(w, stands); !ok {
 		return record.StepPlace{}, "", "", false
 	}
-	return stands.StepPlace(w.Task), role, typ, true
+	return stands.StepPlace(w.taskID()), role, typ, true
 }
 
 // StepResult is how a run of a step ended: one of the three results Dispatch takes for a step

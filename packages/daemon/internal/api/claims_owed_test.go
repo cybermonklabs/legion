@@ -835,8 +835,9 @@ func TestClaimOwedAtAStepIsNothingWhileAMergeForwardHoldsTheStepsRole(t *testing
 	const head = "c0de"
 	pr := &record.PullRequest{Task: "a", State: record.PullRequestOpen, Number: 42, HeadSHA: head,
 		MergeForward: &record.MergeForward{Head: head, Base: "main", Phase: phase.Step, Role: claim.RoleImplementer, Why: record.ConflictCheckNotGreen}}
+	task, _ := record.TaskOf("a")
 	position := completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Step, Running: checkerAtStep, Generation: 1},
-		task: "a", pullRequest: pr}
+		task: task, pullRequest: pr}
 	checker := supervise.Claim{Role: "checker", ServingGeneration: 1}
 	if got := owedBy(checker, position, ""); got.Owes || got.Work != "" {
 		t.Errorf("the checker held at its step by the implementer's merge forward owes %+v, want nothing", got)

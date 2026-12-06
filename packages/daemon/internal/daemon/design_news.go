@@ -547,7 +547,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			request := record.SuperviseRequest{Op: "start", Tree: start.Issue.Tree, Role: start.Role,
 				Generation: start.Issue.GenerationOf("start", start.Role), News: true}
 			if start.Role != claim.RoleArchitect {
-				request.Phase, request.PlanTask = start.Phase, start.PlanTask
+				request.Phase, request.PlanTask = start.Phase, start.PlanTask.String()
 			}
 			queue, err := workflow.StartRow(ctx, tx, r.records, start.Issue.Key, request, now)
 			if err != nil {
@@ -623,7 +623,12 @@ func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload r
 			return nil
 		}
 		if payload.News && payload.Role == claim.RoleReviewer && !roundNamed {
-			if carried.Task, err = workflow.ReviewerTask(ctx, tx, r.records, issue.Key, payload.PlanTask, carried.Task); err != nil {
+			if task, named := record.TaskOf(payload.PlanTask); named {
+				carried.Task, err = workflow.ReviewerTask(ctx, tx, r.records, issue.Key, task, carried.Task)
+			} else {
+				carried.Task, err = workflow.ReviewerTaskNamingNoTask(ctx, tx, r.records, issue.Key, carried.Task)
+			}
+			if err != nil {
 				return err
 			}
 			roundNamed = true

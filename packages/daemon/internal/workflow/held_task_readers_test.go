@@ -208,7 +208,13 @@ func TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout(t *testin
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				if got := settlementWakeRoles(tc.issue, tc.issue, tc.task); !slices.Equal(got, tc.want) {
+				var got []claim.Role
+				if task, named := record.TaskOf(tc.task); named {
+					got = settlementWakeRoles(tc.issue, tc.issue, task)
+				} else {
+					got = settlementWakeRolesOfIssue(tc.issue, tc.issue)
+				}
+				if !slices.Equal(got, tc.want) {
 					t.Fatalf("a settlement of task %q's pull request of %s standing in %s (hold %+v) with the running steps %+v wakes %v, want %v",
 						tc.task, key, tc.issue.Phase, tc.issue.Hold, tc.issue.Running, got, tc.want)
 				}

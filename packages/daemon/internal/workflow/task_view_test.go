@@ -59,7 +59,8 @@ func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, 
 		if err != nil {
 			return err
 		}
-		s, err := engine.scopeOf(ctx, tx, *issue, task)
+		id, _ := record.TaskOf(task)
+		s, err := engine.scopeOf(ctx, tx, *issue, id)
 		if err != nil {
 			return err
 		}

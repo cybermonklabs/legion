@@ -115,7 +115,11 @@ func sentAt(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role c
 	if !queued {
 		t.Fatalf("%s's outbox holds no start of the %s whose task is the one its agent holds", key, role)
 	}
-	return SentTask(held, task, planStandingOf(t, pool, engine, key, issueOf(t, pool, engine, key).Generation).plan)
+	stored := planStandingOf(t, pool, engine, key, issueOf(t, pool, engine, key).Generation).plan
+	if id, named := record.TaskOf(task); named {
+		return SentTask(held, id, stored)
+	}
+	return SentTaskNamingNoTask(held, stored)
 }
 
 // Check v-text-change, the half of a plan of several tasks. Tasks a and b both run, each at a step

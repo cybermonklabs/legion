@@ -31,21 +31,24 @@ func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, ok := (&StoredPlan{Tasks: tc.tasks}).MergingTask()
-			if got != tc.want || ok != tc.ok {
+			if got.String() != tc.want || ok != tc.ok {
 				t.Fatalf("MergingTask = %q, %v, want %q, %v", got, ok, tc.want, tc.ok)
 			}
 		})
 	}
 	stored := &StoredPlan{Tasks: []PlanTask{task("a"), task("b", "a")}}
-	if got, ok := stored.TaskOf("b"); !ok || !reflect.DeepEqual(got, stored.Tasks[1]) {
+	if got, ok := stored.TaskOf(TaskID{id: "b"}); !ok || !reflect.DeepEqual(got, stored.Tasks[1]) {
 		t.Fatalf("TaskOf(b) = %+v, %v, want task b", got, ok)
 	}
-	if got, ok := stored.TaskOf("c"); ok || !reflect.DeepEqual(got, PlanTask{}) {
+	if got, ok := stored.TaskOf(TaskID{id: "c"}); ok || !reflect.DeepEqual(got, PlanTask{}) {
 		t.Fatalf("TaskOf(c), a task the plan does not hold = %+v, %v, want none", got, ok)
 	}
 	var none *StoredPlan
-	if got, ok := none.TaskOf("a"); ok || !reflect.DeepEqual(got, PlanTask{}) {
+	if got, ok := none.TaskOf(TaskID{id: "a"}); ok || !reflect.DeepEqual(got, PlanTask{}) {
 		t.Fatalf("TaskOf(a) of no plan = %+v, %v, want none", got, ok)
+	}
+	if got, ok := stored.TaskOf(TaskID{}); ok || !reflect.DeepEqual(got, PlanTask{}) {
+		t.Fatalf("TaskOf of the zero task = %+v (%t), want no task", got, ok)
 	}
 }
 
@@ -125,7 +128,11 @@ func TestStartHeldByChildren(t *testing.T) {
 			issue: waiting, stored: nil, task: "default", at: phase.Implementing, want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := StartHeldByChildren(tc.issue, tc.stored, tc.task, tc.at); got != tc.want {
+			got := StartHeldByChildrenNoPlanRows(tc.issue, tc.at)
+			if tc.stored != nil {
+				got = StartHeldByChildren(tc.issue, tc.stored, TaskID{id: tc.task}, tc.at)
+			}
+			if got != tc.want {
 				t.Fatalf("StartHeldByChildren(%s, task %q, %q) = %t, want %t", tc.issue.Phase, tc.task, tc.at, got, tc.want)
 			}
 		})

@@ -899,7 +899,7 @@ func stateTasksOf(tasks []record.PlanTask) map[string]stateTask {
 		if one, ok := stored.OneTask(); ok {
 			view.task = one
 		} else if merging, ok := stored.MergingTask(); ok {
-			view.task, _ = record.TaskOf(merging)
+			view.task = merging
 		}
 		views[issue] = view
 	}

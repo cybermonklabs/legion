@@ -110,7 +110,7 @@ func sameHold(a, b *record.Hold) bool {
 // verifying if a done task holds its own merge, and closes the issue as done otherwise.
 // It ends waits on the issue's approval request, since no later retro can end them.
 func (e *Engine) leaveWhereDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) error {
-	if issue.Phase == phase.Verifying || !otherTasksFinished(stored, "") {
+	if issue.Phase == phase.Verifying || !allTasksFinished(stored) {
 		return nil
 	}
 	merged, pr, ok, err := e.doneTaskOfMerge(ctx, tx, issue, stored)
@@ -149,7 +149,8 @@ func (e *Engine) doneTaskOfMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || !record.IssueMerged(pr) || pr.Issue != issue.Key {
 		return TaskScope{}, nil, false, err
 	}
-	task, ok := stored.TaskOf(pr.Task)
+	id, _ := record.TaskOf(pr.Task)
+	task, ok := stored.TaskOf(id)
 	if !ok || task.State != record.TaskDone || task.Place.Kind != record.PlaceMerge {
 		return TaskScope{}, nil, false, nil
 	}
@@ -333,7 +334,8 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	held := heldPlan(given.stored)
 	var running []plan.Refusal
 	for _, id := range plan.ChangedTasks(held, fact.Plan) {
-		task, ok := given.stored.TaskOf(id)
+		taskID, _ := record.TaskOf(id)
+		task, ok := given.stored.TaskOf(taskID)
 		if !ok {
 			given.changed = append(given.changed, id)
 			continue
@@ -395,7 +397,7 @@ func (e *Engine) mergeChangeRefusals(ctx context.Context, tx pgx.Tx, fact intake
 				}
 				readPRs = true
 			}
-			if !record.WorkMerged(task.Task, prs) {
+			if !record.WorkMerged(task.TaskID(), prs) {
 				refused = append(refused, intake.DoneTaskWouldMerge(task.Task))
 			}
 		}
@@ -418,7 +420,7 @@ func (e *Engine) startedBasesMoved(issue record.Issue, fact intake.PlanGiven, gi
 	_, tasks, steps := givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
 	next := record.StoredPlan{Tasks: tasks, Steps: make(map[string][]record.PlanStep, len(tasks))}
 	for i, task := range next.Tasks {
-		if before, ok := given.stored.TaskOf(task.Task); ok {
+		if before, ok := given.stored.TaskOf(task.TaskID()); ok {
 			next.Tasks[i].Branch = before.Branch
 		}
 	}
@@ -427,11 +429,11 @@ func (e *Engine) startedBasesMoved(issue record.Issue, fact intake.PlanGiven, gi
 	}
 	var reasons []plan.Refusal
 	for _, task := range started {
-		before, err := given.stored.BaseOf(issue, task.Task)
+		before, err := given.stored.BaseOf(issue, task.TaskID())
 		if err != nil {
 			return nil, err
 		}
-		after, err := next.BaseOf(issue, task.Task)
+		after, err := next.BaseOf(issue, task.TaskID())
 		if err != nil {
 			return nil, err
 		}
@@ -582,14 +584,11 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 // the task of the step it was made for, whatever the plan's count of tasks, so no word of held is
 // read for it: its continue line holds the issue's title, which a person wrote. A version that
 // changes the text of another task, or that replaces its task with a task of another id, gives it
-// no text of that other task. A held task that names no plan task, which a release before this
-// one queued, is of the plan's one task where the plan holds one. A task whose own task stored no
+// no text of that other task. A held task that names no plan task calls SentTaskNamingNoTask,
+// which reads the plan's one task where it holds one. A task whose own task stored no
 // longer holds keeps the text its step was composed with, and so does a task that holds no owner's
 // part (HoldsTaskText): the task of an issue with no plan rows, of the merge, an operator's own.
-func SentTask(held, task string, stored *record.StoredPlan) string {
-	if task == "" && len(stored.Tasks) == 1 {
-		task = stored.Tasks[0].Task
-	}
+func SentTask(held string, task record.TaskID, stored *record.StoredPlan) string {
 	own, ok := stored.TaskOf(task)
 	if !ok {
 		return held
@@ -597,10 +596,19 @@ func SentTask(held, task string, stored *record.StoredPlan) string {
 	return WithTaskText(held, own.BlockText)
 }
 
+// SentTaskNamingNoTask refreshes a legacy start from the plan's one task, if it has one.
+func SentTaskNamingNoTask(held string, stored *record.StoredPlan) string {
+	task, named := stored.OneTask()
+	if !named {
+		return held
+	}
+	return SentTask(held, task, stored)
+}
+
 // endedStop is a stop a version ends: the task of the version it ends on, and the stopped tasks of
 // the version before that it ends, which the task's worker is told.
 type endedStop struct {
-	task    string
+	task    record.TaskID
 	stopped []string
 }
 
@@ -613,24 +621,26 @@ type endedStop struct {
 // (startReady). A stopped task the version removes is deleted (writeVersion) and starts nothing
 // itself.
 func stopsEnded(fact intake.PlanGiven, given givenVersion, written writtenVersion) []endedStop {
-	holds := func(id string) bool {
-		return slices.ContainsFunc(fact.Plan.Tasks, func(next plan.Task) bool { return next.ID == id })
+	holds := func(id record.TaskID) bool {
+		return slices.ContainsFunc(fact.Plan.Tasks, func(next plan.Task) bool { return next.ID == id.String() })
 	}
 	var ended []endedStop
 	var removed []string
 	for _, task := range written.stopped {
-		if holds(task) {
-			ended = append(ended, endedStop{task: task, stopped: []string{task}})
+		id, _ := record.TaskOf(task)
+		if holds(id) {
+			ended = append(ended, endedStop{task: id, stopped: []string{task}})
 		} else {
 			removed = append(removed, task)
 		}
 	}
-	if len(removed) > 0 && !slices.ContainsFunc(given.stored.Tasks, func(row record.PlanTask) bool { return holds(row.Task) }) {
+	if len(removed) > 0 && !slices.ContainsFunc(given.stored.Tasks, func(row record.PlanTask) bool { return holds(row.TaskID()) }) {
 		for _, next := range fact.Plan.Tasks {
-			ended = append(ended, endedStop{task: next.ID, stopped: removed})
+			id, _ := record.TaskOf(next.ID)
+			ended = append(ended, endedStop{task: id, stopped: removed})
 		}
 	}
-	slices.SortFunc(ended, func(a, b endedStop) int { return strings.Compare(a.task, b.task) })
+	slices.SortFunc(ended, func(a, b endedStop) int { return strings.Compare(a.task.String(), b.task.String()) })
 	return ended
 }
 
@@ -723,7 +733,8 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 			steps = append(steps, given.stored.Steps[task.ID]...)
 			continue
 		}
-		steps = append(steps, planSteps(d, fact.Issue, fact.Generation, task.ID, plan.StepsOf(task, defaults))...)
+		id, _ := record.TaskOf(task.ID)
+		steps = append(steps, planSteps(d, fact.Issue, fact.Generation, id, plan.StepsOf(task, defaults))...)
 	}
 	return version, tasks, steps
 }

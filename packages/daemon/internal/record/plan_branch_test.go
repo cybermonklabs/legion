@@ -47,7 +47,7 @@ func removeTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task s
 // taskOf is task of the plan of issue at generation as Plan reads it.
 func taskOf(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) PlanTask {
 	t.Helper()
-	stored, ok := readPlan(t, tx, issue, generation).TaskOf(task)
+	stored, ok := readPlan(t, tx, issue, generation).TaskOf(TaskID{id: task})
 	if !ok {
 		t.Fatalf("the plan of %s at generation %d holds no task %s", issue, generation, task)
 	}

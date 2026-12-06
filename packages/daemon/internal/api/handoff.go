@@ -404,8 +404,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		reported, received = req.HandoffID, fmt.Sprintf("naming handoff record %s (%s version %d)", req.HandoffID, word, req.HandoffVersion)
 	}
 	counted := fmt.Sprint(pass)
-	if position.task != "" {
-		counted = position.task + ":" + counted
+	if position.task != (record.TaskID{}) {
+		counted = position.task.String() + ":" + counted
 	}
 	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, grant.Role, issue.Phase, counted, reported, req.Verdict)
 	returnTo := 0
@@ -430,7 +430,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// is: the first completion the workflow took is what stands, so a retry that rates again is
 	// answered already received and the first rating stands, and a completion the workflow
 	// refused for its rating leaves the key unspent, so the same completion, corrected, applies.
-	result, err := s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: grant.Role, Claim: grant.Claim, Task: position.task,
+	result, err := s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: grant.Role, Claim: grant.Claim, Task: position.task.String(),
 		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
 		HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion, PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
 		ReturnTo: returnTo, Entry: entry})
@@ -442,8 +442,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		// The pass is the completing task's own (completionPosition), so for an issue with plan
 		// rows the refusal names that task beside its phase; one with none names no task, as before.
 		phaseOf := string(issue.Phase)
-		if position.task != "" {
-			phaseOf += " of task " + position.task
+		if position.task != (record.TaskID{}) {
+			phaseOf += " of task " + position.task.String()
 		}
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", fmt.Sprintf(
 			"the %s completion of phase %s (pass %d through it) %s was already received; this call changed nothing",
@@ -1102,7 +1102,7 @@ func doneNotServed(key string, check *record.ProductionCheck, retro *record.RunR
 // its other tasks: the code of a completion of no phase that runs (intake.NotCurrentPhase), in
 // words that name the task and why no phase of it is open, as a finished task's refusal of an act
 // names them (intake.FinishedTask).
-func finishedTaskCompletion(role claim.Role, issue, task string, state record.TaskState) *intake.Refusal {
+func finishedTaskCompletion(role claim.Role, issue string, task record.TaskID, state record.TaskState) *intake.Refusal {
 	stands := "is done"
 	if state == record.TaskLeft {
 		stands = "left the workflow with its issue before it was done"

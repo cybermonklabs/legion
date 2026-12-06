@@ -85,7 +85,7 @@ func retroHeldNotice(parent string, held acceptanceHold, movedBack bool) record.
 // issues beneath it alone and told its owner of them then, so the first settle after the upgrade
 // tells them nothing again, and tells only a hold of the other two that comes to hold the parent.
 func (e *Engine) tellRetroHeld(ctx context.Context, tx pgx.Tx, parent record.Issue, w Walk, held acceptanceHold, entry TriggerKind) error {
-	retro, err := e.store.StepStarts(ctx, tx, parent.Key, record.TaskPlace{Kind: record.PlaceRetro}.StepPlace(w.Task))
+	retro, err := e.store.StepStarts(ctx, tx, parent.Key, record.TaskPlace{Kind: record.PlaceRetro}.StepPlace(w.taskID()))
 	if err != nil {
 		return err
 	}

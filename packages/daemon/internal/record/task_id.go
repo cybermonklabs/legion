@@ -11,8 +11,8 @@ package record
 // one answers for no step with it, never for the role's first step or its latest row.
 //
 // Data stays a string (RunningStep.Task, SuperviseRequest.PlanTask, supervise.Delivery.PlanTask,
-// PhaseRow.StepTask): a caller that holds a string crosses into a TaskID through TaskOf, and
-// decides there, by name, what work that names no plan task means.
+// PhaseRow.StepTask). Only an edge that receives the stored or wire object converts its string
+// through TaskOf. Intermediate readers retain TaskID and name taskless operations separately.
 type TaskID struct{ id string }
 
 // TaskOf is the TaskID of id, and false for "": a start, a delivery or a row that names no plan
@@ -27,3 +27,6 @@ func (t TaskID) String() string { return t.id }
 // TaskID is the task whose step s is. A running step always names its task: a run with no plan
 // rows runs plan.DefaultTask (RunningOf).
 func (s RunningStep) TaskID() TaskID { return TaskID{id: s.Task} }
+
+// TaskID is the task named by the stored plan row.
+func (t PlanTask) TaskID() TaskID { return TaskID{id: t.Task} }

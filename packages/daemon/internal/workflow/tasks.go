@@ -16,7 +16,8 @@ import (
 // refused (plan.Validate).
 func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
 	for _, need := range task.Needs {
-		if row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone {
+		id, _ := record.TaskOf(need)
+		if row, ok := stored.TaskOf(id); !ok || row.State != record.TaskDone {
 			return false
 		}
 	}
@@ -33,13 +34,18 @@ func (e *Engine) lastToFinish(ctx context.Context, tx pgx.Tx, s TaskScope) (bool
 	if err != nil {
 		return false, err
 	}
-	return otherTasksFinished(stored, s.walk.Task), nil
+	return otherTasksFinished(stored, s.walk.taskID()), nil
 }
 
-func otherTasksFinished(stored *record.StoredPlan, task string) bool {
+func otherTasksFinished(stored *record.StoredPlan, task record.TaskID) bool {
 	return stored == nil || !slices.ContainsFunc(stored.Tasks, func(row record.PlanTask) bool {
-		return row.Task != task && !row.State.Over()
+		return row.Task != task.String() && !row.State.Over()
 	})
+}
+
+// allTasksFinished says whether each task is done or left, without excluding a task.
+func allTasksFinished(stored *record.StoredPlan) bool {
+	return stored == nil || !slices.ContainsFunc(stored.Tasks, func(row record.PlanTask) bool { return !row.State.Over() })
 }
 
 // acceptsIssue says whether s's retro follows every task's working steps. Each other task
@@ -58,11 +64,11 @@ func pastWorkingSteps(state record.TaskState, place record.TaskPlace) bool {
 // tasksWaitingOn is each task of stored, the plan of a run, that needs task, directly or through
 // other tasks, and is neither done nor left, in task id order: the tasks a stop of task holds,
 // while each other task goes on (taskStopped). None for no plan.
-func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
+func tasksWaitingOn(stored *record.StoredPlan, task record.TaskID) []string {
 	if stored == nil {
 		return nil
 	}
-	needing := map[string]bool{task: true}
+	needing := map[string]bool{task.String(): true}
 	for grew := true; grew; {
 		grew = false
 		for _, row := range stored.Tasks {
@@ -73,7 +79,7 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 	}
 	var waiting []string
 	for _, row := range stored.Tasks {
-		if row.Task != task && needing[row.Task] && !row.State.Over() {
+		if row.Task != task.String() && needing[row.Task] && !row.State.Over() {
 			waiting = append(waiting, row.Task)
 		}
 	}
@@ -124,10 +130,10 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if stored == nil {
 		return nil
 	}
-	var ready []string
+	var ready []record.TaskID
 	for _, row := range stored.Tasks {
 		if row.State == record.TaskWaiting && needsDone(stored, row) {
-			ready = append(ready, row.Task)
+			ready = append(ready, row.TaskID())
 		}
 	}
 	// opening holds until the first task the gate's opening starts has written the plan node and

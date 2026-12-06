@@ -191,7 +191,8 @@ func TestANeedDoesNotChangeTheMergeOfATaskThatSaysItMerges(t *testing.T) {
 	mustTake(t, "remove the last need on c at its retro", apply("version-3", laterVersion(t, root.Key, root.Generation, 3, c)))
 	stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
 	assertTask(t, tasksIn(stored), "c", record.TaskRunning, atRetro)
-	if _, ok := stored.TaskOf("d"); ok || !slices.Equal(stored.Merging(), []string{"c"}) {
+	id, _ := record.TaskOf("d")
+	if _, ok := stored.TaskOf(id); ok || !slices.Equal(stored.Merging(), []string{"c"}) {
 		t.Fatalf("after removing d, tasks = %+v, merging = %v; want c alone, still merging", stored.Tasks, stored.Merging())
 	}
 }

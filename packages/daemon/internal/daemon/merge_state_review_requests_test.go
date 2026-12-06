@@ -521,7 +521,7 @@ func TestARateLimitedStartReadHandsEveryHeadLeftToItsBase(t *testing.T) {
 	w.readIssuesAtStart(ctx)
 	for _, key := range []string{"CAPTURE-1", "CAPTURE-2"} {
 		testwait.Eventually(t, key+"'s round to end on its base's read after the start read was rate-limited", func() bool {
-			recorded, err := issueRecord(context.Background(), pool, record.NewStore(), key, "")
+			recorded, err := issueRecordSelectedTask(context.Background(), pool, record.NewStore(), key)
 			return err == nil && recorded.issue != nil && recorded.issue.Phase == phase.Accepting
 		})
 	}

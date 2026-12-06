@@ -139,7 +139,7 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 		s.logRequestFailure(r, err, "api: read the own step of a phase worker to retry", "claim", token)
 		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's plan: %v", c.Issue, err), nil, true
 	}
-	if retry.task == "" {
+	if retry.task == (record.TaskID{}) {
 		works, err := s.worksPhase(r.Context(), recorded, c.Role)
 		if err != nil {
 			s.logRequestFailure(r, err, "api: read the steps of a phase worker to retry", "claim", token)
@@ -153,9 +153,9 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 		return 0, "", nil, false
 	}
 	working := retry.at
-	fact := intake.Fact(intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh, Task: retry.task})
+	fact := intake.Fact(intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh, Task: retry.task.String()})
 	if retry.retry {
-		fact = intake.RetryOrEscalate{Issue: c.Issue, Decision: intake.RetryDecision, Task: retry.task}
+		fact = intake.RetryOrEscalate{Issue: c.Issue, Decision: intake.RetryDecision, Task: retry.task.String()}
 	}
 	result, err := s.apply(r.Context(), "api", requestFactID("operator/retry"), fact)
 	if err != nil {
@@ -170,7 +170,7 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 		s.logRequestFailure(r, err, "api: read the issue after the operator's retry of its phase", "claim", token, "issue", c.Issue)
 		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record after the retry: %v", c.Issue, err), nil, true
 	}
-	if task, named := record.TaskOf(retry.task); after != nil && after.Phase == phase.Held && (!named || !after.TaskWorksAt(task, working)) {
+	if after != nil && after.Phase == phase.Held && !after.TaskWorksAt(retry.task, working) {
 		return http.StatusConflict, fmt.Sprintf("%s is still held after the retry of its phase %s, so nothing relaunched %s: its tree lingers, and a lingering tree's members stay where they stood", c.Issue, working, token), nil, true
 	}
 	if after != nil && after.Phase == phase.AwaitingChildren && after.ChildrenWait != nil {
@@ -193,9 +193,9 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 // phaseRetry is what a retry of a phase worker's claim starts again (restartWorkedPhase): whether
 // it reaches a step at all (works), the phase it starts again (at), whether it is the owner's retry
 // of a hold (retry, intake.RetryOrEscalate) rather than a restart of a phase (intake.RestartPhase),
-// and the plan task the fact names, "" for none.
+// and the plan task the fact names, the zero TaskID for none.
 type phaseRetry struct {
-	task  string
+	task  record.TaskID
 	at    phase.Phase
 	works bool
 	retry bool
@@ -251,11 +251,11 @@ func taskRetry(issue record.Issue, stored *record.StoredPlan, task record.TaskID
 			if held.Role != role {
 				return phaseRetry{}
 			}
-			return phaseRetry{task: held.Task, at: held.From, works: true, retry: !held.Stopped}
+			return phaseRetry{task: task, at: held.From, works: true, retry: !held.Stopped}
 		}
 	}
 	if step, runs := issue.StepOf(task); runs && step.Role == role && issue.TaskWorksAt(task, step.Phase) {
-		return phaseRetry{task: step.Task, at: step.Phase, works: true}
+		return phaseRetry{task: task, at: step.Phase, works: true}
 	}
 	return phaseRetry{}
 }

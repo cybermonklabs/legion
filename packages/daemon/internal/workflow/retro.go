@@ -303,7 +303,8 @@ func (e *Engine) retroScope(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		e.logNoTask(ctx, stood, "no single task for the retro after a close")
 		return TaskScope{}, false, nil
 	}
-	row, _ := stored.TaskOf(merging[0])
+	task, _ := record.TaskOf(merging[0])
+	row, _ := stored.TaskOf(task)
 	return TaskScope{issue: stood, walk: walkOfTask(issue.Key, stored, row, merging), plan: stored}, true, nil
 }
 

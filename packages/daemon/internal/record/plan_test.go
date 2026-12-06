@@ -760,7 +760,7 @@ func TestATaskPlaceNamesThePlaceItsStartsAreCountedAt(t *testing.T) {
 		{TaskPlace{Kind: PlaceRetro}, StepPlace{Task: "a", Kind: "retro", Place: 0}},
 		{TaskPlace{Kind: PlaceMerge}, StepPlace{Task: "a", Kind: "merge", Place: 0}},
 	} {
-		if got := tc.place.StepPlace("a"); got != tc.want {
+		if got := tc.place.StepPlace(TaskID{id: "a"}); got != tc.want {
 			t.Errorf("task a at %+v counts its starts at %+v, want %+v", tc.place, got, tc.want)
 		}
 	}

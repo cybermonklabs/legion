@@ -14,9 +14,9 @@ func (p *StoredPlan) Merging() []string {
 
 // WorkMerged reports whether a task's pull request is recorded merged in the issue's rows
 // (TaskPullRequestRows). An open, closed unmerged or missing row says no.
-func WorkMerged(task string, prs []PullRequest) bool {
-	return task != "" && slices.ContainsFunc(prs, func(pr PullRequest) bool {
-		return pr.Task == task && pr.State == PullRequestMerged
+func WorkMerged(task TaskID, prs []PullRequest) bool {
+	return task.id != "" && slices.ContainsFunc(prs, func(pr PullRequest) bool {
+		return pr.Task == task.id && pr.State == PullRequestMerged
 	})
 }
 
@@ -34,7 +34,7 @@ func (p *StoredPlan) merging(includeLeft bool, prs []PullRequest) []string {
 			continue
 		}
 		task := row.Block()
-		task.Merges = task.Merges || WorkMerged(task.ID, prs)
+		task.Merges = task.Merges || WorkMerged(row.TaskID(), prs)
 		tasks = append(tasks, task)
 	}
 	return plan.Merging(tasks)
