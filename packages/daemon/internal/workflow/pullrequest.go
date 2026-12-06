@@ -1008,8 +1008,9 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // the checks and the production check verifying opens (openCheckAtRead) are of that merge. No fact
 // records a merge that GitHub's own time places before the run, neither the read of a link
 // (earlierRunCause) nor a merge event (earlierRunChange), and a change of no known time counts in
-// the run; the start a run's first phase writes is no later than each merge of the set the record
-// holds then, which the run counted while it had no start (runStart), the issue's own among them.
+// the run; the start a run's first phase, or its retro step where the record holds no row of the
+// run, writes is one at which each merge of the set the record holds then counts, which the run
+// counted while it had no start (runStart), the issue's own among them.
 // So a merge in hand that counts for no leave (madeInRun) is one of two: a merged row a release
 // before this one wrote (main records every merge, an own merge GitHub made while the run had no
 // start among them, and writes the start at the first phase, after it, and this release cannot

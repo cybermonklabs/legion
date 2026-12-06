@@ -19,11 +19,13 @@ body: |-
     No merge opens a production check while the issue is in the workflow: the move into `verifying`
     takes the newest merge of its pull requests, a linked one's included, newest by GitHub's merge
     time (a read of a link records it as a merge event does), among the merges GitHub made after the
-    run began, the issue's own included (a run that left before its first phase counts its own merge
-    whenever GitHub made it, and an own merge it counted so stays its merge once its first phase
-    starts: that start is written no later than the merge, so the entry into `merging` on it moves
-    the issue into `verifying` as before), and the read of its checks there opens the check of that
-    merge and starts its first look; a later merge of the set, recorded while the issue waits in
+    run began, the issue's own included (a run with no start, one that left before its first phase
+    or one the release before recorded with none, counts its own merge whenever GitHub made it, and
+    a merge it counted so stays its merge once its start is written, at its first phase or at the
+    start of its retro: that start is written no later than the second of the merge, so the entry
+    into `merging` on it moves the issue into `verifying` as before), and the read of its checks
+    there opens the check of that merge and starts its first look; a later merge of the set,
+    recorded while the issue waits in
     `verifying`, takes its place, and a merge of an earlier run moves the issue into no `verifying`
     and sets back no architect's `done` on a child. A person's `done` opens the check of the same
     choice. An issue that runs at the release keeps its work and its phase: where its record holds
@@ -35,7 +37,9 @@ body: |-
     run opens no check); by that same merge, an architect's `done` on such a child is set back and
     `close_root` refuses such a root, as before. A pull request that GitHub
     merged or closed before the run began, by its
-    `merged_at` or `closed_at`, is no part of the run: a read of its link, a link removed and added
+    `merged_at` or `closed_at` before the second the run began in (GitHub gives its times to the
+    second, so a change in that second is of the run),
+    is no part of the run: a read of its link, a link removed and added
     again included, and an event of that merge or close that GitHub delivers late (a close by its
     `updated_at`, a merge by its `merged_at` alone, so a merge event with no `merged_at` is of the
     run, and a merge of a pull request the record holds closed as of one it holds open), record

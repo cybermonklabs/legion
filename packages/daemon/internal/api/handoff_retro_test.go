@@ -44,7 +44,7 @@ func seedRetroAfterClose(t *testing.T, h *harness, key string, agent claim.Token
 		if err := records.MarkRunStarted(ctx, tx, key, run, key, retroStepStartedAt.Add(-24*time.Hour)); err != nil {
 			return err
 		}
-		if err := records.MarkRetroStarted(ctx, tx, key, run, key, retroStepStartedAt); err != nil {
+		if err := records.MarkRetroStarted(ctx, tx, key, run, retroStepStartedAt); err != nil {
 			return err
 		}
 		return records.OpenRetroAfterClose(ctx, tx, key, run, key, retroStepStartedAt.Add(time.Minute),

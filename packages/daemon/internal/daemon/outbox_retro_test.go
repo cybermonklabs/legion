@@ -168,7 +168,7 @@ func (r *retroOutboxRig) openRetroOnEntry(issue record.Issue, agent claim.Token,
 		if err := r.records.MarkRunStarted(ctx, tx, issue.Key, run, issue.Tree, started.Add(-24*time.Hour)); err != nil {
 			return err
 		}
-		if err := r.records.MarkRetroStarted(ctx, tx, issue.Key, run, issue.Tree, started); err != nil {
+		if err := r.records.MarkRetroStarted(ctx, tx, issue.Key, run, started); err != nil {
 			return err
 		}
 		return r.records.OpenRetroAfterClose(ctx, tx, issue.Key, run, issue.Tree, started, started.Add(workflow.RetroAfterCloseBound), agent, entry)
@@ -1405,7 +1405,7 @@ func newRetroIdleRig(t *testing.T) (*idleRig, record.Issue, uint64) {
 		if err := rig.issues.MarkRunStarted(ctx, tx, closed.Key, run, closed.Tree, started.Add(-24*time.Hour)); err != nil {
 			return err
 		}
-		if err := rig.issues.MarkRetroStarted(ctx, tx, closed.Key, run, closed.Tree, started); err != nil {
+		if err := rig.issues.MarkRetroStarted(ctx, tx, closed.Key, run, started); err != nil {
 			return err
 		}
 		return rig.issues.OpenRetroAfterClose(ctx, tx, closed.Key, run, closed.Tree, started, started.Add(workflow.RetroAfterCloseBound), rig.token, 0)

@@ -44,9 +44,11 @@ const (
 // methods below are its one writer and its one reader.
 //
 // StartedAt is when the run first started: its own first phase, or the first phase of an issue
-// beneath it, or, where the record held merges of the issue's set at that phase while the run had
-// no start, the earliest time GitHub made one (MergeMadeAt), so each merge the run counted then
-// stays a merge of the run (workflow's runStart). RetroStartedAt is when a retro step of the run
+// beneath it, or the start of its retro step where the record held no row of the run then (the
+// record a release before wrote of a run that runs at the release), or, where the record held
+// merges of the issue's set at that start while the run had no start, the earliest time GitHub
+// made one (MergeMadeAt), so each merge the run counted then stays a merge of the run (workflow's
+// runStart). RetroStartedAt is when a retro step of the run
 // first started, whatever its result and whether before the close or after, and nil while none
 // has. OpenedAt, BoundAt, Agent and Entry belong to the retro after a close: OpenedAt is when the
 // close opened it, BoundAt is RetroAfterCloseBound after the retro step's start, Agent is the
@@ -100,7 +102,8 @@ const runRetroColumns = `issue, generation, tree, started_at, retro_started_at, 
 // MarkRunStarted records that the run (issue, generation) of tree started at at, keeping the
 // earliest start the row already holds; a row that already holds that tree and a start no later
 // is left unwritten. Its callers are the workflow's transition out of `admitted` and each
-// ancestor of the issue that moved.
+// ancestor of the issue that moved, and the start of a retro step of a run the record holds no
+// row of, which writes that run's start before its retro's (workflow's markRunStartedAtRetro).
 func (s *Postgres) MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error {
 	if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at) values ($1, $2, $3, $4)
 		on conflict (issue, generation) do update set tree = excluded.tree,
@@ -113,16 +116,20 @@ func (s *Postgres) MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, 
 }
 
 // MarkRetroStarted records that a retro step of the run started at at, keeping the first start
-// the row already holds, which it leaves unwritten. It is written in the transaction that writes
-// the retro's step start. A run with no row yet is one whose start no write recorded, and the
-// retro's start is the earliest moment the record knows it ran, so the row it writes starts the
-// run there too.
-func (s *Postgres) MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error {
-	if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_started_at) values ($1, $2, $3, $4, $4)
-		on conflict (issue, generation) do update set retro_started_at = excluded.retro_started_at
-		where run_retros.retro_started_at is null`,
-		issue, int64(generation), tree, at); err != nil {
+// the row already holds. It is written in the transaction that writes the retro's step start,
+// after the run's own start, which the workflow writes first where the record holds no row of the
+// run (workflow's markRunStartedAtRetro, by the rule of a first phase's start, MarkRunStarted), so
+// it records the retro's start alone and writes no start of the run: a run with no row is
+// refused.
+func (s *Postgres) MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error {
+	tag, err := tx.Exec(ctx, `update run_retros set retro_started_at = coalesce(retro_started_at, $3)
+		where issue = $1 and generation = $2`,
+		issue, int64(generation), at)
+	if err != nil {
 		return fmt.Errorf("mark the retro of run %d of %s started: %w", generation, issue, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("mark the retro of run %d of %s started: the record holds no row of that run", generation, issue)
 	}
 	return nil
 }

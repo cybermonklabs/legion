@@ -1205,10 +1205,11 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 // before the run, neither the read of a link (earlierRunCause,
 // dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64) nor a merge event GitHub
 // delivers late (earlierRunChange), and a change of no known time counts in the run; the issue's
-// own merge that GitHub made while its run had no start is recorded, and the start its first phase
-// writes is no later than that merge (runStart). The row's merge counts by the rule of the issue's
-// own merge at a leave (madeInRun, own): where GitHub made it at or after the run's start
-// (record.RunRetro, a carried start included), or whenever it did in a run the record holds no
+// own merge that GitHub made while its run had no start is recorded, and the start its first phase,
+// or its retro step where the record holds no row of the run, writes is one at which that merge
+// counts (runStart). The row's merge counts by the rule of the issue's own merge at a leave
+// (madeInRun, own): where GitHub made it in the second of the run's start or later (changedInRun;
+// record.RunRetro, a carried start included), or whenever it did in a run the record holds no
 // start of (dispatch://INFRA-5910 D6). Where it does not, the row counts where the leave would take
 // it: the merged row the issue's snapshot names, while the record holds it (heldSnapshotMerge, the
 // one rule of the leave and of this door; decision

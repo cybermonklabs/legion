@@ -4055,17 +4055,23 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 // its own first phase or by the first phase of an issue beneath it. A tree's root has none above
 // it, so its tree's members are not read. A run the record already holds as started keeps its
 // first moment (record.Store.MarkRunStarted), so a parent started by its child keeps that start at
-// its own first phase. A run with no start takes one no later than each merge of its set that the
-// record holds, each of which it counted while it had none (runStart), so that merge stays the
-// run's (decision dispatch://INFRA-5910/comment/0d33da28-d342-4987-8e3d-3796f2b7b54a). It is what
-// the close reads to decide that the run owes its retro (retroAtClose), and what places a change
-// GitHub made to a pull request of the set in or out of the run (changedInRun).
+// its own first phase. A run with no start takes one at which each merge of its set that the
+// record holds counts, each of which it counted while it had none (runStart), so that merge stays
+// the run's (decision dispatch://INFRA-5910/comment/0d33da28-d342-4987-8e3d-3796f2b7b54a). It is
+// what the close reads to decide that the run owes its retro (retroAtClose), and what places a
+// change GitHub made to a pull request of the set in or out of the run (changedInRun).
 func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	now := e.now()
 	mark := func(started record.Issue) error {
-		at, err := e.runStart(ctx, tx, started, now)
+		run, err := e.store.RunRetro(ctx, tx, started.Key, started.Generation)
 		if err != nil {
 			return err
+		}
+		at := now
+		if run == nil {
+			if at, err = e.runStart(ctx, tx, started, now); err != nil {
+				return err
+			}
 		}
 		return e.store.MarkRunStarted(ctx, tx, started.Key, started.Generation, started.Tree, at)
 	}
@@ -4082,6 +4088,28 @@ func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Iss
 		}
 	}
 	return nil
+}
+
+// markRunStartedAtRetro writes the start of issue's run where its retro step starts, at now, and
+// the record holds no row of the run (record.Store.RunRetro): the record a release before this
+// one wrote of a run that runs at the release, which no first phase of this release started. The
+// start is the one a first phase writes (runStart, record.Store.MarkRunStarted), so a merge of the
+// set the run counted while it had no start, a linked one recorded past its first phase among
+// them, stays a merge of the run (decision
+// dispatch://INFRA-5910/comment/0d33da28-d342-4987-8e3d-3796f2b7b54a), and the leave opens the
+// check of the newest of them (checkMergeAtLeave). A run the record holds a row of keeps that row,
+// its tree and its start as they stand. The retro's own start is the caller's to write after it
+// (startStep, record.Store.MarkRetroStarted).
+func (e *Engine) markRunStartedAtRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, now time.Time) error {
+	run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || run != nil {
+		return err
+	}
+	at, err := e.runStart(ctx, tx, issue, now)
+	if err != nil {
+		return err
+	}
+	return e.store.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, at)
 }
 
 // holdBeforeRetro is the move of a parent into to, its retro, by the pass of its task's last step

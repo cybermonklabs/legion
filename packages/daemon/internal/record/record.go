@@ -3785,12 +3785,14 @@ type Store interface {
 	OpenProductionChecksOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]ProductionCheck, error)
 	// MarkRunStarted records that the run (issue, generation) of tree started at at, keeping the
 	// earliest start the row holds: the one write of RunRetro.StartedAt, made where an issue's
-	// first phase starts and for each issue above it, at no later than each merge of the issue's
-	// set the record holds then (workflow's runStart). MarkRetroStarted records the start of a
-	// retro step of the run in the transaction that writes the step's start, keeping the first
-	// (RunRetro.RetroStartedAt). Both are what the close reads to decide whether a retro is owed.
+	// first phase starts and for each issue above it, and where a retro step of a run the record
+	// holds no row of starts, at a start at which each merge of the issue's set the record holds
+	// then counts (workflow's runStart). MarkRetroStarted records the start of a retro step of the
+	// run in the transaction that writes the step's start, keeping the first
+	// (RunRetro.RetroStartedAt), and refuses a run with no row. Both are what the close reads to
+	// decide whether a retro is owed.
 	MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error
-	MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error
+	MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
 	// OpenRetroAfterClose opens the retro Legion runs after the issue's close on the run's row
 	// (openedAt, the bound it ends at, its agent's claim token, and the entry of a retro already
 	// running at the close), and refuses a run with no row or one whose retro after a close was
