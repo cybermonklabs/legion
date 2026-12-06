@@ -13,6 +13,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -110,6 +111,10 @@ type AppContext struct {
 	// frame-ancestors and each of AppContextOptions.ConversationFrameOrigins, or "" where it names
 	// none, which leaves that page with no frame protection (conversationFramePolicy).
 	conversationFrame string
+	// rumScript is an inert configuration element for the index shell alone; nil runs no RUM.
+	rumScript []byte
+	// rumIntakeURL is fixed at boot; a zero URL means RUM is off.
+	rumIntakeURL url.URL
 }
 
 // AppContextOptions is the explicit-injection bundle main.go assembles
@@ -123,6 +128,7 @@ type AppContextOptions struct {
 	// build's source maps (api.DepsInput.DashboardAssets, through apiAssets). With none, as in the
 	// Go test rigs, such a miss and every source map are answered 404.
 	AssetStore AssetStore
+	RUM        *RUMConfig
 	// DashboardEntry is the entry chunk of the dashboard build at WebDistDir, which main read
 	// when it published the build (dashboard.Publish); "" when it serves none. See
 	// api.DepsInput.
@@ -368,6 +374,21 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		eventHead = func(context.Context) (int64, error) { return 0, errNoEventLog }
 	}
 	cspReports, cspReportsRefused := registerCSPReports(opts.Metrics)
+	var rumScript []byte
+	var rumIntakeURL url.URL
+	if opts.RUM != nil {
+		// Marshal escapes HTML-sensitive characters even in this inert script's raw text.
+		data, err := json.Marshal(struct {
+			RUMConfig
+			Proxy string `json:"proxy"`
+		}{RUMConfig: *opts.RUM, Proxy: rumForwardPath})
+		if err != nil {
+			return nil, fmt.Errorf("BuildAppContext: could not encode RUM configuration")
+		}
+		rumScript = append([]byte(`<script id="dispatch-rum-config" type="application/json">`), data...)
+		rumScript = append(rumScript, "</script>\n"...)
+		rumIntakeURL = url.URL{Scheme: opts.RUM.IntakeOrigin.Scheme, Host: opts.RUM.IntakeOrigin.Host, Path: rumIntakePath}
+	}
 	return &AppContext{
 		SigningKey:        opts.SigningKey,
 		WebDistDir:        opts.WebDistDir,
@@ -390,6 +411,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		cspReports:        cspReports,
 		cspReportsRefused: cspReportsRefused,
 		conversationFrame: conversationFrame,
+		rumScript:         rumScript,
+		rumIntakeURL:      rumIntakeURL,
 	}, nil
 }
 
@@ -512,6 +535,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))
 	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
 	mux.HandleFunc("POST "+cspReportsRoute, accesslog.HandlerFunc(cspReportsRoute, r.takeCSPReports))
+	mux.HandleFunc("POST "+rumForwardPath, accesslog.HandlerFunc(rumForwardPath, r.forwardRUM))
 	// The proxy's calls to GitHub are the API's, as every row's of the table are.
 	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest)))
 	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
@@ -754,8 +778,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
 }
 
-// login is the signed-in person the request's cookie names, and the caller its access-log line
-// names: the /auth routes and the GitHub proxy resolve their caller here and nowhere else.
+// login resolves the signed-in person for the browser's routes and names them in the access log.
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
 	login, err := r.ctx.Identity.Login(req)
 	if err != nil {
@@ -846,8 +869,12 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	candidate := filepath.Join(r.ctx.WebDistDir, normalized)
 	info, err := os.Stat(candidate)
 	if err == nil && !info.IsDir() {
+		if normalized == "/index.html" {
+			r.servePage(w, req, candidate, r.ctx.rumScript)
+			return
+		}
 		if filepath.Ext(candidate) == ".html" {
-			r.servePage(w, req, candidate)
+			r.servePage(w, req, candidate, nil)
 			return
 		}
 		if isReservedPath(normalized, assetRoots) {
@@ -875,7 +902,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusNotFound, "not found", codeStaticNotFound)
 		return
 	}
-	r.servePage(w, req, filepath.Join(r.ctx.WebDistDir, "index.html"))
+	r.servePage(w, req, filepath.Join(r.ctx.WebDistDir, "index.html"), r.ctx.rumScript)
 }
 
 // isMissingFile reports whether os.Stat's err means no file is there: the path does not exist,
@@ -1080,12 +1107,14 @@ func isReservedPath(normalized string, roots []string) bool {
 // whose pages' times say nothing about which build wrote them (a rollback serves the older file),
 // so a revalidation answered by If-Modified-Since could keep one build's page in front of another
 // build's assets. The page carries an ETag of its bytes and no Last-Modified, so a browser holding
-// another build's page, or one cached before this, gets the page this server has. It carries the
-// page headers (setPageHeaders), set before http.ServeContent so a 304 keeps them too: the
-// report-only policy of this page's bytes (pagePolicies), and the frame protection of the request
-// path as the browser sent it (pageFramePolicy): the web app routes on that path, so the cleaned
-// path the file lookup reads never chooses a page's frame protection.
-func (r *router) servePage(w http.ResponseWriter, req *http.Request, path string) {
+// another build's page, or one cached before this, gets the page this server has. head, where
+// it is not empty, goes in before the page's last </head> (the RUM configuration of the index
+// shell). The page carries the page headers (setPageHeaders), set before http.ServeContent so a
+// 304 keeps them too: the report-only policy of the bytes it serves, head included
+// (pagePolicies), and the frame protection of the request path as the browser sent it
+// (pageFramePolicy): the web app routes on that path, so the cleaned path the file lookup reads
+// never chooses a page's frame protection.
+func (r *router) servePage(w http.ResponseWriter, req *http.Request, path string, head []byte) {
 	page, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		writeCodeError(w, http.StatusNotFound, "dashboard build not found", codeDashboardNotBuilt)
@@ -1095,6 +1124,13 @@ func (r *router) servePage(w http.ResponseWriter, req *http.Request, path string
 		writeCodeError(w, http.StatusInternalServerError, "read failed", codeStaticReadFailed)
 		return
 	}
+	if len(head) != 0 {
+		at := bytes.LastIndex(page, []byte("</head>"))
+		if at < 0 {
+			at = len(page) // The browser also accepts an inert script in a minimal index.
+		}
+		page = slices.Insert(page, at, head...)
+	}
 	tag := pageTag(page)
 	setPageHeaders(w.Header(), r.pagePolicies.policy(tag, page), pageFramePolicy(req.URL.EscapedPath(), r.ctx.conversationFrame))
 	w.Header().Set("Content-Type", contentType(path))
@@ -1103,17 +1139,15 @@ func (r *router) servePage(w http.ResponseWriter, req *http.Request, path string
 	http.ServeContent(w, req, path, time.Time{}, bytes.NewReader(page))
 }
 
-// pageTag names a page by its bytes: lowercase hex of the first 16 bytes of their SHA-256. It is
-// servePage's ETag value and DashboardBuild's name for the build.
+// pageTag is the first 16 bytes of the page's SHA-256 in lowercase hex, used on the served bytes
+// for revalidation and on the compiled bytes for build identity.
 func pageTag(page []byte) string {
 	sum := sha256.Sum256(page)
 	return hex.EncodeToString(sum[:16])
 }
 
-// DashboardBuild names the dashboard build served from webDistDir (processes.Instance): the
-// pageTag of its index.html, the page every dashboard route answers, so two processes report one
-// build exactly when they answer one page with one ETag. It is "" when there is no dashboard to
-// serve: no directory, no index.html, or one this process cannot read.
+// DashboardBuild names the dashboard build (processes.Instance): the pageTag of the compiled
+// index.html, independent of any runtime configuration. It is "" when there is no readable index.
 func DashboardBuild(webDistDir string) string {
 	if webDistDir == "" {
 		return ""
@@ -1295,23 +1329,26 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 // browser says the write is same-origin: so neither another site's page nor a page on one of the
 // server's addresses can write as a person signed in on another. A browser sends the credential
 // with a request another site's page makes: its cookie, or under IAP the IAP cookie, for which IAP
-// adds a valid assertion. A request with an Authorization header is an agent's. At a former
-// address's host, at any port, every such request is refused, whatever its Origin and
+// adds a valid assertion. An Authorization header usually means an agent called the route. At a
+// former address's host, at any port, every such request is refused, whatever its Origin and
 // Sec-Fetch-Site say (hostOrigins.atFormer): the server no longer serves that address, and a page
 // there writes as no one. A document socket (opensDocumentSocket) is such a write there too, though
 // its upgrade is a GET: it carries the person's edits on the cookie alone, and it reads no
 // Authorization header, so one beside the cookie makes it no agent's. Everywhere else it is left
-// to the socket's own upgrade, which holds it to the page's origin. A POST /api/csp-reports passes
-// whatever cookie, Origin or Sec-Fetch-Site it carries, at a former address's host too: a browser
-// sends a page's CSP report with or without the reader's cookie and with an Origin of its own
-// choice, and the route reads no credential and writes nothing as anyone (takeCSPReports).
+// to the socket's own upgrade, which holds it to the page's origin. The RUM forward likewise
+// reads only person identity, so an Authorization header there never skips this guard. A POST
+// /api/csp-reports passes whatever cookie, Origin or Sec-Fetch-Site it carries, at a former
+// address's host too: a browser sends a page's CSP report with or without the reader's cookie and
+// with an Origin of its own choice, and the route reads no credential and writes nothing as anyone
+// (takeCSPReports).
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// The method and the headers are read before any cookie is parsed, as most requests are
 		// safe ones that open no document socket.
 		docSocket := opensDocumentSocket(req)
-		if !docSocket && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "" || takesCSPReport(req)) ||
-			!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req) {
+		personRoute := docSocket || (req.Method == http.MethodPost && req.URL.Path == rumForwardPath)
+		if (!personRoute && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "" || takesCSPReport(req))) ||
+			(!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req)) {
 			next.ServeHTTP(w, req)
 			return
 		}
