@@ -608,7 +608,7 @@ pushed_tag() {
 
 # Every role loads its rebuilt generated plugins under legion/roles/<role>/<plugin>:
 # one plugin for each source in the role skill table (packages/pi-shared/src/role-skills.json).
-# Retired source catalogs stay on disk but no legacy root plugin is generated or packed.
+# No legacy root plugin is generated or packed.
 built_roles=(architect planner implementer tester reviewer merger controller)
 built_plugins='legion|superpowers|compound-engineering'
 # skill_scripts: the scripts of a superpowers skill that a skill runs by their path, by skill; and

@@ -7,8 +7,8 @@ paths: [packages/pi-shared]
 The private workspace package both Oh My Pi plugins bundle (`@legion/pi-shared`): the versioned in-process interface the Envoy plugin publishes and the Legion plugin reads, and the modules both entries inline — the role-claim bridge, the injected-user-turn record, the subagent check, the host types, the jj session attribution overlay every harness's pane commits through — with the real-binary test harness and the shared skills-guard and cross-import rules.
 
 Since interface version 9, the role-claim bridge also carries the controller's `controllerProcess` flag and its `readControllerNotice` read (`src/role-claim-bridge.ts`).
-The plugins use the rebuilt role resources unconditionally; `src/role-profile.ts` only names legacy-only agents to exclude.
-`src/role-skills.ts` reads the active rows in `src/role-skills.json`; it retains legacy names only for packaging and to exclude them from Envoy's source-checkout discovery.
+The plugins use the rebuilt role resources unconditionally.
+`src/role-skills.ts` reads the rows of `src/role-skills.json`; Envoy's source-checkout discovery excludes every skill a row names (`everyRowSkills`).
 `src/context-request.ts` and `src/custom-entry.ts` read a provider request and a session's custom entries; pi-envoy's per-request context and pi-legion's controller re-read both use them.
 
 The handoff record's Dispatch read (`src/handoff-record.ts`) names no program of its own: its caller passes the `User-Agent` it sends, so a harness's `legion` tool names itself. That read still calls `/api/v1`, which is deprecated from the first `legion-envoy` release that carries pull request #4274, the release that first serves `/api/v2`, and which ends at the instant a deployment sets in `DISPATCH_API_V1_END`; the `User-Agent` is how Dispatch's access log tells such a caller apart until it moves.
