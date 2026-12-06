@@ -88,9 +88,9 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 // startAgentSubscription starts sub's view of sessionID's conversation on a goroutine of its own and
 // returns at once. The goroutine writes the subscription's frames through stream until ctx ends or
 // the subscription is stopped: the responder verdict first, then the session's replay when it has
-// one, then each frame the session publishes, and an ended frame should the view fall behind or
-// Dispatch's connection to the sessions be lost (behind), or the relay drop the viewer or fail it
-// (dropped).
+// one, then each frame the session publishes, and an ended frame should the view fall behind,
+// Dispatch's connection to the sessions be lost, or the session stop listening while the view holds
+// its frames for a replay (behind), or the relay drop the viewer or fail it (dropped).
 func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string) liveSubscription {
 	running := runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
 	running.agentExit = &s.natsExit

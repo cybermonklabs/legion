@@ -133,8 +133,8 @@ function livePresence(
   return listFact === "gone" ? "not-listed" : status;
 }
 
-/** The relay's causes for a session nobody answers on its control subject, which both of the
- *  relay's texts below open with. They are the relay's alone: the registry's facts show neither
+/** The relay's causes for a session nobody answers on its control subject, which each of the
+ *  relay's texts below opens with. They are the relay's alone: the registry's facts show neither
  *  cause, so its texts name neither. */
 const NOT_ANSWERING_WHY =
   "This session is not answering the live view: its plugin does not stream its conversation, or the session is no longer running.";
@@ -197,9 +197,9 @@ const LIST_FACT_TEXT: Record<ListFact, string> = {
  * view is open reads as silent once the first of them notices. Where both hold, the texts name
  * each, the relay's reason first, since it is the one that says nothing streams, and then the
  * registry's sentence: each source's words are its own, so neither is folded into the other's
- * and neither hides it. The relay's two texts differ in what they say shows until the session
- * answers: nothing, or what Dispatch keeps; above turns the session streamed to this view
- * (`streamed`), it says instead that records may be missing. `relaySilent` is the relay's last
+ * and neither hides it. The relay's texts differ in what they say shows until the session
+ * answers: nothing, or what Dispatch keeps, or, above turns the session streamed to this view
+ * (`streamed`), that records may be missing. `relaySilent` is the relay's last
  * answer, not the socket, which a reconnect leaves in place until the relay answers again, so a
  * lost socket takes back no text the view showed; and `listFact` is the registry's last list, so a
  * failed read of it takes back none either.

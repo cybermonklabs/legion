@@ -232,9 +232,9 @@ func (r *replayRig) endByOverflow(t *testing.T) {
 // replay past agentStreamReplayTimeout gets no frame to the page before its replay, or the relay
 // ends the view; once the session answers, the view gets the replay and then the frame within
 // agentStreamWatchInterval, or the relay ends it and a view opened again gets the replay. Should
-// the session stop listening instead, the page hears within agentStreamWatchInterval that it is not
-// answering, on the view or on the one it opens again, and gets none of the frames held for a
-// replay. A session whose history is empty has none to miss: its view stays open and gets its
+// the session stop listening instead, the relay ends the view within agentStreamWatchInterval, with
+// none of the frames held for a replay, and the view the page opens again hears that the session is
+// not answering. A session whose history is empty has none to miss: its view stays open and gets its
 // frames, before and after agentStreamReplayTimeout.
 //
 // Each row is a relay of its own, its agent stream Dispatch's own NATS connection to a real NATS
@@ -357,13 +357,14 @@ func emptyHistory(t *testing.T, rig *replayRig) {
 
 // sessionLeaves is case 3: the session holds back its replay past agentStreamReplayTimeout, a frame
 // it publishes after that reaches the view, and then it stops listening on its control subject. At
-// the view's next re-arm the page hears that nobody answers: the view sends a responder answer of
-// false, or the relay ends it and the view opened again sends one. Neither sends the held frame.
+// the view's next re-arm the relay ends the view, without the held frame, and the view the page
+// opens again hears that nobody answers. A view that went on after a responder answer of false
+// could still send the held frame once that answer had gone, so the row takes only the end.
 //
-// The re-arm's work ends in one of two ways on the view's goroutine: it sends a frame (the
-// responder answer, or the end) before it returns, or it arms the view's next re-arm,
-// agentStreamWatchInterval later, only once it has returned. So once the next re-arm is armed, a
-// frame the re-arm sent is already on the stream, and none there is a view left held and silent.
+// The re-arm's work ends in one of two ways on the view's goroutine: it sends the end before it
+// returns, or it arms the view's next re-arm, agentStreamWatchInterval later, only once it has
+// returned. So once the next re-arm is armed, an end the re-arm sent is already on the stream, and
+// none there is a view left held and silent.
 // The wait counts the armed timers due then before the re-arm runs, as another timer of the
 // server's could be due at the same moment.
 func sessionLeaves(t *testing.T, rig *replayRig) {
@@ -397,24 +398,16 @@ func sessionLeaves(t *testing.T, rig *replayRig) {
 		select {
 		case first = <-view.frames:
 		default:
-			t.Fatalf("the held view was neither told that nobody answers nor ended at the re-arm that found nobody listening on the session's control subject")
+			t.Fatalf("the held view was not ended at the re-arm that found nobody listening on the session's control subject")
 		}
 	}
-	switch first := first.(type) {
-	case LiveEnded:
-		if first.Sub != "agent" {
-			t.Fatalf("ended = %+v, want the end of agent", first)
-		}
-		again := rig.start(t)
-		close(again.gate)
-		if data := agentFrameOf(t, again, agentEventResponder); data != `{"v":1,"responding":false}` {
-			t.Fatalf("the view opened again after the session left has data %s, want the responder answer of false", data)
-		}
-	case LiveAgentFrame:
-		if first.Sub != "agent" || first.Event != agentEventResponder || string(first.Data) != `{"v":1,"responding":false}` {
-			t.Fatalf("the held view's frame after the session left is the %s %s, want the responder answer of false", first.Event, first.Data)
-		}
-	default:
-		t.Fatalf("frame = %+v, want the responder answer of false or the end of the view", first)
+	ended, ok := first.(LiveEnded)
+	if !ok || ended.Sub != "agent" {
+		t.Fatalf("frame = %+v, want the end of agent", first)
+	}
+	again := rig.start(t)
+	close(again.gate)
+	if data := agentFrameOf(t, again, agentEventResponder); data != `{"v":1,"responding":false}` {
+		t.Fatalf("the view opened again after the session left has data %s, want the responder answer of false", data)
 	}
 }

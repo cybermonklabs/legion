@@ -3832,10 +3832,10 @@ test("a session not answering the live view shows Dispatch's messages under a li
   expect(screen.queryByTestId("agent-thread-empty")).not.toBeInTheDocument();
 });
 
-// LINUX-2834, R1. A view that showed turns the session streamed can lose the turns that came after
-// them: Dispatch ends a view whose session stops answering while the view waits for its replay,
-// and the view the page opens again hears that nobody answers. The line above the turns the view
-// holds then says that records may be missing, beside why the session is not answering.
+// A view that showed turns the session streamed can lose the turns that came after them: Dispatch
+// ends a view whose session stops answering while the view waits for its replay, and the view the
+// page opens again hears that nobody answers. The line above the turns the view holds then says
+// that records may be missing, beside why the session is not answering.
 test("the not-answering line above turns the session streamed says records may be missing", async () => {
   const view = renderLiveView({
     agentState: {},
@@ -3866,8 +3866,8 @@ test("the not-answering line above turns the session streamed says records may b
   expect(connectionStatus()).toEqual(["Not answering"]);
 });
 
-// LINUX-2834, R1. A session that never streamed a turn to the view has none to miss: the relay's
-// word that nobody answers keeps the line it had, above the messages Dispatch keeps.
+// A session that never streamed a turn to the view has none to miss: the relay's word that nobody
+// answers keeps the line it had, above the messages Dispatch keeps.
 test("the not-answering line of a session that never streamed a turn says nothing of missing records", async () => {
   renderLiveView({
     agentState: {},
