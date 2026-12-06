@@ -69,9 +69,9 @@ func TestReplayPrintsTheBytesAndRequestsOfItsFixture(t *testing.T) {
 	for _, line := range []string{
 		"  job shard-x64-0: 1 test targets sized from execution logs (0 files from manifests), 0 from a manifest alone (no execution log), 1 with no size; 0 build spawns from the logs\n",
 		"  job shard-x64-1: 1 test targets sized from execution logs (1 files from manifests), 0 from a manifest alone (no execution log), 0 with no size; 0 build spawns from the logs\n",
-		"  warm, upload job: the jobs made 11 read requests (1 of them misses, answered 404) and downloaded 2601 bytes; the upload job made 2 writes (0 more refused, answered 412); the bucket gained 330 bytes in 1 objects\n",
-		"    job shard-x64-0: 5 read requests (1 of them misses), 1361 bytes\n",
-		"    job shard-x64-1: 6 read requests (0 of them misses), 1240 bytes\n",
+		"  warm, upload job: the jobs made 11 S3 GET requests (1 of them misses, answered 404) and downloaded 2601 bytes; the upload job made 2 S3 PUT requests that wrote and 0 more refused (answered 412); the bucket gained 330 bytes in 1 objects\n",
+		"    job shard-x64-0: 5 S3 GET requests (1 of them misses), 1361 downloaded bytes\n",
+		"    job shard-x64-1: 6 S3 GET requests (0 of them misses), 1240 downloaded bytes\n",
 	} {
 		if !strings.Contains(out.String(), line) {
 			t.Errorf("the output holds no line %q:\n%s", line, out.String())
@@ -229,25 +229,30 @@ func TestReplayCacheCostPerMergedChange(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: %+v, want %+v", c.p, got, c.want)
 		}
-		// Per merged change: each total over the 3 merged changes, priced at the list prices;
-		// storage in GiB-hours, the same at both ends since no rule deletes an object.
-		gib := float64(1 << 30)
+		// Per merged change: each total over the 3 merged changes, priced at S3's list prices.
+		// Storage: the byte-seconds above in hours, all in December 2026, a month of 744 hours.
+		// Requests: every read a GET, every write and refused create a PUT, since S3 bills a 404
+		// and a 412. Egress: far under the window's share of the free 100 GB a month, so free.
 		per := res.CostPerMerged(c.p)
-		storage := c.storage / gib / 3600 / 3
-		ops := float64(c.want.Writes)/3*classAPerThousand/1000 + float64(c.want.Reads-c.want.Misses)/3*classBPerThousand/1000 + float64(c.want.Downloaded)/gib/3*egressPerGiB
+		byteHours := c.storage / 3600
+		gbMonths := byteHours / (1 << 30) / 744
+		put, get := float64(c.want.Writes+c.want.Refused), float64(c.want.Reads)
+		requests := put*putPerThousand/1000 + get*getPerThousand/1000
 		for _, f := range []struct {
 			name      string
 			got, want float64
 		}{
-			{"storage GiB-hours, low", per.StorageLowGiBHours, storage},
-			{"storage GiB-hours, high", per.StorageHighGiBHours, storage},
-			{"class A", per.ClassA, float64(c.want.Writes) / 3},
-			{"class B", per.ClassB, float64(c.want.Reads-c.want.Misses) / 3},
-			{"download GiB", per.DownloadGiB, float64(c.want.Downloaded) / gib / 3},
-			{"dollars, low", per.DollarsLow, storage*storagePerGiBHour + ops},
-			{"dollars, high", per.DollarsHigh, storage*storagePerGiBHour + ops},
+			{"storage byte-hours", per.StorageByteHours, byteHours / 3},
+			{"storage GB-months", per.StorageGBMonths, gbMonths / 3},
+			{"S3 PUT-class requests", per.PutRequests, put / 3},
+			{"S3 GET-class requests", per.GetRequests, get / 3},
+			{"downloaded bytes", per.DownloadedBytes, float64(c.want.Downloaded) / 3},
+			{"storage dollars", per.StorageDollars, gbMonths * storagePerGBMonth / 3},
+			{"request dollars", per.RequestDollars, requests / 3},
+			{"egress dollars", per.EgressDollars, 0},
+			{"dollars", per.Dollars, (gbMonths*storagePerGBMonth + requests) / 3},
 		} {
-			if math.Abs(f.got-f.want) > 1e-15 {
+			if math.Abs(f.got-f.want) > 1e-12*math.Max(1e-9, math.Abs(f.want)) {
 				t.Errorf("%s per merged change, %s: %v, want %v", f.name, c.p, f.got, f.want)
 			}
 		}

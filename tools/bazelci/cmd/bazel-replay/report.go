@@ -170,31 +170,31 @@ func pathLabel(p writePath) string {
 // printCost writes the cache's own cost per merged change, and the requests and bytes behind it.
 func (r *Result) printCost(w io.Writer) {
 	paths := []writePath{pathCold, pathUpload, pathPerTest}
-	fmt.Fprintf(w, "R10 the cache's own cost per merged change (over %d merged changes), at Google Cloud Storage's list prices for a single-region Standard bucket (read 2026-12-06); storage as GiB-time, at the low and the high end:\n", r.Merged)
-	fmt.Fprintf(w, "  %-34s %16s %16s %12s %12s %14s %12s %12s\n", "", "GiB-hours, low", "GiB-hours, high", "class A ops", "class B ops", "download GiB", "dollars, low", "dollars, high")
+	fmt.Fprintf(w, "R10 the cache's own cost per merged change (over %d merged changes): storage in byte-hours, S3 requests by price class and downloaded bytes, each priced:\n", r.Merged)
+	rows := make([]costRow, 0, len(paths))
 	for _, p := range paths {
-		c := r.CostPerMerged(p)
-		fmt.Fprintf(w, "  %-34s %16.9f %16.9f %12.1f %12.1f %14.9f %12.6f %12.6f\n", pathLabel(p), c.StorageLowGiBHours, c.StorageHighGiBHours, c.ClassA, c.ClassB, c.DownloadGiB, c.DollarsLow, c.DollarsHigh)
+		rows = append(rows, costRow{pathLabel(p), r.CostPerMerged(p)})
 	}
-	fmt.Fprintf(w, "  prices: storage $%.9f a GiB-hour, class A $%g and class B $%g per 1,000 operations, downloads $%g a GiB (internet egress to the runners); an answer of 404 or 412 is not charged\n",
-		storagePerGiBHour, classAPerThousand, classBPerThousand, egressPerGiB)
-	fmt.Fprintln(w, "  storage: each entry (its ActionResults and blobs, one write record) from its write to the window's end; the replay's bucket starts empty and keeps what it writes, so no lifecycle rule deletes an entry inside the window")
+	printCostRows(w, rows)
+	printPrices(w)
+	fmt.Fprintln(w, "  storage: each entry's ActionResults (ac/) and blobs (cas/) from the upload's write, tagged as a pass, under the spec's lifecycle rules; the replay's bucket starts empty")
 	for _, p := range paths {
-		fmt.Fprintf(w, "  %s: %d entries written\n", pathLabel(p), r.Paths[p].Storage.Objects)
+		s := r.Paths[p].Storage
+		fmt.Fprintf(w, "  %s: %d objects held, %d of them expired by a rule inside the window\n", pathLabel(p), s.Objects, s.Expired)
 	}
 	fmt.Fprintln(w, "  cold: no lookup hits, and the upload job writes every executed entry; a merge-group build's upload writes every entry, a pull-request run's its tests' alone (R3); a fork's run has no remote cache and writes nothing")
-	fmt.Fprintf(w, "the cache's requests and bytes over the window (sizes from the compact execution logs, from a manifest where a test has no log; each ActionResult %d bytes):\n", actionResultBytes)
+	fmt.Fprintf(w, "the cache's S3 requests and downloaded bytes over the window (sizes from the compact execution logs, from a manifest where a test has no log; each ActionResult %d bytes):\n", actionResultBytes)
 	for _, js := range r.Sizes {
 		fmt.Fprintf(w, "  job %s: %d test targets sized from execution logs (%d files from manifests), %d from a manifest alone (no execution log), %d with no size; %d build spawns from the logs\n",
 			js.Name, js.FromLogs, js.ManifestFiles, js.Manifest, js.None, js.Builds)
 	}
 	for _, p := range paths {
 		c := r.Paths[p].Cost
-		fmt.Fprintf(w, "  %s: the jobs made %d read requests (%d of them misses, answered 404) and downloaded %d bytes; the upload job made %d writes (%d more refused, answered 412); the bucket gained %d bytes in %d objects\n",
+		fmt.Fprintf(w, "  %s: the jobs made %d S3 GET requests (%d of them misses, answered 404) and downloaded %d bytes; the upload job made %d S3 PUT requests that wrote and %d more refused (answered 412); the bucket gained %d bytes in %d objects\n",
 			pathLabel(p), c.Reads, c.Misses, c.Downloaded, c.Writes, c.Refused, c.StoredBytes, c.StoredObjects)
 		for _, js := range r.Sizes {
 			j := r.Paths[p].Jobs[js.Name]
-			fmt.Fprintf(w, "    job %s: %d read requests (%d of them misses), %d bytes\n", js.Name, j.Reads, j.Misses, j.Downloaded)
+			fmt.Fprintf(w, "    job %s: %d S3 GET requests (%d of them misses), %d downloaded bytes\n", js.Name, j.Reads, j.Misses, j.Downloaded)
 		}
 	}
 }

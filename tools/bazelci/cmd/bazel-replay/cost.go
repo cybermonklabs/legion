@@ -1,25 +1,36 @@
 package main
 
-// The cache's own cost (dispatch://INFRA-7803 spec R10): the bucket's storage, its operations and
-// the bytes the runners download from it, priced at Google Cloud Storage's list prices for a
-// single-region bucket of Standard storage in the bucket's region, us-west1, read on 2026-12-06
-// from https://cloud.google.com/storage/pricing (flat namespace).
-const (
-	// storagePerGiBHour is Standard storage in the Oregon (us-west1) column of the page's
-	// regional table: "$0.000027397 / 1 gibibyte hour" ($0.02 a GiB-month), read 2026-12-06.
-	storagePerGiBHour = 0.000027397
-	// classAPerThousand and classBPerThousand are the operations of Standard storage in a single
-	// region, flat namespace, per 1,000: class A holds the inserts and patches, class B the gets.
-	classAPerThousand = 0.005
-	classBPerThousand = 0.0004
-	// egressPerGiB is "Data transfer to Worldwide Destinations (excluding Asia & Australia)", from
-	// 0 to 10 TiB a month: GitHub-hosted runners reach the bucket over the internet (the spec's
-	// Research, "Bytes and requests are measured per job", from the remote-cache survey's section 10).
-	egressPerGiB = 0.12
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	"github.com/sjawhar/legion/tools/bazelci/bytehours"
 )
 
-// The same page: "Generally, you are not charged for operations that return 307, 4xx, or 5xx
-// responses." So a lookup that misses (404) and a conditional create refused (412) cost nothing.
+// The cache's own cost (dispatch://INFRA-7803 spec, R10): the bucket's storage, its requests and
+// the bytes the runners download from it, at AWS's list prices for S3 Standard in the bucket's
+// region, us-east-1, as the spec gives them (AWS Price List API, read 2026-12-06).
+const (
+	// storagePerGBMonth is Standard storage, the first 50 TB a month; a GB is 2^30 bytes and a
+	// month the hours of its calendar month (bytehours).
+	storagePerGBMonth = 0.023
+	// putPerThousand is PUT, COPY, POST and LIST requests, getPerThousand GET and every other
+	// request, each per 1,000; DELETE is free. S3 bills a 4xx answer as it bills a 2xx, so a
+	// lookup that misses (404) and a conditional create refused (412) are billed too
+	// (https://docs.aws.amazon.com/AmazonS3/latest/userguide/ErrorCodeBilling.html).
+	putPerThousand = 0.005
+	getPerThousand = 0.0004
+	// egressPerGB is data transfer out to the internet after the first freeEgressGBPerMonth GB a
+	// month: GitHub-hosted runners reach the bucket over the internet (the spec's Research,
+	// "Bytes and requests are measured per job").
+	egressPerGB          = 0.09
+	freeEgressGBPerMonth = 100
+)
+
+const gb = 1 << 30
 
 // actionResultBytes is the size of one ActionResult entry, ac/<D>: the median of the six entries
 // of the captured disk cache, tools/bazelci/testdata/bazel/cold/disk-cache/ac (304, 319, 328, 333,
@@ -53,8 +64,8 @@ type CacheCost struct {
 	Reads, Misses int64
 	// Downloaded is the bytes the jobs read from the bucket.
 	Downloaded int64
-	// Writes are the upload job's charged writes (class A): each blob and ActionResult it creates
-	// and each test's index row; Refused are its conditional creates answered 412.
+	// Writes are the upload job's writes: each blob and ActionResult it creates and each test's
+	// index row; Refused are its conditional creates answered 412.
 	Writes, Refused int64
 	// StoredBytes and StoredObjects are what the bucket gains, each object counted once.
 	StoredBytes, StoredObjects int64
@@ -65,30 +76,126 @@ type JobCost struct {
 	Reads, Misses, Downloaded int64
 }
 
-// CostPerChange is a write path's cost per merged change: storage in GiB-hours at the low and the
-// high end (gibtime), class A and class B operations, downloaded GiB, and their price in dollars
-// at the list prices above, at each end.
-type CostPerChange struct {
-	StorageLowGiBHours, StorageHighGiBHours float64
-	ClassA, ClassB, DownloadGiB             float64
-	DollarsLow, DollarsHigh                 float64
+// Usage is what the bucket meters over the window [Since, Until).
+type Usage struct {
+	Since, Until             time.Time
+	Storage                  bytehours.Reading
+	PutRequests, GetRequests int64
+	DownloadedBytes          int64
 }
 
-// CostPerMerged divides p's cost by the merged changes and prices it.
-func (r *Result) CostPerMerged(p writePath) CostPerChange {
-	if r.Merged == 0 {
+// Bill is a Usage's charge in dollars at the list prices above.
+type Bill struct {
+	Storage, Requests, Egress float64
+}
+
+// bill prices u. The free egress is the window's share of the monthly 100 GB: the account's
+// allowance, taken here as the bucket's alone.
+func (u Usage) bill() Bill {
+	free := freeEgressGBPerMonth * gb * bytehours.Months(u.Since, u.Until)
+	return Bill{
+		Storage:  u.Storage.GBMonths * storagePerGBMonth,
+		Requests: float64(u.PutRequests)*putPerThousand/1000 + float64(u.GetRequests)*getPerThousand/1000,
+		Egress:   max(0, float64(u.DownloadedBytes)-free) / gb * egressPerGB,
+	}
+}
+
+// CostPerChange is a cost per merged change: storage in byte-hours and GB-months, S3 requests by
+// price class, the bytes downloaded, and their dollars at the list prices above.
+type CostPerChange struct {
+	StorageByteHours float64 `json:"storage_byte_hours"`
+	StorageGBMonths  float64 `json:"storage_gb_months"`
+	PutRequests      float64 `json:"put_requests"`
+	GetRequests      float64 `json:"get_requests"`
+	DownloadedBytes  float64 `json:"downloaded_bytes"`
+	StorageDollars   float64 `json:"storage_dollars"`
+	RequestDollars   float64 `json:"request_dollars"`
+	EgressDollars    float64 `json:"egress_dollars"`
+	Dollars          float64 `json:"dollars"`
+}
+
+// perMerged divides u and its bill by the merged changes.
+func perMerged(u Usage, merged int) CostPerChange {
+	if merged == 0 {
 		return CostPerChange{}
 	}
-	c, s, n, gib := r.Paths[p].Cost, r.Paths[p].Storage, float64(r.Merged), float64(1<<30)
-	per := CostPerChange{
-		StorageLowGiBHours:  s.LowGiBHours / n,
-		StorageHighGiBHours: s.HighGiBHours / n,
-		ClassA:              float64(c.Writes) / n,
-		ClassB:              float64(c.Reads-c.Misses) / n,
-		DownloadGiB:         float64(c.Downloaded) / gib / n,
+	b, n := u.bill(), float64(merged)
+	return CostPerChange{
+		StorageByteHours: u.Storage.ByteHours / n,
+		StorageGBMonths:  u.Storage.GBMonths / n,
+		PutRequests:      float64(u.PutRequests) / n,
+		GetRequests:      float64(u.GetRequests) / n,
+		DownloadedBytes:  float64(u.DownloadedBytes) / n,
+		StorageDollars:   b.Storage / n,
+		RequestDollars:   b.Requests / n,
+		EgressDollars:    b.Egress / n,
+		Dollars:          (b.Storage + b.Requests + b.Egress) / n,
 	}
-	rest := per.ClassA*classAPerThousand/1000 + per.ClassB*classBPerThousand/1000 + per.DownloadGiB*egressPerGiB
-	per.DollarsLow = per.StorageLowGiBHours*storagePerGiBHour + rest
-	per.DollarsHigh = per.StorageHighGiBHours*storagePerGiBHour + rest
-	return per
+}
+
+// CostPerMerged is p's cost per merged change: every read of the jobs a GET-class request, every
+// write and refused create of the upload job a PUT-class one.
+func (r *Result) CostPerMerged(p writePath) CostPerChange {
+	path := r.Paths[p]
+	c := path.Cost
+	return perMerged(Usage{Since: path.Since, Until: path.Until, Storage: path.Storage, PutRequests: c.Writes + c.Refused, GetRequests: c.Reads, DownloadedBytes: c.Downloaded}, r.Merged)
+}
+
+// Estimate is the replay's cost per merged change under each write path, which --cost-out writes
+// and the cost reading prints beside its own (costs.go).
+type Estimate struct {
+	Since  time.Time                `json:"since"`
+	Until  time.Time                `json:"until"`
+	Merged int                      `json:"merged"`
+	Paths  map[string]CostPerChange `json:"paths"`
+}
+
+// Estimate is the replay's cost per merged change, by each path's label.
+func (r *Result) Estimate(since, until time.Time) Estimate {
+	e := Estimate{Since: since, Until: until, Merged: r.Merged, Paths: map[string]CostPerChange{}}
+	for _, p := range []writePath{pathCold, pathUpload, pathPerTest} {
+		e.Paths[pathLabel(p)] = r.CostPerMerged(p)
+	}
+	return e
+}
+
+func writeEstimate(path string, e Estimate) error {
+	data, err := json.MarshalIndent(e, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(data, '\n'), 0o644)
+}
+
+func readEstimate(path string) (Estimate, error) {
+	var e Estimate
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return e, err
+	}
+	if err := json.Unmarshal(data, &e); err != nil {
+		return e, fmt.Errorf("%s: %w", path, err)
+	}
+	return e, nil
+}
+
+// costRow is one row of a table of costs per merged change.
+type costRow struct {
+	label string
+	cost  CostPerChange
+}
+
+// printCostRows writes rows as a table, the S3 requests by price class.
+func printCostRows(w io.Writer, rows []costRow) {
+	fmt.Fprintf(w, "  %-48s %16s %10s %12s %12s %16s %10s %10s %10s %10s\n", "", "byte-hours", "GB-months", "S3 PUT-class", "S3 GET-class", "downloaded bytes", "storage $", "requests $", "egress $", "total $")
+	for _, r := range rows {
+		c := r.cost
+		fmt.Fprintf(w, "  %-48s %16.0f %10.6f %12.1f %12.1f %16.0f %10.6f %10.6f %10.6f %10.6f\n", r.label, c.StorageByteHours, c.StorageGBMonths, c.PutRequests, c.GetRequests, c.DownloadedBytes, c.StorageDollars, c.RequestDollars, c.EgressDollars, c.Dollars)
+	}
+}
+
+// printPrices writes the list prices the tables take.
+func printPrices(w io.Writer) {
+	fmt.Fprintf(w, "  prices: S3 Standard in us-east-1 (AWS Price List API, read 2026-12-06): storage $%g a GB-month, from byte-hours over 2^30 bytes and the hours of each calendar month; S3 requests $%g per 1,000 PUT, COPY, POST and LIST and $%g per 1,000 GET and others, a 404 or 412 answer billed too; downloaded bytes $%g a GB of internet egress after the window's share of the first %d GB a month\n",
+		storagePerGBMonth, putPerThousand, getPerThousand, egressPerGB, freeEgressGBPerMonth)
 }

@@ -40,8 +40,8 @@
 // on the runner fetches each input a served spawn made (--remote_download_minimal). Sizes come
 // from the logs, from a test's manifest.json where its log has none. A merge-group build's upload
 // writes every executed entry, a pull-request run's its tests' alone (R3); a later write of an
-// entry writes its index row alone. Storage is GiB-time (tools/bazelci/gibtime), each entry from
-// its write to the window's end.
+// entry writes its index row alone. Storage is in byte-hours, as S3 meters it
+// (tools/bazelci/bytehours): each entry from its write, under the spec's lifecycle rules.
 //
 // Inputs of the full replay (each a file the change's own full run gives):
 //
@@ -55,7 +55,11 @@
 //	--held-back    the held-back slow suites' targets, one label a line
 //
 // and the runs: gh api (or --runs with pages --save-runs wrote), mapped through --git-dir.
-// With --dry-run it reads and maps the runs only, and prints how many it could map.
+// With --dry-run it reads and maps the runs only, and prints how many it could map. With
+// --cost-out it also writes its cost per merged change as JSON, for the cost reading.
+//
+// Its subcommand costs is the cost reading after the cut-over (costs.go): the cost the jobs'
+// request records and the bucket's listings give, beside this estimate.
 //
 // Exit codes: 0 done, 1 a failure, 2 a usage error.
 package main
@@ -120,6 +124,7 @@ type options struct {
 	heldBack, artifacts   string
 	fixedCosts            string
 	shardsX86, shardsArm  int
+	costOut               string
 }
 
 func newRoot(stdout, stderr io.Writer) *cobra.Command {
@@ -140,6 +145,8 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 		},
 	}
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
+	root.CompletionOptions.DisableDefaultCmd = true
+	root.AddCommand(newCosts(stdout))
 	f := root.Flags()
 	f.StringVar(&o.repo, "repo", "cybermonklabs/legion", "the repository")
 	f.StringVar(&o.workflow, "workflow", "ci.yaml", "the workflow whose runs are replayed")
@@ -157,6 +164,7 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	f.StringVar(&o.fixedCosts, "fixed-costs", "", "each job's fixed cost and cores, and the upload's time (JSON; see plan.go's FixedCosts)")
 	f.IntVar(&o.shardsX86, "shards-x86-64", 6, "x86-64 shards, with no --shard-plan")
 	f.IntVar(&o.shardsArm, "shards-arm64", 4, "arm64 shards, with no --shard-plan")
+	f.StringVar(&o.costOut, "cost-out", "", "write the cost per merged change under each write path to this JSON file, which costs --estimate reads")
 	return root
 }
 
@@ -314,5 +322,8 @@ func (o *options) run(ctx context.Context, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "held back on pull requests: %d targets (%d the graph does not hold)\n", len(held), unknown)
 	res.Print(stdout, graph)
+	if o.costOut != "" {
+		return writeEstimate(o.costOut, res.Estimate(since, until))
+	}
 	return nil
 }

@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/gibtime"
+	"github.com/sjawhar/legion/tools/bazelci/bytehours"
 )
 
 // writePath is how a run's results reach the cache.
@@ -78,10 +78,11 @@ type PathResult struct {
 	// Executed is each requested target's executed seconds over every run.
 	Executed []float64
 	// Cost is what the runs cost the bucket; Jobs, what each job read from it; Storage, the
-	// GiB-time of what the upload job wrote.
-	Cost    CacheCost
-	Jobs    map[string]*JobCost
-	Storage gibtime.Reading
+	// byte-hours of what the upload job wrote over the window [Since, Until).
+	Cost         CacheCost
+	Jobs         map[string]*JobCost
+	Storage      bytehours.Reading
+	Since, Until time.Time
 }
 
 // sizeSource is where a test target's sizes come from.
@@ -316,9 +317,10 @@ type sim struct {
 	// firstMG holds, for each result a merge-group build began to execute, the earliest start of
 	// such a build.
 	firstMG map[cacheKey]float64
-	// stored holds each entry the upload job has written; records, each write, for gibtime.
+	// stored holds each entry the upload job has written; records, each write, for the storage
+	// meter.
 	stored  map[cacheKey]bool
-	records []gibtime.Object
+	records []bytehours.Write
 	events  eventQueue
 	seq     int
 	out     PathResult
@@ -494,15 +496,20 @@ func (s *sim) run(runs []*Run, targets int) PathResult {
 		since = fromSeconds(first)
 	}
 	if until.IsZero() {
-		for _, o := range s.records {
-			if o.TimeCreated.After(until) {
-				until = o.TimeCreated
+		for _, w := range s.records {
+			if w.Time.After(until) {
+				until = w.Time
 			}
 		}
 	}
-	// The bucket starts empty in the replay and keeps every object it writes: the writes are
-	// the end listing too, so no lifecycle rule deletes one inside the window.
-	s.out.Storage = gibtime.Compute(since, until, nil, s.records, s.records, nil)
+	// The bucket starts empty in the replay and keeps every object it writes, so the writes are
+	// the end listing too; the spec's rules expire what they would expire in the bucket.
+	end := make([]bytehours.Object, len(s.records))
+	for i, w := range s.records {
+		end[i] = bytehours.Object{Key: w.Key, Size: w.Size, Created: w.Time, Tags: w.Tags}
+	}
+	s.out.Storage = bytehours.Compute(since, until, bytehours.SpecRules(), nil, s.records, end)
+	s.out.Since, s.out.Until = since, until
 	return s.out
 }
 
@@ -760,11 +767,11 @@ func (s *sim) store(ck cacheKey, u unit, at float64) {
 		return
 	}
 	s.stored[ck] = true
-	bytes := int64(u.acs)*actionResultBytes + u.bytes
+	acBytes := int64(u.acs) * actionResultBytes
 	c.Writes += objects + 1
 	c.StoredObjects += objects
-	c.StoredBytes += bytes
-	s.record(ck, bytes, at)
+	c.StoredBytes += acBytes + u.bytes
+	s.record(ck, acBytes, u.bytes, at)
 }
 
 // storeBuild is store for a build spawn's entry, which has no index row.
@@ -777,27 +784,30 @@ func (s *sim) storeBuild(ck cacheKey, b int32, at float64) {
 		return
 	}
 	s.stored[ck] = true
-	bytes := int64(actionResultBytes)
+	bytes := int64(0)
 	for _, o := range outs {
 		bytes += o.size
 	}
 	c.Writes += objects
 	c.StoredObjects += objects
-	c.StoredBytes += bytes
-	s.record(ck, bytes, at)
+	c.StoredBytes += actionResultBytes + bytes
+	s.record(ck, actionResultBytes, bytes, at)
 }
 
-// record is one entry's write, for gibtime: the replay's simulated writes stand in for the upload
-// jobs' write records, one object an entry (its ActionResult and its blobs together).
-func (s *sim) record(ck cacheKey, bytes int64, at float64) {
+// passTags are the tags the upload sets on each object of a pass (the spec's lifecycle rules
+// expire an object only where it carries them).
+var passTags = map[string]string{"legion-expire": "yes"}
+
+// record is one entry's write for the storage meter: the replay's simulated writes stand in for
+// the upload jobs' write records. An entry is two objects, its ActionResults under ac/ and its
+// blobs under cas/, each tagged as the upload tags a pass, so the spec's rules expire them as
+// they would expire them in the bucket.
+func (s *sim) record(ck cacheKey, acBytes, blobBytes int64, at float64) {
 	when := fromSeconds(at)
-	s.records = append(s.records, gibtime.Object{
-		Name:        fmt.Sprintf("entry/%d/%d/%016x%016x", ck.target, ck.shard, ck.key[0], ck.key[1]),
-		Generation:  1,
-		Size:        bytes,
-		TimeCreated: when,
-		CustomTime:  when,
-	})
+	name := fmt.Sprintf("%d/%d/%016x%016x", ck.target, ck.shard, ck.key[0], ck.key[1])
+	s.records = append(s.records,
+		bytehours.Write{Op: bytehours.Put, Key: "ac/" + name, Time: when, Size: acBytes, Tags: passTags},
+		bytehours.Write{Op: bytehours.Put, Key: "cas/" + name, Time: when, Size: blobBytes, Tags: passTags})
 }
 
 func (s *sim) write(ck cacheKey, at float64) {
