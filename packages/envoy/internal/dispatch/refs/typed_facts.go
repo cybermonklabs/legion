@@ -63,6 +63,12 @@ func (f *TypedFacts) readHeld(ctx context.Context, q Queryer, sources TypedSourc
 			return fmt.Errorf("read what the store holds of the decisions and readings of %s: %w", refKey, err)
 		}
 	}
+	// PLANTED FAULT R28: a decision whose node the store already holds under the supertag block keeps that supertag, so a decision a build without the typed-node pass indexed never becomes a decision node.
+	for _, decision := range f.decisions {
+		if held, holds := f.heldNodes[blockNodeAddress(refKey, decision.id)]; holds && held.supertag == BlockSupertag {
+			f.supertags[decision.id] = BlockSupertag
+		}
+	}
 	// A node holding its author keeps it: the author a block takes is the one of the write that
 	// introduced it, and only a node that holds none yet is given one.
 	var unauthored []string
