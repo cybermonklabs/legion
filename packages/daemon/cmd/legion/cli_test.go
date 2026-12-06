@@ -91,7 +91,7 @@ var legionCommands = [][]string{
 var legionHidden = [][]string{
 	{"worker-shim"},
 	{"answer-runner"}, {"answer-relay"},
-	{"launcher"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "workspace-read"},
+	{"launcher"}, {"launcher", "pack-refs"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "workspace-read"},
 	{"claude-bridge"}, {"model-token"}, {"probe-image"},
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},
