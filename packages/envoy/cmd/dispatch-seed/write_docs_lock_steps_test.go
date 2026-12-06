@@ -84,7 +84,7 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 		// insert into graph_tuples comes after them (graphstore's queueAppend).
 		{"the document's tuples", "graph_tuples", "with written as (", holdTable("graph_tuples")},
 		{"the document's row", "artifacts", "insert into artifacts (", holdTable("artifacts")},
-		{"the revision fence", "document_block_versions", `copy "artifact_versions"`, holdTable("document_block_versions")},
+		{"the revision fence", "document_block_versions", "insert into artifact_versions (", holdTable("document_block_versions")},
 		{"the block nodes", "graph_nodes", "insert into graph_nodes (", f.holdBlockNode},
 		{"the block rows", "document_blocks", "insert into document_blocks (", holdTable("document_blocks")},
 		{"the tuple append", "graph_tuples", "with written as (", f.holdIndexTuple},
@@ -195,12 +195,16 @@ func (f *seedLockFixture) nextDocument() int {
 	return len(f.run.plan.documents) - 1
 }
 
-// startDocument runs writeDocument over the planned document in a transaction of its own on the
-// run's one connection, as writeDocuments runs a batch of them, and answers that connection's
-// backend and the channel the write's result arrives on.
+// startDocument drafts the planned document (draftDocument) and runs writeDocument over it in a
+// transaction of its own on the run's one connection, as writeDocuments runs a batch of them, and
+// answers that connection's backend and the channel the write's result arrives on.
 func (f *seedLockFixture) startDocument(t *testing.T, index int) (uint32, chan error) {
 	t.Helper()
 	ctx := context.Background()
+	draft, err := f.run.draftDocument(index)
+	if err != nil {
+		t.Fatalf("draft document %d: %v", index, err)
+	}
 	var pid int64
 	if err := f.run.database.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatalf("read the backend the seed runs on: %v", err)
@@ -208,7 +212,7 @@ func (f *seedLockFixture) startDocument(t *testing.T, index int) (uint32, chan e
 	done := make(chan error, 1)
 	go func() {
 		done <- f.run.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			return f.run.writeDocument(ctx, tx, index)
+			return f.run.writeDocument(ctx, tx, draft)
 		})
 	}()
 	return uint32(pid), done

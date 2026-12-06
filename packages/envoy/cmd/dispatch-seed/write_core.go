@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -120,18 +121,26 @@ func (r *seedRun) writeArchitecture(ctx context.Context) error {
 // triggers' work, as they are on every other write. Each batch writes its issues' nodes first, in
 // the transaction that copies their rows and in each issue's project, as the server's issue create
 // does (api's createIssue); the seed records no event of an issue, so what the node write states
-// carries the sentinel.
+// carries the sentinel. A batch's titles are drawn before it is written (inPreparedBatches), and a
+// batch that holds the child of an issue of an earlier batch starts once that batch has committed,
+// since the child's row names its parent and the child's deferred triggers (issue_resolved, the
+// priority members) read the parent's chain. A --counts shape puts every parent and every child in
+// its first batch (newShapePlan), so none of its batches waits for another.
 func (r *seedRun) writeIssues(ctx context.Context) error {
 	issues := r.plan.issues
-	return r.inBatches(ctx, "issues", len(issues), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
+	return r.inPreparedBatches(ctx, "issues", len(issues), batchRows, func(from, to int) (preparedBatch, error) {
 		rows := make([][]any, 0, to-from)
 		nodes := make([]graphstore.Node, 0, to-from)
+		var after []int
 		for index := from; index < to; index++ {
 			issue := issues[index]
 			project := r.plan.projects[issue.Project].Key
 			var parent *string
 			if issue.Parent >= 0 {
 				parent = &issues[issue.Parent].Key
+				if earlier := issue.Parent / batchRows; earlier < from/batchRows && !slices.Contains(after, earlier) {
+					after = append(after, earlier)
+				}
 			}
 			var repo *string
 			if issue.OwnRepo {
@@ -152,14 +161,16 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 			})
 			nodes = append(nodes, graphstore.IssueNode(issue.Key, project, seedAuthor, issue.CreatedAt))
 		}
-		if err := graphstore.Write(ctx, tx, nodes, nil); err != nil {
-			return fmt.Errorf("the issues' nodes: %w", err)
-		}
-		_, err := tx.CopyFrom(ctx, pgx.Identifier{"issues"}, []string{
-			"key", "project_key", "number", "title", "status", "parent_key", "created_by",
-			"created_at", "updated_at", "closed_at", "rank", "repo", "priority",
-		}, pgx.CopyFromRows(rows))
-		return err
+		return preparedBatch{after: after, write: func(ctx context.Context, tx pgx.Tx) error {
+			if err := graphstore.Write(ctx, tx, nodes, nil); err != nil {
+				return fmt.Errorf("the issues' nodes: %w", err)
+			}
+			_, err := tx.CopyFrom(ctx, pgx.Identifier{"issues"}, []string{
+				"key", "project_key", "number", "title", "status", "parent_key", "created_by",
+				"created_at", "updated_at", "closed_at", "rank", "repo", "priority",
+			}, pgx.CopyFromRows(rows))
+			return err
+		}}, nil
 	})
 }
 

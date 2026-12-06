@@ -153,6 +153,7 @@ func seedCounts(ctx context.Context, database *store.Store, counts ShapeCounts, 
 		bands:     map[string]int{},
 		random:    newRunRandom(),
 		documents: documents,
+		writers:   shapeBatchWriters,
 	}
 	// The priorities are the default data set's (writePriorities), at the count of the shape and
 	// with no member: the advances relations are the plan's sizes, which the shape leaves at 0.

@@ -22,28 +22,100 @@ import (
 // the only version a block index records (refs.PlanBlocks) and the only one search, the
 // related-item check and every anchor read look at. A document the document service writes
 // (documentPlan.LiveSpec), which only a --counts shape holds, is writeLiveSpec's.
+//
+// A batch's documents are drawn before it is written (draftDocument, inPreparedBatches). A small
+// document (documentPlan.Small) mentions nothing, so its write reads no row of another document
+// and its batch waits for none; a batch that holds any other document waits for every batch
+// before it, since its mentions name earlier documents, whose blocks and rows the index of its
+// latest version reads. Every document a --counts shape writes as rows is small.
 func (r *seedRun) writeDocuments(ctx context.Context) error {
-	return r.inBatches(ctx, "documents", len(r.plan.documents), batchDocuments,
-		func(ctx context.Context, tx pgx.Tx, from, to int) error {
-			for index := from; index < to; index++ {
-				if r.plan.documents[index].LiveSpec != nil {
-					continue
+	return r.inPreparedBatches(ctx, "documents", len(r.plan.documents), batchDocuments, func(from, to int) (preparedBatch, error) {
+		drafts := make([]documentDraft, 0, to-from)
+		var after []int
+		for index := from; index < to; index++ {
+			document := r.plan.documents[index]
+			if document.LiveSpec != nil {
+				continue
+			}
+			if !document.Small && after == nil {
+				for earlier := range from / batchDocuments {
+					after = append(after, earlier)
 				}
-				if err := r.writeDocument(ctx, tx, index); err != nil {
-					return fmt.Errorf("document %s: %w", r.plan.documents[index].RefKey, err)
+			}
+			draft, err := r.draftDocument(index)
+			if err != nil {
+				return preparedBatch{}, fmt.Errorf("document %s: %w", document.RefKey, err)
+			}
+			drafts = append(drafts, draft)
+		}
+		return preparedBatch{after: after, write: func(ctx context.Context, tx pgx.Tx) error {
+			for _, draft := range drafts {
+				if err := r.writeDocument(ctx, tx, draft); err != nil {
+					return fmt.Errorf("document %s: %w", r.plan.documents[draft.index].RefKey, err)
 				}
 			}
 			return nil
-		})
+		}}, nil
+	})
 }
 
-// writeDocument writes one document, its versions and the index of its latest version. The
-// latest version's markdown is the markdown the renderer wrote (RenderWithBlockOffsets), not the
-// markdown the renderer was given, because refs.PlanBlocks indexes `markdown[block.From:block.To]`
-// and those offsets are into that render: a row holding anything else would index the wrong
-// bytes. A small document (documentPlan.Small) is one version of smallDocumentParagraphs
-// paragraphs at versionBandMin (smallDocumentMarkdown, renderSmallDocument).
-func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error {
+// documentDraft is one document of the plan as writeDocument writes it, drawn from the run's text
+// source by draftDocument: its name, the markdown of each of its versions in number order, and its
+// latest version's markdown as the renderer wrote it, with that render's blocks.
+type documentDraft struct {
+	index    int
+	name     string
+	versions []string
+	latest   string
+	blocks   []model.ArtifactBlock
+}
+
+// draftDocument draws document index from the run's text source and counts its versions in their
+// size bands, writing nothing. The latest version's markdown is the markdown the renderer wrote
+// (RenderWithBlockOffsets), not the markdown the renderer was given, because refs.PlanBlocks
+// indexes `markdown[block.From:block.To]` and those offsets are into that render: a row holding
+// anything else would index the wrong bytes. A small document (documentPlan.Small) is one version
+// of smallDocumentParagraphs paragraphs at versionBandMin (smallDocumentMarkdown,
+// renderSmallDocument).
+func (r *seedRun) draftDocument(index int) (documentDraft, error) {
+	document := r.plan.documents[index]
+	draft := documentDraft{index: index, name: r.plan.vocabulary.phrase(r.random, 4)}
+	draft.versions = make([]string, 0, document.Versions)
+	for number := 1; number <= document.Versions; number++ {
+		if document.Small {
+			r.bands[band1To5KB]++
+			rendered, offsets, err := renderSmallDocument(r.plan.smallDocumentMarkdown(r.random))
+			if err != nil {
+				return documentDraft{}, err
+			}
+			draft.latest, draft.blocks = rendered, offsets
+			draft.versions = append(draft.versions, rendered)
+			continue
+		}
+		bytes, band := r.versionBytes(document, number)
+		r.bands[band]++
+		markdown := r.plan.documentMarkdown(index, number, r.random, bytes)
+		if number == document.Versions {
+			rendered, offsets, tableRow, err := renderVersion(markdown)
+			if err != nil {
+				return documentDraft{}, err
+			}
+			if r.tableRow != "" && r.tableRow != tableRow {
+				return documentDraft{}, fmt.Errorf("the table-row block id moved from %s to %s: every latest version is laid out alike, so an anchor written for one names the same row in each",
+					r.tableRow, tableRow)
+			}
+			r.tableRow = tableRow
+			draft.latest, draft.blocks = rendered, offsets
+			markdown = rendered
+		}
+		draft.versions = append(draft.versions, markdown)
+	}
+	return draft, nil
+}
+
+// writeDocument writes one drafted document, its versions and the index of its latest version.
+func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, draft documentDraft) error {
+	index := draft.index
 	document := r.plan.documents[index]
 	var issueKey *string
 	owner := ""
@@ -55,64 +127,38 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	created := r.plan.rowTime(index, len(r.plan.documents))
 	// The document's node goes in before its row, in its project, as the server's upload writes
 	// it (api's storeArtifact); the seed records no event of a document, so what the node write
-	// states carries the sentinel.
+	// states carries the sentinel. Its version rows follow its row, in number order, in one
+	// statement, as one copy of them wrote them: each row's triggers fire in that order, and the
+	// statement's own once. The three go in one round trip.
 	node := graphstore.ArtifactNode(graphstore.ArtifactRefKey(owner, projectKey, "", document.Slug), projectKey, "", seedAuthor, created)
-	if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
-		return fmt.Errorf("artifact node: %w", err)
+	ids := make([]string, len(draft.versions))
+	numbers := make([]int32, len(draft.versions))
+	named := make([]bool, len(draft.versions))
+	at := make([]time.Time, len(draft.versions))
+	for position := range draft.versions {
+		number := position + 1
+		ids[position] = uuidFor("artifact_version", index*versionsPerManyVersionDocument+number)
+		numbers[position], named[position] = int32(number), number%7 == 0
+		at[position] = created.Add(time.Duration(number-1) * versionStep)
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
-		values ($1, $2, $3, $4, $5, 'doc', $6, $7::jsonb, $8, 0)
-	`, document.ID, issueKey, projectKey, document.Slug,
-		r.plan.vocabulary.phrase(r.random, 4), document.Primary, seedActor, created); err != nil {
-		return fmt.Errorf("artifact row: %w", err)
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		graphstore.QueueWrite(b, []graphstore.Node{node}, nil)
+		b.Queue("artifact row", `
+			insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
+			values ($1, $2, $3, $4, $5, 'doc', $6, $7::jsonb, $8, 0)
+		`, document.ID, issueKey, projectKey, document.Slug, draft.name, document.Primary, seedActor, created)
+		b.Queue("version rows", `
+			insert into artifact_versions (id, artifact_id, number, markdown, authors, named, created_at)
+			select v.id::uuid, $1::uuid, v.number, v.markdown, '[]', v.named, v.created_at
+			from unnest($2::text[], $3::integer[], $4::text[], $5::boolean[], $6::timestamptz[]) with ordinality
+				as v (id, number, markdown, named, created_at, place)
+			order by v.place
+		`, document.ID, ids, numbers, draft.versions, named, at)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("the document's node, row and versions: %w", err)
 	}
-
-	var latest string
-	var blocks []model.ArtifactBlock
-	rows := make([][]any, 0, document.Versions)
-	for number := 1; number <= document.Versions; number++ {
-		if document.Small {
-			r.bands[band1To5KB]++
-			rendered, offsets, err := renderSmallDocument(r.plan.smallDocumentMarkdown(r.random))
-			if err != nil {
-				return err
-			}
-			latest, blocks = rendered, offsets
-			rows = append(rows, []any{
-				uuidFor("artifact_version", index*versionsPerManyVersionDocument+number),
-				document.ID, number, rendered, "[]", number%7 == 0,
-				created.Add(time.Duration(number-1) * versionStep),
-			})
-			continue
-		}
-		bytes, band := r.versionBytes(document, number)
-		r.bands[band]++
-		markdown := r.plan.documentMarkdown(index, number, r.random, bytes)
-		if number == document.Versions {
-			rendered, offsets, tableRow, err := renderVersion(markdown)
-			if err != nil {
-				return err
-			}
-			if r.tableRow != "" && r.tableRow != tableRow {
-				return fmt.Errorf("the table-row block id moved from %s to %s: every latest version is laid out alike, so an anchor written for one names the same row in each",
-					r.tableRow, tableRow)
-			}
-			r.tableRow = tableRow
-			latest, blocks = rendered, offsets
-			markdown = rendered
-		}
-		rows = append(rows, []any{
-			uuidFor("artifact_version", index*versionsPerManyVersionDocument+number),
-			document.ID, number, markdown, "[]", number%7 == 0,
-			created.Add(time.Duration(number-1) * versionStep),
-		})
-	}
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"artifact_versions"},
-		[]string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at"},
-		pgx.CopyFromRows(rows)); err != nil {
-		return fmt.Errorf("version rows: %w", err)
-	}
+	latest, blocks := draft.latest, draft.blocks
 
 	versionAt := created.Add(time.Duration(document.Versions-1) * versionStep)
 	located := text.ExtractAt(latest, seedOrigins)

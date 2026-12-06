@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -54,6 +55,11 @@ type seedRun struct {
 	// (writeLiveSpec), settles it with and drains its block index with; nil for the default data
 	// set, whose documents go in as rows.
 	documents *docs.Service
+
+	// writers is how many connections the steps whose rows are drawn before they are written
+	// (inPreparedBatches) commit their batches over at once: shapeBatchWriters for a --counts shape
+	// (seedCounts), and 0, one batch after the other in plan order, for the default data set.
+	writers int
 
 	// actorJSONs is each actor the run has encoded, as the model encodes it, by its kind and id
 	// (actorJSON).
@@ -182,6 +188,117 @@ func (r *seedRun) inBatches(ctx context.Context, label string, total, size int, 
 		r.progress(label, to, total, started)
 	}
 	fmt.Fprintf(r.out, "  %s %d in %s\n", label, total, time.Since(started).Round(time.Millisecond))
+	return nil
+}
+
+// shapeBatchWriters is how many connections a --counts shape commits the batches of its issues and
+// its documents over at once (seedRun.writers): the 4 CPUs of the builds Job that seeds the
+// production shape. Each batch is still one transaction of its own, so a batch writes the rows it
+// writes one after the other; what moves is the order in which Postgres numbers the rows of
+// graph_tuples and search_coverage_deltas, which the batches append to at once.
+//
+// The comments stay one batch after the other: every comment batch writes its authors' nodes again
+// (commentStoreWrite), whose upsert holds each author's node row to the batch's commit, and each
+// batch of a shape's comments holds both alice's and bob's, so a second connection would wait out
+// the first; most of them stand on one issue besides, whose owner lock each one's windows take
+// (refs.WriteItemWindows). The events stay so too: their batches are a few seconds of a seed, and
+// each one's deferred trigger upserts issue_sessions rows at commit in the order of its events,
+// which no lock order keeps, so two batches that shared an issue and a session could deadlock.
+const shapeBatchWriters = 4
+
+// preparedBatch is one batch of a step whose rows are drawn before any of them is written
+// (inPreparedBatches): what it writes, in a transaction of its own, and the earlier batches whose
+// commit it waits for before it starts, since it names a row of theirs or reads one they write.
+type preparedBatch struct {
+	after []int
+	write func(context.Context, pgx.Tx) error
+}
+
+// inPreparedBatches runs over [0, total) in batches of at most size rows, as inBatches does,
+// for a step that draws its rows apart from writing them: prepare makes each batch, in plan
+// order and on one goroutine, so every draw of the run's text source and every write of the run's
+// own state is made in the order a serial run makes it, and the rows are the same however the
+// batches are then written. With one writer (seedRun.writers), each batch is written as soon as
+// it is prepared, and the step is inBatches. With more, each batch commits in a transaction of its
+// own on one of writers connections, once every batch it names (preparedBatch.after) has
+// committed, and the first failure stops every batch not yet begun.
+func (r *seedRun) inPreparedBatches(ctx context.Context, label string, total, size int, prepare func(from, to int) (preparedBatch, error)) error {
+	if r.writers <= 1 {
+		return r.inBatches(ctx, label, total, size, func(ctx context.Context, tx pgx.Tx, from, to int) error {
+			batch, err := prepare(from, to)
+			if err != nil {
+				return err
+			}
+			return batch.write(ctx, tx)
+		})
+	}
+	if total == 0 {
+		return nil
+	}
+	started := time.Now()
+	batches := (total + size - 1) / size
+	committed := make([]chan struct{}, batches)
+	for number := range committed {
+		committed[number] = make(chan struct{})
+	}
+	type job struct {
+		number, from, to int
+		batch            preparedBatch
+	}
+	jobs := make(chan job, r.writers)
+	landed := make(chan int, batches)
+	writing, writingCtx := errgroup.WithContext(ctx)
+	writing.Go(func() error {
+		defer close(jobs)
+		for number := range batches {
+			from := number * size
+			to := min(from+size, total)
+			batch, err := prepare(from, to)
+			if err != nil {
+				return fmt.Errorf("rows %d to %d: %w", from, to, err)
+			}
+			select {
+			case jobs <- job{number: number, from: from, to: to, batch: batch}:
+			case <-writingCtx.Done():
+				return writingCtx.Err()
+			}
+		}
+		return nil
+	})
+	for range r.writers {
+		writing.Go(func() error {
+			for each := range jobs {
+				for _, earlier := range each.batch.after {
+					select {
+					case <-committed[earlier]:
+					case <-writingCtx.Done():
+						return writingCtx.Err()
+					}
+				}
+				if err := r.inTransaction(writingCtx, each.batch.write); err != nil {
+					return fmt.Errorf("rows %d to %d: %w", each.from, each.to, err)
+				}
+				close(committed[each.number])
+				landed <- each.to - each.from
+			}
+			return nil
+		})
+	}
+	var failed error
+	go func() {
+		failed = writing.Wait()
+		close(landed)
+	}()
+	done := 0
+	for rows := range landed {
+		done += rows
+		r.progress(label, done, total, started)
+	}
+	if failed != nil {
+		return failed
+	}
+	fmt.Fprintf(r.out, "  %s %d in %s, %d batches over %d connections\n", label, total,
+		time.Since(started).Round(time.Millisecond), batches, r.writers)
 	return nil
 }
 
