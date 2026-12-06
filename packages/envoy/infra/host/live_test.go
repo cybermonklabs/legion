@@ -59,13 +59,30 @@ func containerName(t *testing.T) string {
 	return "envoy-listener-live-" + hex.EncodeToString(b)
 }
 
-// requireHealthy waits until /healthz on port answers 200 "healthy".
+// healthLogger returns a function that logs a /healthz reading of the listener on port when it
+// differs from the reading before it, so the output names the last one, which Eventually's failure
+// does not, without a line for each of Eventually's 10-ms questions.
+func healthLogger(t *testing.T, port int) func(healthResult) {
+	var last string
+	return func(r healthResult) {
+		reading := fmt.Sprintf("listener on port %d: /healthz code %d, status %q, error %q, read error %v", port, r.code, r.status, r.errText, r.err)
+		if reading != last {
+			t.Logf("%s", reading)
+			last = reading
+		}
+	}
+}
+
+// requireHealthy waits until /healthz on port answers 200 "healthy". It gives up after
+// Eventually's one minute and logs each new reading (healthLogger).
 func requireHealthy(t *testing.T, port int) {
 	t.Helper()
 	url := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)
-	testwait.Until(t, fmt.Sprintf("listener on port %d to answer healthy", port), func() (healthResult, bool) {
+	logReading := healthLogger(t, port)
+	testwait.Eventually(t, fmt.Sprintf("listener on port %d to answer healthy", port), func() bool {
 		r := healthAnswer(url)
-		return r, r.code == http.StatusOK && r.status == listenerwire.HealthHealthy
+		logReading(r)
+		return r.code == http.StatusOK && r.status == listenerwire.HealthHealthy
 	})
 }
 
@@ -73,19 +90,21 @@ func requireHealthy(t *testing.T, port int) {
 // credential (refusalVerdict), and fails the test at once on a healthy answer. The listener's start
 // waits out such a refusal (listenerCredentialWait in cmd/listener, 180 s) and answers 503 naming
 // it the whole time, so the wait ends at the first refusal, long before Docker restarts the
-// container.
+// container. It gives up after Eventually's one minute and logs each new reading (healthLogger).
 func requireRefused(t *testing.T, port int) {
 	t.Helper()
 	url := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)
-	testwait.Until(t, fmt.Sprintf("unseeded listener on port %d to report NATS credential refusal", port), func() (healthResult, bool) {
+	logReading := healthLogger(t, port)
+	testwait.Eventually(t, fmt.Sprintf("unseeded listener on port %d to report NATS credential refusal", port), func() bool {
 		r := healthAnswer(url)
+		logReading(r)
 		switch refusalVerdict(r) {
 		case verdictHealthy:
 			t.Fatalf("unseeded listener on port %d answered healthy: status %q, code %d, error %q", port, r.status, r.code, r.errText)
 		case verdictRefused:
-			return r, true
+			return true
 		}
-		return r, false
+		return false
 	})
 }
 
@@ -284,11 +303,18 @@ func TestLiveSeedReachesNATS(t *testing.T) {
 	requireHealthy(t, ports[0])
 	requireRefused(t, ports[1])
 	// Docker may hand over the log a moment after /healthz names the refusal, so the log is read
-	// until it shows the violation.
-	testwait.Until(t, fmt.Sprintf("the unseeded listener's log (docker logs %s) to show NATS refusing it", unseeded), func() (string, bool) {
+	// until it shows the violation, up to Eventually's one minute. Eventually's failure prints no
+	// reading, so each read logs what the log gained since the read before, or the whole log when it
+	// does not extend that one.
+	var logged string
+	testwait.Eventually(t, fmt.Sprintf("the unseeded listener's log (docker logs %s) to show NATS refusing it", unseeded), func() bool {
 		logs, err := dockerCLI("logs", unseeded)
 		require.NoError(t, err, "docker logs %s:\n%s", unseeded, logs)
-		return logs, strings.Contains(strings.ToLower(logs), "authorization violation")
+		if gained, _ := strings.CutPrefix(logs, logged); gained != "" {
+			t.Logf("docker logs %s, new since the read before:\n%s", unseeded, gained)
+		}
+		logged = logs
+		return strings.Contains(strings.ToLower(logs), "authorization violation")
 	})
 }
 
