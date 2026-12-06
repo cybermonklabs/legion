@@ -34,7 +34,8 @@ import (
 // and those set replaces). The database is a copy of template's files, or of template1's where
 // template is "", Postgres's own default. The name is prefix, an underscore and eight random bytes
 // in hex (NewDatabaseName): it is random because every test of every package sharing one server
-// takes a name there.
+// takes a name there. Each statement quotes the name, as the URL names it: Postgres folds a bare
+// name to lowercase, so a prefix with a capital would make a database the URL and the drop miss.
 //
 // The create and alter use one direct connection; the drop in cleanup opens another (Drop).
 // Both close after use, so neither can keep a temporary admin database or login open.
@@ -76,7 +77,7 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 	defer conn.release()
 	// A copy of the source's files: created the default way, through the write-ahead log, an empty
 	// database costs 4.4 MB of log (docs/testing.md, "A database a Go test creates").
-	adminExec(t, conn.Conn, server.Host, "create database "+name+from+" strategy file_copy")
+	adminExec(t, conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy file_copy")
 	t.Cleanup(func() {
 		ctx, cancel := DropContext(t)
 		defer cancel()
@@ -115,7 +116,7 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 func Drop(ctx context.Context, conn *pgx.Conn, name string) error {
 	const terminate = "select pg_terminate_backend(pid) from pg_stat_activity" +
 		" where datname = $1 and backend_type = 'client backend' and pid <> pg_backend_pid()"
-	statement := "drop database if exists " + pgx.Identifier{name}.Sanitize()
+	statement := dropStatement(name)
 	// refused is the last drop Postgres answered with objectInUse, backends what the read after it
 	// found still in the database, and attempts the attempts begun: what Drop's error names once
 	// ctx ends.
@@ -157,6 +158,12 @@ func Drop(ctx context.Context, conn *pgx.Conn, name string) error {
 		case <-pause.C:
 		}
 	}
+}
+
+// dropStatement is the statement Drop drops name with. A test finds Drop's backend by this text
+// in pg_stat_activity, so it takes the text from here rather than keeping a copy.
+func dropStatement(name string) string {
+	return "drop database if exists " + pgx.Identifier{name}.Sanitize()
 }
 
 // objectInUse is Postgres's SQLSTATE 55006 (object_in_use), which a plain drop answers when a
@@ -223,8 +230,11 @@ func DropContext(t testing.TB) (context.Context, context.CancelFunc) {
 // there, and it goes with the database: no setting of the server changes. A clone does not copy
 // its template's settings, so every database takes it when it is made, a template included, so a
 // migration runs as production's does too (docs/testing.md, "A database a Go test creates").
+//
+// name is the database's name as Postgres holds it: the statement quotes it, so a capital in it
+// names that database rather than its lowercase form.
 func WithoutJIT(name string) string {
-	return "alter database " + name + " set jit = off"
+	return "alter database " + pgx.Identifier{name}.Sanitize() + " set jit = off"
 }
 
 // NewDatabaseName is prefix, an underscore and eight random bytes in hex: the name of a database a
