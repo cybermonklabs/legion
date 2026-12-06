@@ -215,13 +215,19 @@ function runLocalUndo(view: EditorView, action: UndoAction): boolean {
 
 /** What a key asks of an editable view: Undo for Mod-z, and Redo for Mod-y and for Mod-Shift-z,
  *  whose key reads `Z`, or `z` with Caps Lock on. Alt, Mod-Shift-y and a key during a
- *  composition ask for neither. */
+ *  composition ask for neither. Any other one-character key but a space, such as `я` or `н` on a
+ *  Cyrillic layout, is read by its key code, `z` for 90 and `y` for 89, as prosemirror-keymap
+ *  reads it, so that no keymap's Undo or Redo takes it first. */
 function undoKeyAction(view: EditorView, event: KeyboardEvent): UndoAction | null {
   if (view.isDestroyed || !view.editable || event.isComposing || view.composing || event.altKey)
     return null;
-  const mod = hasMod(event);
-  const key = event.key.toLowerCase();
-  if (!mod || (key !== "z" && key !== "y") || (key === "y" && event.shiftKey)) return null;
+  if (!hasMod(event)) return null;
+  let key = event.key.toLowerCase();
+  if (key !== "z" && key !== "y" && event.key.length === 1 && event.key !== " ") {
+    if (event.keyCode === 90) key = "z";
+    else if (event.keyCode === 89) key = "y";
+  }
+  if ((key !== "z" && key !== "y") || (key === "y" && event.shiftKey)) return null;
   return event.shiftKey || key === "y" ? "redo" : "undo";
 }
 

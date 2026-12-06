@@ -25,12 +25,40 @@ const KEYS = {
   Enter: { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: false },
 } as const;
 
+/**
+ * Offers a keydown of `key`, with the modifiers and key code `held` gives, to `view` as
+ * ProseMirror's own keydown listener does: to every `handleDOMEvents` keydown handler, shared or
+ * local undo's among them, and where none takes it or prevents it and the view is editable, to
+ * every plugin's `handleKeyDown` in order. A key a keymap takes is prevented. happy-dom does not
+ * deliver a synthetic keydown to that listener, so the harness makes the calls itself. True where
+ * a handler or a keymap took the key.
+ */
+export function press(view: EditorView, key: string, held: KeyboardEventInit): boolean {
+  const event = new window.KeyboardEvent("keydown", {
+    bubbles: true,
+    cancelable: true,
+    key,
+    ...held,
+  });
+  if (
+    view.someProp(
+      "handleDOMEvents",
+      (handlers) => handlers.keydown?.(view, event) || event.defaultPrevented
+    )
+  )
+    return true;
+  if (!view.editable) return false;
+  const taken = view.someProp("handleKeyDown", (handleKeyDown) => handleKeyDown(view, event));
+  if (taken) event.preventDefault();
+  return taken === true;
+}
+
 export interface MarksEditor {
   readonly handle: ProofEditorHandle;
   readonly view: EditorView;
   /** Presses Mod-z (undo), Mod-Shift-z or Mod-y (redo), or a bare Backspace or Enter, in the
-   *  editor, as a reader does: an editor with shared undo answers Undo and Redo through Yjs first
-   *  (`withSharedUndoKeys`), and one with local undo through ProseMirror history first
+   *  editor, as a reader does (`press`): an editor with shared undo answers Undo and Redo through
+   *  Yjs first (`withSharedUndoKeys`), and one with local undo through ProseMirror history first
    *  (`withLocalUndoKeys`). */
   press(chord: keyof typeof KEYS): void;
   depths(): { history: number; yjs: number };
@@ -73,21 +101,8 @@ export async function withMarksEditor(
         }),
         handle,
         press: (chord) => {
-          const event = new window.KeyboardEvent("keydown", {
-            bubbles: true,
-            cancelable: true,
-            ...KEYS[chord],
-          }) as unknown as KeyboardEvent;
-          // What ProseMirror's own keydown listener does with the event: offer it to every
-          // `handleDOMEvents` keydown handler, shared undo's among them, and where none takes it,
-          // to every plugin's handleKeyDown in order. happy-dom does not deliver a synthetic
-          // keydown to that listener, so the harness makes the calls itself.
-          const taken = view.someProp(
-            "handleDOMEvents",
-            (handlers) => handlers.keydown?.(view, event) || event.defaultPrevented
-          );
-          if (taken) return;
-          view.someProp("handleKeyDown", (handleKeyDown) => handleKeyDown(view, event));
+          const { key, ...held } = KEYS[chord];
+          press(view, key, held);
         },
         view,
         ydoc,

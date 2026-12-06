@@ -4969,13 +4969,18 @@ test("Mod+Z in a row's editor takes back that row's edit and none an earlier row
   }
 });
 
-// Once the row's editor has none of its own history left to undo, Milkdown's history declines
-// Mod+Z, and ProseMirror offers the key to the collaboration's keymap (`@milkdown/plugin-collab`),
-// whose Undo is y-prosemirror's. Such an Undo comes back from the room as the collaboration's
-// change, which the hold lets through, so a manager there that recorded the editor's own Undo in
-// row A as a step would put the edit the reader undid back into row A's block while row B holds
-// the editor. The editor's own history is the whole of its Undo and Redo (`ROW_EDITOR_UNDO`):
-// neither Mod+Z, nor Mod+Shift+Z or Mod+Y once row B's own edit is redone, changes the document.
+// What this row guards against is an Undo or Redo key that goes on to a keymap once the row's
+// editor has none of its own history left. The collaboration's keymap (`@milkdown/plugin-collab`)
+// undoes through y-prosemirror, whose Undo comes back from the room as the collaboration's change,
+// which the hold lets through, so a manager there that recorded the editor's own Undo in row A as
+// a step would put the edit the reader undid back into row A's block while row B holds the editor.
+// And `prosemirror-keymap` reads a Mod+Shift+Z whose key is "z", as a browser reports it with Caps
+// Lock on, again as Mod+Z once Redo declines it, so its Undo would take row B's redone edit back.
+// Two guards close it (`ROW_EDITOR_UNDO`): the editor answers each Undo and Redo key with its own
+// history before any keymap sees it, even with nothing left to undo or redo
+// (`@legion/proof-editor`'s `withLocalUndoKeys`), and y-prosemirror's manager records nothing
+// (`connectWithLocalUndo`). So neither Mod+Z, nor any Redo key once row B's own edit is redone,
+// changes the document or the room's.
 // The row takes the editor as the page constructs it (`beforeBuild`), so its hold is on before
 // the collaboration's plugins are made, and nothing changes the editor's plugins after them:
 // y-prosemirror's manager stops recording once its plugin's view is made again. The reader undoes
@@ -5019,10 +5024,12 @@ test("Mod+Z, Mod+Shift+Z and Mod+Y in a row's editor whose own history is spent 
   // (`prosemirror-keymap`).
   const mod = MAC_PLATFORM.test(navigator.platform) ? "metaKey" : "ctrlKey";
   // Each Redo key as a browser reports it: Shift+Z as key "Z" with key code 90, through which
-  // `prosemirror-keymap` finds `Mod-Shift-z`.
+  // `prosemirror-keymap` finds `Mod-Shift-z`, and, with Caps Lock on, as key "z", which it finds by
+  // that name.
   const redoKeys = [
     ["Mod+Shift+Z", "Z", { keyCode: 90, shiftKey: true }],
     ["Mod+Y", "y", { keyCode: 89 }],
+    ["Mod+Shift+Z read as key z", "z", { keyCode: 90, shiftKey: true }],
   ] as const;
   try {
     await held.promise;
@@ -5041,6 +5048,7 @@ test("Mod+Z, Mod+Shift+Z and Mod+Y in a row's editor whose own history is spent 
       typeInRow();
       const rowB = withWords(before, "r1", "XA statement of the spec.");
       expect(blocksOf(view), "row B's edit did not go in").toEqual(rowB);
+      const typed = roomDocument.toString();
       pressIn(view.dom, "z", { [mod]: true });
       expect(blocksOf(view), "Mod+Z in row B did not take back row B's edit").toEqual(before);
       const spent = roomDocument.toString();
@@ -5057,7 +5065,10 @@ test("Mod+Z, Mod+Shift+Z and Mod+Y in a row's editor whose own history is spent 
       const [, redoKey, redoHeld] = redoKeys[0];
       pressIn(view.dom, redoKey, { [mod]: true, ...redoHeld });
       expect(blocksOf(view), "Mod+Shift+Z in row B did not redo row B's edit").toEqual(rowB);
-      const redone = roomDocument.toString();
+      expect(
+        roomDocument.toString(),
+        "Mod+Shift+Z in row B left the room's document unlike row B's"
+      ).toBe(typed);
       for (const [name, key, keyHeld] of redoKeys) {
         pressIn(view.dom, key, { [mod]: true, ...keyHeld });
         expect(blocksOf(view), `${name} with nothing left to redo changed the document`).toEqual(
@@ -5066,86 +5077,10 @@ test("Mod+Z, Mod+Shift+Z and Mod+Y in a row's editor whose own history is spent 
         expect(
           roomDocument.toString(),
           `${name} with nothing left to redo changed the room's`
-        ).toBe(redone);
+        ).toBe(typed);
       }
     } finally {
       realClock();
-    }
-  } finally {
-    await handle.destroy();
-    root.remove();
-  }
-});
-
-// With Caps Lock on, a browser reports Mod+Shift+Z as key "z" with Shift held, as Playwright
-// sends it. Where Redo declines such a key, `prosemirror-keymap` looks it up again without Shift,
-// as Mod+Z, whose Undo would take row B's redone edit back, and the next press would redo it.
-// The row's editor answers each Undo and Redo key itself (`@legion/proof-editor`'s
-// `withLocalUndoKeys`): after X in row A and Y in row B, and Mod+Z twice, the first such press
-// brings Y back and the three after it change nothing, in the editor or in the room.
-test("Mod+Shift+Z read as key z in a row's editor redoes the row's edit once and never takes it back", async () => {
-  const room = liveRoom();
-  // The document as the room holds it.
-  const roomDocument = room.server.getXmlFragment("prosemirror");
-  roomDocument.insert(0, liveBlocks().map(roomBlock));
-  const root = document.createElement("div");
-  document.body.append(root);
-  // The block of the row being edited: row A's, then row B's.
-  let rowBlock = "r0";
-  const parts = nodeCaret.loadEditsHold();
-  await parts;
-  const held = Promise.withResolvers<void>();
-  const handle = await createEditor(root, {
-    awareness: null,
-    beforeBuild: (view) => {
-      nodeCaret.holdEditsToBlock(view, () => rowBlock, parts, held.resolve);
-    },
-    blockSchema: compiledBlockSchema,
-    onAskBlockHosts: () => {},
-    undo: ROW_EDITOR_UNDO,
-    user: { color: "#f59e0b", name: "alice" },
-    watchPicture: () => () => {},
-    ydoc: room.browser,
-  });
-  const { view } = handle;
-  // The row's caret put at the start of its block, and `letter` typed there.
-  const typeInRow = (letter: string) => {
-    let at = -1;
-    view.state.doc.descendants((node, position) => {
-      if (node.attrs.blockId === rowBlock) at = position + 1;
-      return at < 0;
-    });
-    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
-    typeInEditor(view, letter);
-  };
-  // `Mod-z` is the key of the platform the editor's keymap read as it loaded
-  // (`prosemirror-keymap`).
-  const mod = MAC_PLATFORM.test(navigator.platform) ? "metaKey" : "ctrlKey";
-  try {
-    await held.promise;
-    const before = blocksOf(view);
-    expect(before, "the editor did not draw the document").toHaveLength(3);
-    typeInRow("X");
-    const rowA = withWords(before, "r0", "XThe words above the statement.");
-    expect(blocksOf(view), "row A's edit did not go in").toEqual(rowA);
-    rowBlock = "r1";
-    typeInRow("Y");
-    const rowB = withWords(rowA, "r1", "YA statement of the spec.");
-    expect(blocksOf(view), "row B's edit did not go in").toEqual(rowB);
-    const typed = roomDocument.toString();
-
-    pressIn(view.dom, "z", { [mod]: true });
-    expect(blocksOf(view), "Mod+Z in row B did not take back row B's edit alone").toEqual(rowA);
-    pressIn(view.dom, "z", { [mod]: true });
-    expect(blocksOf(view), "Mod+Z in row B took back row A's edit").toEqual(rowA);
-
-    for (const press of [1, 2, 3, 4]) {
-      pressIn(view.dom, "z", { [mod]: true, keyCode: 90, shiftKey: true });
-      expect(blocksOf(view), `Mod+Shift+Z read as key z, press ${press}, in row B`).toEqual(rowB);
-      expect(
-        roomDocument.toString(),
-        `Mod+Shift+Z read as key z, press ${press}, left the room's document unlike row B's`
-      ).toBe(typed);
     }
   } finally {
     await handle.destroy();

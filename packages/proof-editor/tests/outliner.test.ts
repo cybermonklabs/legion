@@ -26,7 +26,7 @@ import { endOfTask } from "../src/progressive-build";
 import { dispatchAsOwnUndoStep, EditorUndoManager } from "../src/shared-undo";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
-import { withMarksEditor } from "./marks-editor";
+import { press, withMarksEditor } from "./marks-editor";
 import { paragraphs } from "./progressive-build-fixture";
 
 function paragraph(doc: Node, text: string): { node: Node; pos: number } {
@@ -56,21 +56,6 @@ function select(view: EditorView, text: string, last = text): void {
     )
   );
   view.focus();
-}
-
-/** Offer a key to the DOM handlers, then the keymaps, as ProseMirror's listener does. */
-function press(view: EditorView, key: string, held: KeyboardEventInit): boolean {
-  const event = new window.KeyboardEvent("keydown", {
-    bubbles: true,
-    cancelable: true,
-    key,
-    ...held,
-  });
-  if (view.someProp("handleDOMEvents", (handlers) => handlers.keydown?.(view, event))) return true;
-  if (!view.editable) return false;
-  const handled = view.someProp("handleKeyDown", (handler) => handler(view, event)) === true;
-  if (handled) event.preventDefault();
-  return handled;
 }
 
 test("a reversed selection moves every touched paragraph and heading and keeps its offsets and IDs", async () => {

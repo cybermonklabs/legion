@@ -17,8 +17,10 @@ import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
  * `holdEditsToBlock`). The editor's own Undo is such a transaction, so in one row it takes back no
  * edit an earlier row made in that row's block. A shared Undo comes back from the room as the
  * collaboration's change, which the hold lets through, so once the editor's own history has
- * nothing left to undo or redo, Undo and Redo change nothing rather than go on to the room's
- * (`@legion/proof-editor`'s `connectWithLocalUndo`).
+ * nothing left to undo or redo, Undo and Redo change nothing rather than go on to the room's: the
+ * editor answers each Undo and Redo key with its own history before any keymap sees it, even with
+ * nothing to do (`@legion/proof-editor`'s `withLocalUndoKeys`), and the room's Undo records
+ * nothing (`connectWithLocalUndo`).
  */
 export const ROW_EDITOR_UNDO = "local";
 
