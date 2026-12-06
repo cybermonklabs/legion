@@ -5,6 +5,8 @@
  * so the checkbox, the Snooze control and the grouping that counts twins cannot disagree.
  */
 
+import { cutText } from "@legion/contracts/text-cut";
+
 import type { Ask, InboxRow } from "../../api/types";
 
 /** An ask as a surface may be handed one: the ask itself, and - only on an Inbox row, which is
@@ -104,7 +106,7 @@ export function controlName(
   const words = question.replace(/\s+/g, " ").trim();
   const short =
     words.length > CONTROL_NAME_QUESTION_CHARS
-      ? `${words.slice(0, CONTROL_NAME_QUESTION_CHARS).trimEnd()}…`
+      ? `${cutText(words, CONTROL_NAME_QUESTION_CHARS).trimEnd()}…`
       : words;
   return `${which}: ${short}`;
 }
