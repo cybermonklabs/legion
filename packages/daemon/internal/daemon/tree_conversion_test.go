@@ -296,6 +296,7 @@ func TestTheFirstBootFencesEachRowTheReleaseBeforeQueued(t *testing.T) {
 		record.PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: "CAPTURE-209 (todo) is open"},
 		record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing, Count: 1,
 			Prompt: "Say what the round missed."},
+		record.CapPrompt{Role: claim.RoleImplementer, Claim: "legion-capture-capture-208-implementer", Body: "Agree on the findings of the capped round."},
 		record.UpdateAsk{Role: claim.RoleImplementer, Round: "round-1", Text: "Commit and push, then stop."},
 		record.MergeForwardMessage{Step: record.MergeForwardAsk, Role: claim.RoleImplementer, Head: "abc123", Base: "main", Phase: phase.Merging,
 			PullRequest: 42, Why: record.ConflictMergeNext},

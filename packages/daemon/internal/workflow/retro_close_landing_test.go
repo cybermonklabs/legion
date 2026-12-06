@@ -13,9 +13,10 @@ import (
 )
 
 // A close the daemon queued (record.PendingClose) lands when Dispatch shows the issue done
-// (closeLanded), whatever phase the issue stands in by then, and the issue may stand in its retro
-// with the retro's agent at work. The close decides what it owes the retro of its run on the issue
-// as it stands in that phase, before it writes phase done (retroAtClose), so the running retro keeps
+// (closeLanded), whatever phase the issue stands in by then, and an issue of a run of today's line
+// (runTodaysLineTo), whose sign-off moves it into retro, may stand in its retro with the retro's
+// agent at work. The close decides what it owes the retro of its run on the issue as it stands in
+// that phase, before it writes phase done (retroAtClose), so the running retro keeps
 // its turn as at a person's done (c13 of TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro):
 // the retro's agent is spared and no IssueSuspend takes its pod, the run's record opens the retro
 // after the close on the running retro, with the implementer's retro entry and a bound 24 hours
@@ -30,7 +31,7 @@ func TestADaemonsCloseThatLandsDuringARunningRetroKeepsIt(t *testing.T) {
 			t.Parallel()
 			r := newRetroRig(t)
 			r.root(t, phase.Admitted)
-			r.runTo(t, "LEGION-208", phase.Retro)
+			r.runTodaysLineTo(t, "LEGION-208", phase.Retro)
 			deliverRetro(t, r.pool, "LEGION-208", 1)
 			started := retroStartedAt(t, r.pool, "LEGION-208")
 			onStored(t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {

@@ -155,11 +155,14 @@ func (r *retroLineRig) walkBesideTheMerge(issue string, rating record.PlanRating
 // newRetroLineRig is the store the release before the retro beside the merge leaves
 // (storeBefore retroLineMigration), seeded with a, b and c (seedInFlight, seedDefaultRun) and the
 // start of b's retro (queueRetroStart), migrated to the branch's schema, with the daemon booted on
-// it at the real Dispatch of this package's tests, and each issue's recorded claims resumed in
-// their sessions.
+// it at the real Dispatch of this package's tests, whose events reach the daemon on the broker they
+// share, as newInFlightRig's do: a status write waits for them, and the close on the checks a merge
+// queues lands on Dispatch's done (stepRecordsRig's merge). Each issue's recorded claims are resumed
+// in their sessions.
 func newRetroLineRig(t *testing.T) *retroLineRig {
 	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
+	natsURL := workflowNATS(t)
+	proof := newLiveProofOn(t, natsURL)
 	st, dsn := storeBefore(t, retroLineMigration)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "RL" + randomSuffix(t)[:6]
@@ -173,7 +176,7 @@ func newRetroLineRig(t *testing.T) *retroLineRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &retroLineRig{inFlightRig: &inFlightRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: startScratchDispatchOn(t, scratchDispatchOptions{}),
+	r := &retroLineRig{inFlightRig: &inFlightRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}),
 		github: newStepRecordsGitHub(t), claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}}, specs: map[string]string{}}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)

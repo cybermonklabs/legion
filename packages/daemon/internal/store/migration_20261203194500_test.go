@@ -43,13 +43,18 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 			// gate_seed after gated_steps_publish.
 			const kinds = `select kind from outbox_kinds order by kind collate "C"`
 			mainKinds := rowsAsText(t, st, kinds)
-			if err := queueRowOfKind(st, "retention_end"); !refusedForItsKind(err) {
-				t.Fatalf("queue retention_end before the insert: %v, want a foreign-key refusal", err)
+			// The head adds two kinds to that baseline: this release's retention_end, and main's
+			// cap_prompt (20261204085751), which #6689 brought to main above every version the
+			// baseline holds. The foreign key refuses a row of either before the migrate.
+			for _, kind := range []string{"retention_end", "cap_prompt"} {
+				if err := queueRowOfKind(st, kind); !refusedForItsKind(err) {
+					t.Fatalf("queue %s before the insert: %v, want a foreign-key refusal", kind, err)
+				}
 			}
 			if _, err := st.Migrate(ctx); err != nil {
 				t.Fatalf("migrate to the release that adds retention_end: %v", err)
 			}
-			want := append(slices.Clone(mainKinds), "retention_end")
+			want := append(slices.Clone(mainKinds), "retention_end", "cap_prompt")
 			slices.Sort(want)
 			if got := rowsAsText(t, st, kinds); !slices.Equal(got, want) {
 				t.Fatalf("admitted kinds after migrate = %v, want %v", got, want)
@@ -61,14 +66,18 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 			}
 			conn := openWayBackConn(t, st)
 			// A rollback runs the ways back newest first: this release's gate run, then main's
-			// release of the cyber-policy holds and main's two above the task migrations, which
-			// stand above every version this test rolls back. Each main build this test rolls back
-			// to lacks 20261204000400_tree_run, so it is older than #6964's
-			// 20261205174728_release_cyber_policy_holds too, and the rollback runs that way back.
+			// release of the cyber-policy holds, main's cap prompt and main's two above the task
+			// migrations, which stand above every version this test rolls back. Each main build this
+			// test rolls back to lacks 20261204000400_tree_run, so it is older than #6964's
+			// 20261205174728_release_cyber_policy_holds and #6689's 20261204085751_cap_prompt too,
+			// which shipped after it, and the rollback runs both ways back.
 			if _, err := conn.run(t, wayBackOf(t, gateRunVersion, gateRunRelease), ""); err != nil {
 				t.Fatalf("way back of %d: %v", gateRunVersion, err)
 			}
 			runTheReleaseHoldsWayBack(t, conn)
+			if _, err := conn.run(t, wayBackOf(t, capPromptVersion, capPromptRelease), ""); err != nil {
+				t.Fatalf("way back of %d: %v", capPromptVersion, err)
+			}
 			runTheStackedMergeSnapshotsWayBack(t, conn)
 			if _, err := conn.run(t, wayBackOf(t, treeRunVersion, treeRunRelease), ""); err != nil {
 				t.Fatalf("way back of %d: %v", treeRunVersion, err)

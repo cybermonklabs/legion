@@ -165,8 +165,10 @@ type treeEffect struct {
 // treeEffects is an effect of each outbox kind the release before runs, in this release's shape,
 // acting on w, a root at work whose architect is its one claim, at run generation, whose document
 // is artifact, in project. A kind the release before runs on its migrated database that has no
-// effect in this map fails the proof.
-func treeEffects(t *testing.T, project, w string, architect claim.Token, artifact string, generation uint64) map[string]treeEffect {
+// effect in this map fails the proof. The review round cap's prompt goes to a claim of w that is no
+// architect's (record.CapPrompt): implementer, the claim of w's implementer, which w never had, as
+// the hook prompt and the update ask go to that role.
+func treeEffects(t *testing.T, project, w string, architect, implementer claim.Token, artifact string, generation uint64) map[string]treeEffect {
 	t.Helper()
 	now := time.Now().UTC()
 	option := record.OrdinaryStatusWrite("done", "in_progress", "")
@@ -192,6 +194,7 @@ func treeEffects(t *testing.T, project, w string, architect claim.Token, artifac
 		string(record.OutboxKindCheckBound):         {w, record.CheckBound{}},
 		string(record.OutboxKindRoleMessage):        {w, record.RoleMessage{Role: string(architect), Body: body}},
 		string(record.OutboxKindHookPrompt):         {w, record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing, Count: 1, Prompt: body}},
+		string(record.OutboxKindCapPrompt):          {w, record.CapPrompt{Role: claim.RoleImplementer, Claim: implementer, Body: body}},
 		string(record.OutboxKindUpdateAsk):          {w, record.UpdateAsk{Role: claim.RoleImplementer, Round: "round-1", Text: body}},
 		string(record.OutboxKindIssueBundle):        {w, record.IssueWorkspaceCheck{Tree: w, TreeGeneration: generation, Role: claim.RoleArchitect}},
 		string(record.OutboxKindIssueRelease):       {w, record.IssueRelease{Tree: w, TreeGeneration: generation}},
@@ -709,7 +712,8 @@ func TestTheTreeRollbackLive(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("raise the count of returns of %s: %v", w, err)
 		}
-		effects := treeEffects(t, world.Project, w, r.world.token(t, w, claim.RoleArchitect), dispatchPrimaryArtifact(t, world.DispatchURL, w), generation)
+		effects := treeEffects(t, world.Project, w, r.world.token(t, w, claim.RoleArchitect), r.world.token(t, w, claim.RoleImplementer),
+			dispatchPrimaryArtifact(t, world.DispatchURL, w), generation)
 		var moved uint64
 		if err := r.pool.QueryRow(t.Context(), `select generation from issues where key = $1`, a2).Scan(&moved); err != nil {
 			t.Fatalf("read the run of %s: %v", a2, err)
