@@ -650,9 +650,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
 /** A restart retries missing command replies, never the command itself. Stored replies win. */
 export async function recoverCommandReplies(
-  options: Pick<UserTurnRouterOptions, "state" | "dispatch" | "sessionId" | "warn">,
-  refusal?: string,
-  actorId = options.sessionId(),
+  options: Pick<UserTurnRouterOptions, "state" | "dispatch" | "warn">,
+  refusal: string | undefined,
+  actorId: string,
 ): Promise<void> {
   for (const [key, status] of options.state.unansweredCommands()) {
     const parsed = parseAttemptKey(key)

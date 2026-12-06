@@ -41,14 +41,11 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import type { Subprocess } from "bun"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
+import { admissionHookCommand } from "../src/codex/codex-admission"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
 import type { CodexInboxItem } from "../src/codex/codex-inbox"
-import {
-  admissionHookCommand,
-  dispatchPrompt,
-  hookContextEntry,
-} from "../src/codex/codex-message-id"
+import { dispatchPrompt, hookContextEntry } from "../src/codex/codex-message-id"
 import { callingThread, waitForResumedSession } from "../src/codex/codex-server"
 import {
   codexHome,
@@ -1359,6 +1356,152 @@ for (const capability of ["missing", "disabled", "untrusted", "unknown"] as cons
     })
   }
 }
+
+// A redelivered frame of a Send Codex already wrote, whose write receipt never reached Dispatch,
+// is no new turn. The admission gate must not tell the person it did not reach the agent when the
+// hook is no longer trusted: the frame's recovery posts the write it holds instead.
+for (const evidence of ["recorded write", "transcript row"] as const) {
+  test(`a redelivered Codex frame of a written Send (${evidence}) is not refused for its unavailable hook, and its write is posted`, async () => {
+    const file = userTurnStateFile(directory, `written-unavailable-${evidence}`)
+    const state = userTurnState(file, await readUserTurnState(file))
+    const key = `${MESSAGE}#1`
+    await state.handle(key)
+    if (evidence === "recorded write") {
+      await expect(
+        state.settleNativeWrite(key, async () => {
+          throw new Error("the first receipt was lost")
+        }),
+      ).rejects.toThrow("the first receipt was lost")
+    }
+    const requests: string[] = []
+    const replies: { body?: string; error?: string }[] = []
+    const stored = {
+      body: "stored words",
+      delivery: "steer",
+      message_id: MESSAGE,
+      write_receipt: "pending",
+    }
+    const router = createCodexUserTurnRouter({
+      sessionId: () => "s1",
+      state,
+      nativeAdmission: { ready: () => false, held: () => false },
+      wasWritten: (id) => evidence === "transcript row" && id === MESSAGE,
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async () => {
+            requests.push("accept")
+            throw new Error("a reserved attempt takes no fresh accept")
+          },
+          recoverMessageDelivery: async () => {
+            requests.push("recover")
+            return stored
+          },
+          confirmMessageDeliveryWritten: async () => {
+            requests.push("written")
+            return { ...stored, write_receipt: "written" }
+          },
+        }) as unknown as DispatchClient,
+      reply: async (_delivery, result) => {
+        replies.push(result)
+      },
+      deliver: async () => {
+        throw new Error("a written Send was queued again")
+      },
+      expect: () => {
+        throw new Error("a written Send expects no native row")
+      },
+      ask: async () => {
+        throw new Error("a plain Send has no side question")
+      },
+      warn: () => undefined,
+    })
+    const prepared = await router.prepare(
+      frame("steer", "frame"),
+      () => undefined,
+      () => undefined,
+    )
+    await prepared?.handoff()
+    expect(replies).toEqual([])
+    expect(requests).toEqual(["recover", "written"])
+    expect(state.receiptAttempts()).toEqual([])
+  })
+}
+
+// The admission gate refuses a fresh Send before any accept. While its refusal is on its way, a
+// recovery pass, in this process or after a restart, must find nothing to recover: a reservation
+// would let it accept the Send as a turn while the person is told it did not reach the agent.
+test("a Codex Send refused for its hook holds no reservation, and a recovery during its refusal asks Dispatch nothing", async () => {
+  const file = userTurnStateFile(directory, "refusal-unreserved")
+  const state = userTurnState(file, await readUserTurnState(file))
+  const key = `${MESSAGE}#1`
+  const requests: string[] = []
+  const replies: { body?: string; error?: string }[] = []
+  const posting = Promise.withResolvers<void>()
+  const posted = Promise.withResolvers<void>()
+  const options = {
+    sessionId: () => "s1",
+    state,
+    nativeAdmission: { ready: () => false, held: () => false },
+    dispatch: async () =>
+      ({
+        // What Dispatch answers for an attempt no session accepted.
+        recoverMessageDelivery: async () => {
+          requests.push("recover")
+          throw new DispatchServiceError(
+            "RECOVER_NO_ACCEPTANCE",
+            409,
+            "this session has no acceptance of this attempt",
+          )
+        },
+        acceptMessageDelivery: async () => {
+          requests.push("accept")
+          return {
+            body: "stored words",
+            delivery: "steer",
+            message_id: MESSAGE,
+            write_receipt: "pending",
+          }
+        },
+      }) as unknown as DispatchClient,
+    reply: async (_delivery: DispatchDelivery, result: { body?: string; error?: string }) => {
+      replies.push(result)
+      // The frame's own refusal waits on its way; any other reply answers at once.
+      if (replies.length > 1) return
+      posting.resolve()
+      await posted.promise
+    },
+    deliver: async () => {
+      throw new Error("a refused Send was queued")
+    },
+    expect: () => {
+      throw new Error("a refused Send expects no native row")
+    },
+    ask: async () => {
+      throw new Error("not a BTW")
+    },
+    warn: () => undefined,
+  }
+  const router = createCodexUserTurnRouter(options)
+  const prepared = await router.prepare(
+    frame("steer", "words"),
+    () => undefined,
+    () => undefined,
+  )
+  const refusing = prepared?.handoff()
+  await posting.promise
+  expect(state.canRecover(key)).toBe(false)
+  await router.recover()
+  const restarted = userTurnState(file, await readUserTurnState(file))
+  expect(restarted.handled(key)).toBe(true)
+  await createCodexUserTurnRouter({ ...options, state: restarted }).recover()
+  expect(requests).toEqual([])
+  posted.resolve()
+  await refusing
+  expect(replies).toEqual([{ error: CODEX_ADMISSION_REFUSAL }])
+  await router.recover()
+  expect(requests).toEqual([])
+  expect(state.receiptAttempts()).toEqual([])
+})
 
 test("only Dispatch's own final refusal ends a Codex receipt recovery", async () => {
   const file = userTurnStateFile(directory, "recovery-refused")

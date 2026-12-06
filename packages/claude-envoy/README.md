@@ -390,8 +390,10 @@ Neither is an ephemeral session (`codex exec --ephemeral`), which no message cou
   After updating the plugin, enable and trust its new `UserPromptSubmit` hook in `/hooks`, then
   resend any refused Send.
   The same refusal settles older accepted-but-unwritten reservations while the host lives.
+  A Send the host already wrote is not refused: recovery posts its write receipt instead.
   A false capability verdict is cached for the actual host start and configuration fingerprint,
-  and a hook/configuration/trust change invalidates it.
+  and a hook/configuration/trust change invalidates it; a failed lookup is asked again at the
+  next check.
 - A BTW is answered by a separate `codex app-server` that forks the session's conversation
   ephemerally with plugins and hooks off, a read-only sandbox and no approvals
   (`src/codex/codex-cli.ts`); the session's own conversation is left as it was.

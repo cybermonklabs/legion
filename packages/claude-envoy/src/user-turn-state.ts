@@ -57,10 +57,7 @@ export const UserTurnStateSchema = z.object({
   rows: z.array(DeliveredRowSchema).default([]),
   interrupted: z.array(z.string()).optional(),
   receipt_states: z.array(z.tuple([z.string(), ReceiptLifecycleSchema])).optional(),
-  receipts: z.array(z.string()).optional(),
   host_queued: z.array(z.string()).optional(),
-  confirmed_receipts: z.array(z.string()).optional(),
-  native_writes: z.array(z.string()).optional(),
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
@@ -94,6 +91,9 @@ export interface UserTurnState {
    * the disk must not be spent.
    */
   handle(key: string): Promise<void>
+  /** Records the attempt `key` as handled, as `handle` does, and holds no reservation of it: an
+   *  attempt this session refuses before any accept, which no recovery may accept. */
+  handleWithoutReservation(key: string): Promise<void>
   /** The Dispatch-confirmed command this attempt names, if any. */
   command(key: string): CommandReceipt | undefined
   /** Records a confirmed command before the channel releases the next accept. */
@@ -113,7 +113,15 @@ export interface UserTurnState {
    *  A reservation stays until a native write, a stored reply or Dispatch's own answer settles
    *  it: the bound on this file's other lists never drops one. */
   receiptAttempts(): readonly string[]
+  /** Records that Dispatch holds the outcome of the reservation `key` names, which leaves nothing
+   *  to recover. An attempt that holds no reservation is left as it is. */
   confirmReceipt(key: string): Promise<void>
+  /** Records that Dispatch holds the reply refusing the attempt `key` names, which this session
+   *  refused before any accept and holds no reservation of: no frame of it acts on it again. */
+  confirmRefusal(key: string): Promise<void>
+  /** Whether Dispatch holds the outcome of the attempt `key` names (`confirmReceipt`,
+   *  `confirmRefusal`). */
+  receiptConfirmed(key: string): boolean
   /** Positive native evidence, retained independently of the bounded row history. */
   nativeWritten(key: string): boolean
   /** Persists a native write before confirming it, sharing an in-flight or successful receipt. */
@@ -134,13 +142,7 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     ]),
   )
   const recoveryKeys = new Set(restored.commands.map(([key]) => key))
-  // Read the earlier three-list representation, but write only the lifecycle list below.
-  const receipts = new Map<string, ReceiptLifecycle>(
-    (restored.receipts ?? []).map((key) => [key, "reserved"]),
-  )
-  for (const key of restored.native_writes ?? []) receipts.set(key, "written")
-  for (const key of restored.confirmed_receipts ?? []) receipts.set(key, "confirmed")
-  for (const [key, status] of restored.receipt_states ?? []) receipts.set(key, status)
+  const receipts = new Map<string, ReceiptLifecycle>(restored.receipt_states ?? [])
   const hostQueued = new Set(restored.host_queued ?? [])
   const confirmingNative = new Map<string, Promise<void>>()
   const refusing = new Map<string, Promise<boolean>>()
@@ -188,14 +190,16 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     return run
   }
   const write = (): Promise<void> => afterWrites(() => writeAtomicStateFile(file, snapshot()))
-  const confirmReceipt = async (key: string): Promise<void> => {
+  const confirm = async (key: string, unreserved: boolean): Promise<void> => {
     const previous = receipts.get(key)
-    if (previous === undefined) return writing
+    if (previous === undefined && !unreserved) return writing
     receipts.set(key, "confirmed")
+    if (previous === undefined) pruneSettled(receipts, "confirmed")
     try {
       await write()
     } catch (error) {
-      receipts.set(key, previous)
+      if (previous === undefined) receipts.delete(key)
+      else receipts.set(key, previous)
       throw error
     }
   }
@@ -206,6 +210,10 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       rememberBounded(handled, key, HANDLED_ATTEMPTS_MAX)
       if (!receipts.has(key)) receipts.set(key, "reserved")
       pruneSettled(receipts, "confirmed")
+      return write()
+    },
+    handleWithoutReservation(key) {
+      rememberBounded(handled, key, HANDLED_ATTEMPTS_MAX)
       return write()
     },
     canRecover: (key) => receipts.has(key),
@@ -220,7 +228,9 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     },
     receiptAttempts: () =>
       [...receipts].filter(([, status]) => status !== "confirmed").map(([key]) => key),
-    confirmReceipt,
+    confirmReceipt: (key) => confirm(key, false),
+    confirmRefusal: (key) => confirm(key, true),
+    receiptConfirmed: (key) => receipts.get(key) === "confirmed",
     nativeWritten: (key) => receipts.get(key) === "written",
     settleNativeWrite(key, receipt) {
       const pending = confirmingNative.get(key)
@@ -231,7 +241,7 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
         // Write again after a failed persistence attempt, even when the evidence is in memory.
         await write()
         await receipt()
-        await confirmReceipt(key)
+        await confirm(key, false)
       })().finally(() => confirmingNative.delete(key))
       confirmingNative.set(key, confirmation)
       return confirmation

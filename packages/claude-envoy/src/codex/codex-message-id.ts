@@ -1,16 +1,7 @@
-import nativeHooks from "../../codex/hooks/hooks.json" with { type: "json" }
 import type { CodexTranscriptEvent } from "./codex-transcript"
 
 export const DISPATCH_MARKER = "[[dispatch-message:"
 const HOOK_CONTEXT = "[[dispatch-hook-context:v1]]"
-
-/** The manifest uses the literal native variable; hooks/list returns its expanded path. */
-export function admissionHookCommand(pluginRoot: string): string {
-  const command = nativeHooks.hooks.UserPromptSubmit[0]?.hooks[0]?.command
-  if (command === undefined) throw new Error("the shipped admission hook command is missing")
-  // biome-ignore lint/suspicious/noTemplateCurlyInString: the manifest's native expansion variable.
-  return command.replace("${PLUGIN_ROOT}", pluginRoot)
-}
 
 /** A stable Dispatch identity survives each fresh native `codex queue` client id. */
 export function dispatchPrompt(messageId: string, text: string): string {

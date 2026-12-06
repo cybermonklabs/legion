@@ -4,8 +4,10 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import shippedHooks from "../codex/hooks/hooks.json" with { type: "json" }
 import {
   admissionHeld,
+  admissionHookCommand,
   admissionHookReady,
   admissionHookResolved,
   claimAdmission,
@@ -19,7 +21,6 @@ import {
 import type { NativeConfigLayer } from "../src/codex/codex-cli"
 import { codexInboxDirectory, inboxContext, putInbox, takeInbox } from "../src/codex/codex-inbox"
 import {
-  admissionHookCommand,
   dispatchPrompt,
   hookContextEntry,
   hookMessageIds,
@@ -210,17 +211,7 @@ test("a declaration is not hook capability; native observation is bound to host 
   writeFileSync(config, "")
   process.env["CODEX_HOME"] = options.stateDirectory
   writeFileSync(join(plugin, "dist", "codex-admission-hook.js"), "hook")
-  writeFileSync(
-    join(plugin, "hooks", "hooks.json"),
-    JSON.stringify({
-      hooks: {
-        UserPromptSubmit: [
-          // biome-ignore lint/suspicious/noTemplateCurlyInString: Codex's literal native hook variable.
-          { hooks: [{ command: admissionHookCommand("${PLUGIN_ROOT}") }] },
-        ],
-      },
-    }),
-  )
+  writeFileSync(join(plugin, "hooks", "hooks.json"), JSON.stringify(shippedHooks))
   expect(admissionHookReady(options, host, cwd, plugin, process.env)).toBe(false)
   observeAdmissionHook(options, host, cwd, plugin)
   expect(admissionHookReady(options, host, cwd, plugin, process.env)).toBe(true)
@@ -403,7 +394,7 @@ test("an app server that cannot list hooks leaves the capability unknown", async
   ).rejects.toThrow("app server exited 1")
 })
 
-test("Codex caches a false or failed capability lookup until host, hook, trust or configuration changes", async () => {
+test("Codex caches a false capability lookup until host, hook, trust or configuration changes", async () => {
   const options = setup()
   const plugin = join(options.stateDirectory, "plugin")
   const cwd = join(options.stateDirectory, "work")
@@ -432,30 +423,49 @@ test("Codex caches a false or failed capability lookup until host, hook, trust o
   expect(hooks).toHaveBeenCalledTimes(4)
   expect(await ready(["codex", "--disable", "hooks"])).toBe(false)
   expect(hooks).toHaveBeenCalledTimes(5)
-  hooks.mockImplementation(async () => {
-    throw new Error("native loader unavailable")
-  })
-  writeFileSync(bundle, "another hook")
-  await expect(ready()).rejects.toThrow("native loader unavailable")
-  await expect(ready()).rejects.toThrow("native loader unavailable")
-  expect(hooks).toHaveBeenCalledTimes(6)
-  // A genuine hook execution proves capability even after that cached failed query.
-  writeFileSync(
-    manifest,
-    JSON.stringify({
-      hooks: {
-        UserPromptSubmit: [
-          {
-            // biome-ignore lint/suspicious/noTemplateCurlyInString: Codex's literal native hook variable.
-            hooks: [{ command: admissionHookCommand("${PLUGIN_ROOT}") }],
-          },
-        ],
-      },
-    }),
-  )
+  // A genuine hook execution proves capability even after that cached false answer.
+  writeFileSync(manifest, JSON.stringify(shippedHooks))
   observeAdmissionHook(options, host, cwd, plugin)
   expect(await ready()).toBe(true)
-  expect(hooks).toHaveBeenCalledTimes(6)
+  expect(hooks).toHaveBeenCalledTimes(5)
+})
+
+// One `codex app-server` that timed out must not refuse every later Send of the host's run.
+test("a failed capability lookup is not kept: a later check with nothing changed asks Codex again", async () => {
+  const options = setup()
+  const plugin = join(options.stateDirectory, "plugin")
+  const cwd = join(options.stateDirectory, "work")
+  mkdirSync(cwd)
+  const env = { ...process.env, CODEX_HOME: options.stateDirectory }
+  const resolved = {
+    key: "codex-envoy@native-proof:hooks/hooks.json:user_prompt_submit:0:0",
+    currentHash: "sha256:one",
+    eventName: "userPromptSubmit",
+    handlerType: "command",
+    command: admissionHookCommand(plugin),
+    async: false,
+    enabled: true,
+    trustStatus: "trusted",
+  }
+  let lookups = 0
+  const ready = () =>
+    nativeAdmissionReady(
+      options,
+      host,
+      cwd,
+      plugin,
+      env,
+      ["codex"],
+      async () => {
+        lookups++
+        if (lookups === 1) throw new Error("codex app-server timed out")
+        return [resolved]
+      },
+      async () => [],
+    )
+  await expect(ready()).rejects.toThrow("codex app-server timed out")
+  expect(await ready()).toBe(true)
+  expect(lookups).toBe(2)
 })
 
 test("Codex hook receipt framing survives prose changes and ignores equal unframed words", () => {

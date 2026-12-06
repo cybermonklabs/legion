@@ -13,6 +13,7 @@ body: |-
   Recovery treats Dispatch's no-acceptance answer as unresolved only while this process's accept of that attempt is open; otherwise it makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it, on Codex as on Claude Code; another accepted attempt stays final.
   A Codex refusal posted for a Send recovered after a restart, such as the one for an untrusted hook, now reaches Dispatch once; it was refused 400 and posted again on every heartbeat.
   When Dispatch answers that a reply or a host error already settled a Send, Claude Code and Codex still post a native write they hold, so a turn the agent has shows as written.
+  Codex no longer refuses a redelivered Send that it already wrote when its admission hook is unavailable; recovery posts the write receipt. A refused Send holds no reservation that a recovery pass could accept. A failed hook-readiness lookup is asked again at the next check instead of being kept for the host's life, and the hook is found among every UserPromptSubmit handler, not only the first.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226

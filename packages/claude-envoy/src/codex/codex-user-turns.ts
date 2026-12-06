@@ -88,11 +88,13 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       return `${CODEX_ADMISSION_REFUSAL} Capability check: ${messageFor(error)}`
     }
   }
+  /** Posts `reason` as the attempt's error reply, then records with `confirm`, where given, that
+   *  Dispatch holds the attempt's outcome, so no recovery pass and no frame of it acts on it again. */
   const refuse = async (
     delivery: DispatchDelivery,
     reason: string,
     check: () => void,
-    reserved = false,
+    confirm?: (key: string) => Promise<void>,
   ): Promise<void> => {
     check()
     try {
@@ -103,7 +105,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       warn(replyWarning(delivery.id, error))
     }
     check()
-    if (reserved) await state.confirmReceipt(handledAttemptKey(delivery.id, delivery.attempt))
+    if (confirm !== undefined) await confirm(handledAttemptKey(delivery.id, delivery.attempt))
   }
 
   const handoff = async (
@@ -124,7 +126,12 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
     const reason = await unavailable()
     check()
     if (reason !== undefined) {
-      await refuse(delivery, reason, check, accepted.receipt === "unwritten")
+      await refuse(
+        delivery,
+        reason,
+        check,
+        accepted.receipt === "unwritten" ? state.confirmReceipt : undefined,
+      )
       return
     }
     options.expect(
@@ -225,20 +232,23 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       await options.nativeReady?.()
       check()
       if (isUserTurnCandidate(rendered)) {
-        const key = handledAttemptKey(rendered.delivery.id, rendered.delivery.attempt)
-        if (state.handled(key) && state.canRecover(key) && !state.receiptAttempts().includes(key))
-          return { handoff: startHandoff }
-        const reason = await unavailable()
+        const { delivery } = rendered
+        const key = handledAttemptKey(delivery.id, delivery.attempt)
+        if (state.handled(key) && state.receiptConfirmed(key)) return { handoff: startHandoff }
+        // The admission gate is for a new turn. A Send the host already wrote goes on to the
+        // accept, whose recovery settles its receipt.
+        const written = state.nativeWritten(key) || options.wasWritten?.(delivery.id) === true
+        const reason = written ? undefined : await unavailable()
         check()
         if (reason !== undefined) {
-          const { delivery } = rendered
-          await state.handle(handledAttemptKey(delivery.id, delivery.attempt))
+          // No reservation: a recovery pass must never accept a Send this frame refuses.
+          await state.handleWithoutReservation(key)
           check()
           return {
             handoff: async () => {
               check()
               startHandoff()
-              await refuse(delivery, reason, check, true)
+              await refuse(delivery, reason, check, state.confirmRefusal)
             },
           }
         }

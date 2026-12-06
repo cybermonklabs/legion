@@ -46,12 +46,13 @@ Only the installed synchronous admission hook, enabled and trusted or managed, p
 An absent, disabled, untrusted, modified or asynchronous hook refuses a Send before acceptance: nothing enters the native queue or inbox.
 The live view immediately shows an error reply saying that the Send did not reach the agent, why, and how to enable and trust the hook in `/hooks`.
 An accepted but unwritten reservation from an earlier plugin gets the same explicit refusal.
+A Send the host already wrote is the exception: when the plugin recorded its write or the transcript holds its marked row, a frame of it is not refused, and recovery posts its write receipt.
 A host that runs with `--dangerously-bypass-hook-trust` in its own arguments runs its enabled hooks without their recorded trust, so an untrusted hook there still permits a queue; the same words inside a prompt's text are no argument of the host and change nothing.
 A `--profile` is replayed as its features, which is all of a profile that reaches hook loading; a profile Codex finds no file for layers nothing.
 Before replaying those features, the plugin asks `config/read` for the native loader's configuration layers for this directory, with the host's own overrides.
 Only an active project, session or higher-priority managed layer overrides a profile feature; an untrusted project's file, an excluded ancestor and a layer with `disabledReason` cannot do so.
 A profile file that cannot be read or parsed, unreadable arguments, an unknown native layer type, and an app server that cannot answer all leave the capability unknown, which queues nothing.
-A false or failed readiness lookup is cached for the native host's PID, process start and configuration fingerprint, not repeated for each Send or heartbeat.
+A false readiness lookup is cached for the native host's PID, process start and configuration fingerprint, not repeated for each Send or heartbeat; a failed one is asked again at the next check.
 Changes to the hook, its bundle, configuration or trust files invalidate that verdict; an actual native hook execution can also prove capability.
 After updating the plugin, enable and trust its new `UserPromptSubmit` hook in `/hooks`, then resend any refused Send.
 This is required even if the plugin's older hooks were already trusted.

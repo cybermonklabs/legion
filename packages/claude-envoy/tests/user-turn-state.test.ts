@@ -201,6 +201,27 @@ test("later Sends never drop a reservation whose positive receipt is still missi
   expect(userTurnState(file, await readUserTurnState(file)).receiptAttempts()).toEqual([])
 })
 
+// A retired reservation, such as a legacy accept's, must stay retired when Dispatch's answer
+// later confirms its attempt: a recoverable attempt sends its next frame to the recovery route,
+// which a server without write receipts does not have. Only a refusal records a confirmation
+// for an attempt that holds no reservation, and that one keeps its attempt consumed after a
+// restart without becoming recovery work.
+test("confirming a retired reservation leaves it unrecoverable, while a refusal's confirmation keeps its attempt consumed", async () => {
+  const file = userTurnStateFile(commandState(), "confirmation-without-reservation")
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle("legacy#1")
+  await state.retireReservation("legacy#1")
+  await state.confirmReceipt("legacy#1")
+  await state.handleWithoutReservation("refused#1")
+  await state.confirmRefusal("refused#1")
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.canRecover("legacy#1")).toBe(false)
+  expect(resumed.receiptConfirmed("legacy#1")).toBe(false)
+  expect(resumed.handled("refused#1")).toBe(true)
+  expect(resumed.receiptConfirmed("refused#1")).toBe(true)
+  expect(resumed.receiptAttempts()).toEqual([])
+})
+
 test("native evidence survives handled and row history pruning until its receipt settles", async () => {
   const file = userTurnStateFile(commandState(), "native-evidence-retention")
   const key = "unconfirmed#1"
@@ -212,8 +233,10 @@ test("native evidence survives handled and row history pruning until its receipt
       { row: "native-row", message_id: "unconfirmed" },
       ...later.map((message_id) => ({ row: `row-${message_id}`, message_id })),
     ],
-    receipts: [key, ...later],
-    confirmed_receipts: later,
+    receipt_states: [
+      [key, "reserved"],
+      ...later.map((attempt): [string, "confirmed"] => [attempt, "confirmed"]),
+    ],
   })
   await expect(
     state.settleNativeWrite(key, async () => {
@@ -276,31 +299,6 @@ test("native confirmation shares pending work, retries a failure and leaves lega
   })
   expect(restored.nativeWritten("legacy#1")).toBe(false)
   expect(restored.receiptAttempts()).toEqual([])
-})
-
-test("receipt lifecycle migration keeps unresolved evidence and writes one lifecycle list", async () => {
-  const file = userTurnStateFile(commandState(), "receipt-migration")
-  const state = userTurnState(file, {
-    handled: ["reserved#1", "written#1", "confirmed#1"],
-    commands: [],
-    rows: [],
-    receipts: ["reserved#1", "written#1", "confirmed#1"],
-    native_writes: ["written#1", "confirmed#1"],
-    confirmed_receipts: ["confirmed#1"],
-  })
-  await state.delivered("row", "written")
-  const saved = await readUserTurnState(file)
-  expect(saved.receipt_states).toEqual([
-    ["reserved#1", "reserved"],
-    ["written#1", "written"],
-    ["confirmed#1", "confirmed"],
-  ])
-  expect(saved.receipts).toBeUndefined()
-  expect(saved.native_writes).toBeUndefined()
-  expect(saved.confirmed_receipts).toBeUndefined()
-  const resumed = userTurnState(file, saved)
-  expect(resumed.receiptAttempts()).toEqual(["reserved#1", "written#1"])
-  expect(resumed.nativeWritten("written#1")).toBe(true)
 })
 
 test("unresolved command replies survive the settled-history bound", async () => {

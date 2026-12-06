@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, readdirSync, readFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { z } from "zod"
 import type { NativeConfigLayer, NativeHook } from "./codex-cli"
-import { admissionHookCommand, messageIdsOf } from "./codex-message-id"
+import { messageIdsOf } from "./codex-message-id"
 import {
   codexExecutable,
   codexHome,
@@ -128,13 +128,23 @@ export function admissionHeld(options: CodexAdmission, messageId: string): boole
   })
 }
 
+/** The admission hook's bundle under the plugin's root, which the UserPromptSubmit hook of the
+ *  shipped manifest (`codex/hooks/hooks.json`) runs. */
+const ADMISSION_HOOK_SCRIPT = "dist/codex-admission-hook.js"
+
+/** The admission hook's command as Codex runs it for the plugin installed at `pluginRoot`: the
+ *  manifest's command with its `${PLUGIN_ROOT}` expanded, as `hooks/list` returns it. */
+export function admissionHookCommand(pluginRoot: string): string {
+  return `bun "${pluginRoot}/${ADMISSION_HOOK_SCRIPT}"`
+}
+
 /** Native execution is the capability proof, not hooks.json's declaration. Bind that observation
  * to this host/start/session and invalidate it when any local hook/config/trust input changes.
  * Codex 0.154.0 reloads hooks on configuration changes; unknown/unreadable inputs fail closed. */
 function configurationFingerprint(cwd: string, pluginRoot: string, env: NodeJS.ProcessEnv): string {
   const files = new Set([
     join(pluginRoot, "hooks", "hooks.json"),
-    join(pluginRoot, "dist", "codex-admission-hook.js"),
+    join(pluginRoot, ADMISSION_HOOK_SCRIPT),
     "/etc/codex/config.toml",
     "/etc/codex/requirements.toml",
     "/etc/codex/managed_config.toml",
@@ -184,11 +194,13 @@ export function observeAdmissionHook(
     })
     .parse(JSON.parse(readFileSync(join(pluginRoot, "hooks", "hooks.json"), "utf8")))
   const handlers = manifest.hooks.UserPromptSubmit.flatMap((group) => group.hooks)
+  const command = admissionHookCommand(pluginRoot)
   if (
     !handlers.some(
       (handler) =>
         // biome-ignore lint/suspicious/noTemplateCurlyInString: Codex expands this native hook variable.
-        handler.command === admissionHookCommand("${PLUGIN_ROOT}") && handler.async !== true,
+        handler.command?.replaceAll("${PLUGIN_ROOT}", pluginRoot) === command &&
+        handler.async !== true,
     )
   ) {
     throw new Error("the plugin has no synchronous native admission hook")
@@ -396,16 +408,17 @@ export function admissionHookResolved(
   )
 }
 
-// One verdict (including a failed lookup) per actual host start and configuration. A native
-// execution observation is checked first, so it can prove capability without another RPC.
+// One answer per actual host start and configuration. A lookup that failed is dropped, so the
+// next check asks again. A native execution observation is checked first, so it can prove
+// capability without another RPC.
 const readiness = new Map<number, { fingerprint: string; answer: Promise<boolean> }>()
 
 /**
  * Whether the host will admit this session's next marked prompt: it has already run the
  * admission hook for this session, or Codex resolves that hook, enabled and trusted (or running
  * without trust by the host's own `--dangerously-bypass-hook-trust`), for `cwd`. False for every
- * other answer, among them a host whose arguments cannot be replayed and an app server that
- * cannot list hooks, so an unknown capability queues nothing.
+ * other answer, among them a host whose arguments cannot be replayed, so an unknown capability
+ * queues nothing. A lookup that fails, such as an app server that cannot list hooks, rejects.
  */
 export async function nativeAdmissionReady(
   options: CodexAdmission,
@@ -434,5 +447,8 @@ export async function nativeAdmissionReady(
     return admissionHookResolved(hooks, pluginRoot, hostBypassesTrust(argv))
   })()
   readiness.set(host.pid, { fingerprint, answer })
+  void answer.catch(() => {
+    if (readiness.get(host.pid)?.answer === answer) readiness.delete(host.pid)
+  })
   return answer
 }
