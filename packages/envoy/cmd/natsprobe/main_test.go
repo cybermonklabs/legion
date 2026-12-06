@@ -173,8 +173,9 @@ func serviceToken(_ context.Context, raw string) (identity.Caller, error) {
 // and inside every life of an hour, which the hub's own check of a user's expiry reads on the wall
 // clock. Each invocation gets a separate probe fake at the service fake's present for its session's
 // connection proof (signed at its client's Now) and --wait. Neither fake moves until the
-// connection was admitted and its subscribe flushed, so issuance, signing and both checks read one
-// moment, and then each moves only to --wait's moment, so no decision budget ends.
+// connection was admitted and its subscribe flushed, so a session's issuance, signing and both
+// checks read one moment, and then each moves only to --wait's moment, 1 s, so no request's budget
+// ends while its decision runs.
 //
 // A served row reads, through the probe's flushed hook, that the connection had recorded no error
 // when its subscribe was flushed (nats.go records a refusal on its read loop before the PONG that
@@ -182,12 +183,16 @@ func serviceToken(_ context.Context, raw string) (identity.Caller, error) {
 // A refused row receives the probe's answer with the probe fake never moved, so the refusal came
 // through the error handler, not at the wait's end. The session and service-grant rows also read,
 // from the auth service's stubs, that each request's budget was armed on the service fake at the
-// row's start plus decideBudget's 1.5 s. The service fake's move to --wait's moment after each
-// served row starts every later row and variant at a moment of its own, so each row's budget is
-// armed at a moment of its own too: a budget armed from a stale reading of the service's clock,
-// such as the moment the service started, then misses the row's start and fails that check. Each
-// row runs with the hook and again without it, since the hook decides nothing and runs before the
-// probe arms --wait.
+// variant's start plus decideBudget's 1.5 s. Each served variant moves the service fake on by
+// --wait once its probe's wait is armed, so each budget-checked variant after the first starts
+// after the moment the service started: a budget armed from that moment, a stale reading of the
+// service's clock, fails the check from the second served variant on. The auth service's check that
+// the hub has given up on a request reads this fake too, carrying a reading of the hub's clock
+// forward on it, so from the first request to the last the fake must move less than the hub's
+// authorization timeout and hubWholeSeconds add up to, 4 s, or the auth service can drop a later
+// request and the probe report it not admitted: with --wait at 1 s, the served variants before the
+// last request move it 3 s. Each row runs with the hook and again without it, since the hook
+// decides nothing and runs before the probe arms --wait.
 func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 	at := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
 	fake := clocktest.New(at)
