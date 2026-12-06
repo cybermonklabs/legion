@@ -81,12 +81,12 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/principal"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 const (
@@ -619,12 +619,13 @@ func main() {
 	requests := &store.Store{Pool: requestPool}
 
 	// The bucket envoy_private_projects, which every access write writes before it commits and
-	// every listener reads (access.WriteWithBucket): through the publisher's own client, created at
-	// the stream's replica count, and settled and reconciled on the system pool. With NATS disabled
-	// no listener reads a bus of this process, so no access write writes it (access.NoBucket). A
-	// client that connects by an nkey seed (bus.Client.ConnectsBySeed) asks the hub for no bucket,
-	// since a hub that stores a client's seed holds no private project, and refuses every write
-	// that must put or delete a key (access.Bucket).
+	// every listener reads (access.WriteWithBucket): through the publisher's own client, wrapped
+	// for the bucket's calls alone (privatebucket.NewClient), created at the stream's replica
+	// count, and settled and reconciled on the system pool. With NATS disabled no listener reads a
+	// bus of this process, so no access write writes it (access.NoBucket). A client that connects
+	// by an nkey seed (bus.Client.ConnectsBySeed) asks the hub for no bucket, since a hub that
+	// stores a client's seed holds no private project, and refuses every write that must put or
+	// delete a key (access.Bucket).
 	privateBucket := access.NoBucket()
 	if natsClient == nil {
 		slog.Info("dispatch: NATS disabled, so no access write writes the bucket " + privatebucket.Bucket)
@@ -632,7 +633,8 @@ func main() {
 		if natsClient.ConnectsBySeed() {
 			slog.Info("dispatch: NATS connects by an nkey seed, so the hub holds no private project and Dispatch asks for no bucket " + privatebucket.Bucket)
 		}
-		privateBucket = access.NewBucket(func(context.Context) (access.BusClient, error) { return natsClient, nil }, boot.NATSReplicas, database.Pool)
+		bucketClient := privatebucket.NewClient(natsClient)
+		privateBucket = access.NewBucket(func(context.Context) (access.BusClient, error) { return bucketClient, nil }, boot.NATSReplicas, database.Pool)
 	}
 
 	// A test process told to creates the elements its manifest stages for the next version. The
@@ -2178,9 +2180,10 @@ func reconcilePrivateBucket(ctx context.Context, client *bus.Client, bucket *acc
 // makes an access write (project-owner, member-kind), writes it through pool's transactions. With
 // DISPATCH_NATS_DISABLED=1 it is access.NoBucket, as the server's is. Otherwise it writes through a
 // client of the server's own bus settings (NATS_URLS or envoy.natsUrls, the NATS credential, the
-// reach settings and ENVOY_NATS_REPLICAS), which it dials only once a write needs the bucket; a
-// client that connects by an nkey seed asks the hub for no bucket and refuses the write, and with
-// no NATS server configured, such a write is refused naming the bus. closeBus closes the client it
+// reach settings and ENVOY_NATS_REPLICAS), wrapped for the bucket's calls alone
+// (privatebucket.NewClient), which it dials only once a write needs the bucket; a client that
+// connects by an nkey seed asks the hub for no bucket and refuses the write, and with no NATS
+// server configured, such a write is refused naming the bus. closeBus closes the client it
 // dialled, once the command is done with it.
 func commandBucket(command string, env settingValues, pool access.Beginner) (bucket *access.Bucket, closeBus func(), err error) {
 	if env.get("DISPATCH_NATS_DISABLED") == "1" {
@@ -2191,9 +2194,10 @@ func commandBucket(command string, env settingValues, pool access.Beginner) (buc
 		return nil, nil, err
 	}
 	var client *bus.Client
+	var bucketClient *privatebucket.Client
 	connect := func(context.Context) (access.BusClient, error) {
-		if client != nil {
-			return client, nil
+		if bucketClient != nil {
+			return bucketClient, nil
 		}
 		envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})
 		if err != nil {
@@ -2207,8 +2211,8 @@ func commandBucket(command string, env settingValues, pool access.Beginner) (buc
 		if err != nil {
 			return nil, fmt.Errorf("connect NATS: %w", err)
 		}
-		client = dialled
-		return client, nil
+		client, bucketClient = dialled, privatebucket.NewClient(dialled)
+		return bucketClient, nil
 	}
 	closeBus = func() {
 		if client != nil {

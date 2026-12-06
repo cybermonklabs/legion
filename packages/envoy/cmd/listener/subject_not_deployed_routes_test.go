@@ -17,10 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // notDeployedRig is a listener's /v1 routes over a stream a hub move's quiesce can narrow, with
@@ -491,10 +491,10 @@ func TestAKeepTheBusRefusesAfterTheWakeAnswers503AndCostsNothing(t *testing.T) {
 			rig.limit(1, 1)
 			delivery := *rig.deps.delivery
 			publishes := 0
-			delivery.keepPublish = func(context.Context, string, contracts.Envelope, string) (bus.StoredAck, error) {
+			delivery.keepPublish = func(context.Context, string, contracts.Envelope, string) (contracts.StoredAck, error) {
 				publishes++
 				// As internal/bus's subjectNotDeployed names it: the sentinel, the stream and the topic.
-				return bus.StoredAck{}, fmt.Errorf("%w (stream %s, topic %s)", bus.ErrSubjectNotDeployed, bus.Stream, kept)
+				return contracts.StoredAck{}, fmt.Errorf("%w (stream %s, topic %s)", bus.ErrSubjectNotDeployed, bus.Stream, kept)
 			}
 			rig.deps.delivery = &delivery
 			what := path.name + " that the bus refused after the wake"
@@ -679,7 +679,7 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 	agent := contracts.LegacyAgentSubject(holder)
 	rig := newNotDeployedRig(t)
 	claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
-	forwards := rig.interceptForwards(func(_ int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
+	forwards := rig.interceptForwards(func(_ int, forward func() (func() (contracts.StoredAck, error), error)) (func() (contracts.StoredAck, error), error) {
 		return forward()
 	})
 	original := rig.narrow(t, agent)

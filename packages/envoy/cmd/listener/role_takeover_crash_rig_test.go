@@ -69,7 +69,7 @@ type crashRig struct {
 	// afterStore, when set, is the answer a forward of the listener's gives once the stream
 	// answered it, with that answer, in place of the answer itself: a row holds or loses an
 	// acknowledgement of a forward the stream stored (afterStoreOf).
-	afterStore atomic.Pointer[func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)]
+	afterStore atomic.Pointer[func(contracts.Envelope, contracts.StoredAck) (contracts.StoredAck, error)]
 }
 
 func newCrashRig(t *testing.T) *crashRig {
@@ -99,7 +99,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
 	cfg := &rig.harness.config
 	cfg.now = rig.clock.Now
 	forward := cfg.forwardRole
-	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (contracts.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {
 			(*hold)(item)
 		}
@@ -108,7 +108,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
 			return nil, err
 		}
 		stored := rig.recordStore(wait)
-		return func() (bus.StoredAck, error) {
+		return func() (contracts.StoredAck, error) {
 			ack, err := stored()
 			if after := rig.afterStore.Load(); after != nil && err == nil {
 				return (*after)(item, ack)
@@ -170,8 +170,8 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
 // recordStore is wait, the wait of a forward of the rig's listener, which records under the
 // stream sequence of a forward the stream stored how far the row's clock then ran ahead of the
 // stream's (storedAt). A duplicate names a frame stored earlier, so it records nothing.
-func (rig *crashRig) recordStore(wait func() (bus.StoredAck, error)) func() (bus.StoredAck, error) {
-	return func() (bus.StoredAck, error) {
+func (rig *crashRig) recordStore(wait func() (contracts.StoredAck, error)) func() (contracts.StoredAck, error) {
+	return func() (contracts.StoredAck, error) {
 		ack, err := wait()
 		if err == nil && !ack.Duplicate {
 			rig.storeOffsets.Store(ack.Sequence, rig.clock.Now().Sub(time.Now()))
@@ -182,7 +182,7 @@ func (rig *crashRig) recordStore(wait func() (bus.StoredAck, error)) func() (bus
 
 // afterStoreOf sets the answer every forward of the listener's gives once the stream answered it
 // (afterStore), for the rest of the row.
-func (rig *crashRig) afterStoreOf(after func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)) {
+func (rig *crashRig) afterStoreOf(after func(contracts.Envelope, contracts.StoredAck) (contracts.StoredAck, error)) {
 	rig.afterStore.Store(&after)
 	rig.t.Cleanup(func() { rig.afterStore.Store(nil) })
 }

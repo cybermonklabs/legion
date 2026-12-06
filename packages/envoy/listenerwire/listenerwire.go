@@ -330,15 +330,15 @@ type DispatchPost struct {
 // minted once for its message, which @legion/envoy-client mints for every send that names none,
 // so a repeat of either gets it. The listener's sender limit reads the same verdict and charges
 // such a repeat nothing (its senderCharge.published), unless the verdict answers the bus's resend
-// after a closed connection (bus.StoredAck.Resent). A send handed to a stopped Legion agent's
-// daemon (the listener's handOffToLegion) answers the verdict of that hand-off's publish instead,
-// whose MsgId comes from the envelope's dedupe key whatever that key names, so a repeat under one
-// idempotency key gets it whoever minted the key. Its envelope then comes from the hand-off the
-// stream holds, read back on the hand-off's own subject (the listener's answerHandedOff) by the
-// rules above, as a live session's repeat's does. A send handed off reports no wake, and it is
-// charged what the verdict of the hand-off's publish marks (senderCharge.published), which is
-// nothing for a repeat the stream already held. Absent means false, which is what an older
-// listener's answer reads as.
+// after a closed connection (contracts.StoredAck.Resent). A send handed to a stopped Legion
+// agent's daemon (the listener's handOffToLegion) answers the verdict of that hand-off's publish
+// instead, whose MsgId comes from the envelope's dedupe key whatever that key names, so a repeat
+// under one idempotency key gets it whoever minted the key. Its envelope then comes from the
+// hand-off the stream holds, read back on the hand-off's own subject (the listener's
+// answerHandedOff) by the rules above, as a live session's repeat's does. A send handed off
+// reports no wake, and it is charged what the verdict of the hand-off's publish marks
+// (senderCharge.published), which is nothing for a repeat the stream already held. Absent means
+// false, which is what an older listener's answer reads as.
 type SendResponse struct {
 	Envelope
 	// ExpectsReply is this answer's expects_reply: the answered envelope's, written in the

@@ -402,7 +402,7 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	const window = time.Hour
 	deadline := clk.Now().Add(window)
 	firstForwardOnClock := startRoleForward(rig.d.client, clk)
-	rig.d.delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	rig.d.delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (contracts.StoredAck, error), error) {
 		n := forwards.Add(1)
 		if n != 2 {
 			return forward(subject, item, msgID, timeout)
@@ -412,7 +412,7 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 			first <- err
 			return nil, err
 		}
-		return func() (bus.StoredAck, error) {
+		return func() (contracts.StoredAck, error) {
 			ack, err := wait()
 			first <- err
 			return ack, err
@@ -598,10 +598,10 @@ func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing
 	const seq = 7
 	cfg := harness.config
 	var ids []string
-	cfg.keepPublish = func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (bus.StoredAck, error) {
+	cfg.keepPublish = func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (contracts.StoredAck, error) {
 		ids = append(ids, msgID)
 		if len(ids) <= 2 {
-			return bus.StoredAck{}, inProcess
+			return contracts.StoredAck{}, inProcess
 		}
 		return harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
 	}

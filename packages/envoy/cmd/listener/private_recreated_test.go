@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // A bucket that is lost and created again before the view's own probe finds it gone is a lost

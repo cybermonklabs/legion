@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/privatebucket"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // TestTheProjectValueCarriesItsPrivateSince: a project's value round-trips with its

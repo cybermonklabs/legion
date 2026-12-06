@@ -11,12 +11,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // closingSeed adds, to the bucket's seed, CLOSE, a public project olga owns that names C0CLOSE001
@@ -85,21 +85,16 @@ func (tx *observedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn
 	return tx.Tx.Exec(ctx, sql, args...)
 }
 
-// countedBusClient wraps a BusClient and counts every call that asks for its JetStream context or
-// NATS connection, the handles any bucket request on the hub goes through.
+// countedBusClient wraps a BusClient and counts every call that asks for its connection
+// (Current), the one every bucket request on the hub is opened on.
 type countedBusClient struct {
 	BusClient
 	requests atomic.Int64
 }
 
-func (c *countedBusClient) JS() natsgo.JetStreamContext {
+func (c *countedBusClient) Current() privatebucket.Connection {
 	c.requests.Add(1)
-	return c.BusClient.JS()
-}
-
-func (c *countedBusClient) Connection() *natsgo.Conn {
-	c.requests.Add(1)
-	return c.BusClient.Connection()
+	return c.BusClient.Current()
 }
 
 // TestASeedClientAsksTheHubForNoBucket: a Dispatch whose NATS client connects by an nkey seed
@@ -113,13 +108,13 @@ func TestASeedClientAsksTheHubForNoBucket(t *testing.T) {
 	hub := startBucketHub(t)
 	r := hub.rig(t)
 	r.closingSeed()
-	counted := &countedBusClient{BusClient: hub.bySeed}
+	counted := &countedBusClient{BusClient: privatebucket.NewClient(hub.bySeed)}
 	bucket, pool := r.countedBucket(func(context.Context) (BusClient, error) { return counted, nil })
 	outBefore := hub.bySeed.Connection().Stats().OutMsgs
 	requireNoHubRequest := func(what string) {
 		t.Helper()
 		if got := counted.requests.Load(); got != 0 {
-			t.Fatalf("%s: bucket asked the seed client for JS/Connection %d times, want 0", what, got)
+			t.Fatalf("%s: bucket asked the seed client for its connection %d times, want 0", what, got)
 		}
 		if sent := hub.bySeed.Connection().Stats().OutMsgs - outBefore; sent != 0 {
 			t.Fatalf("%s: seed client sent %d NATS messages to the hub, want 0", what, sent)

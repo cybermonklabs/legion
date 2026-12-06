@@ -1035,13 +1035,13 @@ func takenFrame(data []byte, role, previous string, handover bool) (roleFrame, t
 // of a forward of Dispatch's delivery of a post, whose source event id and key prefix it keeps, so
 // the walk tells Dispatch of its end as it tells of the copy it was forwarded from
 // (bus.KeptCopyDispatchDelivery).
-func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, project string, item contracts.Envelope, seq uint64) (bus.StoredAck, error) {
+func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, project string, item contracts.Envelope, seq uint64) (contracts.StoredAck, error) {
 	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
 	kept := item
 	kept.DedupeKey = takenFrameDedupeKey(key, seq)
 	subject := cfg.copyForm(role, project, bus.KeptRoleSubject(role))
 	msgID := takenFrameMsgID(key, subject, seq)
-	ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
+	ack, err := publishPastInProcess(ctx, cfg.clk(), func() (contracts.StoredAck, error) {
 		return cfg.keepPublish(ctx, subject, kept, msgID)
 	})
 	if err != nil {
@@ -1105,9 +1105,9 @@ func isWithdrawnFrame(dedupeKey, msgID, keptSubject string) bool {
 //     which the walk hands the role's holder: not withdrawn.
 //
 // Every duplicate the mark's publish meets is read back at its sequence (keptMarkAt): a mark is a
-// withdrawal - one a send of this call stored that went out unanswered (bus.StoredAck.Resent) -
-// and a copy is not. One that cannot be read back is taken for the mark, since answering it
-// delivered would lose the message. A publish
+// withdrawal - one a send of this call stored that went out unanswered
+// (contracts.StoredAck.Resent) - and a copy is not. One that cannot be read back is taken for the
+// mark, since answering it delivered would lose the message. A publish
 // that failed is made once more, because a repeat under the id is itself the read of which came
 // first. When the repeat fails too, the error is returned: the forward may still be copied by a
 // later pass or not at all. That 503 is accepted deliberately. Its sender's retry gives the role's
@@ -1145,10 +1145,10 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	var failed error
 	for range 2 {
 		publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
-		ack, err := publishPastInProcess(publishCtx, cfg.clk(), func() (bus.StoredAck, error) {
+		ack, err := publishPastInProcess(publishCtx, cfg.clk(), func() (contracts.StoredAck, error) {
 			if faults.withdrawPublish != nil {
 				if err := faults.withdrawPublish(role); err != nil {
-					return bus.StoredAck{}, err
+					return contracts.StoredAck{}, err
 				}
 			}
 			return cfg.keepPublish(publishCtx, subject, mark, msgID)

@@ -568,7 +568,7 @@ type keptRoleCopy struct {
 // keptRolePublish is the stored publish a keep makes (storeKeptRoleCopy):
 // bus.Client.PublishStoredAck in the listener, and a function of the test's own where a test
 // stands in for an answer of the stream's.
-type keptRolePublish func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error)
+type keptRolePublish func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (contracts.StoredAck, error)
 
 // keepRoleMessage stores item on role's kept lane, the copy the role's next live holder is handed
 // (drainKeptRole), within roleKeepPublishWindow, and returns what the lane holds for it, or the
@@ -626,7 +626,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	msgID := first
 	for {
 		published := cfg.now()
-		ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) { return publish(ctx, subject, item, msgID) })
+		ack, err := publishPastInProcess(ctx, cfg.clk(), func() (contracts.StoredAck, error) { return publish(ctx, subject, item, msgID) })
 		if err != nil {
 			return keptRoleCopy{}, fmt.Errorf("keep the role %s message on its kept lane under %s: %w", role, msgID, err)
 		}

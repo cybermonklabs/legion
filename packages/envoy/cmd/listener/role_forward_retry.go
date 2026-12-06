@@ -20,9 +20,9 @@ import (
 // route's budget after resolvedAt, the resolution that chose that holder
 // (roles.ForwardStoredTooLate), and reports whether it answered. Only a frame this attempt stored
 // is judged here: a new copy, or a duplicate of a send of this attempt that went out unanswered
-// (bus.StoredAck.Resent). A frame another send stored, which this attempt met as a duplicate, is
-// never withdrawn here: sendToRole settles it (standing, lateFrameWithdrawn), which reads the
-// stream's answer against any mark its own sender writes. The listener's own clock at the
+// (contracts.StoredAck.Resent). A frame another send stored, which this attempt met as a
+// duplicate, is never withdrawn here: sendToRole settles it (standing, lateFrameWithdrawn), which
+// reads the stream's answer against any mark its own sender writes. The listener's own clock at the
 // acknowledgement is the first test, which a forward stored in time passes with no read. A forward
 // that test finds late is read back (readStoredFrame) and judged by the stream's own time of the
 // store: late only when that time is late for resolvedAt too and the frame passes frameStoredLate,
@@ -41,7 +41,7 @@ import (
 // for an answered one (confirm), so its retry is judged as a first send. A retry that resolves the
 // same holder meets the withdrawn frame as a duplicate of its forward, finds the mark and forwards
 // the frame again past it (sendToRole, standing).
-func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time, forwarded contracts.Envelope, ack bus.StoredAck) bool {
+func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time, forwarded contracts.Envelope, ack contracts.StoredAck) bool {
 	if ack.Duplicate && !ack.Resent {
 		return false
 	}
@@ -241,7 +241,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	faults := cfg.takeoverFaults.faults()
 	copyCtx, cancelCopy := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
 	defer cancelCopy()
-	var ack bus.StoredAck
+	var ack contracts.StoredAck
 	var err error
 	if faults.lateCopyPublish != nil {
 		err = faults.lateCopyPublish(role, seq)

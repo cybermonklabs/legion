@@ -35,7 +35,7 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 	}
 	const window = 2 * time.Second
 	subject := contracts.LegacyAgentSubject("ses_serving_port")
-	var acks []bus.StoredAck
+	var acks []contracts.StoredAck
 	for range 2 {
 		started := time.Now()
 		forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window)

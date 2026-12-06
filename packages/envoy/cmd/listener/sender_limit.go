@@ -232,9 +232,9 @@ func (c *senderCharge) forgive() {
 // still in process (earlierAttemptInProcess), with no send of its own unanswered, whose copy is
 // that earlier publish's. A duplicate verdict names a copy the stream already held, which costs
 // nothing, also after a wake report, unless it answers a resend of this request's own
-// (bus.StoredAck.Resent), whose first send may have stored that copy. Every other answer stored
-// the message.
-func (c *senderCharge) published(ack bus.StoredAck, err error) {
+// (contracts.StoredAck.Resent), whose first send may have stored that copy. Every other answer
+// stored the message.
+func (c *senderCharge) published(ack contracts.StoredAck, err error) {
 	switch {
 	case mayHaveStored(err):
 		c.stored()
@@ -259,7 +259,7 @@ func (c *senderCharge) published(ack bus.StoredAck, err error) {
 // nothing, so it is forgiven too. A forgiven keep costs nothing, the wake included, unless a
 // stored mark stands (forgive).
 func (c *senderCharge) keepFailed(err error) {
-	c.published(bus.StoredAck{}, err)
+	c.published(contracts.StoredAck{}, err)
 	if keepUnanswered(err) {
 		c.forgive()
 	}

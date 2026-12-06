@@ -5,6 +5,13 @@
 // whose value is LimitedMembers. Encode is the one encoder of a value and Decode the one decoder,
 // so the writer and the readers hold one form.
 //
+// It is also the one way Dispatch reaches the bucket on Envoy's bus (client.go): a Client, which
+// cmd/dispatch wraps around its bus client, answers its Connection, whose opens answer a Handle
+// on the bucket, through which internal/dispatch/access reads, writes, deletes and scans keys. Each
+// call is bounded by WriteTimeout, and none of them hands out a NATS connection, a JetStream
+// context or a bus handle. The listener reads the bucket through a watch of its own
+// (cmd/listener/private_projects.go) and takes only the values and their rules from here.
+//
 // The package links no database code, neither pgx nor internal/dispatch/store, because the
 // listener links neither (TestEdgeListenerLinksNoDispatchStore in cmd/listener).
 package privatebucket
@@ -59,8 +66,9 @@ const (
 	// held a key of the lost bucket fails closed until then (cmd/listener/private_projects.go), and
 	// serves again once its next open, at most ProbeEvery later, has read the new bucket whole.
 	ReconcileEvery = 15 * time.Second
-	// WriteTimeout bounds each call Dispatch makes on the bucket (internal/dispatch/access): its
-	// create, a read of a key, and a put or a delete of one. Dispatch makes them holding the
+	// WriteTimeout bounds each call Dispatch makes on the bucket (internal/dispatch/access,
+	// through Connection and Handle): its create or open, a read of a key, a put or a delete of
+	// one, and a read of every key. Dispatch makes them holding the
 	// bucket's advisory lock, inside the transaction of the access write that fails when they
 	// fail, so a hub that does not answer fails that write rather than holding the lock every
 	// other access write waits on. 5 seconds is the wait nats.go gives one JetStream API request
@@ -79,7 +87,9 @@ var (
 	ErrNotARecord = errors.New("privatebucket: not a record")
 	// ErrValueTooLarge is Encode's refusal of a value larger than the max payload of the
 	// connection that would write it (nats.Conn.MaxPayload), which the hub refuses as one
-	// message. The error Encode answers names the key, the value's size and the limit.
+	// message, and Handle.Put's of a value the bus refuses for its size. The error Encode answers
+	// names the key, the value's size and the limit, and the error Put answers wraps the bus's,
+	// which names them too.
 	ErrValueTooLarge = errors.New("privatebucket: value larger than the connection's max payload")
 )
 
@@ -419,7 +429,7 @@ func decodeExact(data []byte, record any) error {
 	return nil
 }
 
-// KeyValueConfig is the bucket's configuration for Dispatch's create of it (bus.EnsureKeyValue),
+// KeyValueConfig is the bucket's configuration for Dispatch's create of it (Connection.Ensure),
 // which Dispatch makes before its first key write and a listener never makes: Bucket; one value
 // per key (History 1), since a reader takes only a key's latest value; no age (TTL), since a key
 // lives exactly as long as what it says does; file storage; and replicas copies, the count of the

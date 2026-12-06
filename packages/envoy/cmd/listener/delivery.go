@@ -19,10 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // roleForwardDedupePrefix marks an envelope already sent from the role arbiter, or the publish
@@ -85,7 +85,7 @@ type listenerDeliveryHandlerConfig struct {
 	// not acknowledge storing it inside timeout, and any other error, returned by the publish (a
 	// raw nats.ErrTimeout from its flush included) or by the wait, means the forward is not known
 	// to have left this process.
-	forwardRole func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (wait func() (bus.StoredAck, error), err error)
+	forwardRole func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (wait func() (contracts.StoredAck, error), err error)
 	// roleForwards runs the role lane's forwards off its handler (roleForwarder); every delivery
 	// path hands its forwards to it, so it is always set: wireRoleForwarder builds it from the
 	// configuration it reports through, once that configuration is otherwise built, and main.go
@@ -399,7 +399,7 @@ func privateProjectOf(subject string) string {
 // transport the bus judges for subject (bus.Client.PublishTakesJetStream), as
 // bus.Client.PublishAckWithin judges and publishes an envelope on its own topic
 // (publishOnTransport).
-func publishOn(ctx context.Context, client *bus.Client, subject string, item contracts.Envelope) (bus.StoredAck, error) {
+func publishOn(ctx context.Context, client *bus.Client, subject string, item contracts.Envelope) (contracts.StoredAck, error) {
 	return publishOnTransport(ctx, client, subject, item, client.PublishTakesJetStream(ctx, subject))
 }
 
@@ -412,12 +412,12 @@ func publishOn(ctx context.Context, client *bus.Client, subject string, item con
 // deployed stream does not capture, as a read of its subjects that started after this call
 // confirms, is refused before anything is sent (bus.ErrSubjectNotDeployed), as the topic itself
 // is.
-func publishOnTransport(ctx context.Context, client *bus.Client, subject string, item contracts.Envelope, jetStream bool) (bus.StoredAck, error) {
+func publishOnTransport(ctx context.Context, client *bus.Client, subject string, item contracts.Envelope, jetStream bool) (contracts.StoredAck, error) {
 	if subject == item.Topic {
 		return client.PublishAckOn(ctx, item, jetStream)
 	}
 	if !jetStream {
-		return bus.StoredAck{}, client.PublishCoreContext(ctx, subject, item)
+		return contracts.StoredAck{}, client.PublishCoreContext(ctx, subject, item)
 	}
 	return client.PublishStoredAck(ctx, subject, item, bus.EnvelopeMsgID(item, subject))
 }
