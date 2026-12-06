@@ -2314,6 +2314,8 @@ package, and the legs' `natscallout_test` runs the auth service's restart storm 
   xid window test, the xid rig's own tests, the API's 200 ms bound on the issue list, and the auth
   service's restart storm), with the documents package running under Go's cleanup detector.
 
+It pulls no test image ([below](#why-envoy-go-alone-pulls-no-test-image)).
+
 Measured with these legs on their own ubuntu-24.04-arm runners, each with its job's setup
 (throwaway run 45676312472): the unit legs took 607, 532, 398, 413 and 233 s as jobs, setup 76-90 s
 each; the race legs, with the listener whole in one, 1,057, 577, 671 and 362 s, before the
@@ -2582,6 +2584,17 @@ Postgres and no upload).
 With `-exec` go caches no test result, so a go test that `-count=1` did not already keep from the
 cache runs its binary every time: the `go test -list .` that `database-skips.sh` runs under a
 `-run`, to hold its expected-skip table to the package's tests, now runs the binary on each call.
+
+## Why envoy-go-alone pulls no test image
+
+envoy-go-alone runs no row that starts a container, so it has no "Pull test container images" step
+and does not set `TESTCONTAINERS_RYUK_DISABLED` (no job of envoy-go installs Bun; see "No job of
+envoy-go installs Bun" above). Its Bazel step passes no `--config` that sets a build tag, so the
+NATS rig's container half, built only under `natslive`, is not compiled, and the starters of the
+two rigs an untagged build can link, internal/testpg's `URL` and internal/tests3's `Start`, have
+no caller in the rows' packages. At main the pull took 7 to 8 s of each run (jobs 140853846659 and
+140850239615, of runs 46104362970 and 46103162044). A row that comes to need a test image brings
+the step back.
 
 ## The envoy-infra module, its workspace and its live tests
 
