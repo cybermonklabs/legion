@@ -1437,7 +1437,8 @@ the head, a clone of the issue's repository that is the reviewer's own, at
 `git -c uploadpack.allowFilter=true -c pack.window=0 -c pack.threads=1 -c "uploadpack.packObjectsHook=f() { \"\$@\" --no-reuse-object; }; f" upload-pack`
 recorded as the clone's own `remote.origin.uploadpack` and named on the command line of every
 fetch from the shared clone, and with one fetch refspec, the default branch's record at origin
-(`+refs/remotes/origin/<default>:refs/remotes/origin/<default>`). Over `file://` git copies each
+(`+refs/remotes/origin/<default>:refs/remotes/origin/<default>`), or none where the daemon names no
+default branch. Over `file://` git copies each
 object it reads through `upload-pack` and checks it against its name, so the review clone shares
 no object file with the shared clone, which every other role writes; a clone from a plain path
 would hard-link the object files and ignore `--filter`. That upload-pack takes object filters,
@@ -1478,7 +1479,10 @@ way to more of it: it marks each commit n below an old shallow root as a root wh
 clone holds that commit's parents through another path, so it can cut history the clone holds. The
 clone's one fetch refspec makes a bare `git fetch origin` in it fetch only the shared clone's
 record of the default branch, never the shared clone's HEAD, a local branch of the issue's
-workspace, with that commit's whole history. The clone's remote `github`, the issue's repository
+workspace, with that commit's whole history; with none, where the daemon names no default branch,
+such a fetch takes that HEAD into `FETCH_HEAD`, with that commit's whole history where it passes
+through no commit the clone holds above its shallow roots.
+The clone's remote `github`, the issue's repository
 on GitHub, which gh reads as its default repository (`remote.github.gh-resolved base`), is set
 again at every launch with one fetch refspec too, the default branch's
 (`+refs/heads/<default>:refs/remotes/github/<default>`), or none where the daemon names no

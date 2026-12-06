@@ -1982,6 +1982,43 @@ func TestAReviewClonesGitHubRemoteFetchesTheDefaultBranchAlone(t *testing.T) {
 	}
 }
 
+// A review clone's origin fetches by one refspec, the default branch's record at origin, and with
+// no default branch by none. A new clone holds that refspec or none; then the reviewer's git gives
+// origin the refspec `git clone` gave an earlier release's clone,
+// +refs/heads/*:refs/remotes/origin/*, by which a bare `git fetch origin` takes every local branch
+// of the shared clone, and the next provision sets origin's refspec again as a new clone has it:
+// the one refspec or none.
+func TestAReviewClonesOriginFetchesTheDefaultBranchsRecordAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, defaultBranch string
+		fetch               []string
+	}{
+		{"a request that names the default branch", "main", []string{"+refs/remotes/origin/main:refs/remotes/origin/main"}},
+		{"a request that names no default branch", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReviewFixture(t)
+			f.request.DefaultBranch = tc.defaultBranch
+			dir := f.request.Dir
+			origin := func(when string) {
+				t.Helper()
+				// git config exits 1 where the key is not there, which prints nothing.
+				fetch, _ := f.setup.Try(dir, f.git, "config", "--get-all", "remote.origin.fetch")
+				if got := strings.Fields(fetch); !slices.Equal(got, tc.fetch) {
+					t.Errorf("%s, the review clone's remote.origin.fetch is %q, want %q", when, got, tc.fetch)
+				}
+			}
+			f.provision(t, f.request)
+			origin("in a new review clone")
+			f.setup.Run(dir, f.git, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+			f.provision(t, f.request)
+			origin("after the reviewer gave origin git clone's refspec +refs/heads/*:refs/remotes/origin/* and the clone was provisioned again")
+		})
+	}
+}
+
 // A review provision removes the temporary sibling a killed attempt left beside the clone, its
 // directory and reviewStagingSuffix, and never the review clone of a task beside it: the task whose
 // slug is review-x has its review clone at `<key>.review-x`, and what the task wrote there stays.

@@ -220,8 +220,9 @@ const oldReviewStagingPrefix = ".review-"
 // ProvisionReviewClone makes the reviewer's own clone at request.Dir, or brings the one there to
 // the head. A new one starts empty (`git init`), with origin the shared clone's file:// URL, the
 // clone's own remote.origin.uploadpack set to reviewUploadPack, its one fetch refspec the default
-// branch's record at origin and its core.abbrev the length git abbreviates object ids to in the
-// shared clone (restoreSharedOrigin), and takes each object it holds from there through git's
+// branch's record at origin, or none where the daemon names no default branch, and its core.abbrev
+// the length git abbreviates object ids to in the shared clone (restoreSharedOrigin), and takes
+// each object it holds from there through git's
 // transport. Over file:// git takes each object it reads through upload-pack and checks it
 // against its name, rather than copying or linking the shared clone's files (a clone from a plain
 // path hard-links them, and ignores --filter), so the review clone shares no object file with a
@@ -274,7 +275,8 @@ const oldReviewStagingPrefix = ".review-"
 // a reviewer never starts on the head its clone was first made at: the git lock files a reviewer's
 // git killed mid-write left in it are removed, since its only writer is the reviewer, which is not
 // running while its next launch provisions; origin is set again to the shared clone, its
-// upload-pack and its one refspec, and core.abbrev to the shared clone's length
+// upload-pack and its one refspec, or none where the daemon names no default branch, and
+// core.abbrev to the shared clone's length
 // (restoreSharedOrigin); origin's branches and the head are fetched again from the shared clone,
 // with no network, and the clone's history is bounded as a new clone's is (boundReviewHistory);
 // GitHub's remote is set again as a new clone has it (restoreGitHubRemote);
@@ -398,7 +400,8 @@ func sharedCloneURL(clone string) string { return "file://" + clone }
 
 // makeReviewClone makes a new review clone (ProvisionReviewClone) under a temporary sibling of
 // request.Dir and renames it into place once whole: an empty repository (`git init`) whose origin
-// is the shared clone's file:// URL with reviewUploadPack and the default branch's refspec, and
+// is the shared clone's file:// URL with reviewUploadPack and the default branch's refspec, or
+// none where the daemon names no default branch, and
 // whose core.abbrev is the shared clone's length (restoreSharedOrigin), then, under the shared
 // clone's store lock, its history bounded (boundReviewHistory, with at most commitBound commits),
 // which reads the head; GitHub's remote (restoreGitHubRemote), origin's HEAD and the commits whose
@@ -517,7 +520,8 @@ var errStaleWorkingCopy = errors.New("jj could not update the review clone's sta
 
 // refreshReviewClone brings the review clone at request.Dir to the head (ProvisionReviewClone):
 // the stale locks under its git directory removed, origin set again to the shared clone, its
-// upload-pack and its refspec, and core.abbrev to the shared clone's length (restoreSharedOrigin),
+// upload-pack and its refspec, or none where the daemon names no default branch, and core.abbrev
+// to the shared clone's length (restoreSharedOrigin),
 // and, under the shared clone's store lock, its history bounded again (boundReviewHistory, with at
 // most commitBound commits), which fetches origin's branches and the head again from the shared
 // clone; GitHub's remote set again (restoreGitHubRemote); then the commits whose trees jj's reads
@@ -598,8 +602,9 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest, 
 }
 
 // restoreSharedOrigin sets the review clone's origin at dir to the shared clone's file:// URL, its
-// upload-pack to reviewUploadPack and, where defaultBranch is not empty, its one fetch refspec to
-// that branch's record at origin (+refs/remotes/origin/<defaultBranch> to the same ref), and its
+// upload-pack to reviewUploadPack, its one fetch refspec to the default branch's record at origin
+// (+refs/remotes/origin/<defaultBranch> to the same ref), or none where the daemon names no
+// default branch (defaultBranch empty), and its
 // core.abbrev to the length git abbreviates object ids to by itself in the shared clone at clone
 // (reviewAbbrev of sharedCloneObjects, which tells log, which may be nil, each pack index it
 // skips), each as the one value of its key. makeReviewClone sets them on the new clone, and a
@@ -607,11 +612,12 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest, 
 // remote, from which the reviewer's git fetches each tree and blob it first reads, and the
 // reviewer's own git, which on the tmux runtime runs as every pane's user, may have written any of
 // them since; a clone of an earlier release, to which `git clone` gave the refspec
-// +refs/heads/*:refs/remotes/origin/*, takes the same refspec as a new one. By that refspec a bare
-// `git fetch origin` in the clone fetches only the shared clone's record of the default branch,
-// whose history passes through the default branch the clone holds. With none it would fetch the
-// shared clone's HEAD, a local branch of the issue's workspace, which can stand below the clone's
-// shallow roots, with that commit's whole history: a fetch into a shallow clone of a tip whose
+// +refs/heads/*:refs/remotes/origin/*, takes what a new one holds: the same refspec, or none where
+// the daemon names no default branch. By that refspec a bare `git fetch origin` in the clone
+// fetches only the shared clone's record of the default branch, whose history passes through the
+// default branch the clone holds. With none it fetches the shared clone's HEAD, a local branch of
+// the issue's workspace, which can stand below the clone's shallow roots, into FETCH_HEAD with
+// that commit's whole history: a fetch into a shallow clone of a tip whose
 // history passes through no commit the clone holds above its shallow roots sends it all. No fetch
 // of a provision changes with it: each names its refspec or its ids on the command line, and a
 // configured refspec only adds git's update of the ref it names where a fetch brings that ref,
@@ -631,6 +637,8 @@ func restoreSharedOrigin(ctx context.Context, run Runner, dir, clone, defaultBra
 	if defaultBranch != "" {
 		branch := "refs/remotes/origin/" + defaultBranch
 		pairs = append(pairs, [2]string{"remote.origin.fetch", "+" + branch + ":" + branch})
+	} else if err := unsetFetchRefspecs(ctx, run, dir, "origin"); err != nil {
+		return err
 	}
 	return replaceCloneConfig(ctx, run, dir, pairs, reviewProvisionEnv)
 }
@@ -767,20 +775,26 @@ func restoreGitHubRemote(ctx context.Context, run Runner, dir string, repository
 	pairs := [][2]string{{remote + ".url", GitHubURL(repository)}}
 	if defaultBranch != "" {
 		pairs = append(pairs, [2]string{remote + ".fetch", "+refs/heads/" + defaultBranch + ":refs/remotes/" + ReviewGitHubRemote + "/" + defaultBranch})
-	} else {
-		gitDir := "--git-dir=" + filepath.Join(dir, ".git")
-		// git config exits 5 where the key it is to unset is not there.
-		argv := []string{"git", gitDir, "config", "--unset-all", remote + ".fetch"}
-		result, err := runCommand(ctx, run, argv, reviewProvisionEnv, dir)
-		if err := answered(argv, result, err); err != nil {
-			return err
-		}
-		if result.ExitCode != 0 && result.ExitCode != 5 {
-			return commandFailure(argv, result)
-		}
+	} else if err := unsetFetchRefspecs(ctx, run, dir, ReviewGitHubRemote); err != nil {
+		return err
 	}
 	pairs = append(pairs, [2]string{remote + ".gh-resolved", "base"})
 	return replaceCloneConfig(ctx, run, dir, pairs, reviewProvisionEnv)
+}
+
+// unsetFetchRefspecs removes every fetch refspec of the review clone's remote named remote from the
+// clone's own configuration at dir, whether or not it holds one.
+func unsetFetchRefspecs(ctx context.Context, run Runner, dir, remote string) error {
+	argv := []string{"git", "--git-dir=" + filepath.Join(dir, ".git"), "config", "--unset-all", "remote." + remote + ".fetch"}
+	result, err := runCommand(ctx, run, argv, reviewProvisionEnv, dir)
+	if err := answered(argv, result, err); err != nil {
+		return err
+	}
+	// git config exits 5 where the key it is to unset is not there.
+	if result.ExitCode != 0 && result.ExitCode != 5 {
+		return commandFailure(argv, result)
+	}
+	return nil
 }
 
 // reviewTreeCommitLimit is how many of the commits from the merge base to the head, nearest the
