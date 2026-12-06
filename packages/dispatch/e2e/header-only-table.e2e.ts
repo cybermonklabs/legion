@@ -9,7 +9,7 @@ import {
   getArtifactVersion,
   latestVersion,
 } from "./api";
-import { openSpec, placeCaret } from "./editor";
+import { documentEditor, openSpec, placeCaret } from "./editor";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -66,8 +66,9 @@ test.describe("opening a document whose table has a header row alone", () => {
     expect(await latestVersion(id), "opening the document wrote a version").toBe(version);
   });
 
-  // SLOW(>=2s): 3.7 s in a Chromium run in an issue pod: one open of the live document, a
-  // keystroke, and the poll of the stored text until the server holds the repaired table.
+  // SLOW(>=2s): 1.5 s to 3.7 s over seven Chromium runs in an issue pod: one open of the live
+  // document, a keystroke, and the poll of the stored text until the server holds the repaired
+  // table.
   test("still repairs the table at the reader's first edit inside it", async ({ browser }) => {
     const issue = await seedHeaderOnlyTable();
     const context = await asUser(browser, "alice");
@@ -120,8 +121,14 @@ test.describe("another writer's change that brings a table with a header row alo
       expect(written.text, "the other writer's version does not hold the table").toContain(
         entry.markdown
       );
-      // An absence window, in which the open editor must write nothing: a repair it made of the
-      // change is written at its next transaction, and the room settles it 250 ms after its last
+      // The change has reached the open editor once its table is drawn there.
+      await expect(documentEditor(page).locator("table")).toHaveCount(1);
+      // A reader's caret move, a transaction that is no edit. The binding writes a repair the
+      // editor made of a remote change only at the editor's next transaction, so this move is
+      // what would carry such a repair to the room.
+      await placeCaret(page, "after", paragraphs.reading.paragraphs[1].text);
+      // An absence window, in which the open editor must write nothing: a repair the caret move
+      // carried reaches the room within a task, and the room settles it 250 ms after its last
       // update, so five seconds hold both with room to spare on a loaded machine.
       await page.waitForTimeout(5_000);
     } finally {
