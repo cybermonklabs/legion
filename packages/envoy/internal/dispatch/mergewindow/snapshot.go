@@ -67,8 +67,8 @@ type SnapshotInput struct {
 // GitHubReadBound, where it is older than a queue fact written after it: a pull request queued by a
 // read of its queue place that the recorded queue does not name, which a replica of an older
 // release leaves when it refreshes the queue alone (a read of this release writes both in one
-// transaction, so they agree), and where its order and GitHub's positions disagree
-// (queueDisorder), the check the tail removal makes too.
+// transaction, so they agree), and where its order and GitHub's positions disagree (queueDisorder),
+// the check the tail removal makes too.
 func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{
 		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA,
@@ -117,9 +117,8 @@ func giveWay(s *Snapshot, since time.Time) {
 // more than GitHubReadBound after the start of its last complete read, or, before any complete
 // read (Unread notReadYet), after watched (GiveWayUnreadSince). It is the zero time where s gives
 // way already, and where BuildSnapshot did not build s, which then never gives way. No event marks
-// that moment, since nothing is written at it, so the evaluator's pass is due then (Evaluator.pass);
-// a complete read before it wakes the evaluator itself, and the snapshot that pass reads has a
-// later bound.
+// the moment a repository gives way, so a pass is due then (Evaluator.Pass); a complete read before
+// it wakes the evaluator itself, and the snapshot that pass reads has a later bound.
 func giveWayAt(s Snapshot, watched time.Time) time.Time {
 	switch {
 	case s.GiveWay:

@@ -154,7 +154,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the ask create route",
 		file:     "internal/dispatch/api/asks.go",
-		function: "storeAsk",
+		function: "openAsk",
 		ready:    readyAskCreate,
 	},
 	{

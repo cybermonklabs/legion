@@ -34,17 +34,14 @@ var commit string
 // fullCommit is a whole commit id, the only form a connection name carries.
 var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// BuildPrefix is what a build ConnectionBuild names carries before its commit: legion@<commit>.
-const BuildPrefix = "legion@"
-
 // ConnectionBuild is the build a NATS connection of this binary names after its name:
-// BuildPrefix and the stamped commit, or else the commit Go recorded when it built from a checkout
+// legion@<commit>, the stamped commit, or else the commit Go recorded when it built from a checkout
 // with no change (vcs.revision, vcs.modified false); "" for any other build, a test binary and a
 // build from a changed checkout among them, which names no build rather than a commit it does not
 // hold.
 func ConnectionBuild() string {
 	if fullCommit.MatchString(commit) {
-		return BuildPrefix + commit
+		return "legion@" + commit
 	}
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
@@ -62,7 +59,7 @@ func ConnectionBuild() string {
 	if modified != "false" || !fullCommit.MatchString(revision) {
 		return ""
 	}
-	return BuildPrefix + revision
+	return "legion@" + revision
 }
 
 // String is the stamped release tag, or "devel" for any other build, followed by the commit and

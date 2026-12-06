@@ -209,29 +209,29 @@ func seedLegionProject(t *testing.T, database *store.Store, project, daemonURL s
 	}
 }
 
-// announcements listens on channel, on a connection of database's pool that it holds until the
-// test ends, and answers a wait for the next notification on it: the wait fails the test unless one
-// comes within 10 s, and unless it names payload. what names the record waited for.
-func announcements(t *testing.T, database *store.Store, channel string) func(what, payload string) {
+// announcements listens on StateChannel, on a connection of database's pool that it holds until
+// the test ends, and answers a wait for the next announcement: the wait fails the test unless an
+// announcement comes within 10 s, and unless it names project. what names the record waited for.
+func announcements(t *testing.T, database *store.Store, project string) func(what string) {
 	t.Helper()
 	listener, err := database.Pool.Acquire(t.Context())
 	if err != nil {
 		t.Fatalf("take a connection to listen on: %v", err)
 	}
 	t.Cleanup(listener.Release)
-	if _, err := listener.Exec(t.Context(), "listen "+channel); err != nil {
-		t.Fatalf("listen on %s: %v", channel, err)
+	if _, err := listener.Exec(t.Context(), "listen "+StateChannel); err != nil {
+		t.Fatalf("listen on %s: %v", StateChannel, err)
 	}
-	return func(what, payload string) {
+	return func(what string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
 		notification, err := listener.Conn().WaitForNotification(ctx)
 		if err != nil {
-			t.Fatalf("%s: no notification on %s within 10s (%v)", what, channel, err)
+			t.Fatalf("%s: no announcement on %s within 10s (%v): an open board would never hear it", what, StateChannel, err)
 		}
-		if notification.Payload != payload {
-			t.Errorf("%s: notified %q on %s, want %q", what, notification.Payload, channel, payload)
+		if notification.Payload != project {
+			t.Errorf("%s: announced %q, want the project %s", what, notification.Payload, project)
 		}
 	}
 }
@@ -536,14 +536,14 @@ func TestPruneReadsDropsTheReadsPastTheirRetention(t *testing.T) {
 func TestEachWholeReadIsAnnouncedToTheOpenBoards(t *testing.T) {
 	daemon := newFakeDaemon(t, stateOf("planning", "planner"))
 	database, setting := configured(t, daemon.URL)
-	announced := announcements(t, database, StateChannel)
+	announced := announcements(t, database, "INFRA")
 
 	readDaemon(t, database, setting)
-	announced("a read that moved the observations", "INFRA")
+	announced("a read that moved the observations")
 
 	daemon.refuses(http.StatusServiceUnavailable)
 	readDaemon(t, database, setting)
-	announced("a read that failed", "INFRA")
+	announced("a read that failed")
 }
 
 // TestAReadWhoseObservationsAreRefusedLeavesNoReadSayingItSucceeded: a whole read stores its

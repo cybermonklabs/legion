@@ -16,8 +16,7 @@ package delivery
 // the last observed membership stays unread. A read that cannot be used for one pull request
 // marks that pull request's facts unread and leaves the rest. A queue entry with no pull request
 // leaves the queue place of other queued rows unread. A review with no author, commit or time is
-// no opinion and is left out. Each rules read, one that fails among them, is recorded in the
-// repository's rules observation (recordRules, window_rules_observation.go).
+// no opinion and is left out.
 //
 // Between passes, an event that asks for a read wakes a refresh (Refresh, from Run), under the same
 // lease, the same deadline and the same GraphQL pace: for each repository in turn, it reads
@@ -469,11 +468,9 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
 		return err
 	}
-	// Each rules read is recorded in the repository's rules observation, a failed one as unread.
-	readAt := r.now()
-	rules, err := r.readRules(ctx, repo, queue.branch)
-	if recordErr := r.recordRules(ctx, repo, queue.branch, rules, readAt, err); err != nil || recordErr != nil {
-		return errors.Join(err, recordErr)
+	required, err := r.readRules(ctx, repo, queue.branch)
+	if err != nil {
+		return err
 	}
 	// Read previously owed attributions before a new head repair can discover an incomplete one.
 	if err := r.readLinkedHeads(ctx, repo, cost, true); err != nil {
@@ -504,7 +501,7 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 		on conflict (repo) do update set default_branch = excluded.default_branch,
 			base_sha = case when merge_window_repositories.base_sha = $6 then excluded.base_sha else merge_window_repositories.base_sha end,
 			required_checks = excluded.required_checks, read_at = excluded.read_at`,
-		full, queue.branch, queue.base, rules.required, queue.started, prior)
+		full, queue.branch, queue.base, required, queue.started, prior)
 	return err
 }
 
@@ -587,19 +584,17 @@ func (r *WindowReconcile) windowClock(ctx context.Context) (time.Time, error) {
 
 type windowRulesRead struct {
 	branch, scope, etag string
-	rules               branchRules
+	required            []string
 }
 
 // readRules reads the default branch's rules, at most windowRulePages pages, and answers the
-// names they require, each required_status_checks context and each code_scanning rule's tools,
-// as skills/legion-worker/references/merge-gate.md reads them, and whether they require the
-// merge-window check and the Apps they bind it to (branchRules). A rate limit comes back as the
-// client's *githubapp.RateLimitError, which ends the repository's read (Pass). A 304 answers the
-// cached read, all of it.
-func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch string) (branchRules, error) {
+// names they require: each required_status_checks context and each code_scanning rule's tools,
+// as skills/legion-worker/references/merge-gate.md reads them. A rate limit comes back as the
+// client's *githubapp.RateLimitError, which ends the repository's read (Pass).
+func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch string) ([]string, error) {
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {
-		return branchRules{}, err
+		return nil, err
 	}
 	scope := r.github.TokenScope(token)
 	r.rulesMu.Lock()
@@ -611,10 +606,9 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 	const pageSize = 100
 	var validator string
 	var names map[string]bool
-	var answer branchRules
 	for page := 1; ; page++ {
 		if page > windowRulePages {
-			return branchRules{}, fmt.Errorf("branch rules of %s: more than %d pages", branch, windowRulePages)
+			return nil, fmt.Errorf("branch rules of %s: more than %d pages", branch, windowRulePages)
 		}
 		path := fmt.Sprintf("/repos/%s/rules/branches/%s?per_page=%d&page=%d", repo.full, url.PathEscape(branch), pageSize, page)
 		var etag string
@@ -623,14 +617,14 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 		}
 		body, status, header, err := r.github.ReadConditionalWithin(ctx, token, path, etag, 1<<20)
 		if err != nil {
-			return branchRules{}, err
+			return nil, err
 		}
 		if status == http.StatusNotModified {
 			if etag == "" {
-				return branchRules{}, fmt.Errorf("branch rules of %s: 304 without a validator", branch)
+				return nil, fmt.Errorf("branch rules of %s: 304 without a validator", branch)
 			}
 			if header.Get("Link") == "" {
-				return cached.rules, nil
+				return cached.required, nil
 			}
 			// The page may no longer stand alone. Discard the validator and read once
 			// without it, so this pass can discover and read the rest.
@@ -639,18 +633,17 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 			r.rulesMu.Unlock()
 			body, status, header, err = r.github.Read(ctx, token, path)
 			if err != nil {
-				return branchRules{}, err
+				return nil, err
 			}
 		}
 		if err := githubapp.CheckResponse(status, header, body); err != nil {
-			return branchRules{}, fmt.Errorf("branch rules of %s: %w", branch, err)
+			return nil, fmt.Errorf("branch rules of %s: %w", branch, err)
 		}
 		var rules []struct {
 			Type       string `json:"type"`
 			Parameters struct {
 				Checks []struct {
-					Context       string `json:"context"`
-					IntegrationID int64  `json:"integration_id"`
+					Context string `json:"context"`
 				} `json:"required_status_checks"`
 				Tools []struct {
 					Tool string `json:"tool"`
@@ -658,10 +651,10 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 			} `json:"parameters"`
 		}
 		if err := json.Unmarshal(body, &rules); err != nil {
-			return branchRules{}, fmt.Errorf("branch rules of %s: %w", branch, err)
+			return nil, fmt.Errorf("branch rules of %s: %w", branch, err)
 		}
 		if rules == nil {
-			return branchRules{}, fmt.Errorf("branch rules of %s: expected a rules array", branch)
+			return nil, fmt.Errorf("branch rules of %s: expected a rules array", branch)
 		}
 		// A full page can acquire a successor without its own content changing. Revalidate
 		// only a complete short first page, never rely on a 304 to prove pagination.
@@ -676,7 +669,6 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 			case "required_status_checks":
 				for _, check := range rule.Parameters.Checks {
 					names[check.Context] = true
-					answer.addStatusCheck(check.Context, check.IntegrationID)
 				}
 			case "code_scanning":
 				for _, tool := range rule.Parameters.Tools {
@@ -694,18 +686,17 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 		required = append(required, name)
 	}
 	sort.Strings(required)
-	answer.required = required
 	r.rulesMu.Lock()
 	if scope != "" && validator != "" {
 		if r.rulesCache == nil {
 			r.rulesCache = make(map[string]windowRulesRead, len(r.repos))
 		}
-		r.rulesCache[repo.full] = windowRulesRead{branch: branch, scope: scope, etag: validator, rules: answer}
+		r.rulesCache[repo.full] = windowRulesRead{branch: branch, scope: scope, etag: validator, required: required}
 	} else {
 		delete(r.rulesCache, repo.full)
 	}
 	r.rulesMu.Unlock()
-	return answer, nil
+	return required, nil
 }
 
 // windowReviewArgs are the arguments of every read of a pull request's opinionated reviews, its

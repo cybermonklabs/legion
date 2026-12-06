@@ -41,9 +41,7 @@ func Ready(pr PullRequest, required []string) Readiness {
 	return readiness
 }
 
-// approvalReadiness is Ready's rule for a pull request that is not ready by its queue place. Its
-// basis names the approval's commit and, for an approval of an earlier head that Head carries,
-// that it carries across merges of the base, so a line says why an older approval counts.
+// approvalReadiness is Ready's rule for a pull request that is not ready by its queue place.
 func approvalReadiness(pr PullRequest, required []string) Readiness {
 	short := pr.Head[:min(7, len(pr.Head))]
 	if pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState) {
@@ -81,13 +79,5 @@ func approvalReadiness(pr PullRequest, required []string) Readiness {
 			}
 		}
 	}
-	basis := "approved at " + approved[:min(7, len(approved))]
-	if approved != pr.Head {
-		base := pr.BaseRef
-		if base == "" {
-			base = "the base"
-		}
-		basis += ", carried across merges of " + base
-	}
-	return Readiness{Ready: true, Basis: basis, Since: since}
+	return Readiness{Ready: true, Basis: "approved at " + approved[:min(7, len(approved))], Since: since}
 }

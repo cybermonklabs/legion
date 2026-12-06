@@ -150,11 +150,8 @@ type testServerOptions struct {
 	// A test that seeds a pair by SQL reads them from its store after the seed (readRenames) and
 	// passes that store too. The zero value holds no pairs.
 	renames refs.Renames
-	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos,
-	// DISPATCH_MERGE_WINDOW_REPOS), each lower-cased: the Attributor owes the window its reads, and
-	// Deps.MergeWindowRepos writes a merge order only for one of them. Nil is the window off, as
-	// every test but the merge window's and the merge order's runs, where every nonempty merge
-	// order is refused.
+	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos);
+	// nil is the window off, as every test but the merge window's runs.
 	mergeWindowRepos []string
 	// mergeWindowQueueCaps is each of those repositories' queue cap
 	// (DepsInput.MergeWindowQueueCaps); nil gives none a cap.
@@ -356,11 +353,6 @@ type testServerOptions struct {
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
 	listenerRosterUncached bool
-	// mergeWindowRules and mergeWindowTrunks are Deps' merge window rules observation and trunks: a
-	// test's fixture of the contract (mergeOrderRules). Nil is the deployment that wires no
-	// producer, where every repository's coverage is unread.
-	mergeWindowRules  mergewindow.RulesSource
-	mergeWindowTrunks mergewindow.TrunkSource
 	// questionMapETagKeys overrides the derived AES-256 keys for question-map ETags. Nil uses
 	// testSigningKey.Derive(QuestionMapETagKeyInfo).
 	questionMapETagKeys [][]byte
@@ -602,8 +594,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		OutboxPublishes:        options.outboxPublishes,
 		Metrics:                options.metrics,
 		LegionStatusScope:      options.legionStatusScope,
-		MergeWindowRules:       options.mergeWindowRules,
-		MergeWindowTrunks:      options.mergeWindowTrunks,
 		SearchHedgeAfter:       options.searchHedgeAfter,
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
 		ListenerRosterUncached: options.listenerRosterUncached,

@@ -1,7 +1,9 @@
 package mergewindow_test
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -700,8 +702,9 @@ const gaveWayPrefix = "Could not judge, holds nothing: "
 // old (GitHubReadBound). Before any complete read, it uses persistent merge_window_passes.watched_at,
 // set by the first evaluator pass (pre-existing rows use the migration's time).
 // Partial reads do not renew the time. Each head it would hold gets a success whose title and
-// line say it could not judge and why. No hold applies meanwhile, a queued pull request's included.
-// A queued pull request stays queued and a merge group lands. After a fresh complete read,
+// line say it could not judge and why. No hold applies meanwhile, a queued pull request's included,
+// nor the hold of a conflicting merge-queue entry of lower rank, which holds by its queue place
+// alone. A queued pull request stays queued and a merge group lands. After a fresh complete read,
 // every head is judged again: the head the higher pull request holds is held again, and the
 // queued one is still queued. A single pull request whose rank cannot be read while the rest
 // of the repository is read still gets no new success.
@@ -709,6 +712,7 @@ const gaveWayPrefix = "Could not judge, holds nothing: "
 // Negative controls each fail a row. One fails the heads after the bound.
 // Another keeps the hold during the read gap.
 // The third still gives way after a fresh complete read, freeing the head the higher pull request holds.
+// The fourth judges the queue entry's hold before the give-way, and holds the head in the gap.
 func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
@@ -756,7 +760,9 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 		if _, err := x.h.Store.Pool.Exec(t.Context(), `delete from merge_window_repositories`); err != nil {
 			t.Fatal(err)
 		}
-		watched := x.h.Clock.Now()
+		watched := time.Now().UTC().Truncate(time.Second)
+		x.h.Clock = clocktest.New(watched)
+		x.h.Evaluator.Clock = x.h.Clock
 		x.h.Pass()
 		x.w.require(t, "the first pass of a repository never read", create(x.p, "failure", "Not judged: GitHub not read yet"), create(x.q, "failure", "Not judged: GitHub not read yet"))
 		x.h.Clock.Advance(14 * time.Minute)
@@ -781,8 +787,10 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 		if _, err := x.h.Store.Pool.Exec(t.Context(), `delete from merge_window_repositories`); err != nil {
 			t.Fatal(err)
 		}
+		watched := time.Now().UTC().Truncate(time.Second)
+		x.h.Clock = clocktest.New(watched)
+		x.h.Evaluator.Clock = x.h.Clock
 		first, second := x.h.Evaluator, replica(x.h.Evaluator)
-		watched := x.h.Clock.Now()
 		first.Pass(t.Context())
 		x.w.require(t, "the first replica's first pass", create(x.p, "failure", "Not judged: GitHub not read yet"), create(x.q, "failure", "Not judged: GitHub not read yet"))
 		x.h.Clock.Advance(10 * time.Minute)
@@ -818,6 +826,13 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 	t.Run("a single pull request whose rank cannot be read gets no new success while the rest is read", func(t *testing.T) {
 		requireKind(t, evaluate(snapshotOf(fresh, now, linked(1, "", nil), q)), 1, mergewindow.NotJudged, "Not judged: the Dispatch issue of #1")
 	})
+	t.Run("a head a conflicting queue entry of lower rank holds gives way in the gap", func(t *testing.T) {
+		above, entry := linked(1, "ACME-1", &read), linked(2, "ACME-2", &read, queued)
+		requireKind(t, evaluate(snapshotOf(fresh, now, above, entry)), 1, mergewindow.Held, "Held by #2", 2)
+		verdicts := evaluate(snapshotOf(stale, now, above, entry))
+		requireGaveWay(t, verdicts, 1, why)
+		requireKind(t, verdicts, 2, mergewindow.Queued, queuedTitle(2))
+	})
 }
 
 // No event marks the moment a repository gives way, so the evaluator's pass is due then: a pass
@@ -826,7 +841,9 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 // judged the repository or skipped its unchanged input; and the pass at that moment posts the
 // give-way. A complete read before it wakes the evaluator itself (dispatch_merge_window).
 // Negative control: answering PassInterval alone, the pass at minute 14 answers minute 19, four
-// minutes after the window should have given way, and both rows fail.
+// minutes after the window should have given way, and the first two rows fail; dropping a held
+// repository's own wake once its judgement in the pass fails answers a later moment, and the third
+// row fails.
 func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -882,6 +899,52 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 		x.h.Pass()
 		since := gaveWayPrefix + "GitHub not read since " + watched.Format(time.RFC3339)
 		x.w.require(t, "the pass at the moment the last one answered", create(x.p, "success", since), create(x.q, "success", since))
+	})
+	// o/r waits out its backoff and gives way two seconds after the pass that judges it with o/q,
+	// in which its posted verdicts cannot be read: its judgement settles it into a backoff of ten
+	// seconds, and o/q's success, held back, into one of five. That pass still answers the moment
+	// o/r gives way, and the pass then posts the give-way.
+	t.Run("a held repository whose judgement fails", func(t *testing.T) {
+		t.Parallel()
+		h := mergewindowtest.NewHarness(t, storetest.Open(t))
+		start := time.Now().UTC().Truncate(time.Second)
+		h.Clock = clocktest.New(start)
+		h.Evaluator.Clock = h.Clock
+		w := &writes{h: h}
+		base := h.Origin.SHA("main")
+		// o/r was last read whole 15 minutes less three seconds before the first pass, o/q then.
+		read := start.Add(3*time.Second - mergewindow.GitHubReadBound)
+		bound := read.Add(mergewindow.GitHubReadBound + time.Nanosecond)
+		held, free := strings.Repeat("a", 40), strings.Repeat("b", 40)
+		failed := func(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci-ok"} }
+		// o/r's #1 names no issue a read decided, so it is Not judged until o/r gives way.
+		prs := map[string][]mergewindow.SnapshotPullRequest{
+			"o/r": {{PullRequest: pull(1, mergewindow.DeliveryRank{}, atHead(held), failed)}},
+		}
+		h.Evaluator.Repos = []string{"o/r", "o/q"}
+		h.Evaluator.Load = func(_ context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+			readAt := start
+			if repo == "o/r" {
+				readAt = read
+			}
+			return mergewindow.BuildSnapshot(mergewindow.SnapshotInput{Repo: repo, ReadAt: &readAt, DefaultBranch: "main", BaseSHA: base,
+				RequiredChecks: []string{"ci-ok"}, PullRequests: prs[repo]}, now), nil
+		}
+		h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
+		h.Pass()
+		w.require(t, "the pass whose post of o/r's failure GitHub answered 502")
+		prs["o/q"] = []mergewindow.SnapshotPullRequest{{PullRequest: pull(1, mergewindow.DeliveryRank{}, atHead(free), failed), CheckedAt: &start}}
+		release := refuseVerdictReads(t, h, "o/r")
+		h.Clock.Advance(time.Second)
+		next := h.Pass()
+		step := fmt.Sprintf("the pass at %s, which could not read the held o/r's posted verdicts", h.Clock.Now().Format(time.RFC3339Nano))
+		w.require(t, step)
+		requireNext(t, step, next, bound)
+		release()
+		h.Clock.Set(next)
+		h.Pass()
+		w.require(t, "the pass at the moment the last one answered",
+			create(held, "success", gaveWayPrefix+"GitHub not read since "+read.Format(time.RFC3339)), create(free, "success", freeTitle(1)))
 	})
 }
 

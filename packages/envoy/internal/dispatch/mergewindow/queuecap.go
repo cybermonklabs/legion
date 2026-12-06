@@ -55,16 +55,16 @@ func (caps QueueCaps) Apply(s Snapshot) Snapshot {
 // every other rule passes each one, and subjects lists the places in the window of those every
 // other rule frees (Free). Each of them takes a place in the queue, since the head's one check
 // frees them all. ready is whether one of them is ready; sources is the effective ranks of the
-// ready ones, or of every one where none is ready, each member once (lentRank.same), a rank lent
-// along the merge order included; since is the earliest time a ready one became ready (zero where
-// none, or no time recorded); number is the lowest number among them. below is the layers under
-// them in their landing runs (chain), bottom first, at another head and not queued: GitHub queues
-// a layer of a stack with every layer below it, and a layer enters only after those below it.
+// ready ones, or of every one where none is ready, each place once; since is the earliest time a
+// ready one became ready (zero where none, or no time recorded); number is the lowest number
+// among them. below is the layers under them in their landing runs (chain), bottom first, at
+// another head and not queued: GitHub queues a layer of a stack with every layer below it, and a
+// layer enters only after those below it.
 type capCandidate struct {
 	head     int
 	subjects []int
 	ready    bool
-	sources  []lentRank
+	sources  []int
 	since    time.Time
 	number   int
 	below    []int
@@ -93,7 +93,7 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 			continue
 		}
 		for _, s := range w.sources[i] {
-			if !slices.ContainsFunc(c.sources, s.same) {
+			if !slices.Contains(c.sources, s) {
 				c.sources = append(c.sources, s)
 			}
 		}
@@ -278,7 +278,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	}
 	var known, unread []capCandidate
 	for _, c := range candidates {
-		if slices.ContainsFunc(c.sources, func(s lentRank) bool { return !s.rank.Known }) {
+		if slices.ContainsFunc(c.sources, func(s int) bool { return !w.prs[s].Rank.Known }) {
 			unread = append(unread, c)
 		} else {
 			known = append(known, c)
@@ -408,7 +408,7 @@ func (w *window) judgeFree(h headJudgement, j judgement) {
 // capOrder is candidates in the order the cap gives them places. A candidate comes after every
 // candidate that holds a layer below it (capCandidate.below), since a layer enters only after the
 // layers below it; among the others, ready ones come first; among those, a candidate comes before
-// every candidate whose effective rank its own is above (rankSetAbove), and among those no candidate
+// every candidate whose effective rank its own is above (ranksAbove), and among those no candidate
 // is above, the one that became ready first comes first (readyBefore). Two projects' issues at one
 // priority have no order of rank, so readiness orders them.
 func (w *window) capOrder(candidates []capCandidate) []capCandidate {
@@ -430,7 +430,7 @@ func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 		ready := slices.ContainsFunc(eligible, func(c capCandidate) bool { return c.ready })
 		next := -1
 		for k, c := range eligible {
-			if c.ready != ready || slices.ContainsFunc(eligible, func(o capCandidate) bool { return o.ready == ready && rankSetAbove(o.sources, c.sources, false) }) {
+			if c.ready != ready || slices.ContainsFunc(eligible, func(o capCandidate) bool { return o.ready == ready && w.ranksAbove(o.sources, c.sources) }) {
 				continue
 			}
 			if next < 0 || readyBefore(c, eligible[next]) {

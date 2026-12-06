@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"log/slog"
 	"slices"
 	"time"
 
@@ -36,12 +35,6 @@ var windowSnapshotTx = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.Rep
 // snapshot of the database: a queue read writes both in one transaction, and one that commits
 // between two of its statements changes neither, rather than leaving facts older than the record,
 // which BuildSnapshot would take for a record a later queue fact contradicts.
-//
-// It attaches the merge order (LoadMergeOrderInputs) of every issue a head row names, which the
-// rank of its pull request reads, and of every issue the relation reaches from them, with the
-// completion of each predecessor. A failed read of the order is no failed load: it sets
-// OrderUnread to mergewindow.MergeOrderNotRead and leaves both maps nil, and the window judges what
-// it can. It leaves Coverage and Peers to the evaluator.
 func LoadWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time) (mergewindow.Snapshot, error) {
 	tx, err := db.BeginTx(ctx, windowSnapshotTx)
 	if err != nil {
@@ -76,12 +69,7 @@ func LoadWindowSnapshot(ctx context.Context, db windowStore, repo string, now ti
 	}); err != nil {
 		return mergewindow.Snapshot{}, err
 	}
-	s := mergewindow.BuildSnapshot(in, now)
-	if s.MergeOrders, s.MergeCompletions, err = LoadMergeOrderInputs(ctx, tx, keys); err != nil {
-		slog.Warn("dispatch: merge window: read the merge order", "repository", repo, "error", err)
-		s.OrderUnread = mergewindow.MergeOrderNotRead
-	}
-	return s, nil
+	return mergewindow.BuildSnapshot(in, now), nil
 }
 
 // WindowSnapshotInput is read, ReadWindow's answer for repo, as the snapshot's rules take it,

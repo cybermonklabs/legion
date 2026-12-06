@@ -12,8 +12,7 @@ It also starts the background loops. The README sorts most of them into three sh
 
 `cmd/dispatch` starts the merge window only for the repositories `DISPATCH_MERGE_WINDOW_REPOS` names, and only with the GitHub App's private key.
 It then runs the window's reconcile (`delivery.WindowReconcile.Run`, lease `merge-window-reconcile`) and its evaluator (`mergewindow.Run`, lease `merge-window`), which asks the conflict worker at `DISPATCH_MERGE_WINDOW_WORKER_URL`, a setting the boot requires beside a repository.
-It wires the window's rules observation (`delivery.WindowRulesSource`) into the API's check of a `merge_after` write (`api.DepsInput.MergeWindowRules`, `MergeWindowTrunks`, through `routes.AppContextOptions`) and into the evaluator's `Load`, which fills `mergewindow.Snapshot.Coverage` from it.
-With the list empty, neither starts and no source is wired, so the window reads nothing from GitHub, posts no `merge-window` check run, and every nonempty merge order is refused.
+With the list empty, neither starts, so the window reads nothing from GitHub and posts no `merge-window` check run.
 The deployment's `envoy-infra:gcp:Dispatch` renders the list from its input `mergeWindowRepos`, which is empty by default, and the worker's address from `mergeWindowImage`.
 `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` gives repositories of that list a merge queue cap, which the boot validates against the list and hands the evaluator (`mergewindow.QueueCaps`) and the API, and the component's `mergeWindowQueueCaps` renders; the read-only subcommand `merge-window-tail` prints the one removal of a queue's tail a new cap calls for (`mergewindow.TailRemovals`), and the read-only route `GET /api/v1/merge-window/repos/{owner}/{name}/tail` serves the same plan, both from one read (`delivery.ReadWindowTail`).
 

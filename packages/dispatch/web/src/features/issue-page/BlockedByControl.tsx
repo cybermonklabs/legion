@@ -7,15 +7,16 @@ import { pageFailedText, pageField, pageHeaderControl } from "../../theme/classe
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { focusOnDocument } from "../shell/roving";
+import { blockedByControlName } from "./details-names";
 import { FormActions } from "./IssueFieldForms";
-import { authorText, pageChrome } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import { authorText, HELP_LINES, pageChrome } from "./page-structure";
+import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { firstUsable } from "./usable-control";
-import { ISSUE_LINK_LISTS, type IssueLinkKind, type IssueLinksWrite } from "./useIssueLinks";
+import type { BlockedByWrite } from "./useIssueBlockedBy";
 
 /** The issues `value` names, in the order they were typed, with every repeat and blank dropped:
- *  what a reader types into a list's editor as the model's own list. */
+ *  what a reader types into the blocked-by editor as the model's own list. */
 function issueKeysIn(value: string): readonly string[] {
   const keys = value
     .split(/[\s,]+/u)
@@ -25,35 +26,32 @@ function issueKeysIn(value: string): readonly string[] {
 }
 
 /**
- * One list of issues this issue names (`kind`), in its row of Details beside the repository and
- * the components, which carries the label: the issues it waits on to start (`blocked_by`), or the
- * issues it merges after (`merge_after`). Every issue in the list as a link to it with its title
- * after it, and one control that opens the editor for them - the same control whether the list
- * holds nothing or five, so a set value can be changed and cleared and not only set once.
+ * The issues this one waits on, in their row of Details beside the repository and the
+ * components, which carries the label: every blocker as a link to it with its title after it,
+ * and one control that opens the editor for them - the same control whether the issue waits on
+ * nothing or on five, so a set value can be changed and cleared and not only set once.
  *
  * The editor is here, where the value is, as the repository's and the components' are. It
  * stays open until Dispatch answers and says there what it refused - a key it has no issue
- * for, the issue itself, or a merge order its repository's merge window does not enforce - in
- * the page's own sentence with the key in it (`BLOCKED_BY_REFUSALS`, `MERGE_AFTER_REFUSALS`),
- * with the keys the reader typed still in the box, so a refused list is mended rather than
- * retyped (`useIssueLinks.ts`).
+ * for, or the issue itself - in the page's own sentence with the key in it
+ * (`BLOCKED_BY_REFUSALS`), with the keys the reader typed still in the box, so a refused
+ * list is mended rather than retyped (`useIssueBlockedBy.ts`).
  *
  * While that save is out nothing closes the editor: Cancel is held, and drawn so, and Escape is
  * refused, because a reader who closed it a moment before the refusal landed would be shown no
  * refusal at all. Opening the editor forgets the last refusal, so the one drawn is always the
  * one the reader is looking at.
  *
- * Whether the editor is open, the list typed into it and its write are its row's
- * (`IssueMargin.tsx`'s `IssueLinksRow`), handed down here. A closed section of Details keeps its
- * rows on the page, hidden, so a reader who closes Development while a save is out still finds
- * the editor, the list they typed and the refusal that landed meanwhile when they open it again.
+ * Whether the editor is open, the list typed into it and its write are the panel's
+ * (`IssueMarginPanel`), handed down here. A closed section of Details keeps its rows on the
+ * page, hidden, so a reader who closes Development while a save is out still finds the editor,
+ * the list they typed and the refusal that landed meanwhile when they open it again.
  */
-export function IssueLinksControl({
+export function BlockedByControl({
   draft,
   editing,
   focusFallback,
   issue,
-  kind,
   onDraft,
   onEditing,
   titleOf,
@@ -67,17 +65,14 @@ export function IssueLinksControl({
    *  closed issue that waits on none, the row draws no control and no issue. */
   focusFallback?: RefObject<HTMLElement | null>;
   issue: IssueDetails;
-  /** Which of the issue's lists this is. */
-  kind: IssueLinkKind;
   onDraft: (draft: string) => void;
   onEditing: (editing: boolean) => void;
   /** The title of the issue `key`, once Details has read it. */
   titleOf: (key: string) => string | undefined;
-  /** The write that saves the list (`useIssueLinks`), which closes the editor on a landing. */
-  write: IssueLinksWrite;
+  /** The write that saves the list (`useIssueBlockedBy`), which closes the editor on a landing. */
+  write: BlockedByWrite;
 }): ReactNode {
-  const list = ISSUE_LINK_LISTS[kind];
-  const linked = issue[kind] ?? [];
+  const blockers = issue.blocked_by ?? [];
   const input = useRef<HTMLInputElement>(null);
   const control = useRef<HTMLButtonElement>(null);
   const row = useRef<HTMLDivElement>(null);
@@ -90,8 +85,8 @@ export function IssueLinksControl({
   // find the box themselves. It closes with the focus back on that control, where the focus
   // fell to the document with the box, the one focus the page takes back (`shell/roving.ts`).
   // It passes over a control that takes no press (`usableControl`): on a closed issue the row
-  // draws no control, so the focus goes to the first issue in the list, and where the list
-  // holds none, to `focusFallback`.
+  // draws no control, so the focus goes to the first issue the row waits on, and where it waits
+  // on none, to `focusFallback`.
   useEffect(() => {
     const closed = wasEditing.current && !editing;
     wasEditing.current = editing;
@@ -109,7 +104,7 @@ export function IssueLinksControl({
   }, [editing, focusFallback]);
   const open = () => {
     write.forgetRefusal();
-    onDraft(linked.join(" "));
+    onDraft(blockers.join(" "));
     onEditing(true);
   };
   // The save holds the editor open: the refusal it may bring is drawn in this form and nowhere
@@ -124,25 +119,25 @@ export function IssueLinksControl({
   return (
     <div className={`flex w-full min-w-0 flex-col gap-1 text-sm ${pageInkText}`} ref={row}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        {linked.length === 0 ? (
+        {blockers.length === 0 ? (
           <span className={pageQuietText} {...pageChrome}>
             {CONTROL_LABELS.none}
           </span>
         ) : (
-          linked.map((key) => <IssueLine issueKey={key} key={key} title={titleOf(key)} />)
+          blockers.map((key) => <IssueLine issueKey={key} key={key} title={titleOf(key)} />)
         )}
         {isClosed || editing ? null : (
           <button
-            // The name is the list's own (`details-names.ts`), which the add menu reaches this
-            // control by rather than drawing a second copy of it (`IssueAddMenu.tsx`).
-            aria-label={list.controlName(issue.key, linked.length)}
+            // The name is `blockedByControlName`'s, which the add menu reaches this control by
+            // rather than drawing a second copy of it (`IssueAddMenu.tsx`).
+            aria-label={blockedByControlName(issue.key, blockers.length)}
             className={pageHeaderControl}
             onClick={open}
             ref={control}
             type="button"
             {...pageChrome}
           >
-            {linked.length === 0 ? CONTROL_LABELS.add : CONTROL_LABELS.edit}
+            {blockers.length === 0 ? CONTROL_LABELS.add : CONTROL_LABELS.edit}
           </button>
         )}
       </div>
@@ -174,8 +169,8 @@ export function IssueLinksControl({
           onSubmit={save}
         >
           <input
-            aria-describedby={list.helpId}
-            aria-label={`Issues ${issue.key} ${list.relation}`}
+            aria-describedby="issue-blocked-by-help"
+            aria-label={`Issues ${issue.key} waits on`}
             className={`w-full rounded-[7px] border px-2 py-1 text-sm outline-none ${pageField}`}
             onChange={(event) => onDraft(event.target.value)}
             placeholder={`${issue.project}-12 ${issue.project}-13`}
@@ -184,14 +179,14 @@ export function IssueLinksControl({
           />
           <FormActions
             cancel={close}
-            saveLabel={write.pending ? ANSWER_LINES.saving_field : list.save}
+            saveLabel={write.pending ? ANSWER_LINES.saving_field : CONTROL_LABELS.save_blocked_by}
             saving={write.pending}
             waiting={write.pending}
           />
           {/* What the box takes, drawn rather than left to a placeholder a reader on the
               keyboard never hears. */}
-          <span className="sr-only" id={list.helpId} {...pageChrome}>
-            {list.help}
+          <span className="sr-only" id="issue-blocked-by-help" {...pageChrome}>
+            {HELP_LINES.blocked_by}
           </span>
           {/* What Dispatch refused, where the reader is typing: the page's sentence, with the key
               it is about as the reader's own text; a refusal the page has no sentence for is
@@ -208,11 +203,11 @@ export function IssueLinksControl({
             </span>
           ) : (
             <span className={`basis-full text-sm ${pageFailedText}`} role="alert" {...pageChrome}>
-              {write.error.sentence.before}
+              {BLOCKED_BY_REFUSALS[write.error.words].before}
               {write.error.key === undefined ? null : (
                 <span {...authorText}>{write.error.key}</span>
               )}
-              {write.error.sentence.after}
+              {BLOCKED_BY_REFUSALS[write.error.words].after}
             </span>
           )}
         </form>

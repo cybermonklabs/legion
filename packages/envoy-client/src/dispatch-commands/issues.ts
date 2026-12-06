@@ -55,9 +55,7 @@ import { linkFor } from "./links";
 import {
   refuseServerWithoutAdvances,
   refuseServerWithoutDueDate,
-  refuseServerWithoutMergeOrder,
   refuseUnsavedDueDate,
-  refuseUnsavedMergeOrder,
   refuseUnsavedRepository,
 } from "./older-server";
 import {
@@ -169,7 +167,6 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
   const dueDate = optionalNullableString(args, "due_date");
   const labels = args.labels;
   const blockedBy = args.blocked_by;
-  const mergeAfter = optionalStringArray(args, "merge_after");
   const advances = optionalStringArray(args, "advances");
   try {
     const created = await client.issue({
@@ -177,7 +174,6 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
       title,
       ...(parent === undefined ? {} : { parent }),
       ...(Array.isArray(blockedBy) ? { blocked_by: blockedBy as string[] } : {}),
-      ...(mergeAfter === undefined ? {} : { merge_after: mergeAfter }),
       ...(advances === undefined ? {} : { advances }),
       ...(external === undefined ? {} : { external }),
       ...(force === undefined ? {} : { force }),
@@ -192,7 +188,6 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
     });
     refuseUnsavedRepository(created.created ? "created" : "already holds", created, repo);
     refuseUnsavedDueDate(created.created ? "created" : "already holds", created, dueDate);
-    refuseUnsavedMergeOrder(created.created ? "created" : "already holds", created, mergeAfter);
     const adviceLines = await otherAdviceLines(async () => {
       const componentGuidance = await architectureGuidance(
         client,
@@ -281,18 +276,13 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const labels = Array.isArray(args.labels) ? (args.labels as string[]) : undefined;
   const labelsAdd = optionalStringArray(args, "labels_add");
   const blockedBy = Array.isArray(args.blocked_by) ? (args.blocked_by as string[]) : undefined;
-  const mergeAfter = optionalStringArray(args, "merge_after");
-  // The sequence the caller read, sent as the write's precondition: Dispatch refuses the whole
-  // write, both relation lists of a conversion together, when the issue changed after that read.
-  const expectedSequence = optionalNumber(args, "expected_sequence");
   const advances = optionalStringArray(args, "advances");
   const advancesRevision = optionalNumber(args, "advances_revision");
   const requestedLinks = Array.isArray(args.external_links)
     ? [...new Set(args.external_links as string[])]
     : undefined;
-  // The schema refused an option beside any field but status, expected_sequence and reason,
-  // include_children beside unlink_children, include_children with done, and expected_sequence
-  // beside reason.
+  // The schema refused an option beside any field but status and reason, include_children beside
+  // unlink_children, and include_children with done.
   const options = issueStatusOptionsOf(args);
   let before: IssueDetails;
   try {
@@ -302,7 +292,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   }
   if (advances !== undefined) refuseServerWithoutAdvances(before);
   if (dueDate !== undefined) refuseServerWithoutDueDate(before);
-  if (mergeAfter !== undefined) refuseServerWithoutMergeOrder(before);
   // The command replaces the issue's own set. The revision it carries is the caller's alone: a
   // revision says which read the whole set answers, and only a read the caller saw can be that
   // read. The revision of this command's own read would let the set retract a relation another
@@ -393,8 +382,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       // description names only null, since the going catalogue sends `""` as given.
       ...(parent === undefined ? {} : { parent: parent === "" ? null : parent }),
       ...(blockedBy === undefined ? {} : { blocked_by: blockedBy }),
-      ...(mergeAfter === undefined ? {} : { merge_after: mergeAfter }),
-      ...(expectedSequence === undefined ? {} : { expected_sequence: expectedSequence }),
       ...advancesWrite,
       ...(components === undefined ? {} : { components }),
       ...(repo === undefined ? {} : { repo: repo === "" ? null : repo }),
@@ -439,7 +426,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   }
   refuseUnsavedRepository("updated", after, repo);
   refuseUnsavedDueDate("updated", after, dueDate);
-  refuseUnsavedMergeOrder("updated", after, mergeAfter);
   const links = after.external_links ?? [];
   const linkCount = `(${links.length} ${links.length === 1 ? "link" : "links"})`;
   // What the issue states itself after the write: the answer carries the inherited ones beside
@@ -497,13 +483,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
           (after.blocked_by ?? []).length === 0
             ? "blocked_by cleared"
             : `blocked by ${(after.blocked_by ?? []).join(", ")}`,
-        ]),
-    ...(mergeAfter === undefined
-      ? []
-      : [
-          (after.merge_after ?? []).length === 0
-            ? "merge_after cleared"
-            : `merges after ${(after.merge_after ?? []).join(", ")}`,
         ]),
     ...(advances === undefined
       ? []

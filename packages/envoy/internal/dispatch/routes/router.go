@@ -190,11 +190,6 @@ type AppContextOptions struct {
 	// MergeWindowRepos is the repositories the merge window runs for, none where it does not run;
 	// see api.DepsInput.
 	MergeWindowRepos []string
-	// MergeWindowRules and MergeWindowTrunks are the merge window's rules observation of each of
-	// its repositories and its window trunk (delivery.WindowRulesSource where the window runs),
-	// nil where it does not; see api.DepsInput.
-	MergeWindowRules  mergewindow.RulesSource
-	MergeWindowTrunks mergewindow.TrunkSource
 	// MergeWindowQueueCaps is each of those repositories' queue cap, as the boot reads
 	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS; see api.DepsInput.
 	MergeWindowQueueCaps mergewindow.QueueCaps
@@ -315,8 +310,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Events:                 opts.Events,
 		Renames:                opts.Renames,
 		MergeWindowRepos:       opts.MergeWindowRepos,
-		MergeWindowRules:       opts.MergeWindowRules,
-		MergeWindowTrunks:      opts.MergeWindowTrunks,
 		MergeWindowQueueCaps:   opts.MergeWindowQueueCaps,
 		App:                    opts.App,
 		GitHubAPIBase:          opts.GitHubAPIBase,

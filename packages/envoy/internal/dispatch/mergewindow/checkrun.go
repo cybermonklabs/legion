@@ -10,7 +10,7 @@ import (
 
 // The copy of the merge-window check run: its titles, and each pull request's line of its
 // summary. skills and role prompts read the titles' prefixes (heldPrefix, notJudgedPrefix,
-// gaveWayPrefix, a success the merger may merge on, queueCapPrefix and layerWaitPrefix).
+// queueCapPrefix, layerWaitPrefix and gaveWayPrefix, a success the merger may merge on).
 const (
 	heldPrefix      = "Held by "
 	notJudgedPrefix = "Not judged: "
@@ -26,38 +26,27 @@ const MaxSummaryBytes = 60_000
 // maxTitleBytes bounds a check run's title, which GitHub shows on one line.
 const maxTitleBytes = 255
 
-// headTitle is the title for head, with no queued pull request: a hold names every holder, each
-// order holder first (holderName) and then each conflict holder by number; else the first unread
-// fact or give-way names its reason; else the first pull request that waits gives the title,
-// naming the layer below it in its stack where it waits for that layer, and itself and the cap
-// where it waits for the queue cap; else a pass names a pull request, preferring a top one. No
-// wait's title names anything that moves as the queue does, so a new queue length or count above
-// is a patch of the summary, never a new run that wakes a merger.
-func (w *window) headTitle(head string, verdicts []PullRequestVerdict, tops []int) string {
-	var orders []Holder
+// headTitle is the title for a head with no queued pull request: a hold names every holder;
+// else the first unread fact or give-way names its reason; else the first pull request that waits
+// gives the title, naming the layer below it in its stack where it waits for that layer, and itself
+// and the cap where it waits for the queue cap; else a pass names a pull request, preferring a top
+// one. No wait's title names anything that moves as the queue does, so a new queue length or count
+// above is a patch of the summary, never a new run that wakes a merger.
+func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) string {
 	var holders []int
 	for _, v := range verdicts {
 		if v.Kind != Held {
 			continue
 		}
 		for _, h := range v.Holders {
-			switch {
-			case h.Reason != "":
-				if !slices.ContainsFunc(orders, func(o Holder) bool { return w.sameHolder(o, h) }) {
-					orders = append(orders, h)
-				}
-			case !slices.Contains(holders, h.Number):
+			if !slices.Contains(holders, h.Number) {
 				holders = append(holders, h.Number)
 			}
 		}
 	}
-	if len(orders)+len(holders) > 0 {
+	if len(holders) > 0 {
 		slices.Sort(holders)
-		names := make([]string, 0, len(orders)+len(holders))
-		for _, h := range orders {
-			names = append(names, w.holderName(head, h))
-		}
-		return clipTitle(heldPrefix, append(names, pullNames(holders, nil)...))
+		return clipTitle(heldPrefix, pullNames(holders, nil))
 	}
 	for _, v := range verdicts {
 		var prefix string
@@ -95,22 +84,11 @@ func (w *window) headTitle(head string, verdicts []PullRequestVerdict, tops []in
 		n := verdicts[chosen].Number
 		switch kind {
 		case ConflictsWithBase:
-			return fmt.Sprintf("#%d conflicts with %s: GitHub holds it until %s is merged in", n, w.s.DefaultBranch, w.s.DefaultBranch)
+			return fmt.Sprintf("#%d conflicts with %s: GitHub holds it until %s is merged in", n, defaultBranch, defaultBranch)
 		}
 		return fmt.Sprintf("No ready pull request of higher delivery rank conflicts with #%d", n)
 	}
 	return ""
-}
-
-// holderName is how the title of head names order holder h: its predecessor (issueName), "(merge
-// order)", and the number of the predecessor's pull request here where it has one, so the title
-// keeps heldPrefix, which merger.md step 1 reads, and never prints #0.
-func (w *window) holderName(head string, h Holder) string {
-	name := w.issueName(h.IssueKey, w.order.unitAt[0][head].dependents[h.IssueKey]) + " (merge order)"
-	if h.Number > 0 {
-		name += fmt.Sprintf(" #%d", h.Number)
-	}
-	return name
 }
 
 // clipTitle is prefix and names joined, within maxTitleBytes: the names that fit, then how many
@@ -229,61 +207,29 @@ func rankText(r DeliveryRank) string {
 
 // effectiveRankText is pull request i's rank as a line prints it: its own (rankText), then each
 // ready layer above it in its stack whose rank it also counts at, as in "P3, ACME-3, at the
-// rank of #2 above it", then each issue whose rank it counts at along the merge order
-// (lenderName), as in "at the rank of ACME-9, which waits for it", then each fact a rank along the
-// merge order was not read for.
+// rank of #2 above it".
 func (w *window) effectiveRankText(i int) string {
 	text := rankText(w.prs[i].Rank)
-	var stack []int
-	var lenders, unread []string
-	for _, m := range w.sources[i][1:] {
-		switch {
-		case !m.order:
-			stack = append(stack, m.place)
-		case !m.rank.Known:
-			unread = append(unread, m.rank.Unread)
-		default:
-			if name := w.lenderName(i, m); !slices.Contains(lenders, name) {
-				lenders = append(lenders, name)
-			}
-		}
+	lenders := w.sources[i][1:]
+	if len(lenders) == 0 {
+		return text
 	}
-	if len(stack) > 0 {
-		text += ", at the rank of " + strings.Join(pullNames(stack, w.prs), " and ") + " above it"
-	}
-	if len(lenders) > 0 {
-		waits := "waits"
-		if len(lenders) > 1 {
-			waits = "wait"
-		}
-		text += ", at the rank of " + strings.Join(lenders, " and ") + ", which " + waits + " for it"
-	}
-	if len(unread) > 0 {
-		text += ", and at a rank along the merge order not read (" + strings.Join(unread, ", ") + ")"
-	}
-	return text
+	names := pullNames(lenders, w.prs)
+	return text + ", at the rank of " + strings.Join(names, " and ") + " above it"
 }
 
 // admissionRank is pull request i's effective rank as the pass's log carries it: each rank it
-// counts at (sources), its own first, with its board rank, so the log alone orders two of them. A
-// rank lent along the merge order names its lender (lenderName), and a rank along the merge order
-// that was not read says what was not read.
+// counts at (sources), its own first, with its board rank, so the log alone orders two of them.
 func (w *window) admissionRank(i int) string {
 	ranks := make([]string, len(w.sources[i]))
-	for k, m := range w.sources[i] {
-		r := m.rank
+	for k, s := range w.sources[i] {
+		r := w.prs[s].Rank
 		ranks[k] = rankText(r)
 		if r.Known && r.HasIssue && r.BoardRank != "" {
 			ranks[k] += ", board rank " + r.BoardRank
 		}
-		switch {
-		case k == 0:
-		case !m.order:
-			ranks[k] = fmt.Sprintf("at the rank of #%d above it, %s", w.prs[m.place].Number, ranks[k])
-		case r.Known:
-			ranks[k] = fmt.Sprintf("at the rank of %s, which waits for it, %s", w.lenderName(i, m), ranks[k])
-		default:
-			ranks[k] = "at a rank along the merge order, " + ranks[k]
+		if k > 0 {
+			ranks[k] = fmt.Sprintf("at the rank of #%d above it, %s", w.prs[s].Number, ranks[k])
 		}
 	}
 	return strings.Join(ranks, "; ")
@@ -337,12 +283,8 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 	return name + ": no ready pull request of higher delivery rank conflicts with it." + shared
 }
 
-// heldSentence is the sentences of one holder h in a held line of p: orderSentence's for an order
-// holder.
+// heldSentence is the sentences of one holder h in a held line of p.
 func (w *window) heldSentence(p PullRequest, h Holder) string {
-	if h.Reason != "" {
-		return w.orderSentence(p, h)
-	}
 	files := "files git does not name"
 	if len(h.Files) > 0 {
 		var paths strings.Builder
@@ -361,23 +303,6 @@ func (w *window) heldSentence(p PullRequest, h Holder) string {
 		change = fmt.Sprintf("its merge lands #%d, whose change would add a conflict to %s in %s.", h.Layer, holder, files)
 	}
 	return fmt.Sprintf("%s #%d merges first: wait for it to merge, then merge %s into this branch and resolve the conflict there.", change, h.Number, w.s.DefaultBranch)
-}
-
-// orderSentence is the sentence of order holder h in a held line of p: the predecessor the merge
-// order of p's head's unit puts first (predecessorName), and why it holds the head.
-func (w *window) orderSentence(p PullRequest, h Holder) string {
-	name := w.predecessorName(p.Head, h.IssueKey)
-	switch h.Reason {
-	case HoldSeparateEntry:
-		return fmt.Sprintf("The merge order puts %s first, and it is a lower layer of the stack this head lands: it enters the merge queue and merges on its own first, since one entry cannot satisfy the order.", name)
-	case HoldUnenforceable:
-		u := w.order.unitAt[0][p.Head]
-		if cycle := w.cycleOf(u, h.IssueKey); cycle != nil {
-			return fmt.Sprintf("The merge order puts %s first, and the stored merge order is a cycle: %s, so no merge on it can come first.", name, w.cycleText(u, cycle))
-		}
-		return fmt.Sprintf("The merge order puts %s first, and it shares this head, so the two cannot enter the merge queue apart: the order cannot be met at this head.", name)
-	}
-	return fmt.Sprintf("The merge order puts %s first, and %s: this head waits until it completes its merge.", name, completionText(w.order.completions[h.IssueKey].Reason))
 }
 
 // pathCode makes author-controlled paths inert Markdown. A delimiter longer than any run of

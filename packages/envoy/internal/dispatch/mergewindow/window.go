@@ -14,17 +14,11 @@ import (
 // in delivery), the heads of its open merge groups, its merge queue as the last read of the queue
 // found it, front first, with QueueUnread naming the queue where no read of it is recorded ("" where
 // one is), the repository's queue cap (QueueCaps.Apply; 0 for none), and, in Unread, why its
-// GitHub facts cannot be trusted as a whole ("" when they can). Published is, of the heads of the
-// pull requests whose queue move waits for a read, those at which a merge-window run is published
-// (merge_window_verdicts), which a keep needs (keptAsRecorded); the evaluator fills it. GiveWay is
-// whether GitHubReadBound has passed with no complete read (BuildSnapshot, GiveWayUnreadSince):
-// every subject not queued then gives way (GivesWay).
-//
-// The fields after GiveWay are the merge order's inputs. LoadWindowSnapshot fills MergeOrders,
-// MergeCompletions and OrderUnread, the evaluator's Load fills Coverage (cmd/dispatch's, by
-// CoverageOf of the repository's rules observation), and the evaluator's pass fills Peers. Every
-// other writer of a Snapshot leaves them zero: zero orders are no order, and a zero Coverage is not
-// enforced, so an order such a Snapshot carries is Not judged (window.orderAt).
+// GitHub facts cannot be trusted as a whole ("" when they can). GiveWay is whether GitHubReadBound
+// has passed with no complete read (BuildSnapshot, GiveWayUnreadSince): every subject not queued
+// then gives way (GivesWay). Published is, of the heads of the pull requests whose queue move
+// waits for a read, those at which a merge-window run is published (merge_window_verdicts), which a
+// keep needs (keptAsRecorded); the evaluator fills it.
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
@@ -33,34 +27,12 @@ type Snapshot struct {
 	Queue                        []QueueEntry
 	QueueUnread                  string // "", or "the merge queue of <repo>"
 	QueueCap                     int
-	Unread                       string // "", "GitHub not read yet", "GitHub not read since <time>", or, for a peer whose load failed, "Dispatch's facts of the repository not read"
-	Published                    []string
+	Unread                       string // "", "GitHub not read yet", or "GitHub not read since <time>"
 	GiveWay                      bool
 	// readAt is the start of the last complete read (SnapshotInput.ReadAt) that BuildSnapshot
-	// built the snapshot from, for the moment it gives way (giveWayAt). No verdict reads it, and
-	// json.Marshal skips it, so fingerprintOf does not hash it: it moves at every complete read,
-	// and hashing it would have the evaluator judge every repository again at each.
-	readAt *time.Time
-	// MergeOrders is the merge order of the issue of each pull request and of every issue the
-	// merge_after relation connects to them, a predecessor or a dependent, keyed by issue key.
-	// nil, its zero value, is no order.
-	MergeOrders map[string]MergeOrder
-	// MergeCompletions is the completion of each predecessor MergeOrders names, keyed by its
-	// issue key. nil, its zero value, is no order.
-	MergeCompletions map[string]MergeCompletion
-	// OrderUnread is MergeOrderNotRead where the read of the merge order failed, which leaves
-	// MergeOrders and MergeCompletions nil. "", its zero value, is an order read, or no order.
-	OrderUnread string
-	// Coverage is whether GitHub enforces the window on this repository: CoverageOf of its rules
-	// observation at the pass's now, judged by Load. It is the judgement and never the
-	// observation, whose time moves at every rules read and would make every pass a new input
-	// (fingerprintOf). Its zero value is not enforced.
-	Coverage Coverage
-	// Peers is the snapshot of each other repository named to the window that holds an open
-	// pull request of an issue on an order path into this snapshot's issues (Evaluator.peers),
-	// with its approval carry prepared: it lends rank only, and the pass posts nothing for it.
-	// nil, its zero value, is no peer.
-	Peers []Snapshot
+	// built the snapshot from, for the moment it gives way (giveWayAt).
+	readAt    *time.Time
+	Published []string
 }
 
 // ConflictKey names one conflict question at one base: does landing Head, on top of Below landed
@@ -93,6 +65,9 @@ const (
 	Held
 	// NotJudged: a fact the verdict needs was not read.
 	NotJudged
+	// GivesWay: GitHubReadBound has passed with no complete read (Snapshot.GiveWay). The verdict
+	// is a success that holds no head.
+	GivesWay
 	// WaitsForCap: every other rule frees it, and the merge queue has no place for it at its
 	// rank under the repository's queue cap.
 	WaitsForCap
@@ -100,46 +75,25 @@ const (
 	// a layer below it in its stack that is neither in the merge queue nor freed, since GitHub's
 	// merge queue takes a stack bottom layer first: it waits for that layer, not for the cap.
 	WaitsForLayer
-	// GivesWay: GitHubReadBound has passed with no complete read (Snapshot.GiveWay). The verdict
-	// is a success that holds no head.
-	GivesWay
 )
 
-// Holder is what holds a pull request's check. A conflict holder (Reason "") is a ready pull
-// request of higher rank on the default branch, or a merge-queue entry confirmed at its head on
-// the default branch, that the pull request's merge would add a conflict to: Number is the holder,
-// Layer the layer of the landing run whose change conflicts (the pull request itself outside a
-// stack), and Files the files git names. An order holder (Reason one of the Hold constants) is a
-// predecessor that the merge order of the check's unit puts first (order.go): IssueKey is its
-// issue, and Number the lowest-numbered open pull request of that issue in the snapshot, 0 where
-// it has none there.
+// Holder is a ready pull request of higher rank on the default branch, or a merge-queue entry
+// confirmed at its head on the default branch, that a pull request's merge would add a conflict
+// to: Number is the holder, Layer the layer of the landing run whose change conflicts (the pull
+// request itself outside a stack), and Files the files git names.
 type Holder struct {
-	Number, Layer    int
-	Files            []string
-	IssueKey, Reason string
-}
-
-// sameHolder is whether a and b name one holder: an order holder by its issue and reason, and a
-// conflict holder by its number and the head of the layer it conflicts with.
-func (w *window) sameHolder(a, b Holder) bool {
-	if a.Reason != "" || b.Reason != "" {
-		return a.IssueKey == b.IssueKey && a.Reason == b.Reason
-	}
-	return a.Number == b.Number && w.headOfNumber(a.Layer) == w.headOfNumber(b.Layer)
+	Number, Layer int
+	Files         []string
 }
 
 // PullRequestVerdict is the window's verdict of one pull request, and its line in its head's
-// summary. Unenforced is each predecessor not complete that the merge order of its head's unit
-// puts first, where a queued pull request at the head keeps the head's success for its stay, so
-// the check cannot enforce that order meanwhile (queued_alias). Wait is what a pull request that
-// waits for the queue cap (WaitsForCap) waits on.
+// summary. Wait is what a pull request that waits for the queue cap (WaitsForCap) waits on.
 type PullRequestVerdict struct {
-	Number     int
-	Kind       VerdictKind
-	Holders    []Holder
-	Unread     []string
-	Unenforced []string
-	Wait       CapWait
+	Number  int
+	Kind    VerdictKind
+	Holders []Holder
+	Unread  []string
+	Wait    CapWait
 	// LowerLayer is, for a pull request that waits for a layer below it in its stack
 	// (WaitsForLayer), the number of that layer, neither in the merge queue nor freed, which it
 	// cannot enter the queue before; 0 for every other verdict.
@@ -156,12 +110,13 @@ type PullRequestVerdict struct {
 type CapWait struct{ Length, Cap, Above int }
 
 // HeadVerdict is the check run one head gets: GitHub keeps one verdict for a commit, so the pull
-// requests that share a head share it. Kept is whether the run published at the head stays as it
-// is, nothing posted there, whatever the rest says: under a queue cap, a pull request at it that the
-// recorded queue names has a queue move that waits for a read, a run is published there, and the
-// head's own verdict is one the cap alone decides (kept). Rank is the delivery rank its post is
-// ordered by (installationOrder): the highest effective rank of a pull request at the head that
-// was read, by postOrder, and a rank not read where none was read or the head is a merge group's.
+// requests that share a head share it. Rank is the delivery rank its post is ordered by
+// (installationOrder): the highest effective rank of a pull request at the head that was read, by
+// postOrder, and a rank not read where none was read or the head is a merge group's. Kept is
+// whether the run published at the head stays as it is, nothing posted there, whatever the rest
+// says: under a queue cap, a pull request at it that the recorded queue names has a queue move that
+// waits for a read, a run is published there, and the head's own verdict is one the cap alone
+// decides (kept).
 type HeadVerdict struct {
 	Head, Conclusion, Title, Summary string
 	Kept                             bool
@@ -211,51 +166,22 @@ type window struct {
 	chain [][]int
 	// reach is every layer each pull request's chain walked onto, a broken chain's included.
 	reach []map[int]bool
-	// sources is each pull request's effective rank, a set of ranks (lentRank): its own first,
-	// then that of each ready upper layer that lends it its rank (lend), in number order, then
-	// each rank lent along a merge order (order.go) that no other member is above, then a rank not
-	// read for each fact a merge order's rank could not be read without. Every comparison of two
-	// of them goes through rankSetAbove.
-	sources [][]lentRank
+	// sources is each pull request's effective rank: the places whose ranks it counts at,
+	// itself first, then each ready upper layer that lends it its rank (lend), in number order.
+	sources [][]int
 	// runSources is the effective ranks of the ready layers of each pull request's landing run,
-	// each member once; nil where no layer of the run is ready.
-	runSources [][]lentRank
+	// each place once; nil where no layer of the run is ready.
+	runSources [][]int
 	// atHead is the places of the pull requests at each head.
 	atHead map[string][]int
-	// order is the merge order the window applies (order.go), nil where the snapshot carries none.
-	order *orderFacts
 }
 
-// newWindow is s's window: each pull request's facts and landing run, and its effective rank
-// along its stack and along the merge order.
 func newWindow(s Snapshot) *window {
-	w := newBaseWindow(s)
-	if hasOrder(s) {
-		w.readOrder()
-	}
-	for i := range w.prs {
-		for _, layer := range w.chain[i] {
-			if !w.readiness[layer].Ready {
-				continue
-			}
-			for _, source := range w.sources[layer] {
-				if !slices.ContainsFunc(w.runSources[i], source.same) {
-					w.runSources[i] = append(w.runSources[i], source)
-				}
-			}
-		}
-	}
-	return w
-}
-
-// newBaseWindow is s's window with no merge order: each pull request's facts, landing run and
-// effective rank along its stack (lend). A peer's window (order.go) is one too.
-func newBaseWindow(s Snapshot) *window {
 	prs := slices.Clone(s.PullRequests)
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	w := &window{s: s, prs: prs, readiness: make([]Readiness, len(prs)), trunk: make([]string, len(prs)),
 		trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
-		sources: make([][]lentRank, len(prs)), runSources: make([][]lentRank, len(prs)), atHead: map[string][]int{}}
+		sources: make([][]int, len(prs)), runSources: make([][]int, len(prs)), atHead: map[string][]int{}}
 	// LoadWindowSnapshot keeps a HeadRef only for the reader's selected in-repository layer.
 	// This map consumes that choice; it does not choose among alternate branch candidates, so a
 	// branch that two pull requests name is ambiguous, and no chain steps onto it.
@@ -276,10 +202,22 @@ func newBaseWindow(s Snapshot) *window {
 		w.readiness[i] = Ready(p, s.RequiredChecks)
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
-		w.sources[i] = []lentRank{{rank: p.Rank, place: i}}
+		w.sources[i] = []int{i}
 		w.atHead[p.Head] = append(w.atHead[p.Head], i)
 	}
 	w.lend()
+	for i := range prs {
+		for _, layer := range w.chain[i] {
+			if !w.readiness[layer].Ready {
+				continue
+			}
+			for _, source := range w.sources[layer] {
+				if !slices.Contains(w.runSources[i], source) {
+					w.runSources[i] = append(w.runSources[i], source)
+				}
+			}
+		}
+	}
 	return w
 }
 
@@ -296,7 +234,7 @@ func (w *window) lend() {
 		}
 		run := w.stackRun(u)
 		for _, layer := range run[:max(len(run)-1, 0)] {
-			w.sources[layer] = append(w.sources[layer], lentRank{rank: w.prs[u].Rank, place: u})
+			w.sources[layer] = append(w.sources[layer], u)
 		}
 	}
 }
@@ -468,6 +406,10 @@ func (w *window) stackMates(i, j int) bool {
 	return slices.Contains(w.stackRun(i), j) || slices.Contains(w.stackRun(j), i)
 }
 
+func counts(q, x DeliveryRank) bool {
+	return !q.Known || !x.Known || CompareRank(q, x) == Above
+}
+
 // question names a layer x of a subject's landing run and a possible holder q. byRank is
 // countsAgainstRun for a question about q's Head, and false for a queueHead question. queueHead
 // marks a question about q's last-read QueueHead; such a question never holds. noHead marks a q
@@ -554,7 +496,7 @@ func (w *window) questions(i int) []question {
 
 // runRanks is the effective ranks layer x of i's run is judged at: those of the run's ready
 // layers, or x's own when none is ready.
-func (w *window) runRanks(i, x int) []lentRank {
+func (w *window) runRanks(i, x int) []int {
 	if len(w.runSources[i]) == 0 {
 		return w.sources[x]
 	}
@@ -562,23 +504,35 @@ func (w *window) runRanks(i, x int) []lentRank {
 }
 
 // countsAgainstRun is whether q counts against layer x of i's run: one rank q counts at counts
-// against every rank the run is judged at, or a rank of the two was not read. Comparing a holder
-// with every rank, never one chosen, keeps each layer's own rank and gives two projects at one
-// priority no order.
+// against every rank the run is judged at. Comparing a holder with every rank, never one chosen,
+// keeps each layer's own rank and gives two projects at one priority no order.
 func (w *window) countsAgainstRun(q, i, x int) bool {
-	return rankSetAbove(w.sources[q], w.runRanks(i, x), true)
+	ranks := w.runRanks(i, x)
+	return slices.ContainsFunc(w.sources[q], func(s int) bool {
+		return !slices.ContainsFunc(ranks, func(r int) bool { return !counts(w.prs[s].Rank, w.prs[r].Rank) })
+	})
 }
 
-// outranks is whether q's effective rank is above every member of ranks, each read: one rank q
+// outranks is whether q's effective rank is above every rank of places, each read: one rank q
 // counts at, read, is above each of them. A rank not read is above none and below none.
-func (w *window) outranks(q int, ranks []lentRank) bool {
-	return rankSetAbove(w.sources[q], ranks, false)
+func (w *window) outranks(q int, places []int) bool {
+	return w.ranksAbove(w.sources[q], places)
 }
 
-func (w *window) addUnreadRanks(f *facts, ranks []lentRank) {
-	for _, r := range ranks {
-		if !r.rank.Known {
-			f.add(r.rank.Unread)
+// ranksAbove is outranks of the ranks of sources: one of them, read, is above every rank of
+// places, each read.
+func (w *window) ranksAbove(sources, places []int) bool {
+	return slices.ContainsFunc(sources, func(s int) bool {
+		return w.prs[s].Rank.Known && !slices.ContainsFunc(places, func(r int) bool {
+			return !w.prs[r].Rank.Known || CompareRank(w.prs[s].Rank, w.prs[r].Rank) != Above
+		})
+	})
+}
+
+func (w *window) addUnreadRanks(f *facts, places []int) {
+	for _, r := range places {
+		if !w.prs[r].Rank.Known {
+			f.add(w.prs[r].Rank.Unread)
 		}
 	}
 }
@@ -618,11 +572,8 @@ type judgement struct {
 	holders       []Holder
 	unread        []string
 	subjectUnread bool
-	// unenforced is each predecessor not complete of the merge order of the subject's head,
-	// which a queued pull request at the head keeps the check from enforcing (orderHold.apply).
-	unenforced []string
-	wait       CapWait
-	lowerLayer int
+	wait          CapWait
+	lowerLayer    int
 }
 
 // facts collects unread facts in the order found, each once.
@@ -726,13 +677,11 @@ func score(k VerdictKind) int {
 
 // Evaluate is the window's verdict of each head of s: one for each head a subject is at, and one
 // for each merge group, with a in place of the conflict worker. Each pull request counts at its
-// effective rank: its own, that of each ready upper layer of its stack that lands it, and that of
-// the ready work that waits for its issue along the merge order (order.go). A head several
-// subjects share is judged once, at the effective rank of its highest-ranked ready subject: every
-// subject at it but a queued one shows the verdict of that top subject, and with tied tops the
-// head is held only when every top is. With no ready subject at it, each keeps its own verdict,
-// and the head fails when one is Held or Not judged. Then each predecessor not complete of the
-// merge order of the head's unit holds every subject at it that is not queued, the top one too.
+// effective rank: its own, and that of each ready upper layer of its stack that lands it. A
+// head several subjects share is judged once, at the effective rank of its highest-ranked ready
+// subject: every subject at it but a queued one shows the verdict of that top subject, and
+// with tied tops the head is held only when every top is. With no ready subject at it, each keeps
+// its own verdict, and the head fails when one is Held or Not judged.
 // If a subject is already queued, the shared check stays successful for that stay.
 // The queue cap judges last (admit): of the heads every other rule passes, it frees those of the
 // highest-ranked ready pull requests the queue has places for, and the others wait. Beside the
@@ -782,11 +731,7 @@ type headJudgement struct {
 	kept    bool
 }
 
-// judgeHead is the verdict of head, at which the subjects members are, in number order. The merge
-// order of the head's unit (orderAt) applies to each subject at it that is not queued once the top
-// subjects' verdict has replaced the others' (the loop over members after tops), so that
-// replacement never turns an order hold into Free; in a read gap (Snapshot.GiveWay) no order
-// applies, as no hold does.
+// judgeHead is the verdict of head, at which the subjects members are, in number order.
 func (w *window) judgeHead(head string, members []int, a Answers) headJudgement {
 	own := make([]judgement, len(members))
 	for k, i := range members {
@@ -808,19 +753,11 @@ func (w *window) judgeHead(head string, members []int, a Answers) headJudgement 
 			// Tied tops at one head meet one holder through one change, which each names as its
 			// own layer: the holder is kept once for each head of a layer it conflicts with.
 			for _, h := range own[k].holders {
-				if !slices.ContainsFunc(holders, func(o Holder) bool { return w.sameHolder(o, h) }) {
+				if !slices.ContainsFunc(holders, func(o Holder) bool { return o.Number == h.Number && w.headOfNumber(o.Layer) == w.headOfNumber(h.Layer) }) {
 					holders = append(holders, h)
 				}
 			}
 			for _, f := range own[k].unread {
-				unread.add(f)
-			}
-		}
-		// Which ready subject is the top can rest on a rank along the merge order that was not
-		// read: the head's rank is unread then, and gives no new success.
-		if topsUnread := w.topsUnread(members); len(topsUnread) > 0 {
-			best = max(best, 1)
-			for _, f := range topsUnread {
 				unread.add(f)
 			}
 		}
@@ -839,15 +776,6 @@ func (w *window) judgeHead(head string, members []int, a Answers) headJudgement 
 			}
 		}
 	}
-	if !w.s.GiveWay {
-		hold := w.orderAt(head)
-		queuedHere := slices.ContainsFunc(members, w.queued)
-		for k, i := range members {
-			if !w.queued(i) {
-				judged[k] = hold.apply(judged[k], queuedHere)
-			}
-		}
-	}
 	queued := -1
 	for k, j := range judged {
 		if j.kind == Queued && (queued < 0 || slices.Contains(tops, k) && !slices.Contains(tops, queued)) {
@@ -863,7 +791,7 @@ func (w *window) render(h headJudgement) HeadVerdict {
 	verdict := HeadVerdict{Head: h.head, Conclusion: "success", Kept: h.kept, PullRequests: make([]PullRequestVerdict, len(h.members)), Rank: w.postRank(h.members)}
 	for k, i := range h.members {
 		j := h.judged[k]
-		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread, Unenforced: j.unenforced, Wait: j.wait, LowerLayer: j.lowerLayer}
+		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread, Wait: j.wait, LowerLayer: j.lowerLayer}
 		if j.kind == Held || j.kind == NotJudged || j.kind == WaitsForCap || j.kind == WaitsForLayer {
 			verdict.Conclusion = "failure"
 		}
@@ -878,16 +806,13 @@ func (w *window) render(h headJudgement) HeadVerdict {
 		verdict.Conclusion = "success"
 		verdict.Title = fmt.Sprintf("In the merge queue: #%d lands", queuedNumber)
 	} else {
-		verdict.Title = w.headTitle(h.head, verdict.PullRequests, topNumbers)
+		verdict.Title = headTitle(verdict.PullRequests, w.s.DefaultBranch, topNumbers)
 	}
 	for k, i := range h.members {
 		v := &verdict.PullRequests[k]
 		v.Line = w.line(i, *v, topNumbers)
 		if h.queued >= 0 && (v.Kind == Held || v.Kind == NotJudged) {
 			v.Line += fmt.Sprintf(" This shared check cannot hold #%d while #%d is queued.", v.Number, queuedNumber)
-		}
-		if h.queued >= 0 && len(v.Unenforced) > 0 {
-			v.Line += fmt.Sprintf(" The merge order puts %s first, and this check cannot enforce it while #%d is queued at this head.", w.predecessorNames(h.head, v.Unenforced), queuedNumber)
 		}
 	}
 	verdict.Summary = summary(verdict.PullRequests)
@@ -912,37 +837,14 @@ func (w *window) tops(members []int) []int {
 	return tops
 }
 
-// topsUnread is each fact that a rank along the merge order of a ready subject of members could
-// not be read without, where two or more are ready: which of them is a top (tops) rests on it.
-func (w *window) topsUnread(members []int) []string {
-	var ready []int
-	for _, i := range members {
-		if w.readiness[i].Ready {
-			ready = append(ready, i)
-		}
-	}
-	if len(ready) < 2 {
-		return nil
-	}
-	var unread facts
-	for _, i := range ready {
-		for _, m := range w.sources[i] {
-			if m.order && !m.rank.Known {
-				unread.add(m.rank.Unread)
-			}
-		}
-	}
-	return unread
-}
-
 // postRank is the rank a head's post is ordered by: the highest of the effective ranks of members
 // that was read, by postOrder, and a rank not read where none was.
 func (w *window) postRank(members []int) DeliveryRank {
 	var top DeliveryRank
 	for _, i := range members {
 		for _, s := range w.sources[i] {
-			if postOrder(s.rank, top) < 0 {
-				top = s.rank
+			if postOrder(w.prs[s].Rank, top) < 0 {
+				top = w.prs[s].Rank
 			}
 		}
 	}

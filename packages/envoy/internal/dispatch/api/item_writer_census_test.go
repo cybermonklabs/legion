@@ -98,7 +98,7 @@ var itemRowWriters = map[string]map[string]string{
 			"(requireOpenOwner, store.LockOwnerAndRead)",
 	},
 	"internal/dispatch/api/asks.go": {
-		"storeAsk":  "the owner's lock (requireOpenOwnerStatus)",
+		"openAsk":   "the owner's lock (requireOpenOwnerStatus)",
 		"rewordAsk": "the ask's owner lock, taken before the document's (requireOpenOwner)",
 	},
 	"internal/dispatch/api/broadcasts.go": {

@@ -25,6 +25,8 @@ import (
 type passState struct {
 	completed, pending string
 	retryAt            time.Time
+	mintRetryAt        time.Time
+	mintGiveWaySince   time.Time
 	failures           int
 	observe            bool
 	watched            time.Time
@@ -32,20 +34,54 @@ type passState struct {
 
 func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo string, heads []string, now time.Time) (passState, error) {
 	var s passState
-	var retry *time.Time
+	var retry, mintRetry, mintGiveWay *time.Time
 	// watched_at is when the window began reading repo. For a repository never read whole the
 	// window counts GitHubReadBound from this stored time, so every replica posts one verdict.
 	err := lease.QueryRow(ctx, `select completed, pending, retry_at, failures, watched_at,
+		mint_retry_at, mint_give_way_since,
 		exists (select 1 from merge_window_post_attempts a where a.repo=$1 and a.head_sha=any($2::text[])
 			and a.unresolved and (a.observe_after is null or a.observe_after<=$3))
-		from merge_window_passes where repo=$1`, repo, heads, now).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.watched, &s.observe)
+		from merge_window_passes where repo=$1`, repo, heads, now).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.watched,
+		&mintRetry, &mintGiveWay, &s.observe)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return passState{watched: now}, nil
 	}
 	if retry != nil {
 		s.retryAt = *retry
 	}
+	if mintRetry != nil {
+		s.mintRetryAt = *mintRetry
+	}
+	if mintGiveWay != nil {
+		s.mintGiveWaySince = *mintGiveWay
+	}
 	return s, err
+}
+
+// recordMintRetry changes only the fresh mint's cooldown, never the publication retry.
+// A cached token's publication does not call it.
+func (e *Evaluator) recordMintRetry(lease *pgxpool.Conn, m *member, retry *time.Time) {
+	_, err := lease.Exec(m.ctx, `insert into merge_window_passes (repo, watched_at, mint_retry_at)
+		values ($1,$2,$3) on conflict (repo) do update set mint_retry_at=excluded.mint_retry_at`,
+		m.repo, m.state.watched, retry)
+	if err != nil {
+		m.log.Error("dispatch: merge window: record the check-token mint retry", "error", err)
+	}
+}
+
+// beginGiveWayMint spends the unread gap's one fresh mint before HTTP, under the pass's lease.
+// It stores the gap's original start, which keeps PostgreSQL's timestamp precision across replicas.
+func (e *Evaluator) beginGiveWayMint(lease *pgxpool.Conn, m *member) error {
+	if m.mintGiveWaySince.IsZero() {
+		return nil
+	}
+	_, err := lease.Exec(m.ctx, `insert into merge_window_passes (repo, watched_at, mint_give_way_since)
+		values ($1,$2,$3) on conflict (repo) do update set mint_give_way_since=excluded.mint_give_way_since`,
+		m.repo, m.state.watched, m.mintGiveWaySince)
+	if err != nil {
+		return fmt.Errorf("record the give-way mint attempt: %w", err)
+	}
+	return nil
 }
 
 func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, complete bool, due time.Time, failures int) time.Time {
@@ -59,13 +95,19 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 		return time.Time{}
 	}
 	if due.IsZero() {
-		due = e.clock().Now().Add(min(5*time.Second*time.Duration(1<<min(failures, 4)), time.Minute))
+		due = e.clock().Now().Add(passBackoff(failures))
 	}
 	_, err := lease.Exec(ctx, `update merge_window_passes set retry_at=$2, failures=least(failures+1,8) where repo=$1`, repo, due)
 	if err != nil {
 		e.log().Error("dispatch: merge window: record the retry", "repository", repo, "error", err)
 	}
 	return due
+}
+
+// passBackoff is how long a repository waits after an incomplete pass, failures being the failed
+// passes before it: five seconds, doubled at each, up to a minute.
+func passBackoff(failures int) time.Duration {
+	return min(5*time.Second*time.Duration(1<<min(failures, 4)), time.Minute)
 }
 
 // reservePost serializes a rolling budget on the installation, not on a token, repository or
@@ -125,12 +167,20 @@ type repositoryToken struct {
 	expires time.Time
 }
 
-func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cache *map[string]repositoryToken, mint func(context.Context, string, string) (string, time.Time, error)) (string, error) {
+// cachedRepoToken peeks at a repository's live token without minting one.
+func (e *Evaluator) cachedRepoToken(repo string, cache *map[string]repositoryToken) string {
 	e.mu.Lock()
 	cached := (*cache)[repo]
 	e.mu.Unlock()
 	if e.clock().Now().Before(cached.expires.Add(-time.Minute)) {
-		return cached.value, nil
+		return cached.value
+	}
+	return ""
+}
+
+func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cache *map[string]repositoryToken, mint func(context.Context, string, string) (string, time.Time, error)) (string, error) {
+	if cached := e.cachedRepoToken(repo, cache); cached != "" {
+		return cached, nil
 	}
 	value, expires, err := mint(ctx, owner, name)
 	if err != nil {
@@ -218,11 +268,7 @@ func refusePublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, 
 	return tx.Commit(ctx)
 }
 
-// confirmPublication records, in one transaction, check run id as head v.Head's posted verdict and
-// attempt as resolved, and, through receipts where it is not nil (Evaluator.Receipts), what the
-// post says of the merge order. Once that transaction commits, it calls what receipts answered.
-func confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo string, v HeadVerdict, id int64, summary string, at time.Time, confirmed bool,
-	receipts func(pgx.Tx) (func(), error)) error {
+func confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo string, v HeadVerdict, id int64, summary string, at time.Time, confirmed bool) error {
 	tx, err := lease.Begin(ctx)
 	if err != nil {
 		return err
@@ -239,19 +285,7 @@ func confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64,
 	if _, err = tx.Exec(ctx, `update merge_window_post_attempts set unresolved=false where id=$1`, attempt); err != nil {
 		return err
 	}
-	var committed func()
-	if receipts != nil {
-		if committed, err = receipts(tx); err != nil {
-			return err
-		}
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return err
-	}
-	if committed != nil {
-		committed()
-	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 // A result from a lost session can record its own receipt and request observation, but cannot
@@ -348,7 +382,16 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 	readCtx, cancel := e.clock().WithTimeout(ctx, max(0, now.Add(askTimeout).Sub(e.clock().Now())))
 	defer cancel()
 	appBefore := reads.remaining
-	appID, appErr := e.appIdentity(readCtx, reads)
+	appID, appErr := reads.appID, error(nil)
+	if appID == 0 {
+		appErr = reads.take()
+		if appErr == nil {
+			appID, _, appErr = e.GitHub.AppIdentity(readCtx)
+			if appErr == nil {
+				reads.appID = appID
+			}
+		}
+	}
 	appAttempted := reads.remaining < appBefore
 	all := true
 	for _, o := range pending {

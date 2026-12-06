@@ -1306,8 +1306,8 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 		pages = next
 		mu.Unlock()
 		got, err := r.readRules(t.Context(), repo, branch)
-		if (err != nil) != wantError || !slices.Equal(got.required, want) {
-			t.Fatalf("rules on %s = %v, %v; want %v, error %t", branch, got.required, err, want, wantError)
+		if (err != nil) != wantError || !slices.Equal(got, want) {
+			t.Fatalf("rules on %s = %v, %v; want %v, error %t", branch, got, err, want, wantError)
 		}
 		mu.Lock()
 		defer mu.Unlock()
@@ -1336,67 +1336,4 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 	other.handle(rulePath, serveRules)
 	r.github = other.newTestClient()
 	check("trunk", []string{"CodeQL"}, false, page{reply: `"second-installation"`, body: tool, status: 200})
-}
-
-// TestWindowRulesReadTheAppOfEachWindowCheckEntry: the rules read keeps, of every page, whether a
-// required_status_checks entry requires merge-window and the App each such entry binds it to
-// (integration_id), in rule order, leaving out an entry that names none, as GitHub's schema
-// allows, and every entry of another context; a 304 answers the cached read with them.
-// Negative control: read only each entry's context, and the read answers no App.
-func TestWindowRulesReadTheAppOfEachWindowCheckEntry(t *testing.T) {
-	t.Parallel()
-	fake := newFakeGitHub(t)
-	r := NewWindowReconcile(nil, fake.newTestClient(), nil, []string{"acme/widgets"}, nil)
-	repo, err := settingRepo("acme/widgets")
-	if err != nil {
-		t.Fatal(err)
-	}
-	const first = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci-ok","integration_id":99},{"context":"merge-window","integration_id":15368}]}}]`
-	const second = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"merge-window"},{"context":"merge-window","integration_id":7}]}}]`
-	var mu sync.Mutex
-	pages := map[string]string{"1": first, "2": second}
-	link := `<https://api.github.com/page/2>; rel="next"`
-	notModified := 0
-	fake.handle("GET /repos/acme/widgets/rules/branches/{branch}", func(w http.ResponseWriter, req *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		if req.Header.Get("If-None-Match") == `"short"` {
-			notModified++
-			w.Header().Set("ETag", `"short"`)
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-		page := req.URL.Query().Get("page")
-		body, ok := pages[page]
-		if !ok {
-			t.Errorf("unexpected rules read: %s", req.URL)
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		if page == "1" && link != "" {
-			w.Header().Set("Link", link)
-		}
-		if link == "" {
-			w.Header().Set("ETag", `"short"`)
-		}
-		_, _ = w.Write([]byte(body))
-	})
-	check := func(what string, wantApps []int64) {
-		t.Helper()
-		got, err := r.readRules(t.Context(), repo, "main")
-		if err != nil || !got.windowRequired || !slices.Equal(got.windowApps, wantApps) || !slices.Equal(got.required, []string{"ci-ok", "merge-window"}) {
-			t.Fatalf("%s = %+v, %v; want merge-window required, bound to %v, and ci-ok and merge-window required", what, got, err, wantApps)
-		}
-	}
-	check("the read of two pages", []int64{15368, 7})
-	mu.Lock()
-	link = ""
-	mu.Unlock()
-	check("the read of one short page", []int64{15368})
-	check("the 304 to the short page's validator", []int64{15368})
-	mu.Lock()
-	defer mu.Unlock()
-	if notModified != 1 {
-		t.Fatalf("GitHub answered 304 to %d reads, want the last read alone", notModified)
-	}
 }

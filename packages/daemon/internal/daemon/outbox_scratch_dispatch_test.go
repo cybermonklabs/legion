@@ -551,12 +551,9 @@ type scratchDispatchOptions struct {
 	// root is the checkout whose packages/envoy the server runs in and whose
 	// packages/dispatch/web/dist it serves; empty is four directories above the working directory,
 	// which is this checkout when go test runs the package in its own directory. root does not
-	// choose the binary: binary does, else testbuild.EnvoyBinary builds the checkout testbuild.RootEnv
-	// names, else the one holding the working directory.
+	// choose the binary: testbuild.EnvoyBinary builds the checkout testbuild.RootEnv names, else
+	// the one holding the working directory.
 	root string
-	// binary, when set, is the cmd/dispatch the server runs, which its caller built: a live proof
-	// whose Dispatch must name its build (buildversion's stamped commit) builds it with that stamp.
-	binary string
 	// log, when set, receives the server's output as well.
 	log io.Writer
 	// env is settings of the caller's own, each NAME=value, set after every setting the server
@@ -576,9 +573,8 @@ type scratchDispatchOptions struct {
 }
 
 // scratchDispatch is a real Dispatch server a test runs: its binary (which this process builds
-// once, or its caller built: scratchDispatchOptions.binary), its own database, the port it serves on
-// (kept across a restart, since whatever the test pointed at the server names it), and the running
-// process. stop and start take it down and bring
+// once), its own database, the port it serves on (kept across a restart, since whatever the test
+// pointed at the server names it), and the running process. stop and start take it down and bring
 // it back on the same port and database; the test's end stops it and drops the database.
 type scratchDispatch struct {
 	t        *testing.T
@@ -605,7 +601,7 @@ type scratchDispatch struct {
 
 // startScratchDispatchOn gives the server a scratch database of its own on the test DSN's
 // Postgres (testdb.PlainDatabase: a child process reads it) and starts the cmd/dispatch this
-// process built, or the one options names.
+// process built.
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
 	database := testdb.PlainDatabase(t, "dispatch_scratch_test")
@@ -617,12 +613,8 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	if err != nil {
 		t.Fatalf("resolve repository root: %v", err)
 	}
-	binary := options.binary
-	if binary == "" {
-		binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
-	}
 	d := &scratchDispatch{
-		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),
+		t: t, binary: testbuild.EnvoyBinary(t, "./cmd/dispatch"), dir: filepath.Join(root, "packages", "envoy"),
 		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
 		natsURL: options.natsURL, token: scratchAgentToken, home: filepath.Join(t.TempDir(), "home"),
 		log: options.log, env: options.env, github: options.github,

@@ -156,9 +156,7 @@ type Deps struct {
 	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
 	// names them, and none where it does not run; MergeWindowQueueCaps is each one's queue cap
 	// (DepsInput.MergeWindowQueueCaps). GET /api/v1/merge-window/repos/{owner}/{name}/tail plans
-	// the removal of a queue's tail for these repositories alone, with that cap. A nonempty
-	// merge order is written only for an issue in one of these repositories whose rules
-	// observation enforces the order (refuseUnenforcedMergeOrder).
+	// the removal of a queue's tail for these repositories alone, with that cap.
 	MergeWindowRepos     []string
 	MergeWindowQueueCaps mergewindow.QueueCaps
 	// OIDC verifies a JWT-shaped bearer as a Kubernetes pod's projected
@@ -189,13 +187,6 @@ type Deps struct {
 	// status write of the architect of an issue above (legion_status_scope.go). False refuses none
 	// of them, which is every deployment that has not turned it on.
 	LegionStatusScope bool
-	// MergeWindowRules and MergeWindowTrunks are the merge window's rules observation of each of
-	// its repositories and that repository's window trunk, which the window's Dispatch reconcile
-	// produces (mergewindow.RulesObservation). Nil is a deployment whose window wires
-	// no producer, where every repository's coverage is unread and every nonempty merge order is
-	// refused.
-	MergeWindowRules  mergewindow.RulesSource
-	MergeWindowTrunks mergewindow.TrunkSource
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -417,8 +408,8 @@ type DepsInput struct {
 	// MergeWindowRepos is the repositories the merge window runs for, as the boot reads
 	// DISPATCH_MERGE_WINDOW_REPOS, and none where the window does not run (cmd/dispatch's main):
 	// Deps.Attributor owes the window a read of an open pull request of one of them whose link an
-	// issue write changes (delivery.Attributor.WithMergeWindow). The merge-order check and the
-	// tail route use these repositories alone (Deps.MergeWindowRepos). None is the window off.
+	// issue write changes (delivery.Attributor.WithMergeWindow), and the tail route serves these
+	// alone (Deps.MergeWindowRepos). None is the window off.
 	MergeWindowRepos []string
 	// MergeWindowQueueCaps is each repository's merge queue cap, as the boot reads
 	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS (cmd/dispatch's main); a repository it does not name has
@@ -448,9 +439,6 @@ type DepsInput struct {
 	AgentSecretsTokenFile string
 	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See Deps.LegionStatusScope.
 	LegionStatusScope bool
-	// MergeWindowRules and MergeWindowTrunks: see Deps.
-	MergeWindowRules  mergewindow.RulesSource
-	MergeWindowTrunks mergewindow.TrunkSource
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
@@ -587,8 +575,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentPublisher:         input.AgentPublisher,
 		AgentSecrets:           agentSecretsClient,
 		LegionStatusScope:      input.LegionStatusScope,
-		MergeWindowRules:       input.MergeWindowRules,
-		MergeWindowTrunks:      input.MergeWindowTrunks,
 		SearchHedgeAfter:       input.SearchHedgeAfter,
 		Files:                  input.Files,
 		TestHooksEnabled:       input.TestHooksEnabled,
@@ -1046,13 +1032,12 @@ type RouteMux interface {
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	s := register(mux, lifetime, deps)
 	return Background{
-		Wait:                   s.waitBackground,
-		ArmExit:                s.natsExit.arm,
-		ResumeDeliveries:       s.resumeOwedDeliveries,
-		EventHead:              s.eventFeedHead,
-		EventHorizon:           s.horizon,
-		PostSystemMessage:      s.postSystemMessage,
-		RunMergeOrderAttention: s.runMergeOrderAttention,
+		Wait:              s.waitBackground,
+		ArmExit:           s.natsExit.arm,
+		ResumeDeliveries:  s.resumeOwedDeliveries,
+		EventHead:         s.eventFeedHead,
+		EventHorizon:      s.horizon,
+		PostSystemMessage: s.postSystemMessage,
 	}
 }
 
@@ -1085,14 +1070,6 @@ type Background struct {
 	// says a role-routed event was recorded undelivered with it (internal/dispatch/outbox,
 	// postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
-	// RunMergeOrderAttention is one pass of the merge order notice sweep (runMergeOrderAttention,
-	// merge_order_notice.go): each due row of merge_order_attention, by fewest tries and then
-	// oldest, is stored once as a notice under the message id its row reserved, to the closest
-	// architect, else the claim session, else the person the dependent's asks wait on, and its row
-	// marked; a row on a dependent that has closed ends with why, since its notice is moot. The
-	// maintenance loop runs it (RunMaintenanceSweep), under the lease that keeps one process's pass
-	// at a time.
-	RunMergeOrderAttention func(context.Context) error
 }
 
 // waitBackground waits for every keyed handler and every delivery a request left running past

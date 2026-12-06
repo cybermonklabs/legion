@@ -11,14 +11,15 @@ func plannedRank(p int, project, board string) DeliveryRank {
 	return DeliveryRank{Known: true, HasIssue: true, IssueKey: project + "-1", Project: project, Priority: &p, BoardRank: board}
 }
 
-// The post plan alone (planPosts), in the one order posts are made in (installationOrder, here of
+// The post plan alone (planPosts), in the one order creates are made in (installationOrder, here of
 // one repository), with no GitHub and no database: planPosts compares each head's verdict with the
-// one posted there, and installationOrder orders what changed. Failures come first and a new run
-// before a patch; within each, a merge group's commit, then the higher delivery rank, a rank not
-// read last, and two projects at one priority by board rank; the head breaks a tie. A head whose
-// verdict is posted already gets nothing, a head whose publication was not observed gets no new
-// success, and a queue stay patches its published run's summary or, with none published,
-// withholds one. The heads are named so their own order is not the plan's.
+// one posted there and answers the creates and the patches, and installationOrder orders the
+// creates. Failures come first; within each, a merge group's commit, then the higher delivery rank,
+// a rank not read last, and two projects at one priority by board rank; the head breaks a tie. A
+// head whose verdict is posted already gets nothing, a head whose publication was not observed gets
+// no new success, and a queue stay patches its published run's summary or, with none published,
+// withholds one. The patches keep the order of the verdicts: patch orders them across repositories.
+// The heads are named so their own order is not the plan's.
 // Negative control: ordering the successes by head, as they arrive from Evaluate, puts a-p3
 // before c-p0, and the test fails.
 func TestEvaluatorPlansThePostOrder(t *testing.T) {
@@ -61,46 +62,47 @@ func TestEvaluatorPlansThePostOrder(t *testing.T) {
 	unread := map[string]bool{"i-unobserved": true}
 	stays := map[string][]int{"j-stay": {10}, "k-stay-unposted": {11}}
 
-	plan, kept, withheld := planPosts(verdicts, rows, unread, stays)
+	creates, patches, kept, withheld := planPosts(verdicts, rows, unread, stays)
 	var got []string
-	for _, p := range installationOrder([]*repositoryPass{{member: &member{repo: "o/r"}, plan: plan}}) {
-		kind := "patch"
-		if p.post.create {
-			kind = "create"
-		}
-		got = append(got, kind+" "+p.post.verdict.Conclusion+" "+p.post.verdict.Head)
+	for _, p := range installationOrder([]*publication{{member: &member{repo: "o/r"}, creates: creates}}) {
+		got = append(got, "create "+p.create.verdict.Conclusion+" "+p.create.verdict.Head)
 	}
 	want := []string{
 		"create failure d-held",
 		"create failure e-unread",
-		"patch failure m-failure-patch",
 		"create success b-group",
 		"create success c-p0",
 		"create success g-p1",
 		"create success h-p1",
 		"create success a-p3",
-		"patch success j-stay",
-		"patch success f-p1-patch",
 	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("the plan is\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+		t.Fatalf("the creates are\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+	var gotPatches []string
+	for _, p := range patches {
+		gotPatches = append(gotPatches, p.verdict.Conclusion+" "+p.verdict.Head)
+	}
+	if wantPatches := []string{"success f-p1-patch", "success j-stay", "failure m-failure-patch"}; !slices.Equal(gotPatches, wantPatches) {
+		t.Fatalf("the patches are %q, want %q", gotPatches, wantPatches)
 	}
 	if kept != 1 || withheld != 1 {
 		t.Fatalf("the plan kept %d heads' runs and withheld %d, want one of each", kept, withheld)
 	}
-	stay := plan[slices.IndexFunc(plan, func(p plannedPost) bool { return p.verdict.Head == "j-stay" })]
+	stay := patches[slices.IndexFunc(patches, func(p change) bool { return p.verdict.Head == "j-stay" })]
 	if stay.verdict.Title != rows["j-stay"].title || stay.summary != summarySHA(stay.verdict.Summary) || stay.verdict.Summary != queueStaySummary(at("j-stay"), []int{10}) {
 		t.Fatalf("the queue stay's patch = %+v, want the published title and a summary that says why the run stays", stay)
 	}
 }
 
-// The repositories of one installation share its bounds, so post makes their plans in one order
-// (installationOrder), with no GitHub and no database: comparePosts' order across both, the
+// The repositories of one installation share its bounds, so publish makes their creates in one
+// order (installationOrder), with no GitHub and no database: comparePosts' order across both, the
 // repository's name breaking a tie before the head. o/r is the pass's first repository and o/q its
 // second. Every failure of either comes before a success of either, a merge group's commit before
-// a pull request's head, the higher delivery rank first whichever repository it is of, and a patch
-// after every create; two posts of one rank in the two repositories go by the repository, though
-// o/q's head sorts after o/r's, and so do the two repositories' merge groups at one head.
+// a pull request's head, and the higher delivery rank first whichever repository it is of; two
+// posts of one rank in the two repositories go by the repository, though o/q's head sorts after
+// o/r's, and so do the two repositories' merge groups at one head. A patch is no create of this
+// order.
 // Negative control: making each repository's plan in turn puts o/r's successes before o/q's
 // failures, and the test fails.
 func TestEvaluatorPlansThePostOrderOfAnInstallation(t *testing.T) {
@@ -108,9 +110,9 @@ func TestEvaluatorPlansThePostOrderOfAnInstallation(t *testing.T) {
 	verdict := func(head, conclusion string, rank DeliveryRank) HeadVerdict {
 		return HeadVerdict{Head: head, Conclusion: conclusion, Title: conclusion + " of " + head, Summary: "the lines of " + head, Rank: rank}
 	}
-	planOf := func(repo string, rows map[string]verdictRow, verdicts ...HeadVerdict) *repositoryPass {
-		plan, _, _ := planPosts(verdicts, rows, nil, nil)
-		return &repositoryPass{member: &member{repo: repo}, plan: plan}
+	planOf := func(repo string, rows map[string]verdictRow, verdicts ...HeadVerdict) *publication {
+		creates, _, _, _ := planPosts(verdicts, rows, nil, nil)
+		return &publication{member: &member{repo: repo}, creates: creates}
 	}
 	patched := verdict("b-p0-patch", "success", plannedRank(0, "ACME", "A"))
 	first := planOf("o/r", map[string]verdictRow{
@@ -130,12 +132,8 @@ func TestEvaluatorPlansThePostOrderOfAnInstallation(t *testing.T) {
 	)
 
 	var got []string
-	for _, p := range installationOrder([]*repositoryPass{first, second}) {
-		kind := "patch"
-		if p.post.create {
-			kind = "create"
-		}
-		got = append(got, kind+" "+p.post.verdict.Conclusion+" "+p.repository.repo+" "+p.post.verdict.Head)
+	for _, p := range installationOrder([]*publication{first, second}) {
+		got = append(got, "create "+p.create.verdict.Conclusion+" "+p.publication.repo+" "+p.create.verdict.Head)
 	}
 	want := []string{
 		"create failure o/q h-held",
@@ -146,7 +144,6 @@ func TestEvaluatorPlansThePostOrderOfAnInstallation(t *testing.T) {
 		"create success o/q d-p2",
 		"create success o/r c-p2",
 		"create success o/r a-p3",
-		"patch success o/r b-p0-patch",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the installation's order is\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))

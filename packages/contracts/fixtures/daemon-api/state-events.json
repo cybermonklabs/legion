@@ -372,8 +372,7 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        },
-        "mergeWaitsUnread": "this daemon has no Dispatch client that reads the merge window"
+        }
       }
     },
     {
@@ -780,8 +779,7 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        },
-        "mergeWaitsUnread": "this daemon has no Dispatch client that reads the merge window"
+        }
       }
     },
     {
@@ -1194,8 +1192,7 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        },
-        "mergeWaitsUnread": "this daemon has no Dispatch client that reads the merge window"
+        }
       }
     },
     {
@@ -1606,8 +1603,7 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        },
-        "mergeWaitsUnread": "this daemon has no Dispatch client that reads the merge window"
+        }
       }
     },
     {
@@ -2020,8 +2016,7 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        },
-        "mergeWaitsUnread": "this daemon has no Dispatch client that reads the merge window"
+        }
       }
     },
     {
@@ -2439,8 +2434,7 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        },
-        "mergeWaitsUnread": "this daemon has no Dispatch client that reads the merge window"
+        }
       }
     },
     {
@@ -2876,8 +2870,7 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        },
-        "mergeWaitsUnread": "this daemon has no Dispatch client that reads the merge window"
+        }
       }
     },
     {
@@ -3313,8 +3306,7 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        },
-        "mergeWaitsUnread": "this daemon has no Dispatch client that reads the merge window"
+        }
       }
     },
     {
@@ -3740,8 +3732,7 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        },
-        "mergeWaitsUnread": "this daemon has no Dispatch client that reads the merge window"
+        }
       }
     },
     {
@@ -4180,8 +4171,7 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        },
-        "mergeWaitsUnread": "this daemon has no Dispatch client that reads the merge window"
+        }
       }
     },
     {
@@ -4621,8 +4611,7 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        },
-        "mergeWaitsUnread": "this daemon has no Dispatch client that reads the merge window"
+        }
       }
     }
   ]

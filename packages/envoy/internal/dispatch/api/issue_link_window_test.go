@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -117,7 +116,7 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 	h.Pass()
 	w.require(t, "the complete pass at the loop's start")
 
-	wakes := listenWakes(t, ctx, h.Store.Pool, delivery.MergeWindowRefreshChannel)
+	wakes := listenRefreshWakes(t, ctx, h)
 	release := h.GitHub.HoldPullReads(401)
 	t.Cleanup(release)
 	head := func() string {
@@ -250,16 +249,16 @@ func TestALinkPatchAndAnAttributionMoveDoNotDeadlock(t *testing.T) {
 	}
 }
 
-// listenWakes listens on channel on a connection of its own to pool's database until the test
-// ends, and answers a reader of the payloads it has received, in order.
-func listenWakes(t *testing.T, ctx context.Context, pool *store.Pool, channel string) func() []string {
+// listenRefreshWakes listens on delivery.MergeWindowRefreshChannel on a connection of its own until
+// the test ends, and answers a reader of the payloads it has received, in order.
+func listenRefreshWakes(t *testing.T, ctx context.Context, h *mergewindowtest.Harness) func() []string {
 	t.Helper()
-	conn, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig)
+	conn, err := pgx.ConnectConfig(ctx, h.Store.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect a listener: %v", err)
 	}
-	if _, err := conn.Exec(ctx, "listen "+channel); err != nil {
-		t.Fatalf("listen %s: %v", channel, err)
+	if _, err := conn.Exec(ctx, "listen "+delivery.MergeWindowRefreshChannel); err != nil {
+		t.Fatalf("listen %s: %v", delivery.MergeWindowRefreshChannel, err)
 	}
 	var mu sync.Mutex
 	var payloads []string

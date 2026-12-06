@@ -105,8 +105,18 @@ type GitHub struct {
 	publicationAppReads                            int
 	// dequeued is Dequeues'.
 	dequeued []int
+	// checkMintRepo, checkMintStatus, checkMintFailures and checkMintRetryAfter are
+	// RefuseCheckMints' and RefuseCheckMintsAfter's.
+	checkMintRepo                      string
+	checkMintStatus, checkMintFailures int
+	checkMintRetryAfter                time.Duration
+	checkMints                         map[string]int
 	// installations is SetInstallation's: the App's installation on each owner's repositories.
 	installations map[string]int64
+	// installationLookupRepo, installationLookupStatus and installationLookupFailures are
+	// RefuseInstallationLookups'.
+	installationLookupRepo                               string
+	installationLookupStatus, installationLookupFailures int
 }
 
 // Queue is the numbers of the pull requests in the fake's merge queue, in number order.
@@ -129,6 +139,20 @@ func (g *GitHub) Dequeues() []int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.dequeued)
+}
+
+// CheckMints counts every Checks write mint requested for repo, including refused mints.
+func (g *GitHub) CheckMints(repo string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.checkMints[repo]
+}
+
+// RefuseInstallationLookups makes the next count installation lookups of repo answer status.
+func (g *GitHub) RefuseInstallationLookups(repo string, status, count int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.installationLookupRepo, g.installationLookupStatus, g.installationLookupFailures = repo, status, count
 }
 
 // SetInstallation makes id the App's installation on every repository of owner, as GitHub's
@@ -198,6 +222,20 @@ func (g *GitHub) RefusePublicationReads(status, count int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.publicationReadStatus, g.publicationReadFailures = status, count
+}
+
+// RefuseCheckMints makes the next count mints of a Checks write token for repo answer status,
+// after reaching GitHub.
+func (g *GitHub) RefuseCheckMints(repo string, status, count int) {
+	g.RefuseCheckMintsAfter(repo, status, 0, count)
+}
+
+// RefuseCheckMintsAfter is RefuseCheckMints with a Retry-After of wait, in whole seconds, on each
+// refusal, the wait GitHub names for a rate-limited request; none where wait is zero.
+func (g *GitHub) RefuseCheckMintsAfter(repo string, status int, wait time.Duration, count int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.checkMintRepo, g.checkMintStatus, g.checkMintRetryAfter, g.checkMintFailures = repo, status, wait, count
 }
 
 // Attempts counts writes received, including refused writes.
@@ -965,6 +1003,11 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		g.encode(w, http.StatusOK, map[string]any{"total_count": total, "check_runs": runs})
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/installation"):
+		if g.installationLookupFailures > 0 && path == "/repos/"+g.installationLookupRepo+"/installation" {
+			g.installationLookupFailures--
+			g.encode(w, g.installationLookupStatus, map[string]any{"message": "injected installation lookup refusal"})
+			return
+		}
 		owner, _, _ := strings.Cut(strings.TrimPrefix(path, "/repos/"), "/")
 		id := g.installations[owner]
 		if id == 0 {
@@ -1012,6 +1055,18 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			if len(scope) != 1 {
 				g.t.Error("writer was not scoped to a repository")
 				g.encode(w, http.StatusUnprocessableEntity, map[string]any{"message": "writer must be scoped"})
+				return
+			}
+			if g.checkMints == nil {
+				g.checkMints = map[string]int{}
+			}
+			g.checkMints[scope[0]["full_name"].(string)]++
+			if g.checkMintFailures > 0 && scope[0]["full_name"] == g.checkMintRepo {
+				g.checkMintFailures--
+				if g.checkMintRetryAfter > 0 {
+					w.Header().Set("Retry-After", strconv.Itoa(int(g.checkMintRetryAfter/time.Second)))
+				}
+				g.encode(w, g.checkMintStatus, map[string]any{"message": "injected check token mint refusal"})
 				return
 			}
 			if g.writers == nil {
