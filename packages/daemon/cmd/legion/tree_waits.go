@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"os/exec"
@@ -18,14 +19,17 @@ import (
 
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
+const treeParentLimit = 12
+
 var (
 	treeIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
 	treeComment  = regexp.MustCompile(`^dispatch://([^/]+)/comment/([a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12})$`)
-	treePRURL    = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*/([A-Za-z0-9_.-]+))/pull/([1-9][0-9]*)$`)
+	treePRURL    = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/pull/([1-9][0-9]*)$`)
 	treeHead     = regexp.MustCompile(`^[a-f0-9]{40}$`)
 	treeReadTime = 15 * time.Second
 	treeRunTime  = 45 * time.Second
@@ -38,7 +42,7 @@ func newTreeWaitsCommand(stdout io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "tree-waits <tree> <delivery> <dispatch-comment>",
 		Short: "read evidence of waits on a selected delivery issue using your existing access",
-		Long: "Read a tree's recorded direct prerequisites and the pull request you select with --pr. " +
+		Long: "Read the delivery issue's recorded direct prerequisites and the pull request you select with --pr. " +
 			"Missing evidence is unknown, not clear. This command does not infer a critical path or verify production delivery.",
 		Args: exactWords(3, "a tree, a delivery issue, and a Dispatch comment reference"),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -91,20 +95,25 @@ type treeIssue struct {
 }
 
 type treePull struct {
-	repo, url string
-	number    int
+	repo   ghrepo.Repository
+	url    string
+	number int
 }
 
 func parseTreePull(ref string) *treePull {
 	m := treePRURL.FindStringSubmatch(ref)
-	if m == nil || m[2] == "." || m[2] == ".." {
+	if m == nil {
 		return nil
 	}
-	n, err := strconv.Atoi(m[3])
+	repo, err := ghrepo.Parse("pull request repository", m[1])
 	if err != nil {
 		return nil
 	}
-	return &treePull{repo: m[1], url: ref, number: n}
+	n, err := strconv.Atoi(m[2])
+	if err != nil {
+		return nil
+	}
+	return &treePull{repo: repo, url: ref, number: n}
 }
 
 type treeFinding struct {
@@ -125,6 +134,7 @@ type treeComparison struct {
 	Relation string   `json:"relation"`
 	Sources  []string `json:"sources"`
 	Limit    string   `json:"limit"`
+	Reason   string   `json:"reason,omitempty"`
 }
 
 type treeWaitReport struct {
@@ -195,33 +205,37 @@ func (q *treeWaitQuery) issue(key string) *treeIssue {
 	return i
 }
 
-func (q *treeWaitQuery) membership(root, key string) string {
-	var seen []string
-	for len(seen) < 12 && !slices.Contains(seen, key) {
-		seen = append(seen, key)
+func (q *treeWaitQuery) membership(root, key string) (state, reason string) {
+	var seen [treeParentLimit]string
+	for n := range seen {
+		if slices.Contains(seen[:n], key) {
+			return "unknown", "the parent chain contains a cycle"
+		}
+		seen[n] = key
 		i := q.issue(key)
 		if i == nil {
-			break
+			return "unknown", "an issue in the parent chain could not be read"
 		}
 		if key == root {
-			return "verified"
+			return "verified", ""
 		}
 		if string(i.Parent) == "null" {
-			return "outside_tree"
+			return "outside_tree", "the parent chain ends before reaching the selected tree"
 		}
 		if json.Unmarshal(i.Parent, &key) != nil || !treeIssueKey.MatchString(key) {
-			break
+			return "unknown", "an issue in the parent chain has no valid parent key"
 		}
 	}
-	return "unknown"
+	return "unknown", fmt.Sprintf("cannot verify tree membership after reading the limit of %d issue records", treeParentLimit)
 }
 
 func (q *treeWaitQuery) report(root, delivery, ref, noteIssue, noteID, compare string, pr *treePull) treeWaitReport {
 	out := treeWaitReport{Tree: root, Delivery: delivery, ResultSource: ref, Sources: q.sources, Dependencies: []treeDependency{},
 		Wait: treeFinding{State: "unknown", Sources: []string{treeWaitLink(delivery), ref}}}
-	out.Membership = q.membership(root, delivery)
+	var reason string
+	out.Membership, reason = q.membership(root, delivery)
 	if out.Membership != "verified" {
-		out.Wait.Reason = "cannot verify that the delivery belongs to the tree"
+		out.Wait.Reason = reason
 		return out
 	}
 	var note struct {
@@ -307,7 +321,8 @@ func treeDependenciesKnown(i *treeIssue) bool {
 func (q *treeWaitQuery) compare(root string, target *treeIssue, key string) *treeComparison {
 	out := &treeComparison{Issue: key, Relation: "unknown", Sources: []string{treeWaitLink(target.Key), treeWaitLink(key)},
 		Limit: "This checks direct recorded links, not indirect or unrecorded dependencies."}
-	if q.membership(root, key) != "verified" {
+	if state, reason := q.membership(root, key); state != "verified" {
+		out.Reason = reason
 		return out
 	}
 	if slices.Contains(target.BlockedBy, key) {
@@ -331,7 +346,7 @@ func (q *treeWaitQuery) github(name, link, endpoint string, dst any, valid func(
 
 func (q *treeWaitQuery) pullWait(link *treePull, issue *treeIssue, out *treeWaitReport) {
 	out.Wait.Reason = "no verified wait in the sources read; this does not mean the result is clear"
-	repo, prURL := link.repo, link.url
+	repo, prURL := link.repo.String(), link.url
 	endpoint := "repos/" + repo
 	var pr struct {
 		Number         int    `json:"number"`
@@ -472,7 +487,6 @@ func (q *treeWaitQuery) pendingCheck(endpoint, repo, base, head string, out *tre
 			case 0:
 				continue
 			case 1:
-				// A single record from the matched App decides this check.
 			default:
 				if out.Wait.State == "unknown" {
 					out.Wait.Reason = "more than one check run matches the required name and App on this head"

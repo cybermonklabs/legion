@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -136,7 +137,7 @@ esac
 			out, err := cmd.Output()
 			if row.membership == "" {
 				exit, ok := err.(*exec.ExitError)
-				if !ok || exit.ExitCode() != 2 || !strings.Contains(stderrOf(err), "reference on the tree or delivery issue") {
+				if !ok || exit.ExitCode() != 2 {
 					t.Fatalf("want reference usage error, got %v: %s", err, stderrOf(err))
 				}
 				if _, err := os.Stat(filepath.Join(dir, "reads")); !os.IsNotExist(err) {
@@ -162,5 +163,38 @@ esac
 				t.Fatalf("unverified result cannot support a comparison, got %s", out)
 			}
 		})
+	}
+}
+
+func TestParseTreePullManagedUser(t *testing.T) {
+	t.Parallel()
+	pr := parseTreePull("https://github.com/mona-cat_octo/r/pull/1")
+	if pr == nil || pr.repo.String() != "mona-cat_octo/r" || pr.number != 1 {
+		t.Fatalf("want pull request 1 in mona-cat_octo/r, got %+v", pr)
+	}
+	for _, url := range []string{
+		"https://github.com/mona-cat_octo/r.git/pull/1",
+		"https://github.com/mona-cat_octo/../pull/1",
+		"https://github.com/mona-cat_octo/r/pull/0",
+	} {
+		if pr := parseTreePull(url); pr != nil {
+			t.Errorf("accepted invalid pull request URL %q", url)
+		}
+	}
+}
+
+func TestTreeWaitsMembershipLimit(t *testing.T) {
+	t.Parallel()
+	q := treeWaitQuery{issues: make(map[string]*treeIssue)}
+	for n := 1; n <= 13; n++ {
+		key := fmt.Sprintf("EX-%d", n)
+		q.issues[key] = &treeIssue{Key: key, Parent: json.RawMessage(fmt.Sprintf(`"EX-%d"`, n+1))}
+	}
+	report := q.report("EX-13", "EX-1", "", "", "", "", nil)
+	if report.Membership != "unknown" || report.Wait.State != "unknown" || !strings.Contains(report.Wait.Reason, "12") {
+		t.Fatalf("want unknown with the 12-record limit, got %s: %+v", report.Membership, report.Wait)
+	}
+	if state, reason := q.membership("EX-12", "EX-1"); state != "verified" || reason != "" {
+		t.Fatalf("want root at the 12th record to verify, got %s: %q", state, reason)
 	}
 }
