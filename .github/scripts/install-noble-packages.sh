@@ -25,7 +25,7 @@
 # package asks first, so a source that stalls takes one ladder and not one for each package. The
 # log names the address each package came from.
 # At the worst a package takes one ladder of each source. The steps that use the two actions take
-# limits sized from these ladders (`.github/scripts/step-limits.py#BOUNDS`).
+# limits sized from these ladders (`.github/scripts/step_limits_bounds.py#BOUNDS`).
 #
 # Each pin is its package's SHA256 in Ubuntu's noble index (dists/noble/main/binary-<arch>/Packages.gz),
 # which dists/noble/InRelease signs: check that signature and that index's digest before a pin

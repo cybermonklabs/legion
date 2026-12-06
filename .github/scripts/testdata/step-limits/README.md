@@ -2,6 +2,20 @@
 
 Each file under `c49a397a/` is a committed copy from cybermonklabs/legion commit `c49a397a` (the parent head of #6900), trimmed to the jobs that `step-limits.test.sh`'s offline negative-control cases read, so the harness runs without git history in CI's one-commit-deep checkout.
 
+## Implementation modules
+
+`python3 .github/scripts/step-limits.py <subcommand>` is the CLI; it holds argparse and `main`.
+The harness imports each implementation from the module that defines it:
+
+- `step_limits_inventory.py`: step classification, static inventory, and `list`, `check`, `fetches`, `bun-installs`, `retries` and `pairs`.
+- `step_limits_read.py`: Actions API reads and cache writers.
+- `step_limits_sizing.py`: the timing join, limit arithmetic, `limits`, `rebound` and `audit`.
+- `step_limits_bounds.py`: BOUNDS entries and their sizers, including tree-keyed ladder and per-item readers.
+- `step_limits_yaml.py`: shared YAML reading, matrix resolution and identity helpers.
+
+Imports run from the CLI to sizing, reading and inventory, from reading to inventory, from inventory and sizing to bounds, and from those modules to the shared YAML helpers.
+The YAML helpers import none of the other step-limits modules.
+
 ## Neutral keys in the captures
 
 This repository is public, so its captures name no deployment's Dispatch key (AGENTS.md, "Conventions").
@@ -13,7 +27,7 @@ Where a capture held such a key, it now reads the neutral key `ACME` with the sa
 
 - In `runs/`, `jobs/` and `run-objects/46801611985.json`, each `head_branch` of the form `legion/<key>-<n>` reads `legion/ACME-<n>`, with the rest of the branch name as captured (`legion/ACME-5581-stacked-merge`).
   No other byte changed: each file is the trimmed capture the sections below describe.
-  `step-limits.py` copies each run's `head_branch` into a reading's cache, but neither its join of a run's jobs to the steps of the files at the run's revision nor its limit arithmetic uses that field, so no case depends on the opaque project prefix.
+  `step_limits_read.py` copies each run's `head_branch` into a reading's cache, but neither `step_limits_sizing.py`'s join of a run's jobs to the steps of the files at the run's revision nor its limit arithmetic uses that field, so no case depends on the opaque project prefix.
 
 The bytes as captured, deployment keys included, are kept outside this repository, with the private evidence of the issue that [pull request #7157](https://github.com/cybermonklabs/legion/pull/7157) links.
 
@@ -40,7 +54,7 @@ Each file was captured on 2026-12-04 from the local git store with `git show c49
 ## The reading's captures
 
 The reading's cases of `step-limits.test.sh` read the runs below, each read on 2026-12-04 (plan item W2).
-The harness lays the runs a case names out as a `read` cache, through `step-limits.py`'s own cache writers, so `limits` and `audit` read them by the code that reads a real reading.
+The harness lays the runs a case names out as a `read` cache, through `step_limits_read.py`'s own cache writers, so `limits` and `audit` read them by the code that reads a real reading.
 Each file is trimmed to the jobs the cases use.
 
 | Run | Event | Head | File | Jobs kept |
@@ -88,10 +102,10 @@ It is the head the alias table maps the window's identities to (`install-frozen-
 
 ## The files a tree's bounds are sized from
 
-`step-limits.py` sizes a step's ladders from the `.github/ci-tools.yaml` of the tree it reads, so each tree above whose steps fetch through `ci_tools_fetch` holds its commit's: `c49a397a/`, `head-60502d9f/`, and under `heads/` those of `12794450`, `1bd63079`, `64c76929`, `cbfe6ae4`, `cc0bdda1` and `f8b63c43`.
+`step_limits_bounds.py` sizes a step's ladders from the `.github/ci-tools.yaml` of the tree it reads, so each tree above whose steps fetch through `ci_tools_fetch` holds its commit's: `c49a397a/`, `head-60502d9f/`, and under `heads/` those of `12794450`, `1bd63079`, `64c76929`, `cbfe6ae4`, `cc0bdda1` and `f8b63c43`.
 Each is trimmed to the rows that tree's steps fetch, and each row to the keys a fetch's ladders are sized by, `name`, `primary`, `primary_member`, `second_source` and `max_time`, as the commit holds them.
 Each was captured on 2026-12-06 with `git show <commit>:.github/ci-tools.yaml`: `c49a397a`'s and `60502d9f`'s from the local git store, and each of `heads/` from a scratch repository after `git fetch --depth 1 --filter=blob:none https://github.com/cybermonklabs/legion.git <head>`.
-`heads/f8b63c43…/.github/scripts/ci-tools-proof.sh` holds that commit's `STAGED_ROWS` line, the one line of it `step-limits.py` reads, below a shebang and the ShellCheck directive a line used nowhere else in the file needs.
+`heads/f8b63c43…/.github/scripts/ci-tools-proof.sh` holds that commit's `STAGED_ROWS` line, the one line of it `step_limits_bounds.py` reads, below a shebang and the ShellCheck directive a line used nowhere else in the file needs.
 
 ## Trees written for the cases
 
@@ -104,7 +118,7 @@ Each step name in them is the tree's own.
   `Read the tags through gh_read` runs `reads/.github/scripts/read-tags.sh`, named from `$GITHUB_WORKSPACE`, which reads the remote's tags through `gh_read`.
   `Check the image package` runs `reads/.github/scripts/check-ci-images.sh`, whose program for python3 reads a manifest through `urllib.request.urlopen`.
 
-- Rows of `.github/scripts/step-limits.py#FETCH_EXPLICIT_TABLE` name three paths that files here carry, and each of those files holds a line its row maps as a read.
+- Rows of `.github/scripts/step_limits_inventory.py#FETCH_EXPLICIT_TABLE` name three paths that files here carry, and each of those files holds a line its row maps as a read.
   `reads/.github/workflows/image-candidate.yaml` holds a `skopeo inspect --raw`.
   `reads/.github/workflows/release-envoy-listener.yaml` holds a `skopeo inspect --raw` and a `docker buildx imagetools inspect`.
   `reads/.github/scripts/check-ci-images.sh` holds a `urlopen` in the program it hands python3.
@@ -112,3 +126,7 @@ Each step name in them is the tree's own.
 
 - `e2e-legs/.github/workflows/e2e.yaml`: a `proof` job whose matrix is `fromJSON` of the rows its `select` job writes, as the real e2e.yaml's is, with a step with no `if:`, a step on `contains(matrix.apt, 'tmux')`, and a step on `matrix.apt != '' && matrix.apt != 'tmux'`.
   `e2e-legs/.github/e2e-scripts.json` holds five hosted rows: no `apt` word at 10 and 75 minutes, `tmux` at 20, and `postgresql-client` at 25 and 35.
+
+The "Determine latest" case copies that step from the working tree's `release-envoy-listener.yaml` into its own temporary workflow.
+With the identity entry, it keeps one read's 120-s window, its longest run and the 3-minute limit, and its note counts the two initial reads and the runtime commit loop.
+Without that entry, `list` refuses the fixture copy by step name: the call of its own `image_digest` function inside the `while` loop is a registry read.

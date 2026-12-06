@@ -10,13 +10,16 @@ The issue that pull request links, the linked issue below, holds the decisions t
 ## The reading
 
 Each step that installs or downloads something has a time limit of its own, at least 1 minute below the smallest limit of its job (a matrix leg's own where legs differ, else the job's `timeout-minutes`, else GitHub's 360), so that a fetch that hangs fails its own step and not its whole job.
-A step that bounds its own attempts, or its own run, takes the limit of its bound, the time its attempts and the grace of each can take, in whole minutes rounded up, and at least 2 minutes (`.github/scripts/step-limits.py#BOUNDS` holds each bound).
+A step that bounds its own attempts, or its own run, takes the limit of its bound, the time its attempts and the grace of each can take, in whole minutes rounded up, and at least 2 minutes (`.github/scripts/step_limits_bounds.py#BOUNDS` holds each bound).
 A step that runs its window once per item takes one window per item, 120 s for each image pull-test-images pulls and for each registry read its script or its loop makes, and where those windows do not fit, one item's window is its one fetch (D15, below).
 Where the step runs its bounded command and nothing else, its limit is its bound alone.
 Where the step does other work beside it, its limit adds 1.5 times the step's own longest successful run to the bound, which the reading gives.
 No job's limit rises for a step.
-Where a step's limit does not fit below its job's limit less 1 minute, the step takes smaller bounds that fit, fewer attempts or a shorter window (`.github/scripts/step-limits.py#bounded_limit`), and is named below with its bounds before and after.
+Where a step's limit does not fit below its job's limit less 1 minute, the step takes smaller bounds that fit, fewer attempts or a shorter window (`.github/scripts/step_limits_sizing.py#bounded_limit`), and is named below with its bounds before and after.
 A step whose smaller bounds would keep no second attempt takes the bound of one fetch's attempts where its fetches are ci_tools ladders: 1.5 times its longest successful run plus one ladder, 190 s, at least 2 minutes and at most its job's limit less 1, its fetches trying again only within that limit (D15).
+The "Determine latest" step of `.github/workflows/release-envoy-listener.yaml#release_publish` reads twice before its loop, then once for each main commit newer than the run's.
+No run fixes that count, so its identity entry in `.github/scripts/step_limits_bounds.py#BOUNDS` takes one read's 120-s window and 1.5 times its longest successful run, 23 s: 3 minutes.
+Each read tries again only within the step's limit (D15).
 
 The reading ended at T0 = 2026-12-04T17:00:00Z and covers the 7 days before it: 73,563 runs, read into a cache under `$TMPDIR` that is not committed, by
 
@@ -43,12 +46,12 @@ python3 .github/scripts/step-limits.py check --limits "$TMPDIR/step-limits-rebou
 `rebound` keeps the reading's samples, longest run, fallback inputs and frozen-install B, and calls the same limit functions as `limits`.
 Each row uses the current resolved job limits from the working tree, taking the smallest of the legs the step runs on, not the historical TSV's `job_limit`.
 Thus an independent job-limit change, such as `.github/workflows/dispatch-browser.yaml#shard` from 40 to 56 minutes, is preserved and moves the row's clamp where needed.
-It recomputes the smaller bounds a step takes to fit below its job's limit less 1 (`.github/scripts/step-limits.py#bounded_limit`), the bounds-only limits of D14, the one-fetch limits of D15, and the one limit of each mapping a YAML anchor shares (`.github/scripts/step-limits.py#share_limits`).
+It recomputes the smaller bounds a step takes to fit below its job's limit less 1 (`.github/scripts/step_limits_sizing.py#bounded_limit`), the bounds-only limits of D14, the one-fetch limits of D15, and the one limit of each mapping a YAML anchor shares (`.github/scripts/step_limits_sizing.py#share_limits`).
 It refuses a row with no successful run whose fallback names no other work, rather than size its limit by a guess, and a step whose job's limit the working tree leaves unresolved (an expression such as `${{ inputs.minutes }}`), since no ceiling then sizes it.
 Unchanged bounds and job limits produce the same TSV.
 
-A step that a later merge of `main` adds after the tree the reading sized takes its row from its own runs in the same window: `read --end 2026-12-04T17:00:00Z --days 7 --files <its files> --runs <run ids>` reads only the runs whose revision holds such a step, and `limits` with the same `--end`, `--files` and `--runs` writes its row (`.github/scripts/step-limits.py#cmd_limits`).
-`rebound --add <that TSV>` adds that row to the reading's TSV and sizes it as every other row, keeping the TSV's own rows and `#` lines (`.github/scripts/step-limits.py#cmd_rebound`).
+A step that a later merge of `main` adds after the tree the reading sized takes its row from its own runs in the same window: `read --end 2026-12-04T17:00:00Z --days 7 --files <its files> --runs <run ids>` reads only the runs whose revision holds such a step, and `limits` with the same `--end`, `--files` and `--runs` writes its row (`.github/scripts/step_limits_sizing.py#cmd_limits`).
+`rebound --add <that TSV>` adds that row to the reading's TSV and sizes it as every other row, keeping the TSV's own rows and `#` lines (`.github/scripts/step_limits_sizing.py#cmd_rebound`).
 The merge of `main` at 08971c64 brought 14 such steps: the ten round-trip steps #6868 added to `.github/workflows/ci-job-envoy-go.yaml`, and the four steps #7053 copied into the `multiprocess` job of `.github/workflows/dispatch-browser.yaml`.
 Of the window's 16,024 kept runs of the workflows that call those two files, 85 held them, each read at its revision: 80 on the branch of #6868 and its scratch branches, and 5 on one other branch.
 `select-holding-runs.py` on the linked issue lists them from the cached listings, and the TSV that `rebound --add` made is `step-limits-merged.tsv.gz`:
@@ -64,7 +67,7 @@ python3 .github/scripts/step-limits.py check --limits "$TMPDIR/step-limits-merge
 The selection's listings are those of a `read --files ci-job-envoy-go.yaml dispatch-browser.yaml` of the same window into the same cache, which the pod's memory stopped after it had listed every run.
 
 The three steps that pull the actionlint image, and the step of the lint job that lists the shell files before its pull, are new in this change, so no run of the window holds them.
-Their rows come from a reading of three runs inside the window, two of `ci.yaml` (47382129074 and 47381049614) and one of `workflow-files.yaml` (47380793817), which reads the definitions of the workflows the steps are in; `limits` then finds the steps in no revision of those runs, and sizes each pull from its bounds alone and the list, which no row of `.github/scripts/step-limits.py#BOUNDS` bounds, from the 5-minute fallback (`new-step`, `.github/scripts/step-limits.py#cmd_limits`).
+Their rows come from a reading of three runs inside the window, two of `ci.yaml` (47382129074 and 47381049614) and one of `workflow-files.yaml` (47380793817), which reads the definitions of the workflows the steps are in; `limits` then finds the steps in no revision of those runs, and sizes each pull from its bounds alone and the list, which no row of `.github/scripts/step_limits_bounds.py#BOUNDS` bounds, from the 5-minute fallback (`new-step`, `.github/scripts/step_limits_sizing.py#cmd_limits`).
 `rebound --add` takes from that TSV only the rows of keys the earlier TSV lacks, so the three runs change no other row.
 The TSV this made is `step-limits-round-4.tsv.gz` on the linked issue:
 
@@ -86,7 +89,7 @@ The combined clone command is absent from the reading and runs no command anothe
 The boundary check existed before T0 and takes its own joined samples, with no fallback; its derivation is in .github/ci-notes/ci-job-lint.md#the-merged-base-and-boundary-steps-limits.
 
 The two base steps were introduced after T0, so no run of the reading holds either step, and no run of the supplementary reading below does either.
-Each runs the same command as `.github/workflows/ci.yaml#changes`'s base step, so each takes that command's longest successful run (`same-command`, `.github/scripts/step-limits.py#cmd_limits`).
+Each runs the same command as `.github/workflows/ci.yaml#changes`'s base step, so each takes that command's longest successful run (`same-command`, `.github/scripts/step_limits_sizing.py#cmd_limits`).
 The two readings hold different runs of that command, and each gives 2 minutes:
 
 - The supplementary reading, of 97 runs, holds 71 successful runs of it, the longest 19 s (run 47125522608, job 144320749858, step 9).
@@ -121,7 +124,7 @@ The job and clone notes describe their current behavior: .github/ci-notes/ci-job
 
 `step-limits-entry8.tsv.gz` accounts for 752 acquisition steps: the 750 rows of `step-limits-entry7.tsv.gz` plus the two Bun steps of `.github/workflows/ci-job-envoy-go-race-api.yaml#envoy-go-race-api-legs`.
 Both steps have 474 successful observations in the same 7-day window, from 2026-11-27T17:00:00Z to T0 = 2026-12-04T17:00:00Z.
-`.github/scripts/step-limits.py#ALIASES` maps this site's old `bun install --frozen-lockfile` to `.github/scripts/install-frozen-bun.sh 90`, preserving its historical successful durations.
+`.github/scripts/step_limits_sizing.py#ALIASES` maps this site's old `bun install --frozen-lockfile` to `.github/scripts/install-frozen-bun.sh 90`, preserving its historical successful durations.
 Both rows use their own site's measurements, with no fallback; their limits do not depend on a merge date.
 
 - setup-bun's longest successful run was 4 s (run 46936515150, job 143668979894, runner step 6, leg 1).
@@ -171,7 +174,7 @@ python3 "$TMPDIR/select-race-api-runs.py" . "$TMPDIR/step-limits-2026-12-04T17:0
 The merge of `main` at 1b5ea0a0 changes the key of four steps, removes one and adds one, and changes no other.
 
 - The four `docker/setup-buildx-action` steps (`.github/workflows/browser-image.yaml#build`, `.github/workflows/release-envoy-listener.yaml#docker` and `#merge_window_docker`, `.github/workflows/worker-image.yaml#build`) gain `cleanup: false` in their `with:`, which changes each step's key and not what it fetches.
-  `rebound` takes each from the row of the same file, job and step name whose key the head lacks (`.github/scripts/step-limits.py#cmd_rebound`), so each keeps its limit.
+  `rebound` takes each from the row of the same file, job and step name whose key the head lacks (`.github/scripts/step_limits_sizing.py#cmd_rebound`), so each keeps its limit.
 - The second checkout of `.github/workflows/worker-image.yaml#build` is gone, and `rebound` drops its row.
 - The checkout of the new job `.github/workflows/e2e.yaml#head-worker-image` is in no revision of the window's runs.
   The step-kind rule gives it `1.5 × 58 s`, 87 s, `actions/checkout`'s longest in the spec's table: 2 minutes (`new-step`).
@@ -219,7 +222,7 @@ Steps of `.github/workflows/ci-caches.yaml` with no successful run in 7 days, fr
 The 28 installs of `.github/workflows/ci-job-tool-fallback.yaml` that run under a planted fault, whose logs show a failure even where they recover, take their ladders alone, with no 30-day read (D14): `setup-bun` 190 s, 4 minutes (3 steps); `install-jj` 1,260 s under its 110-s window, 21 minutes (2); primary plus ghcr-mirror installs 760 s, 13 minutes (14); other two-source installs 380 s, 7 minutes (9).
 The install of `tmux` in the `proof` job of `.github/workflows/e2e.yaml` is new in this change: its bounds, 840 s for two sources of each of three packages, give 14 minutes.
 The three steps that pull the actionlint image through `.github/actions/pull-test-images` before a `docker run` runs it with `--pull=never` are new in this change: step 7 of `.github/workflows/ci-job-ci-filters.yaml#ci-filters`, step 4 of `.github/workflows/workflow-files.yaml#workflow-files` and step 41 of `.github/workflows/ci-job-lint.yaml#lint`; their bounds, the action's 120 s, 2 minutes each.
-Step 40 of `.github/workflows/ci-job-lint.yaml#lint`, which lists the shell files the change adds or edits so that the pull after it runs only when the list holds one, is new in this change too: no row of `.github/scripts/step-limits.py#BOUNDS` bounds it, so it takes the 5-minute fallback, 5 minutes.
+Step 40 of `.github/workflows/ci-job-lint.yaml#lint`, which lists the shell files the change adds or edits so that the pull after it runs only when the list holds one, is new in this change too: no row of `.github/scripts/step_limits_bounds.py#BOUNDS` bounds it, so it takes the 5-minute fallback, 5 minutes.
 
 Steps whose command bounds their run by a time of its own, longer than the 1.5 rule gave them, which take that bound:
 

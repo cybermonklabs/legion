@@ -170,7 +170,7 @@
 # GH_READ_BOUND, for a call whose attempt needs more time or less, or to the seconds the deadline
 # leaves where they are fewer. registry_read passes both on. A value of either that is no whole
 # number in its range makes no request: gh_read names it and returns 1.
-# `.github/scripts/step-limits.py#registry_reads` sizes a step from the windows its reads name.
+# `.github/scripts/step_limits_bounds.py#registry_reads` sizes a step from the windows its reads name.
 #
 # A `git clone` goes through it as one command that empties its target first (`gh_read bash -c
 # 'rm -rf -- "$1" && git clone … "$1"' _ <dir>`), so an attempt a timeout cut leaves nothing the

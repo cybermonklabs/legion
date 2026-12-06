@@ -65,7 +65,7 @@ jobs:
     # Their budget, added to the 16 of the Bun halves, from the slowest run that still passes:
     # one whole ladder per fetch the new cases make that can be slow and still be served, about
     # 127 s of new attempts and one last attempt of `max_time` 60 s, so about 190 s
-    # (`.github/scripts/step-limits.py#LADDER_NEW_ATTEMPTS`). Before the stand-in curl that is the
+    # (`.github/scripts/step_limits_bounds.py#LADDER_NEW_ATTEMPTS`). Before the stand-in curl that is the
     # release asset of each healthy install, which is the outage this job exists to survive; after
     # it, the primary of each faulted install is refused at once by the fault and cut to about a
     # second by the stand-in, and the slow source left is its ghcr copy. Each ghcr copy takes

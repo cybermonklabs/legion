@@ -41,21 +41,22 @@ run_tool() {
   set -e
 }
 
-# with_sl [args...]: the Python program on stdin, run with step-limits.py loaded as the module `sl` and the
-# arguments as sys.argv[1:]. Loading the module writes no bytecode beside it.
+# with_sl [args...]: run the Python program on stdin with the owning modules imported normally.
+# `sl` is step_limits_sizing; `bounds`, `inventory` and `api` are the corresponding modules.
 with_sl() {
   PYTHONDONTWRITEBYTECODE=1 python3 -c '
-import importlib.util
 import sys
+from pathlib import Path
 
-spec = importlib.util.spec_from_file_location("step_limits", sys.argv[1])
-sl = importlib.util.module_from_spec(spec)
-sys.modules["step_limits"] = sl
-spec.loader.exec_module(sl)
+sys.path.insert(0, sys.argv[1])
+import step_limits_bounds as bounds
+import step_limits_inventory as inventory
+import step_limits_read as api
+import step_limits_sizing as sl
 program = sys.stdin.read()
 sys.argv = sys.argv[1:]
-exec(compile(program, "<stdin>", "exec"), {"sl": sl, "__name__": "__main__"})
-' "$tool" "$@"
+exec(compile(program, "<stdin>", "exec"), globals())
+' "$script_dir" "$@"
 }
 
 echo "case: each in rule and each out rule gives its disposition"
@@ -1056,19 +1057,19 @@ import sys
 
 import yaml
 
-root = sl.Path(sys.argv[1])
+root = Path(sys.argv[1])
 tools = {row["name"]: row for row in yaml.safe_load(open(root / ".github/ci-tools.yaml", encoding="utf-8"))["tools"]}
-print(sl.row_ladders(root, "crane", "fallback") == (tools["crane"]["max_time"],) * 3
-      and sl.row_ladders(root, "bun-linux-x64", "fallback") == (tools["bun-linux-x64"]["max_time"],))
+print(bounds.row_ladders(root, "crane", "fallback") == (tools["crane"]["max_time"],) * 3
+      and bounds.row_ladders(root, "bun-linux-x64", "fallback") == (tools["bun-linux-x64"]["max_time"],))
 ladder = 130 + tools["crane"]["max_time"]
 for uses, inputs, ladders in (("./.github/actions/install-crane", None, 4), ("./base/.github/actions/install-jj", None, 7),
                               ("./.github/actions/install-model-tools", {"java": "false"}, 8),
                               ("./.github/actions/install-model-tools", {"java": "true"}, 16)):
-    bound = sl.match_bound(root, uses, "", inputs)
+    bound = bounds.match_bound(root, uses, "", inputs)
     print(bound.bound_seconds == ladders * ladder and bound.case == "other work")
-bun = sl.match_bound(root, "./.github/actions/setup-bun", "")
+bun = bounds.match_bound(root, "./.github/actions/setup-bun", "")
 print(bun.bound_seconds == ladder and bun.case == "other work")
-stage = sl.match_bound(root, "", ".github/scripts/ci-tools-proof.sh stage")
+stage = bounds.match_bound(root, "", ".github/scripts/ci-tools-proof.sh stage")
 print(stage.bound_seconds == 33 * ladder and stage.case == "other work")
 PY
 )
@@ -1087,16 +1088,16 @@ echo "case: fetch bounds read each row's max_time rather than one shared constan
 row_times=$(with_sl "$repo_root" <<'PY'
 import sys
 
-root = sl.Path(sys.argv[1])
-tools = sl._tool_rows(root)
+root = Path(sys.argv[1])
+tools = bounds._tool_rows(root)
 tools["crane"]["max_time"] = 17
 tools["crane-aarch64"]["max_time"] = 23
 tools["uv"]["max_time"] = 31
-print(sl.match_bound(root, "./.github/actions/install-crane", "").bound_seconds == 4 * (130 + 23))
-print(sl.match_bound(root, "./.github/actions/install-uv", "").bound_seconds == 2 * (130 + 31))
+print(bounds.match_bound(root, "./.github/actions/install-crane", "").bound_seconds == 4 * (130 + 23))
+print(bounds.match_bound(root, "./.github/actions/install-uv", "").bound_seconds == 2 * (130 + 31))
 # Stage reads x64 crane and primary-only uv; mirror fills both crane architectures but not uv.
-print(sl.match_bound(root, "", "ci-tools-proof.sh stage").bound_seconds == 6270 - 4 * (60 - 17) - (60 - 31))
-print(sl.match_bound(root, "", "mirror-ci-tools.sh").bound_seconds == 3990 - (60 - 17) - (60 - 23))
+print(bounds.match_bound(root, "", "ci-tools-proof.sh stage").bound_seconds == 6270 - 4 * (60 - 17) - (60 - 31))
+print(bounds.match_bound(root, "", "mirror-ci-tools.sh").bound_seconds == 3990 - (60 - 17) - (60 - 23))
 PY
 )
 check "install-crane covers its slower architecture, uv uses its own row, and stage and mirror use each row" \
@@ -1106,13 +1107,13 @@ echo "case: of the rows a fetch may take, the one whose ladders take longest bou
 mixed=$(with_sl "$repo_root" <<'PY'
 import sys
 
-root = sl.Path(sys.argv[1])
-tools = sl._tool_rows(root)
+root = Path(sys.argv[1])
+tools = bounds._tool_rows(root)
 # crane: its primary and three ghcr-mirror ladders of 30 s, 4 x (130 + 30) = 640 s; crane-aarch64: one npm ladder
 # of 150 s, 130 + 150 = 280 s, though its 150 s are more than crane's 4 x 30 s.
 tools["crane"]["max_time"] = 30
 tools["crane-aarch64"].update(primary="", second_source="npm", max_time=150)
-print(sl.match_bound(root, "./.github/actions/install-crane", "").bound_seconds)
+print(bounds.match_bound(root, "./.github/actions/install-crane", "").bound_seconds)
 PY
 )
 check "install-crane takes crane's four ladders, 640 s, not crane-aarch64's one of 280 s" "$(is "$mixed" 640)"
@@ -1434,10 +1435,10 @@ check "names those 4 guards and nothing else" "$(is "$(grep -c '^FAIL: ' <<<"$ou
 # The reading: the join, limits and audit, over captured runs laid out as a read cache
 # ---------------------------------------------------------------------------
 # testdata/step-limits/README.md names each capture. make-cache.py writes the runs a case names
-# into a cache as `read` keeps one, through step-limits.py's own cache writers, so limits and audit
+# into a cache as `read` keeps one, through step_limits_read.py's own cache writers, so limits and audit
 # read them by the code that reads a real reading. A stand-in gh first on PATH answers each call as
 # GitHub answers for a log it no longer holds, and records it: a case reads the cache alone but for
-# the logs it leaves out. Loading step-limits.py as a module writes no bytecode beside it.
+# the logs it leaves out. The imports write no bytecode beside the modules.
 export PYTHONDONTWRITEBYTECODE=1
 t0=2026-12-04T17:00:00Z
 h_changes=cbfe6ae44b6ef48abf0ad95725b206ba8dde0dc2
@@ -1449,17 +1450,16 @@ h_repeat=1bd630798f334e6485bb7220d896cf6a07f6f4df
 h_codeql=3b929cbf22e22a9b24349300366eba2216c9398e
 
 cat > "$work/make-cache.py" <<'PY'
-"""Lay fixture runs of testdata/step-limits/ out as a `read` cache, through step-limits.py's own writers."""
+"""Lay fixture runs of testdata/step-limits/ out as a `read` cache, through step_limits_read.py's own writers."""
 import argparse
 import hashlib
-import importlib.util
 import json
 import sys
 from datetime import timedelta
 from pathlib import Path
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--tool", required=True)
+ap.add_argument("--scripts", required=True)
 ap.add_argument("--fixtures", required=True)
 ap.add_argument("--cache", required=True)
 ap.add_argument("--end", required=True)
@@ -1475,16 +1475,14 @@ ap.add_argument("--runs-file", default=None, help="the reading's --runs file: it
 ap.add_argument("runs", nargs="*", type=int)
 args = ap.parse_args()
 
-spec = importlib.util.spec_from_file_location("step_limits", args.tool)
-sl = importlib.util.module_from_spec(spec)
-sys.modules["step_limits"] = sl
-spec.loader.exec_module(sl)
+sys.path.insert(0, args.scripts)
+import step_limits_read as api
 
 fixtures = Path(args.fixtures)
 heads = Path(args.heads) if args.heads else fixtures / "heads"
 cache = Path(args.cache)
-end = sl._utc(args.end)
-gh = sl.ActionsReader(cache, lambda message: None)
+end = api._utc(args.end)
+gh = api.ActionsReader(cache, lambda message: None)
 
 
 def documents(text):
@@ -1513,13 +1511,13 @@ for run_id in args.runs:
                                         "sha": sha, "ref": "refs/pull/0/merge"}
                                        for sha in merges[str(run_id)].split(",")]
     # As `read` lists a run: the commit whose files it ran.
-    run["revision"] = sl.run_revision(run)
+    run["revision"] = api.run_revision(run)
     runs[run_id] = run
 tops = sorted(({run["file"] for run in runs.values()} | set(args.listed)) or {Path(n).name for n in args.files})
 called = sorted({p.name for run in runs.values() if run["revision"] for p in workflows(run["revision"])} - set(tops))
-files = {name: sl.ReadFile(name, True, [], [], [name]) for name in tops}
-files.update({name: sl.ReadFile(name, False, [], tops, tops) for name in called})
-reading = sl.Reading(gh, files, end - timedelta(days=args.days), end, lambda message: None)
+files = {name: api.ReadFile(name, True, [], [], [name]) for name in tops}
+files.update({name: api.ReadFile(name, False, [], tops, tops) for name in called})
+reading = api.Reading(gh, files, end - timedelta(days=args.days), end, lambda message: None)
 
 for run_id, run in runs.items():
     f = files[run["file"]]
@@ -1542,11 +1540,11 @@ for run_id, run in runs.items():
             steps += len(node["steps"]["nodes"])
         node = {"databaseId": run_id, "checkSuite": {"checkRuns": conn}}
         if n == 1:
-            query, variables = sl._steps_query(100), {"ids": [run["node_id"]]}
+            query, variables = api._steps_query(100), {"ids": [run["node_id"]]}
             body, kind = {"data": {"nodes": [node]}}, "steps"
         else:
             page_of = type("PageOf", (), {"run": run})()
-            query, variables, _ = sl._continuation_query([("checks", page_of, None, after, 100)])
+            query, variables, _ = api._continuation_query([("checks", page_of, None, after, 100)])
             body, kind = {"data": {"c0": node}}, "steps-more"
         gh._keep(gh.answer_name(gh.graphql_key(query, variables)), json.dumps(body).encode(),
                  {"kind": kind, "request": {"query": query, "variables": variables}, "runs": [run_id]})
@@ -1563,7 +1561,7 @@ for head in sorted({run["revision"] for run in runs.values() if run["revision"]}
         oid = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
         oids[p.name] = oid
         if oid not in reading.blobs:
-            query = sl._blobs_query([oid])
+            query = api._blobs_query([oid])
             name = gh.answer_name(gh.graphql_key(query, {}))
             body = {"data": {"repository": {f"b{oid}": {"text": data.decode(), "isTruncated": False}}}}
             gh._keep(name, json.dumps(body).encode(),
@@ -1574,13 +1572,13 @@ for head in sorted({run["revision"] for run in runs.values() if run["revision"]}
 for p in sorted((fixtures / "job-logs").glob("*.txt")):
     if p.stem not in args.no_log:
         gh._keep(gh.log_name(int(p.stem)), p.read_bytes(),
-                 {"kind": "log", "request": f"{sl.ACTIONS_API}/jobs/{p.stem}/logs", "job": int(p.stem)})
+                 {"kind": "log", "request": f"{api.ACTIONS_API}/jobs/{p.stem}/logs", "job": int(p.stem)})
 
 for name in args.unread:
     files[name].unread.append("HTTP 502 on a page of its runs, 6 tries")
 names = sorted(Path(n).name for n in args.files) or None
-only = sl.read_run_ids(Path(args.runs_file)) if args.runs_file else None
-reading.save(cache / "state.json", sl.reading_key(end, args.days, names, only), args.days, names)
+only = api.read_run_ids(Path(args.runs_file)) if args.runs_file else None
+reading.save(cache / "state.json", api.reading_key(end, args.days, names, only), args.days, names)
 PY
 
 mkdir -p "$work/bin"
@@ -1598,7 +1596,7 @@ export GH_CALLS="$work/gh-calls"
 make_cache() {
   local cache="$1" days="$2"
   shift 2
-  python3 "$work/make-cache.py" --tool "$tool" --fixtures "$fixtures" --cache "$work/$cache" --end "$t0" \
+  python3 "$work/make-cache.py" --scripts "$script_dir" --fixtures "$fixtures" --cache "$work/$cache" --end "$t0" \
     --days "$days" "$@"
 }
 
@@ -1643,8 +1641,8 @@ tree_copy() {
   echo "$work/$1"
 }
 
-# calc <python expression over the module sl, and `repo`, this checkout's root>: prints its value.
-calc() { with_sl "$1" "$repo_root" <<<'import sys; print(eval(sys.argv[1], {"sl": sl, "repo": sl.Path(sys.argv[2])}))'; }
+# calc <python expression over the imported modules and `repo`, this checkout's root>: prints its value.
+calc() { with_sl "$1" "$repo_root" <<<'import sys; print(eval(sys.argv[1], {**globals(), "repo": Path(sys.argv[2])}))'; }
 
 echo "case: the GraphQL steps equal the REST steps of each fixture job"
 compared=$(python3 - "$fixtures" <<'PY'
@@ -1780,10 +1778,10 @@ said=$(PATH="$work/bin-200:$PATH" with_sl "$work/rest-cache" <<'PY'
 import sys
 from pathlib import Path
 
-sl.ATTEMPTS = 1
+api.ATTEMPTS = 1
 try:
-    sl.ActionsReader(Path(sys.argv[1]), lambda message: None).rest("repos/o/r/actions/runs/1", "runs", {})
-except sl.Unread as refused:
+    api.ActionsReader(Path(sys.argv[1]), lambda message: None).rest("repos/o/r/actions/runs/1", "runs", {})
+except api.Unread as refused:
     print(refused)
 PY
 )
@@ -1859,7 +1857,7 @@ elsewhere = copy.deepcopy(run)
 elsewhere["referenced_workflows"].append({"path": "some-org/tools/.github/workflows/x.yaml@" + "1" * 40, "sha": "1" * 40})
 none = copy.deepcopy(run)
 del none["referenced_workflows"]
-print(sl.run_revision(run), sl.run_revision(two), sl.run_revision(elsewhere), sl.run_revision(none))
+print(api.run_revision(run), api.run_revision(two), api.run_revision(elsewhere), api.run_revision(none))
 PY
 )
 check "run 46801611985 ran the files of its merge commit, 959b95fd, which each of its 45 referenced workflows names" \
@@ -2032,7 +2030,7 @@ check "limits exits 1 while a file is unread" "$(is "$status" 1)"
 
 echo "case: a step that runs only its bounded command takes its bound alone"
 check "install-frozen-bun.sh 90 alone is bounded by 2 x (90 + 5) + 10 = 200 s" \
-  "$(is "$(calc 'sl.match_bound(repo, "", ".github/scripts/install-frozen-bun.sh 90").bound_seconds, sl.match_bound(repo, "", ".github/scripts/install-frozen-bun.sh 90").case')" "(200, 'alone')")"
+  "$(is "$(calc 'bounds.match_bound(repo, "", ".github/scripts/install-frozen-bun.sh 90").bound_seconds, bounds.match_bound(repo, "", ".github/scripts/install-frozen-bun.sh 90").case')" "(200, 'alone')")"
 check "which gives 4 minutes" "$(is "$(calc 'sl.bounded_limit(200, "alone", 86, 360, 90).final')" 4)"
 check "whatever its longest run" "$(is "$(calc 'sl.bounded_limit(200, "alone", 5000, 360, 90).final')" 4)"
 out=$renamed_out
@@ -2047,19 +2045,19 @@ echo "case: a zsh or tmux install whose ladders do not fit below its job's limit
 # Two sources for each package, each on its own ladder: where that does not fit with the step's other work, the
 # step sets CI_TOOLS_RETRY_WINDOW to the longest window that does, which keeps more than a second attempt.
 check "a window of 119 s gives its four ladders 556 s" \
-  "$(is "$(calc "sl.match_bound(repo, './.github/actions/install-zsh', '', None, {'CI_TOOLS_RETRY_WINDOW': 119}).bound_seconds")" 556)"
+  "$(is "$(calc "bounds.match_bound(repo, './.github/actions/install-zsh', '', None, {'CI_TOOLS_RETRY_WINDOW': 119}).bound_seconds")" 556)"
 check "which with the run fits 11 minutes, unclamped" \
   "$(is "$(calc 'sl.bounded_limit(556, "other work", 67, 12).final, sl.bounded_limit(556, "other work", 67, 12).clamp')" "(11, None)")"
 check "a window of 90 s gives install-tmux's six ladders 660 s, which with a 118-s run fits a 15-minute job's 14" \
-  "$(is "$(calc "sl.match_bound(repo, './.github/actions/install-tmux', '', None, {'CI_TOOLS_RETRY_WINDOW': 90}).bound_seconds") $(calc 'sl.bounded_limit(660, "other work", 118, 15).final')" "660 14")"
+  "$(is "$(calc "bounds.match_bound(repo, './.github/actions/install-tmux', '', None, {'CI_TOOLS_RETRY_WINDOW': 90}).bound_seconds") $(calc 'sl.bounded_limit(660, "other work", 118, 15).final')" "660 14")"
 check "and check holds each to its bound's minutes under that window" \
-  "$(is "$(calc "sl.match_bound(repo, './.github/actions/install-zsh', '', None, {'CI_TOOLS_RETRY_WINDOW': 119}).least_minutes(12)") $(calc "sl.match_bound(repo, './.github/actions/install-tmux', '', None, {'CI_TOOLS_RETRY_WINDOW': 90}).least_minutes(15)")" "10 11")"
+  "$(is "$(calc "bounds.match_bound(repo, './.github/actions/install-zsh', '', None, {'CI_TOOLS_RETRY_WINDOW': 119}).least_minutes(12)") $(calc "bounds.match_bound(repo, './.github/actions/install-tmux', '', None, {'CI_TOOLS_RETRY_WINDOW': 90}).least_minutes(15)")" "10 11")"
 
 echo "case: a step that runs only a command that bounds its own run takes that bound alone"
 check "ci-filters-generate.sh: 300 s for both trees, killed 15 s later, and the base's fetch, 175 s killed 5 s later" \
-  "$(is "$(calc 'sl.match_bound(repo, "", ".github/scripts/ci-filters-generate.sh out.yaml").bound_seconds, sl.match_bound(repo, "", ".github/scripts/ci-filters-generate.sh out.yaml").case')" "(495, 'alone')")"
+  "$(is "$(calc 'bounds.match_bound(repo, "", ".github/scripts/ci-filters-generate.sh out.yaml").bound_seconds, bounds.match_bound(repo, "", ".github/scripts/ci-filters-generate.sh out.yaml").case')" "(495, 'alone')")"
 check "which gives 9 minutes, whatever its 112-s run" "$(is "$(calc 'sl.bounded_limit(495, "alone", 112, 40).final')" 9)"
-hold() { calc "getattr(sl.match_bound(repo, '', '.github/scripts/ci-ok-hold.sh', None, $1), 'bound_seconds', None)"; }
+hold() { calc "getattr(bounds.match_bound(repo, '', '.github/scripts/ci-ok-hold.sh', None, $1), 'bound_seconds', None)"; }
 check "ci-ok-hold.sh: the age its env sets, its 30-s pause, its last read's 120 + 30 s and gh-read.sh's 30-s margin" \
   "$(is "$(hold "{'CI_OK_HOLD_AGE_SECONDS': 10200}")" 10410)"
 check "and the pause its env sets" \
@@ -2069,22 +2067,22 @@ check "a hold whose env sets no age, which the script refuses before it waits, b
 
 echo "case: a step whose command bounds a part of its run adds 1.5 times its longest run to that bound"
 check "forced-order.sh: go test's 10-minute -timeout and go test's two minutes past it before it kills the binary" \
-  "$(is "$(calc 'sl.match_bound(repo, "", "scripts/forced-order.sh ./cmd/listener/").bound_seconds, sl.match_bound(repo, "", "scripts/forced-order.sh ./cmd/listener/").case')" "(720, 'other work')")"
+  "$(is "$(calc 'bounds.match_bound(repo, "", "scripts/forced-order.sh ./cmd/listener/").bound_seconds, bounds.match_bound(repo, "", "scripts/forced-order.sh ./cmd/listener/").case')" "(720, 'other work')")"
 check "which with a 141-s run gives 16 minutes" "$(is "$(calc 'sl.bounded_limit(720, "other work", 141, 105).final')" 16)"
-check "forced-order.sh's own test bounds nothing" "$(is "$(calc 'sl.match_bound(repo, "", "scripts/forced-order.test.sh")')" None)"
+check "forced-order.sh's own test bounds nothing" "$(is "$(calc 'bounds.match_bound(repo, "", "scripts/forced-order.test.sh")')" None)"
 check "dispatch-browser-fetch-artifact.sh: its artifact list's ladder, 130 + 30 s" \
-  "$(is "$(calc 'sl.match_bound(repo, "", ".github/scripts/dispatch-browser-fetch-artifact.sh out name").bound_seconds')" 160)"
+  "$(is "$(calc 'bounds.match_bound(repo, "", ".github/scripts/dispatch-browser-fetch-artifact.sh out name").bound_seconds')" 160)"
 check "release-push.sh's release, release-section and push-tag: the leak guard's fetch, 130 + 120 s; its tag, none" \
-  "$(is "$(calc '[getattr(sl.match_bound(repo, "", f"release-push.sh {c} v"), "bound_seconds", None) for c in ("release", "release-section", "push-tag", "tag")]')" "[250, 250, 250, None]")"
+  "$(is "$(calc '[getattr(bounds.match_bound(repo, "", f"release-push.sh {c} v"), "bound_seconds", None) for c in ("release", "release-section", "push-tag", "tag")]')" "[250, 250, 250, None]")"
 mirror=$(with_sl "$repo_root" <<'PY'
 import sys
 
 import yaml
 
-root = sl.Path(sys.argv[1])
+root = Path(sys.argv[1])
 tools = yaml.safe_load(open(root / ".github/ci-tools.yaml", encoding="utf-8"))["tools"]
 rows = [r for r in tools if r.get("second_source") == "ghcr-mirror"]
-bound = sl.match_bound(root, "", ".github/scripts/mirror-ci-tools.sh")
+bound = bounds.match_bound(root, "", ".github/scripts/mirror-ci-tools.sh")
 print(bound.bound_seconds == (1 + len(rows)) * 190 and bound.case == "other work")
 print(sl.bounded_limit(bound.bound_seconds, bound.case, 71, 25, None, None, bound.min_seconds, bound.one_fetch).final)
 PY
@@ -2094,16 +2092,16 @@ check "mirror-ci-tools.sh: the token's ladder and one for each ghcr-mirror row o
 check "which no 25-minute job holds, so it takes one fetch's 190 s and its 71-s run: 5 minutes" \
   "$(is "$(sed -n 2p <<<"$mirror")" 5)"
 check "tool-fallback-package-blobs.sh: its token's ladder" \
-  "$(is "$(calc 'sl.match_bound(repo, "", ".github/scripts/tool-fallback-package-blobs.sh").bound_seconds')" 190)"
+  "$(is "$(calc 'bounds.match_bound(repo, "", ".github/scripts/tool-fallback-package-blobs.sh").bound_seconds')" 190)"
 
 echo "case: a step that sets CI_TOOLS_RETRY_WINDOW is sized from its ladders under that window"
-jj_bound() { calc "sl.match_bound(repo, './.github/actions/install-jj', '', None, $1).bound_seconds"; }
+jj_bound() { calc "bounds.match_bound(repo, './.github/actions/install-jj', '', None, $1).bound_seconds"; }
 check "install-jj's seven ladders under the whole window: 7 x (120 + 10 + 60 s) = 1330 s" "$(is "$(jj_bound None)" 1330)"
 check "under a window of 105 s: 7 x (105 + 10 + 60 s) = 1225 s" "$(is "$(jj_bound "{'CI_TOOLS_RETRY_WINDOW': 105}")" 1225)"
 check "a window ci_tools_curl refuses sizes nothing of its own: 1330 s" \
   "$(is "$(jj_bound "{'CI_TOOLS_RETRY_WINDOW': 121}") $(jj_bound "{'CI_TOOLS_RETRY_WINDOW': '045'}")" "1330 1330")"
 check "a row that is no ladder keeps its bound: a registry read's 120 s" \
-  "$(is "$(calc "sl.match_bound(repo, '', 'release-push.sh registry-read x', None, {'CI_TOOLS_RETRY_WINDOW': 60}).bound_seconds")" 120)"
+  "$(is "$(calc "bounds.match_bound(repo, '', 'release-push.sh registry-read x', None, {'CI_TOOLS_RETRY_WINDOW': 60}).bound_seconds")" 120)"
 
 echo "case: a step whose bound keeps no second attempt below its job's limit less 1 takes one fetch's bound (D15)"
 # The step is 1.5 times its longest run plus the bound of one fetch's attempts (a ci_tools ladder,
@@ -2119,17 +2117,17 @@ check "one fetch's bound is held to the job's limit less 1" \
 check "a step with no fetch bound still goes to the architect" \
   "$(contains "$(calc 'sl.bounded_limit(760, "other work", 2, 3, None, None, 480).note')" "goes to the architect")"
 check "check holds such a step to one fetch's minutes, not its whole bound's" \
-  "$(is "$(calc "sl.match_bound(repo, './.github/actions/install-crane', '', None, None).least_minutes(3)") $(calc "sl.match_bound(repo, './.github/actions/install-crane', '', None, None).least_minutes(20)")" "2 13")"
+  "$(is "$(calc "bounds.match_bound(repo, './.github/actions/install-crane', '', None, None).least_minutes(3)") $(calc "bounds.match_bound(repo, './.github/actions/install-crane', '', None, None).least_minutes(20)")" "2 13")"
 check "a minimum that fills job less 1 leaves no room for the step's other work, so check accepts D15" \
-  "$(is "$(calc "sl.match_bound(repo, './.github/actions/install-jj', '').least_minutes(15)")" 4)"
+  "$(is "$(calc "bounds.match_bound(repo, './.github/actions/install-jj', '').least_minutes(15)")" 4)"
 
 echo "case: registry reads that name a window are sized from those windows"
 check "one read of 60 s" \
-  "$(is "$(calc "sl.match_bound(repo, '', 'registry_read --bound 20 --window 60 crane config x', None, None).bound_seconds")" 60)"
+  "$(is "$(calc "bounds.match_bound(repo, '', 'registry_read --bound 20 --window 60 crane config x', None, None).bound_seconds")" 60)"
 check "two reads of 40 s" \
-  "$(is "$(calc "sl.match_bound(repo, '', 'a=\$(registry_read --bound 20 --window 40 crane manifest x)\nb=\$(registry_read --window 40 crane manifest y)', None, None).bound_seconds")" 80)"
+  "$(is "$(calc "bounds.match_bound(repo, '', 'a=\$(registry_read --bound 20 --window 40 crane manifest x)\nb=\$(registry_read --window 40 crane manifest y)', None, None).bound_seconds")" 80)"
 check "a read that names none beside one that does takes GH_READ_WINDOW's 120 s" \
-  "$(is "$(calc "sl.match_bound(repo, '', 'registry_read --window 40 crane manifest x\nregistry_read crane manifest y', None, None).bound_seconds")" 160)"
+  "$(is "$(calc "bounds.match_bound(repo, '', 'registry_read --window 40 crane manifest x\nregistry_read crane manifest y', None, None).bound_seconds")" 160)"
 
 echo "case: a step whose bound does not fit below its job's limit less 1 takes smaller bounds that fit"
 check "install-frozen-bun.sh 150 in a 6-minute job takes 5" "$(is "$(calc 'sl.bounded_limit(320, "alone", None, 6, 150).final')" 5)"
@@ -2234,6 +2232,7 @@ check "makes no API call" "$(is "$gh_calls" "")"
 echo "case: rebound of a changed bound changes only the rows that use it and keeps the reading"
 printf '%s\n' "$merge_out" > "$work/rebound-merge.tsv"
 rebounded=$(with_sl "$fixtures/heads/$h_merge" "$work/rebound-merge.tsv" <<'PY'
+from argparse import Namespace
 import contextlib
 import csv
 import io
@@ -2243,13 +2242,13 @@ def rows(text):
     return {r["key"]: r for r in csv.DictReader((s for s in text.splitlines() if not s.startswith("#")),
                                                delimiter="\t", quoting=csv.QUOTE_NONE)}
 
-old = rows(sl.Path(sys.argv[2]).read_text())
-sl.SOURCE_LADDERS["ghcr-mirror"] = 4
+old = rows(Path(sys.argv[2]).read_text())
+bounds.SOURCE_LADDERS["ghcr-mirror"] = 4
 capture = io.StringIO()
 with contextlib.redirect_stdout(capture):
-    sl.main(["--root", sys.argv[1], "rebound", "--limits", sys.argv[2]])
+    sl.cmd_rebound(Namespace(root=sys.argv[1], limits=sys.argv[2], add=None))
 new = rows(capture.getvalue())
-records = {r.key: r for r in sl.inventory_steps(sl.Path(sys.argv[1]))}
+records = {r.key: r for r in inventory.inventory_steps(Path(sys.argv[1]))}
 changed = {key for key in old if old[key] != new[key]}
 mirror_actions = {"install-crane", "install-changie", "install-elan", "install-gotestsum", "install-helm",
                   "install-jj", "install-model-tools", "install-model-tools java", "ci-tools-proof.sh stage"}
@@ -2311,7 +2310,7 @@ import sys
 # Each job's limit when the reading ran, and the limit and clamp the TSV wrote under it.
 was = {"raised": (5, 4, 4), "lowered": (60, 10, None)}
 print("\t".join(sl.LIMITS_COLUMNS))
-for r in sl.inventory_steps(sl.Path(sys.argv[1])):
+for r in inventory.inventory_steps(Path(sys.argv[1])):
     if r.disposition.startswith("in:"):
         job_limit, limit, clamp = was[r.job_id]
         row = {"key": r.key, "limit_minutes": limit, "workflow": r.workflow, "job": r.job_id, "step": r.step_index,
@@ -2471,7 +2470,7 @@ jobs:
             registry.example/one@sha256:0000
 
 YAML
-pull_bound() { calc "[(r.bound.bound_seconds, r.bound.min_seconds, r.bound.one_fetch) for r in sl.inventory_steps(sl.Path('$root')) if r.job_id == '$1']"; }
+pull_bound() { calc "[(r.bound.bound_seconds, r.bound.min_seconds, r.bound.one_fetch) for r in inventory.inventory_steps(Path('$root')) if r.job_id == '$1']"; }
 check "three images, two consts lines beside a blank one and an images line, take 3 x 120 s, all of it their least, one image's 120 s one fetch's" \
   "$(is "$(pull_bound three)" "[(360, 360, 120)]")"
 check "one image takes 120 s" "$(is "$(pull_bound one)" "[(120, 120, 120)]")"
@@ -2505,7 +2504,7 @@ jobs:
             skopeo inspect --raw "docker://$IMAGE@sha256:${archive##*/}" 2> "$RUNNER_TEMP/inspect.err"
           done
 YAML
-candidate_bound() { calc "[r.bound.bound_seconds for r in sl.inventory_steps(sl.Path('$root')) if r.display_name == 'Push the candidate']"; }
+candidate_bound() { calc "[r.bound.bound_seconds for r in inventory.inventory_steps(Path('$root')) if r.display_name == 'Push the candidate']"; }
 check "Push the candidate, each row of its job naming legs: 2, takes 2 x 120 s" "$(is "$(candidate_bound)" "[240]")"
 sed -i 's/if \[ "\${#archives\[@\]}" -ne "\$LEGS" \]; then/if (( ${#archives[@]} != LEGS )); then/' \
   "$root/.github/workflows/image-candidate.yaml"
@@ -2515,7 +2514,7 @@ sed -i '0,/^            legs: 2$/s//            legs: 3/' "$root/.github/workflo
 check "and with one row of legs: 3, the largest, 3 x 120 s" "$(is "$(candidate_bound)" "[360]")"
 
 echo "case: a registry-read step that reads once per item of a loop, and no row counts, fails loudly, naming the step"
-# The same step in another workflow file is no step _STEP_READ_COUNTS counts, so how many archives
+# The same step in another workflow file has no identity entry in bounds.BOUNDS, so how many archives
 # it reads is known only when it runs.
 cp "$root/.github/workflows/image-candidate.yaml" "$root/.github/workflows/other-candidate.yaml"
 run_tool "$root" list
@@ -2553,7 +2552,78 @@ read_loop_step reads.yaml '          started=$(date +%s)
             sleep 5
           done'
 check "a while : loop of the attempts of one skopeo inspect is that read's window: 120 s" \
-  "$(is "$(calc "[r.bound.bound_seconds for r in sl.inventory_steps(sl.Path('$root'))]")" "[120]")"
+  "$(is "$(calc "[r.bound.bound_seconds for r in inventory.inventory_steps(Path('$root'))]")" "[120]")"
+
+echo "case: registry reads through a step's own function are reads at each call"
+read_loop_step reads.yaml '          image_digest() {
+            registry_read crane digest "$1"
+          }
+          for tag in first second; do
+            image_digest "$tag"
+          done'
+run_tool "$root" list
+check "a for loop calling the function is refused by step and loop" \
+  "$(is "$status|$(contains "$out" "^ValueError: \.github/workflows/reads\.yaml#reads step 1 (Read each tag): its run reads the registry once for each item of the loop 'for tag in first second'")" "1|true")"
+function_loops=$(with_sl <<'PY'
+definition = 'image_digest() { registry_read crane digest "$1"; }\n'
+for invocation in ('while image_digest latest; do break; done',
+                   'until image_digest latest; do break; done',
+                   'for tag in first second; do digest="$(image_digest "$tag")"; done',
+                   'wrapper() { image_digest "$1"; }\nwhile true; do wrapper latest; break; done'):
+    print(bounds._read_loop(definition + invocation) is not None)
+print(bounds._read_loop(definition + 'image_digest latest') is None)
+print(all(callable(entry["size"]) for entry in bounds.BOUNDS.values()))
+place = bounds.StepPlace(".github/workflows/image-candidate.yaml", "listener", "Push the candidate")
+bound = bounds.match_bound(Path("."), "", ".github/scripts/install-frozen-bun.sh 90",
+                           legs=[{"legs": 2}], step=place)
+print((bound.name, bound.bound_seconds) == ("registry-read", 240))
+PY
+)
+check "while, until, command substitution and a second function follow the read; no loop is no refusal; every entry has a sizer; identity precedes commands" \
+  "$(is "$(sort -u <<<"$function_loops")" True)"
+
+echo "case: Determine latest's runtime commit count takes one read and its run, and no silent one-read default"
+root=$(fixture determine-latest)
+latest=$(with_sl "$repo_root" "$root" <<'PY'
+import copy
+import io
+from argparse import Namespace
+from contextlib import redirect_stdout
+from step_limits_yaml import _load_yaml_file
+import yaml
+
+repo, root = Path(sys.argv[1]), Path(sys.argv[2])
+file = ".github/workflows/release-envoy-listener.yaml"
+job = "release_publish"
+step = copy.deepcopy(next(step for step in _load_yaml_file(repo / file)["jobs"][job]["steps"]
+                          if step.get("name") == "Determine latest"))
+document = {"name": "Latest", "on": "push", "jobs": {
+    job: {"runs-on": "ubuntu-24.04", "timeout-minutes": 10, "steps": [step]}}}
+(root / file).write_text(yaml.safe_dump(document, sort_keys=False))
+record, = inventory.inventory_steps(root)
+bound = record.bound
+print((bound.name, bound.bound_seconds, bound.min_seconds, bound.one_fetch, bound.case, record.own_limit))
+print(sl.bounded_limit(bound.bound_seconds, bound.case, 23, 10, minimum=bound.min_seconds,
+                       one_fetch=bound.one_fetch).final)
+print(bound.note)
+place = bounds.StepPlace(file, job, step["name"])
+del bounds.BOUNDS[place]
+try:
+    with redirect_stdout(io.StringIO()):
+        inventory.cmd_list(Namespace(root=str(root), json=False))
+except ValueError as exc:
+    print(f"REFUSED: {exc}")
+else:
+    print("NOT REFUSED")
+PY
+)
+check "the identity entry keeps the bound, minimum, one-fetch window, other-work case and 3-minute limit" \
+  "$(contains "$latest" "^('registry-read', 120, 120, 120, 'other work', 3)$")"
+check "one read's window plus 1.5 x the 23-s run still gives 3 minutes" "$(contains "$latest" '^3$')"
+check "its note counts the two reads and the runtime commit loop, and names one read's window and D15" \
+  "$(contains "$latest" "^Determine latest: two registry reads before the loop, then one for each main commit newer than the run's; no run fixes that count, so it takes one read's 120-s window and its run (D15), each read trying again only within the step's limit$")"
+check "without the identity entry, list refuses the fixture copy by its step name and while loop" \
+  "$(contains "$latest" "^REFUSED: \.github/workflows/release-envoy-listener\.yaml#release_publish step 1 (Determine latest): its run reads the registry once for each item of the loop 'while IFS= read -r candidate'")"
 
 echo "case: a pull step whose images line is an expression no table resolves fails loudly, naming the step"
 # Its images are known only when it runs, so no bound of all its pulls can be read.
@@ -2608,14 +2678,14 @@ import sys
 import yaml
 from ci_images import upstream_parts
 
-root = sl.Path(sys.argv[1])
+root = Path(sys.argv[1])
 rows = yaml.safe_load(open(root / ".github/ci-images.yaml", encoding="utf-8"))["images"]
 copied = [row["upstream"] for row in rows if "upstream" in row]
 golang = sum(1 for upstream in copied
              if upstream_parts(upstream)[1] == "library/golang" and upstream_parts(upstream)[2])
 built = sum(1 for row in rows if "built" in row)
-mirror = sl.match_bound(root, "", ".github/scripts/mirror-ci-images.sh")
-package = sl.match_bound(root, "", ".github/scripts/check-ci-images.sh package")
+mirror = bounds.match_bound(root, "", ".github/scripts/mirror-ci-images.sh")
+package = bounds.match_bound(root, "", ".github/scripts/check-ci-images.sh package")
 print(mirror.bound_seconds == 120 * (2 * len(copied) + golang) == mirror.min_seconds and mirror.one_fetch == 120)
 print(package.bound_seconds == 120 * (1 + len(rows) + built) == package.min_seconds and package.one_fetch == 120)
 print(sl.bounded_limit(mirror.bound_seconds, mirror.case, 277, 25, None, None, mirror.min_seconds, mirror.one_fetch).final,
@@ -2690,7 +2760,7 @@ jobs:
         with:
           images: ${{ steps.base-images.outputs.images }}
 YAML
-own_bounds() { calc "[r.bound.bound_seconds for r in sl.inventory_steps(sl.Path('$root'))]"; }
+own_bounds() { calc "[r.bound.bound_seconds for r in inventory.inventory_steps(Path('$root'))]"; }
 check "mirror-ci-images.sh's two reads of its one row, check-ci-images.sh package's token and that row, mirror-ci-tools.sh's token alone, install-crane's two ladders of crane-aarch64's 20 s, the stage's two of crane's 10 s, and the two FROM lines' pulls" \
   "$(is "$(own_bounds)" "[240, 240, 190, 300, 280, 240]")"
 rm "$root/.github/ci-images.yaml"

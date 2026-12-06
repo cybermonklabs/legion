@@ -77,7 +77,7 @@ The gate separately lists the Dispatch command's sources.
 
 Both limits use this site's own runs in the seven days before T0, 2026-12-04T17:00:00Z.
 Their measurements and derivation are in [step-limits.md](step-limits.md#the-race-api-bun-steps).
-`.github/scripts/step-limits.py#ALIASES` maps this job's old bare install to the wrapper.
+`.github/scripts/step_limits_sizing.py#ALIASES` maps this job's old bare install to the wrapper.
 That preserves its historical durations and successful installs when
-`.github/scripts/step-limits.py#cmd_limits` computes the two rows.
+`.github/scripts/step_limits_sizing.py#cmd_limits` computes the two rows.
 

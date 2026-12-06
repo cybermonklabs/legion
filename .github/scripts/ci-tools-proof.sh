@@ -319,7 +319,7 @@ DEAD_ADDRESS="127.0.0.1:1"
 # The pinned flags are `--retry 7 --retry-all-errors --retry-max-time 120` against a source that
 # refuses at once: back-offs of 1+2+4+8+16+32 s start the 7th attempt at 63 s, and the 2-minute
 # bound still lets curl start the 8th, which curl 8.14.1 started at about 127 s against a local
-# source that refused at once (`.github/scripts/step-limits.py#LADDER_NEW_ATTEMPTS`). The floor
+# source that refused at once (`.github/scripts/step_limits_bounds.py#LADDER_NEW_ATTEMPTS`). The floor
 # is 45 s (headroom below 63 s), and the ceiling is the worst the bound allows: about 127 s in
 # which a new attempt may still start, and one last attempt of the row's own `max_time` of 60 s,
 # with headroom on top (210 s).
