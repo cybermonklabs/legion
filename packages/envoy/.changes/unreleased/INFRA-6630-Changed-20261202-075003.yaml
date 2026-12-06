@@ -8,17 +8,18 @@ body: |-
     session. A role of a project the post's author may not reach (the author does not see the
     project, and the post is not in it) fails at once with the listener's no-holder text, whether
     or not its project answers: nothing of the role's claim or hold is read, and nothing is
-    published. A role token that is no Legion role's (a role name that is
+    published. On the fallback when the role lookup's 404 does not say `answering: true`,
+    a role token that is no Legion role's (a role name that is
     neither one of Legion's six roles nor one the daemon recorded a claim of on the issue, or an
     issue, for a controller's role a project, that Dispatch does not hold) fails with that text
-    too in every project, as before, and nothing is published. A token's project part is checked
-    only against the token the daemon of the role's project reports, in a project whose settings
-    name a daemon, for a workflow role and a controller alike, and no project key stands in for
+    too in every project, as before, and nothing is published. On that fallback, a token's project
+    part is checked only against the token the daemon of the role's project reports, in a project
+    whose settings name a daemon, for a workflow role and a controller alike, and no project key stands in for
     that token: a project part that is not the token, and any project part while the daemon has
     reported none, fail the same way, and so does a controller's token of a project whose
-    settings name no daemon. Before
-    the keep, Dispatch reads the hold of the role's claim from the daemon's state: a role whose
-    agent the daemon suspended at a person's or the controller's request fails at once with a
+    settings name no daemon. Before a fallback keep, Dispatch reads the hold of the role's claim
+    from the daemon's state: a role whose agent the daemon suspended at a person's or the controller's
+    request fails at once with a
     reason that names who asked and ends `The Dispatch server sent nothing.`,
     nothing is published, and the attempt keeps its Retry with no line about a second delivery.
     When a listener forwards a kept copy of Dispatch's delivery to the role's session, or finds

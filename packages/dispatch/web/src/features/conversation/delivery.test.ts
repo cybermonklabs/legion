@@ -77,10 +77,10 @@ test("a queued attempt is never offered a retry, and reads as queued for a sessi
 });
 
 // A queued attempt that names no session was deferred by the listener for a role's next holder:
-// the role it was addressed to, which no live session holds and which no answering session of the
-// agent registry takes (unheldRoleTarget). It waits on the role's lane for one hour, for the
-// role's next holder. A queued attempt that names a session was stored for that session, a role's
-// holder included, and reads the session wording.
+// the Legion role it was addressed to, which no live session holds (unheldRoleTarget,
+// publishForRole). It waits on the role's lane for one hour, for the role's next holder.
+// A queued attempt that names a session was stored for that session, a role's holder included,
+// and reads the session wording.
 test("a queued role attempt with no session reads as deferred for the role's next holder", () => {
   const role = "role:legion-infra-infra-204-planner";
   expect(deferredForRole(role, "")).toBe(true);

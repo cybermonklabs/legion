@@ -56,7 +56,7 @@ async function plannerRoleOf(
   return [issue, roleToken(LEGION_PROJECT, issue, "planner")];
 }
 
-test("a person's message to a role with no entry, of a project that answers, is queued for the role's next holder", async ({
+test("a person's message to a role no session has held, of a project that answers, is queued for the role's next holder", async ({
   browser,
 }) => {
   const [issue, token] = await plannerRoleOf("Message to a role with no entry", {
@@ -91,7 +91,7 @@ test("a person's message to a role with no entry, of a project that answers, is 
   }
 });
 
-test("a mention of a role with no entry, of a project that answers, is queued for the role's next holder", async ({
+test("a mention of a role no session has held, of a project that answers, is queued for the role's next holder", async ({
   browser,
 }) => {
   const [issue, token] = await plannerRoleOf("Mention of a role with no entry", {

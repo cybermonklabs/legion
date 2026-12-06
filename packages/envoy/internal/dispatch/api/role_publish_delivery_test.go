@@ -127,28 +127,26 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 		// The outcome both the message's attempt and the mention's record: the state, the session
 		// ("" for none), the failure ("" for none), and the prefix of the envelope ("" for none).
 		wantState, wantSession, wantFailure, wantEnvelope string
-		// published says the message and the mention were each published on the role's topic.
-		published bool
 	}{
 		{
 			name: "no agent of the role has run, so kept for its first holder", role: unstartedRole,
-			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
+			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-",
 		},
 		{
 			name: "the listener handed it to the role's stopped agent", role: handedOffRole,
-			wantState: model.DeliveryStateSent, wantSession: stoppedNewest, wantEnvelope: "handed-off-", published: true,
+			wantState: model.DeliveryStateSent, wantSession: stoppedNewest, wantEnvelope: "handed-off-",
 		},
 		{
 			name: "a live session claimed the role by the publish", role: unstartedRole, publishAnswer: http.StatusOK,
-			wantState: model.DeliveryStateSent, wantSession: "woken", wantEnvelope: "delivered-", published: true,
+			wantState: model.DeliveryStateSent, wantSession: "woken", wantEnvelope: "delivered-",
 		},
 		{
 			name: "the listener kept nothing", role: unstartedRole, publishAnswer: http.StatusNotFound,
-			wantState: model.DeliveryStateFailed, wantFailure: "no holder for role " + unstartedRole, published: true,
+			wantState: model.DeliveryStateFailed, wantFailure: "no holder for role " + unstartedRole,
 		},
 		{
 			name: "its project not answering, so kept for its next holder", role: handedOffRole, notAnswering: true,
-			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
+			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -194,43 +192,37 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 			}
 
 			published := listener.published()
-			if !tc.published {
-				if len(published) != 0 {
-					t.Fatalf("listener publishes = %#v, want none", published)
+			if len(published) != 2 {
+				t.Fatalf("listener publishes = %#v, want the message's and the mention's", published)
+			}
+			for i, want := range []struct{ key, expectsReply, mode, postKind, postID string }{
+				{key: message.ID + ":aside", expectsReply: "optional", mode: "aside", postKind: "message", postID: message.ID},
+				{key: model.CommentMentionIdempotencyKey(comment.ID, roleTarget, "btw"), expectsReply: "required", mode: "btw", postKind: "comment", postID: comment.ID},
+			} {
+				got := published[i]
+				if got["topic"] != contracts.RoleTopicPrefix+tc.role || got["keep"] != true || got["source"] != "dispatch" ||
+					got["idempotency_key"] != want.key || got["expects_reply"] != want.expectsReply {
+					t.Fatalf("publish %d = %#v, want it on the role's topic, kept, from dispatch, under %q expecting %q",
+						i, got, want.key, want.expectsReply)
 				}
-			} else {
-				if len(published) != 2 {
-					t.Fatalf("listener publishes = %#v, want the message's and the mention's", published)
+				if _, named := got["target_session"]; named {
+					t.Fatalf("publish %d = %#v, want it to name no session", i, got)
 				}
-				for i, want := range []struct{ key, expectsReply, mode, postKind, postID string }{
-					{key: message.ID + ":aside", expectsReply: "optional", mode: "aside", postKind: "message", postID: message.ID},
-					{key: model.CommentMentionIdempotencyKey(comment.ID, roleTarget, "btw"), expectsReply: "required", mode: "btw", postKind: "comment", postID: comment.ID},
-				} {
-					got := published[i]
-					if got["topic"] != contracts.RoleTopicPrefix+tc.role || got["keep"] != true || got["source"] != "dispatch" ||
-						got["idempotency_key"] != want.key || got["expects_reply"] != want.expectsReply {
-						t.Fatalf("publish %d = %#v, want it on the role's topic, kept, from dispatch, under %q expecting %q",
-							i, got, want.key, want.expectsReply)
-					}
-					if _, named := got["target_session"]; named {
-						t.Fatalf("publish %d = %#v, want it to name no session", i, got)
-					}
-					// The post the publish delivers, which the listener keeps the copy for and names
-					// back to Dispatch when the copy's hour ends.
-					if post, _ := got["dispatch_post"].(map[string]any); post["kind"] != want.postKind || post["id"] != want.postID {
-						t.Fatalf("publish %d names the post %#v, want the %s %s it delivers", i, got["dispatch_post"], want.postKind, want.postID)
-					}
-					var frame struct {
-						Delivery struct {
-							Attempt int    `json:"attempt"`
-							Mode    string `json:"mode"`
-						} `json:"delivery"`
-					}
-					payload, _ := got["payload"].(string)
-					if err := json.Unmarshal([]byte(payload), &frame); err != nil || frame.Delivery.Attempt != 1 ||
-						frame.Delivery.Mode != want.mode {
-						t.Fatalf("publish %d's payload = %q (%v), want the delivery frame of attempt 1 in %s", i, payload, err, want.mode)
-					}
+				// The post the publish delivers, which the listener keeps the copy for and names
+				// back to Dispatch when the copy's hour ends.
+				if post, _ := got["dispatch_post"].(map[string]any); post["kind"] != want.postKind || post["id"] != want.postID {
+					t.Fatalf("publish %d names the post %#v, want the %s %s it delivers", i, got["dispatch_post"], want.postKind, want.postID)
+				}
+				var frame struct {
+					Delivery struct {
+						Attempt int    `json:"attempt"`
+						Mode    string `json:"mode"`
+					} `json:"delivery"`
+				}
+				payload, _ := got["payload"].(string)
+				if err := json.Unmarshal([]byte(payload), &frame); err != nil || frame.Delivery.Attempt != 1 ||
+					frame.Delivery.Mode != want.mode {
+					t.Fatalf("publish %d's payload = %q (%v), want the delivery frame of attempt 1 in %s", i, payload, err, want.mode)
 				}
 			}
 			if sent := listener.sent(); len(sent) != 0 {

@@ -385,24 +385,24 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 			queued("an issue-less message", decodeBody[model.Message](t, created))
 
 			sessionTarget := "session:" + tc.session
-			want := map[string]string{sessionTarget: contracts.NoLiveSession + " " + tc.session}
-			mentions := []map[string]any{{"target": sessionTarget}}
+			failure := contracts.NoLiveSession + " " + tc.session
 			comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
-				"body": "Mentioning nobody live.", "mentions": mentions,
+				"body": "Mentioning nobody live.", "mentions": []map[string]any{{"target": sessionTarget}},
 			}))
 			settled := settledCommentDeliveries(t, database, comment.ID)
-			if len(settled) != len(want) {
-				t.Fatalf("mention deliveries = %#v, want one per mention", settled)
+			if len(settled) != 1 {
+				t.Fatalf("mention deliveries = %#v, want one mention", settled)
 			}
-			for _, delivery := range settled {
-				failure := want[delivery.Target]
-				if delivery.State != model.DeliveryStateFailed || delivery.SessionID != nil || deref(delivery.Error) != failure {
-					t.Fatalf("%s mention delivery = %#v (session %v, error %q), want failed %q with no session",
-						delivery.Target, delivery, deref(delivery.SessionID), deref(delivery.Error), failure)
-				}
-				if row := commentAttemptRow(t, database, comment.ID, delivery.Target, 1); row != "failed/"+failure+"//" {
-					t.Fatalf("%s mention attempt row = %q, want failed with no session", delivery.Target, row)
-				}
+			delivery := settled[0]
+			if delivery.Target != sessionTarget {
+				t.Fatalf("mention target = %q, want %q", delivery.Target, sessionTarget)
+			}
+			if delivery.State != model.DeliveryStateFailed || delivery.SessionID != nil || deref(delivery.Error) != failure {
+				t.Fatalf("%s mention delivery = %#v (session %v, error %q), want failed %q with no session",
+					delivery.Target, delivery, deref(delivery.SessionID), deref(delivery.Error), failure)
+			}
+			if row := commentAttemptRow(t, database, comment.ID, delivery.Target, 1); row != "failed/"+failure+"//" {
+				t.Fatalf("%s mention attempt row = %q, want failed with no session", delivery.Target, row)
 			}
 
 			if sent, published, handed := listener.sent(), listener.published(), listener.handedOff(); len(sent) != 0 || len(published) != 0 || len(handed) != 0 {

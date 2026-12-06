@@ -417,9 +417,11 @@ export async function expectCollaboratorsWhileListenerDown(
 
 /** Sets the answering flag every Legion project of the fake listener last stated: whether a
  *  daemon answers for the project's stopped agents. While it is set, the listener's role lookup
- *  answers its 404 for a Legion role token no live session holds with `answering: true`, so
- *  Dispatch publishes a message for that role, which the listener keeps for the role's first
- *  holder. It is false until set; a session reseed keeps it, and `resetFakeEnvoy` puts it back. */
+ *  answers its 404 for a Legion role token no live session holds with `answering: true`.
+ *  Dispatch then uses the answering path to publish for that role, which the listener keeps for
+ *  the role's first holder. When false or absent, Dispatch still publishes legitimate roles
+ *  after keptForRole's checks. It is false until set. A session reseed keeps it, and
+ *  `resetFakeEnvoy` puts it back. */
 export async function setLegionAnswering(answering: boolean): Promise<void> {
   await fixtureRequest("/__fixture/legion-answering", "PUT", { answering });
 }
