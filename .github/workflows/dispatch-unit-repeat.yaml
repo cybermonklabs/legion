@@ -124,7 +124,7 @@ jobs:
   repeat:
     name: ${{ matrix.lane }} lane, round ${{ matrix.round }}
     runs-on: ubuntu-24.04
-    # Main's per-lane limits (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    # The job's budget is the matrix's job_minutes, whose arithmetic is beside it.
     # why: .github/ci-notes/dispatch-unit-repeat.md#the-budgets-measured-from-cis-own-runs
     timeout-minutes: ${{ matrix.job_minutes }}
     strategy:
@@ -137,7 +137,7 @@ jobs:
         # Each lane's reruns; its slowest test step and its slowest other steps, each the largest
         # reading over the 31 runs the notes list, with the run and round that gave it (the harness
         # slowest leaves out the legs of branches that add harness rows of their own, #4236's and
-        # #4790's, as the notes say); and the deadline, the test step's budget and main's job_minutes
+        # #4790's, as the notes say); and the deadline, the test step's budget and job_minutes
         # set from them, with a margin of twice the slowest, each line's arithmetic beside it. The
         # job takes the other steps twice too, where dispatch-browser.yaml's rule takes them once:
         # a margin of this file's own, which the notes measure. Each retried step carries its own

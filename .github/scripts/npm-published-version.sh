@@ -40,10 +40,10 @@
 # its message, copies that message into the JSON `summary`, and writes each line of it on
 # standard error as an `npm error ` line of its own: a 504 whose body holds a newline and then
 # `code E404` makes npm write an `npm error code E404` line of its own on standard error, which
-# round 51's match on those lines read as no such package. The one other E404 is npm's own
+# a match on those lines would read as no such package. The one other E404 is npm's own
 # verdict on a 200's packument, one that marks the package unpublished (`time.unpublished`) or
 # whose `dist-tags.latest` names a version it does not hold (npm's lib/commands/view.js): each
-# is read here as no such package, as it was before --json.
+# is read here as no such package.
 #
 # It is a program, and E404 is a success here, because release-push.sh runs it under retry_fetch
 # (.github/scripts/ci-retry.sh): that helper runs its command under `timeout`, which runs a

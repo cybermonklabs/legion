@@ -55,7 +55,6 @@ jobs:
     # took 55 to 134 s (longest: job 128712821367 of run 42468221940), and its build step 33 to
     # 66 s. A run whose row already names a served digest skips the buildx, login and build steps
     # and their post steps, and is left with 28 s of work at those maxima.
-    # Main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 3
     # Job-level (not workflow-level): this file is a called workflow, and job-level concurrency
     # behaves identically for its two triggers, `workflow_call` and `workflow_dispatch`.

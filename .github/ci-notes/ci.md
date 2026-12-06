@@ -2327,9 +2327,9 @@ What that gives, with each job's 90th percentile in minutes:
   job), test (12.3 as one job), dispatch-browser (the full lane), dispatch-two-builds 13.7,
   envoy-smoke 11.4 and step-models-chain (unmeasured when it joined; its step's own -timeout is
   40 minutes);
-- in a hand-started run alone: download-retry 118.6 (both its lanes, over this pull request's 30
-  successful attempt-1 runs to 2026-11-23, the 90th percentile run 44624765546), whose four jobs
-  no pull request, label, merge group or scheduled run starts
+- in a hand-started run alone: download-retry 118.6 (both its lanes, over the 30 successful
+  attempt-1 runs of dispatch://INFRA-1545's pull request to 2026-11-23, the 90th percentile run
+  44624765546), whose four jobs no pull request, label, merge group or scheduled run starts
   (.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run);
 - on the pull request: envoy-go-build 6.8 and the halves split off the jobs above -
   tooling-checks 1.0, pi-legion-build 0.8 and envoy-infra-build 3.0 - dispatch-browser-pr 14.2,
@@ -2770,10 +2770,10 @@ What it leaves as it was:
 Every gh call of .github/scripts/large-pr-lanes.sh is one ladder of .github/scripts/ci-retry.sh
 at 30 s an attempt, run through gh-read.sh's gh_wait_reset: 5 x 30 + 150 = 300 s a call at most
 (dispatch://INFRA-1545, R1 and R2). Main's #5935 wrote those calls through a loop of three
-attempts in gh-read.sh, with no bound on an attempt, and this branch had removed that loop: R2
-leaves one file holding the attempts of all of CI. So each step that runs the script carries a
-limit of its own and passes it as STEP_TIMEOUT_MINUTES, and each job carries the limit the
-Budgets note of .github/ci-budgets.md gives it.
+attempts in gh-read.sh, with no bound on an attempt; gh-read.sh holds no such loop, since R2
+leaves one file holding the attempts of all of CI. Each step that runs the script carries a
+limit of its own and passes it as STEP_TIMEOUT_MINUTES. Each job keeps main's limit, and each
+step's limit follows the Budgets note of .github/ci-budgets.md.
 
 On a paginated read the 30 s bound every page together. The four pages of a run of 115 jobs, 30
 jobs to a page, read in 4.7 to 5.9 s over nine reads (runs 46244050636, 46235315624 and
@@ -2782,11 +2782,11 @@ on 2026-11-29 from a Legion pod, not from a runner. The bound is five times the 
 
 The label step makes two calls at most: the pull request's size, read only where the event's
 payload leaves it out, and one write, the label put on or taken off. 2 x 300 = 600 s, a whole
-number of minutes, so the step's limit is the minute above, 11. The job's is the 600 s, the 10
-minutes main's #5935 gave it, plus that step's limit: 600 + 660 = 1260 s, a whole number of
-minutes, so 22. The Budgets note's other sum is smaller: over the job's 42 successful runs of
-2026-11-29, created from 09:37Z to 10:53Z, the job took 4 to 7 s and the steps before the label
-step 3 s at most, and 3 + 660 = 663 s.
+number of minutes, so the step's retry arithmetic is the minute above, 11. The job keeps the 10
+minutes main's #5935 gave it, 600 s, and its other measured work, 9 s in run 46939949553,
+leaves floor((600 - 9) / 60) = 9 whole minutes, so the step is cut to the most that fits, 9.
+Over the job's 42 successful runs of 2026-11-29, created from 09:37Z to 10:53Z, the job took 4
+to 7 s and the steps before the label step 3 s at most.
 
 The lead step makes one call for the runs at the head and one for each earlier run of the
 workflow there (`.github/scripts/large-pr-lanes.sh#earlier_runs`), and stops at the first call
@@ -2801,11 +2801,11 @@ head that holds more fails the step after the read of the runs and before any jo
 each review adds a run at the head and a re-run counts the same runs again, while a push starts
 a head that holds none (dispatch://INFRA-1545, round 83). The hold of that approval reads the
 same runs and fails with the same line. So the step makes 33 calls at most: 300 + 32 x 300 =
-9900 s, a whole number of minutes, so its limit is 166. The `lead` that read 32 (run
-46203717517) took 12 s in the step, and the job took 5 to 18 s over the 68. The job's limit is
-the 600 s main's #5935 gave it plus the step's limit: 600 + 9960 = 10560 s, a whole number of
-minutes, so 177; the steps before the lead step took 4 s at most, so the other sum, 4 + 9960 =
-9964 s, is smaller. A `lead` that fails, at the bound or at its limit, makes GitHub skip
+9900 s, a whole number of minutes, so its retry arithmetic is 166 minutes. The `lead` that read
+32 (run 46203717517) took 12 s in the step, and the job took 5 to 18 s over the 68. The job
+keeps the 10 minutes main's #5935 gave it, 600 s, and its other measured work, 5 s in run
+47450933848, leaves floor((600 - 5) / 60) = 9 whole minutes, so the step is cut to the most
+that fits, 9. A `lead` that fails, at the bound or at its limit, makes GitHub skip
 `approval`, and the hold then follows a run that is open or passed, or fails.
 
 The hold step is a wait with a deadline, 10800 s after the wait began, the 180 minutes main's
@@ -2815,14 +2815,17 @@ the wait, and before each read of the earlier runs; past the deadline it starts 
 fails the step with an `::error::` that names what it waited for and the deadline
 (dispatch://INFRA-1545, round 83). So the last read starts before the deadline and ends within
 its ladder, 300 s, and the last sleep within its 60 s: 10800 + 300 = 11100 s, a whole number of
-minutes, so the step's limit is 186. A failing verdict reads the earlier runs once more, for the
-remedy, each read checked the same way; past the deadline the remedy reads nothing and names
-none of them. Over the 75 hold jobs that concluded in those days, one that passed took 15 to
-5,203 s and one that failed 7 to 5,908 s. Three were cancelled, one of them by the job's 180
-minutes: attempt 3 of run 46186952855, whose annotations hold "The job has exceeded the maximum
-execution time of 3h0m0s" and warnings of reads of its jobs refused at every attempt. The job's
-limit is the steps before the hold, 4 s at most, and the step's limit: 4 + 11160 = 11164 s ->
-187 min. The other sum, those 4 s and the step's arithmetic, 4 + 11100 = 11104 s, is smaller.
+minutes, so the step's retry arithmetic is 186 minutes. A failing verdict reads the earlier runs
+once more, for the remedy, each read checked the same way; past the deadline the remedy reads
+nothing and names none of them. Over the 75 hold jobs that concluded in those days, one that
+passed took 15 to 5,203 s and one that failed 7 to 5,908 s. Three were cancelled, one of them by
+the job's 180 minutes: attempt 3 of run 46186952855, whose annotations hold "The job has exceeded
+the maximum execution time of 3h0m0s" and warnings of reads of its jobs refused at every
+attempt. The job keeps those 180 minutes, 10800 s, and its other measured work, 7 s in run
+47450933848, leaves floor((10800 - 7) / 60) = 179 whole minutes, so the step is cut to the most
+that fits, 179. That limit, 10740 s, comes before the wait's 10800 s deadline, so a wait that
+runs that long is ended by the runner at the step's limit rather than by the script's own
+`::error::` at the deadline.
 
 ## Why envoy-go's build and checks come back on every push
 
@@ -4826,19 +4829,26 @@ header). The deployment's own list is checked on each pull request's head and te
 checkout's own path, which runs the other two from its own directory, and check-pr-text.sh runs
 check-private-names.sh from its own directory.
 
-The step's own budget is its retry arithmetic (dispatch://INFRA-1545), so an exhausted read fails
-the step by name rather than being cut part way by the job, each `gh api` read at
-5 x 30 + 150 = 300 s: find-pr-payload.sh's one GraphQL read, and check-pr-text.sh's - its GraphQL
-read (main's #4956), which the rounds' `while :` calls once a round and the `while` over a review
-thread's later comments once a page, at three of its ladders, its one round and two more,
+The step's retry arithmetic (dispatch://INFRA-1545) prices each `gh api` read at
+5 x 30 + 150 = 300 s. check-pr-text.sh reads, for one pull request: its GraphQL read (main's
+#4956), which the rounds' `while :` calls once a round and the `while` over a review thread's
+later comments once a page, at three of its ladders, its one round and two more,
 3 x 300 = 900 s; the compare route, read when GitHub's GraphQL comparison comes back short, one;
 and the issue-key rule's (main's #4256): the pull request's files, one, the releases' loop at
 600 s, the two reads that script's own comment says a run makes, a release or two, 2 x 300 =
 600 s, and the new commits' files loop at 7200 s, one read per commit at or after the cutoff that
 is no merge, written for the 24 the common pull request holds (the 30 most recently merged pull
 requests of cybermonklabs/legion on 2026-11-19 held 1 to 232 commits that are no merge, 23.5 at
-the median), 24 x 300 = 7200 s. 300 + 900 + 300 + 300 + 600 + 7200 = 9600 s, a whole number of
-minutes, so the budget is the next one strictly above it, 161 minutes.
+the median), 24 x 300 = 7200 s. That is 900 + 300 + 300 + 600 + 7200 = 9300 s for each pull
+request. On a pull request's own events find-pr-payload.sh reads nothing and check-pr-text.sh
+runs once: 9300 s, a whole number of minutes, so the arithmetic is the next one strictly above
+it, 156 minutes. On a merge group the step checks each pull request the group lands, after one
+attempt of edited-migrations-base.sh, which merge-group-entries.sh runs, at its fetch of main,
+bounded at 180 s and its kill 5 s after (`.github/scripts/merge-group-entries.sh#base_seconds`):
+for each pull request, find-pr-payload.sh's GraphQL read of it, 300 s, and check-pr-text.sh's
+9300 s. A group that lands n pull requests comes to 185 + n x 9600 s: 9785 s -> 164 minutes for
+one, and 160 minutes more for each further pull request. Neither fits inside the job's 10
+minutes, so the step is cut to fit (#the-pr-title-jobs-budget).
 
 ## The merge queue's cancel act. Main's queue builds each group on top
 
@@ -5298,9 +5308,12 @@ section with a `# why:` line.
 ## The pr-title job's budget
 
 `pr-title` keeps `main`'s 10-minute limit (R7 of `dispatch://INFRA-4858/spec`;
-`.github/ci-budgets.md#the-budgets-note`). Its check step's own retry arithmetic is 9600 s ->
-161 min; inside 10 minutes less the job's other measured work (19 s), the step and its
-`STEP_TIMEOUT_MINUTES` are cut to 9 minutes.
+`.github/ci-budgets.md#the-budgets-note`). Its check step's own retry arithmetic is 9300 s ->
+156 min on a pull request's events, and on a merge group 185 s plus 9600 s for each pull request
+the group lands, 9785 s -> 164 min for one
+(#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts). Inside 10 minutes less the
+job's other measured work (7 s, run 47242151038), the step and its `STEP_TIMEOUT_MINUTES` are
+cut to 9 minutes.
 
 ## The changes job's budget
 
@@ -5323,7 +5336,7 @@ other measured work, or is cut to the most that fits:
 `cancel-started` keeps `main`'s 10-minute limit (R7 of `dispatch://INFRA-4858/spec`;
 `.github/ci-budgets.md#the-budgets-note`). Its step runs `.github/scripts/cancel-started-act.sh`,
 whose run list (`5 x 30 + 150 = 300 s`) and force-cancel (`300 s`) plus up to 63 s of calls give
-retry arithmetic of `720 s -> 12 min`. Because `cancel-started` runs on `merge_group` and has no
+retry arithmetic of `663 s -> 12 min`. Because `cancel-started` runs on `merge_group` and has no
 measured run in the sample, it is reported as unmeasured and its step and `STEP_TIMEOUT_MINUTES`
 take 10 minutes (the job's room).
 

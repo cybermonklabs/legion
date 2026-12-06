@@ -46,7 +46,6 @@ jobs:
       group: large-pr-label-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     runs-on: ubuntu-24.04-arm
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

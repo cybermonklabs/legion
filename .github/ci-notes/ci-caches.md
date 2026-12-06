@@ -477,21 +477,21 @@ Go 1.27.3's `DownloadModule` calls `DownloadZip`, which requires both the `.zip`
 failed until the proxy served the zip again. The same result held in the worker pod on Go 1.27.3.
 Without the zips, each reader's `go mod download` step would need the proxy again.
 
-This branch removes #5600's zip-deletion step. The retained zip files total 272 MB on arm64
+dispatch://INFRA-1545 removed #5600's zip-deletion step. The retained zip files total 272 MB on arm64
 (160 files) and 210 MB on x64 (150 files), measured in scratch runs 45722872667 and 45722872215.
 Across those fills, the saved entries fell from 939 to 708 MB on arm64 and from 859 to 690 MB
 on x64. The `envoy-go` restore fell from 20 to 16 s. These comparisons do not isolate the
 effect of removing the zips: #5600's fill also keeps about 330 more build-cache entries.
 
-This branch's reviewed head, 9d30c11dc2, deleted no other zip: every other fill saved its module
+dispatch://INFRA-1545's reviewed head, 9d30c11dc2, deleted no other zip: every other fill saved its module
 cache as its build left it. Main's #5621 then added the deletion to four more families that save
 a module cache: the end command of .github/scripts/go-cache-working-set.sh deleted the zips of
 go-daemon, go-notices and go-envoy, and took over #5600's step for go-envoy-test, and a zips
 command of the script did it alone for go-envoy-infra, which builds from nothing and runs no
 begin. Each of those fills runs a retried `go mod download` before its build too, as most jobs
-that restore its entry do, so the premise fails for them as it does for go-envoy-test. This
-branch's merge of main removes that deletion and keeps main's build-cache trimming: the script
-trims GOCACHE alone, and every fill that saves `~/go/pkg/mod` saves its zips. #5621's scratch
+that restore its entry do, so the premise fails for them as it does for go-envoy-test.
+dispatch://INFRA-1545's merge of main removed that deletion and kept main's build-cache trimming:
+the script trims GOCACHE alone, and every fill that saves `~/go/pkg/mod` saves its zips. #5621's scratch
 run 45743937976 counted the zips those four fills deleted, which their entries keep again: 202
 (275 MB) in go-daemon's on each runner, 306 (485 MB) in go-notices' on arm64, 32 (65 MB) on x64
 and 39 (77 MB) on arm64 in go-envoy's, and 202 (310 MB) in go-envoy-infra's on each runner.
@@ -508,7 +508,7 @@ envoy-go-race's two forced-order steps, which restore it, read nats-server's tre
 
 Main's #5843 added go-envoy-smoke, whose fill main wrote to run that end command and so to save
 its entry without zips; the merge of main at b44c810e keeps its zips as well, and names the
-fill's step that runs end for what end does on this branch, the build cache's entries alone. Its
+fill's step that runs end for what end does, which is to trim the build cache's entries alone. Its
 envoy-smoke fill runs a retried `go mod download` of both workspaces before its builds, and
 envoy-smoke, the job that restores the entry, runs the same two calls before its first Go step,
 so the premise fails for it as for the others.
@@ -663,7 +663,7 @@ packages/envoy's workspace before the builds (#the-go-module-downloads-before-ea
 as the binaries job's own download step does, and the fill keeps the zips, as every fill does
 (#why-the-fills-keep-the-module-zips). A fill from nothing on main, run 45468247148, which
 downloaded only the 106 modules the builds read and kept their zips, saved 523,275,050 B. An entry
-of this branch's fill also holds the modules of that build list that the builds do not read, and
+of this fill also holds the modules of that build list that the builds do not read, and
 no run has measured its size yet. It runs on ubuntu-24.04 alone, the runner the binaries job runs
 on; from nothing the job took 138 s in that run, its builds 98 s of it.
 
@@ -894,8 +894,8 @@ A leg deletes three entries at most, in the script's loop over three literal pas
 refill-superseded does and for its reason (#the-refill-superseded-job): a raise supersedes one
 entry per architecture and variant, the one the version before it left. Any more stay, a warning
 says how many, and the next run deletes them. The step's own retry arithmetic is
-300 + 3 x 300 = 1200 s -> 21 min; `bun-superseded` is added by this branch at 26 minutes (under
-45; `.github/ci-budgets.md#the-budgets-note`), so the step keeps 21 minutes.
+300 + 3 x 300 = 1200 s -> 21 min; `bun-superseded`, a new job, takes 26 minutes (under the 45 a
+new job takes at most; `.github/ci-budgets.md#the-budgets-note`), so the step keeps 21 minutes.
 
 ## The elan home
 
@@ -1015,9 +1015,9 @@ the first fill on ubuntu-24.04-arm, where elan's download took 4.8 s and the who
 ## The bun job's budget
 
 The bun job is the bun family's one saving job (the job's own comment says why there is one leg
-per runner architecture). Added by this branch on push to `main`, it takes the 45-minute ceiling
-(R7 of `dispatch://INFRA-4858/spec`; `.github/ci-budgets.md#the-budgets-note`). With no measured
-run in the sample, it is reported as unmeasured; `setup-bun`'s own arithmetic is
+per runner architecture). A new job that runs on a push to `main`, it takes 45 minutes, the most
+such a job takes (R7 of `dispatch://INFRA-4858/spec`; `.github/ci-budgets.md#the-budgets-note`).
+With no measured run in the sample, it is reported as unmeasured; `setup-bun`'s own arithmetic is
 2 x 1708 = 3416 s -> 57 min, so the step takes the job's 45-minute room.
 
 ## The dispatch-builds job's budget

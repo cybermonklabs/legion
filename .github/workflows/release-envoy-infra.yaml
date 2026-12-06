@@ -74,7 +74,6 @@ jobs:
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 40
     permissions:
       contents: read
@@ -331,7 +330,6 @@ jobs:
     # says; a skipped build gives `result == 'skipped'`, false.
     if: always() && needs.build.result == 'success' && needs.build.outputs.skip != 'true'
     runs-on: ubuntu-24.04
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     # The deploy key lives in the release Environment, which admits runs from main alone.
     environment:

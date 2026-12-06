@@ -35,7 +35,6 @@ jobs:
     # under the calibrated load, or this room where the room is less: six times 98 295 ms (the
     # markdown-upload row at the 240 rung, Job infra-6557-r3-mdu240-l7l5j; package.json's "//") is
     # 590 s, so the guard is the room, 375 s, just inside it. A slower step lowers the guard.
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

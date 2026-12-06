@@ -303,8 +303,7 @@ STAGED_ROWS="crane changie gotestsum mise jj bun-linux-x64 elan uv pulumi-docker
 # Measured on 2026-11-08: a release asset redirects to release-assets.githubusercontent.com and
 # a ghcr.io blob redirects to pkg-containers.githubusercontent.com, so faulting the domain takes
 # the second source down with the first and the proof reads nothing (run 42484733737, where
-# crane's copy behind that fault was refused: that run's fetch helper handed curl `--fail`,
-# which exits 22 on an HTTP answer of 400 or above). objects.githubusercontent.com is the
+# crane's copy behind that fault was refused). objects.githubusercontent.com is the
 # host release downloads ended at before, and the issue's own check names it.
 # get.helm.sh is faulted where get.pulumi.com is not: get.pulumi.com is the second source of the
 # docker provider plugin row, and get.helm.sh is no row's second source. The ci-images job fills

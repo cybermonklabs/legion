@@ -87,7 +87,6 @@ jobs:
   # why: .github/ci-notes/release-envoy-listener.md#what-the-targets-job-reads-and-derives-and-why-it-is-a-build-job
   targets:
     runs-on: ubuntu-24.04
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     permissions:
       contents: read
@@ -122,7 +121,6 @@ jobs:
   build:
     needs: targets
     runs-on: ubuntu-24.04
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     # Checks out and uploads; nothing here writes to the repository or a registry.
     permissions:
@@ -214,7 +212,6 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 80
     # Builds, smoke-tests and uploads; nothing here writes to the repository or a registry.
     permissions:
@@ -450,7 +447,6 @@ jobs:
     name: merge window docker (${{ matrix.arch }})
     strategy: *image_platforms
     runs-on: ${{ matrix.runner }}
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 20
     permissions:
       contents: read
@@ -610,7 +606,6 @@ jobs:
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     permissions:
       contents: read
@@ -789,7 +784,6 @@ jobs:
       cancel-in-progress: false
       queue: max
     runs-on: ubuntu-24.04
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     # The deploy key lives in the release Environment, which admits runs from main alone.
     environment:

@@ -126,7 +126,6 @@ jobs:
   # (.github/ci-budgets.md#the-budgets-note).
   re-record:
     runs-on: ubuntu-24.04
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 30
     # This job stays on the runner rather than in the browser image the shard and alone jobs
     # moved into, for the reason the multiprocess job stays: nothing can make it launch an
@@ -201,8 +200,7 @@ jobs:
       # Chromium alone: both stub projects launch it (`stub-phone` is an iPhone 13 on Chromium).
       - name: Install Playwright Chromium
         # Its own retry arithmetic: one `retry_fetch` call at the 300 s bound the browser
-        # suite's own installs carry, 5 x 300 + 150 = 1650 s -> 28 min, where the 4 minutes
-        # this step measured are what the job's ceiling counts for it.
+        # suite's own installs carry, 5 x 300 + 150 = 1650 s -> 28 min.
         # Cut to fit: other work 1226 s (run 47430469445) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9

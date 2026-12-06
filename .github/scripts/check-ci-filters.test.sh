@@ -2219,8 +2219,7 @@ check "and so does the filter the caller's if: tests, which no gate of app reads
 check "with the lane's gate file beside it" "$(contains "$(filter_of app)" '^\.github/ci-gates/called-lane\.lane\.py$')"
 
 # The called-job rule's two refusals of the declaration itself (ci_filter_coverage.py's
-# check_table, the called_job branch), which no case reached before round 64's search for the
-# class of review round 38's finding: a called job's gate is a whole job of a file its caller
+# check_table, the called_job branch): a called job's gate is a whole job of a file its caller
 # calls, so it names no step and no file but that one.
 echo "case: a called job's gate that names a step, or no file but ci.yaml"
 root=$(fixture called-job-step)
@@ -8306,13 +8305,14 @@ echo "case: every workflow file is small enough for GitHub to start a run"
 # "Each workflow file in the .github/workflows directory must be 500 KB or smaller to trigger a
 # run."
 #
-# Measured on this branch, which grew .github/workflows/ci.yaml by about 150 KB of budget
-# comments: at 0ddb1151db30 that file was 501,500 bytes and run 42710088044 ran the whole lane,
-# ci-ok included; at e6d27187f974, the forward merge of main's 909a79b8cb9e, it was 525,100 bytes
-# and run 42739729814 reported that message with zero jobs and no check of ci.yaml at all. So the
-# threshold this repository has met lies between those two sizes, and 500,000 bytes is the figure
-# the documentation states and the only one a reader can cite. A file that passes this case by a
-# few hundred bytes is one forward merge from stopping CI again, so the margin is the point.
+# Measured on the branch of dispatch://INFRA-1545, whose budget comments grew
+# .github/workflows/ci.yaml by about 150 KB: at 0ddb1151db30 that file was 501,500 bytes and
+# run 42710088044 ran the whole lane, ci-ok included; at e6d27187f974, the forward merge of
+# main's 909a79b8cb9e, it was 525,100 bytes and run 42739729814 reported that message with zero
+# jobs and no check of ci.yaml at all. So the threshold this repository has met lies between
+# those two sizes, and 500,000 bytes is the figure the documentation states and the only one a
+# reader can cite. A file that passes this case by a few hundred bytes is one forward merge from
+# stopping CI again, so the margin is the point.
 limit=500000
 oversized=""
 for workflow in "$script_dir"/../workflows/*.yaml; do

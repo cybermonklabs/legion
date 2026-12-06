@@ -48,7 +48,6 @@ on:
 jobs:
   proof-sdk-offline:
     runs-on: ubuntu-24.04-arm
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 15
     # The hosts of the old route, named once: the proxy is started with them, and the verdict
     # below quotes them. The proxy faults each of them and every subdomain of one, and refuses

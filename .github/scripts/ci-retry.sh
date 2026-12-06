@@ -201,9 +201,8 @@ fi
 #                  ERROR` line after it (go 1.27.3, the same lines under CI's GOPROXY on
 #                  2026-12-06). go indents a server's body and git's lines with a tab.
 #   Bun            `error: GET <url> - 404`, and 401, 403, 410 (Bun 1.4.4, one request each;
-#                  .github/scripts/testdata/setup-fetch/README.md of cybermonklabs/legion#7157 for
-#                  the 404); `error: Integrity check failed for tarball: <name>`; and `error:
-#                  lockfile had changes, but lockfile is frozen`.
+#                  `bun-404.permanent.stderr` for the 404); `error: Integrity check failed for
+#                  tarball: <name>`; and `error: lockfile had changes, but lockfile is frozen`.
 #   npm            `npm error code E404` and `npm error code EINTEGRITY` (npm 11.19.1), with npm
 #                  10's `npm ERR!` and E401, E403, E410.
 #   apt            `E: Failed to fetch <url>  404  Not Found [IP: …]`, and 401, 403, 410 (apt
@@ -221,8 +220,9 @@ fi
 #                  verification failed for digest` and `filesystem layer verification failed for
 #                  digest`; skopeo's `…: manifest unknown"` and `invalid status code from registry
 #                  403 (Forbidden)`; buildx's `ERROR: <reference>: not found` and `ERROR: …
-#                  unexpected status from GET request to <url>: 403 Forbidden` (#7157's
-#                  .github/scripts/testdata/setup-fetch/, captured on a GitHub runner).
+#                  unexpected status from GET request to <url>: 403 Forbidden` (the `crane-*`,
+#                  `docker-pull-*`, `skopeo-*` and `buildx-*` files of
+#                  .github/scripts/testdata/permanent-answers/, captured on a GitHub runner).
 #   apk            `WARNING: fetching <url>: HTTP 404: Not Found` (the index) and
 #                  `ERROR: <package>-<version>: HTTP 404: Not Found` (a package file), and 401
 #                  and 403 (apk-tools 3.0.11, Alpine's apk-tools-static). 410 is not in it: apk

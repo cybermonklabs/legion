@@ -115,7 +115,6 @@ jobs:
     # step adds its run, 2.7 minutes (161 s in run 46069045387, its first green run), its pull of
     # PostgreSQL 16, 13 s there, and its 10-minute -timeout, so 88. A leg runs a share of the plain
     # step, so no leg needs more.
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 88
     services:
       postgres:
@@ -475,7 +474,6 @@ jobs:
     # race step also runs the TestPGDisk tests that install lets run: in job 141467141200 of run
     # 46299134442, internal/launcher took 195.9 s under the race detector with them, far below the
     # race step's 36.3 minutes.
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 75
     services:
       postgres:

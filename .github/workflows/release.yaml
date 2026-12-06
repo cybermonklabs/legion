@@ -145,7 +145,7 @@ jobs:
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15 # main's limit (R7, dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note)
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
@@ -295,7 +295,7 @@ jobs:
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10 # main's limit (R7, dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note)
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -425,7 +425,7 @@ jobs:
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10 # main's limit (R7, dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note)
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -557,7 +557,7 @@ jobs:
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15 # main's limit (R7, dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note)
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
@@ -720,7 +720,7 @@ jobs:
     needs: [ref, pi_envoy_build, pi_envoy_names, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names, legion_build, legion_names]
     if: always() && needs.ref.result == 'success' && needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10 # main's limit (R7, dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note)
+    timeout-minutes: 10
     environment:
       name: release
       deployment: false
@@ -1284,7 +1284,7 @@ jobs:
       (needs.publish.result == 'success' || needs.publish.result == 'failure') &&
       needs.publish.outputs.tag != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 10 # main's limit (R7, dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note)
+    timeout-minutes: 10
     permissions:
       contents: write # gh release edit
       packages: write # the legion version tag on ghcr.io

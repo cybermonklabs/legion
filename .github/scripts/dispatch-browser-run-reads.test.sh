@@ -11,15 +11,15 @@
 # `.github/scripts/ci-retry.sh#retry_fetch`: five attempts, with waits of 10, 20, 40 and 80 s
 # between them, and no knob that shortens them. Those waits are ci-retry.test.sh's to prove, by
 # measuring them; paying for them here would add 150 s to every case that exhausts the ladder,
-# so `sleep` is a no-op stand-in on this PATH, as the retry delay this file used to set to zero
-# was. It records the seconds each call asked for, so a case still reads which waits the ladder
-# made without waiting them. Two checks are what catch a stand-in lost from this PATH: with the real
+# so `sleep` is a no-op stand-in on this PATH. It records the seconds each call asked for, so a
+# case still reads which waits the ladder made without waiting them. Two checks are what catch
+# a stand-in lost from this PATH: with the real
 # `sleep` running, nothing is written under `$work/sleeps`, so `waited` answers an empty line
 # where the case `every attempt refused with HTTP 502` holds it to `10 20 40 80` and the case
 # `refused once, answered on the second attempt` holds it to `10` - named by their own
-# `echo "case: …"` labels, since a line number moves with the next edit of this file and these
-# two moved with the lines this paragraph itself added. Both fail the moment a case
-# drives the ladder, whatever else the machine is busy with, and they name the ladder rather
+# `echo "case: …"` labels, since a line number moves with the next edit of this file. Both fail
+# the moment a case drives the ladder, whatever else the machine is busy with, and they name the
+# ladder rather
 # than the 150 s the suite would have spent on it. `sleeps` is no such guard: the only check of
 # it holds the negative control to 0, which a lost stand-in also gives. The exhausting-timeout
 # case below holds no `waited` of its own, so it rests on those two.
@@ -182,12 +182,9 @@ real_timeout=$(type -P timeout) ||
     exit 1; }
 
 # The kill the stand-in gh above stages finds the wrapper by reading `/proc/<pid>/stat`, so a
-# host without `/proc` is refused here by name too, in the same shape. Measured 2026-12-05 with
-# this guard taken off a scratch copy and the walk given a `/proc` path that is not there, the
-# walk reads no process and finds no `timeout`, the stand-in exits 70, and both cases that stage
-# a killed wrapper go red: 6 checks fail, four in the first and two in the second. Two of those
-# reds name the staging, and none of them names the host this was run on, which is what this
-# line is for.
+# host without `/proc` is refused here by name too, in the same shape: without this guard the
+# cases that stage a killed wrapper would fail on such a host naming the staging, and not the
+# host, which is what this line names.
 [ -r /proc/self/stat ] ||
   { echo "dispatch-browser-run-reads.test.sh needs /proc (Linux) for the cases that stage a" \
       "killed wrapper" >&2
@@ -725,13 +722,10 @@ check "the later attempts' too" \
 
 echo "case: an attempt the 30 s bound ended is reported as a timeout and not as a bare refusal"
 # The first of the three cases that read the script's own `timeout 30` as the bound firing,
-# through the stand-in timeout they opt into per call. When this case was written nothing else
-# in this file held the bound: `timeout 30` taken out of a scratch copy of the script on
-# 2026-11-08 failed no check. The two cases that stage a killed wrapper now fail without it
-# as well, the kill they stage reaching the wrapper only through the `timeout` process between
-# gh and the wrapper (without it the nearest `timeout` above gh is the ladder's, whose parent is
-# no wrapper), and with `timeout 30` taken out of a scratch copy on 2026-12-05 34 checks fail,
-# in this case and the five after it, the two killed-wrapper cases among them. The
+# through the stand-in timeout they opt into per call. The two cases that stage a killed wrapper
+# fail without that `timeout 30` as well, the kill they stage reaching the wrapper only through
+# the `timeout` process between gh and the wrapper (without it the nearest `timeout` above gh is
+# the ladder's, whose parent is no wrapper). The
 # stand-in answers 124 at once, so this case costs none of the 150 s a hanging gh under the
 # real bound would, and it bites either way the bound could go - dropped, and the stand-in is
 # never called at all; changed, and the 30 it recorded is not a 30. The gh here would answer,

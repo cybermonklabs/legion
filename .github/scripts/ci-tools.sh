@@ -894,7 +894,7 @@ ci_tools__tempfile() {
 # on standard error for each attempt that fails short of an answer, a refused or dropped
 # connection or a CONNECT a proxy refused, that attempt's own exit status in the parentheses, as
 # the eight attempts of run 45383555145's recover-changie printed seven such lines for the seven
-# its proxy refused; an attempt answered with an HTTP status it prints nothing for, now that no
+# its proxy refused; an attempt answered with an HTTP status it prints nothing for, since no
 # `--fail` is given, and its status line is in the answer's headers. So under that variable
 # curl's standard error goes to a file of its own for the call (`--stderr`), copied to standard
 # error once the call ends, and the headers of every answer to another (`-D`, with

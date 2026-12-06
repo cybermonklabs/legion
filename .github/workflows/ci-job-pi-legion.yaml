@@ -52,7 +52,6 @@ jobs:
     if: inputs.job == 'pi-legion'
     runs-on: ubuntu-24.04
     # Measured parts and test:score guard: .github/ci-budgets.md#the-pi-legion-jobs-ceiling.
-    # Main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 40
     env:
       JOB_TIMEOUT_MINUTES: 40 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -180,7 +179,6 @@ jobs:
     # report (4), the post steps (5) and the job's own clock over its steps (5): 61 s, measured on
     # ubuntu-24.04. Ten minutes is about ten times that, room for a slow runner and a cold Bun
     # download, and it still cuts off a hung pack long before pi-legion's 40.
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

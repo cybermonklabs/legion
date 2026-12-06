@@ -25,7 +25,6 @@ jobs:
   claude-envoy:
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-claude-envoy-frozen-bun-install-budget
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 12
     env:
       JOB_TIMEOUT_MINUTES: 12 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -164,7 +163,6 @@ jobs:
   private-names:
     needs: claude-envoy
     runs-on: ubuntu-24.04
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

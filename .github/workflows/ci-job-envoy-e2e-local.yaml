@@ -45,7 +45,6 @@ jobs:
   envoy-e2e-local:
     if: inputs.job == 'envoy-e2e-local'
     runs-on: ubuntu-24.04-arm
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -140,7 +139,6 @@ jobs:
     # its verdict is INVALID, up to 3 attempts in all. Timed later in such a pod, one attempt took
     # 74 to 76 s, so the 4 attempts this can add (2 shapes, 2 more attempts each) take up to about
     # 5 minutes. The budget adds 6 minutes for them.
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 46
     env:
       JOB_TIMEOUT_MINUTES: 46 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

@@ -261,9 +261,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # The run's jobs, read once. The read goes through retry_fetch: five attempts, each bounded at
 # 30 s, the last starting 150 s after the first, run through gh-read.sh's gh_wait_reset as every
-# read here is. The loop that used to stand here, and the second ladder the ci-ok scripts kept
-# beside it, were each a copy of that helper, which is what dispatch://INFRA-1545's R2 refuses:
-# one file holds the attempts for all of CI.
+# read here is. No loop or second ladder of the ci-ok scripts' own stands beside it: each would
+# be a copy of that helper, which is what dispatch://INFRA-1545's R2 refuses: one file holds the
+# attempts for all of CI.
 #
 # gh writes into a file rather than into a variable, and the redirection is this shell's own,
 # applied once: the helper buffers each attempt's output and prints the successful attempt's

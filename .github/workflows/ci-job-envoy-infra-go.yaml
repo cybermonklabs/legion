@@ -59,7 +59,6 @@ jobs:
     # 206 s the race compile added at most come to 1265 s, about 21 minutes, and half again is
     # 1898 s, the 32 minutes here. No run has measured this half alone yet, so the limit stays
     # the one it ran under.
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 32
     env:
       JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -180,7 +179,6 @@ jobs:
     # second and the unit step under -race 50 s (run 44565671151); with none, the two vets took
     # 175 and 162 s and the race unit step 234 s (run 44563221379). No run has measured this half
     # alone yet, so the limit stays the one it ran under.
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 32
     env:
       JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

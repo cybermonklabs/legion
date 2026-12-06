@@ -51,7 +51,6 @@ jobs:
     # under the job's 90. 70 minutes is
     # twice the longest measured run: the package took 32.6 minutes under the race detector on a
     # dev box, and this job took 32 minutes 48 seconds, past the 30 minutes it had.
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 90
     services:
       postgres:

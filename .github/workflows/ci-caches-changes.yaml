@@ -32,7 +32,6 @@ jobs:
   # naming this commit as the base step there names a run's base.
   fill:
     runs-on: ubuntu-24.04-arm
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 15
     outputs:
       changes-git: ${{ steps.saved.outputs.key }}
@@ -99,12 +98,10 @@ jobs:
   # the newest entry by prefix. A job of its own, so the token that may delete caches is in no job
   # that builds code; it runs when the fill failed after its save too.
   # why: .github/ci-notes/ci-caches.md#which-changes-git-entry-stays
-  # Main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
   superseded:
     needs: fill
     if: ${{ !cancelled() && needs.fill.outputs.changes-git != '' }}
     runs-on: ubuntu-24.04-arm
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 5
     env:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

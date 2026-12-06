@@ -116,7 +116,7 @@ chmod +x "$work/bin/gh"
 # All three scripts read through retry_fetch (.github/scripts/ci-retry.sh), which sleeps 10, 20,
 # 40 and 80 seconds between its five attempts. Those waits are ci-retry.test.sh's to prove, by
 # measuring them; here they would add 150 s to each case that exhausts a retry, so `sleep` is a
-# no-op on this PATH, as the retry delay this test used to set to zero was.
+# no-op on this PATH.
 cat > "$work/bin/sleep" <<'SH'
 #!/usr/bin/env bash
 exit 0

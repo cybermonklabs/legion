@@ -36,7 +36,6 @@ jobs:
     # dump that names it: the job's limit is the step's and ten minutes of checkout, setup, cache
     # restore and the package's test build. The step's -timeout is twice the 19 min 18 s the step
     # took on this runner (CLAIM_MODEL_TIMEOUT in .github/scripts/ci_job_reads.py).
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 50
     services:
       postgres:

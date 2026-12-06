@@ -32,7 +32,6 @@ jobs:
   tool-fallback-arm:
     runs-on: ubuntu-24.04-arm
     # Measured runs and parts: .github/ci-budgets.md#the-tool-fallback-arm-job.
-    # Main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 45
     # Why this job's install bounds are loud and its own limit does not reach them first:
     # .github/ci-budgets.md, "The tool-fallback-arm job".

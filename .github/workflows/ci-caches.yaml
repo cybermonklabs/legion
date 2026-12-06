@@ -46,7 +46,6 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     # why: .github/ci-notes/ci-caches.md#the-daemon-jobs-budget
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 90
     outputs:
       # The key each leg saved, under its architecture's name, for refill-superseded: a matrix
@@ -131,7 +130,6 @@ jobs:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci-caches.md#the-notices-jobs-budget
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 90
     outputs:
       # The key this job saved, named by its architecture as the other fills' outputs are.
@@ -214,7 +212,6 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     # why: .github/ci-notes/ci-caches.md#the-envoy-and-envoy-test-jobs-budgets
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     outputs:
       # The key each leg saved, named by family and architecture as the daemon job's are.
@@ -291,7 +288,6 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     # why: .github/ci-notes/ci-caches.md#the-envoy-and-envoy-test-jobs-budgets
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 30
     outputs:
       # The key each leg saved, named by family and architecture as the daemon job's are.
@@ -394,7 +390,6 @@ jobs:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-jobs-budget
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 30
     outputs:
       # The key this job saved, named by family and architecture as the other fills' are.
@@ -471,7 +466,6 @@ jobs:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci-caches.md#the-envoy-race-jobs-budget
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 20
     outputs:
       go-envoy-race-arm64: ${{ steps.saved.outputs.go-envoy-race-arm64 }}
@@ -542,7 +536,6 @@ jobs:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-caches.md#the-envoy-darwin-vet-jobs-budget
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 30
     outputs:
       # The key this job saved, named by family and architecture as the other fills' are.
@@ -629,7 +622,6 @@ jobs:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-caches.md#the-browser-binaries-jobs-budget
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 20
     outputs:
       go-browser-binaries-x64: ${{ steps.saved.outputs.go-browser-binaries-x64 }}
@@ -730,7 +722,6 @@ jobs:
           - { job: envoy-darwin-vet, family: go-envoy-darwin-vet, arch: x64 }
           - { job: browser-binaries, family: go-browser-binaries, arch: x64 }
     runs-on: ubuntu-24.04-arm
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 5
     env:
       JOB_TIMEOUT_MINUTES: 5 # equals timeout-minutes
@@ -767,7 +758,6 @@ jobs:
     runs-on: ubuntu-24.04
     # The action takes seconds: 13 s with its own Go download and a cache miss, in ci.yaml's
     # envoy-go-checks of run 43553309875, the job envoy-go-build was then a part of.
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -786,7 +776,6 @@ jobs:
   spec-check:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -812,7 +801,6 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 45
     outputs:
       # The key each leg looked up, and whether it filled it, under its architecture's name, for
@@ -905,7 +893,6 @@ jobs:
       matrix:
         arch: [x64, arm64]
     runs-on: ubuntu-24.04-arm
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 5
     env:
       JOB_TIMEOUT_MINUTES: 5 # equals timeout-minutes
@@ -943,7 +930,6 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-caches.md#the-dispatch-builds-jobs-budget
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 30
     outputs:
       # The key of each build's entry, which dispatch-builds-superseded keeps.
@@ -1052,7 +1038,6 @@ jobs:
       matrix:
         build: [previous, first-rollout]
     runs-on: ubuntu-24.04-arm
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 5
     env:
       JOB_TIMEOUT_MINUTES: 5 # equals timeout-minutes
@@ -1086,7 +1071,6 @@ jobs:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci-caches.md#the-elan-jobs-budget
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1151,8 +1135,8 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     # why: .github/ci-notes/ci-caches.md#the-bun-jobs-budget
-    # 45 minutes: added by this branch on push to main (R7 of dispatch://INFRA-4858/spec;
-    # .github/ci-budgets.md#the-budgets-note).
+    # 45 minutes, the most a new job that runs on a push to main takes (R7 of
+    # dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 45
     outputs:
       # The key each leg saved or restored, named by its architecture as the Go fills' are.
@@ -1182,7 +1166,7 @@ jobs:
   # the bun job has saved or restored the pinned one, three a leg at most, each read and each
   # delete through the one retry at 30 s an attempt.
   # why: .github/ci-notes/ci-caches.md#what-bun-superseded-deletes
-  # Added by this branch at 26 min, under 45 (R7 of dispatch://INFRA-4858/spec;
+  # 26 min, under the 45 a new job takes at most (R7 of dispatch://INFRA-4858/spec;
   # .github/ci-budgets.md#the-budgets-note).
   bun-superseded:
     needs: bun

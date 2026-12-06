@@ -25,7 +25,6 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # Raised from 15 to 25 when the tool copy joined the image copy: this job now fetches and
     # pushes up to four release archives of its own beside the images.
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 25
     env:
       JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

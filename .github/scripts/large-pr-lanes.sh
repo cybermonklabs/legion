@@ -116,9 +116,10 @@ LABEL='large-pr'
 LARGE_FILES=100
 LARGE_LINES=10000
 WORKFLOW_PATH='.github/workflows/large-pr-lanes.yaml'
-# The most earlier runs at the head whose jobs earlier_runs reads. The lead step's limit is priced
-# at one read of the runs and this many reads of a run's jobs, 300 + 32 x 300 = 9900 s, 32 being
-# the most measured over 660 heads
+# The most earlier runs at the head whose jobs earlier_runs reads. The lead step's retry
+# arithmetic is priced at one read of the runs and this many reads of a run's jobs,
+# 300 + 32 x 300 = 9900 s, 32 being the most measured over 660 heads; the workflow's step limit
+# is smaller and can end the step first
 # (.github/ci-notes/ci.md#the-limits-of-the-large-pull-requests-label-lead-and-hold-steps). A head
 # that holds more is refused by name before any of their jobs is read, so the step fails there
 # rather than at its limit.
@@ -126,8 +127,9 @@ EARLIER_LIMIT=32
 # The hold's four settings, read once: how long it sleeps between reads, how many reads in a row
 # of a run with every job ended and no verdict of this attempt listed fail it, how long after
 # `lead` ended it waits for the caller to list a job, and how long its whole wait may last (its
-# deadline, 180 minutes as main's #5935 gave the job; the hold step's limit is this and one read's
-# ladder). `lead`'s warning quotes the third.
+# deadline, 180 minutes as main's #5935 gave the job; the hold step's retry arithmetic is this
+# and one read's ladder, and the workflow's step limit, which is smaller, can end the step
+# first). `lead`'s warning quotes the third.
 HOLD_POLL=${LARGE_PR_HOLD_POLL_SECONDS:-60}
 HOLD_ENDED_READS=${LARGE_PR_HOLD_ENDED_READS:-3}
 HOLD_START_LIMIT=${LARGE_PR_HOLD_START_SECONDS:-300}
@@ -366,8 +368,9 @@ wait_over() { [ -n "$hold_deadline" ] && [ "$(now)" -ge "$hold_deadline" ]; }
 # in_time <what>: ends the hold, failing it, once its wait for <what> has reached its deadline.
 # The hold calls it before each read and each sleep of its wait, and earlier_runs checks the
 # deadline before each of its reads, so the last read starts before the deadline: the hold step's
-# limit is the deadline and one read's ladder, 10800 + 300 = 11100 s. The remedy reads nothing
-# then, since every read would start past the deadline.
+# retry arithmetic is the deadline and one read's ladder, 10800 + 300 = 11100 s. The remedy reads
+# nothing then, since every read would start past the deadline. The workflow's step limit is
+# smaller, so it can end the step before the deadline.
 in_time() {
   if wait_over; then
     echo "::error::this hold's wait for $1 reached its deadline, $HOLD_WAIT s after it began (LARGE_PR_HOLD_WAIT_SECONDS), with no verdict, so this ci-ok fails here rather than at its step's limit. $(remedy)" >&2

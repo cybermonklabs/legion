@@ -605,12 +605,11 @@ jobs:
 
       # --- the dependency the tree carries, which no fault can reach (check #662bc39b) --------
 
-      # The other half of this change: proof-sdk used to come from api.github.com on every
-      # install, and over the 884 merge-group runs from 2026-11-03 to 2026-11-06 that fetch was
-      # 79 of the 222 failures. It is a tarball beside packages/proof-editor/package.json now,
-      # so the four GitHub hosts an install used to read it from answer 504 for the whole of
-      # this step and the install does not notice. The caches are emptied first, because an
-      # install that reads a warm one proves nothing about what it would fetch.
+      # proof-sdk is a tarball beside packages/proof-editor/package.json, so an install fetches it
+      # from no host. Fetched from api.github.com, it was 79 of the 222 failures over the 884
+      # merge-group runs from 2026-11-03 to 2026-11-06. The four GitHub hosts of that route answer
+      # 504 for the whole of this step, and the install does not notice. The caches are emptied
+      # first, because an install that reads a warm one proves nothing about what it would fetch.
       - name: Empty Bun's install cache and every node_modules
         run: |
           rm -rf ~/.bun/install/cache

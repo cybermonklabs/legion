@@ -206,9 +206,10 @@ case "$mode" in
 
     pages=$(mktemp)
     # One stderr file and one exit status per attempt, and a count of the attempts the ladder
-    # made. retry_fetch runs its five attempts itself and sends every attempt's stderr straight
-    # to this script's, with nothing between them, so one capture file cannot be taken apart
-    # again afterwards: this wrapper is what keeps the attempts apart. It counts the attempt,
+    # made. retry_fetch runs its five attempts itself, holds each attempt's stderr in a file of
+    # its own and copies it to this script's stderr once the attempt ends (ci-retry.sh's header),
+    # one attempt after another on the one stream, so a capture of that stream cannot be taken
+    # apart again afterwards: this wrapper is what keeps the attempts apart. It counts the attempt,
     # gives gh that attempt's own stderr file, writes that attempt's exit status beside it and
     # then puts the stderr file back on stderr, so the job log still holds every attempt's
     # words in order, as the inline read's did. The status is kept because the bound firing

@@ -284,9 +284,9 @@ check "and its last line is the error annotation, naming the download and the at
   "$(is "$(tail -n 1 <<<"$refusing_err")" '::error::the refusing tool failed to download after 5 attempts (last exit 1)')"
 
 echo "case: a hostile body stays inside the stop block, under each caller's own shell options"
-# Round 22 of dispatch://INFRA-1545 caught a branch that passed when driven bare and KILLED THE
-# CALLER when driven under the flags a caller really sets, so this case drives the helper under
-# both: `bash --noprofile --norc -eo pipefail`, which is GitHub's `shell: bash` for every
+# A branch of the helper can pass when driven bare and KILL THE CALLER when driven under the
+# flags a caller really sets (round 22 of dispatch://INFRA-1545 found one), so this case drives
+# the helper under both: `bash --noprofile --norc -eo pipefail`, GitHub's `shell: bash` for every
 # composite action, and `dash -eu`, which scripts/go-third-party-notices.sh uses. dash sets no
 # BASH_SOURCE, so its caller sources ci-log-guard.sh before the helper, as that script does.
 # `sleep` is stubbed on PATH, so five attempts cost no seconds and this case adds nothing to the

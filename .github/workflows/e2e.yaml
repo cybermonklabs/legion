@@ -91,8 +91,7 @@ jobs:
           REQUESTED: ${{ inputs.script }}
         run: .github/scripts/select-e2e-proofs.sh
 
-  # One job per proof. Each row's `timeout_minutes` is main's limit in .github/e2e-scripts.json
-  # (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note), and
+  # One job per proof. Its limit is its row's `.github/e2e-scripts.json#timeout_minutes`, and
   # `run_timeout_minutes` fits the proof step below it; .github/scripts/select-e2e-proofs.sh holds
   # `run_timeout_minutes` strictly below `timeout_minutes`.
   proof:

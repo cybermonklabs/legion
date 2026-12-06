@@ -64,7 +64,6 @@ jobs:
     # The connections report's own minute makes 102 in all, under 105. "Test forced-order.sh's
     # refusals" took 6 s at head d3598391 in run 46117989670 (job 140896159680), against 3 s at
     # main c1ab2b6f in run 46117567959.
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 105
     services:
       postgres:

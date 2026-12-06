@@ -62,7 +62,6 @@ env:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 25
     env:
       JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -198,9 +197,9 @@ jobs:
         # (docs/site/media/README.md), and fonts-liberation and fonts-noto-color-emoji are on
         # the image already. With the apt call goes this step's removal of the runner image's
         # chrome-stable apt source, which it carried only because that source's index
-        # intermittently failed `apt-get update` and took `--with-deps` down with it. With it
-        # goes the separate apt step this branch had split off beside the download: the
-        # download below is the whole of this install, and it is the one call here R1 reaches.
+        # intermittently failed `apt-get update` and took `--with-deps` down with it. No separate
+        # apt step stands beside the download either: the download below is the whole of this
+        # install, and it is the one call here R1 reaches.
         #
         # Its own retry arithmetic, and nothing unretried is left beside it: 5 x 300 + 150 =
         # 1650 s -> 28 min, the next whole minute strictly above it.
@@ -322,7 +321,6 @@ jobs:
   private-names:
     needs: build
     runs-on: ubuntu-24.04
-    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

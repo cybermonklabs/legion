@@ -11,7 +11,8 @@ description: >-
   error that lasts fails the image's last attempt.
   It logs each error and stops without pulling more images if the image's last attempt fails.
   .github/scripts/ci-retry.test.sh drives this action's run text against a stand-in docker that
-  prints what Docker 28.0.4 printed (cybermonklabs/legion#7157's testdata/setup-fetch).
+  prints what Docker 28.0.4 printed (the docker-pull-* files of
+  .github/scripts/testdata/permanent-answers/).
 inputs:
   consts:
     description: >-
@@ -53,8 +54,9 @@ runs:
         # HTTP statuses can follow other words. References and URLs do not contain spaces.
         # A manifest or a layer whose digest does not match is Docker's `manifest verification
         # failed for digest <digest>` and `filesystem layer verification failed for digest
-        # <digest>` (#7157's docker-pull-manifest-mismatch.stderr and
-        # docker-pull-layer-mismatch.stderr): the registry serves those same bytes to each attempt.
+        # <digest>` (docker-pull-manifest-mismatch.permanent.stderr and
+        # docker-pull-layer-mismatch.permanent.stderr of .github/scripts/testdata/permanent-answers/):
+        # the registry serves those same bytes to each attempt.
         permanent_error='((^|:[[:blank:]]+)[[:blank:]]*'
         permanent_error+='(manifest unknown|not found|denied|unauthorized|pull access denied'
         permanent_error+='|(manifest for|image|repository) [^[:space:]]+ not found'

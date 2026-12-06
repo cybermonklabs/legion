@@ -228,8 +228,8 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
   retry_fetch "the copy of $source" 300 -- crane copy "$source" "$registry:$tag"
   # The read-back follows this step's own write, so its not found is tried again, as
   # cybermonklabs/legion#7157's R1 lets such a read (dispatch://INFRA-7846); crane's denied and
-  # unauthorized are still one attempt (#7157's crane-manifest-badlogin.stderr and
-  # crane-config-no-package.stderr).
+  # unauthorized are still one attempt (.github/scripts/testdata/permanent-answers/'s
+  # crane-manifest-badlogin.permanent.stderr and crane-config-no-package.permanent.stderr).
   have=$(CI_RETRY_PERMANENT_ERROR='^Error: .*: (DENIED|UNAUTHORIZED): ' \
     retry_fetch "the digest of $registry:$tag" 60 -- crane digest "$registry:$tag")
   if [ "$have" != "$digest" ]; then
