@@ -241,8 +241,8 @@ func (s *Store) PausePodHoldOf(ctx context.Context, project, issue string) (Paus
 		var unused, rolesOnlySince *time.Time
 		var rolesOnly []string
 		var err error
-		h, err = scanPausePodHold(tx.QueryRow(ctx, `select `+pausePodHoldColumns+`, `+holdUnusedSince+`,
-				`+holdRolesOnlySince+`, ro.roles_only
+		h, err = scanPausePodHold(tx.QueryRow(ctx, `select `+pausePodHoldColumns+`, `+string(holdUnusedSince)+`,
+				`+string(holdRolesOnlySince)+`, ro.roles_only
 			from project_pause_pod_holds h
 			join project_pauses p on p.id = h.pause_id
 			cross join lateral (select `+pausePodRolesNeeded("lower(h.project)", "h.issue")+` as roles_only) ro
@@ -426,8 +426,8 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select `+pausePodHoldColumns+`,
 				o.owed_roles, l.let_out,
-				`+holdUnusedSince+`,
-				`+holdRolesOnlySince+`, ro.roles_only,
+				`+string(holdUnusedSince)+`,
+				`+string(holdRolesOnlySince)+`, ro.roles_only,
 				case when h.ended_at is null and p.ended_at is not null and k.kept is not null
 					and `+pausePodNeededOnlyByClaims("lower(h.project)", "h.issue", "h.issue = any($4::text[])")+`
 					then `+holdEnded+` end,
@@ -507,19 +507,19 @@ const holdEnded = `(select max(latest.ended_at) from project_pauses latest where
 // the moment from which nothing needs the hold's pod any more (PausePodHold.UnusedSince): the
 // latest pause's end (holdEnded) where the hold stands, its pause ended and the pod is unused
 // (unusedPausePod), and null otherwise.
-var holdUnusedSince = `case when h.ended_at is null and p.ended_at is not null
+var holdUnusedSince = builtSQL(`case when h.ended_at is null and p.ended_at is not null
 		and ` + unusedPausePod("lower(h.project)", "h.issue") + `
-		then ` + holdEnded + ` end`
+		then ` + holdEnded + ` end`)
 
 // holdRolesOnlySince is, over a hold `h`, its own pause `p` and the lateral `ro.roles_only`
 // (pausePodRolesNeeded), the moment from which only roles without a recorded process still need
 // the hold's pod (PausePodHold.RolesOnlySince): the latest pause's end (holdEnded) where the hold
 // stands, its pause ended, at least one role still needs it, and nothing else does
 // (pausePodNeededOnlyByRoles), and null otherwise.
-var holdRolesOnlySince = `case when h.ended_at is null and p.ended_at is not null
+var holdRolesOnlySince = builtSQL(`case when h.ended_at is null and p.ended_at is not null
 		and cardinality(ro.roles_only) > 0
 		and ` + pausePodNeededOnlyByRoles("lower(h.project)", "h.issue") + `
-		then ` + holdEnded + ` end`
+		then ` + holdEnded + ` end`)
 
 // EndLivePausePodHold ends, at at for the reason end, the hold that stands on issue's pod where a
 // role of the pod is live, in a transaction of its own, and answers whether it ended one: the

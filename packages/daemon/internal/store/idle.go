@@ -17,6 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
+// builtSQL holds SQL built once at init. The linker's -X cannot set a variable of this defined
+// string type (the link fails), so no build flag can change these texts.
+type builtSQL string
+
 // idleWaitingKinds are the outbox kinds that reach a role's own session, which is what "a task, a
 // notice, a message or a start waits for a role of the pod" means: a supervise row (a start, the
 // task it carries, a stop), an architect's notice, the message that tells a parent's worker the
@@ -90,9 +94,9 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // release never disagree. The teardown passes over one start of this predicate: a wake's own
 // start of a role the release recorded, with a wake since the mark (wakeStartRow, IssueRelease).
 // That start waits for the teardown and starts the role in the pod that comes back.
-var idleWaitingRow = `kind = any($2) and not (kind = 'supervise' and coalesce(payload->>'news', '') = 'true')
+var idleWaitingRow = builtSQL(`kind = any($2) and not (kind = 'supervise' and coalesce(payload->>'news', '') = 'true')
 	and not (` + slotWaitingStart + `)
-	and not (` + heldMessageForNoClaimThisPodAnswers + `) and not ` + pods.StartWaitsForPodSQL("outbox")
+	and not (` + heldMessageForNoClaimThisPodAnswers + `) and not ` + pods.StartWaitsForPodSQL("outbox"))
 
 // slotWaitingStart is the predicate, over an outbox row the statement names `outbox`, of a worker
 // start marked as waiting for its issue's admission slot (record.SuperviseRequest.NeedsSlot, which
@@ -152,8 +156,8 @@ const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt
 // weighs a pod's standing (readIdleView, resumeStanding, LeftPods, IssueRelease, UnownedPods) asks
 // it, so the store's answer and the pod gate every other path reads (pods.InWorkflowNotLingering)
 // agree.
-var retroHoldsPod = `(exists (select 1 from run_retros rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
-	or (i.key = i.tree and ` + pods.RetroWakeHoldsSQL("i.key", "now()") + `))`
+var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
+	or (i.key = i.tree and ` + pods.RetroWakeHoldsSQL("i.key", "now()") + `))`)
 
 // IdleReleaseRow is one outbox row a release writes, encoded by its caller (record.NewOutboxRow),
 // in the order the issue's lifecycle lane runs them: the check of the workspace for unpushed
@@ -310,7 +314,7 @@ func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, o
 			join issues i on i.key = rr.issue or (i.key = rr.tree and i.tree = rr.tree)
 			join issues root on root.key = i.tree
 			where rr.opened_at is not null and i.project = $1
-			and `+retroHoldsPod+`
+			and `+string(retroHoldsPod)+`
 			and `+unownedClaims+`
 			order by key`, project, outOfWorkflow, claimProject)
 		if err != nil {
@@ -356,7 +360,7 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 			and exists (select 1 from claims c where c.issue = i.key and c.project = $3)
 			and not exists (select 1 from claims c where c.issue = i.key and c.project = $3
 				and c.state not in ('failed', 'retired', 'suspended'))
-			and not `+retroHoldsPod+`
+			and not `+string(retroHoldsPod)+`
 			order by i.key`, project, outOfWorkflow, claimProject)
 		if err != nil {
 			return err
@@ -698,8 +702,8 @@ func (s *Store) declinePodDelete(ctx context.Context, project, issue string, dec
 }
 
 // podKeepSQL is PodKeepOf's read of where the issue stands.
-var podKeepSQL = `select i.phase, coalesce(i.held_from, ''), ` + pods.RunningColumn("i.key", "i.generation") + `
-		from issues i where i.key = $1 and lower(i.project) = $2`
+var podKeepSQL = builtSQL(`select i.phase, coalesce(i.held_from, ''), ` + pods.RunningColumn("i.key", "i.generation") + `
+		from issues i where i.key = $1 and lower(i.project) = $2`)
 
 // PodKeepOf reads what an update round's keep of issue's pod reads (internal/daemon's
 // keepPodForRound): where the issue stands (pods.StepStanding), whose steps that take work
@@ -710,7 +714,7 @@ func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (pods.Step
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var issuePhase, heldFrom string
 		var running []byte
-		err := tx.QueryRow(ctx, podKeepSQL, issue, project).Scan(&issuePhase, &heldFrom, &running)
+		err := tx.QueryRow(ctx, string(podKeepSQL), issue, project).Scan(&issuePhase, &heldFrom, &running)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -771,7 +775,7 @@ func readIdleDecline(ctx context.Context, tx pgx.Tx, project, issue string) (pod
 func (s *Store) LeftPodTurned(ctx context.Context, project, issue string, turnStart time.Time) (bool, error) {
 	var turned bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, leftPodTurnedQuery, project, issue, turnStart).Scan(&turned)
+		return tx.QueryRow(ctx, string(leftPodTurnedQuery), project, issue, turnStart).Scan(&turned)
 	})
 	if err != nil {
 		return false, fmt.Errorf("read whether a claim of %s turned since its close was queued: %w", issue, err)
@@ -780,8 +784,8 @@ func (s *Store) LeftPodTurned(ctx context.Context, project, issue string, turnSt
 }
 
 // leftPodTurnedQuery is LeftPodTurned's read, built once: $3 is the close's turn start.
-var leftPodTurnedQuery = `select exists (select 1 from claims where project = $1 and issue = $2
-	and ` + claimWorkedSince(`$3`) + `)`
+var leftPodTurnedQuery = builtSQL(`select exists (select 1 from claims where project = $1 and issue = $2
+	and ` + claimWorkedSince(`$3`) + `)`)
 
 // recordDecline writes the decline of issue's release (idle_release_declines, one row per issue)
 // and queues its message, through the caller's transaction, and answers whether it queued the
@@ -1010,10 +1014,10 @@ func (s *Store) idleRecordsOf() IdleRecords {
 // idleIssueSQL is readIdleView's read of the issue and its tree root. The root's generation it
 // reads is the tree's run, root.tree_generation, which fences the release and the close it decides:
 // a root's next change raises the root's own generation and ends no member's pod.
-var idleIssueSQL = `select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
+var idleIssueSQL = builtSQL(`select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
 		root.phase, root.status, root.tree_generation, root.linger_until,
-		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + retroHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
-		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`
+		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + pods.RunningColumn("i.key", "i.generation") + `
+		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`)
 
 // readIdleView is issue's pod as the idle rules read it (pods.IdleView), through tx; project is
 // the project token, as the claims hold it, and records the record's half of the view
@@ -1043,7 +1047,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	var issueGeneration, rootGeneration int64
 	var issuePhase, rootPhase, heldFrom string
 	var running []byte
-	err := tx.QueryRow(ctx, idleIssueSQL, issue, project).Scan(
+	err := tx.QueryRow(ctx, string(idleIssueSQL), issue, project).Scan(
 		&view.Tree, &issuePhase, &heldFrom, &view.Status, &issueGeneration, &view.LingerUntil,
 		&rootPhase, &view.Root.Status, &rootGeneration, &view.Root.LingerUntil,
 		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds, &running)
@@ -1129,7 +1133,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	// pod's close queues before any stop (the outbox kind keeps the name of the release's save,
 	// record.OutboxKindIssueBundle).
 	if err := tx.QueryRow(ctx, `select
-		exists (select 1 from outbox where issue = $1 and `+idleWaitingRow+`),
+		exists (select 1 from outbox where issue = $1 and `+string(idleWaitingRow)+`),
 		exists (select 1 from outbox where issue = $1 and kind = 'supervise'
 			and payload->>'op' in ('suspend', 'issue_close', 'tree_close', 'release')),
 		exists (select 1 from outbox where issue = $1 and kind = 'issue_suspend'),
