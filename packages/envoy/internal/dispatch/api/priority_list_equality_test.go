@@ -333,7 +333,7 @@ func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *speedTrace,
 		t.Fatalf("%s answered %d after sending %d listing statements, want 500 after one: the walk of %s cannot finish", target, response.Code, len(listings), deepest)
 	}
 	mainErr := func() error {
-		_, err := mergeBase.scanIssueSummaries(ctx, mainListingText(t, listings[0].sql), listings[0].arguments)
+		_, err := mergeBase.scanIssueSummaries(ctx, withProjectColumn(t, mainListingText(t, listings[0].sql)), listings[0].arguments)
 		return err
 	}()
 	for _, run := range []struct {
@@ -576,7 +576,7 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 	if err != nil {
 		t.Fatalf("read the page of %s: %v", target, err)
 	}
-	want := listStatementAnswer(t, mergeBase, mainListingText(t, listing.sql), listing.arguments, page)
+	want := listStatementAnswer(t, mergeBase, withProjectColumn(t, mainListingText(t, listing.sql)), listing.arguments, page)
 	served := listAnswer{body: response.Body.Bytes()}
 	served.keys, served.total = listAnswerKeys(t, served.body, page != nil)
 	holdToAnswer(t, target, "the server's answer", "the merge base's", served, want)
