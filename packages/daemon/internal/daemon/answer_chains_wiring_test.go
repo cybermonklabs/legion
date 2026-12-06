@@ -405,14 +405,18 @@ func TestEachQuestionReadsTheAskingRolesChainsAgain(t *testing.T) {
 // spaced one, so a daemon that sorts the keys, or otherwise loses Oh My Pi's order, answers
 // "plain key before spaced key" on the wrong model.
 //
-// The vision case assigns vision an array, with default, an unrelated plan role and a null smol
-// role beside it. The complete raw record must reach the request; only the answering Oh My Pi may
-// normalize the array or omit the null role. The inherited-default case configures a chain under
-// default alone, with default on model A and plan on the restored session's model B. A refusal
-// from B must reach the chain's model C, and model A's endpoint must get no request at all, a
-// catalog read included. Both cases fail if Go keeps only the assignments of chain keys. Every
-// case compares the engine request with the complete raw objects from independent pinned list
-// and get reads, in their key order.
+// The vision case assigns vision the session's model, with default, a plan role that no chain key
+// names, assigned an array, and a null smol role beside it. The array is plan's, not vision's: Oh
+// My Pi joins an array with commas, and fallback resolution parses a role's whole assignment as one
+// selector (getRetryFallbackPrimarySelector in session/retry-fallback-chains.ts at the pin), so a
+// role assigned a joined list matches no session model, in the agent's run as in the answer. The
+// complete raw record must reach the request; only the answering Oh My Pi may normalize the array
+// or omit the null role. The inherited-default case configures a chain under default alone, with
+// default on model A and plan on the restored session's model B. A refusal from B must reach the
+// chain's model C, and model A's endpoint must get no request at all, a catalog read included.
+// Both cases fail if Go keeps only the assignments of chain keys. Every case compares the engine
+// request with the complete raw objects from independent pinned list and get reads, in their key
+// order.
 //
 // Both provider stand-ins answer their provider's model catalog, GET /v1/models, with an empty
 // list, as answer's stand-in does (standIn.serve). The Anthropic stand-in also answers its token
@@ -427,7 +431,7 @@ func TestARefusedAnswerUsesTheNextModelOfTheAskingRolesChainAndPostsItsReply(t *
 	const spaced = `" openai/gpt-5.2": ["anthropic/claude-sonnet-5-5"]`
 	const answered = " answered the stopped tester."
 	const judge = "anthropic/claude-haiku-5-5, anthropic/claude-sonnet-5-5, openai/gpt-5.2"
-	const visionNativeRoles = `{"default":"anthropic/claude-sonnet-5-5","vision":"openai/gpt-5.2,anthropic/claude-sonnet-5-5","plan":"anthropic/claude-haiku-5-5","judge":"` + judge + `"}`
+	const visionNativeRoles = `{"default":"anthropic/claude-sonnet-5-5","vision":"openai/gpt-5.2","plan":"anthropic/claude-haiku-5-5,anthropic/claude-sonnet-5-5","judge":"` + judge + `"}`
 	for _, tc := range []struct {
 		name, chains, roles, model string
 		nativeRoles, inherited     bool
@@ -437,7 +441,7 @@ func TestARefusedAnswerUsesTheNextModelOfTheAskingRolesChainAndPostsItsReply(t *
 		{name: "spaced key before plain key", chains: "{" + spaced + ", " + plain + "}", roles: `{}`, model: "claude-sonnet-5-5"},
 		{
 			name: "a vision role's chain", chains: `{"vision": ["anthropic/claude-haiku-5-5"]}`,
-			roles: `{"default":"anthropic/claude-sonnet-5-5","vision":["openai/gpt-5.2","anthropic/claude-sonnet-5-5"],"plan":"anthropic/claude-haiku-5-5","smol":null,"judge":"` + judge + `"}`,
+			roles: `{"default":"anthropic/claude-sonnet-5-5","vision":"openai/gpt-5.2","plan":["anthropic/claude-haiku-5-5","anthropic/claude-sonnet-5-5"],"smol":null,"judge":"` + judge + `"}`,
 			model: "claude-haiku-5-5", nativeRoles: true,
 		},
 		{
