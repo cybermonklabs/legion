@@ -1105,6 +1105,21 @@ func awaitDrops(started, bound time.Time) bool {
 	return false
 }
 
+// WaitForDrops waits until every drop storetest started so far has ended, its statement answered
+// and its connection back in the admin pool, and fails t when one is still running after
+// testdb.TeardownGrace (awaitDrops names each such drop). A test whose next step must not share
+// the admin pool with a drop an earlier step started calls it between the two: a set-and-unset
+// scenario (packages/envoy/testdbcost/setunset) compares which connection each statement ran on,
+// and a drop still handing its connection back lets the next statement take either one. It is for
+// a test that runs while no other test of its binary starts a drop, as a scenario does in its
+// copy of the binary: Wait on the drops' sync.WaitGroup must not overlap a first Add.
+func WaitForDrops(t testing.TB) {
+	t.Helper()
+	if !awaitDrops(time.Now(), time.Now().Add(testdb.TeardownGrace)) {
+		t.Fatalf("storetest: a drop it started was still running after %s; storetest's lines on stderr name each", testdb.TeardownGrace)
+	}
+}
+
 // dropWindow and dropPause bound the plain drop's retry: how long a drop is tried again while
 // Postgres says the database is still in use, and the wait between tries.
 const (
