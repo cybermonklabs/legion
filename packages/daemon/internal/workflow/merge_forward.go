@@ -1224,8 +1224,9 @@ func leftMergeForwardAt(issue record.Issue, lingers bool, pr *record.PullRequest
 // Where pr holds a merge forward, the withdrawal goes while it is of head and its role does not owe
 // it again where the issue stands (record.MergeForwardOwedAt): a merge forward of another head is a
 // newer ask, which has its own messages, and an ask its role owes again is that role's work once
-// more. An ask the merger's ask replaced, one that landed and one marked withdrawn are owed to the
-// role no more, and the withdrawal goes.
+// more. An ask the merger's ask replaced and one marked withdrawn are owed to the role no more,
+// and the withdrawal goes. A landed ask is no exception: while its role still owes it where the
+// issue stands, the withdrawal ends.
 //
 // Where pr holds none, the withdrawal goes only where a merge forward stands where the task stands
 // (mergeForwardStands) and role is not the agent of the implementation step the task stands at
