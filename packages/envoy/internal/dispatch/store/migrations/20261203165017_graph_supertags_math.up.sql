@@ -8,6 +8,12 @@
 -- admission from every later migration while it is pending in the same census.
 -- This migration follows it over a store where it is already applied, as
 -- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema proves.
+-- It is numbered below 20261203165018_question_map_revisions on purpose, as
+-- 20261125125701 is below 20261125125703_btree_gin: when both are pending in one
+-- census, this one comes first, so no earlier pending migration touches graph_nodes
+-- or graph_tuples with more than bounded writes.
+-- A store that applied the question map first meets its reviewed triggers instead
+-- (TestTheMathTypeMigrationAfterTheQuestionMapIsAdmittedBesideItsReviewedTriggers).
 -- Roll back the image alone; leave the store and its recorded migration intact.
 update graph_nodes set attributes = '{"block_type":true,"content":"block+","render":"host","version":15,"position":0}'::jsonb where kind = 'supertag' and id = 'callout';
 update graph_nodes set attributes = '{"block_type":true,"content":"paragraph+ bullet_list?","render":"host","version":15,"position":1}'::jsonb where kind = 'supertag' and id = 'ask';

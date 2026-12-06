@@ -5257,15 +5257,15 @@ It adds `check`'s `ci_repo` attribute node, a string read from version 14 and cr
 It moves `creatable_since` from 14 to 15 on `decision`, `reading` and `plan_role` and on the attribute nodes of `decision`'s eight attributes and `ask`'s `shaped`, and leaves their `since` as it was, so a build at version 14 creates none of them, by the same rule: this change writes none of them.
 It requires `20261129073743` to be applied first, as `20261201075933` does, so its release follows `legion-envoy-v35.69.0` too.
 
-Migration `20261205090000_graph_supertags_math` moves all eight block types from version 14 to 15.
+Migration `20261203165017_graph_supertags_math` moves all eight block types from version 14 to 15.
 It moves the thirteen still-staged elements' `creatable_since` from 15 to 16, including `check/ci_repo`, and appends each changed value as a tuple at source event 0.
 Native math node declarations come from the binary, not type nodes in the store.
 Math is readable at 15 and creatable only at 16; this migration enables no staged writer.
-It follows `20261201081635_graph_supertags_check_ci_repo`.
+It follows `20261201081635_graph_supertags_check_ci_repo`, and is numbered below `20261203165018_question_map_revisions` on purpose, as `20261125125701` is below `20261125125703_btree_gin`.
+When both are pending in one census, this migration comes first, so no earlier pending migration touches `graph_nodes` or `graph_tuples` with more than bounded writes and the census admits its bounded writes (`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema`).
+A store whose release before this one already applied `20261203165018` meets this migration pending over the question map's triggers, which the census admits only beside their reviewed entries (`TestTheMathTypeMigrationAfterTheQuestionMapIsAdmittedBesideItsReviewedTriggers`).
 Apply `legion-envoy-v35.108.0` before this release: it first carries `20261202010918_pull_request_link_reads`, whose `create sequence` removes bounded-write admission from every later pending migration in the same census.
-Also apply the first `legion-envoy` release that holds `20261203165018_question_map_revisions` before this release; no release holds it yet.
-That migration creates triggers on `graph_nodes` and `graph_tuples`, taking bounded-write admission from later writes pending with it because the census reads keys, rules and triggers before any pending migration applies.
-The migration keeps its creation-time number; the backfilled-store test models these release prerequisites without relaxing the census.
+The backfilled-store test models that released prerequisite without relaxing the census.
 If a new binary reaches the store before this migration, it installs the store's earlier version without native elements introduced later.
 
 ### The view over the store

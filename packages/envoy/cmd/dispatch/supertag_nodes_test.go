@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -179,9 +180,11 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 // above the limit, so an admission here holds at any size: in every step it must admit each
 // pending migration that writes graph_nodes, for bounded writes of graph_nodes and graph_tuples,
 // with no refusal. Then the runner applies the step, with the step's forgotten rows put back
-// rather than applied again (runTheDeploySteps). Once the last step is applied, the store is held
-// to the file as TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds a fresh one, and to
-// leaving every node and tuple the backfill wrote as it was.
+// rather than applied again (runTheDeploySteps). The last step's census holds mathTypeMigration
+// and questionMapMigration pending in that order, and admits the type migration ahead of the
+// question map's triggers. Once the last step is applied, the store is held to the file as
+// TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds a fresh one, and to leaving every
+// node and tuple the backfill wrote as it was.
 func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	requireTheUnreleasedBelowTheBackfillAreTheFiles(t)
@@ -193,9 +196,98 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 	runTheBackfill(t, ctx, database)
 	backfilled := backfilledRows(t, ctx, pool)
 	held := forgetVersions(t, ctx, pool, unreleasedVersionsBelowTheBackfill)
-	runTheDeploySteps(t, ctx, database, held)
+	reports := runTheDeploySteps(t, ctx, database, held)
+	_, pending := censusOf(t, reports, mathTypeMigration)
+	if at, after := slices.Index(pending, mathTypeMigration), slices.Index(pending, questionMapMigration); after < at {
+		t.Errorf("the census that judged %d held the pending migrations %v; want %d pending after it in the same census", mathTypeMigration, pending, questionMapMigration)
+	}
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+}
+
+// mathTypeMigration is 20261203165017_graph_supertags_math, the type migration that moves every
+// block type to version 15. questionMapMigration is 20261203165018_question_map_revisions, which
+// creates the question map's triggers on graph_nodes and graph_tuples (questionMapTriggers). The
+// type migration is numbered below the question map on purpose, as 20261125125701 sorts below
+// 20261125125703_btree_gin: a census that holds both pending reads the type migration first,
+// before any pending migration touches graph_nodes or graph_tuples with more than bounded writes.
+// A store whose release before this one applied the question map meets the type migration pending
+// over its triggers, which the census admits only beside pgmigrate's reviewedTriggers entries.
+const (
+	mathTypeMigration    = 20261203165017
+	questionMapMigration = 20261203165018
+)
+
+// questionMapTriggers are the triggers questionMapMigration creates on the two tables a type
+// migration writes, each on pgmigrate's reviewed list.
+var questionMapTriggers = map[string][]string{
+	"graph_nodes":  {"graph_nodes_question_revisions_changed", "graph_nodes_question_revisions_deleted", "graph_nodes_question_revisions_inserted"},
+	"graph_tuples": {"graph_tuples_question_revisions_changed", "graph_tuples_question_revisions_deleted", "graph_tuples_question_revisions_inserted"},
+}
+
+// TestTheMathTypeMigrationAfterTheQuestionMapIsAdmittedBesideItsReviewedTriggers runs the other
+// order a deployment can meet the two migrations in. A release before this one carries
+// questionMapMigration and not mathTypeMigration, so its deploy applies the question map over the
+// backfilled store first (runTheDeploySteps' step through questionMapMigration without the type
+// migration). The next census reads graph_nodes and graph_tuples with the question map's triggers
+// enabled and must admit the type migration beside each of them, as reviewedTriggers' entries
+// allow; the runner then applies it and the store must keep the file's schema and the backfill.
+func TestTheMathTypeMigrationAfterTheQuestionMapIsAdmittedBesideItsReviewedTriggers(t *testing.T) {
+	t.Parallel()
+	database := openAtTheBackfill(t)
+	ctx := context.Background()
+	pool := database.Pool
+
+	writeRowsBeforeTheStore(t, ctx, pool)
+	runTheBackfill(t, ctx, database)
+	backfilled := backfilledRows(t, ctx, pool)
+	held := forgetVersions(t, ctx, pool, unreleasedVersionsBelowTheBackfill)
+	reports := runTheDeploySteps(t, ctx, database, held, deployStep{through: questionMapMigration, without: []int{mathTypeMigration}})
+	entry, pending := censusOf(t, reports, mathTypeMigration)
+	if slices.Contains(pending, questionMapMigration) {
+		t.Errorf("the census that judged %d held %d pending as well (%v); want the question map applied before it", mathTypeMigration, questionMapMigration, pending)
+	}
+	for table, triggers := range questionMapTriggers {
+		at := slices.IndexFunc(entry.Tables, func(census pgmigrate.TableCensus) bool { return census.Name == table && census.Through == "" })
+		if at < 0 {
+			t.Errorf("the census of %d read no %s", mathTypeMigration, table)
+			continue
+		}
+		census := entry.Tables[at]
+		for _, trigger := range triggers {
+			if census.BoundedWrites == 0 || !slices.Contains(census.Triggers, trigger) {
+				t.Errorf("the census admitted %d for %d bounded writes of %s beside the enabled triggers %q; want it admitted beside the question map's %s", mathTypeMigration, census.BoundedWrites, table, census.Triggers, trigger)
+			}
+		}
+	}
+
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+}
+
+// censusOf is the entry of version in the one deploy step's census, among reports, that holds it
+// pending, and the versions pending in that census in order. It fails unless exactly one does.
+func censusOf(t *testing.T, reports []*pgmigrate.Report, version int) (pgmigrate.MigrationCensus, []int) {
+	t.Helper()
+	var entries []pgmigrate.MigrationCensus
+	var pending []int
+	for _, report := range reports {
+		var versions []int
+		var entry *pgmigrate.MigrationCensus
+		for i := range report.Pending {
+			versions = append(versions, report.Pending[i].Migration.Version)
+			if report.Pending[i].Migration.Version == version {
+				entry = &report.Pending[i]
+			}
+		}
+		if entry != nil {
+			entries = append(entries, *entry)
+			pending = versions
+		}
+	}
+	if len(entries) != 1 {
+		t.Fatalf("%d deploy steps' censuses hold %d pending; want one", len(entries), version)
+	}
+	return entries[0], pending
 }
 
 // requireTheStoreHoldsTheFilesSchemaAndTheBackfill holds a backfilled store the type migrations
@@ -260,7 +352,7 @@ func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *tes
 		t.Fatalf("load the store's migrations: %v", err)
 	}
 	over := fmt.Sprintf("the store of the release before, migrated through %d", releaseBeforePlanRole)
-	if judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, planRoleTypeMigration); judged != 1 {
+	if judged, _ := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, deployStep{through: planRoleTypeMigration}); judged != 1 {
 		t.Fatalf("the census judged %d type migrations numbered through %d over %s; want %d alone, the one type migration the release before does not hold", judged, planRoleTypeMigration, over, planRoleTypeMigration)
 	}
 	if err := database.Migrate(ctx); err != nil {
@@ -430,31 +522,76 @@ func putVersionsBack(t *testing.T, ctx context.Context, pool *store.Pool, held s
 	}
 }
 
+// deployStep is one deploy of the steps a deployment meets the migrations pending over the
+// backfilled store in: its release carries this tree's migrations numbered through `through`, but
+// not those of `without`, which only a later release carries.
+type deployStep struct {
+	through int
+	without []int
+}
+
+// carries says whether the step's release carries migration.
+func (s deployStep) carries(migration pgmigrate.Migration) bool {
+	return migration.Version <= s.through && !slices.Contains(s.without, migration.Version)
+}
+
+func (s deployStep) String() string {
+	if len(s.without) == 0 {
+		return fmt.Sprintf("through %d", s.through)
+	}
+	return fmt.Sprintf("through %d without %v", s.through, s.without)
+}
+
 // runTheDeploySteps runs the migrations pending over the backfilled store in the steps a
-// deployment meets them in (deploySteps). For each step, the census of the migrations pending
-// through its end judges each type migration among them
-// (requireTheCensusAdmitsEachTypeMigrationAboveTheLimit); then the forgotten rows of the step are
+// deployment meets them in (deploySteps), ahead among them: the deploys of releases before this
+// one that carry a migration numbered above one this release adds. For each step, the census of
+// the migrations its release carries that are pending judges each type migration among them
+// (requireTheCensusAdmitsEachTypeMigrationAboveTheLimit). Then the forgotten rows of the step are
 // put back (putVersionsBack), since those migrations applied before the backfill
-// (openAtTheBackfill), and the runner applies the rest of the step. It fails unless some step
-// judged a type migration, since a run that judged none proved nothing.
-func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store, held string) {
+// (openAtTheBackfill); the migrations the step's release does not carry are recorded unapplied
+// (recordUnapplied), the runner applies the rest of the step, and those rows are forgotten again,
+// so the store records them as no release applied them. It answers each step's census, in order,
+// and fails unless some step judged a type migration, since a run that judged none proved nothing.
+func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store, held string, ahead ...deployStep) []*pgmigrate.Report {
 	t.Helper()
 	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
 	if err != nil {
 		t.Fatalf("load the store's migrations: %v", err)
 	}
-	steps := deploySteps(t, ctx, database.Pool, migrations)
-	t.Logf("a deployment meets the migrations pending over the backfilled store in %d step(s), through each of %v", len(steps), steps)
+	steps := deploySteps(t, ctx, database.Pool, migrations, ahead)
+	t.Logf("a deployment meets the migrations pending over the backfilled store in %d step(s): %v", len(steps), steps)
 	judged := 0
-	for _, through := range steps {
-		judged += requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, database.Pool, migrations, through)
-		putVersionsBack(t, ctx, database.Pool, held, through)
-		if err := database.MigrateThrough(ctx, through); err != nil {
-			t.Fatalf("apply the migrations through %d over the backfilled store: %v", through, err)
+	var reports []*pgmigrate.Report
+	for _, step := range steps {
+		count, report := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, database.Pool, migrations, step)
+		judged += count
+		reports = append(reports, report)
+		putVersionsBack(t, ctx, database.Pool, held, step.through)
+		recordUnapplied(t, ctx, database.Pool, migrations, step.without)
+		if err := database.MigrateThrough(ctx, step.through); err != nil {
+			t.Fatalf("apply the migrations of the step %v over the backfilled store: %v", step, err)
 		}
+		forgetVersions(t, ctx, database.Pool, step.without)
 	}
 	if judged == 0 {
 		t.Fatalf("no pending migration writes graph_nodes, so the census judged no type migration over the backfilled store")
+	}
+	return reports
+}
+
+// recordUnapplied records each migration of versions as the runner records one it applied
+// (pgmigrate.Record), without applying it, so the runner leaves it out of the step it applies, as
+// a release that does not carry it does.
+func recordUnapplied(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration, versions []int) {
+	t.Helper()
+	for _, version := range versions {
+		at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == version })
+		if at < 0 {
+			t.Fatalf("record %d unapplied: it is no migration of this tree", version)
+		}
+		if err := pgmigrate.Record(ctx, pool, "schema_migrations", migrations[at]); err != nil {
+			t.Fatalf("record %d unapplied: %v", version, err)
+		}
 	}
 }
 
@@ -474,45 +611,43 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // census's keep-on list (pgmigrate's listedKind), so it takes the size exemptions from every
 // pending migration after it, and a deployment applies it before any later migration that needs
 // them. It first ships in legion-envoy-v35.108.0, which the math-source-nodes change entry
-// requires before its type migration.
-// 20261203165018_question_map_revisions creates triggers on graph_nodes and graph_tuples, touching
-// both with more than bounded writes. The census reads their keys, rules and triggers as they
-// stand before any pending migration applies, so it takes bounded-write admission from every
-// later type migration pending with it. The math-source-nodes change entry requires the first
-// legion-envoy release holding it before this release; no release holds it yet.
-// A deployment meets each migration numbered above one of these over a store where it is applied
-// already, and the census judges it there
+// requires before its type migration. A deployment meets each migration numbered above one of
+// these over a store where it is applied already, and the census judges it there
 // (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
-var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918, 20261203165018}
+var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918}
 
-// deploySteps is the newest version of each step in which a deployment meets the migrations
-// pending over the store, in order, the newest of this tree's migrations last. A step ends at each
-// pending migration of appliedBeforeLaterMigrations (see its comment). The first three take the
-// census's size exemptions and bounded-write admission from every later pending migration
-// (cmd/dispatch/README.md, "Pre-deploy census": "Every other statement … takes the exemption from
-// every later migration", and "neither the migration nor an earlier pending one may hold a
-// statement whose effect the census cannot read"). The question-map migration takes bounded-write
-// admission from later writes of graph_nodes and graph_tuples because "no earlier pending
-// migration may touch the table with more than bounded writes". Each therefore ships in a release
-// applied before the type migrations after it, as 20261125125703_btree_gin says of itself ("ships
-// in a release before the index"). The next release's census meets the migrations after it once
-// the runner has applied it. One census over every migration pending after the backfill would
-// read these prerequisites pending ahead of the type migrations numbered after them, unlike a
-// deployment that applies the required releases first.
-func deploySteps(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration) []int {
+// deploySteps is each step in which a deployment meets the migrations pending over the store, in
+// order, the newest of this tree's migrations last. A step ends at each pending migration of
+// appliedBeforeLaterMigrations (see its comment). Each of them holds a statement that takes the
+// census's size exemption from every pending migration after it (cmd/dispatch/README.md,
+// "Pre-deploy census": "So does every statement that creates, alters, renames or drops a type, a
+// domain, a cast, a schema, an extension or a role", and "Every other statement … takes the
+// exemption from every later migration"), and the admission for bounded writes with it ("neither
+// the migration nor an earlier pending one may hold a statement whose effect the census cannot
+// read"). So a census that read a type migration pending after one of them would refuse that type
+// migration at any size, and its release ships before the type migrations after it, as
+// 20261125125703_btree_gin says of itself ("ships in a release before the index"). The next
+// release's census meets the migrations after it once the runner has applied it. One census over
+// every migration pending after the backfill would read the migrations of
+// appliedBeforeLaterMigrations pending ahead of the type migrations numbered after them, which no
+// deployment's census reads. Each step of ahead, the deploy of a release before this one that
+// carries a migration numbered above one this release adds, is a step too, in its order.
+func deploySteps(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration, ahead []deployStep) []deployStep {
 	t.Helper()
 	var recorded []int64
 	if err := pool.QueryRow(ctx, `select coalesce(array_agg(version), '{}') from schema_migrations`).Scan(&recorded); err != nil {
 		t.Fatalf("read the versions the store records: %v", err)
 	}
-	var steps []int
+	var steps []deployStep
 	for _, version := range appliedBeforeLaterMigrations {
 		if !slices.Contains(recorded, int64(version)) {
-			steps = append(steps, version)
+			steps = append(steps, deployStep{through: version})
 		}
 	}
-	if newest := migrations[len(migrations)-1].Version; len(steps) == 0 || steps[len(steps)-1] != newest {
-		steps = append(steps, newest)
+	steps = append(steps, ahead...)
+	slices.SortFunc(steps, func(a, b deployStep) int { return cmp.Compare(a.through, b.through) })
+	if newest := migrations[len(migrations)-1].Version; len(steps) == 0 || steps[len(steps)-1].through != newest {
+		steps = append(steps, deployStep{through: newest})
 	}
 	return steps
 }
@@ -531,16 +666,16 @@ func writesGraphNodes(entry pgmigrate.MigrationCensus) bool {
 // size fixture, under which every table that holds a row is above the limit.
 const censusLimit = 1
 
-// pendingCensus takes the migration census of this binary's migrations (migrations) numbered
-// through or below over the backfilled store, with the table limit at censusLimit, and logs its
-// report: the census of the deploy step that ends at through (deploySteps), since the store
-// records every migration of the steps before it.
-func pendingCensus(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration, through int) *pgmigrate.Report {
+// pendingCensus takes the migration census of the migrations of this binary (migrations) that the
+// release of step carries over the backfilled store, with the table limit at censusLimit, and logs
+// its report: the census of that deploy step (deploySteps), since the store records every
+// migration of the steps before it.
+func pendingCensus(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration, step deployStep) *pgmigrate.Report {
 	t.Helper()
-	var step []pgmigrate.Migration
+	var carried []pgmigrate.Migration
 	for _, migration := range migrations {
-		if migration.Version <= through {
-			step = append(step, migration)
+		if step.carries(migration) {
+			carried = append(carried, migration)
 		}
 	}
 	conn, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig)
@@ -548,29 +683,30 @@ func pendingCensus(t *testing.T, ctx context.Context, pool *store.Pool, migratio
 		t.Fatalf("connect for the census: %v", err)
 	}
 	defer conn.Close(context.Background())
-	report, err := pgmigrate.Census(ctx, conn, step, "schema_migrations", pgmigrate.CensusOptions{TableLimit: censusLimit})
+	report, err := pgmigrate.Census(ctx, conn, carried, "schema_migrations", pgmigrate.CensusOptions{TableLimit: censusLimit})
 	if err != nil {
-		t.Fatalf("census through %d: %v", through, err)
+		t.Fatalf("census of the step %v: %v", step, err)
 	}
 	var out strings.Builder
 	report.Write(&out)
-	t.Logf("census at a %d-byte table limit over the backfilled store, of the deploy step through %d:\n%s", censusLimit, through, out.String())
+	t.Logf("census at a %d-byte table limit over the backfilled store, of the deploy step %v:\n%s", censusLimit, step, out.String())
 	return report
 }
 
 // requireTheCensusAdmitsEachTypeMigrationAboveTheLimit takes the census of one deploy step, the
-// migrations pending over the backfilled store through the version through (pendingCensus), and
+// migrations its release carries that are pending over the backfilled store (pendingCensus), and
 // holds each type migration pending there to being admitted for bounded writes of graph_nodes and
 // of graph_tuples, which the census read above the limit, with no refusal at all. The type
 // migrations are each pending migration that writes rows of graph_nodes (writesGraphNodes),
 // whatever its number: those numbered above backfillVersion, written after the backfill, and those
 // of unreleasedVersionsBelowTheBackfill, which a store of the v34.11.x releases meets after its
 // backfill too. Any other pending migration is not judged here: its refusal at one byte says
-// nothing about a type migration. It answers how many type migrations it judged.
-func requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration, through int) int {
+// nothing about a type migration. It answers how many type migrations it judged, and the census.
+func requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration, step deployStep) (int, *pgmigrate.Report) {
 	t.Helper()
 	judged := 0
-	for _, entry := range pendingCensus(t, ctx, pool, migrations, through).Pending {
+	report := pendingCensus(t, ctx, pool, migrations, step)
+	for _, entry := range report.Pending {
 		admitted := map[string]bool{}
 		for _, table := range entry.Tables {
 			if table.Name != "graph_nodes" && table.Name != "graph_tuples" {
@@ -595,7 +731,7 @@ func requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t *testing.T, ctx cont
 			t.Errorf("the census refuses %s over a backfilled store: %s", name, refusal)
 		}
 	}
-	return judged
+	return judged, report
 }
 
 // requireClosedSupertagList holds the store to one supertag node per name of the closed list and
