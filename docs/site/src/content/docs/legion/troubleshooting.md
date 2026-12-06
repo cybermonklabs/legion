@@ -1088,13 +1088,9 @@ waits.
 Each entry names the `claim`, its `issue` and `role`, the `kind` of wake (`launch`, a role
 process about to start; `plugin-refresh`, the relaunch of a session whose plugin speaks an
 earlier daemon contract, which the daemon replaces at that one wake and asks nothing of first;
-`catch-up`, the notice a start writes to an architect that is already running; `launch-held`, a
-launch the daemon holds out of the pacing because its claim's launches failed
-`launch_failure_limit` times within the hour)
+`catch-up`, the notice a start writes to an architect that is already running)
 and `dueAt`, the pacing's estimate, at the read, of the moment it lets that wake out, as the
-queues stand. A `launch-held` wake holds no place in the queues, and its `dueAt` is no estimate:
-it is the moment the oldest of those failures is an hour old, when the daemon launches the claim
-again. The pacing's estimate counts each turn ahead at the pace the daemon really keeps, the
+queues stand. The pacing's estimate counts each turn ahead at the pace the daemon really keeps, the
 interval plus the mean of the jitter, so a wake that nothing passes runs close to its `dueAt`; the
 jitter spreads a
 single wake around it, by about 4 intervals at 200 turns ahead. A change to the queues can move
@@ -1114,16 +1110,19 @@ An empty array says the wave has
 gone out; the latest `dueAt` in it is the pacing's estimate of when the last of the wave goes.
 A claim on that list needs
 nothing from you: its wake holds a place and it runs when the pacing lets that place out.
-A `launch-held` claim is the exception: its role failed to start that many times, and the
-workflow's own retries do not launch it inside the hour. Read the `cause` on its line,
-`supervise: this claim's launches failed launch_failure_limit times within the hour; …`, fix it,
-and retry the claim (`legion claims retry --claim <token>`): a retry by a person or the
-controller, or a person's re-admission of its issue (a move of it or of its tree's root back to
-`todo`), clears the count and launches the claim at once.
 To run one now: `legion claims retry --claim <token>` runs the launch of a claim that runs no
 process, `legion claims resume` that of a suspended one, and a task you send runs the launch over
 a process the claim still records. Each takes the waiting wake out of its queue, and the wakes
 behind it move up.
+A claim whose launch the daemon holds out of the pacing is not on that list, and it does need you:
+its role failed to start `launch_failure_limit` times within the hour, and the workflow's own
+retries do not launch it inside the hour. Its `wake` (the claim's entry under `.issues` of the
+same `legion state --json` body) reads `launch-held`, with `dueAt` the moment the hold ends.
+Read the `cause` on its line,
+`supervise: this claim's launches failed launch_failure_limit times within the hour; …`, fix it,
+and retry the claim (`legion claims retry --claim <token>`): a retry by a person or the
+controller, or a person's re-admission of its issue (a move of it or of its tree's root back to
+`todo`), clears the count and launches the claim at once.
 
 A claim whose process the daemon found dead before the restart is on that list as well.
 Its record says the death was charged, and the boot raises the relaunch that death raised again, in
@@ -1678,10 +1677,11 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   hour, and a launch of it, most often the workflow's retry of the failed claim, was held. The line
   carries `claim`, `failedLaunches`, `limit`, `until`, the moment the daemon launches the claim
   again, and `cause`, the latest failure in the daemon's words. The claim waits `launching` with
-  no process, takes no turn of the wake pacing, and shows as a `launch-held` wake due at `until` in
-  `legion state`. The workflow's own retries start the launch budget over but do not clear the
-  hour; the agent's ready, a retry by a person or the controller, or a person's re-admission of the
-  issue (a move of it or its root back to `todo`) does, once. Fix the `cause`, then
+  no process and takes no turn of the wake pacing; `legion state --json` names the held launch on
+  the claim's `wake` as `launch-held`, due at `until`, and not under `wakesWaiting`. The
+  workflow's own retries start the launch budget over but do not clear the hour; the agent's
+  ready, a retry by a person or the controller, or a person's re-admission of the issue (a move
+  of it or its root back to `todo`) does, once. Fix the `cause`, then
   `legion claims retry --claim <token>` launches the claim at once.
 - **`supervise: the tree's cleanup is reserved and the retired process is stopped; suspending the
   claim for the tree's close`** means the tree's cleanup was reserved while a retirement was

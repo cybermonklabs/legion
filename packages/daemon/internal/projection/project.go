@@ -62,10 +62,11 @@ type Inputs struct {
 	// to compare with the locator's — and a claim with none shows no capabilities. Nil is no
 	// reports.
 	Reports map[claim.Token]capabilities.Report
-	// Wakes is every wake the daemon's pacing still holds, both lanes as one list
-	// (api.WakesWaitingOf): the state names them under `wakesWaiting`, and each claim view names
-	// the one its own claim waits for, so the two come from one list and cannot disagree. Nil is
-	// a daemon holding none, which is every moment outside a wave.
+	// Wakes is every wake a claim waits on as one list (api.WakesWaitingOf): both lanes the
+	// daemon's pacing holds, and the launches it holds out of the pacing for their claims' failed
+	// launches. The state names the paced ones under `wakesWaiting` (api.PacedWakes), and each
+	// claim view names the one its own claim waits on, so the two come from one list and cannot
+	// disagree. Nil is a daemon holding none, which is every moment outside a wave and a hold.
 	Wakes []api.WakeWaiting
 	// Now is the instant the held rows are read at (record.Store.HeldRows) and their waits are
 	// measured from.
@@ -218,8 +219,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		refusedBranches[refusal.Issue] = refusal
 	}
 
-	// The wake each claim's own view names, read from the one list the state names under
-	// `wakesWaiting`, so a claim view and that list report the same wake (api.ClaimWakes).
+	// The wake each claim's own view names, read from the one list the state's `wakesWaiting` is
+	// taken from, so a claim view and that list report the same wake (api.ClaimWakes); a launch held
+	// out of the pacing is on its claim's view alone.
 	claimWakes := api.ClaimWakes(in.Wakes)
 	// The entry each claim was last queued a task of, by its token (supervise.Claim.GivenEntry),
 	// and beside it the claim's handshake of the last entry it was queued a task of
@@ -271,7 +273,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 
 	// The wakes the pacing holds, as the state names them beside the claim views that name
 	// their own: one list, set here, so the two readings come from one place.
-	projected := api.State{Issues: make(map[string]api.Issue, len(issues)+len(unrecorded)), WakesWaiting: in.Wakes}
+	projected := api.State{Issues: make(map[string]api.Issue, len(issues)+len(unrecorded)), WakesWaiting: api.PacedWakes(in.Wakes)}
 	for _, issue := range issues {
 		entry := listed[issue.Key]
 		// The issue's own Dispatch priority, null on the wire for none (api.Issue.Priority).

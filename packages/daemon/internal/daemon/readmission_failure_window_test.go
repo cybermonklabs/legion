@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -45,7 +46,10 @@ import (
 //     the return out of awaiting_children starts that worker on a later fact, and one whose child
 //     opens before the outbox runs the release's start, which admission's pass then holds;
 //   - and one whose task was stopped before its first step, once admission starts that step;
-//   - a claim that took a child's re-admission and then its root's does not take the child's again.
+//   - a claim that took a child's re-admission and then its root's does not take the child's again;
+//   - a running child moved back to todo: its architect, running when the re-admission's start
+//     reached it, takes the re-admission there, and the workflow's own revive of it later in the
+//     generation, which names the same re-admission, leaves the hour it filled after the move.
 //
 // Each builds the rows through the daemon's own code and names no field of a start row, so each
 // runs against the release before this one as well, where each fails.
@@ -583,4 +587,69 @@ func TestAReadmissionAClaimTookIsNotTakenAgainAfterAnother(t *testing.T) {
 		t.Fatalf("the child's re-admission's start, attempted again after the root's, launched the architect to %d launches, want 6: it took that re-admission already", got)
 	}
 	wantHeld(t, architect)
+}
+
+// A person moves a running child back to todo, which re-enters it at its next generation, and the
+// start of its architect that the re-admission's first phase queues finds that architect running:
+// the architect takes the re-admission there, though the start brings nothing back. Its process
+// then dies and its relaunch is refused, which fills its hour of failed launches after the move.
+// The planner's completion then moves the child to implementing, whose phase start revives the
+// failed architect (workflow's reviveArchitect), and that start names the same re-admission, which
+// opened the generation. It is the workflow's retry and resets nothing: the architect waits out the
+// hour, its launch held, and is launched no more.
+func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothing(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
+	rig.written("release", childAt("todo", 2))
+	rig.drain()
+	architect := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
+	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
+	rig.drain()
+
+	// The daemon's own in_progress reaches Dispatch, and a person then moves the child back to todo.
+	rig.apply("in-progress-shown", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+		Status: "in_progress", Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, DaemonActor: true})
+	rig.apply("person-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
+		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true})
+	child := readIssue(t, rig.pool, doorChild)
+	readmitted := child.Readmitted()
+	if child.Generation != 2 || readmitted == nil || child.Phase != phase.Planning {
+		t.Fatalf("the child moved back to todo stands %s at generation %d re-admitted by %+v, want planning at generation 2 under its re-admission",
+			child.Phase, child.Generation, readmitted)
+	}
+	rig.drain()
+	running := architect.Claim()
+	if !supervise.SaidReady(running.State) || running.Locator == nil {
+		t.Fatalf("the child's architect after the re-admission's start is %s over %+v, want it still running its process", running.State, running.Locator)
+	}
+
+	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
+	_ = architect.Handle(rig.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *running.Locator, Kind: runtime.Gone, At: time.Now()}})
+	architect.Wait()
+	if c := architect.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
+		t.Fatalf("the child's architect after its death and the refused relaunch is %s counting the failed launches %v, want failed with its hour full",
+			c.State, c.LaunchFailureTimes)
+	}
+	rig.drain()
+
+	called := len(rig.rt.Calls())
+	rig.apply("planned", intake.HandoffComplete{Issue: doorChild, Role: claim.RolePlanner, Claim: mustClaimToken(t, doorChild, claim.RolePlanner),
+		Generation: child.Generation, Summary: "the plan", HandoffRecord: "plan-1", HandoffVersion: 1})
+	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Implementing || got.Generation != child.Generation {
+		t.Fatalf("the child after its planner's completion stands %s at generation %d, want implementing at generation %d", got.Phase, got.Generation, child.Generation)
+	}
+	if starts := rig.architectStarts(doorChild); starts != 1 {
+		t.Fatalf("the child's move into implementing queued %d starts of its failed architect, want the revive's one", starts)
+	}
+	rig.drain()
+
+	if launches := launchesSince(rig.rt, token, called); len(launches) != 0 {
+		t.Fatalf("the revive launched the child's architect %+v, want nothing: the re-admission it names reset the hour once, before the failures that fill it", launches)
+	}
+	wantHeld(t, architect)
+	if c := architect.Claim(); len(c.LaunchFailureTimes) != 2 || !c.Readmissions.Took(supervise.Readmission{Issue: readmitted.Issue, Seq: readmitted.Seq}) {
+		t.Fatalf("the child's architect counts the failed launches %v and took the re-admissions %v, want the 2 since the move and %+v taken",
+			c.LaunchFailureTimes, c.Readmissions, *readmitted)
+	}
 }

@@ -62,9 +62,11 @@ type State struct {
 	// stale-plugin refresh raised, as far as it has not gone out. It is the two places a wake
 	// waits read as one list — the launches and refresh relaunches the machines hold
 	// (supervise.ClaimView.WakeWaiting) and the catch-ups waiting on their outbox rows
-	// (WakesWaitingOf). Never null; empty while nothing waits, which is every moment outside a
-	// wave. With `daemon.startedAt` and ClaimsToRefresh it is what says whether a wave is still
-	// running.
+	// (WakesWaitingOf, PacedWakes). A launch held out of the pacing for its claim's failed
+	// launches (`launch-held`) is no such wake and is not listed: it takes no turn, and only its
+	// claim's view names it (ClaimView.Wake). Never null; empty while nothing waits, which is
+	// every moment outside a wave. With `daemon.startedAt` and ClaimsToRefresh it is what says
+	// whether a wave is still running.
 	WakesWaiting []WakeWaiting `json:"wakesWaiting"`
 	// ClaimsToRefresh is how many claims the stale-plugin lane still has to relaunch onto this
 	// daemon's plugin: a claim with a recorded session, whose process holds a capability, whose
@@ -1408,8 +1410,10 @@ type ClaimView struct {
 	// Step is what the daemon last saw this claim's agent do (supervise.StepRecord), and is
 	// absent for a claim whose agent has neither begun a turn nor made a call the daemon saw.
 	Step *StepView `json:"step,omitempty"`
-	// Wake is the wake the daemon's pacing holds for this claim, and absent where it holds
-	// none: the same wake the state names under `wakesWaiting`, beside the claim it will wake
+	// Wake is the wake the daemon's pacing holds for this claim — the same wake the state names
+	// under `wakesWaiting`, beside the claim it will wake — or the launch the daemon holds out of
+	// the pacing because the claim's launches failed launch_failure_limit times within the hour,
+	// kind `launch-held`, which no row of `wakesWaiting` names; absent where neither waits
 	// (WakeView). A claim that was never asked and carries a waiting launch is read here as the
 	// claim of a process the daemon has still to start.
 	Wake *WakeView `json:"wake,omitempty"`
@@ -2289,20 +2293,20 @@ func StrandedByMove(stranded []StrandedClaim, suspended Suspenders) map[Stranded
 // stand. A waiting wake holds a place in a queue and no moment of its own. A change to the queues
 // or to the pace can move that moment earlier or later, so two reads can name two moments: for
 // example, a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins
-// and is let out ahead of it moves it later. The kinds are the three lanes the daemon paces and the
-// launch it holds out of them, declared once where the machines take their places
-// (supervise.WakeKind) and each named on the wire as the line that wake writes names it
-// (supervise's wakeRan, the outbox's):
+// and is let out ahead of it moves it later. The kinds are the three lanes the daemon paces,
+// declared once where the machines take their places (supervise.WakeKind) and each named on the
+// wire as the line that wake writes names it (supervise's wakeRan, the outbox's):
 //
 //   - `launch`, a role process the daemon is about to start, held by the claim's machine;
 //   - `plugin-refresh`, the relaunch of a process whose plugin speaks an earlier contract than
 //     this daemon's, held by the claim's machine too;
 //   - `catch-up`, the notice a start writes to an architect already running in place of a launch,
-//     which waits on its own outbox row rather than in a machine;
-//   - `launch-held`, a launch the daemon holds out of the pacing because its claim's launches
-//     failed launch_failure_limit times within the hour (supervise.WakeLaunchHeld,
-//     dispatch://INFRA-8048 R3): its DueAt is the moment that hold ends and the launch is raised
-//     again, which no change to the queues moves, and it holds no place in either queue.
+//     which waits on its own outbox row rather than in a machine.
+//
+// A launch the daemon holds out of the pacing because its claim's launches failed
+// launch_failure_limit times within the hour (supervise.WakeLaunchHeld) is no wake of these: it
+// holds no place and takes no turn, so the state lists none (PacedWakes), and its claim's view
+// names it, due at the moment the hold ends (WakeView).
 //
 // The project controller's own claim is exempt from the pacing and never waits, so it never
 // appears. A wake over a claim whose process still runs appears like any other: it is a wake the
@@ -2315,14 +2319,16 @@ type WakeWaiting struct {
 	DueAt time.Time          `json:"dueAt"`
 }
 
-// WakesWaitingOf is every wake still waiting, from both of the places one can wait, in claim order:
-// held are the wakes the daemon's machines hold in memory, each as its machine last published it
-// (supervise.Machine.WaitingWake) — the launches and the refresh relaunches — and queued are the wakes
-// that wait on a durable row, which the caller composes from the store — today the paced catch-ups
-// (daemon's pacedCatchUps). The two are merged here rather than at either source so that one read
-// of the state is one ordered list, whichever lane is holding a wave back: an operator or a
-// controller asking whether a wave is still running must not have to know which lane each wake of
-// it is in.
+// WakesWaitingOf is every wake a claim waits on, from both of the places one can wait, in claim
+// order: held are the wakes the daemon's machines hold in memory, each as its machine last
+// published it (supervise.Machine.WaitingWake) — the launches and the refresh relaunches the
+// pacing holds, and the launches held out of it for their claims' failed launches — and queued
+// are the wakes that wait on a durable row, which the caller composes from the store — today the
+// paced catch-ups (daemon's pacedCatchUps). The two are merged here rather than at either source
+// so that one read of the state is one ordered list, whichever lane is holding a wave back: an
+// operator or a controller asking whether a wave is still running must not have to know which
+// lane each wake of it is in. Each claim's view names its own claim's wake from this list
+// (ClaimWakes), and the state's `wakesWaiting` is the part of it the pacing holds (PacedWakes).
 //
 // The machines are read as the operator's claim listing and the capability report read theirs: a
 // reader of every claim never waits on the decision in flight, and reading the wake from the
@@ -2339,6 +2345,21 @@ func WakesWaitingOf(held []supervise.WaitingWake, queued []WakeWaiting) []WakeWa
 	wakes = append(wakes, queued...)
 	slices.SortStableFunc(wakes, func(a, b WakeWaiting) int { return cmp.Compare(a.Claim, b.Claim) })
 	return wakes
+}
+
+// PacedWakes is wakes less every launch the daemon holds out of the pacing for its claim's failed
+// launches (supervise.WakeLaunchHeld): the state's `wakesWaiting`, every wake the pacing holds
+// until its turn. A held launch takes no turn and waits for a moment of its own, the hold's end, so
+// a role that fails at every start would keep the list from ever emptying, and an empty list is
+// what says a wave has gone out; its claim's view names it instead (ClaimWakes). wakes is answered
+// as it stands where it holds no held launch, which is every moment outside a hold, so nothing is
+// allocated then.
+func PacedWakes(wakes []WakeWaiting) []WakeWaiting {
+	heldOut := func(w WakeWaiting) bool { return w.Kind == supervise.WakeLaunchHeld }
+	if !slices.ContainsFunc(wakes, heldOut) {
+		return wakes
+	}
+	return slices.DeleteFunc(slices.Clone(wakes), heldOut)
 }
 
 // ObservedState is the observed view of the state route, the body of
@@ -2432,21 +2453,24 @@ func observedOf(state State) ObservedState {
 	return observed
 }
 
-// WakeView is the wake the pacing holds for one claim, as that claim's view names it
-// (ClaimView.Wake): what kind of wake it is and the pacing's estimate, at the read, of the moment
-// it lets the wake out (WakeWaiting says how that moment moves). The claim, its issue and its role
-// are the view's own, so the entry here is the rest of the state's own `wakesWaiting` row
-// (WakeWaiting) and reports the same wake. A claim view that carries this and whose state is
-// `queued` or `suspended` is a process the daemon has still to start, which is the reading a
-// reader of `updateState` alone cannot reach.
+// WakeView is the wake one claim waits on, as that claim's view names it (ClaimView.Wake): what
+// kind of wake it is and when it runs. For a wake the pacing holds that is the pacing's estimate,
+// at the read, of the moment it lets the wake out (WakeWaiting says how that moment moves), and
+// the claim, its issue and its role are the view's own, so the entry here is the rest of the
+// state's own `wakesWaiting` row (WakeWaiting) and reports the same wake. For a launch held out of
+// the pacing for the claim's failed launches, kind `launch-held`, it is the moment the hold ends,
+// and no row of `wakesWaiting` names it (PacedWakes). A claim view that carries this and whose
+// state is `queued` or `suspended` is a process the daemon has still to start, which is the
+// reading a reader of `updateState` alone cannot reach.
 type WakeView struct {
 	Kind  supervise.WakeKind `json:"kind"`
 	DueAt time.Time          `json:"dueAt"`
 }
 
-// ClaimWakes is the wake each claim's view carries, by claim, read from the one list the state
-// names (WakesWaitingOf): both lanes, so a claim view answers the same wake its row under
-// `wakesWaiting` answers, whichever lane holds it.
+// ClaimWakes is the wake each claim's view carries, by claim, read from the one list of every wake
+// a claim waits on (WakesWaitingOf): both lanes of the pacing, so a claim view answers the same
+// wake its row under `wakesWaiting` answers, whichever lane holds it, and a launch held out of the
+// pacing, which no row names (PacedWakes).
 //
 // One claim can hold two wakes — a machine's and a row's, or two rows — and the first of them in
 // that list is the one its view carries. WakesWaitingOf sorts by claim and leaves the order of

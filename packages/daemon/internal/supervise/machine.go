@@ -1111,14 +1111,16 @@ type ClaimView struct {
 	// claimInTurn, supervise's Deps.IssueInTurn): two roles of one issue that each read the other
 	// as idle would otherwise adopt it at the same moment (dispatch://INFRA-314).
 	SendInFlight bool
-	// WakeWaiting is the wake the pacing holds over this claim until its turn (reserveWake), nil
-	// while none waits. It travels on the published view rather than behind the machine's lock
+	// WakeWaiting is the wake the pacing holds over this claim until its turn (reserveWake), or
+	// the launch held out of the pacing for the claim's failed launches (WakeLaunchHeld), nil while
+	// neither waits. It travels on the published view rather than behind the machine's lock
 	// because none of its readers may wait on the decision in flight, which is the whole reason
 	// View exists: the state route, a reader of every claim, takes it through
-	// Machine.WaitingWake, which copies no claim (the daemon's supervision,
-	// api.State.WakesWaiting); the operator API's recoveries read it to refuse a claim whose
-	// launch waits (api's relaunchWaits); and the daemon's delivery wake reads it to hold a row
-	// until the turn of a launch that waits over no process (internal/daemon's wakeForDelivery).
+	// Machine.WaitingWake, which copies no claim (the daemon's supervision, api.State.WakesWaiting
+	// for a paced wake and the claim's view alone for a held launch); the operator API's
+	// recoveries read it to refuse a claim whose launch waits (api's relaunchWaits); and the
+	// daemon's delivery wake reads it to hold a row until the turn of a launch that waits over no
+	// process (internal/daemon's wakeForDelivery).
 	WakeWaiting *WakeWaiting
 }
 
@@ -3466,13 +3468,14 @@ func (m *Machine) Published() Claim {
 	return m.view.Load().Claim
 }
 
-// WaitingWake is the wake the pacing holds over this claim, nil while none waits: what the
-// published view names (ClaimView.WakeWaiting) with the claim's token, issue and role beside it,
-// for the reader of every claim the state route is (the daemon's waitingWakes,
-// api.WakesWaitingOf). It never waits on the decision in flight, as View does not, and it copies
-// no claim: publish stores a view built fresh and mutates no stored one, so every field read here
-// is one nothing writes again. A machine holding no wake allocates nothing, which is every machine
-// outside a wave.
+// WaitingWake is the wake the pacing holds over this claim, or the launch held out of it for the
+// claim's failed launches (WakeLaunchHeld), nil while neither waits: what the published view names
+// (ClaimView.WakeWaiting) with the claim's token, issue and role beside it, for the reader of every
+// claim the state route is (the daemon's waitingWakes, api.WakesWaitingOf), which lists a held
+// launch on its claim's view alone (api.PacedWakes). It never waits on the decision in flight, as
+// View does not, and it copies no claim: publish stores a view built fresh and mutates no stored
+// one, so every field read here is one nothing writes again. A machine holding no wake allocates
+// nothing, which is every machine outside a wave and a hold.
 func (m *Machine) WaitingWake() *WaitingWake {
 	p := m.view.Load()
 	if p.WakeWaiting == nil {
@@ -3657,10 +3660,10 @@ func (m *Machine) stoppingProcess() func() {
 // goroutines and changes none of them. The sections that defer it are Handle, which every event
 // and every timer of this package comes through, ReleaseUncertainLaunch, markRound
 // (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask, ReleaseNames,
-// ReadProcess, Retree, ForgetLaunchFailures and the refresh gate's reclaimCredit; the sections
-// that take mu without it are Claim, OnDurableState, Wait, compaction and the two goroutine tails
-// in delivery.go and secrets.go. It is that rule a section added later has to keep, rather than
-// this list of the sections there are now.
+// ReadProcess, Retree, ForgetLaunchFailures, TakeReadmission and the refresh gate's
+// reclaimCredit; the sections that take mu without it are Claim, OnDurableState, Wait, compaction
+// and the two goroutine tails in delivery.go and secrets.go. It is that rule a section added later
+// has to keep, rather than this list of the sections there are now.
 func (m *Machine) unlock() {
 	if m.refusal != nil {
 		m.settleRefusal(m.worker())

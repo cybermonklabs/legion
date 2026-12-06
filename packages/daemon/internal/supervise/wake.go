@@ -35,8 +35,8 @@ import (
 // one limiter the daemon builds (internal/wakepace, openSupervision in internal/daemon), because
 // what an Anthropic organization's per-minute uncached-input cap counts is the context a woken
 // session reads, not whether the daemon started a process for it. The fourth, `launch-held`, is a
-// launch held out of that limiter for its claim's failed launches, which the views name beside
-// them so a reader sees that launch wait (WakeLaunchHeld).
+// launch held out of that limiter for its claim's failed launches, which the claim's view names so
+// a reader sees that launch wait, and which the state's wakes waiting do not list (WakeLaunchHeld).
 //
 // Two of the three start a role process and are held in the claim's own machine: the launch every
 // other decision of this package raises, and the relaunch the stale-plugin refresh lane raises,
@@ -88,10 +88,12 @@ const (
 	// (waitOutLaunchFailures, dispatch://INFRA-8048 R3). No machine parks a wake of it; the view
 	// names it for the claim the hold waits over (publish), with the moment the hold ends, which
 	// is the moment its launch is raised again and no estimate of the pacing's, so a reader of the
-	// state is told that the claim waits and until when, where it would otherwise read a launching
-	// claim with no wake and no reason. The launch it holds starts a process (StartsProcess), so a
-	// delivery the daemon's outbox holds for that launch waits for its end as it waits for a paced
-	// turn (internal/daemon's wakeForDelivery).
+	// state is told on the claim's own view that the claim waits and until when, where it would
+	// otherwise read a launching claim with no wake and no reason. The state's list of the wakes
+	// the pacing holds leaves it out (api.PacedWakes): it takes no turn, and a role that fails at
+	// every start would keep that list from emptying. The launch it holds starts a process
+	// (StartsProcess), so a delivery the daemon's outbox holds for that launch waits for its end as
+	// it waits for a paced turn (internal/daemon's wakeForDelivery).
 	WakeLaunchHeld WakeKind = "launch-held"
 )
 

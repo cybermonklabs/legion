@@ -545,9 +545,11 @@ func (m *Machine) readmissionNew(r Readmission) bool {
 // outbox's next attempt of the same start row, another start of the same re-admission, a later
 // phase's start and a start of an older re-admission of the same issue carry r or an older one
 // again, or carry none, and leave the failures counted since the reset in place, whatever
-// re-admission of another issue the claim took between. Its callers run it where the admission has
-// bound the claim and before the launch reads the hour (revive's admitted: spawn, resumeByRule,
-// retry), so an admission the lifecycle refuses leaves both as they were.
+// re-admission of another issue the claim took between. revive's admitted runs it where the
+// admission has bound the claim and before the launch reads the hour (spawn, resumeByRule, retry),
+// and TakeReadmission runs it for every other start that carries r — one that brings the claim
+// back by no decision, and one whose decision was refused — so r is taken at the first start of it
+// that reaches the claim, whatever the claim's state.
 func (m *Machine) takeReadmission(r Readmission) {
 	if !m.readmissionNew(r) {
 		return
@@ -568,6 +570,45 @@ func (m *Machine) takingReadmission(r Readmission) func() {
 	return func() { m.takeReadmission(r) }
 }
 
+// TakeReadmission takes r, the person's re-admission a start carries, at the claim that start
+// reaches, whatever the start's decision did (internal/daemon's outbox runs it once that decision
+// is made). A claim running a process, or launching one outside a hold, is brought back by no
+// decision, and a decision its source, its work or its admission refused takes nothing at its
+// admission (takeReadmission): each takes r here, so a re-admission resets the hour of a claim's
+// failed launches when its first start reaches the claim, and the failures counted after that
+// stand. A later start of the same generation names the same re-admission — the workflow's revive
+// of a failed architect and its restart of a failed owner name the one that opened the issue's
+// generation (workflow's childArchitectStart) — and finds it taken. A start that names none, or a
+// re-admission the claim took, leaves the claim as it stands and writes nothing. Where the
+// claim's launch is held for its failed launches, the hold ends with the window
+// (endLaunchFailureHold). It is a locked section of its own and ends in unlock.
+func (m *Machine) TakeReadmission(ctx context.Context, r Readmission) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if !m.readmissionNew(r) {
+		return nil
+	}
+	m.takeReadmission(r)
+	m.endLaunchFailureHold()
+	return m.persist(ctx)
+}
+
+// endLaunchFailureHold ends the hold of the claim's launch for its failed launches
+// (waitOutLaunchFailures) once its window is emptied outside a retry (ForgetLaunchFailures,
+// TakeReadmission): the held retry is raised now, and launches the claim at its turn of the pacing,
+// as at the hour's end. A launch that is not held is left as it stands. The caller holds mu.
+func (m *Machine) endLaunchFailureHold() {
+	if !m.waitsOutLaunchFailures() {
+		return
+	}
+	m.relaunch.until = time.Time{}
+	m.disarm(TimerRelaunch)
+	m.arm(TimerRelaunch, 0, "")
+}
+
 // ForgetLaunchFailures empties the claim's window of failed launches (Claim.LaunchFailureTimes)
 // for a retry a person or the controller asks that reaches the machine as the workflow's own: the
 // API's retry of a failed or retired phase worker starts the issue's phase again (internal/api's
@@ -578,9 +619,8 @@ func (m *Machine) takingReadmission(r Readmission) func() {
 //
 // A claim that counts no failed launch is left as it stands and written nowhere. Where the
 // workflow's retry has held the claim's launch for the window since the caller read the claim
-// failed (waitOutLaunchFailures), the hold ends with the window: its retry is raised now, and
-// launches the claim at its turn of the pacing, as at the hour's end. It is a locked section of
-// its own and ends in unlock, as Retree is.
+// failed (waitOutLaunchFailures), the hold ends with the window (endLaunchFailureHold). It is a
+// locked section of its own and ends in unlock, as Retree is.
 func (m *Machine) ForgetLaunchFailures(ctx context.Context, by SuspendSource) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -593,11 +633,7 @@ func (m *Machine) ForgetLaunchFailures(ctx context.Context, by SuspendSource) er
 	m.log.Info("supervise: a retry a person or the controller asked starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
 		"by", string(by), "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
 	m.clearLaunchFailures()
-	if m.waitsOutLaunchFailures() {
-		m.relaunch.until = time.Time{}
-		m.disarm(TimerRelaunch)
-		m.arm(TimerRelaunch, 0, "")
-	}
+	m.endLaunchFailureHold()
 	return m.persist(ctx)
 }
 

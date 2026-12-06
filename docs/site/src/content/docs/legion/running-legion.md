@@ -1967,26 +1967,28 @@ Closing the terminal leaves the project without one, and the daemon logs
   `none` ([The project's repositories](#the-projects-repositories)).
 
   The `wakes waiting` line appears only while the daemon's pacing is holding a wake
-  (`worker_wakes_per_minute`, above), or the daemon holds a launch out of it: how many wait, and
+  (`worker_wakes_per_minute`, above): how many wait, and
   each by claim token with the kind of wake it is — `launch`, a role process about to start;
   `plugin-refresh`, the relaunch of a session whose plugin speaks an earlier daemon contract, which
   the daemon replaces at that one wake and asks nothing of first; `catch-up`, the notice a start
-  writes to an architect that is already running; `launch-held`, a launch held out of the pacing
-  because its claim's launches failed `launch_failure_limit` times within the hour — and the
+  writes to an architect that is already running — and the
   pacing's estimate, at the read, of the moment it lets that wake out, by its place in the queues
   (`wakes waiting: 2 —
   legion-widgets-widgets-12-implementer launch due 2026-10-03T09:13:08Z; …`). A waiting wake
   holds a place and no moment of its own. A change to the queues or to the pace can move that
   moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in
   its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
-  moves it later. A `launch-held` wake holds no place: its `due` is the moment the oldest of those
-  failures is an hour old, when the daemon launches the claim again, and a retry by a person or
-  the controller (`legion claims retry`), or a person's re-admission of the issue, launches the
-  claim sooner.
+  moves it later.
   Nothing else waits outside a restart, a re-admission or a stale-plugin wave, which is why an
   ordinary read has no such line.
   It is what says whether a wave is still going out, and the latest `due` of its paced wakes is
   the pacing's estimate of when the last of that wave goes.
+  A launch the daemon holds out of the pacing because its claim's launches failed
+  `launch_failure_limit` times within the hour is not on the line: it holds no place and takes no
+  turn. Its claim's `wake` in `legion state --json` names it as `launch-held`, with `dueAt` the
+  moment the oldest of those failures is an hour old, when the daemon launches the claim again; a
+  retry by a person or the controller (`legion claims retry`), or a person's re-admission of the
+  issue, launches the claim sooner.
 
   The plain line does not say how much of a stale-plugin wave is still to come, and the JSON body
   does: `legion state --json | jq .claimsToRefresh` is how many sessions the lane still has to
@@ -2085,10 +2087,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   `strandedClaims` ([A tree does not move after a restart](/legion/legion/troubleshooting/#a-tree-does-not-move-after-a-restart)),
   `wakesWaiting` (each wake the pacing holds until its turn, in claim order: `claim`, `issue`,
   `role`, `kind` and `dueAt`, the pacing's estimate, at the read, of the moment it lets the wake
-  out, which a later read can name earlier or later; for a `launch-held` wake, a launch held out
-  of the pacing because its claim's launches failed `launch_failure_limit` times within the hour,
-  `dueAt` is the moment that hold ends; an array, never null, and empty at every moment outside a
-  wave or a hold),
+  out, which a later read can name earlier or later; an array, never null, and empty at every
+  moment outside a wave; a launch held out of the pacing for its claim's failed launches is not
+  in it, and its claim's `wake` names it as `launch-held`, with `dueAt` the moment that hold
+  ends),
   `repositories` (`live`, one entry for each repository the project's live records name, sorted:
   its `repo`, as the records keep it; `servedAs`, the other name of its `repository_renames` pair
   where the daemon calls GitHub under that one; `apps` — `{"implement": bool, "review": bool}`,

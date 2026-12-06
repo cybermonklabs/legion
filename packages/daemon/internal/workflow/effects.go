@@ -819,6 +819,12 @@ func architectStartQueued(run record.RoleRun, current phase.Phase) bool {
 // architect's start at its tree's admission carries the task its record derives and the entry it
 // raises instead (StartArchitect), and the rule that closes the difference between an architect's
 // owed and held work reaches a tree's root alone (ArchitectAtWork).
+//
+// Every such start names the re-admission that opened the issue's generation
+// (record.Issue.Readmitted), the revive's and the owner restart's too. Only the first start of it
+// that reaches the claim resets the hour of the claim's failed launches: the claim takes it there
+// whatever its state, a running claim's included (supervise.Machine.TakeReadmission), so these
+// later starts of the workflow's leave the failures counted since.
 func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: issue.GenerationOf("start", claim.RoleArchitect),
 		Readmission: issue.Readmitted()}

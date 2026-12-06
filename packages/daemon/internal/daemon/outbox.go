@@ -3926,9 +3926,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A start a person's re-admission produced names it (record.SuperviseRequest.Readmission),
 		// and every decision below that brings the claim back hands it on (readmissionOf): the claim
 		// takes it once, which starts the hour of its failed launches over for that re-admission
-		// alone (supervise's takeReadmission, dispatch://INFRA-8048 R3). releasedHold says this row
-		// released a launch held for those failures, which the row retried as it retries a failed
-		// claim.
+		// alone (supervise's takeReadmission). A start the switch brings back by no decision, and a
+		// decision that was refused, has the claim take it after the switch instead
+		// (supervise.Machine.TakeReadmission), so the claim takes it at the first start of it that
+		// reaches the claim, whatever its state. releasedHold says this row released a launch held for
+		// those failures, which the row retried as it retries a failed claim.
 		var brought error
 		releasedHold := false
 		switch state {
@@ -3967,14 +3969,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// taken that re-admission, and leaves the hold where it took it already (supervise's
 			// retryHeldLaunch). Every other launching claim, and every other start of one, is brought
 			// back by nothing here: the table answers a launching claim's retry "the claim has not
-			// failed".
+			// failed". Such a start takes its re-admission after the switch.
 			if wake := machine.View().WakeWaiting; payload.Readmission == nil || wake == nil || wake.Kind != supervise.WakeLaunchHeld {
 				break
 			}
 			if err := machine.Handle(ctx, startRetry(token, payload, work)); err != nil {
-				if !errors.Is(err, supervise.ErrStartLeft) {
-					return fmt.Errorf("release the held launch of claim %s: %w", token, err)
-				}
 				brought = fmt.Errorf("release the held launch of claim %s: %w", token, err)
 			}
 			readmission := readmissionOf(payload)
@@ -4001,9 +4000,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			again := startRetry(token, payload, work)
 			again.OneAttemptLeft = payload.CheckLook > 0
 			if err := machine.Handle(ctx, again); err != nil {
-				if !errors.Is(err, supervise.ErrStartLeft) {
-					return fmt.Errorf("retry claim %s: %w", token, err)
-				}
 				brought = fmt.Errorf("retry claim %s: %w", token, err)
 			}
 		case supervise.StateRetired:
@@ -4020,10 +4016,23 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return err
 			}
 			if err := machine.Handle(ctx, retry); err != nil {
-				if !errors.Is(err, supervise.ErrStartLeft) {
-					return fmt.Errorf("launch again the agent of retired claim %s: %w", token, err)
-				}
 				brought = fmt.Errorf("relaunch retired claim %s: %w", token, err)
+				if !errors.Is(err, supervise.ErrStartLeft) {
+					brought = fmt.Errorf("launch again the agent of retired claim %s: %w", token, err)
+				}
+			}
+		}
+		// The claim takes the re-admission this start names whatever the decision above did: a
+		// claim running a process, or launching one outside a hold, which no decision brings back,
+		// and a decision that was refused, take it here. So the failures the claim counts after this
+		// start stand against every later start of the same re-admission, the workflow's revive of a
+		// failed architect and its restart of a failed owner among them, which name the re-admission
+		// that opened the issue's generation (workflow's childArchitectStart). A decision that took
+		// it already leaves nothing to take.
+		if payload.Readmission != nil {
+			if err := machine.TakeReadmission(ctx, readmissionOf(payload)); err != nil {
+				return errors.Join(brought, fmt.Errorf("take the re-admission of %s at sequence %d at claim %s: %w",
+					payload.Readmission.Issue, payload.Readmission.Seq, token, err))
 			}
 		}
 		if errors.Is(brought, supervise.ErrStartLeft) {

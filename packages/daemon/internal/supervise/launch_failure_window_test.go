@@ -356,6 +356,60 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		}
 	})
 
+	// A start of a re-admission that brings the claim back by no decision has the claim take the
+	// re-admission all the same (TakeReadmission), so the failures counted after it stand: here the
+	// start finds the claim launching a process, whose launches then fail to the limit, and the
+	// workflow's retry of the failed claim that names the same re-admission, as its revive of a failed
+	// architect does, waits out the hour.
+	t.Run("a re-admission a launching claim took resets nothing at a later start that names it", func(t *testing.T) {
+		h := windowHarnessOf(t, queuedClaim(), true)
+		h.launch()
+		first := h.clock.Now()
+		if err := h.m.TakeReadmission(h.ctx, readmitted); err != nil {
+			t.Fatalf("take the re-admission: %v", err)
+		}
+		for launch := 1; launch < failureLimit; launch++ {
+			failBeforeReady(h)
+		}
+		h.observe(runtime.Gone)
+		h.wantState(StateFailed)
+
+		h.advance(time.Minute)
+		h.must(RequestRetry{Claim: h.token, Readmission: readmitted})
+
+		wantWaitingOutTheHour(h, failureLimit, first.Add(time.Hour))
+		for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
+			if !maps.Equal(c.Readmissions, took(readmitted)) || len(c.LaunchFailureTimes) != failureLimit {
+				t.Fatalf("%s took the re-admissions %v and counts %d failed launches, want %+v taken and the %d failures since",
+					whose, c.Readmissions, len(c.LaunchFailureTimes), readmitted, failureLimit)
+			}
+		}
+	})
+
+	// A claim whose launch waits out the hour and takes a re-admission there, its retry having been
+	// refused, empties its window and ends its hold, as a retry a person asks does: the held launch
+	// is raised now and launches at its turn. The same re-admission taken again changes nothing.
+	t.Run("a re-admission taken by a claim that waits out the hour ends the hold", func(t *testing.T) {
+		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
+		h.must(RequestRetry{Claim: h.token})
+		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
+
+		if err := h.m.TakeReadmission(h.ctx, readmitted); err != nil {
+			t.Fatalf("take the re-admission: %v", err)
+		}
+		h.advance(0)
+
+		h.wantStarts(h.token, 1)
+		h.wantState(StateLaunching)
+		if stored := h.store.load(h.token); len(stored.LaunchFailureTimes) != 0 || !maps.Equal(stored.Readmissions, took(readmitted)) {
+			t.Fatalf("the store counts the failed launches %v and took %v, want none counted and %+v taken", stored.LaunchFailureTimes, stored.Readmissions, readmitted)
+		}
+		if err := h.m.TakeReadmission(h.ctx, readmitted); err != nil {
+			t.Fatalf("take the re-admission again: %v", err)
+		}
+		h.wantStarts(h.token, 1)
+	})
+
 	// parkedWhileHeld is a claim whose launch waits out the hour of its failed launches, suspended
 	// by its tree's park, as the park's suspend of a held claim decides it at once, and which took
 	// taken before the re-admission.
