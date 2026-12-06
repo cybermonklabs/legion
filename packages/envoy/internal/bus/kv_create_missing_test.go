@@ -242,15 +242,15 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	fake := clocktest.New(start)
-	relay := startUnansweredRelayOn(t, testnats.URL(t), createSubject(SessionBucket))
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), createSubject(SessionBucket))
 	conn, js := relayedJetStream(t, relay, fake)
 	t.Cleanup(func() { _ = js.DeleteKeyValue(SessionBucket) })
 
-	relay.arm(1)
+	relay.Arm(1)
 	opened := runCall(func() (KeyValue, error) {
 		return CreateMissingCopiedBucket(t.Context(), conn, js, SessionBucket, 1)
 	})
-	relay.awaitSent(t, 1, "the create-only open's first create, which the relay drops")
+	awaitSent(t, relay, 1, "the create-only open's first create, which the relay drops")
 	moveTo(t, fake, start.Add(RequestTimeout), "the lost create's wait")
 	kv, err := opened.await(t, "the create-only open to go on once the lost create's wait passed")
 	if err != nil {
@@ -259,7 +259,7 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 	if _, err := kv.ReadStreamState(context.Background()); err != nil {
 		t.Fatalf("read the bucket's stream through the handle: %v", err)
 	}
-	if sends := relay.sent(); sends != 2 {
+	if sends := relay.Sent(); sends != 2 {
 		t.Fatalf("creates sent = %d, want 2: the lost one and the one that made the bucket", sends)
 	}
 }
@@ -282,7 +282,7 @@ func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCre
 	stream := "KV_" + SessionBucket
 	// A server of the test's own, so no other test's account info rides the relay's subject.
 	_, uri := testnats.Start(t)
-	relay := startUnansweredRelayOn(t, uri, accountInfoSubject())
+	relay := testnats.StartUnansweredRelayOn(t, uri, accountInfoSubject())
 	conn, js := relayedJetStream(t, relay, clocktest.New(time.Now()))
 	writes := testnats.WatchStreamWrites(t, uri)
 	watch := testnats.Connect(t, uri)
@@ -297,13 +297,13 @@ func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCre
 	// open starts the create-only open with the account info held, and returns once the relay
 	// holds it.
 	open := func(ctx context.Context, release <-chan struct{}) <-chan error {
-		relay.holdNext(release)
+		relay.HoldNext(release)
 		answer := make(chan error, 1)
 		go func() {
 			_, err := CreateMissingCopiedBucket(ctx, conn, js, SessionBucket, 1)
 			answer <- err
 		}()
-		for deadline := time.Now().Add(30 * time.Second); relay.sent() == 0; time.Sleep(10 * time.Millisecond) {
+		for deadline := time.Now().Add(30 * time.Second); relay.Sent() == 0; time.Sleep(10 * time.Millisecond) {
 			if time.Now().After(deadline) {
 				t.Fatalf("the open sent no account info in 30 s")
 			}
@@ -378,11 +378,11 @@ const createInBus = "github.com/sjawhar/envoy/internal/bus.addBucketStream("
 func TestCreateMissingCopiedBucketWaitsForTheMemberToApplyItsCreate(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	relay := startUnansweredRelayOn(t, testnats.URL(t), openSubject(SessionBucket))
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), openSubject(SessionBucket))
 	conn, js := relayedJetStream(t, relay, fake)
 	t.Cleanup(func() { _ = js.DeleteKeyValue(SessionBucket) })
 
-	relay.misdirect(1, 1, openSubject("envoy_not_applied_yet"))
+	relay.Misdirect(1, 1, openSubject("envoy_not_applied_yet"))
 	kv, err := CreateMissingCopiedBucket(t.Context(), conn, js, SessionBucket, 1)
 	if err != nil {
 		t.Fatalf("a create-only open whose member first answered its lookup after the create \"stream not found\" = %v, want the bucket opened once the member has it", err)
@@ -390,7 +390,7 @@ func TestCreateMissingCopiedBucketWaitsForTheMemberToApplyItsCreate(t *testing.T
 	// Four reads ride the bucket's STREAM.INFO up to here: the lookup, the lookup after the create
 	// answered "stream not found", that lookup again, which found the bucket, and the handle open.
 	// The stream read below is a fifth.
-	if sends := relay.sent(); sends != 4 {
+	if sends := relay.Sent(); sends != 4 {
 		t.Fatalf("reads of the bucket's stream sent = %d, want 4: the lookup, the lookup after the create answered as a member behind, that lookup again, and the handle open", sends)
 	}
 	if _, err := kv.ReadStreamState(context.Background()); err != nil {

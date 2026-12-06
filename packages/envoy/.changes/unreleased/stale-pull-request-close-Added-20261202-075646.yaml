@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Dispatch can comment on and close stale pull requests of done, backlog and idle priority issues.
+  The delivery reconcile does this only when `DISPATCH_CLOSE_PULL_REQUESTS=on`.
+time: 2026-12-02T07:56:46Z
+custom:
+  Issue: INFRA-7096

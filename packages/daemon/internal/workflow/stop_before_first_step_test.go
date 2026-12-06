@@ -95,8 +95,8 @@ func TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask(t *testing.T) {
 func assertStoppedBeforeItsFirstStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
-	if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}) {
-		t.Fatalf("%s stands in %s with hold %+v, want held from admitted for its stopped task", key, issue.Phase, issue.Hold)
+	if issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped, Since: new(engine.now())}) {
+		t.Fatalf("%s stands in %s with hold %+v, want held from admitted for its stopped task since the engine's %s", key, issue.Phase, issue.Hold, engine.now())
 	}
 	if now := planStandingOf(t, pool, engine, key, issue.Generation); now.plan == nil {
 		t.Fatalf("%s has no plan rows at generation %d after the stop, want the plan its first step would walk", key, issue.Generation)

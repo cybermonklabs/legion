@@ -59,7 +59,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
-	scale := flags.Float64("scale", 1, "multiplier on every row count; 1 is ten times production, 0.01 is what the CI test runs")
+	scale := flags.Float64("scale", 1, "multiplier on every row count; 1 is ten times production, 0.01 is about 200 issues")
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database; use it as somebody else migrated it")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {

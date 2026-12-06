@@ -91,6 +91,9 @@ WORKDIR /src
 # (sjawhar/legion#2512).
 ENV GOPROXY=https://proxy.golang.org|direct
 
+# The direct fallback uses Git, which the Alpine Go image does not include.
+RUN apk add --no-cache git
+
 # The image's third-party notices: go-licenses (pinned in go-third-party-notices.sh) is built in a
 # layer of its own, before the module files, so neither a source change nor a dependency bump
 # rebuilds it.

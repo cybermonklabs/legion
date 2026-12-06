@@ -15,8 +15,10 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // A listener never creates a bucket its watchers copy (bus.CopiedBuckets). A bucket deleted while
@@ -156,25 +158,25 @@ func (m *missingBuckets) err() error {
 	return &bucketsMissingError{buckets: names}
 }
 
-// writeMissingBuckets answers /healthz for a running listener whose copied buckets a read found
-// missing: 200 "degraded", naming them in "error" and listing them in "missing_buckets", with what
-// issuers answers (writeHealth). Degraded and not 503: a running listener still serves every route
-// that needs no missing bucket, reads from its copy within the stale bound included, and answers
-// each write to a missing bucket its 503, but for optionalCopiedBucket, whose store writes nothing;
-// a 503 here would take it out of a load balancer's rotation, and have ECS replace the task with
+// missingBucketHealth is /healthz's answer when a running listener finds copied buckets
+// missing: 200 "degraded", naming them in "error" and listing them in "missing_buckets".
+// Degraded and not 503: a running listener still serves routes that need no missing bucket,
+// including reads from its copy within the stale bound. Writes to a missing bucket answer 503,
+// except for optionalCopiedBucket, whose store writes nothing.
+// A 503 here would take it out of a load balancer's rotation and have ECS replace the task with
 // one that waits at its start for the same bucket and serves nothing.
-func writeMissingBuckets(w http.ResponseWriter, names []string, issuers func() map[string]any) {
-	writeHealth(w, http.StatusOK, map[string]any{
-		"status":          "degraded",
-		"error":           (&bucketsMissingError{buckets: names}).Error(),
-		"missing_buckets": names,
-	}, issuers)
+func missingBucketHealth(names []string) healthAnswer {
+	return healthAnswer{http.StatusOK, listenerwire.Health{
+		Status:         listenerwire.HealthDegraded,
+		Error:          (&bucketsMissingError{buckets: names}).Error(),
+		MissingBuckets: names,
+	}}
 }
 
-// writeWaitingForBuckets answers /healthz while the start waits for copied buckets it found
+// waitingForBuckets is /healthz's answer while the start waits for copied buckets it found
 // missing (awaitCopiedBuckets), optionalCopiedBucket never among them: 503 "waiting", naming them
-// in "error" and listing them in "missing_buckets", with what issuers answers (writeHealth). The
-// wait comes before both starting gates open (openWebhooks, openV1Routes), so every webhook and /v1
+// in "error" and listing them in "missing_buckets".
+// The wait comes before both starting gates open (openWebhooks, openV1Routes), so every webhook and /v1
 // route answers 503 "service starting" until they exist: the listener serves nothing, and each
 // reader of /healthz's status is told so:
 //   - GKE's readiness probe (curl -fsS, infra/gcp) takes the pod out of service, and a rollout
@@ -188,12 +190,12 @@ func writeMissingBuckets(w http.ResponseWriter, names []string, issuers func() m
 //
 // None of them can repair the wait: only the operator's `envoy-infra buckets create` does, and the
 // ERROR the wait logs for each bucket (missingBuckets.report) pages for it.
-func writeWaitingForBuckets(w http.ResponseWriter, names []string, issuers func() map[string]any) {
-	writeHealth(w, http.StatusServiceUnavailable, map[string]any{
-		"status":          "waiting",
-		"error":           (&bucketsMissingError{buckets: names}).Error() + "; the listener's start waits for it and serves no route until it exists",
-		"missing_buckets": names,
-	}, issuers)
+func waitingForBuckets(names []string) healthAnswer {
+	return healthAnswer{http.StatusServiceUnavailable, listenerwire.Health{
+		Status:         listenerwire.HealthWaiting,
+		Error:          (&bucketsMissingError{buckets: names}).Error() + "; the listener's start waits for it and serves no route until it exists",
+		MissingBuckets: names,
+	}}
 }
 
 // bucketsMissingError is copied buckets found missing. The self-health monitor never takes it for
@@ -216,13 +218,9 @@ func listenerCopiedBuckets(ci bool) []string {
 }
 
 // monitoredBuckets are the copied buckets the self-health monitor reads at a tick: copied, less the
-// known-session bucket while that store cannot read it (session.KnownSessions.Unreadable), a hub
-// whose users were rendered before that bucket's grant (#2643). There the server refuses and drops
-// the read, so it can find the bucket neither present nor missing: it would cost the tick
-// bucketCheckTimeout and log, every tick, the connection's `envoy nats async error` ERROR for
-// the refused publish and checkCopiedBuckets' WARN for a failed read, ten times the store's own
-// retry. The start's wait reads that bucket not at all (awaitCopiedBuckets). Once the store opens
-// the bucket, or finds it missing, the monitor reads it again.
+// known-session bucket while that store cannot read it (session.KnownSessions.Unreadable).
+// The store probes for its grant while the monitor has nothing it can read. Once the store
+// opens the bucket, or finds it missing, the monitor includes it again.
 func monitoredBuckets(copied []string, known *session.KnownSessions) []string {
 	if !known.Unreadable() {
 		return copied
@@ -249,21 +247,22 @@ func openExisting[T any](wait func() error, open func() (T, error)) (T, error) {
 }
 
 // bucketReads is one read of each bucket's stream: the buckets the server holds (present), those
-// it says it does not (missing), and those whose read failed, with the error (unread), of which the
-// read says nothing. refused names those of unread whose JetStream context returned
-// bus.ErrPublishDenied: the user's grant does not carry the bucket.
+// it says are missing, and the errors for buckets it could not read or skipped during backoff.
 type bucketReads struct {
 	present []string
 	missing []string
 	unread  map[string]error
-	refused []string
 }
 
-// err is the failed reads as one error, nil when none failed.
+// err joins failed reads other than grant refusals and reads skipped during their backoff.
 func (r bucketReads) err() error {
 	var errs []error
 	for _, bucket := range slices.Sorted(maps.Keys(r.unread)) {
-		errs = append(errs, fmt.Errorf("read KV_%s: %w", bucket, r.unread[bucket]))
+		err := r.unread[bucket]
+		if errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, bus.ErrCopiedBucketGrantBackoff) {
+			continue
+		}
+		errs = append(errs, fmt.Errorf("read KV_%s: %w", bucket, err))
 	}
 	return errors.Join(errs...)
 }
@@ -271,8 +270,8 @@ func (r bucketReads) err() error {
 // readBuckets asks the server for every bucket's stream at once, within bucketCheckTimeout each
 // and never past ctx, so the shutdown's monitorCancel ends a tick's reads on a hub that does not
 // answer and a stalled hub costs one read's timeout, not one per bucket. The listener client's
-// JetStream context turns a refused StreamInfo request into bus.ErrPublishDenied. The reads come
-// back in the order of buckets.
+// JetStream context turns a refused StreamInfo request into bus.ErrPublishDenied and shares
+// backoff with the keeper and store. A skipped read stays unread. Results follow buckets' order.
 func readBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string) bucketReads {
 	errs := make([]error, len(buckets))
 	var wg sync.WaitGroup
@@ -280,7 +279,9 @@ func readBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string
 		wg.Go(func() {
 			readCtx, cancel := context.WithTimeout(ctx, bucketCheckTimeout)
 			defer cancel()
-			_, errs[i] = js.StreamInfo("KV_"+bucket, nats.Context(readCtx))
+			_, errs[i] = bus.ProbeCopiedBucket(readCtx, js, bucket, func() (*nats.StreamInfo, error) {
+				return js.StreamInfo("KV_"+bucket, nats.Context(readCtx))
+			})
 		})
 	}
 	wg.Wait()
@@ -293,9 +294,6 @@ func readBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string
 			reads.missing = append(reads.missing, bucket)
 		default:
 			reads.unread[bucket] = err
-			if errors.Is(err, bus.ErrPublishDenied) {
-				reads.refused = append(reads.refused, bucket)
-			}
 		}
 	}
 	return reads
@@ -360,14 +358,18 @@ func (m *missingBuckets) report(logger *logging.Logger) {
 // awaitCopiedBuckets returns once a read finds every bucket of buckets present, or ctx ends. A
 // start runs it before it opens a store, so a missing bucket holds the start at its gates, which
 // answer every route 503, while /healthz names the bucket (missing) and the log carries
-// missingBucketLine every missingBucketLogInterval. A read of a bucket that fails holds the turn
-// and is made again on the next, so a read the hub did not answer in time never lets the start go
-// with a bucket missing. It creates nothing: only the operator's `envoy-infra buckets` does.
+// missingBucketLine every missingBucketLogInterval. A failed read holds the start. It is retried
+// on the next turn unless a grant refusal is still in backoff. The bus logs the refusal once
+// until the server answers; the start does not log it on each turn. The start creates nothing.
 //
 // It neither reads nor waits for optionalCopiedBucket, which a listener serves without: that
 // bucket's store finds it at its own open (session.OpenKnownSessions), which no missing bucket and
 // no refused or slow read of it holds, and the self-health monitor reads it from then on.
 func awaitCopiedBuckets(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, buckets []string, missing *missingBuckets) error {
+	return awaitCopiedBucketsOn(ctx, logger, js, buckets, missing, clock.Real())
+}
+
+func awaitCopiedBucketsOn(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, buckets []string, missing *missingBuckets, clk clock.Clock) error {
 	buckets = slices.DeleteFunc(slices.Clone(buckets), func(bucket string) bool { return bucket == optionalCopiedBucket })
 	var logged time.Time
 	for {
@@ -379,17 +381,15 @@ func awaitCopiedBuckets(ctx context.Context, logger *logging.Logger, js nats.Jet
 		if len(reads.missing) == 0 && len(reads.unread) == 0 {
 			return nil
 		}
-		if missing.count() > 0 && time.Since(logged) >= missingBucketLogInterval {
+		if now := clk.Now(); missing.count() > 0 && now.Sub(logged) >= missingBucketLogInterval {
 			missing.report(logger)
-			logged = time.Now()
+			logged = now
 		}
 		if err := reads.err(); err != nil {
 			logger.Warn("listener could not read whether its KV buckets exist; it asks again", slog.String("error", err.Error()))
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(bucketWaitInterval):
+		if err := clk.Sleep(ctx, bucketWaitInterval); err != nil {
+			return err
 		}
 	}
 }

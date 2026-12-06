@@ -100,8 +100,8 @@ func restoreAs(conn *natsgo.Conn, stream string, config, state json.RawMessage, 
 // The restore that follows `check` - one copied bucket restored from its snapshot as `nats stream
 // restore --inbox-prefix=_INBOX_envoy_buckets` restores it - runs as a user granted exactly
 // Grant(). The control drops the subject the restore's chunks go to
-// ($JS.SNAPSHOT.RESTORE.KV_<bucket>.*) and the restore is refused. At 7b262c2e0a the grant named
-// neither restore subject.
+// ($JS.SNAPSHOT.RESTORE.KV_<bucket>.*) and the restore is refused. A grant that names neither
+// restore subject fails this test.
 func TestTheRestoreRunsUnderExactlyTheCommandsGrant(t *testing.T) {
 	publish, subscribe := Grant()
 	stream := "KV_" + bus.SessionBucket

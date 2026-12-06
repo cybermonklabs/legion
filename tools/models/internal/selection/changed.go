@@ -93,7 +93,10 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 		for _, test := range model.GoTests {
 			keys = append(keys, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package))
 			if test.Postgres {
-				keys = append(keys, ".github/scripts/postgres-service-settings.sh")
+				// The settings script reads a Postgres service's settings back, and it
+				// fetches the workflow revision it holds the server to through
+				// fetch-depth-if-shallow.sh, so a change to either selects the model.
+				keys = append(keys, ".github/scripts/postgres-service-settings.sh", ".github/scripts/fetch-depth-if-shallow.sh")
 			}
 		}
 		keys = append(keys, model.LinkTargets(keys)...)
@@ -274,7 +277,7 @@ func shardTemplateChanged(template string, shards int, changed []string) bool {
 	return slices.ContainsFunc(changed, func(path string) bool {
 		path = filepath.Clean(path)
 		if path == "." || strings.HasPrefix(prefix, path+sep) {
-			return true // An ancestor of the component containing {shard}.
+			return true
 		}
 		rest, ok := strings.CutPrefix(path, prefix)
 		if !ok {

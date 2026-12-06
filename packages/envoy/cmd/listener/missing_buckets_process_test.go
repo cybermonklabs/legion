@@ -36,13 +36,11 @@ func healthzMissing(t *testing.T, port int) (int, string, []string) {
 	return code, answer.Status, answer.Missing
 }
 
-// healthzMissingBody holds the status and missing bucket names from a /healthz body.
 type healthzMissingBody struct {
 	Status  string   `json:"status"`
 	Missing []string `json:"missing_buckets"`
 }
 
-// decodeHealthz reads the status and missing bucket names from a /healthz body.
 func decodeHealthz(body []byte) (healthzMissingBody, error) {
 	var answer healthzMissingBody
 	err := json.Unmarshal(body, &answer)

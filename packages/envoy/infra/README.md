@@ -31,9 +31,9 @@ operator creates them with [`envoy-infra buckets`](#envoy-infra-buckets), the on
 does. A listener that finds one missing fails closed, but for `envoy_known_sessions`, which it
 serves without (the last bullet):
 
-- a start waits for each missing bucket with every route answering 503, and a read of any bucket
-  that fails holds that turn and is made again on the next, so a read the hub did not answer in
-  time never lets the start go with a bucket missing;
+- a start waits for each missing required bucket with every route answering 503.
+  A read the grant refuses waits out the shared backoff before the listener asks again.
+  A read that fails for another reason holds that turn and is made again on the next;
 - a running listener answers 503 to every write that needs a missing bucket, and serves reads from
   its last copy for at most the copy's stale bound, two minutes for these buckets
   (`internal/kvwatch/serving.go`), after which they answer 503 too;
@@ -49,10 +49,10 @@ serves without (the last bullet):
 - `envoy_known_sessions` missing, at the start or later, holds no start and fails no request: no
   delivery depends on its store. `/healthz` answers 200 `"degraded"` naming it under
   `"missing_buckets"` (the gauge counts it), the listener logs it once at WARN and never the ERROR
-  above, and the known-session store answers no 30-day record and writes none, so a registration
-  is answered, a publish carries no recipient count, and a send to a session with no registry entry
-  answers 404. The store opens the bucket within a check of the operator creating it, with no
-  restart.
+  above (the AWS listener's `bucket-missing` alarm also raises on that WARN), and the known-session
+  store answers no 30-day record and writes none, so a registration is answered, a publish carries
+  no recipient count, and a send to a session with no registry entry answers 404. The store opens
+  the bucket within a check of the operator creating it, with no restart.
 
 A deployment's buckets therefore come from the operator. `envoy-infra buckets create` makes each
 bucket that is absent and takes no writer proof, so it needs nothing stopped: an absent bucket holds
@@ -95,9 +95,15 @@ the writer hold, `envoy-infra hold`. The refusal stands until the held `recreate
   later) is applied; then the bucket is created once, at the hub's copies (three on a clustered
   hub), as the deployment settles it (the break-glass create below creates only a missing bucket,
   with no listener stopped, and runs as a listener's user, so it needs that grant), and `nats
-  stream info KV_envoy_known_sessions` reads every copy. Each listener's known-session store then
-  opens it with no restart, within about six minutes: its retry backs off to five minutes, and the
-  listener's check, every 30 seconds, wakes it once a read finds the bucket there.
+  stream info KV_envoy_known_sessions` reads every copy.
+  Once the grant covers an existing bucket, the listener opens it without a restart, when the
+  shared ten-minute no-grant backoff that the server's refusal started has passed.
+  A NATS reconnect inside that backoff asks nothing, so a grant applied by a reload is read
+  within ten minutes.
+  When the grant covers the bucket but the bucket is missing, the store starts retrying after
+  1 s and backs off to five minutes, and a NATS reconnect makes it try again at once.
+  An open store's watcher moves to the new connection at once after a reconnect.
+  The listener's 30-second self-health check wakes the store once a read finds the bucket.
 
 Until the auth service's cutover gives the operator an identity the auth service admits, no
 hub has the buckets user's key, and `envoy-infra buckets create` runs with `--break-glass`
@@ -951,6 +957,8 @@ runs `envoy-dispatch` beside the Cloud SQL Auth Proxy native sidecar.
 The front door Deployment `<hostname>-tailnet` uses Tailscale to host `svc:<hostname>`.
 The listener Deployment `<hostname>-listener` runs `envoy-listener` alone.
 With `mergeWindowImage`, a separate Deployment runs the conflict worker.
+`mergeWindowRepos` names the repositories whose merge window Dispatch runs.
+It defaults to an empty list, which leaves the window off even if the worker runs.
 Tailscale Serve on the front door is the tailnet ingress on port 443, and proxies to the app's
 ClusterIP Service on port 8766, which also serves Dispatch's API in-cluster to the namespaces
 `allowedNamespaces` names; a NetworkPolicy refuses every other namespace. The front door's SOCKS5
@@ -983,7 +991,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | Three ClusterIP Services and three NetworkPolicies (two Services with `natsInCluster`) | Dispatch's API on port 8766, to the `allowedNamespaces` and the front door; the front door's SOCKS5 proxy on port 1055, to the app and the listener, neither the Service nor that rule rendered with `natsInCluster`, which leaves the front door's policy admitting nothing; the listener's API on port 9020, to the app. Each policy admits those sources alone among pods (Kubernetes still admits each pod's own node). | Not built |
 | Three Deployments | The app at `replicas` pods, the front door at `frontDoorReplicas` (2 by default) and the listener at `listenerReplicas` (1 by default), each `Recreate` at one pod and `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`) above one, by its own count. With `replaceUnderHold: true`, the app and the listener are `Recreate` at any count, with no `rollingUpdate` block, and carry `pulumi.com/skipAwait: "true"`; the front door keeps its strategy ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). Every pod carries required pod anti-affinity on `kubernetes.io/hostname` and a `topology.kubernetes.io/zone` spread with `minDomains: 2`, both over its own Deployment's pods, and every serving container a startup and a liveness probe ([The pods](#the-pods)). The app's pre-stop wait and termination grace period are `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 seconds by default, around the stop it is built for; the listener has a five-second pre-stop wait and a 40-second grace period for its own. The front door has 60 seconds, for its drain ([The front door](#the-front-door)). Every container has equal requests and limits. A pod template whose Deployment has no PodDisruptionBudget carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`; one whose Deployment has a budget does not. | Not built |
 | Up to three PodDisruptionBudgets | `<hostname>` with `appPdbMinAvailable`, `<hostname>-tailnet` with `frontDoorPdbMinAvailable` and `<hostname>-listener` with `listenerPdbMinAvailable`, each over its own Deployment's pods (`app=<name>`) alone, with that `minAvailable` and Kubernetes' default `unhealthyPodEvictionPolicy`, so a drain cannot take that workload below that many ready pods. | Not built |
-| With `mergeWindowImage` only: Deployment, ClusterIP Service and NetworkPolicy `<hostname>-merge-window` | The merge window's conflict worker, `envoy-merge-window` from the image `mergeWindowImage` pins by digest: one pod (2 CPU, 4Gi of memory and 1Gi of ephemeral storage, `Recreate`, probes on `/livez`) that runs as the image's non-root user with a read-only root filesystem, mounts no account token, and holds no Dispatch secret, since each request carries the fetch token it needs. Like the pods of the three Deployments above, it names `priorityClassName` when that input is set, carries the required anti-affinity on `kubernetes.io/hostname` and the `topology.kubernetes.io/zone` spread over its own Deployment's pods, and, with no PodDisruptionBudget, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. Its clones live on a generic ephemeral volume of 20Gi at `/var/lib/merge-window`, made and deleted with the pod by the cluster's default StorageClass, because Autopilot rejects a pod with more than 10Gi of ephemeral storage, an `emptyDir` included. The Service serves port 8780 and the policy admits the app's pods alone, since the worker's API has no authentication of its own. The app's `DISPATCH_MERGE_WINDOW_WORKER_URL` is `http://<hostname>-merge-window.<namespace>.svc.cluster.local:8780`. The component renders no image pull secret, and the release's first push creates the GHCR package `ghcr.io/cybermonklabs/legion/envoy-merge-window` private, so an organization owner sets that package public after that first push; until then the pod's pull fails and so does the update that renders it. Without the input none of this renders and the app gets no such setting; `clusterOnly` refuses the input. | Not built |
+| With `mergeWindowImage` only: Deployment, ClusterIP Service and NetworkPolicy `<hostname>-merge-window` | The merge window's conflict worker, `envoy-merge-window` from the image `mergeWindowImage` pins by digest: one pod (2 CPU, 4Gi of memory and 1Gi of ephemeral storage, `Recreate`, probes on `/livez`) that runs as the image's non-root user with a read-only root filesystem, mounts no account token, and holds no Dispatch secret, since each request carries the fetch token it needs. Like the pods of the three Deployments above, it names `priorityClassName` when that input is set, carries the required anti-affinity on `kubernetes.io/hostname` and the `topology.kubernetes.io/zone` spread over its own Deployment's pods, and, with no PodDisruptionBudget, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. Its clones live on a generic ephemeral volume of 20Gi at `/var/lib/merge-window`, made and deleted with the pod by the cluster's default StorageClass, because Autopilot rejects a pod with more than 10Gi of ephemeral storage, an `emptyDir` included. The Service serves port 8780 and the policy admits the app's pods alone, since the worker's API has no authentication of its own. The app's `DISPATCH_MERGE_WINDOW_WORKER_URL` is `http://<hostname>-merge-window.<namespace>.svc.cluster.local:8780`. A non-empty `mergeWindowRepos` also renders `DISPATCH_MERGE_WINDOW_REPOS` in the app pod, with the entries joined by commas in input order. The component renders no image pull secret, and the release's first push creates the GHCR package `ghcr.io/cybermonklabs/legion/envoy-merge-window` private, so an organization owner sets that package public after that first push; until then the pod's pull fails and so does the update that renders it. Without `mergeWindowImage`, the worker and both settings are absent. `clusterOnly` refuses `mergeWindowImage` and a non-empty `mergeWindowRepos`. | Not built |
 
 Four inputs change what the first four rows register:
 
@@ -1297,6 +1305,13 @@ from another resource or stack.
 | --- | --- | --- |
 | `tailnetAuthKey` | with the tailnet group, exactly one of `tailnetAuthKey` and `tailnetIdentity` | A secret: the Tailscale auth key the front door's nodes join with. |
 | `tailnetIdentity` | with the tailnet group, exactly one of `tailnetAuthKey` and `tailnetIdentity` | The federated identity the front door's nodes join with: `clientId`, the bare Tailscale federated identity's client ID, `audience`, the audience that identity trusts, and `googleServiceAccount`, the Google IAM service account's email. Each field is a required plain string and none is secret. |
+
+`mergeWindowRepos` is an optional list of GitHub repositories (`owner/name`).
+The component renders the list in `DISPATCH_MERGE_WINDOW_REPOS`, in order and separated by commas.
+An empty list is the default: the component omits the variable and the merge window stays off.
+A non-empty list requires the digest-pinned `mergeWindowImage` and is refused with `clusterOnly`.
+The component refuses invalid repository names and any entry that contains commas or whitespace.
+Dispatch lowercases the names and ignores duplicates.
 
 `databaseVersion` defaults to `POSTGRES_18`, `databaseTier` to `db-custom-4-15360`, `namespace`
 to `dispatch`, and `deletionProtection` to `true`; it sets both Pulumi's own guard and the Cloud SQL
@@ -2056,9 +2071,8 @@ CI reconcile pass, which the App's key runs, records a `tester` or `architect` c
 that App and no `legion-verdict` run from any App, and leaves that App's check suites out of the CI
 record, as the listener does under its verdict App. Set this one to the listener's verdict
 App id: `aws:WebhookListener`'s `verdictAppId`, or its `reviewerAppId` where `verdictAppId` is not
-given, since the listener then reads `ENVOY_REVIEWER_APP_ID` as its verdict App. With this one
-unset, the pass writes that App's completed suite back into a settled record, and the head is
-published twice.
+given, since the listener then reads `ENVOY_REVIEWER_APP_ID` as its verdict App, so Dispatch's CI
+reconcile pass accepts the same App's `tester` and `architect` check runs as the listener.
 
 The Azure embedder's inputs are a third optional group, which takes no secret value either, and
 which reaches the app's `envoy-dispatch` container alone. `azureEmbedEndpoint` turns meaning search
@@ -3570,9 +3584,14 @@ last held and `/healthz` answers 200 `degraded`), `<N>-stream-subject-dropped` (
 dropped another deployment's overlapping stream subject), `<N>-durable-refused` (a start that
 refused its durable consumer, or whose NATS grant refused the durable's read, create or update),
 `<N>-subscribe-exhausted` (a start that gave up binding its durable subscription) and
-`<N>-bucket-missing` (a KV bucket the listener copies is missing, logged every 30 seconds while it
-stays missing, so the alarm holds until the operator recreates it with
-[`envoy-infra buckets`](#envoy-infra-buckets)). `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
+`<N>-bucket-missing` (a missing required copied bucket is logged every 30 seconds, so the alarm
+holds until the operator recreates it with [`envoy-infra buckets`](#envoy-infra-buckets)).
+For `envoy_known_sessions`, a WARN is logged once per start:
+`listener KV bucket is missing; the listener serves without it ...` if it is lost while the
+listener runs, or `the known-session bucket is not open ...` with `bucket is missing` in `error`
+if it is missing at startup.
+That WARN raises the alarm for one five-minute period; it clears even while the bucket stays missing.
+`<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
 first failure or refusal in each listener task: a later one of the same delivery, such as each of
 the redeliveries Dispatch's sweep asks for over 72 hours, is logged
 `redelivery <delivery>: <action> refused` (or `failed`), which no filter counts, so one delivery
@@ -3598,7 +3617,7 @@ Its outputs are `serviceArn`, `serviceName`, `logGroupName`, `taskDefinitionArn`
 | `seedSecretArn` | unset | The secret holding the seed of the NATS user the listener connects as. Unset, it connects with none. |
 | `webhooks` | required | The webhooks the listener serves: `["github", "slack"]`, or `[]` for none. With `[]` the container carries no webhook's setting or secret, and the listener mounts no webhook route. This version takes no other list. |
 | `githubWebhookSecretArn`, `reviewerAppId`, `mentionTrigger` | with `github` | Required while `webhooks` lists `github`, refused while it does not. `reviewerAppId` stays required beside `verdictAppId`: an earlier listener requires `ENVOY_REVIEWER_APP_ID` whatever `ENVOY_VERDICT_APP_ID` holds, so a rollback to one needs it. |
-| `verdictAppId` | optional, with `github` | The verdict App: the listener records a `tester` or `architect` check run only from it and no `legion-verdict` run from any App, and leaves its own check suites out of the CI record. Not given, the listener reads `reviewerAppId`'s `ENVOY_REVIEWER_APP_ID` in its place. Written only when given; refused blank, refused when it is not a GitHub App id (a whole number above 0 with no leading zero), and refused while `webhooks` does not list `github`. Give Dispatch the listener's verdict App id, this input or `reviewerAppId` where this is not given (`envoy-infra:gcp:Dispatch`'s `verdictAppId`, or `DISPATCH_VERDICT_APP_ID`), or the head is published twice: Dispatch's CI reconcile pass otherwise writes the App's completed suite back into a settled record. |
+| `verdictAppId` | optional, with `github` | The verdict App: the listener records a `tester` or `architect` check run only from it and no `legion-verdict` run from any App, and leaves its own check suites out of the CI record. Not given, the listener reads `reviewerAppId`'s `ENVOY_REVIEWER_APP_ID` in its place. Written only when given; refused blank, refused when it is not a GitHub App id (a whole number above 0 with no leading zero), and refused while `webhooks` does not list `github`. Give Dispatch the listener's verdict App id, this input or `reviewerAppId` where this is not given (`envoy-infra:gcp:Dispatch`'s `verdictAppId`, or `DISPATCH_VERDICT_APP_ID`), so Dispatch's CI reconcile pass accepts the same App's `tester` and `architect` check runs as the listener. |
 | `slackSigningSecretArn` | with `slack` | Required while `webhooks` lists `slack`, refused while it does not. |
 | `clusterArn`, `executionRoleArn`, `taskRoleArn` | required | The ECS cluster and the task's two roles. |
 | `executionRoleName` | required | The execution role's name, which the read policies attach to. |
@@ -3607,7 +3626,7 @@ Its outputs are `serviceArn`, `serviceName`, `logGroupName`, `taskDefinitionArn`
 | `targetGroupArn` | required | Your load balancer's target group. |
 | `cloudMapNamespaceId`, `cloudMapNamespaceName`, `cloudMapServiceName`, `cloudMapServiceLogicalName` | required | As for `aws:NatsService`. |
 | `family`, `cpu`, `memory` | required | The task definition's family and size. |
-| `logGroupName`, `logRetentionDays` | required | The log group, which the filters read and the alarms' descriptions name. |
+| `logGroupName`, `logRetentionDays` | required | The log group, which the filters read and the alarms' descriptions name. `logGroupName` is at most 256 characters, since each alarm's description names it and CloudWatch takes at most 1,024 characters for one; the component refuses a longer one. |
 | `listenHost` | required | `ENVOY_LISTEN_HOST`. The listener binds `127.0.0.1` when it is blank, where the target group cannot reach it. |
 | `natsReplicas` | required | `ENVOY_NATS_REPLICAS`, from 1 to 5: the deployment's replica count, which the listener creates its stream and buckets at and raises them to, at start and every 30 seconds after. Every Envoy program of the deployment carries the same value. More than 1 needs a clustered NATS; `aws:NatsService` runs one server. |
 | `senderMessagesPerMinute` | unset | `ENVOY_SENDER_MESSAGES_PER_MINUTE`, from 1 to 60000: how many messages one agent session may send through the listener in a minute. Unset, there is no limit. See [The listener's sender limit](#the-listeners-sender-limit). |
@@ -3635,7 +3654,8 @@ the input:
   that sets nats-server's `-c`, `-config`, `-user`, `-pass`, `-auth`, `-cluster`,
   `-cluster_listen` or `-routes`, and a `configHeader` line holding a line break; an empty
   `subnetIds`; an empty `tailnetTags`; a `baseTags` holding `service`.
-- `aws:WebhookListener`: a `webhooks` not given at all (give `[]` for a listener with no webhook);
+- `aws:WebhookListener`: a `logGroupName` over 256 characters, which each alarm's description
+  names; a `webhooks` not given at all (give `[]` for a listener with no webhook);
   a webhook's input missing while `webhooks` lists it (a blank `reviewerAppId` or `mentionTrigger`
   counts as missing) or given while it does not, each input checked before the list; then a
   `webhooks` other than `[]` or exactly `["github", "slack"]`, then a `senderMessagesPerMinute`
@@ -4945,12 +4965,17 @@ It publishes to:
   opens that bucket as it finds it); neither writes fewer copies than it found. A grant without
   it ends that raise at once with the server's refusal,
   `raise KV_<bucket>: ENVOY_NATS_REPLICAS=<n>: bus: NATS denied the publish to "$JS.API.STREAM.UPDATE.KV_<bucket>": ...`:
-  a start stops on it, and the keeper logs it once at WARN,
-  `envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff`,
-  and asks about that bucket again once every ten minutes rather than every pass, as it does for
-  a grant without the bucket's info. A listener whose grant
-  lacks `legion_agents`, one whose image is newer than the release that applied its grant, serves
-  everything else and answers 503 on the registry routes (`/v1/legion/agents`) while it retries
+  a start stops on it. The keeper, startup wait, self-health monitor and known-session store
+  share one ten-minute no-grant backoff (`bus.CopiedBucketNoGrantBackoff`) for refused bucket reads;
+  the keeper also waits ten minutes after a refused update.
+  When the keeper starts a refusal episode it logs one WARN,
+  `envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff`.
+  If another caller on the same client already recorded a refusal of that read, the keeper waits
+  without a second WARN.
+  For every copied or kept bucket, the connection logs `envoy nats async error` once at WARN
+  per bucket and request kind until the server answers a request of that kind for that bucket.
+  A listener with a grant that lacks `legion_agents` serves everything else and answers 503 on
+  the registry routes (`/v1/legion/agents`) while it retries
   the open in the background (1 s doubling to 1 min, and at once after each NATS reconnect), so
   the routes serve once the grant reaches it, by a reload or a reconnect, without a restart.
   A listener whose grant lacks `envoy_known_sessions` logs one WARN naming that bucket and serves
@@ -4959,13 +4984,11 @@ It publishes to:
   included, with a warning that says so (one more WARN line a minute at most), refuses every
   claim's handover of a replaced session's messages with a warning, and names no successor on
   `GET /v1/sessions/{session_id}/successors`.
-  That WARN is the store's own line, not the whole log a missing grant leaves: the server refuses
-  each open attempt's publish to `$JS.API.STREAM.INFO.KV_envoy_known_sessions`, which the
-  connection reports as one `envoy nats async error` at ERROR per attempt (`options`' async error
-  callback, `internal/bus/connect.go`), and the keeper's ask about the bucket, once every ten
-  minutes, adds one more, with the keeper's own WARN logged once.
-  It retries the open in the background (1 s doubling to 5 min, and at once after each NATS
-  reconnect), so it takes the grant without a restart;
+  The WARN naming `envoy_known_sessions` at startup is the store's own line.
+  A reconnect does not end a refused bucket read's ten-minute backoff.
+  A reconnect still moves an open watcher or wakes the retry for a missing bucket at once.
+  Under a working grant, the store retries a missing bucket or an unanswered open in the
+  background, starting at 1 s and doubling to 5 min;
 - for the bucket `envoy_listener` (for a machine's delivery lease, the hand-back marks of its
   stopping pods and its delivery ledger), the nine subjects that the calls of a listener that
   opens the bucket send, and no wider one (`natsgrant.ListenerState`, whose doc names the function

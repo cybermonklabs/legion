@@ -39,7 +39,7 @@ import {
 } from "../theme/shell-classes";
 import { ColumnFilter } from "./ColumnFilter";
 import { CONTROL, type ControlSize } from "./control-names";
-import { ARM_ON_PRESS, landNearest, useFocusPlace } from "./focus-place";
+import { ARM_ON_PRESS, focusableIn, inSightNow, landNearest, useFocusPlace } from "./focus-place";
 import { Pager, type PagerOptions } from "./Pager";
 import { TruncatedText } from "./TruncatedText";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
@@ -57,10 +57,11 @@ const NONE_UNLOADED: readonly string[] = [];
 /** The attribute that marks an element as a container of its own for a component's focus
  *  hand-off (`useFocusPlace`) where the caller's row attribute names no row: a group's heading
  *  line (`DataTableGroupRow`), and each notice the project List draws above its table
- *  (`IssuesTable`). A control a commit takes out of one that stays hands the focus on inside it;
- *  one that goes walks the focus back over the main content from where it stood
- *  (`walkBackInRegion`). Only those hand-offs read it: the row keys and `ViewportAnchor` walk the
- *  caller's row attribute, and the selection selects leaf rows alone, so none of them takes a
+ *  (`IssuesTable`). A control a commit takes out of one that stays hands the focus on inside it.
+ *  A heading line that goes hands the focus to the heading line now at its place
+ *  (`headingAtPlace`); a notice that goes walks the focus back over the main content from where it
+ *  stood (`walkBackInRegion`). Only those hand-offs read it: the row keys and `ViewportAnchor` walk
+ *  the caller's row attribute, and the selection selects leaf rows alone, so none of them takes a
  *  heading line for a row. */
 export const HAND_OFF_CONTAINER_ATTRIBUTE = "data-hand-off-container";
 
@@ -611,6 +612,41 @@ function TableHeaderCell<TData>({
   );
 }
 
+/** The control a group's heading line that left the table under the reader's press hands the
+ *  focus to (`DataTable`), `index` being the lost control's place among that line's controls
+ *  (`useFocusPlace`'s `fallback`). Among the heading lines `body` draws now, the one at the lost
+ *  line's place - the first whose `data-index` is at or after the lost line's, which stays on its
+ *  detached element - else the nearest before it, then each one before that: the control at that
+ *  place in its own line (the next heading's Epic actions for a lost Epic actions), else the
+ *  nearest before that place there. Only a control the reader can see now (`inSightNow`) is named;
+ *  where none is, this names none, and the table's own stop takes the focus (`DataTable`). After
+ *  an epic merge moves the source's issues under the target's heading line, the read that
+ *  removes the source's line moves the target's line into its place. */
+function headingAtPlace(
+  body: HTMLTableSectionElement | null,
+  lost: Element,
+  index: number
+): HTMLElement | null {
+  if (body === null || !body.isConnected) return null;
+  const place = Number(lost.getAttribute("data-index"));
+  const lines = [...body.children].filter((line) =>
+    line.hasAttribute(HAND_OFF_CONTAINER_ATTRIBUTE)
+  );
+  const after = lines.findIndex((line) => Number(line.getAttribute("data-index")) >= place);
+  const at = after === -1 ? lines.length : after;
+  // The line at the place, then each line before it, nearest first. One read of each box's style
+  // for them all (`inSightNow`).
+  const clips = new Map<Element, boolean>();
+  for (const line of lines.slice(0, at + 1).reverse()) {
+    const controls = focusableIn(line);
+    for (let spot = Math.min(index, controls.length - 1); spot >= 0; spot -= 1) {
+      const control = controls[spot];
+      if (control !== undefined && inSightNow(control, clips)) return control;
+    }
+  }
+  return null;
+}
+
 /**
  * The table `useDataTable` describes: its scroll box, with the headers that sort, filter,
  * resize and reorder the columns, the virtual rows the caller draws, and, where the caller
@@ -622,9 +658,13 @@ function TableHeaderCell<TData>({
  * which takes the focus as the row keys' `focusRow` gives it, each only while the reader can see
  * it, else to the main content's own stop with no scroll (`useFocusPlace`). A group's heading line
  * is a row to this hand-off too (`HAND_OFF_CONTAINER`), though the row keys never stop on it and it
- * takes no focus itself. A row or a heading that leaves altogether under the reader's own press -
- * an epic's heading once a merge has moved its last issue out - walks the focus back from where
- * it stood in the main content (`walkBackInRegion`).
+ * takes no focus itself. A row that leaves altogether under the reader's own press walks the focus
+ * back from where it stood in the main content (`walkBackInRegion`). A heading line that leaves so,
+ * as an epic's heading does once a merge has moved its last issue out, hands the focus to the
+ * heading line now at its place among the table's heading lines, at the lost control's place in
+ * that line, else to the heading line before it, each only while the reader can see it, else to the
+ * table's own stop with no scroll (`headingAtPlace`): a heading line is a row of the table's own
+ * kind, so the one at its place is at its place, as a row at a row's place is.
  * A focused row the box scrolls out of its drawn window is no case of a hand-off: it goes with
  * the focus, which is left on the page rather than pulling the box back to where the row was.
  *
@@ -656,11 +696,22 @@ export function DataTable<Row>({
   trailingWidth = 0,
 }: DataTableProps<Row>): ReactNode {
   const { displayRows, layout, names, table, virtualizer } = model;
+  const body = useRef<HTMLTableSectionElement>(null);
   // A focus is counted in the row around it, or in the group's heading line around it, which the
-  // caller's row attribute never names (`HAND_OFF_CONTAINER`).
+  // caller's row attribute never names (`HAND_OFF_CONTAINER`). A heading line that has left the
+  // table names the heading line now at its place, and the table's own stop past it.
   const noteFocus = useFocusPlace(
     (element) => element.closest(`[${names.rowAttribute}], [${HAND_OFF_CONTAINER_ATTRIBUTE}]`),
-    (row) => (row.isConnected && row instanceof HTMLElement ? row : null)
+    (row, index) => {
+      if (row.isConnected) return row instanceof HTMLElement ? row : null;
+      return row.hasAttribute(HAND_OFF_CONTAINER_ATTRIBUTE)
+        ? headingAtPlace(body.current, row, index)
+        : null;
+    },
+    (row) =>
+      !row.isConnected && row.hasAttribute(HAND_OFF_CONTAINER_ATTRIBUTE)
+        ? (body.current?.closest("table") ?? null)
+        : null
   );
   const [dragColumn, setDragColumn] = useState<string>();
   // The order a drop rewrites, read once rather than per header cell.
@@ -681,7 +732,6 @@ export function DataTable<Row>({
   // the page before began repeated at its top and a heading whose rows all fall on the next page
   // left off.
   const headerGroups = table.getHeaderGroups();
-  const body = useRef<HTMLTableSectionElement>(null);
   // Each drawn line's place among those rows, 1-based with the header's first. The caller draws
   // every line's `<tr>`, so the place is written onto it here after each commit, from the
   // `data-index` every line carries: its index in `displayRows`.
@@ -885,7 +935,9 @@ export interface DataTableGroupRowProps {
  * One group's heading: the line that spans the table's columns, with the toggle that opens and
  * closes the group, the caller's heading beside the chevron and the caller's slot beside that.
  * It stays at the box's left edge while the columns scroll under it. The line carries
- * `HAND_OFF_CONTAINER`, so the table's hand-off counts it as a row, and no caller's row attribute.
+ * `HAND_OFF_CONTAINER`, so the table's hand-off counts it as a row, and no caller's row attribute,
+ * and `data-index`, which its element keeps once it has left the table: a focus it took away with
+ * it goes to the heading line now at that place (`headingAtPlace`).
  */
 export function DataTableGroupRow({
   columns,

@@ -24,9 +24,9 @@ import (
 // deletes and recreates the interest bucket. Closing the connection ends the role watcher too,
 // but the test deletes the role bucket, so every check skips the role cache. /healthz answers 503
 // naming the interest KV watcher, and a rewatch brings it back. The copy then takes an interest
-// written to its bucket. At e788050f6f the registry was one cache reading both buckets and skipped
-// that cache while the role bucket was missing: /healthz answered 200 degraded over the dead
-// watcher, and no rewatch reached it, so after a reconnect the interest copy stopped following.
+// written to its bucket. A registry that reads both buckets as one cache skips that cache while
+// the role bucket is missing: /healthz answers 200 degraded despite the dead watcher, no rewatch
+// reaches it, and after a reconnect the interest copy stops following.
 func TestAMissingRoleBucketLeavesTheInterestWatcherInEveryCheck(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)

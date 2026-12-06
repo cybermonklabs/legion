@@ -26,24 +26,26 @@ on:
         type: string
         required: true
 
-# The `test` script of packages/dispatch/package.json is three `bun run`s joined by ` && `, and
-# these are their arguments, one text for both jobs: dispatch-ui runs the second,
-# dispatch-ui-harness the first and the third, each step from its variable here. dispatch-ui's
-# "Test dispatch dashboard" builds the script from all three and refuses to run unless the
+# The `test` script of packages/dispatch/package.json is four `bun run`s joined by ` && `, and
+# these are their arguments, one text for both jobs: dispatch-ui runs the second and the third,
+# dispatch-ui-harness the first and the fourth, each step from its variable here. dispatch-ui's
+# "Test dispatch dashboard" builds the script from all four and refuses to run unless the
 # package's is the same text, so no step runs a command the script does not, and a command the
 # script gains fails there rather than running in neither job. Each value is split on spaces into
-# the `bun run`'s arguments.
+# the `bun run`'s arguments. The third runs web/src/app-sign-out.test.tsx alone under a guard of
+# its own, and the second runs the rest of web/src (the package's `"//"` note says why).
 env:
   DISPATCH_TEST_BUILD: build:contracts
-  DISPATCH_TEST_WEB: test:web web/src
+  DISPATCH_TEST_WEB: test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx
+  DISPATCH_TEST_SIGN_OUT: test:web --timeout 410000 web/src/app-sign-out.test.tsx
   DISPATCH_TEST_HARNESS: test:harness e2e/__tests__
 
 jobs:
   dispatch-ui:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    timeout-minutes: 17
     env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 17 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,29 +58,31 @@ jobs:
       - name: Test proof editor
         run: ../../.github/scripts/bun_test_run.py test bun run test
         working-directory: packages/proof-editor
-      # This step runs the second of packages/dispatch's `test` script's commands
-      # (DISPATCH_TEST_WEB), after it holds the script to the three this file's `env:` names, as
-      # that block says. It builds no contracts: the web lane reads @legion/contracts through the
-      # workspace's "bun" export condition, from its sources, and the harness lane's Playwright
-      # spawn is the one reader of the built dist/ (dispatch-ui-harness's "Build contracts for the
-      # suites that spawn Playwright").
+      # This step runs the second and the third of packages/dispatch's `test` script's commands
+      # (DISPATCH_TEST_WEB and DISPATCH_TEST_SIGN_OUT), after it holds the script to the four this
+      # file's `env:` names, as that block says. It builds no contracts: the web lane reads
+      # @legion/contracts through the workspace's "bun" export condition, from its sources, and the
+      # harness lane's Playwright spawn is the one reader of the built dist/ (dispatch-ui-harness's
+      # "Build contracts for the suites that spawn Playwright").
       #
-      # This step runs its lane in random order, which packages/dispatch/bunfig.toml sets. The lane
-      # prints its own ` --seed=<n>` in its summary. A red row that failed from the order is
+      # This step runs its lanes in random order, which packages/dispatch/bunfig.toml sets. Each
+      # lane prints its own ` --seed=<n>` in its summary. A red row that failed from the order is
       # reproduced with its file alone and that seed, as docs/testing.md ("A Dispatch unit test runs
       # in random order") says; it also says what a row that failed from the lane's load needs.
       - name: Test dispatch dashboard
         run: |
           read -ra build <<< "$DISPATCH_TEST_BUILD"
           read -ra web <<< "$DISPATCH_TEST_WEB"
+          read -ra sign_out <<< "$DISPATCH_TEST_SIGN_OUT"
           read -ra harness <<< "$DISPATCH_TEST_HARNESS"
-          want="bun run ${build[*]} && bun run ${web[*]} && bun run ${harness[*]}"
+          want="bun run ${build[*]} && bun run ${web[*]} && bun run ${sign_out[*]} && bun run ${harness[*]}"
           got=$(jq -r .scripts.test package.json)
           if [ "$got" != "$want" ]; then
-            echo "::error::packages/dispatch/package.json's test script is '$got', and the two jobs of .github/workflows/ci-job-dispatch-ui.yaml run '$want' between them: write that file's DISPATCH_TEST_BUILD, DISPATCH_TEST_WEB and DISPATCH_TEST_HARNESS from the script again" >&2
+            echo "::error::packages/dispatch/package.json's test script is '$got', and the two jobs of .github/workflows/ci-job-dispatch-ui.yaml run '$want' between them: write that file's DISPATCH_TEST_BUILD, DISPATCH_TEST_WEB, DISPATCH_TEST_SIGN_OUT and DISPATCH_TEST_HARNESS from the script again" >&2
             exit 1
           fi
           ../../.github/scripts/bun_test_run.py web bun run "${web[@]}"
+          ../../.github/scripts/bun_test_run.py web-sign-out bun run "${sign_out[@]}"
         working-directory: packages/dispatch
       # The build writes dist/THIRD_PARTY_NOTICES.txt, failing on a bundled package whose license
       # cannot be determined; the listing shows the build shipped it. The two flags are for the
@@ -196,10 +200,10 @@ jobs:
       # The stack contract that harness-stacks.test.ts guards is also covered end to end by every
       # multi-worker run of the browser suite itself.
       #
-      # This step runs the third command of packages/dispatch's `test` script (DISPATCH_TEST_HARNESS),
+      # This step runs the fourth command of packages/dispatch's `test` script (DISPATCH_TEST_HARNESS),
       # which dispatch-ui's "Test dispatch dashboard" holds the script to; the step "Build contracts
       # for the suites that spawn Playwright" above ran its first. It runs its lane in random order,
-      # as that step's lane does, and prints its own seed.
+      # as that step's lanes do, and prints its own seed.
       - name: Test dispatch harness
         run: |
           read -ra harness <<< "$DISPATCH_TEST_HARNESS"

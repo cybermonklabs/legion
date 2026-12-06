@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // stalledLimits is the shared rate-limit ledger (Limits) on a database connection that stopped
@@ -108,8 +109,7 @@ func TestARateLimitReadThatNeverAnswersEndsAtItsBoundAndTheCallIsSent(t *testing
 
 				// Not a blocking receive: a read that never ends must fail the row with this
 				// message, not with the bubble's deadlock report.
-				time.Sleep(LimitRecordTimeout - time.Nanosecond)
-				synctest.Wait()
+				testwait.Idle(t, LimitRecordTimeout-time.Nanosecond, "a timer of the client's own that ended the rate-limit read before its LimitRecordTimeout bound would fire inside this span, which stops a nanosecond short of that bound")
 				select {
 				case err := <-done:
 					t.Fatalf("the call had already ended %s after it began, short of the read's %s bound: %v", time.Since(began), LimitRecordTimeout, err)
@@ -118,8 +118,7 @@ func TestARateLimitReadThatNeverAnswersEndsAtItsBoundAndTheCallIsSent(t *testing
 				if got := fake.count(row.served); got != 0 {
 					t.Fatalf("GitHub was sent %q %d times while the rate-limit read stalled, want none", row.served, got)
 				}
-				time.Sleep(time.Nanosecond)
-				synctest.Wait()
+				synctest.Sleep(time.Nanosecond)
 				select {
 				case err := <-done:
 					if err != nil {
@@ -209,15 +208,13 @@ func TestASharedFetchThatNeverAnswersEndsAtItsOwnDeadline(t *testing.T) {
 
 				// Not a blocking receive: a fetch that never ends must fail the row with this
 				// message, not with the bubble's deadlock report.
-				time.Sleep(row.want - early - time.Nanosecond)
-				synctest.Wait()
+				testwait.Idle(t, row.want-early-time.Nanosecond, "a timer of the client's own that ended the shared fetch before its own deadline would fire inside this span, which stops a nanosecond short of that deadline")
 				select {
 				case err := <-first:
 					t.Fatalf("the stalled shared fetch had already ended %s after it began, short of its %s deadline: %v", time.Since(began), row.want, err)
 				default:
 				}
-				time.Sleep(time.Nanosecond)
-				synctest.Wait()
+				synctest.Sleep(time.Nanosecond)
 				select {
 				case err := <-first:
 					if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "ran past its own deadline") {

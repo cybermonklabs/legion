@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The store keeps the outbox's kinds as the rows of a table, `outbox_kinds`, which a foreign key
+  from `outbox.kind` refers to, in place of the check `outbox_kind_check`. Store migration
+  `20261203030347_outbox_kinds` creates the table with the forty-one kinds the check admitted,
+  drops the check and adds the key, and keeps every pending row. A row of a kind the table does
+  not hold is refused with SQLSTATE 23503, where the check refused it with 23514. A later
+  migration that adds a kind inserts its one row and rewrites no list, so two migrations that
+  each add a kind no longer conflict. Its way back, in its header and in
+  `docs/rollbacks/20261203030347_outbox_kinds.md`, writes the check again from the table's rows,
+  and a rollback past an older migration whose way back writes the check runs it first.
+time: 2026-12-02T15:55:00Z
+custom:
+    Issue: outbox-kinds

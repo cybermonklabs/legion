@@ -905,9 +905,9 @@ func holdsUndeliveredEntryTask(c supervise.Claim, f pods.IdleClaim, at phase.Pha
 // run and phase that no turn has confirmed, whatever it owes and whatever entry it serves; a news
 // task that is confirmed, or that is of another run or another phase, gets none." The
 // daemon sends such news to a claim level with its row's entry whatever that claim completed, such
-// as a reviewer whose approval stands while GitHub holds the merge (newsClaimTakes). A send that
-// fails before any turn leaves it waiting for the claim to come back, and neither the news
-// reconcile, which passes over a claim that holds an untaken task (holdsUntakenTask), nor
+// as a reviewer whose approval stands while GitHub holds the merge (record.NewsClaimTakes). A send
+// that fails before any turn leaves it waiting for the claim to come back, and neither the news
+// reconcile, which passes over a claim that holds an untaken task (record.HoldsUntakenTask), nor
 // admission's repair, nor the silence sweep sends it again, so for a claim level with its row's
 // entry the backstop is the one wake that delivers it. For a claim behind its entry, admission's
 // owed-entry repair also sends that entry's task in the news task's place, which wakes the pod

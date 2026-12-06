@@ -242,7 +242,6 @@ begin() { echo "== $1"; }
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$root/scripts/e2e/lib/omp-home.sh"
 
-# ---- the selection ------------------------------------------------------------------------------
 selected=()
 if [ -z "$wanted" ]; then
   for row in "${checks[@]}"; do selected+=("${row%% *}"); done
@@ -532,7 +531,6 @@ claim_pane_pid() {
   incarnation_pid "$inc"
 }
 
-# daemon_said PATTERN counts the daemon's log lines matching PATTERN.
 daemon_said() {
   local count
   count=$(grep -c -- "$1" "$evidence/logs/daemon.log" 2>/dev/null) || count=0

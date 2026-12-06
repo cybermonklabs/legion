@@ -2,10 +2,10 @@ import { type ReactNode, useRef, useState } from "react";
 
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { backdrop50, borderDefault, card, textMutedOnSurface } from "../../theme/shell-classes";
-import type { InboxRoute } from "../refs/page-routes";
 import { DIALOG_SCOPE } from "../shell/keymap";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { Inbox } from "./Inbox";
+import type { InboxRoute } from "./inbox-route";
 
 /**
  * The Inbox as a peek over whatever page is open (LEGION-547): the same list, cards and actions

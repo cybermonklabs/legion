@@ -19,7 +19,7 @@ func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 // refillrig's commands that create or recreate a bucket a listener copies act only on a server a
 // fixture provisioned (bustest.Provision's ENVOY_TEST_FIXTURE marker): on any other they refuse
 // and change nothing. The control is the same commands on the same server once a fixture has
-// provisioned it, which act. At 7b262c2e0a both acted on any server.
+// provisioned it, which act. Commands that act on any server fail this test.
 func TestRefillrigCreatesOrRecreatesOnlyOnAFixturesServer(t *testing.T) {
 	uri := testnats.URL(t)
 	conn := testnats.Connect(t, uri)

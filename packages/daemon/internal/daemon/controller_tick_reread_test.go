@@ -134,7 +134,7 @@ func TestThePeriodicTurnWakesTheControllerWhenTheDispatchReadFails(t *testing.T)
 	}
 }
 
-// The fan-out is bounded on both sides: up to blockerReadFanout distinct blocker keys are read
+// The fan-out is bounded on both sides: up to blockers.ReadFanout distinct blocker keys are read
 // one at a time, and above it the project is listed once instead — one request rather than the
 // twenty-six single reads the waiting set would otherwise ask for.
 func TestThePeriodicTurnListsTheProjectOnceAboveTheSingleReadBound(t *testing.T) {
@@ -143,22 +143,22 @@ func TestThePeriodicTurnListsTheProjectOnceAboveTheSingleReadBound(t *testing.T)
 		pool := isolatedOutboxPool(t)
 		client := &tickDispatch{}
 		w := tickRuntime(t, pool, client)
-		seedBlockedRoots(t, pool, blockerReadFanout)
+		seedBlockedRoots(t, pool, blockers.ReadFanout)
 
 		w.applyControllerTick(context.Background(), time.Now())
 
-		if asked, listings := client.asked(), client.listings(); len(asked) != blockerReadFanout || listings != 0 {
-			t.Fatalf("the turn made %d single reads and %d listings, want %d and none", len(asked), listings, blockerReadFanout)
+		if asked, listings := client.asked(), client.listings(); len(asked) != blockers.ReadFanout || listings != 0 {
+			t.Fatalf("the turn made %d single reads and %d listings, want %d and none", len(asked), listings, blockers.ReadFanout)
 		}
 	})
 	t.Run("above the bound, one listing", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		client := &tickDispatch{}
-		for i := 1; i <= blockerReadFanout+1; i++ {
+		for i := 1; i <= blockers.ReadFanout+1; i++ {
 			client.summaries = append(client.summaries, dispatch.IssueSummary{Key: ownBlocker(i), Status: "done", LastSeq: 7})
 		}
 		w := tickRuntime(t, pool, client)
-		seedBlockedRoots(t, pool, blockerReadFanout+1)
+		seedBlockedRoots(t, pool, blockers.ReadFanout+1)
 
 		w.applyControllerTick(context.Background(), time.Now())
 
@@ -166,7 +166,7 @@ func TestThePeriodicTurnListsTheProjectOnceAboveTheSingleReadBound(t *testing.T)
 			t.Fatalf("the turn made %d single reads and %d listings, want none and one", len(asked), listings)
 		}
 		mirrored := tickMirrored(t, pool)
-		for i := 1; i <= blockerReadFanout+1; i++ {
+		for i := 1; i <= blockers.ReadFanout+1; i++ {
 			key := ownBlocker(i)
 			if row := mirrored[key]; row.Status != "done" || row.Seq != 7 {
 				t.Fatalf("the mirror holds %s at %q seq %d, want the listing's own reading (done, 7)", key, row.Status, row.Seq)
@@ -198,11 +198,11 @@ func TestThePeriodicTurnsReReadMirrorsTheClaim(t *testing.T) {
 	t.Run("the listing", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		client := &tickDispatch{}
-		for i := 1; i <= blockerReadFanout+1; i++ {
+		for i := 1; i <= blockers.ReadFanout+1; i++ {
 			client.summaries = append(client.summaries, dispatch.IssueSummary{Key: ownBlocker(i), Status: "in_progress", LastSeq: 7, ClaimedBy: "user:alice"})
 		}
 		w := tickRuntime(t, pool, client)
-		seedBlockedRoots(t, pool, blockerReadFanout+1)
+		seedBlockedRoots(t, pool, blockers.ReadFanout+1)
 
 		w.applyControllerTick(context.Background(), time.Now())
 
@@ -250,6 +250,30 @@ func (d *tickDispatch) ListIssues(context.Context, string, []string) ([]dispatch
 	return d.summaries, nil
 }
 
+// ListChildren answers the children of parent among the summaries, as Dispatch's list of an
+// issue's children in every project would: the turn's list of a parent's children
+// (workflowRuntime.readObserved), counted by no listing.
+func (d *tickDispatch) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.err != nil {
+		return nil, d.err
+	}
+	return childrenIn(d.summaries, parent), nil
+}
+
+// childrenIn is the summaries whose Dispatch parent is parent, in their order: what a fake that
+// holds a listing answers for Dispatch's list of an issue's children.
+func childrenIn(summaries []dispatch.IssueSummary, parent string) []dispatch.IssueSummary {
+	var children []dispatch.IssueSummary
+	for _, summary := range summaries {
+		if summary.Parent != nil && *summary.Parent == parent {
+			children = append(children, summary)
+		}
+	}
+	return children
+}
+
 // asked is the keys the turn read one at a time, in the order it asked for them.
 func (d *tickDispatch) asked() []string {
 	d.mu.Lock()
@@ -276,6 +300,9 @@ func (d *tickDispatch) serve(issue dispatch.Issue) {
 
 func (d *tickDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
+}
+func (d *tickDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
 }
 func (d *tickDispatch) PostMessage(context.Context, string, string) error { return nil }
 func (d *tickDispatch) HandOver(context.Context, dispatch.Issue, string) error {
@@ -320,19 +347,26 @@ func tickRecords() record.Store {
 	return projectRecords{Store: record.NewStore(), project: "CAPTURE"}
 }
 
-// tickRuntime is a runtime whose turn reads client, with the production handler chain — the
-// mirror first, then the two handlers that judge from its rows — and one admission slot.
+// tickRuntime is a runtime of project CAPTURE whose turn reads client, with the production
+// handler chain — the mirror first, then the two handlers that judge from its rows — and one
+// admission slot.
 func tickRuntime(t *testing.T, pool *store.Pool, client dispatch.Client) *workflowRuntime {
 	t.Helper()
+	return tickRuntimeIn(t, pool, client, "CAPTURE")
+}
+
+// tickRuntimeIn is tickRuntime for the daemon of project.
+func tickRuntimeIn(t *testing.T, pool *store.Pool, client dispatch.Client, project string) *workflowRuntime {
+	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	records := tickRecords()
-	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
-	admission := admit.New(records, engine, 1, "CAPTURE", log)
+	records := record.Store(projectRecords{Store: record.NewStore(), project: project})
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	admission := admit.New(records, engine, 1, project, log)
 	return &workflowRuntime{
 		pool: pool, records: records, admission: admission,
-		handlers:        []intake.Handler{blockers.NewMirror(records, "CAPTURE"), engine, admission},
+		handlers:        []intake.Handler{blockers.NewMirror(records, project), engine, admission},
 		dispatch:        client,
-		dispatchProject: "CAPTURE", bootID: "test-boot", log: log,
+		dispatchProject: project, bootID: "test-boot", log: log,
 	}
 }
 

@@ -24,9 +24,10 @@ import (
 // ERROR, which pages, and fail no tick (missingBuckets.err). A registration's admission and
 // write both answer session.ErrKnownSessionsUnavailable. An interest change's write answers nil
 // and writes nothing, and nothing creates the bucket. The control is the same two ticks over the
-// session bucket deleted instead: missingBucketLine at ERROR at each tick, and a failed tick. At
-// b20f45e30a the known-session bucket's ticks logged the ERROR and failed too, and the store's
-// write answered bus.ErrBucketMissing, which refused the registration with a 503.
+// session bucket deleted instead: missingBucketLine at ERROR at each tick, and a failed tick.
+// The known-session row fails if the listener treats its bucket the same way, or if the store
+// returns bus.ErrBucketMissing instead of ErrKnownSessionsUnavailable, which would make the
+// registration route return 503.
 func TestAKnownSessionBucketLostUnderARunningListenerIsNamedOnceAndFailsNoTick(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

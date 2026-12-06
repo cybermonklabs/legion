@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -72,7 +74,7 @@ func TestAnOlderBuildServesOverANewerStoreSchema(t *testing.T) {
 
 	newerProcess := startDispatchProcessWith(t, databaseURL, dispatchOptions{
 		SigningKey: olderBuildSigningKey,
-		Binary:     buildAtNewerVersion(t, newer),
+		Binary:     buildAtNewerVersion(t),
 	})
 	newerProcess.waitHealthy(t)
 	if served := newerProcess.servedSchema(t); served.Version != newer || !servedType(served, "newer") {
@@ -118,26 +120,62 @@ func migrateStoreToANewerVersion(t *testing.T, ctx context.Context, pool *store.
 	}
 }
 
-// buildAtNewerVersion builds this tree's envoy-dispatch with its embedded blocks.json raised to
-// newer and declaring the typed block newer at that version, as the release that introduces it
+// buildAtNewerVersion builds this tree's envoy-dispatch with an embedded blocks.json one schema
+// version ahead and declaring the typed block newer at that version, as the release introducing it
 // would ship it. The change is a Go overlay of the one file, so the tree itself is not touched.
-func buildAtNewerVersion(t *testing.T, newer int) string {
+func buildAtNewerVersion(t *testing.T) string {
 	t.Helper()
+	command, err := newerBuildCommand()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cmdtest.BuildCommand(t, command)
+}
+
+// newerBuildOverlay holds the one overlay, and the build command that reads it, that TestMain's
+// early build (startDispatchEarlyBuilds) and buildAtNewerVersion share, so both name the same
+// cmdtest build. Its directory lives until TestMain removes it after the tests and every early
+// build have ended, as long as any build that reads the overlay.
+var newerBuildOverlay struct {
+	once    sync.Once
+	dir     string
+	command cmdtest.Command
+	err     error
+}
+
+// newerBuildCommand writes the overlay for the next schema version once per test process and
+// returns the command that builds envoy-dispatch with it.
+func newerBuildCommand() (cmdtest.Command, error) {
+	newerBuildOverlay.once.Do(func() {
+		newerBuildOverlay.dir, newerBuildOverlay.err = os.MkdirTemp("", "dispatch-newer-overlay-")
+		if newerBuildOverlay.err != nil {
+			newerBuildOverlay.err = fmt.Errorf("make the overlay directory: %w", newerBuildOverlay.err)
+			return
+		}
+		newer := pmdoc.BuiltSchemaVersion() + 1
+		newerBuildOverlay.command, newerBuildOverlay.err = writeNewerBuildCommand(newerBuildOverlay.dir, newer)
+	})
+	return newerBuildOverlay.command, newerBuildOverlay.err
+}
+
+// writeNewerBuildCommand writes the replacement manifest and Go overlay into dir.
+func writeNewerBuildCommand(dir string, newer int) (cmdtest.Command, error) {
+	var empty cmdtest.Command
 	source, err := filepath.Abs(blockSchemaFile)
 	if err != nil {
-		t.Fatalf("resolve %s: %v", blockSchemaFile, err)
+		return empty, fmt.Errorf("resolve %s: %w", blockSchemaFile, err)
 	}
 	body, err := os.ReadFile(source)
 	if err != nil {
-		t.Fatalf("read %s: %v", blockSchemaFile, err)
+		return empty, fmt.Errorf("read %s: %w", blockSchemaFile, err)
 	}
 	var manifest map[string]any
 	if err := json.Unmarshal(body, &manifest); err != nil {
-		t.Fatalf("decode %s: %v", blockSchemaFile, err)
+		return empty, fmt.Errorf("decode %s: %w", blockSchemaFile, err)
 	}
 	types, ok := manifest["types"].([]any)
 	if !ok {
-		t.Fatalf("%s declares no types array", blockSchemaFile)
+		return empty, fmt.Errorf("%s declares no types array", blockSchemaFile)
 	}
 	manifest["version"] = newer
 	manifest["types"] = append(types, map[string]any{
@@ -146,22 +184,21 @@ func buildAtNewerVersion(t *testing.T, newer int) string {
 	})
 	raised, err := json.Marshal(manifest)
 	if err != nil {
-		t.Fatalf("encode the raised manifest: %v", err)
+		return empty, fmt.Errorf("encode the raised manifest: %w", err)
 	}
-	dir := t.TempDir()
 	replacement := filepath.Join(dir, "blocks.json")
 	if err := os.WriteFile(replacement, raised, 0o600); err != nil {
-		t.Fatalf("write the raised manifest: %v", err)
+		return empty, fmt.Errorf("write the raised manifest: %w", err)
 	}
 	overlay, err := json.Marshal(map[string]map[string]string{"Replace": {source: replacement}})
 	if err != nil {
-		t.Fatalf("encode the overlay: %v", err)
+		return empty, fmt.Errorf("encode the overlay: %w", err)
 	}
 	overlayFile := filepath.Join(dir, "overlay.json")
 	if err := os.WriteFile(overlayFile, overlay, 0o600); err != nil {
-		t.Fatalf("write the overlay: %v", err)
+		return empty, fmt.Errorf("write the overlay: %w", err)
 	}
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-newer", Flags: []string{"-overlay", overlayFile}})
+	return cmdtest.Command{Name: "envoy-dispatch-newer", Flags: []string{"-overlay", overlayFile}}, nil
 }
 
 // createSpecThrough creates an issue of the project OLDR whose spec is markdown, through p, and

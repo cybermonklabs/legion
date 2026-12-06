@@ -405,8 +405,9 @@ function ArtifactRow({
           />
         ) : null}
         <div className="min-w-0 flex-1">
-          {/* `max-w-full`: below 1280 px the link is inline-flex rather than `block`, and an
-              inline-flex box is as wide as its whole name unless something caps it. */}
+          {/* `max-w-full`: below 1280 px, where a pointer of the device is coarse, the link
+              is inline-flex rather than `block`. An inline-flex box is as wide as its whole
+              name unless something caps it. */}
           <Link
             className={`block max-w-full truncate font-medium underline ${linkText} ${linkHoverText}`}
             to={buildIssuePath({ key: issueKey, kind: "artifact", slug: artifact.slug })}

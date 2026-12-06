@@ -65,6 +65,7 @@ const (
 // low for a hub that does not count a refused connect; and the replica must be counted at least
 // redialsAtLeast times, so it cannot pass with a replica that stopped dialling.
 func TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive(t *testing.T) {
+	// Not parallel: withLiveness writes livenessBound, livenessTick, package variables a replica reads
 	withLiveness(t, 20*time.Millisecond, 500*time.Millisecond)
 	keys := testnats.NewCalloutKeys(t)
 	_, other := testnats.User(t)
@@ -104,6 +105,7 @@ func TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive(t *testing.T) {
 // practice), where a replica that kept its place in the backoff waits about 1 s or more before it
 // even dials, so the bound stays clear of both.
 func TestAReplicaRedialsAtOnceWhenItsAdmittedConnectionDrops(t *testing.T) {
+	// Not parallel: it requires the replica back within 500 ms of wall-clock time after its link is restored, which parallel load breaks
 	keys := testnats.NewCalloutKeys(t)
 	_, other := testnats.User(t)
 	server, url := testnats.StartNkeyAuthorizedServer(t, other)

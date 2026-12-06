@@ -167,7 +167,6 @@ def main() -> int:
     args = parser.parse_args()
     if args.offline and not args.store or not args.offline and not args.run:
         parser.error("give a run id, or --store DIR with --offline")
-    # Without --store, the artifacts are kept for this read alone.
     tmp = None if args.store else tempfile.TemporaryDirectory()
     store = Path(args.store or tmp.name)
     store.mkdir(parents=True, exist_ok=True)

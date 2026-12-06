@@ -1,6 +1,6 @@
 # The operations of your tree's work
 
-Read this on a `provider-errors` wake, when an agent of your tree needs an action or another role writes you a clear defect, and before you re-run a CI run of your tree, enqueue a pull request of your tree that no merger merges, or make a GitHub write your `gh` cannot make. The re-run, the enqueue and the write are yours: ask no other session, the controller included, to make them. An action on an agent is the controller's alone.
+Read this on a `provider-errors` wake, when an agent of your tree needs an action or another role writes you a clear defect, before you re-run a CI run of your tree or enqueue a pull request of your tree that no merger merges, and when your `gh` refuses a GitHub write. The re-run, the enqueue and the write are yours: ask no other session, the controller included, to make them. An action on an agent is the controller's alone.
 
 ## An agent of your tree that needs an action
 
@@ -28,13 +28,12 @@ Carry it in this tree: in its own pull request from `main`, or in a child.
 Reply under its evidence comment with the issue that carries it.
 It changes the root spec only where it changes the Summary, a requirement, a check or the scope (`skill://legion-architect/references/design-gate.md`, "After approval").
 
-## The token the secrets broker lends
+## Your GitHub writes
 
-The implement App token the secrets broker lends as `LEGION_IMPLEMENT_APP` (`skill://agent-secrets`) takes three GitHub writes of your tree's work: a re-run of your tree's CI run, the enqueue, arming, dequeue or disarming of a pull request no merger merges, and a comment on a pull request your `gh` does not reach. Any other write your `gh` cannot make is a finding (`skill://legion-worker/references/findings.md`). Take it narrowed to the one repository, read `<owner>`'s token out of it as `agent-secrets --help` shows, and make the write with `curl -fsS`, never `gh`.
+Your own `gh` makes three GitHub writes of your tree's work: a re-run of your tree's CI run, the enqueue, arming, dequeue or disarming of a pull request no merger merges, and a comment on a pull request. Any other write your `gh` cannot make is a finding (`skill://legion-worker/references/findings.md`).
 
-- Keep the call in single quotes, give `curl` the JSON body as the inner shell's first argument (`--data-binary "$1"`), and give it the header on standard input, so the token is in no command's arguments. Never print the token.
-- Name in `--reason` the write, why you make it, and your issue's key.
-- Exit 77 with no `agent-secrets:` grant line is a denial, and exit 22 is GitHub's refusal, whose status curl prints. A denial and a 4xx are final: ask no other session to make the write. After a 5xx, make it once more at a later wake. Name a denial, a 4xx or a second failure in your summary.
+- Where your `gh` refuses one of the three for a permission, the refusal is a missing grant of the auth shim, which gives your `gh` its credential: report it as a finding with the call and GitHub's answer, and make the write no other way.
+- Any other 4xx is final. After a 5xx, make the write once more at a later wake, and never otherwise. Name a refusal or a second failure in your summary.
 
 ## A pull request no merger merges
 
@@ -43,10 +42,10 @@ An issue's merger merges the pull request its issue records, and no other. Enque
 1. `gh pr view <n> -R <owner>/<repo> --json id,title,state,headRefName,headRefOid,autoMergeRequest`. `headRefOid` is `<head sha>`. A `state` other than `OPEN` ends the procedure. A non-null `autoMergeRequest` was armed at a head you did not read: turn it off (step 6), then begin again.
 2. `gh api --paginate repos/<owner>/<repo>/pulls/<n>/reviews`: the head is approved when an `APPROVED` review's Legion footer names `<head sha>`, or, with no footer, its `commit_id` does (`skill://legion-worker/references/merge-gate.md`). Else enqueue nothing.
 3. Read the base's rules (`gh api --paginate repos/<owner>/<repo>/rules/branches/<base>`) and `squash_merge_commit_message` (`gh api repos/<owner>/<repo>`). On a `merge_queue` base whose setting is `COMMIT_MESSAGES`, enqueue nothing and open a `dispatch ask` on your root: only a person changes the setting.
-4. On a merge-queue base, post `enqueuePullRequest(input:{pullRequestId, expectedHeadOid: <head sha>})` to `https://api.github.com/graphql` with the token. On any other base, post `enablePullRequestAutoMerge` at that head with `mergeMethod: SQUASH`, `commitHeadline: "<title> (#<n>)"` and an empty `commitBody`. `curl` exits 0 on a refusal too: an `errors` array is GitHub's refusal. A refusal for a repository setting or an App permission is a `dispatch ask` on your root.
+4. On a merge-queue base, post `enqueuePullRequest(input:{pullRequestId, expectedHeadOid: <head sha>})` with `gh api graphql`. On any other base, post `enablePullRequestAutoMerge` at that head with `mergeMethod: SQUASH`, `commitHeadline: "<title> (#<n>)"` and an empty `commitBody`. An `errors` array in the answer is GitHub's refusal. A refusal for a repository setting is a `dispatch ask` on your root; one for a permission is a missing grant of the auth shim, as above.
 5. Read the pull request again (`headRefOid`, `mergeQueueEntry`, `autoMergeRequest`), and again on each later wake while it is open.
 6. When the head moved after step 4, no review approved it: post `dequeuePullRequest` or `disablePullRequestAutoMerge` at once, then begin again at step 1.
 
 ## A re-run of your tree's CI run
 
-A run on the head of a pull request of your tree is yours to re-run. Use the rules and reads of `skill://legion-controller/references/operations.md#a-re-run-of-a-ci-run`, with the token as above, for your own tree's runs alone. The re-run call's exit 22 is GitHub's refusal, whose status curl prints. A 4xx, such as a run that cannot be re-run, is final. After a 5xx, re-run once more at a later wake, and never otherwise. Name a denial, a 4xx or a second failure in your summary.
+A run on the head of a pull request of your tree is yours to re-run. Use the rules and reads of `skill://legion-controller/references/operations.md#a-re-run-of-a-ci-run`, with your own `gh`, for your own tree's runs alone. A run that cannot be re-run is a 4xx.

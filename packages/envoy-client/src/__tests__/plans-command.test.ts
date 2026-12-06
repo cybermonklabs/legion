@@ -25,12 +25,12 @@ import { executeDispatchTool } from "../dispatch-execute";
 // rating, or with `--since` every finished issue closed since then, as Dispatch's
 // `GET /api/v1/projects/{key}/plans` answers them, one header line and one line per issue: its
 // plan, each rating its retros gave the plan with the reason, its time, its count of failed steps,
-// its step records counted on, off or unknown against their set model, and, where the records of
-// the issue's newest run name an experiment, `variant <experiment>/<variant>` at its end. The
-// Legion whole-daemon driver parses the line, so each case asserts it whole. The format cases
-// drive `executeDispatchTool` over the shared fake Dispatch (`test/fake-dispatch.ts`) as a fetch,
-// so each reads the text and the details a host is handed; the command-line cases drive the real
-// CLI against that fake on a loopback port, and read its exit code and output.
+// its step records counted on, off or unknown against their set model, its count of fixes, and,
+// where the records of the issue's newest run name an experiment, `variant <experiment>/<variant>`
+// at its end. The Legion whole-daemon driver parses the line, so each case asserts it whole. The
+// format cases drive `executeDispatchTool` over the shared fake Dispatch (`test/fake-dispatch.ts`)
+// as a fetch, so each reads the text and the details a host is handed; the command-line cases
+// drive the real CLI against that fake on a loopback port, and read its exit code and output.
 
 /** The Dispatch bearer each command-line case is handed. */
 const TOKEN = fixtureSecret("dsp");
@@ -56,7 +56,7 @@ function defaultPlan(issue: string, id: string): PlanRecord {
 }
 
 /** A finished issue Legion ran on its default plan, rated once: an hour and a half, one failed
- *  review. */
+ *  review, and two fixes of a failed CI check. */
 const ratedOnce: FinishedIssue = {
   issue: "INFRA-12",
   title: "Retry failed webhook deliveries",
@@ -75,9 +75,9 @@ const ratedOnce: FinishedIssue = {
   duration_seconds: 5400,
   failed_steps: 1,
   set_model_steps: { on: 0, off: 0, unknown: 0 },
+  fixes: 2,
   experiment: null,
   variant: null,
-  fixes: 0,
 };
 
 /** INFRA-11's plan: its owner's, in three tasks, each after the one before it. The first task is
@@ -109,9 +109,9 @@ const unrated: FinishedIssue = {
   duration_seconds: 3725,
   failed_steps: 0,
   set_model_steps: { on: 0, off: 0, unknown: 0 },
+  fixes: 0,
   experiment: null,
   variant: null,
-  fixes: 0,
 };
 
 /** Three retros, so three ratings, in the order the retros ran: neither by score (4, 2, 5) nor by
@@ -147,6 +147,7 @@ const ratedThrice: FinishedIssue = {
   ended_at: "2026-11-17T08:55:00Z",
   duration_seconds: 18480,
   failed_steps: 0,
+  fixes: 0,
 };
 
 /** A finished issue Legion never ran: no plan, no rating, no time. */
@@ -161,9 +162,9 @@ const neverRan: FinishedIssue = {
   duration_seconds: null,
   failed_steps: 0,
   set_model_steps: { on: 0, off: 0, unknown: 0 },
+  fixes: 0,
   experiment: null,
   variant: null,
-  fixes: 0,
 };
 
 /** A finished issue whose time Dispatch cannot count: a plan and a rating, a start and an end,
@@ -187,6 +188,7 @@ const uncountedTime: FinishedIssue = {
   ended_at: "2026-11-14T08:55:00Z",
   duration_seconds: null,
   failed_steps: 2,
+  fixes: 0,
 };
 
 /** A finished issue of a second project, ACME: its own key, plan, rating, time and count, so a
@@ -217,9 +219,9 @@ const otherProject: FinishedIssue = {
   duration_seconds: 9300,
   failed_steps: 3,
   set_model_steps: { on: 0, off: 0, unknown: 0 },
+  fixes: 0,
   experiment: null,
   variant: null,
-  fixes: 0,
 };
 
 const config = {
@@ -348,7 +350,7 @@ describe("dispatch plans", () => {
     expect(lines[0]).toBe("INFRA: 26 finished issues");
     expect(lines).toHaveLength(27);
     expect(lines[26]).toBe(
-      "INFRA-9 closed 2026-11-14T08:00:00Z plan none ratings none time - failed steps 0 on set model 0 off 0 unknown 0"
+      "INFRA-9 closed 2026-11-14T08:00:00Z plan none ratings none time - failed steps 0 on set model 0 off 0 unknown 0 fixes 0"
     );
     expect(result.details).toEqual({ project: "INFRA", issues });
   });
@@ -386,8 +388,8 @@ describe("dispatch plans", () => {
     expect(result.text).toBe(
       [
         defaultHeader("INFRA", 2, 2, 2),
-        'INFRA-12 closed 2026-11-16T12:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the work; the review sent it back once." time 1h30m failed steps 1 on set model 0 off 0 unknown 0',
-        "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (3 tasks: implementer reviewer) ratings none time 1h2m failed steps 0 on set model 0 off 0 unknown 0",
+        'INFRA-12 closed 2026-11-16T12:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the work; the review sent it back once." time 1h30m failed steps 1 on set model 0 off 0 unknown 0 fixes 2',
+        "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (3 tasks: implementer reviewer) ratings none time 1h2m failed steps 0 on set model 0 off 0 unknown 0 fixes 0",
       ].join("\n")
     );
     expect(result.details).toEqual({ project: "INFRA", issues: [ratedOnce, unrated] });
@@ -409,9 +411,9 @@ describe("dispatch plans", () => {
     const { result } = await readPlans({ project: "INFRA" }, answer);
 
     const lines = result.text.split("\n");
-    expect(lines[1]).toEndWith(" time 1h30m failed steps 1 on set model 3 off 1 unknown 0");
+    expect(lines[1]).toEndWith(" time 1h30m failed steps 1 on set model 3 off 1 unknown 0 fixes 2");
     expect(lines[2]).toEndWith(
-      " ratings none time 1h2m failed steps 0 on set model 2 off 1 unknown 2"
+      " ratings none time 1h2m failed steps 0 on set model 2 off 1 unknown 2 fixes 0"
     );
     expect(result.details).toEqual({ project: "INFRA", issues: answer.issues });
   });
@@ -427,8 +429,33 @@ describe("dispatch plans", () => {
     );
 
     expect(result.text.split("\n")[1]).toEndWith(
-      " ratings none time 1h2m failed steps 0 on set model - off - unknown -"
+      " ratings none time 1h2m failed steps 0 on set model - off - unknown - fixes 0"
     );
+  });
+
+  // A Dispatch older than the count of fixes answers each issue without the field at all. The
+  // line then ends at its three counts against the set model, where that Dispatch's own clients
+  // ended it, and never prints a count nobody answered. The control is the issue beside it, whose
+  // count is 0: a count the read holds prints, and only an absent one is left out.
+  test("an issue a Dispatch that counts no fixes answers ends at its three counts", async () => {
+    const { fixes: _counted, ...noCount } = ratedOnce;
+    const answer: ProjectPlans = {
+      project: "INFRA",
+      issues: [noCount as FinishedIssue, { ...unrated, fixes: 0 }],
+    };
+
+    const { result } = await readPlans({ project: "INFRA" }, answer);
+
+    expect(result.text.split("\n")).toEqual([
+      defaultHeader("INFRA", 2, 2, 2),
+      'INFRA-12 closed 2026-11-16T12:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the work; the review sent it back once." time 1h30m failed steps 1 on set model 0 off 0 unknown 0',
+      "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (3 tasks: implementer reviewer) ratings none time 1h2m failed steps 0 on set model 0 off 0 unknown 0 fixes 0",
+    ]);
+    // The details hold each issue as Dispatch answered it, the one with no count among them.
+    expect(result.details).toEqual({
+      project: "INFRA",
+      issues: [noCount, { ...unrated, fixes: 0 }],
+    });
   });
 
   // An issue a draw put in an experiment names the experiment and the variant its newest run's
@@ -442,8 +469,8 @@ describe("dispatch plans", () => {
 
     expect(result.text.split("\n")).toEqual([
       defaultHeader("INFRA", 2, 2, 2),
-      'INFRA-12 closed 2026-11-16T12:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the work; the review sent it back once." time 1h30m failed steps 1 on set model 0 off 0 unknown 0 variant planning/b',
-      "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (3 tasks: implementer reviewer) ratings none time 1h2m failed steps 0 on set model 0 off 0 unknown 0",
+      'INFRA-12 closed 2026-11-16T12:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the work; the review sent it back once." time 1h30m failed steps 1 on set model 0 off 0 unknown 0 fixes 2 variant planning/b',
+      "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (3 tasks: implementer reviewer) ratings none time 1h2m failed steps 0 on set model 0 off 0 unknown 0 fixes 0",
     ]);
   });
 
@@ -454,7 +481,7 @@ describe("dispatch plans", () => {
 
     expect(result.text.split("\n")).toEqual([
       defaultHeader("INFRA", 1, 1, 1),
-      'INFRA-13 closed 2026-11-17T09:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the first merge.", 2/5 "The plan had no test step.", 5/5 "It said \\"ship it\\"\\nand it shipped." time 5h8m failed steps 0 on set model 0 off 0 unknown 0',
+      'INFRA-13 closed 2026-11-17T09:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the first merge.", 2/5 "The plan had no test step.", 5/5 "It said \\"ship it\\"\\nand it shipped." time 5h8m failed steps 0 on set model 0 off 0 unknown 0 fixes 0',
     ]);
   });
 
@@ -496,7 +523,7 @@ describe("dispatch plans", () => {
 
     expect(result.text.split("\n")).toEqual([
       defaultHeader("INFRA", 1, 1, 1),
-      `INFRA-13 closed 2026-11-17T09:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings ${most}/${most} "The plan fit the first merge.", ${least}/${most} "The plan sent the second merge back.", ${least + 1}/${most} "The plan had no rollback step." time 5h8m failed steps 0 on set model 0 off 0 unknown 0`,
+      `INFRA-13 closed 2026-11-17T09:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings ${most}/${most} "The plan fit the first merge.", ${least}/${most} "The plan sent the second merge back.", ${least + 1}/${most} "The plan had no rollback step." time 5h8m failed steps 0 on set model 0 off 0 unknown 0 fixes 0`,
     ]);
   });
 
@@ -561,13 +588,12 @@ describe("dispatch plans", () => {
       const lines = result.text.split("\n");
       expect(lines, printed).toEqual([
         defaultHeader("INFRA", 1, 1, 1),
-        `INFRA-9 closed 2026-11-14T08:00:00Z plan none ratings 3/5 ${printed} time - failed steps 0 on set model 0 off 0 unknown 0`,
+        `INFRA-9 closed 2026-11-14T08:00:00Z plan none ratings 3/5 ${printed} time - failed steps 0 on set model 0 off 0 unknown 0 fixes 0`,
       ]);
       // The reason as the line prints it reads back as the reason Dispatch answered.
-      const shown =
-        /^.* ratings 3\/5 (".*") time - failed steps 0 on set model 0 off 0 unknown 0$/.exec(
-          lines[1] ?? ""
-        )?.[1];
+      const line =
+        /^.* ratings 3\/5 (".*") time - failed steps 0 on set model 0 off 0 unknown 0 fixes 0$/;
+      const shown = line.exec(lines[1] ?? "")?.[1];
       expect(JSON.parse(shown ?? "null"), printed).toBe(reason);
     }
   });
@@ -588,9 +614,9 @@ describe("dispatch plans", () => {
 
     expect(result.text.split("\n")).toEqual([
       "INFRA: 3 finished issues",
-      "INFRA-12 closed 2026-11-17T10:00:00Z plan none ratings none time - failed steps 0 on set model 0 off 0 unknown 0",
-      "INFRA-9 closed 2026-11-16T10:00:00Z plan none ratings none time - failed steps 0 on set model 0 off 0 unknown 0",
-      "INFRA-11 closed 2026-11-15T10:00:00Z plan none ratings none time - failed steps 0 on set model 0 off 0 unknown 0",
+      "INFRA-12 closed 2026-11-17T10:00:00Z plan none ratings none time - failed steps 0 on set model 0 off 0 unknown 0 fixes 0",
+      "INFRA-9 closed 2026-11-16T10:00:00Z plan none ratings none time - failed steps 0 on set model 0 off 0 unknown 0 fixes 0",
+      "INFRA-11 closed 2026-11-15T10:00:00Z plan none ratings none time - failed steps 0 on set model 0 off 0 unknown 0 fixes 0",
     ]);
   });
 
@@ -601,8 +627,8 @@ describe("dispatch plans", () => {
 
     expect(result.text.split("\n")).toEqual([
       "INFRA: 2 finished issues",
-      'INFRA-10 closed 2026-11-14T09:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 3/5 "Enough." time - failed steps 2 on set model 0 off 0 unknown 0',
-      "INFRA-9 closed 2026-11-14T08:00:00Z plan none ratings none time - failed steps 0 on set model 0 off 0 unknown 0",
+      'INFRA-10 closed 2026-11-14T09:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 3/5 "Enough." time - failed steps 2 on set model 0 off 0 unknown 0 fixes 0',
+      "INFRA-9 closed 2026-11-14T08:00:00Z plan none ratings none time - failed steps 0 on set model 0 off 0 unknown 0 fixes 0",
     ]);
   });
 
@@ -626,7 +652,7 @@ describe("dispatch plans", () => {
     const { result } = await readPlans({ project: "INFRA" }, nulls);
 
     expect(result.text.split("\n")[1]).toBe(
-      "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (0 tasks: -) ratings none time 1h2m failed steps 0 on set model 0 off 0 unknown 0"
+      "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (0 tasks: -) ratings none time 1h2m failed steps 0 on set model 0 off 0 unknown 0 fixes 0"
     );
   });
 
@@ -747,15 +773,15 @@ describe("dispatch plans on the command line", () => {
         "INFRA",
         [
           defaultHeader("INFRA", 2, 2, 2),
-          'INFRA-12 closed 2026-11-16T12:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the work; the review sent it back once." time 1h30m failed steps 1 on set model 0 off 0 unknown 0',
-          "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (3 tasks: implementer reviewer) ratings none time 1h2m failed steps 0 on set model 0 off 0 unknown 0",
+          'INFRA-12 closed 2026-11-16T12:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the work; the review sent it back once." time 1h30m failed steps 1 on set model 0 off 0 unknown 0 fixes 2',
+          "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (3 tasks: implementer reviewer) ratings none time 1h2m failed steps 0 on set model 0 off 0 unknown 0 fixes 0",
         ],
       ],
       [
         "ACME",
         [
           defaultHeader("ACME", 1, 1, 1),
-          'ACME-3 closed 2026-11-13T17:00:00Z plan owner (1 tasks: implementer tester) ratings 2/5 "The plan left out the rollback." time 2h35m failed steps 3 on set model 0 off 0 unknown 0',
+          'ACME-3 closed 2026-11-13T17:00:00Z plan owner (1 tasks: implementer tester) ratings 2/5 "The plan left out the rollback." time 2h35m failed steps 3 on set model 0 off 0 unknown 0 fixes 0',
         ],
       ],
     ] as const) {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,32 +13,33 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// On a hub whose users were rendered before the known-session bucket's grant, the self-health
-// monitor leaves that bucket out of its tick while the store cannot read it (monitoredBuckets):
-// the server refuses and drops the read, so the tick could learn nothing from it, and each tick
-// would cost the server's permissions violation, the connection's `envoy nats async error` ERROR
-// and checkCopiedBuckets' WARN for a failed read - every 30 s, ten times the store's own retry. At
-// 66dc40e22d each of three ticks made one refused read and logged one WARN. The second half is the
-// control that the instrument can see: once the grant arrives the store's next attempt finds the
-// bucket (missing here, since the user may not create it), and the tick reads it again and names
-// it.
+// The monitor leaves the known-session bucket to the store while a grant prevents it from
+// reading the bucket. Once the grant arrives, the store finds the bucket missing and the
+// monitor includes it again.
 func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testing.T) {
 	// Not parallel: it sets NATS_NKEY_SEED for the whole process (t.Setenv).
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, grantBeforeKnownSessions()...)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	storeClient, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), bus.WithName("known-store"))
+	start := time.Now()
+	fake := clocktest.New(start)
+	storeClient, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), bus.WithName("known-store"),
+		bus.WithReconnectErrClock(fake.Now))
 	if err != nil {
 		t.Fatalf("connect the store's user: %v", err)
 	}
 	t.Cleanup(storeClient.Close)
-	known, err := session.OpenKnownSessions(t.Context(), storeClient.Conn, session.WithKnownSessionReplicas(1))
+	known, err := session.OpenKnownSessions(t.Context(), storeClient.Conn, session.WithKnownSessionReplicas(1),
+		session.WithKnownSessionRepairClock(fake))
 	if err != nil {
 		t.Fatalf("open the known-session store under a grant that does not carry its bucket: %v", err)
 	}
@@ -79,9 +81,8 @@ func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testin
 	}
 
 	grant.Grant(t, append(grantBeforeKnownSessions(), bucketGrant(bus.KnownSessionBucket)...)...)
-	// A connection event wakes the store's retry at once (Rewatch on a store whose bucket is not
-	// open), as the listener's reconnect hook does after a reload.
-	_ = known.Rewatch(context.Background(), storeClient.Conn)
+	fake.AwaitArmedAt(t, "the store's first repair", start.Add(bus.CopiedBucketNoGrantBackoff))
+	fake.Advance(bus.CopiedBucketNoGrantBackoff)
 	deadline := time.Now().Add(15 * time.Second)
 	for !slices.Contains(missing.list(), bus.KnownSessionBucket) {
 		if time.Now().After(deadline) {
@@ -98,10 +99,17 @@ func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testin
 // refusedKnownReads counts the reads of the known-session bucket's stream the server refused the
 // connection cid on grant's server: each is `Permissions Violation for Publish to
 // "$JS.API.STREAM.INFO.KV_envoy_known_sessions"` on that connection's line of the server's trace.
-func refusedKnownReads(grant *testnats.NkeyGrant, cid uint64) int {
+func refusedKnownReads(server interface{ Log() string }, cid uint64) int {
+	return refusedBucketReads(server.Log(), cid, bus.KnownSessionBucket)
+}
+
+// A zero cid counts the bucket's refusals on every connection in the trace.
+func refusedBucketReads(trace string, cid uint64, bucket string) int {
+	connection := fmt.Sprintf(" cid:%d ", cid)
+	refusal := `->> [-ERR Permissions Violation for Publish to "$JS.API.STREAM.INFO.KV_` + bucket + `"]`
 	count := 0
-	for line := range strings.SplitSeq(grant.Log(), "\n") {
-		if strings.Contains(line, fmt.Sprintf(" cid:%d ", cid)) && strings.Contains(line, `->> [-ERR Permissions Violation for Publish to "$JS.API.STREAM.INFO.KV_`+bus.KnownSessionBucket+`"]`) {
+	for line := range strings.SplitSeq(trace, "\n") {
+		if strings.Contains(line, refusal) && (cid == 0 || strings.Contains(line, connection)) {
 			count++
 		}
 	}
@@ -111,10 +119,11 @@ func refusedKnownReads(grant *testnats.NkeyGrant, cid uint64) int {
 // A start on a hub whose users were rendered before the known-session bucket's grant, with every
 // other copied bucket there, goes on at once, and never asks for the known-session bucket: the
 // start's wait does not read that bucket at all (awaitCopiedBuckets, optionalCopiedBucket), so the
-// server refuses it no read. At b20f45e30a the wait read it once, the server refused that read
-// (1 here), and the wait then left the bucket to its store; at c024fc6da2 the refused read waited
-// out its whole ten-second bound, so such a listener opened /v1 about 12 s after it began
-// listening (TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet: 12090 ms, want within 5000).
+// server refuses it no read. A wait that reads that bucket even once fails this test: the server
+// refuses the read (1 here). So does a wait that waits a refused read out for its whole
+// ten-second bound, which keeps such a listener's /v1 shut until about 12 s after it begins
+// listening, past the bound of TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet
+// (v1OpenWithoutTheBucket).
 func TestAStartGoesOnAtOnceOverAKnownSessionBucketTheServerRefuses(t *testing.T) {
 	// Not parallel: it sets NATS_NKEY_SEED for the whole process (t.Setenv).
 	seed, public := testnats.User(t)
@@ -164,8 +173,8 @@ const (
 	readSlow
 )
 
-// slowRead is how long a readSlow read takes: past the one-second bound the known-session read
-// had before, well inside bucketCheckTimeout.
+// slowRead is how long a readSlow read takes: past a one-second bound on the known-session read,
+// well inside bucketCheckTimeout.
 const slowRead = 2 * time.Second
 
 // scriptedJetStream answers each read of a bucket's stream (StreamInfo, the one call readBuckets
@@ -202,9 +211,9 @@ func (s *scriptedJetStream) StreamInfo(stream string, opts ...natsgo.JSOpt) (*na
 
 // A hub that is slower than one second on the known-session bucket's read holds no start: the
 // start's wait does not read that bucket (awaitCopiedBuckets, optionalCopiedBucket). Here every
-// read of that bucket would take slowRead, and the others answer at once. At ee51690e89 that read
-// alone was bounded at one second, and since round 4 a failed read with no refusal held the turn,
-// so the start was held for good on such a hub; until b20f45e30a the wait read it on every turn.
+// read of that bucket would take slowRead, and the others answer at once. A wait that bounds that
+// read alone at one second and holds its turn on a failed read with no refusal fails this test: it
+// holds the start for good on such a hub. So does a wait that reads that bucket at all.
 func TestAStartIsNotHeldByASlowKnownSessionRead(t *testing.T) {
 	t.Parallel()
 	client, err := bus.Connect([]string{testnats.URL(t)}, bus.WithName("slow-known-read"))
@@ -241,4 +250,264 @@ func TestAStartIsNotHeldByASlowKnownSessionRead(t *testing.T) {
 	if n := js.reads[bus.KnownSessionBucket]; n != 0 {
 		t.Fatalf("the wait read %s %d times, want 0: a start does not wait for the bucket it serves without", bus.KnownSessionBucket, n)
 	}
+}
+
+// Over twenty-five minutes of a clustered listener's life on a fake clock — keeper ticking every
+// 30 s, self-health monitor ticking every 30 s, and the known-session store retrying — a NATS user
+// whose grant lacks KV_envoy_known_sessions sends at most one refused STREAM.INFO request per ten
+// minutes (at 0, 10 and 20 minutes), even across a reconnect at 5 minutes. It logs the refusal
+// once until the server answers again (one async WARN, one store WARN, zero keeper or monitor
+// refusal warnings, and zero ERROR lines). Once the grant arrives, the store opens the bucket at
+// the next probe; revoking the grant logs one more async WARN and suppresses a second refusal.
+func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testing.T) {
+	t.Parallel()
+	seed, user := testnats.User(t)
+	_, admin := testnats.User(t)
+	before := grantBeforeKnownSessions()
+	config := func(grant []string) string {
+		quoted := make([]string, len(grant))
+		for i, subject := range grant {
+			quoted[i] = fmt.Sprintf("%q", subject)
+		}
+		entry := fmt.Sprintf("{nkey: %q, permissions: {publish: {allow: [%s]}}}", user, strings.Join(quoted, ", "))
+		return "trace: true\n" + nkeyAuthorization(admin, entry)
+	}
+	cluster := testnats.StartClusterConfig(t, 3, config(before))
+	bustest.ProvisionURL(t, cluster.URL(), 3)
+	server := cluster.Servers[0]
+	start := time.Now()
+	fake := clocktest.New(start)
+	logs := &cmdtest.LockedBuffer{}
+	logger := logging.NewWithWriter("test-machine", logs)
+	client, err := bus.ConnectOwningStream([]string{server.URL()},
+		bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithReplicas(3),
+		bus.WithKeptBuckets(bus.ListenerBuckets()...), bus.WithKeepClock(fake),
+		bus.WithReconnectErrClock(fake.Now), bus.WithLogger(logger.Slog()))
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	cid, err := client.Conn.GetClientID()
+	if err != nil {
+		t.Fatalf("read the listener connection's ID: %v", err)
+	}
+	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(3),
+		session.WithKnownSessionLogger(logger.Slog()), session.WithKnownSessionRepairClock(fake))
+	if err != nil {
+		t.Fatalf("open the known-session store: %v", err)
+	}
+	t.Cleanup(known.StopWatch)
+	if !known.Unreadable() {
+		t.Fatal("the denied bucket was not reported unreadable")
+	}
+	client.AddReconnectHook(known.Rewatch)
+	reconnected := make(chan *natsgo.Conn, 1)
+	client.AddReconnectHook(func(_ context.Context, conn *natsgo.Conn) error {
+		select {
+		case reconnected <- conn:
+		default:
+		}
+		return nil
+	})
+	// The replacement connection has a different ID. Count every refusal on this test's cluster.
+	refused := func() int {
+		count := 0
+		for _, member := range cluster.Servers {
+			count += refusedKnownReads(member, 0)
+		}
+		return count
+	}
+
+	const tick = 30 * time.Second
+	const backoff = bus.CopiedBucketNoGrantBackoff
+	const stream = "KV_" + bus.KnownSessionBucket
+	missing := &missingBuckets{}
+	copied := listenerCopiedBuckets(false)
+	fake.AwaitArmedAt(t, "keeper's first pass", start.Add(tick))
+	fake.AwaitArmedAt(t, "store's first repair", start.Add(backoff))
+	if got := refused(); got != 1 {
+		t.Fatalf("refused reads at startup = %d, want 1", got)
+	}
+	advance := func(from, through time.Duration) {
+		t.Helper()
+		for elapsed := from; elapsed <= through; elapsed += tick {
+			fake.Set(start.Add(elapsed))
+			checkMonitoredBuckets(t.Context(), logger, client.JS(), copied, known, missing)
+			fake.AwaitArmedAt(t, "keeper's next pass", start.Add(elapsed+tick))
+			if elapsed%backoff == 0 && elapsed < 3*backoff {
+				fake.AwaitArmedAt(t, "store's next repair", start.Add(elapsed+backoff))
+			}
+			want := min(1+int(elapsed/backoff), 3)
+			if got := refused(); got != want {
+				t.Fatalf("refused reads at %s = %d, want %d", elapsed, got, want)
+			}
+		}
+	}
+	const reconnectAt = 5 * time.Minute
+	advance(tick, reconnectAt)
+	client.Sever()
+	var conn *natsgo.Conn
+	select {
+	case conn = <-reconnected:
+	case <-testwait.Context(t).Done():
+		t.Fatal("the reconnect hook did not run after severing the connection")
+	}
+	newCID, err := conn.GetClientID()
+	if err != nil || newCID == cid {
+		t.Fatalf("replacement connection ID = %d (%v), want a new ID after %d", newCID, err, cid)
+	}
+	if wait := bus.CopiedBucketGrantWait(conn, bus.KnownSessionBucket); wait != backoff-reconnectAt {
+		t.Fatalf("the reconnect left %s of grant backoff, want %s", wait, backoff-reconnectAt)
+	}
+	if testwait.Holds(100*time.Millisecond, time.Millisecond, func() bool { return refused() != 1 }) {
+		t.Fatalf("refused reads after reconnect at 5m = %d, want 1 across both connections", refused())
+	}
+	t.Logf("5m: reconnected inside grant backoff; %d refused read across all connections (0 on reconnect)", refused())
+	advance(reconnectAt+tick, 25*time.Minute)
+	asyncRefusal := func(line string) bool {
+		return strings.Contains(line, "envoy nats async error") && strings.Contains(line, stream)
+	}
+	lines := logs.Stream()
+	testwait.Next(t, "the first async refusal", lines, asyncRefusal)
+	warningCounts := func(matches func(string) bool) (warns, other int) {
+		for line := range strings.SplitSeq(logs.String(), "\n") {
+			if matches(line) {
+				if strings.Contains(line, `"level":"WARN"`) {
+					warns++
+				} else {
+					other++
+				}
+			}
+		}
+		return warns, other
+	}
+	storeWarnings, storeOtherLevels := warningCounts(func(line string) bool {
+		return strings.Contains(line, "the known-session bucket is not open")
+	})
+	keeperWarnings := strings.Count(logs.String(), "envoy nats keeper may not raise a bucket under its grant")
+	monitorWarnings := strings.Count(logs.String(), "listener could not read whether its KV buckets exist")
+	asyncWarns, otherLevels := warningCounts(asyncRefusal)
+	if storeWarnings != 1 || storeOtherLevels != 0 || keeperWarnings != 0 || monitorWarnings != 0 || asyncWarns != 1 || otherLevels != 0 {
+		t.Fatalf("warnings: store=%d keeper=%d monitor=%d async=%d; other levels: store=%d async=%d\n%s",
+			storeWarnings, keeperWarnings, monitorWarnings, asyncWarns, storeOtherLevels, otherLevels, logs.String())
+	}
+	t.Logf("25m: %d refused reads; warnings: async=%d store=%d keeper=%d monitor=%d; async at other levels=%d",
+		refused(), asyncWarns, storeWarnings, keeperWarnings, monitorWarnings, otherLevels)
+
+	after := append(slices.Clone(before), bucketGrant(bus.KnownSessionBucket)...)
+	if err := cluster.ReloadMember(t, 0, config(after)); err != nil {
+		t.Fatalf("grant the known-session bucket: %v", err)
+	}
+	advance(25*time.Minute+tick, 30*time.Minute)
+	fake.AwaitArmedAt(t, "store's retry after opening the bucket", start.Add(30*time.Minute+time.Second))
+	testwait.Next(t, "the store to open the bucket after the grant", lines, func(line string) bool {
+		return strings.Contains(line, "the known-session bucket is open;")
+	})
+	if !known.Opened() || bus.CopiedBucketGrantWait(conn, bus.KnownSessionBucket) != 0 {
+		t.Fatal("the granted bucket did not open and clear the backoff")
+	}
+
+	known.StopWatch()
+	if err := cluster.ReloadMember(t, 0, config(before)); err != nil {
+		t.Fatalf("revoke the known-session bucket: %v", err)
+	}
+	// Explicit reads bypass the schedule here to show a new refusal is logged, but a second
+	// refusal in the same episode is not. Both reads still get the server's permission error.
+	refuse := func() {
+		t.Helper()
+		_, err := client.JS().StreamInfo(stream)
+		if !errors.Is(err, bus.ErrPublishDenied) || !errors.Is(err, natsgo.ErrPermissionViolation) {
+			t.Fatalf("read after revocation = %v, want the permission refusal", err)
+		}
+	}
+	refuse()
+	testwait.Next(t, "the first refusal after revocation", lines, asyncRefusal)
+	if got, other := warningCounts(asyncRefusal); got != 2 || other != 0 {
+		t.Fatalf("first refusal after revocation: async refusal WARNs = %d, other levels = %d, want 2 and 0", got, other)
+	}
+	refuse()
+	const marker = "envoy.test.grant-log-marker"
+	if err := conn.Publish(marker, nil); err != nil {
+		t.Fatalf("publish the refused log marker: %v", err)
+	}
+	testwait.Next(t, "async logs through the refusal of the marker", lines, func(line string) bool {
+		return strings.Contains(line, "envoy nats async error") && strings.Contains(line, marker) &&
+			strings.Contains(line, `"level":"ERROR"`)
+	})
+	if got, other := warningCounts(asyncRefusal); got != 2 || other != 0 {
+		t.Fatalf("after revocation: async refusal WARNs = %d, other levels = %d, want 2 and 0\n%s", got, other, logs.String())
+	}
+	if got := refused(); got != 5 {
+		t.Fatalf("refused reads after revocation = %d, want 5", got)
+	}
+	t.Log("30m: grant answered and the store opened; after revocation: 5 refused reads total, 2 async refusal WARNs total")
+}
+
+// A start waiting on a required copied bucket whose grant the NATS server refuses asks the server
+// at most once per ten minutes and logs the refusal once until the grant arrives, rather than
+// probing and logging a failed read every bucketWaitInterval.
+func TestAStartWaitsThroughARequiredBucketGrantBackoff(t *testing.T) {
+	t.Parallel()
+	const bucket = bus.SessionBucket
+	const subject = "$JS.API.STREAM.INFO.KV_" + bucket
+	seed, public := testnats.User(t)
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	start := time.Now()
+	fake := clocktest.New(start)
+	logs := &cmdtest.LockedBuffer{}
+	logger := logging.NewWithWriter("test-machine", logs)
+	client, err := bus.Connect([]string{grant.URL}, bus.WithEnvironment(testnats.SeedOnly(seed)),
+		bus.WithLogger(logger.Slog()), bus.WithReconnectErrClock(fake.Now))
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	if _, err := bus.CreateCopiedBucket(t.Context(), client.Conn, client.JS(), bucket, 1); err != nil {
+		t.Fatalf("create the required bucket: %v", err)
+	}
+	grant.Grant(t, slices.DeleteFunc(grantBeforeKnownSessions(), func(s string) bool { return s == subject })...)
+	cid, err := client.Conn.GetClientID()
+	if err != nil {
+		t.Fatalf("read the listener connection's ID: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- awaitCopiedBucketsOn(ctx, logger, client.JS(), []string{bucket}, &missingBuckets{}, fake)
+	}()
+	const backoff = bus.CopiedBucketNoGrantBackoff
+	fake.AwaitArmedAt(t, "start's first wait", start.Add(bucketWaitInterval))
+	for i := 1; i <= 3; i++ {
+		fake.Set(start.Add(time.Duration(i) * bucketWaitInterval))
+		fake.AwaitArmedAt(t, "start's next wait", start.Add(time.Duration(i+1)*bucketWaitInterval))
+	}
+	fake.Set(start.Add(backoff - bucketWaitInterval))
+	fake.AwaitArmedAt(t, "start's next wait at the end of backoff", start.Add(backoff))
+	if got := refusedBucketReads(grant.Log(), cid, bucket); got != 1 {
+		t.Fatalf("startup's refused reads during backoff = %d, want 1", got)
+	}
+	testwait.Next(t, "startup's async refusal warning", logs.Stream(), func(line string) bool {
+		return strings.Contains(line, "envoy nats async error") && strings.Contains(line, subject) &&
+			strings.Contains(line, `"level":"WARN"`)
+	})
+	if text := logs.String(); strings.Count(text, "envoy nats async error") != 1 ||
+		strings.Contains(text, "listener could not read whether its KV buckets exist") {
+		t.Fatalf("startup should log one async refusal and no repeated read failures:\n%s", text)
+	}
+
+	grant.Grant(t, grantBeforeKnownSessions()...)
+	fake.Set(start.Add(backoff))
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("startup wait after the grant arrived: %v", err)
+		}
+	case <-testwait.Context(t).Done():
+		t.Fatal("startup did not finish after the grant arrived")
+	}
+	if got := refusedBucketReads(grant.Log(), cid, bucket); got != 1 {
+		t.Fatalf("startup's refused reads after the grant arrived = %d, want 1", got)
+	}
+	t.Log("startup: 1 refused read, 1 async refusal WARN, 0 failed-read WARNs; the wait finished when the grant arrived")
 }

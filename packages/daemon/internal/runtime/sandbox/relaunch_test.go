@@ -1097,12 +1097,12 @@ func TestASuspendedSandboxsInstallingResumeReplacesAndInstallsNothing(t *testing
 	}
 }
 
-// Stage 4b's finished-idle-planner-death: `kill 1` in an issue pod's `roles` container ends its launcher,
-// the kubelet restarts the container under restartPolicy Always, and the new launcher connects
-// before the pod status drops the killed instance's terminated state. The replacement generation
-// is judged by its own launcher, not by that stale status: reading it as dead reported every
-// relaunch Gone the moment it started, until the claim's launch budget ran out and the resident
-// role never came back.
+// `kill 1` in an issue pod's `roles` container ends its launcher, the kubelet restarts the
+// container under restartPolicy Always, and the new launcher connects before the pod status drops
+// the killed instance's terminated state. The replacement generation is judged by its own
+// launcher, not by that stale status: reading it as dead would report every relaunch Gone the
+// moment it started, until the claim's launch budget ran out and the resident role never came
+// back.
 func TestAReplacementGenerationOutlivesTheKilledInstancesTerminatedStatus(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

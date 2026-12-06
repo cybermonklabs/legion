@@ -36,13 +36,20 @@ export interface PhoneMore {
   readonly reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
 }
 
-/** The open item's title on a phone's strip: the issue, document or session it belongs to, as
- *  the list's row names it, on one line that ends in an ellipsis. */
+/** The phone strip's title shares one line with the question's urgency mark. An ask's title
+ *  has the key's first three characters and an ellipsis ("INF…") as its flex basis, or a key
+ *  of five characters or fewer whole ("TSK-4"; `AskOwnerLink`'s `StripTitle`). Only when the
+ *  strip cannot hold that does the key give way down to its first character and an ellipsis.
+ *  The whole text stays its accessible name and title. A thread's title keeps a zero basis and
+ *  `min-w-0`. */
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   return (
-    <div className="flex min-w-0 flex-1 items-center" data-inbox-reading-title="">
+    <div
+      className={`flex items-center text-sm ${row.kind === "ask" ? "flex-auto" : "flex-1 min-w-0"}`}
+      data-inbox-reading-title=""
+    >
       {row.kind === "ask" ? (
-        <InboxOwnerLink ask={row.ask} rowOwner={false} />
+        <InboxOwnerLink ask={row.ask} fitStrip rowOwner={false} />
       ) : (
         <ThreadOwnerLine className="min-w-0 truncate text-sm font-semibold" thread={row.thread} />
       )}
@@ -123,7 +130,6 @@ export function PhoneReadingView({
     setStripHiddenFor(undefined);
   }, [id]);
   const closeMenu = useCallback(() => setMenuFor(undefined), []);
-  const slots = useMemo(() => ({ closeMenu, mark, menu }), [closeMenu, mark, menu]);
   const panelRef = useRef<HTMLElement | null>(null);
   const menuRef = useCallback((node: HTMLDivElement | null) => {
     panelRef.current = node;
@@ -134,7 +140,19 @@ export function PhoneReadingView({
     (open: boolean) => (open ? openMenu() : closeMenu()),
     [closeMenu, openMenu]
   );
-  usePanelDismiss({ onOpenChange: onMenuOpenChange, open: menuOpen, panelRef, triggerRef });
+  // A panel a control of More opens - a Snooze's list - is part of More while it stands open
+  // (`EnclosingPanel`, which the head draws its controls in), so a pick in it leaves More open with
+  // the control's refusal and its Retry in sight.
+  const holdPanels = usePanelDismiss({
+    onOpenChange: onMenuOpenChange,
+    open: menuOpen,
+    panelRef,
+    triggerRef,
+  });
+  const slots = useMemo(
+    () => ({ closeMenu, holdPanels, mark, menu }),
+    [closeMenu, holdPanels, mark, menu]
+  );
   // What a key asked of More, run in the commit that shows it, once its controls can take focus.
   const afterShown = useRef<(() => void) | null>(null);
   useImperativeHandle(

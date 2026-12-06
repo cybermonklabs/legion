@@ -33,6 +33,7 @@ import { useAgents } from "../conversation/useAgents";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
+import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -593,7 +594,14 @@ export function AgentConversationPage({
               <SessionSettings onPick={onPick} pending={switchPending} view={settings} />
             </span>
           </div>
-          <span className="flex shrink-0 items-center gap-1">
+          {/* The place a dialog gives the focus back to when the ring it was opened from has
+              gone: a ring with no reading is drawn only while its panel is open, and a dialog
+              opening over that panel closes it (`closeUnderDialogs`). */}
+          <span
+            className="flex shrink-0 items-center gap-1"
+            tabIndex={-1}
+            {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
+          >
             <ContextRing
               onOpenChange={(next) => setPanel(next ? "context" : null)}
               open={panel === "context"}

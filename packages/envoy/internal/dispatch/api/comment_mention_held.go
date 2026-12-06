@@ -30,9 +30,9 @@ func warnHeld(send mentionSend, wait heldWait, now time.Time) {
 // threshold while it was in flight, or while it waited behind a send whose try was in flight,
 // which no park saw. Every send held past the threshold is so reported once, however its wait
 // ends. It names what the lane last waited behind, or, when the lane has no wait recorded, what
-// item itself last waited behind.
+// item itself last waited behind. It judges the wait as of now on the sender's clock (sendClock).
 func (m *mentionSender) reportLate(lane laneKey, item mentionSend) {
-	now := time.Now()
+	now := m.sendClock().Now()
 	if item.heldSince.IsZero() || item.warned || now.Sub(item.heldSince) < m.heldWarnAfter {
 		return
 	}
@@ -72,8 +72,8 @@ func (m *mentionSender) heldSamples(now time.Time) (count int64, oldest time.Dur
 // registerHeldGauges adds to registry the two gauges of the sends this server's mention sender
 // holds behind an earlier event, with no label: envoy_dispatch_mention_sends_held, how many, and
 // envoy_dispatch_mention_send_held_oldest_seconds, how long the oldest has waited, in whole
-// seconds. They read the sender register built, so a test that replaces it registers none
-// (withMentionClaimRefresh) - nor does a nil registry.
+// seconds, as of now on the sender's clock (sendClock). They read the sender register built, so a
+// test that replaces it registers none (withMentionClaimRefresh) - nor does a nil registry.
 func (s *server) registerHeldGauges(registry *metrics.Registry) {
 	if registry == nil {
 		return
@@ -81,8 +81,11 @@ func (s *server) registerHeldGauges(registry *metrics.Registry) {
 	sender := s.mentions
 	registry.NewGaugeFunc("envoy_dispatch_mention_sends_held",
 		"Comment mention sends that wait behind an earlier event of their owner the outbox still owes a send their session may take",
-		func() int64 { count, _ := sender.heldSamples(time.Now()); return count })
+		func() int64 { count, _ := sender.heldSamples(sender.sendClock().Now()); return count })
 	registry.NewGaugeFunc("envoy_dispatch_mention_send_held_oldest_seconds",
 		"How long the oldest comment mention send has waited behind an earlier event of its owner, in whole seconds",
-		func() int64 { _, oldest := sender.heldSamples(time.Now()); return int64(oldest / time.Second) })
+		func() int64 {
+			_, oldest := sender.heldSamples(sender.sendClock().Now())
+			return int64(oldest / time.Second)
+		})
 }

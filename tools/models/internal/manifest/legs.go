@@ -61,7 +61,7 @@ func (v validator) legs(m object, facts modelFacts) error {
 		}
 		runs := quintStagesAt(m, facts, name, d)
 		names := make(set)
-		in := map[string]int{} // The leg of each stage but typecheck.
+		in := map[string]int{}
 		typechecked := false
 		for i, item := range items {
 			legField := fmt.Sprintf("%s[%d]", field, i)

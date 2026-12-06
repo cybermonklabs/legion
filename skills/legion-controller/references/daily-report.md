@@ -73,7 +73,7 @@ A day with nothing finished says so in one sentence; when the lists do not fit, 
 - **Operations you lack.**
   Each operation of yours you did not run (a `can-i` answer of no, a failed `kubectl`, no daemon label, no or several daemon pods, an `agent-secrets` denial), with the work, the read and its answer;
   each Slack reply that Slack refused or that the broker granted no token for;
-  and each re-run or mention reply GitHub refused (curl's exit 22), with the status curl printed.
+  and each re-run or mention reply your `gh` had refused, with GitHub's answer, a refusal for a permission named as a missing grant of the auth shim.
   Only a person or the operator fixes these: ask no other session to do any of them.
 
 - **The week** (first report of each UTC week only):

@@ -9,6 +9,7 @@ import type {
   ArchitectureTreeComponent,
   ArchitectureTreeSource,
 } from "../../api/types";
+import { Chip } from "../../components/Chip";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -393,16 +394,16 @@ function ArchitectureTreeView({
           {tree.totals.retired_links === 0 ? null : (
             <>
               <span aria-hidden="true">·</span>
-              <button
-                aria-pressed={view === "retired"}
-                className={`inline-flex min-h-11 items-center rounded-full px-2 text-xs font-medium md:min-h-6 ${badgeHigh.bg} ${badgeHigh.text}`}
+              <Chip
                 onClick={() => update({ view: view === "retired" ? null : "retired" })}
-                type="button"
+                selected={view === "retired"}
+                size="compact"
+                tone="high"
               >
                 {tree.totals.retired_links}{" "}
                 {tree.totals.retired_links === 1 ? "issue points" : "issues point"} at retired
                 components
-              </button>
+              </Chip>
             </>
           )}
         </p>
@@ -665,11 +666,12 @@ function ComponentRow({
                   {parents.map((parent) => parent.title).join(" / ")}
                 </p>
               )}
-              {/* Phone styles.css makes every `a` inline-flex: as an inline-level box a `block`
-                  link shrink-wraps to its nowrap title and widens the page, and a nowrap title
-                  straight inside an inline-flex link is an anonymous flex item that cannot
-                  shrink. So the link is a flex item (its width comes from the flex algorithm)
-                  and the title a `min-w-0` item that truncates inside it. */}
+              {/* Below 1280 px, where a pointer of the device is coarse, `styles.css` makes the
+                  link inline-flex. As an inline-level box a `block` link shrink-wraps to its
+                  nowrap title and widens the page. A nowrap title straight inside an inline-flex
+                  link is an anonymous flex item that cannot shrink. So the link is a flex item
+                  (its width comes from the flex algorithm) and the title a `min-w-0` item
+                  that truncates inside it. */}
               <div className="flex min-w-0">
                 <Link
                   className={`flex min-h-11 min-w-0 flex-1 items-center py-2 font-medium md:min-h-0 md:py-0 ${textPrimaryOnSurface} ${linkHoverText}`}

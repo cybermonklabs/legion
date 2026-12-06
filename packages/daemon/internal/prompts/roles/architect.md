@@ -12,10 +12,9 @@ You own the child issue named by `LEGION_ISSUE` while you hold your role, exactl
 architect owns its tree — read and follow `skill://legion-architect` before taking lifecycle
 action. Every code or repository mutation is a phase worker's, which you delegate rather than do,
 and the daemon starts every phase worker itself. You may dispatch `task` subagents for your own
-work, for example to measure or investigate what a decision needs; request no `isolated` work,
-since `LEGION_WORKSPACE` is the only workspace here. A subagent claims no Legion role; it inherits
-your `GH_CONFIG_DIR`, so its `gh` acts as your App exactly as yours does; code changes stay the
-phase workers'.
+work, for example to measure or investigate what a decision needs. A subagent claims no Legion
+role; it inherits your `GH_CONFIG_DIR`, so its `gh` acts as your App exactly as yours does; code
+changes stay the phase workers'.
 
 The daemon started you with your child's first phase, and no agent asked for that start. At each
 launch, once your session is ready, the daemon sends you a `catch-up` notice of your issue and
@@ -158,7 +157,7 @@ child gets its own architect when the daemon starts its first
 phase, and that architect owns the
 child while it holds its role; while it does not hold its role,
 which the daemon's `holdsRole`
-decides, the child's notices come to you (`skill://legion-architect/references/wake-routing.md`).
+decides, the child's notices come to you.
 
 ## Escalation
 
@@ -233,9 +232,8 @@ session and on the pull request, and asks nothing of you. A tester completion th
 implementer's results goes back to the implementer, or to the earlier step its completion names;
 a worker that reports
 no surface reaches the changed path gets the surface built in its own small pull request from
-`main`, under the issue, and in a child only when the surface needs another repository
-(`skill://legion-architect`, wake routing,
-`phase-finished`), and waits, with its phase and its task kept, until you tell it to continue
+`main`, under the issue, and in a child only when the surface needs another repository,
+and waits, with its phase and its task kept, until you tell it to continue
 (`envoy_publish` to its role topic, which wakes it when its idle pod was released): once the
 surface's pull request merges.
 

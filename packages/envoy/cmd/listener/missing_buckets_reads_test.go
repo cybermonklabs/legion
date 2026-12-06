@@ -19,8 +19,8 @@ import (
 // A bucket the monitor found missing stays missing until a read finds it present: a read that
 // fails - here every read, through a closed connection - says nothing of it, so the set, the
 // envoy_kv_buckets_missing gauge it feeds and the ERROR line the alarm counts all hold. Once a read
-// finds the bucket again, it leaves the set. At 7b262c2e0a the tick replaced the set with the
-// buckets its read found missing, so a failed read emptied it and stopped the line.
+// finds the bucket again, it leaves the set. A tick that replaces the set with the buckets its
+// read found missing fails this test: a failed read would empty the set and stop the line.
 func TestABucketStaysMissingThroughAFailedReadUntilAReadFindsIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -81,9 +81,10 @@ func TestABucketStaysMissingThroughAFailedReadUntilAReadFindsIt(t *testing.T) {
 // given. Here the JetStream API answers nothing: its requests go to a subscriber that takes them
 // and never replies. Every bucket's read must arrive well inside one read's timeout, and cancelling
 // the context, as the shutdown's monitorCancel does, must end them all at once, with no WARN and
-// no change to what the listener holds missing. At b71de8a4d0 the reads ran one after another on
-// context.Background, bucketCheckTimeout (10 s) each, so a stalled hub held one tick for about
-// 41 s and spent the whole 10 s stop budget in the shutdown's wait for the monitor.
+// no change to what the listener holds missing. Reads that run one after another on
+// context.Background, bucketCheckTimeout (10 s) each, fail this test: a stalled hub would hold one
+// tick for 10 s a bucket and spend the whole 10 s stop budget in the shutdown's wait for the
+// monitor.
 func TestTheBucketReadsRunTogetherAndEndWithTheirContext(t *testing.T) {
 	t.Parallel()
 	conn := bustest.Connect(t, testnats.URL(t))

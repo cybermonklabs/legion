@@ -3,8 +3,9 @@ package sandbox
 // What the daemon reads about the cause of a pod's end (runtime.Observation.EndReading): the
 // reading is captured where the informer delivers the end (captureEndReading), because neither fact
 // it rests on survives the object leaving the store, and every claim of that pod carries it from
-// there. The supervisor does not read it, so every end, of either reading or of none, is
-// relaunched and charged as any stop of a role's process.
+// there. An end something outside the pod made is continued uncharged by the supervisor (its
+// judge), however often it comes; an end the daemon's own record names, and one of neither reading,
+// are charged as they always were.
 
 import (
 	"context"
