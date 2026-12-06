@@ -1463,10 +1463,10 @@ cd packages/envoy
 go run ./cmd/dispatch-seed --database-url <url> [--scale <f> | --counts <file> [--subjects <file>]] [--no-migrate]
 ```
 
-`--database-url` is required.
+`--database-url` is required, except with `--template-on` (below).
 `--scale` defaults to 1 and multiplies every row count, keeping the proportions and the text sizes;
 `--scale 0.01` is about 200 issues.
-The command migrates the database itself with `store.Migrate`, as the other subcommands do, and never by booting a server, whose background loops would write to the data set it is building;
+The default data set's seed migrates the database itself with `store.Migrate`, as the other subcommands do, and never by booting a server, whose background loops would write to the data set it is building;
 `--no-migrate` skips that step for a database somebody else migrated from another commit, which is what a before-and-after measurement across two commits needs.
 Seed replies inherit their parent's owner and ask thread.
 The writer stores the comment each reply answers when `comments.answers` is present, and can seed the schema before that column with `--no-migrate`.
@@ -1477,6 +1477,10 @@ it writes fixed keys, so a second run over the same rows would fail halfway thro
 `<file>` is the resolved counts of a shape, which `bun run shapes:counts --shape <ci|production|production-10x|empty> --out <file>` writes in `packages/dispatch`.
 The command decodes it strictly, and refuses a field it does not name.
 `--counts` takes no `--scale`, and it refuses a database that already holds a row, as the default data set does.
+A `--counts` seed never migrates, whatever `--no-migrate` says, since a measure's data set takes no migration of a seed's own.
+Before any write it refuses a database the migrations of its build have not reached (`refuseUnmigratedDatabase`): one that records no migration, one whose newest applied migration is not the build's newest, naming both, and one where some of the build's migrations below that newest are not applied, naming how many.
+It then prints `dispatch-seed: the seed ran no migration`.
+A clone of the server's migrated template is such a database, and the template step below makes one.
 The shape holds two people, `alice` (the reader) and `bob`; project `SHAPE` with `project_issues` issues, `project_open_issues` of them open, whose default assignee is `bob`, among them the subject issue A (`SHAPE-1`), `SHAPE-2`, the INFRA-1196-shaped issue (`SHAPE-4`) and the three copies (`SHAPE-5` to `SHAPE-7`), whose children follow from `SHAPE-8` on; a project `SHAPE2`, `SHAPE3`, … for each entry of `other_projects`; and project `MARK` with one issue, which no measured page shows.
 A project's open issues are its first by number, and every other issue of it is done.
 A's spec is `subject_issue.spec_bytes` bytes of markdown with `subject_issue.block_asks` question blocks.
@@ -1497,7 +1501,7 @@ The issues and the documents written as rows commit in batches over four connect
 Every other row is the same in both.
 The roster is no table of Dispatch: its `roster_agents` session ids go in the subjects file, for the measure to write into the fake Envoy listener.
 `--subjects <file>` writes that file as JSON: the reader's and the other person's logins (`reader`, `other_person`), the keys of the two projects (`project`, `marker_project`), the issue keys (`subject_issue`, `second_issue`, `marker_issue`), the spec's slug, artifact id and block ids (`spec_slug`, `spec_artifact_id`, `block_ids`), the id of A's first open ask (`subject_ask_id`), A's pull request and the URL of its card comment (`pull_request_url`, `github_card_url`), the roster's session ids (`roster_sessions`, UUIDs), every project with its issues and open issues (`projects`), the INFRA-1196-shaped issue and the copies (`largest_issue`, `copies`), the first priority's id (`priority_id`), the day of the events (`events_day`) and A's spec again as a document slug (`document_slug`).
-At the `empty` shape the command migrates the database and writes the two people alone, and the subjects file holds `"empty": true` with every other field empty.
+At the `empty` shape the command writes the two people alone, and the subjects file holds `"empty": true` with every other field empty.
 
 It calls the server's own indexers over what it writes
 — `refs.PlanBlocks` for each document's latest version, `refs.IndexItem` for each comment's and message's blocks, `refs.PlanAskParts` for each ask's parts (its question, its options and the answer it holds), the two plans run by the seed's own transaction as a batch of their own (`store.RunWrite`), since it joins no write phase of the server's
@@ -1553,6 +1557,62 @@ and `GET /api/v1/issues/{key}/artifacts/{slug}/text` answers an empty markdown f
 `dispatch census` and every statement this tool exists to measure read the rows and are unaffected.
 A write-route measurement therefore creates its own document through the API on the seeded database and writes over that;
 the triggers a version insert fires, which is what such a measurement is about, do not depend on who wrote the document's earlier versions.
+
+**A shape's template and its clones.**
+The template step, `--template-on`, makes the shape's template: the database a `--counts` seed fills, on the server the URL names.
+The clone step, `--clone-from`, copies that template into the database a stack runs on.
+The browser harness runs both for each run on a shape (`packages/dispatch/e2e/README.md`, "The data shapes").
+
+```sh
+cd packages/envoy
+go run ./cmd/dispatch-seed --counts <file> --template-on <server url> --shape <name> [--subjects <file>] [--template-out <file>]
+go run ./cmd/dispatch-seed --clone-from <template> --database-url <url> [--replace]
+```
+
+The template step takes `--counts` and `--shape`, and takes no `--database-url` or `--scale`.
+Its URL is a `postgres://` URL, and the step works in the server's `postgres` database, whatever database the URL names.
+First it finds or makes the server's one migrated template, the template `storetest`'s `Open` clones for the Go tests, through `storetest.ServerTemplate` (`internal/dispatch/store/storetest/shape_template.go`).
+It prints `dispatch-seed: migrated template <name> on <host:port> found in <d>`, or `made in <d>`, and the seed process keeps its hold on that template until it exits, as a test process does (`docs/testing.md`).
+The shape's template is named `dispatch_shape_<shape>_<key>`, with each `-` of the shape written `_`.
+The key is the first 16 hex of a SHA-256 of the counts file's bytes, the digest of the seed's executable and the migrated template's name (`shapeTemplateKey`), so a changed counts file, build or set of migrations makes a new template, and the same three find it again.
+The step takes the template's hold, a shared advisory lock in the server's `postgres` database, and keeps it while it runs.
+Where the template is on the server, the step prints `dispatch-seed: shape template <db> found from migrated template <name>` and writes the subjects file from the counts alone.
+Otherwise it takes the template's build lock, looks again, since another step may have made it meanwhile, and builds it: a file copy of the migrated template named `<template>_building`, with JIT off and the autovacuum settings of `embeddings` put back to the server's, seeded with the counts and no migration, closed to connections and renamed to the template's name last, so a database of that name is always whole.
+It then prints `dispatch-seed: shape template <db> made in <d> from migrated template <name>`.
+`--template-out <file>` writes the hand-off file, found or made: JSON with `template`, `migrated_template`, `server` (its host and port alone) and `found`.
+Only the seed knows the template's name, so the browser harness reads `template` from that file and passes it to `--clone-from`.
+A step that made the template then sweeps: it drops each other template of the shape, and each build of one, that its login owns and no process holds, and writes `dispatch-seed: swept <name>, which no running process holds` for each.
+It takes the hold of each without waiting, so it drops no template that a clone copies or a step uses, and it drops each with no `FORCE` (`docs/testing.md`).
+So a server that outlives runs keeps one template of each shape beside those in use.
+The step exits 0 where it found or made the template, 1 where it failed or passed a bound, and 2 on a shape or a `DISPATCH_SEED_BOUND_SCALE` it cannot take.
+
+The clone step makes the database `--database-url` names a copy of a shape's template that the template step made on the same server, with `CREATE DATABASE <database> TEMPLATE <template> STRATEGY FILE_COPY`: a copy of the template's files, not a copy through the write-ahead log.
+It takes `--database-url` and `--replace` alone, and its URL is a `postgres://` URL that names a database, never a shape's template.
+`--replace` drops that database first, with no `FORCE`; without it the step refuses a database that exists, naming it.
+It takes the template's hold while it copies, so no sweep drops the template under it, and it turns JIT off on the copy, as on each database a seed makes.
+It exits 0 where it made the database, 1 where it failed, refused a database that exists or passed a bound, and 2 where `--clone-from` names no shape's template (`dispatch_shape_<shape>_<16 hex>`) or the URL names no database.
+
+A template step that seeds prints one line, `shape-seed {json}`, once it made the template or passed its time's bound, and a clone step prints one once it made the database.
+The line's fields are `shape`; `step`, `seed` or `clone`; `database`, the template the step made or the clone; `seconds`; `template_bytes`, the template's `pg_database_size`, `null` where the step ended before it made the template; `bound_seconds` and `bound_bytes`, the step's bounds as it was held to them; and `free_before` and `free_after`, the free bytes of the disk that holds the server's data, before and after the step.
+That disk is the server's data directory, as `SHOW data_directory` names it, where the seed can read it, and otherwise the directory `DISPATCH_E2E_SHAPE_DISK` names; where neither can be read, both counts are `null` and `free_unread` says why.
+A template step that found its template seeded nothing, and prints no such line.
+The bounds are the table `shapeBounds` in `cmd/dispatch-seed/shapeline.go`, on the reference machine, the runner of CI's browser `alone` job:
+
+| Shape | Seed | Clone | Template on disk |
+| --- | --- | --- | --- |
+| `ci` | 2 minutes | 30 s | 1 GB |
+| `production` | 15 minutes | 2 minutes | 2 GB |
+| `production-10x` | 60 minutes | 5 minutes | 5 GB |
+| `empty` | 2 minutes | 30 s | 1 GB |
+
+`empty` holds two rows and takes `ci`'s bounds, the smallest of the table.
+A gigabyte is 10^9 bytes, as the runner's 14 GB of disk is.
+A step's time runs from its start, and its bound ends every wait of the step, the wait for the migrated template among them.
+A step past a bound prints its line, then `shape-seed: <shape> <step> over its bound: <what> <value> > <bound>` on stderr, and exits 1.
+`DISPATCH_SEED_BOUND_SCALE` multiplies every bound; only a test sets it, to prove that a step past its bound fails, and the line then carries `bound_scale`.
+
+`connectServer` (`cmd/dispatch-seed/template.go`) opens each step's connection to the server's `postgres` database, on which the step takes its locks and runs its create, alter and drop statements.
+It is the one place the two steps connect to the server themselves, so it is where they will take their slot of the connection budget on a server the Go tests share, once #6818's `testdb.TakeProcessSlot` is on `main`.
 
 ## Running locally
 

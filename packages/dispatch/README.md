@@ -128,26 +128,29 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
 - `--out <dir>` is the run directory; without it the runner makes one under `$TMPDIR` and prints its path.
 - `--web <dir>` serves an already built `web/dist`, the base's for instance, and skips `build:web`.
 
-The runner builds the contracts and the web app, seeds a Postgres of its own under `$TMPDIR` (`DISPATCH_E2E_PG_BIN` names its binaries) with `dispatch-seed --counts`, starts one stack on it and runs `e2e/tab-work.e2e.ts` in Chromium.
+The runner (`e2e/tools/tab-work.ts`) builds the contracts and the web app, starts its one stack on a clone of the shape's template through `DISPATCH_E2E_SHAPE`, and runs `e2e/tab-work.e2e.ts` in Chromium.
+It migrates no database and runs no seed of its own: the harness makes the shape's template with `dispatch-seed` and clones it into the stack's database (`e2e/README.md`, "The data shapes").
+A shape runs with the binaries provider, `DISPATCH_E2E_PG_BIN`, or, for the runner's one stack, on the server of a `DATABASE_URL` you give it.
+Under a shape the image provider, `DISPATCH_E2E_PG_IMAGE`, is refused with a message that names `DISPATCH_E2E_PG_BIN`.
 `bun run shapes:counts -- --shape <name> [--out <file>]` prints the resolved counts of a shape of `e2e/shapes.ts` as JSON, or writes them to `<file>`, the file `dispatch-seed --counts` reads.
 The runner exits 0 when every checked bound holds, 1 when one breaks, naming each breach, and 2 when a checked page, class or group counted nothing (UNKNOWN), and on a usage error, which includes a `DISPATCH_E2E_PROCESSES` other than `1` and a set `PLAYWRIGHT_BASE_URL`; an UNKNOWN whose one cause is a renderer crash of its own page that the run names as a breach exits 1, not 2.
 A tab whose renderer crashes, which the run sees by Playwright's `page.on("crash")` alone, is a breach that names the page, the class or step and Chromium's own words: the run reads that tab no more, measures every other tab through every step and class, and prints each class and group the crashed tab could not then measure as UNKNOWN with that crash as its cause.
 A tab that, with no crash, receives no frame of a window's marker or no heartbeat in the time the run waits for one went silent: the run reads that tab no more but leaves it open.
 A tab whose renderer stops answering, with no crash, holds every call of the run's that waits on it, and each call of the page clock waits on every tab, so each such call after the load is bounded by the load's 600 s: where the bound passes, each tab that does not answer a probe of its own in 120 s stopped answering, and the run names it, where it stopped and the call, closes it and goes on, or fails naming the call where every tab answered.
 A tab that went silent or stopped answering breaks no bound: the run measures every other tab through every step and class, and prints each class and group that tab could not then measure as UNKNOWN naming where it was lost, with no crash as its cause, so the run exits 2.
-The `empty` shape holds no row, so its run is UNKNOWN and exits 2.
+The `empty` shape holds no issue, so its run is UNKNOWN and exits 2.
 The sign-in step runs its signed-out clock's 5 minutes in steps of 5 s and stops early once every settled signed-out tab has sent more than 1,000 `/auth/whoami` requests (the cap) or after 180 s of real time, and then reads each tab's count as a breach of at least that count that names where the clock stopped and why, or as UNKNOWN where the tab sent none.
 Its sign-out act accepts the one `window.confirm` the page asks while the act runs, which the page asks when another tab does not answer in 300 ms of real time what the sign-out would discard there (`OTHER_TABS_ANSWER_MS`); the `sign-in` group lists each confirm it accepted apart, as no breach, and the act dismisses any other dialog, so the step fails on it.
-The run directory holds `counts.json` and `subjects.json` (the shape and its rows), `tab-work.jsonl` (one line per page), `verdict.json` (every breach and UNKNOWN, which the runner's exit reads) and `raw/` (each tab's requests and frames, and the measure's own subscription).
+The run directory holds `tab-work.jsonl` (one line per page), `verdict.json` (every breach and UNKNOWN, which the runner's exit reads) and `raw/` (each tab's requests and frames, and the measure's own subscription).
+The subjects file is the stack's (`DISPATCH_E2E_SHAPE_SUBJECTS`), no longer one the runner's own seed writes into the run directory: the template step writes it into the harness's own run directory, which goes when the stack stops.
 A run in a directory an earlier run wrote removes its `tab-work.jsonl`, `verdict.json` and `raw/` first.
-A SIGTERM or a SIGINT, and a SIGHUP the runner was not started ignoring (`scripts/signal-ignores.ts`), stops the stack, the runner's Postgres and the Playwright run before the runner ends.
+A SIGTERM or a SIGINT, and a SIGHUP the runner was not started ignoring (`scripts/signal-ignores.ts`), stops the stack, its Postgres and the Playwright run before the runner ends.
 `e2e/tab-work/line.ts` says what each field of a line holds.
 
 Each `verdict.json` (version 2) holds a `run` object naming the checkout's `commit`, whether it was `dirty` (`"unknown"` where `git` is absent), and `web` (`"head build"` or the `--web` path).
 `bun run measure:tab-work:compare -- <run>/verdict.json [--against <other>/verdict.json]` prints a run's header, per-page totals, per-group counts, UNKNOWNs and grouped breaches, or its breach-by-breach difference against another run (normalizing UUIDs and `after=<digits>` in reads for the comparison while printing each breach's real read).
 
-A run at `production-10x` may not fit an issue pod's shared memory.
-Record the peak memory of a `production` run's own processes first; where it is above 3 GiB, run `production-10x` as a Job of the cluster's builds namespace with the same command and counts.
+A seed or a measure of `production` or `production-10x` runs as a Job of the cluster's builds namespace with 4 CPUs and 16 GiB of memory and the same command, never in an issue pod.
 
 ## Local instance
 

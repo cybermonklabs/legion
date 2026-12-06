@@ -31,8 +31,9 @@ const (
 const boundScaleEnv = "DISPATCH_SEED_BOUND_SCALE"
 
 // shapeDiskEnv names the directory whose file system's free bytes a shape-seed line reports where
-// the seed cannot read the server's data directory (shapeDiskOf): the browser harness sets it to the
-// stack's data directory.
+// the seed cannot read the server's data directory (shapeDiskOf). The browser harness runs a shape
+// only on the binaries provider, whose data directory the seed reads, so it sets none; a caller whose
+// server keeps its data where the seed cannot read it, such as a container, sets it.
 const shapeDiskEnv = "DISPATCH_E2E_SHAPE_DISK"
 
 // shapeBound is R5's bound of one shape: the most time its seed and a clone of its template take,

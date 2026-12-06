@@ -361,6 +361,77 @@ At the merge base, set `BASE_DIR` to the directory you run it from, and set `FOR
 The script then copies the head's two test files into the base before it runs them, so that each test reaches the old bounded-subprocess implementation.
 It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
 
+## The data shapes
+
+A measure of the web app runs on a named data shape, and `e2e/shapes.ts` holds the one table of shape counts under `e2e/`.
+Every shape comes from `e2e/shapes/census.json`, a dated census of production.
+Each entry of the census carries its count, its date and its source, and its `census` field holds the time the census was taken, the commit production served and each read the census made.
+The four shapes are:
+
+- `production`: each count of the census, with the copies' floors (`COPY_FLOORS`), the parts of a copy the census does not count.
+
+- `production-10x`: ten times each count of `production`, with the census's number of projects, so each project holds ten times its issues.
+
+- `ci`: the counts the browser lane runs: one hundredth of each count of `production`, at least 1, with the census's number of projects and the subject issue at the counts `e2e/question-map-load.e2e.ts` held before the module.
+  A few counts are then raised so that the parts of the shape hold together, as `shapesFromCensus` says.
+
+- `empty`: every count 0, so a measure that reads nothing prints UNKNOWN rather than passing.
+  Its seed writes the harness's two people, `alice` and `bob`, and no other row.
+
+`e2e/question-map-load.e2e.ts` reads its subject issue from the same module, by a variable of its own, `DISPATCH_E2E_QUESTION_MAP_SHAPE`.
+
+`DISPATCH_E2E_SHAPE=<name>` starts each stack of the run on a clone of the shape's template (`e2e/harness-shape.ts`).
+A name that is no shape is refused before anything starts, and the refusal names the four shapes.
+Every step on the database is `dispatch-seed`'s, which the harness runs as a process (`packages/envoy/cmd/dispatch/README.md`, "A large test database").
+The template step finds or makes the shape's template on a Postgres server.
+The clone step then drops each stack's database and makes it a copy of that template, before the stack's server starts.
+The harness copies every line the seed writes onto its own stderr, so a run's log holds each `shape-seed {json}` line.
+`DISPATCH_E2E_SEED_BIN` names a built `dispatch-seed` to run in place of `go run ./cmd/dispatch-seed`, which runs in `packages/envoy`; a value that names no executable file is refused.
+`DISPATCH_E2E_SHAPE_COUNTS` names a counts file the template step reads in place of the shape's own counts, so a run can seed counts that differ from the module's.
+Without it, the harness writes the shape's counts into its run directory, with the bytes `bun run shapes:counts` writes.
+
+The template step writes the shape's subjects file on every run, whether it found the template or made it.
+Each stack carries the file's path in `DISPATCH_E2E_SHAPE_SUBJECTS`, beside `DISPATCH_E2E_SHAPE`.
+`shapeSubjects()` (`e2e/shapes.ts`) reads the file: the subject issue's key and the session ids of the roster, which are `""` and none at `empty`.
+It refuses a stack that names no subjects file.
+Under a shape, `freshDatabase` (`e2e/test.ts`) resets nothing: the database and the fakes keep what each row did until the run ends, and each run starts on a new clone.
+The roster is the fake Envoy's session list alone, so the harness loads it into each stack's fake listener as the stack starts (`loadShapeRoster`, `e2e/harness-shape.ts`).
+It loads it again after `checkStack` (`e2e/global-setup.ts`), whose preflight empties that listener.
+A stack on a shape gets no file-store bucket, so its server reads the copies' file bytes from Postgres, as the seed wrote them.
+The rows of `e2e/shapes-restore.e2e.ts` check that no row resets the clone, that a second run's clone replaces the database the first run wrote, and that the stack holds the shape's roster; a run that names no shape skips every one of them.
+
+The binaries provider, `DISPATCH_E2E_PG_BIN`, is the way to run a shape.
+It runs the template step on its template cluster, and each stack takes that cluster's data directory: a run's one stack by a rename, each of more by a copy.
+Under a shape the image provider (`DISPATCH_E2E_PG_IMAGE`) is refused, with a message that names `DISPATCH_E2E_PG_BIN`.
+A run of one stack against a `DATABASE_URL` it was given runs the template step on that database's server instead, where a later run finds the template again.
+A run under a shape that has neither is refused.
+
+```bash
+cd packages/dispatch
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_SHAPE=ci \
+  bun run e2e -- e2e/shapes-restore.e2e.ts --project=chromium
+```
+
+`ci` and `empty` also run in an issue pod.
+A seed or a measure of `production` or `production-10x` runs as a Job of the cluster's builds namespace with 4 CPUs and 16 GiB of memory, never in an issue pod.
+
+Three commands in this package read and check the shapes:
+
+- `bun run shapes:census --out <file>` takes the census of production (`e2e/shapes/census.ts`).
+  It sends GET requests alone, through the one request function of `e2e/shapes/read.ts`, to the server `DISPATCH_URL` names, with the agent bearer in the file `DISPATCH_TOKEN_FILE` names.
+  Where either is unset, or the file holds no token, it sends no request, prints `UNKNOWN <kind>` for each kind, writes no file and exits 2.
+  Otherwise it writes the census to `<file>` and prints each count; it never writes a census the module would refuse.
+  It keeps the subject issue's five entries from the committed file.
+
+- `bun run shapes:counts --shape <name> --out <file>` writes the resolved counts of one shape as JSON, the file `dispatch-seed --counts` reads; with no `--out` it prints them.
+  The four files `packages/envoy/cmd/dispatch-seed/testdata/counts-<shape>.json` are its output, which `e2e/__tests__/shapes.test.ts` holds byte for byte.
+
+- `DISPATCH_E2E_SHAPE=<started> bun run shapes:verify --shape <expected> [--subjects <file>]` reads a shape back through the server (`e2e/shapes/verify.ts`).
+  It starts one stack on the shape `DISPATCH_E2E_SHAPE` names, and reads each kind of the shape `--shape` names through that stack's server, with the census's reader (`dispatchReader`) and the harness's agent token, by the keys of the stack's subjects file.
+  `--subjects <file>` is an output: the command copies the stack's subjects file there.
+  It prints the stack's `shape-seed` lines, then one line for each kind, `shapes-verify <kind> want <n> read <n>`.
+  It exits 0 when every kind is equal, 1 naming each kind that differs with both counts, and 2 with `UNKNOWN` when it read no row of a kind the shape holds, or read nothing at all.
+
 ## Projects
 
 The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs,

@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `dispatch-seed --counts <file>` seeds every kind of a named shape of the web app's measures
+  (`ci`, `production`, `production-10x` and `empty`, from a dated census of production), runs no
+  migration, and refuses a database the migrations of its build have not reached (INFRA-7740).
+  `--counts <file> --template-on <server url> --shape <name>` finds or makes the shape's template
+  on that server, a seeded clone of the server's migrated template named from the counts, the
+  build and the migrations, writes its name to `--template-out <file>`, and drops the shape's
+  other templates that no process holds; `--clone-from <template> --database-url <url>
+  [--replace]` makes that database a file copy of the template. Each seed of a template and each
+  clone prints one `shape-seed {json}` line with its seconds, the template's bytes on disk, its
+  bounds and the free disk before and after, and a step past a bound exits 1, naming it.
+time: 2026-12-06T05:48:20Z
+custom:
+  Issue: INFRA-7740

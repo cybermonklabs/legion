@@ -1336,8 +1336,9 @@ It then looks again, so two processes that start together make the template once
 The process that makes it builds it under a temporary name, migrates it, closes it to connections and then renames it, so a database of the template's name is always complete.
 Each test process keeps one connection to the server's `postgres` database for its whole run (its `application_name` is `storetest template <pid>`).
 On that connection it keeps the hold: a shared advisory lock on the template it uses.
+`dispatch-seed`'s template step (`--template-on`; `packages/envoy/cmd/dispatch/README.md`, "A large test database") finds or makes the same template too, through `storetest.ServerTemplate` (`packages/envoy/internal/dispatch/store/storetest/shape_template.go`), which runs this same path on the server the step names, and the seed process keeps its hold until it exits.
 
-A test process drops a server template in two places only, both around a build of its own.
+A test process or the seed process drops a server template in two places only, both around a build of its own.
 A process counts a template that a drop stopped before its end left invalid (`datconnlimit = -2` in `pg_database`) as missing, and drops it under the build lock before it builds the template again.
 That drop is safe though running processes may still keep the hold on it: Postgres refuses to clone or connect to an invalid database, so no process can still clone it.
 Before it builds, a process also drops each unfinished build of its own login, a build whose process no longer holds the build lock.
