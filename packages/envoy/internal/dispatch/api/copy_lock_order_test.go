@@ -28,6 +28,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 )
 
 // lockEffect is a lock a function's own statements, or the functions it calls, take in the
@@ -201,7 +203,7 @@ type lockFunction struct {
 	name   string
 	pkg    string
 	body   *ast.BlockStmt
-	source moduleSource
+	source sourcetest.Source
 	seeds  lockEffect
 	reach  lockEffect
 	// ownTransaction marks a function ownTransactionFunctions lists.
@@ -218,7 +220,7 @@ type lockGraph struct {
 	named     map[string]*lockFunction
 	// sources are the parsed files the graph was built from, which the route guards read every
 	// route declaration off (keyedRouteHandlers).
-	sources  []moduleSource
+	sources  []sourcetest.Source
 	declared map[*types.Func]*lockFunction
 	literals map[*ast.FuncLit]*lockFunction
 	// stored are the functions this module assigns to each variable or struct field, which a
@@ -247,7 +249,8 @@ type moduleImporter struct {
 	exported types.Importer
 	checked  map[string]*types.Package
 	info     *types.Info
-	sources  []moduleSource
+	sources  []sourcetest.Source
+	syntax   map[string]sourcetest.Source
 	problems []error
 }
 
@@ -261,12 +264,17 @@ func (m *moduleImporter) Import(path string) (*types.Package, error) {
 	}
 	var files []*ast.File
 	for _, name := range listed.GoFiles {
-		file, err := parser.ParseFile(m.fset, filepath.Join(listed.Dir, name), nil, 0)
-		if err != nil {
-			return nil, err
+		path := filepath.Join(listed.Dir, name)
+		source, cached := m.syntax[path]
+		if !cached {
+			file, err := parser.ParseFile(m.fset, path, nil, 0)
+			if err != nil {
+				return nil, err
+			}
+			source = sourcetest.Source{Path: path, File: file, Positions: m.fset}
 		}
-		files = append(files, file)
-		m.sources = append(m.sources, moduleSource{path: filepath.Join(listed.Dir, name), file: file, positions: m.fset})
+		files = append(files, source.File)
+		m.sources = append(m.sources, source)
 	}
 	config := types.Config{Importer: m, Error: func(err error) { m.problems = append(m.problems, err) }}
 	pkg, _ := config.Check(path, m.fset, files, m.info)
@@ -314,10 +322,24 @@ func buildCopyLockGraph() (*lockGraph, error) {
 		}
 		listed[pkg.ImportPath] = pkg
 	}
-	fset := token.NewFileSet()
+	sources, err := sourcetest.CachedModuleSources()
+	if err != nil {
+		return nil, err
+	}
+	syntax := map[string]sourcetest.Source{}
+	for _, source := range sources {
+		path, err := filepath.Abs(source.Path)
+		if err != nil {
+			return nil, err
+		}
+		source.Path = path
+		syntax[path] = source
+	}
+	fset := sources[0].Positions
 	modules := &moduleImporter{
 		fset:   fset,
 		listed: listed,
+		syntax: syntax,
 		exported: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
 			pkg, ok := listed[path]
 			if !ok || pkg.Export == "" {
@@ -339,7 +361,7 @@ func buildCopyLockGraph() (*lockGraph, error) {
 		return nil, fmt.Errorf("type-check the Dispatch server: %w", errors.Join(modules.problems...))
 	}
 
-	constants, err := stringConstants(modules.sources)
+	constants, err := sourcetest.StringConstants(modules.sources)
 	if err != nil {
 		return nil, err
 	}
@@ -347,7 +369,7 @@ func buildCopyLockGraph() (*lockGraph, error) {
 	if !ok {
 		return nil, errors.New("docs.projectCopiesLock, the statement the copy lock is taken with, is gone: point the guard at its replacement")
 	}
-	copyLock = sqlWhitespace.ReplaceAllString(strings.ToLower(copyLock), " ")
+	copyLock = sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(copyLock), " ")
 	graph := newLockGraph(root, modules, constants)
 	for _, name := range ownTransactionFunctions {
 		fn := graph.named[name]
@@ -418,9 +440,9 @@ func newLockGraph(root string, modules *moduleImporter, constants map[string]str
 // addFile registers every function, method and function literal source declares, including the
 // literals in package-level declarations (var decode = func(...) {...}), which a call through the
 // variable runs like any other stored function.
-func (g *lockGraph) addFile(source moduleSource) {
-	pkg := source.file.Name.Name
-	for _, declared := range source.file.Decls {
+func (g *lockGraph) addFile(source sourcetest.Source) {
+	pkg := source.File.Name.Name
+	for _, declared := range source.File.Decls {
 		switch decl := declared.(type) {
 		case *ast.GenDecl:
 			g.addLiterals(source, pkg, decl, "package "+pkg)
@@ -442,7 +464,7 @@ func (g *lockGraph) addFile(source moduleSource) {
 }
 
 // addLiterals registers every function literal inside node, naming each after where it is.
-func (g *lockGraph) addLiterals(source moduleSource, pkg string, node ast.Node, where string) {
+func (g *lockGraph) addLiterals(source sourcetest.Source, pkg string, node ast.Node, where string) {
 	ast.Inspect(node, func(node ast.Node) bool {
 		if lit, ok := node.(*ast.FuncLit); ok {
 			fn := &lockFunction{
@@ -460,12 +482,12 @@ func (g *lockGraph) add(fn *lockFunction) {
 	g.functions = append(g.functions, fn)
 }
 
-func (g *lockGraph) line(source moduleSource, node ast.Node) string {
-	path, err := filepath.Rel(g.root, source.path)
+func (g *lockGraph) line(source sourcetest.Source, node ast.Node) string {
+	path, err := filepath.Rel(g.root, source.Path)
 	if err != nil {
-		path = source.path
+		path = source.Path
 	}
-	return filepath.ToSlash(path) + ":" + strconv.Itoa(source.positions.Position(node.Pos()).Line)
+	return filepath.ToSlash(path) + ":" + strconv.Itoa(source.Positions.Position(node.Pos()).Line)
 }
 
 // functionName is a declared function's name as the guard reports it: docs.lockProjectCopies,
@@ -486,7 +508,7 @@ func functionName(fn *types.Func) string {
 
 // addStored records the functions source stores in a variable or a struct field: assigned,
 // declared with one, or written into a struct literal.
-func (g *lockGraph) addStored(source moduleSource) {
+func (g *lockGraph) addStored(source sourcetest.Source) {
 	store := func(target types.Object, value ast.Expr) {
 		variable, ok := target.(*types.Var)
 		if !ok {
@@ -497,7 +519,7 @@ func (g *lockGraph) addStored(source moduleSource) {
 			g.stored[variable] = append(g.stored[variable], functions...)
 		}
 	}
-	ast.Inspect(source.file, func(node ast.Node) bool {
+	ast.Inspect(source.File, func(node ast.Node) bool {
 		switch n := node.(type) {
 		case *ast.AssignStmt:
 			if len(n.Lhs) != len(n.Rhs) {
@@ -611,11 +633,11 @@ func statementLocks(fn *lockFunction, constants map[string]string, copyLock stri
 		if !ok {
 			return true
 		}
-		text, ok := literalText(expression, fn.pkg, constants)
+		text, ok := sourcetest.LiteralText(expression, fn.pkg, constants)
 		if !ok {
 			return true
 		}
-		statement := sqlWhitespace.ReplaceAllString(strings.ToLower(text), " ")
+		statement := sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(text), " ")
 		if strings.Contains(statement, copyLock) {
 			effect |= takesCopyLock
 		}

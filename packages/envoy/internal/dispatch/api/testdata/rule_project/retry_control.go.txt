@@ -1,0 +1,14 @@
+// The same helper is called from an unprotected version transaction and a retry-protected one.
+package docs
+func versionWrite() {
+ tx, _ := pool.BeginTx(ctx, pgx.TxOptions{})
+ writeVersionTx(ctx, tx)
+ tx.Commit(ctx)
+}
+func versionWriteRetried() {
+ store.RetryDeadlock(ctx, pool, "version", func(tx pgx.Tx) error {
+  writeVersionTx(ctx, tx)
+  return nil
+ })
+}
+func writeVersionTx(ctx context.Context, tx pgx.Tx) { refs.PlanBlocks(ctx, tx, document, blocks) }

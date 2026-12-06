@@ -5,7 +5,7 @@
 
 package api
 
-//ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/api/module_source_test.go#scanModuleSources` walks packages/envoy (infra, testdata and all) and parses every .go file it finds but the test files, for the tests that ask it for the module's sources: `packages/envoy/internal/dispatch/api/lock_level_test.go#TestNoForUpdateOnOwnerTables`, `packages/envoy/internal/dispatch/api/event_insert_guard_test.go#TestOnlyTheBrokerInsertsEvents`, `packages/envoy/internal/dispatch/api/review_order_guard_test.go#TestEveryReviewReadOrdersByReviewOrder`, `packages/envoy/internal/dispatch/api/review_write_guard_test.go#TestOnlyQueueReviewWritesReviews`, `packages/envoy/internal/dispatch/api/one_expression_guard_test.go#TestOneExpressionDecidesWhoWaitsInOneSpelling`, `packages/envoy/internal/dispatch/api/issue_route_writer_guard_test.go#TestOnlyTheIssuePatchWritesTheRoute`; that last also walks packages/envoy and reads every non-test file of it as text
+//ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/sourcetest/source.go#ScanModuleSources` reads the module's non-test Go sources for the static guards
 
 import (
 	"go/ast"
@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 )
 
 // issueRouteWriter is the one source file allowed to write an issue's route: the PATCH of an issue,
@@ -112,26 +114,26 @@ func routeScanSkipped(path string, entry fs.DirEntry) bool {
 // belongs behind the same rule: give it its event, then name it here.
 func TestOnlyTheIssuePatchWritesTheRoute(t *testing.T) {
 	t.Parallel()
-	sources := moduleSources(t)
-	constants, err := stringConstants(sources)
+	sources := sourcetest.ModuleSources(t)
+	constants, err := sourcetest.StringConstants(sources)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var offences []string
 	setCalls := map[string]int{}
 	for _, source := range sources {
-		path := filepath.ToSlash(source.path)
-		for _, statement := range sqlStatements(source.file, constants) {
+		path := filepath.ToSlash(source.Path)
+		for _, statement := range sourcetest.SQLStatements(source.File, constants) {
 			if writesRoute(statement) {
 				offences = append(offences, path+": "+statement)
 			}
 		}
-		if calls := routeSetCalls(source.file); calls > 0 {
+		if calls := routeSetCalls(source.File); calls > 0 {
 			setCalls[path] += calls
 		}
 	}
 	scanned := 0
-	if err := filepath.WalkDir(moduleRoot, func(path string, entry fs.DirEntry, err error) error {
+	if err := filepath.WalkDir(sourcetest.ModuleRoot, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -149,7 +151,7 @@ func TestOnlyTheIssuePatchWritesTheRoute(t *testing.T) {
 			return err
 		}
 		scanned++
-		if writesRoute(sqlWhitespace.ReplaceAllString(strings.ToLower(string(text)), " ")) {
+		if writesRoute(sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(string(text)), " ")) {
 			offences = append(offences, filepath.ToSlash(path))
 		}
 		return nil
@@ -175,7 +177,7 @@ func TestOnlyTheIssuePatchWritesTheRoute(t *testing.T) {
 			"was renamed, this guard now passes by seeing nothing", issueRouteWriter, patch)
 	}
 	if scanned < 500 {
-		t.Fatalf("the module scan read %d files, want the module: %s is not its root", scanned, moduleRoot)
+		t.Fatalf("the module scan read %d files, want the module: %s is not its root", scanned, sourcetest.ModuleRoot)
 	}
 	t.Logf("%d Go files of the module parsed and %d of its files read as text; the one writer is %s", len(sources), scanned, issueRouteWriter)
 }
@@ -200,7 +202,7 @@ func move(tx tx, key string) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	statements := sqlStatements(file, map[string]string{})
+	statements := sourcetest.SQLStatements(file, map[string]string{})
 	if !slices.ContainsFunc(statements, writesRoute) {
 		t.Fatalf("the planted Go update reads as %q, none of which the guard counts as a route write", statements)
 	}
@@ -214,7 +216,7 @@ func move(tx tx, key string) error {
 		"update issues as i set route = $2 where i.key = $1;",
 		"update only issues set route = $2 where key = $1;",
 	} {
-		if !writesRoute(sqlWhitespace.ReplaceAllString(strings.ToLower(text), " ")) {
+		if !writesRoute(sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(text), " ")) {
 			t.Errorf("the guard does not count %q as a route write", text)
 		}
 	}
@@ -223,7 +225,7 @@ func move(tx tx, key string) error {
 		"select route from issues where key = $1;",
 		"update issues set claimed_by = $2 where key = $1; select route from issues;",
 	} {
-		if writesRoute(sqlWhitespace.ReplaceAllString(strings.ToLower(text), " ")) {
+		if writesRoute(sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(text), " ")) {
 			t.Errorf("the guard counts %q as a route write", text)
 		}
 	}
@@ -292,7 +294,7 @@ func TestNoServerPackageImportsTheFixtureWriters(t *testing.T) {
 		exempt++
 		dir := filepath.Join(graph.root, filepath.FromSlash(filepath.Dir(writer.path))) + string(filepath.Separator)
 		for _, fn := range graph.functions {
-			if strings.HasPrefix(fn.source.path, dir) {
+			if strings.HasPrefix(fn.source.Path, dir) {
 				t.Errorf("the server's call graph holds %s, declared in %s's package, which statusLabelsOrParentWriters exempts as imported by no package of the server",
 					fn.name, writer.path)
 				break
@@ -349,17 +351,17 @@ func judgedIssueColumn(column string) bool {
 //   - a CopyFrom into pgx.Identifier{"issues"} whose column list names one of the three, the way
 //     cmd/dispatch-seed writes its issues. A column list that is no literal the scan can read
 //     counts as a write, because the scan cannot tell which columns it names.
-func statusLabelsOrParentWrites(source moduleSource, constants map[string]string) []string {
+func statusLabelsOrParentWrites(source sourcetest.Source, constants map[string]string) []string {
 	var found []string
-	for _, statement := range sqlStatements(source.file, constants) {
+	for _, statement := range sourcetest.SQLStatements(source.File, constants) {
 		if writesStatusLabelsOrParent(statement) {
 			found = append(found, statement)
 		}
 	}
 	line := func(node ast.Node) string {
-		return "line " + strconv.Itoa(source.positions.Position(node.Pos()).Line) + ": "
+		return "line " + strconv.Itoa(source.Positions.Position(node.Pos()).Line) + ": "
 	}
-	ast.Inspect(source.file, func(node ast.Node) bool {
+	ast.Inspect(source.File, func(node ast.Node) bool {
 		call, ok := node.(*ast.CallExpr)
 		if !ok {
 			return true
@@ -533,8 +535,8 @@ func isLegionStatusGuard(statement ast.Stmt) bool {
 // refuseIssueWritePlan before its first write, then name it here.
 func TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent(t *testing.T) {
 	t.Parallel()
-	sources := moduleSources(t)
-	constants, err := stringConstants(sources)
+	sources := sourcetest.ModuleSources(t)
+	constants, err := sourcetest.StringConstants(sources)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -543,12 +545,12 @@ func TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent(t *testing.T) {
 	judgedRead, checked := false, false
 	checkRead, guardMissing := false, ""
 	for _, source := range sources {
-		path := strings.TrimPrefix(filepath.ToSlash(source.path), moduleRoot+"/")
+		path := strings.TrimPrefix(filepath.ToSlash(source.Path), sourcetest.ModuleRoot+"/")
 		switch path {
 		case judgedIssueWriter:
-			judgedRead, checked = true, callsFunction(source.file, issueWritePlanCheck)
+			judgedRead, checked = true, callsFunction(source.File, issueWritePlanCheck)
 		case issueWritePlanCheckSource:
-			checkRead, guardMissing = true, legionStatusGuardMissing(source.file, issueWritePlanCheck)
+			checkRead, guardMissing = true, legionStatusGuardMissing(source.File, issueWritePlanCheck)
 		}
 		writes := statusLabelsOrParentWrites(source, constants)
 		if len(writes) == 0 {
@@ -600,16 +602,16 @@ func TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent(t *testing.T) {
 // R26's guard from one that does not. It checks that only the named writers' paths are allowed.
 func TestTheJudgedWriterGuardSeesAPlantedWriter(t *testing.T) {
 	t.Parallel()
-	parse := func(t *testing.T, declarations string) moduleSource {
+	parse := func(t *testing.T, declarations string) sourcetest.Source {
 		t.Helper()
 		positions := token.NewFileSet()
 		file, err := parser.ParseFile(positions, "planted.go", "package planted\n\n"+declarations+"\n", 0)
 		if err != nil {
 			t.Fatalf("parse the planted source: %v", err)
 		}
-		return moduleSource{path: "planted.go", file: file, positions: positions}
+		return sourcetest.Source{Path: "planted.go", File: file, Positions: positions}
 	}
-	plant := func(t *testing.T, body string) moduleSource {
+	plant := func(t *testing.T, body string) sourcetest.Source {
 		t.Helper()
 		return parse(t, "func write() {\n"+body+"\n}")
 	}
@@ -651,7 +653,7 @@ func TestTheJudgedWriterGuardSeesAPlantedWriter(t *testing.T) {
 		`s.refuseIssueWritePlanLater(ctx, tx, call.writer, plan)`: false,
 		`if _, err := s.refuseIssueWritePlan(); err != nil {}`:    true,
 	} {
-		if got := callsFunction(plant(t, body).file, issueWritePlanCheck); got != want {
+		if got := callsFunction(plant(t, body).File, issueWritePlanCheck); got != want {
 			t.Errorf("the guard reads %q as a call of %s: %t, want %t", body, issueWritePlanCheck, got, want)
 		}
 	}
@@ -670,7 +672,7 @@ func TestTheJudgedWriterGuardSeesAPlantedWriter(t *testing.T) {
 		{"the guard first in another function", "func (s *server) refuseIssueWritePlanLater() {\n" + guard + "\n}", false},
 	} {
 		t.Run(check.name, func(t *testing.T) {
-			missing := legionStatusGuardMissing(parse(t, check.declarations).file, issueWritePlanCheck)
+			missing := legionStatusGuardMissing(parse(t, check.declarations).File, issueWritePlanCheck)
 			if opens := missing == ""; opens != check.opens {
 				t.Errorf("the guard reads the planted %s as opening with %s: %t (%q), want %t",
 					issueWritePlanCheck, legionStatusGuard, opens, missing, check.opens)

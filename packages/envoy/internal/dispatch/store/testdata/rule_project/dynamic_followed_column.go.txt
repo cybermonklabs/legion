@@ -1,0 +1,8 @@
+// The column arrives through the real shape of writeIssue's local SET builder.
+package api
+func writeIssue() {
+ var sets []string
+ set := func(column string, value any) { sets = append(sets, column + " = $1") }
+ set("project_key", "OTHER")
+ tx.Exec(ctx, "update issues set " + strings.Join(sets, ", ") + " where key = $2")
+}

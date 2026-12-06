@@ -1,28 +1,13 @@
-// The toolkit the package's source scans share: the module's parsed source, the string
-// constants a statement is assembled from, and the text of such a statement. It carries no
-// build tag and declares no test of its own, and each of those is deliberate.
-//
-// No tag, because its callers are on both sides of one. The static guards, and
-// one_expression_guard_test.go beside them, carry `//go:build !race` for what that saves the
-// race job (lock_level_test.go's header says what), while two tests of this package use its
-// declarations untagged and run in the race job: ask_asked_of_test.go:480 normalises a
-// migration's SQL with sqlWhitespace, and item_writer_census_test.go's
-// TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus, which the text-check job does not run, walks
-// the module (moduleSources, sqlStatementsByFunction). A tagged toolkit drops both from the race
-// build and the package's test binary stops compiling.
-//
-// No test, because a test declared here would run wherever this file compiles - the race job
-// included - and the tests of those files are the text-check job's to run, once
-// each. What an untagged file of declarations costs the race build is its compile and the one
-// walk the census asks of it: nothing here walks or parses anything until a test calls it.
-
-package api
+// Package sourcetest shares the module's Go AST and SQL-string reader between source inventories.
+// It parses nothing until a test asks, and has no race build tag: callers run on both sides of one.
+package sourcetest
 
 import (
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io/fs"
 	"maps"
 	"path/filepath"
@@ -33,66 +18,76 @@ import (
 	"testing"
 )
 
-// sqlWhitespace collapses the whitespace of a statement, so a clause written across several
-// lines of a raw string reads as one line.
-var sqlWhitespace = regexp.MustCompile(`\s+`)
+// SQLWhitespace collapses the whitespace of a statement assembled across lines.
+var SQLWhitespace = regexp.MustCompile(`\s+`)
 
-// moduleSource is one non-test Go file of the module with the tree both scans below read. The
-// file is parsed once here rather than again in each scan: the constant map and the statement
-// walk want the same trees, and parsing the module twice doubled this test's wall time. positions
-// is the file set it was parsed into, which turns a node's position into a line.
-type moduleSource struct {
-	path      string
-	file      *ast.File
-	positions *token.FileSet
+// Source is a parsed Go file, with the positions that name each node's line.
+type Source struct {
+	Path      string
+	File      *ast.File
+	Positions *token.FileSet
 }
 
-// moduleRoot is the envoy module's root, from this package.
-const moduleRoot = "../../.."
+// ModuleRoot is the Envoy module's root from a Dispatch package's test directory.
+const ModuleRoot = "../../.."
 
-// sharedModuleSources is the module's parsed source, walked once per test binary: six of this
-// package's ten guards and one_expression_guard_test.go read the same files, and the text-check
-// job's step runs all seven in one go test. In the race build its one caller is the item-writer
-// census, which carries no tag. A failed walk's error is kept and reported by each test that asks
-// for the sources, as the copy-lock guard's graph is.
-var sharedModuleSources = sync.OnceValues(func() ([]moduleSource, error) { return scanModuleSources(moduleRoot) })
+// CachedModuleSources preserves a scan failure as well as its ASTs for non-testing helpers.
+var CachedModuleSources = sync.OnceValues(func() ([]Source, error) { return ScanModuleSources(ModuleRoot) })
 
-// moduleSources reads and parses every non-test Go file of the envoy module, not just the
-// Dispatch server: the broker's owner locks live in internal/events, and a future caller could
-// lock one of these rows from anywhere. Test sources hold these strings deliberately - the
-// upload regressions and the sabotage copies a red proof makes - so they are skipped.
-func moduleSources(t *testing.T) []moduleSource {
+// ModuleSources reads every non-test Go file of the module once per test binary, including
+// helper packages and testdata. Test controls use .go.txt so they are not production sources.
+func ModuleSources(t *testing.T) []Source {
 	t.Helper()
-	sources, err := sharedModuleSources()
+	sources, err := CachedModuleSources()
 	if err != nil {
 		t.Fatalf("scan dispatch sources: %v", err)
 	}
 	return sources
 }
 
-func scanModuleSources(root string) ([]moduleSource, error) {
-	fileSet := token.NewFileSet()
-	var sources []moduleSource
-	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		file, err := parser.ParseFile(fileSet, path, nil, 0)
-		if err != nil {
-			return err
-		}
-		sources = append(sources, moduleSource{path: path, file: file, positions: fileSet})
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return sources, nil
+// ScanModuleSources parses each non-test Go file under root.
+func ScanModuleSources(root string) ([]Source, error) {
+	var sources []Source
+	err := visitSources(root, false, func(source Source) { sources = append(sources, source) })
+	return sources, err
 }
 
-// stringConstants maps every package-level string constant of the module - and every `var` bound
+// VisitTestSources parses one test file at a time and releases its AST after visit returns.
+// Both production and test inventories use visitSources; only the file selection differs.
+func VisitTestSources(t *testing.T, root string, visit func(Source)) {
+	t.Helper()
+	if err := visitSources(root, true, visit); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func visitSources(root string, tests bool, visit func(Source)) error {
+	positions := token.NewFileSet()
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if tests && entry.IsDir() && entry.Name() == "testdata" {
+			return filepath.SkipDir
+		}
+		// This package is the scan itself, imported by tests alone: its strings are patterns and
+		// messages, not statements, as they were while it was a _test.go file of package api.
+		if !tests && entry.IsDir() && strings.HasSuffix(filepath.ToSlash(path), "/internal/dispatch/sourcetest") {
+			return filepath.SkipDir
+		}
+		if entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") != tests {
+			return nil
+		}
+		file, err := parser.ParseFile(positions, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		visit(Source{Path: path, File: file, Positions: positions})
+		return nil
+	})
+}
+
+// StringConstants maps every package-level string constant of the module - and every `var` bound
 // to the same shapes - to its value, keyed `<package>.<name>`, so a statement assembled from a
 // shared row shape (`select ` + askRowColumns + askRowFrom + ...) is scanned with those pieces in
 // place. The key carries the package because two packages may declare the same name over
@@ -107,7 +102,7 @@ func scanModuleSources(root string) ([]moduleSource, error) {
 // away as well as adding them and the iteration is not monotone; it is bounded by the number of
 // declarations and fails rather than spinning. It returns its error rather than failing a test, so
 // the copy-lock guard's graph, built once for the test binary, can keep it.
-func stringConstants(sources []moduleSource) (map[string]string, error) {
+func StringConstants(sources []Source, knownCalls ...map[string]string) (map[string]string, error) {
 	type declaration struct {
 		pkg   string
 		key   string
@@ -115,7 +110,7 @@ func stringConstants(sources []moduleSource) (map[string]string, error) {
 	}
 	var declarations []declaration
 	for _, source := range sources {
-		file := source.file
+		file := source.File
 		for _, declared := range file.Decls {
 			general, ok := declared.(*ast.GenDecl)
 			if !ok || (general.Tok != token.CONST && general.Tok != token.VAR) {
@@ -136,12 +131,21 @@ func stringConstants(sources []moduleSource) (map[string]string, error) {
 			}
 		}
 	}
-	constants := map[string]string{}
+	seeds := map[string]string{}
+	for _, calls := range knownCalls {
+		for key, value := range calls {
+			seeds[key] = value
+		}
+	}
+	constants := maps.Clone(seeds)
 	for pass := 0; pass <= len(declarations); pass++ {
-		resolved := map[string]string{}
+		resolved := maps.Clone(seeds)
 		dropped := map[string]struct{}{}
 		for _, declared := range declarations {
-			text, ok := literalText(declared.value, declared.pkg, constants)
+			if _, supplied := seeds[declared.key]; supplied {
+				continue
+			}
+			text, ok := LiteralText(declared.value, declared.pkg, constants)
 			if !ok {
 				continue
 			}
@@ -167,61 +171,67 @@ func stringConstants(sources []moduleSource) (map[string]string, error) {
 	return nil, fmt.Errorf("string constants did not settle in %d passes", len(declarations)+1)
 }
 
-// sqlStatements returns every string expression in a parsed Go file - a literal or a
+// SQLStatements returns every string expression in a parsed Go file - a literal or a
 // concatenation of literals and known constants - lowercased with its whitespace collapsed, so
 // a clause split across lines or constants reads as one statement.
-func sqlStatements(file *ast.File, constants map[string]string) []string {
-	located := sqlStatementsByFunction(file, constants)
+func SQLStatements(file *ast.File, constants map[string]string) []string {
+	located := SQLStatementsByFunction(file, constants)
 	statements := make([]string, len(located))
 	for index, statement := range located {
-		statements[index] = statement.statement
+		statements[index] = statement.Statement
 	}
 	return statements
 }
 
-// sqlStatementsIn is sqlStatements over one node of a file of package pkg: a declaration, a
+// SQLStatementsIn is SQLStatements over one node of a file of package pkg: a declaration, a
 // function body or one expression, which the census of the writers that open an ask names by the
 // declaration that holds it (askOpeningWriters).
-func sqlStatementsIn(node ast.Node, pkg string, constants map[string]string) []string {
+func SQLStatementsIn(node ast.Node, pkg string, constants map[string]string) []string {
 	var statements []string
+	VisitSQLExpressions(node, pkg, constants, func(_ ast.Expr, text string) { statements = append(statements, text) })
+	return statements
+}
+
+// VisitSQLExpressions is the shared expression walk, with each expression's AST position
+// retained for inventories that compare statements' order.
+func VisitSQLExpressions(node ast.Node, pkg string, constants map[string]string, visit func(ast.Expr, string)) {
 	ast.Inspect(node, func(visited ast.Node) bool {
 		expression, ok := visited.(ast.Expr)
 		if !ok {
 			return true
 		}
-		text, ok := literalText(expression, pkg, constants)
+		text, ok := LiteralText(expression, pkg, constants)
 		if !ok {
 			return true
 		}
-		statements = append(statements, sqlWhitespace.ReplaceAllString(strings.ToLower(text), " "))
+		visit(expression, SQLWhitespace.ReplaceAllString(strings.ToLower(text), " "))
 		// The whole concatenation is one statement; its parts are not statements of their own.
 		return false
 	})
-	return statements
 }
 
-// locatedStatement is one statement sqlStatements finds, with where it is declared. function is
+// LocatedStatement is one statement SQLStatements finds, with where it is declared. Function is
 // the name of the function declared at the top level of the file that holds it, its function
-// literals included, and empty for one outside any function, such as a constant's value. value is
+// literals included, and empty for one outside any function, such as a constant's value. Value is
 // the name of the package-level constant or variable whose declaration holds one outside any
 // function - the names of a declaration of several, comma-joined, where its values are not one per
 // name (`a, b = f()`) - and empty for one in a function or in no value (an import path, a struct
 // tag).
-type locatedStatement struct {
-	function  string
-	value     string
-	statement string
+type LocatedStatement struct {
+	Function  string
+	Value     string
+	Statement string
 }
 
-// sqlStatementsByFunction is sqlStatements with the function, or the package-level value, each
+// SQLStatementsByFunction is SQLStatements with the function, or the package-level value, each
 // statement is in.
-func sqlStatementsByFunction(file *ast.File, constants map[string]string) []locatedStatement {
-	var statements []locatedStatement
+func SQLStatementsByFunction(file *ast.File, constants map[string]string) []LocatedStatement {
+	var statements []LocatedStatement
 	// locate adds the statements under node (sqlStatementsIn), which is in function or, outside
 	// any function, in the package-level value named value.
 	locate := func(node ast.Node, function, value string) {
-		for _, statement := range sqlStatementsIn(node, file.Name.Name, constants) {
-			statements = append(statements, locatedStatement{function: function, value: value, statement: statement})
+		for _, statement := range SQLStatementsIn(node, file.Name.Name, constants) {
+			statements = append(statements, LocatedStatement{Function: function, Value: value, Statement: statement})
 		}
 	}
 	for _, declared := range file.Decls {
@@ -264,12 +274,12 @@ func sqlStatementsByFunction(file *ast.File, constants map[string]string) []loca
 	return statements
 }
 
-// literalText renders a string literal, or a `+` chain of literals and constants, as its text.
+// LiteralText renders a string literal, or a `+` chain of literals and constants, as its text.
 // A bare identifier resolves in pkg, its own package; a qualified one (docs.AskColumns) resolves
 // in the package it names. Inside a `+` chain an operand that resolves to nothing renders as a
 // gap, so a query built around a runtime value is still scanned for the parts that are known;
 // on its own it is not text at all, so the expression holding it keeps being walked.
-func literalText(expression ast.Expr, pkg string, constants map[string]string) (string, bool) {
+func LiteralText(expression ast.Expr, pkg string, constants map[string]string) (string, bool) {
 	switch node := expression.(type) {
 	case *ast.BasicLit:
 		if node.Kind != token.STRING {
@@ -292,12 +302,15 @@ func literalText(expression ast.Expr, pkg string, constants map[string]string) (
 		}
 		text, known := constants[qualifier.Name+"."+node.Sel.Name]
 		return text, known
+	case *ast.CallExpr:
+		text, known := constants[CallKey(pkg, node)]
+		return text, known
 	case *ast.BinaryExpr:
 		if node.Op != token.ADD {
 			return "", false
 		}
-		left, leftOK := literalText(node.X, pkg, constants)
-		right, rightOK := literalText(node.Y, pkg, constants)
+		left, leftOK := LiteralText(node.X, pkg, constants)
+		right, rightOK := LiteralText(node.Y, pkg, constants)
 		if !leftOK && !rightOK {
 			return "", false
 		}
@@ -320,10 +333,15 @@ func literalText(expression ast.Expr, pkg string, constants map[string]string) (
 	return "", false
 }
 
+// CallKey names a pure string-builder call whose value an inventory can evaluate with this
+// build's real helper. Ordinary scans supply no such keys and retain their original semantics.
+func CallKey(pkg string, expression ast.Expr) string {
+	return pkg + ".call:" + types.ExprString(expression)
+}
+
 // literalsWithin renders every string literal inside an expression the scan could not resolve,
 // so the words of a clause built at runtime still reach the statement. It is deliberately loose,
-// and that looseness is the second false-positive shape the lock-level check's own doc names: a
-// literal that never reaches the query still lands in the scanned text, so it can supply either
+// a literal that never reaches the query still lands in the scanned text, so it can supply either
 // half of a match - the keyword or an owner table's name. Such a red is told apart the way that
 // test's doc describes it: it reads as a word the statement did not spell.
 func literalsWithin(expression ast.Expr) string {

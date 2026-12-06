@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 )
 
 // ownerReadRule is one rule of plan D5's list: a read or write that must see what the request's
@@ -125,7 +127,7 @@ var ownerReadRules = []ownerReadRule{
 // the request role and miss the hidden rows it judges.
 func TestOwnerReadsAreTheListedRules(t *testing.T) {
 	t.Parallel()
-	callers := asOwnerCallers(t, moduleRoot)
+	callers := asOwnerCallers(t, sourcetest.ModuleRoot)
 	named := map[string]bool{}
 	for _, rule := range ownerReadRules {
 		for _, function := range rule.functions {

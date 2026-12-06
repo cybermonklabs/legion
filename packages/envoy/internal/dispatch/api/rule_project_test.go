@@ -1,6 +1,6 @@
 package api
 
-//ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/api/module_source_test.go#scanModuleSources` parses every non-test .go file of packages/envoy for the inventories of `TestEachRowHoldsTheProjectItsRuleReads` that read the module's SQL
+//ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/sourcetest/source.go#ScanModuleSources` parses the module's non-test Go sources for the row-project inventories
 //ci:reads packages/envoy/internal/dispatch/store/migrations/* ruleProjectBaseVersion reads the migrations' names to find #6138's role migration, the base of `TestEachRowHoldsTheProjectItsRuleReads` and `TestAPrivateProjectAddsNoCallForEachRow`
 
 import (
@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -109,7 +110,7 @@ const (
 )
 
 // lookupPrefix names the lookups of P2, dispatch_rule_project_of_<kind>.
-const lookupPrefix = "dispatch_rule_project_of_"
+const lookupPrefix = sourcetest.LookupPrefix
 
 // policyFunctionKinds is section 2's map: every function a policy of the base or of the head calls,
 // in exactly one kind. Two names the section's list leaves out are here with the kind of the
@@ -580,6 +581,10 @@ func (i *ruleProjectInventory) childTriggers(table string, copies []string) []st
 	return names
 }
 
+// Static source guards are registered by rule_project_source_test.go outside the race build,
+// as the existing AST guards are. Catalog inventories remain available in both builds.
+var ruleProjectSourceInventories = map[string]func(*testing.T, *ruleProjectInventory){}
+
 // TestEachRowHoldsTheProjectItsRuleReads (c-row-project): each row of a table of R1's class holds,
 // in the columns this change adds, the project its rule reads. This file holds its inventories of
 // the catalog and of the module's SQL (plan section 11, T1), written before any migration of the
@@ -627,6 +632,9 @@ func TestEachRowHoldsTheProjectItsRuleReads(t *testing.T) {
 		t.Parallel()
 		onlyTheArrivalsTurnTheCopiesOff(t, inventory)
 	})
+	for _, name := range slices.Sorted(maps.Keys(ruleProjectSourceInventories)) {
+		t.Run(name, func(t *testing.T) { ruleProjectSourceInventories[name](t, inventory) })
+	}
 }
 
 // everyTableOfTheClassHoldsItsCopy (section 1, section 12's first row): each table of the class, read
@@ -995,28 +1003,28 @@ var lookupName = regexp.MustCompile(`\b` + lookupPrefix + `[a-z0-9_]+`)
 
 // ruleProjectSite names a statement as a failure prints it: its file, and the function or the
 // package-level value it is declared in.
-func ruleProjectSite(path string, located locatedStatement) string {
-	path = strings.TrimPrefix(filepath.ToSlash(path), moduleRoot+"/")
+func ruleProjectSite(path string, located sourcetest.LocatedStatement) string {
+	path = strings.TrimPrefix(filepath.ToSlash(path), sourcetest.ModuleRoot+"/")
 	switch {
-	case located.function != "":
-		return path + " " + located.function
-	case located.value != "":
-		return path + " " + located.value
+	case located.Function != "":
+		return path + " " + located.Function
+	case located.Value != "":
+		return path + " " + located.Value
 	}
 	return path
 }
 
 // lookupReaders is each statement of sources outside the fill's own file that names a lookup, as
 // ruleProjectSite names it.
-func lookupReaders(sources []moduleSource, constants map[string]string) []string {
+func lookupReaders(sources []sourcetest.Source, constants map[string]string) []string {
 	var readers []string
 	for _, source := range sources {
-		if strings.HasSuffix(filepath.ToSlash(source.path), "/"+ruleProjectFillFile) {
+		if strings.HasSuffix(filepath.ToSlash(source.Path), "/"+ruleProjectFillFile) {
 			continue
 		}
-		for _, located := range sqlStatementsByFunction(source.file, constants) {
-			if lookupName.MatchString(located.statement) {
-				readers = append(readers, ruleProjectSite(source.path, located)+": "+lookupName.FindString(located.statement))
+		for _, located := range sourcetest.SQLStatementsByFunction(source.File, constants) {
+			if lookupName.MatchString(located.Statement) {
+				readers = append(readers, ruleProjectSite(source.Path, located)+": "+lookupName.FindString(located.Statement))
 			}
 		}
 	}
@@ -1024,7 +1032,7 @@ func lookupReaders(sources []moduleSource, constants map[string]string) []string
 }
 
 // parseRuleProjectFixture parses a Go fixture of testdata/rule_project as a module source.
-func parseRuleProjectFixture(t *testing.T, name string) moduleSource {
+func parseRuleProjectFixture(t *testing.T, name string) sourcetest.Source {
 	t.Helper()
 	path := filepath.Join("testdata", "rule_project", name)
 	positions := token.NewFileSet()
@@ -1032,7 +1040,7 @@ func parseRuleProjectFixture(t *testing.T, name string) moduleSource {
 	if err != nil {
 		t.Fatalf("parse the fixture %s: %v", path, err)
 	}
-	return moduleSource{path: path, file: file, positions: positions}
+	return sourcetest.Source{Path: path, File: file, Positions: positions}
 }
 
 // everyLookupIsCalledOnlyByItsWriters (section 2, the lookups' bullet): a lookup locks the rows it
@@ -1044,15 +1052,15 @@ func parseRuleProjectFixture(t *testing.T, name string) moduleSource {
 // lookup. Its negative control is a fixture Go source holding a read-side query that names a lookup,
 // which the reading of the Go SQL must flag.
 func everyLookupIsCalledOnlyByItsWriters(t *testing.T, inventory *ruleProjectInventory) {
-	sources := moduleSources(t)
-	constants, err := stringConstants(sources)
+	sources := sourcetest.ModuleSources(t)
+	constants, err := sourcetest.StringConstants(sources)
 	if err != nil {
 		t.Fatalf("read the module's string constants: %v", err)
 	}
 	t.Run("a_read_side_query_that_names_a_lookup_is_flagged", func(t *testing.T) {
 		fixture := parseRuleProjectFixture(t, "lookup_reader.go.txt")
-		if readers := lookupReaders([]moduleSource{fixture}, constants); len(readers) != 1 || !strings.Contains(readers[0], "projectOfIssue") {
-			t.Fatalf("the reading of the Go SQL finds %v in %s, want its one read-side query of a lookup, in projectOfIssue", readers, fixture.path)
+		if readers := lookupReaders([]sourcetest.Source{fixture}, constants); len(readers) != 1 || !strings.Contains(readers[0], "projectOfIssue") {
+			t.Fatalf("the reading of the Go SQL finds %v in %s, want its one read-side query of a lookup, in projectOfIssue", readers, fixture.Path)
 		}
 	})
 	for _, reader := range lookupReaders(sources, constants) {
@@ -1537,20 +1545,20 @@ func (i *ruleProjectInventory) copyColumnsPattern(t *testing.T) (*regexp.Regexp,
 
 // copyReadersWithoutBaseBranch is each statement of sources that names a copy and neither the
 // viewer's set nor the switch, outside the fill's own file and graphstore's repair.
-func copyReadersWithoutBaseBranch(sources []moduleSource, constants map[string]string, copies *regexp.Regexp) []string {
+func copyReadersWithoutBaseBranch(sources []sourcetest.Source, constants map[string]string, copies *regexp.Regexp) []string {
 	var readers []string
 	for _, source := range sources {
-		path := filepath.ToSlash(source.path)
+		path := filepath.ToSlash(source.Path)
 		if strings.HasSuffix(path, "/"+ruleProjectFillFile) {
 			continue
 		}
 		graphstore := strings.Contains(path, "/internal/dispatch/graphstore/")
-		for _, located := range sqlStatementsByFunction(source.file, constants) {
-			if !copies.MatchString(located.statement) || !sqlStatement.MatchString(located.statement) ||
-				copyReaderBranch.MatchString(located.statement) || (graphstore && graphstoreRepair.MatchString(located.statement)) {
+		for _, located := range sourcetest.SQLStatementsByFunction(source.File, constants) {
+			if !copies.MatchString(located.Statement) || !sqlStatement.MatchString(located.Statement) ||
+				copyReaderBranch.MatchString(located.Statement) || (graphstore && graphstoreRepair.MatchString(located.Statement)) {
 				continue
 			}
-			readers = append(readers, ruleProjectSite(source.path, located))
+			readers = append(readers, ruleProjectSite(source.Path, located))
 		}
 	}
 	return readers
@@ -1568,8 +1576,8 @@ var takeOutTheReadingTest = regexp.MustCompile(`(?i)\(\s*select\s+(?:public\.)?d
 // reading out of projectOfComment's statement (section 9) and requires the reading of the Go SQL to
 // name projectOfComment.
 func everyCopyReaderHasItsBaseBranch(t *testing.T, inventory *ruleProjectInventory) {
-	sources := moduleSources(t)
-	constants, err := stringConstants(sources)
+	sources := sourcetest.ModuleSources(t)
+	constants, err := sourcetest.StringConstants(sources)
 	if err != nil {
 		t.Fatalf("read the module's string constants: %v", err)
 	}
@@ -1586,12 +1594,12 @@ func everyCopyReaderHasItsBaseBranch(t *testing.T, inventory *ruleProjectInvento
 	t.Run("projectOfComment_without_its_reading_test_is_named", func(t *testing.T) {
 		var statement string
 		for _, source := range sources {
-			if !strings.HasSuffix(filepath.ToSlash(source.path), "/internal/dispatch/api/project_scope.go") {
+			if !strings.HasSuffix(filepath.ToSlash(source.Path), "/internal/dispatch/api/project_scope.go") {
 				continue
 			}
-			for _, located := range sqlStatementsByFunction(source.file, constants) {
-				if located.function == "projectOfComment" && copies.MatchString(located.statement) {
-					statement = located.statement
+			for _, located := range sourcetest.SQLStatementsByFunction(source.File, constants) {
+				if located.Function == "projectOfComment" && copies.MatchString(located.Statement) {
+					statement = located.Statement
 				}
 			}
 		}
@@ -1604,7 +1612,7 @@ func everyCopyReaderHasItsBaseBranch(t *testing.T, inventory *ruleProjectInvento
 		if err != nil {
 			t.Fatalf("parse projectOfComment's statement with its test of reading taken out: %v", err)
 		}
-		readers := copyReadersWithoutBaseBranch([]moduleSource{{path: "project_scope_without_its_reading_test.go", file: file}}, constants, copies)
+		readers := copyReadersWithoutBaseBranch([]sourcetest.Source{{Path: "project_scope_without_its_reading_test.go", File: file}}, constants, copies)
 		if len(readers) != 1 || !strings.Contains(readers[0], "projectOfComment") {
 			t.Fatalf("with its test of reading taken out, projectOfComment's statement is named as %v, want projectOfComment named", readers)
 		}
@@ -1645,12 +1653,12 @@ func turnsTheCopiesOff(statement string) bool {
 }
 
 // copiesTurnedOff is each statement of sources that turns the copies off.
-func copiesTurnedOff(sources []moduleSource, constants map[string]string) []string {
+func copiesTurnedOff(sources []sourcetest.Source, constants map[string]string) []string {
 	var sites []string
 	for _, source := range sources {
-		for _, located := range sqlStatementsByFunction(source.file, constants) {
-			if turnsTheCopiesOff(located.statement) {
-				sites = append(sites, ruleProjectSite(source.path, located))
+		for _, located := range sourcetest.SQLStatementsByFunction(source.File, constants) {
+			if turnsTheCopiesOff(located.Statement) {
+				sites = append(sites, ruleProjectSite(source.Path, located))
 			}
 		}
 	}
@@ -1665,15 +1673,15 @@ func copiesTurnedOff(sources []moduleSource, constants map[string]string) []stri
 // is held, its function turning the copies off. Its negative control adds such a statement in a
 // fixture file of the module, which the reading of the Go SQL must name.
 func onlyTheArrivalsTurnTheCopiesOff(t *testing.T, inventory *ruleProjectInventory) {
-	sources := moduleSources(t)
-	constants, err := stringConstants(sources)
+	sources := sourcetest.ModuleSources(t)
+	constants, err := sourcetest.StringConstants(sources)
 	if err != nil {
 		t.Fatalf("read the module's string constants: %v", err)
 	}
 	t.Run("a_statement_that_turns_the_copies_off_is_named", func(t *testing.T) {
 		fixture := parseRuleProjectFixture(t, "turns_the_copies_off.go.txt")
-		if sites := copiesTurnedOff([]moduleSource{fixture}, constants); len(sites) != 1 || !strings.Contains(sites[0], "turnTheCopiesOff") {
-			t.Fatalf("the reading of the Go SQL names %v in %s, want its one statement that turns the copies off, in turnTheCopiesOff", sites, fixture.path)
+		if sites := copiesTurnedOff([]sourcetest.Source{fixture}, constants); len(sites) != 1 || !strings.Contains(sites[0], "turnTheCopiesOff") {
+			t.Fatalf("the reading of the Go SQL names %v in %s, want its one statement that turns the copies off, in turnTheCopiesOff", sites, fixture.Path)
 		}
 	})
 	for _, site := range copiesTurnedOff(sources, constants) {

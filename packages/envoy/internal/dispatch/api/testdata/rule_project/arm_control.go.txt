@@ -1,0 +1,6 @@
+// Both qualified and same-package arm calls must be reviewed by node kind and role.
+package graphstore
+func unreviewedArms() {
+ graphstore.WriteArms(1, nodes, tuples, nil)
+ WriteArmsUncaused(1, nodes, nil, nil)
+}

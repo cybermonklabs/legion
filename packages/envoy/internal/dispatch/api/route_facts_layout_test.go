@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/routefile"
+	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 )
 
 // v2RouteKey is a key that names an /api/v2 route the way a table of routes keys one.
@@ -21,7 +22,7 @@ var v2RouteKey = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE) /api/v2(/|$)`)
 // routeKeyConstants is stringConstants over sources and the net/http method constants a key of
 // this package is spelled with, which no file of the module declares: they are read as one more
 // source, so a constant written from one (http.MethodGet + " /api/v2/...") folds whole.
-func routeKeyConstants(t *testing.T, sources []moduleSource) map[string]string {
+func routeKeyConstants(t *testing.T, sources []sourcetest.Source) map[string]string {
 	t.Helper()
 	positions := token.NewFileSet()
 	methods, err := parser.ParseFile(positions, "net/http", fmt.Sprintf("package http\n\nconst (\n"+
@@ -30,7 +31,7 @@ func routeKeyConstants(t *testing.T, sources []moduleSource) map[string]string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	constants, err := stringConstants(append(slices.Clip(sources), moduleSource{path: "net/http", file: methods, positions: positions}))
+	constants, err := sourcetest.StringConstants(append(slices.Clip(sources), sourcetest.Source{Path: "net/http", File: methods, Positions: positions}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,12 +40,12 @@ func routeKeyConstants(t *testing.T, sources []moduleSource) map[string]string {
 
 // v2RouteKeysIn names, as "<file>:<line>", each key of a composite literal in source whose value
 // (literalText: a literal, a constant, or a + of them) names an /api/v2 route.
-func v2RouteKeysIn(source moduleSource, constants map[string]string) []string {
+func v2RouteKeysIn(source sourcetest.Source, constants map[string]string) []string {
 	var keys []string
-	ast.Inspect(source.file, func(node ast.Node) bool {
+	ast.Inspect(source.File, func(node ast.Node) bool {
 		if pair, isPair := node.(*ast.KeyValueExpr); isPair {
-			if key, known := literalText(pair.Key, source.file.Name.Name, constants); known && v2RouteKey.MatchString(key) {
-				keys = append(keys, source.positions.Position(pair.Key.Pos()).String())
+			if key, known := sourcetest.LiteralText(pair.Key, source.File.Name.Name, constants); known && v2RouteKey.MatchString(key) {
+				keys = append(keys, source.Positions.Position(pair.Key.Pos()).String())
 			}
 		}
 		return true
@@ -68,19 +69,19 @@ func TestNoTableOutsideARouteFileIsKeyedByAV2Route(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	control := moduleSource{path: "control.go", file: file, positions: positions}
-	if found := v2RouteKeysIn(control, routeKeyConstants(t, []moduleSource{control})); len(found) != 3 {
+	control := sourcetest.Source{Path: "control.go", File: file, Positions: positions}
+	if found := v2RouteKeysIn(control, routeKeyConstants(t, []sourcetest.Source{control})); len(found) != 3 {
 		t.Fatalf("the control: a table keyed by three /api/v2 routes, each spelled another way, and one /api/v1 "+
 			"route reads as %v, want the three", found)
 	}
 
-	sources := moduleSources(t)
+	sources := sourcetest.ModuleSources(t)
 	constants := routeKeyConstants(t, sources)
-	here := filepath.Join(moduleRoot, "internal", "dispatch", "api")
+	here := filepath.Join(sourcetest.ModuleRoot, "internal", "dispatch", "api")
 	var keyed []string
 	read := 0
 	for _, source := range sources {
-		if filepath.Dir(source.path) != here || routefile.Is(filepath.Base(source.path)) {
+		if filepath.Dir(source.Path) != here || routefile.Is(filepath.Base(source.Path)) {
 			continue
 		}
 		read++

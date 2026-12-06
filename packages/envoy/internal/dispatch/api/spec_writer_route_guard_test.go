@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 )
 
 // specWriterCheck is the check of who writes a version of a Legion-run issue's spec or
@@ -293,10 +294,10 @@ func plantedRouteHandlers(t *testing.T, graph *lockGraph) map[string][]*lockFunc
 	t.Helper()
 	routes := map[string][]*lockFunction{}
 	for _, source := range graph.sources {
-		if source.file.Name.Name != "api" {
+		if source.File.Name.Name != "api" {
 			continue
 		}
-		ast.Inspect(source.file, func(node ast.Node) bool {
+		ast.Inspect(source.File, func(node ast.Node) bool {
 			literal, ok := node.(*ast.CompositeLit)
 			if !ok {
 				return true
@@ -314,13 +315,13 @@ func plantedRouteHandlers(t *testing.T, graph *lockGraph) map[string][]*lockFunc
 			}
 			method, ok := ast.Unparen(fields["Method"]).(*ast.SelectorExpr)
 			if !ok {
-				t.Errorf("%s: the guard cannot read the method of a planted route declaration", source.path)
+				t.Errorf("%s: the guard cannot read the method of a planted route declaration", source.Path)
 				return false
 			}
 			verb := strings.ToUpper(strings.TrimPrefix(method.Sel.Name, "Method"))
-			pattern, ok := literalText(fields["Pattern"], "api", graph.constants)
+			pattern, ok := sourcetest.LiteralText(fields["Pattern"], "api", graph.constants)
 			if !ok {
-				t.Errorf("%s: the guard cannot read the pattern of a planted %s route declaration", source.path, verb)
+				t.Errorf("%s: the guard cannot read the pattern of a planted %s route declaration", source.Path, verb)
 				return false
 			}
 			routes[verb+" "+pattern] = graph.functionValue(fields["Handler"])
@@ -581,7 +582,7 @@ func plantedSpecWriterGraph(t *testing.T) *lockGraph {
 	if len(modules.problems) > 0 {
 		t.Fatalf("type-check the planted module: %v", modules.problems)
 	}
-	constants, err := stringConstants(modules.sources)
+	constants, err := sourcetest.StringConstants(modules.sources)
 	if err != nil {
 		t.Fatal(err)
 	}

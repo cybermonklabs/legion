@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -471,7 +472,7 @@ func TestAskAskedOf(t *testing.T) {
 		if written := rowWritingStatement.FindString(up[0]); written != "" {
 			t.Fatalf("the up statement writes rows (%q): %s", written, up[0])
 		}
-		lowered := strings.ToLower(sqlWhitespace.ReplaceAllString(up[0], " "))
+		lowered := strings.ToLower(sourcetest.SQLWhitespace.ReplaceAllString(up[0], " "))
 		if !strings.HasPrefix(lowered, "alter table asks") {
 			t.Fatalf("the up statement is %q, want one alter of asks", up[0])
 		}

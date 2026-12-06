@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 )
 
 // The route census of the form gate (spec_form.go) holds only while every way to a person's
@@ -67,15 +69,15 @@ func opensAsk(statement string) bool {
 // holds it, mapped to its file. A pgx.Identifier literal naming asks, which a CopyFrom writes rows
 // into, counts as a copy. The statements are read as the module scans read them
 // (TestNoForUpdateOnOwnerTables), with constants in place.
-func askOpeningWriters(sources []moduleSource, constants map[string]string) map[string]string {
+func askOpeningWriters(sources []sourcetest.Source, constants map[string]string) map[string]string {
 	writers := map[string]string{}
 	for _, source := range sources {
-		pkg := source.file.Name.Name
-		for _, declared := range source.file.Decls {
+		pkg := source.File.Name.Name
+		for _, declared := range source.File.Decls {
 			switch declaration := declared.(type) {
 			case *ast.FuncDecl:
 				if declaration.Body != nil && opensAskIn(declaration.Body, pkg, constants) {
-					writers[declaration.Name.Name] = source.path
+					writers[declaration.Name.Name] = source.Path
 				}
 			case *ast.GenDecl:
 				for _, spec := range declaration.Specs {
@@ -85,7 +87,7 @@ func askOpeningWriters(sources []moduleSource, constants map[string]string) map[
 					}
 					for index, name := range value.Names {
 						if index < len(value.Values) && opensAskIn(value.Values[index], pkg, constants) {
-							writers[name.Name] = source.path
+							writers[name.Name] = source.Path
 						}
 					}
 				}
@@ -118,10 +120,10 @@ func opensAskIn(node ast.Node, pkg string, constants map[string]string) bool {
 			if typed.Op != token.ADD {
 				return true
 			}
-			found = slices.ContainsFunc(sqlStatementsIn(typed, pkg, constants), opensAsk)
+			found = slices.ContainsFunc(sourcetest.SQLStatementsIn(typed, pkg, constants), opensAsk)
 			return false
 		case *ast.BasicLit:
-			found = slices.ContainsFunc(sqlStatementsIn(typed, pkg, constants), opensAsk)
+			found = slices.ContainsFunc(sourcetest.SQLStatementsIn(typed, pkg, constants), opensAsk)
 			return false
 		}
 		return true
@@ -181,13 +183,13 @@ var askOpeningChangeCensus = map[string]string{
 // of an ask's answer state that can leave the ask open: a call of asks.Reopened, asks.Restored or
 // asks.Recorded, or a literal asks.Change, which can name any state, by the change and the
 // function, mapped to its module-relative file.
-func askOpeningChanges(sources []moduleSource) map[string]string {
+func askOpeningChanges(sources []sourcetest.Source) map[string]string {
 	changes := map[string]string{}
 	for _, source := range sources {
-		if source.file.Name.Name == "asks" {
+		if source.File.Name.Name == "asks" {
 			continue
 		}
-		for _, declared := range source.file.Decls {
+		for _, declared := range source.File.Decls {
 			function, ok := declared.(*ast.FuncDecl)
 			if !ok || function.Body == nil {
 				continue
@@ -208,7 +210,7 @@ func askOpeningChanges(sources []moduleSource) map[string]string {
 					return true
 				}
 				if qualifier, ok := selector.X.(*ast.Ident); ok && qualifier.Name == "asks" {
-					changes["asks."+selector.Sel.Name+": "+function.Name.Name] = moduleRelative(source.path)
+					changes["asks."+selector.Sel.Name+": "+function.Name.Name] = moduleRelative(source.Path)
 				}
 				return true
 			})
@@ -248,11 +250,11 @@ var formGateSetter = []string{"internal/dispatch/api/spec_form.go: NewSpecForm"}
 // formGateSetters names each use of a method named SetFormGate in sources, a call or a method
 // value, by its module-relative file and the function that holds it, sorted. A use outside every
 // function is named by its file alone.
-func formGateSetters(sources []moduleSource) []string {
+func formGateSetters(sources []sourcetest.Source) []string {
 	var setters []string
 	for _, source := range sources {
-		for _, declared := range source.file.Decls {
-			holder := moduleRelative(source.path)
+		for _, declared := range source.File.Decls {
+			holder := moduleRelative(source.Path)
 			if function, ok := declared.(*ast.FuncDecl); ok {
 				holder += ": " + function.Name.Name
 			}
@@ -270,11 +272,11 @@ func formGateSetters(sources []moduleSource) []string {
 
 // approvalCallerProblems names each call of approvalCallers that the api and docs packages of
 // sources make from another function, or do not make from a function the census names.
-func approvalCallerProblems(sources []moduleSource) []string {
+func approvalCallerProblems(sources []sourcetest.Source) []string {
 	callers := map[string][]string{}
 	for _, source := range sources {
 		var callee func(*ast.CallExpr) string
-		dir := path.Dir(moduleRelative(source.path))
+		dir := path.Dir(moduleRelative(source.Path))
 		switch dir {
 		case "internal/dispatch/api":
 			callee = approvalCallee
@@ -283,7 +285,7 @@ func approvalCallerProblems(sources []moduleSource) []string {
 		default:
 			continue
 		}
-		for _, declared := range source.file.Decls {
+		for _, declared := range source.File.Decls {
 			function, ok := declared.(*ast.FuncDecl)
 			if !ok || function.Body == nil {
 				continue
@@ -402,9 +404,9 @@ func personsReview(call *ast.CallExpr) bool {
 }
 
 // censusOf is the writers of sources, by module-relative file.
-func censusOf(t *testing.T, sources []moduleSource) map[string]string {
+func censusOf(t *testing.T, sources []sourcetest.Source) map[string]string {
 	t.Helper()
-	constants, err := stringConstants(sources)
+	constants, err := sourcetest.StringConstants(sources)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +419,7 @@ func censusOf(t *testing.T, sources []moduleSource) map[string]string {
 
 // plantedSource is code parsed as a file of the api package, which the census reads beside the
 // module's own sources.
-func plantedSource(t *testing.T, code string) moduleSource {
+func plantedSource(t *testing.T, code string) sourcetest.Source {
 	t.Helper()
 	positions := token.NewFileSet()
 	const planted = "../../../internal/dispatch/api/planted.go"
@@ -425,7 +427,7 @@ func plantedSource(t *testing.T, code string) moduleSource {
 	if err != nil {
 		t.Fatalf("parse the planted source: %v", err)
 	}
-	return moduleSource{path: planted, file: file, positions: positions}
+	return sourcetest.Source{Path: planted, File: file, Positions: positions}
 }
 
 // Every statement of the module that opens an ask is one of the five writers of the census, every
@@ -441,7 +443,7 @@ func plantedSource(t *testing.T, code string) moduleSource {
 // place too (formGateSetter); its control plants a second setter.
 func TestOnlyTheFormGateOpensOrAnswersAPersonsApproval(t *testing.T) {
 	t.Parallel()
-	sources := moduleSources(t)
+	sources := sourcetest.ModuleSources(t)
 	if problems := approvalCallerProblems(sources); len(problems) > 0 {
 		t.Fatalf("the calls the form gate's census rests on moved:\n\t%s", strings.Join(problems, "\n\t"))
 	}
@@ -526,7 +528,7 @@ func TestOnlyTheFormGateOpensOrAnswersAPersonsApproval(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse the planted source: %v", err)
 		}
-		problems := approvalCallerProblems(append(slices.Clone(sources), moduleSource{path: planted, file: file, positions: positions}))
+		problems := approvalCallerProblems(append(slices.Clone(sources), sourcetest.Source{Path: planted, File: file, Positions: positions}))
 		if len(problems) != 1 || !strings.Contains(problems[0], "plantedCarry") {
 			t.Fatalf("the caller part with an ungated carry planted = %q, want one problem naming plantedCarry", problems)
 		}
@@ -554,7 +556,7 @@ func TestOnlyTheFormGateOpensOrAnswersAPersonsApproval(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse the planted source: %v", err)
 		}
-		problems := approvalCallerProblems(append(slices.Clone(sources), moduleSource{path: planted, file: file, positions: positions}))
+		problems := approvalCallerProblems(append(slices.Clone(sources), sourcetest.Source{Path: planted, File: file, Positions: positions}))
 		if len(problems) != 1 || !strings.Contains(problems[0], "plantedLedgerCarry") {
 			t.Fatalf("the caller part with an ungated carry through a ledger planted = %q, want one problem naming plantedLedgerCarry", problems)
 		}
@@ -570,7 +572,7 @@ func TestOnlyTheFormGateOpensOrAnswersAPersonsApproval(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse the planted source: %v", err)
 		}
-		problems := approvalCallerProblems(append(slices.Clone(sources), moduleSource{path: planted, file: file, positions: positions}))
+		problems := approvalCallerProblems(append(slices.Clone(sources), sourcetest.Source{Path: planted, File: file, Positions: positions}))
 		if len(problems) != 1 || !strings.Contains(problems[0], "is called from QueueReview, writeCarriedReview") {
 			t.Fatalf("the caller part with a QueueReview of another receiver planted = %q, want one problem naming QueueReview beside writeCarriedReview", problems)
 		}
@@ -583,7 +585,7 @@ func TestOnlyTheFormGateOpensOrAnswersAPersonsApproval(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse the planted source: %v", err)
 		}
-		got := formGateSetters(append(slices.Clone(sources), moduleSource{path: planted, file: file, positions: positions}))
+		got := formGateSetters(append(slices.Clone(sources), sourcetest.Source{Path: planted, File: file, Positions: positions}))
 		want := slices.Sorted(slices.Values(append(slices.Clone(formGateSetter), "cmd/dispatch/planted.go: plantedGate")))
 		if !slices.Equal(got, want) {
 			t.Fatalf("the setters with a second one planted = %q, want %q", got, want)

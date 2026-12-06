@@ -1,0 +1,6 @@
+// A null-to-project fill locks its nodes correctly, but omits the tuple repair after its update.
+package graphstore
+func FillScopes() {
+ tx.Exec(ctx, `select kind, id from graph_nodes where project_key is null order by kind, id for update`)
+ tx.Exec(ctx, `update graph_nodes set project_key = $1 where project_key is null`)
+}

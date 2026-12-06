@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 )
 
 // itemRowTables are the rows an item's owner lock serialises: a comment, a message and an ask,
@@ -353,23 +355,23 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 // restoreWordings.
 func TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus(t *testing.T) {
 	t.Parallel()
-	sources := moduleSources(t)
-	constants, err := stringConstants(sources)
+	sources := sourcetest.ModuleSources(t)
+	constants, err := sourcetest.StringConstants(sources)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var unlisted []string
 	answered := map[string]map[string]bool{}
 	for _, source := range sources {
-		path := filepath.ToSlash(source.path)
-		account := func(located locatedStatement) {
+		path := filepath.ToSlash(source.Path)
+		account := func(located sourcetest.LocatedStatement) {
 			// A statement outside any function is a declaration, not a writer.
-			if located.function == "" {
+			if located.Function == "" {
 				return
 			}
-			file, function := censusEntry(path, located.function)
+			file, function := censusEntry(path, located.Function)
 			if file == "" {
-				unlisted = append(unlisted, fmt.Sprintf("%s %s: %s", path, located.function, located.statement))
+				unlisted = append(unlisted, fmt.Sprintf("%s %s: %s", path, located.Function, located.Statement))
 				return
 			}
 			if answered[file] == nil {
@@ -377,12 +379,12 @@ func TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus(t *testing.T) {
 			}
 			answered[file][function] = true
 		}
-		for _, located := range sqlStatementsByFunction(source.file, constants) {
-			if writesAnItemRow(located.statement) {
+		for _, located := range sourcetest.SQLStatementsByFunction(source.File, constants) {
+			if writesAnItemRow(located.Statement) {
 				account(located)
 			}
 		}
-		for _, located := range unspelledTableWrites(source.file, constants) {
+		for _, located := range unspelledTableWrites(source.File, constants) {
 			account(located)
 		}
 	}
@@ -597,8 +599,8 @@ func censusEntry(path, function string) (string, string) {
 // operand renders as a gap - so the shape is read off the expression, and the text reported is
 // the left side that names the keyword. Unlike sqlStatementsByFunction this walks into a
 // statement it has found: a write of this shape is a `+` chain inside the statement's own chain.
-func unspelledTableWrites(file *ast.File, constants map[string]string) []locatedStatement {
-	var writes []locatedStatement
+func unspelledTableWrites(file *ast.File, constants map[string]string) []sourcetest.LocatedStatement {
+	var writes []sourcetest.LocatedStatement
 	for _, declared := range file.Decls {
 		function := ""
 		if fn, ok := declared.(*ast.FuncDecl); ok {
@@ -609,21 +611,21 @@ func unspelledTableWrites(file *ast.File, constants map[string]string) []located
 			if !ok || chain.Op != token.ADD {
 				return true
 			}
-			left, leftOK := literalText(chain.X, file.Name.Name, constants)
+			left, leftOK := sourcetest.LiteralText(chain.X, file.Name.Name, constants)
 			if !leftOK {
 				return true
 			}
-			left = sqlWhitespace.ReplaceAllString(strings.ToLower(left), " ")
+			left = sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(left), " ")
 			if !writeKeywordTail.MatchString(left) {
 				return true
 			}
-			if _, rightOK := literalText(chain.Y, file.Name.Name, constants); rightOK {
+			if _, rightOK := sourcetest.LiteralText(chain.Y, file.Name.Name, constants); rightOK {
 				return true
 			}
 			// The table the next operand fills is unreadable, so the write is reported as the
 			// keyword it ends on, with what stands where its table should be.
-			writes = append(writes, locatedStatement{
-				function: function, statement: left + "<a table this scan cannot read>",
+			writes = append(writes, sourcetest.LocatedStatement{
+				Function: function, Statement: left + "<a table this scan cannot read>",
 			})
 			return true
 		})

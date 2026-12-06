@@ -5,13 +5,15 @@
 
 package api
 
-//ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/api/module_source_test.go#scanModuleSources` walks packages/envoy (infra, testdata and all) and parses every .go file it finds but the test files, for the tests that ask it for the module's sources: `packages/envoy/internal/dispatch/api/lock_level_test.go#TestNoForUpdateOnOwnerTables`, `packages/envoy/internal/dispatch/api/event_insert_guard_test.go#TestOnlyTheBrokerInsertsEvents`, `packages/envoy/internal/dispatch/api/review_order_guard_test.go#TestEveryReviewReadOrdersByReviewOrder`, `packages/envoy/internal/dispatch/api/review_write_guard_test.go#TestOnlyQueueReviewWritesReviews`, `packages/envoy/internal/dispatch/api/one_expression_guard_test.go#TestOneExpressionDecidesWhoWaitsInOneSpelling`, `packages/envoy/internal/dispatch/api/issue_route_writer_guard_test.go#TestOnlyTheIssuePatchWritesTheRoute`; that last also walks packages/envoy and reads every non-test file of it as text
+//ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/sourcetest/source.go#ScanModuleSources` reads the module's non-test Go sources for the static guards
 
 import (
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 )
 
 // brokerEventInsert is the one production source file allowed to insert an event.
@@ -62,17 +64,17 @@ var eventInsertStatement = regexp.MustCompile(`\binsert into events\b`)
 // so no other non-_test.go file (test helper package or otherwise) can insert into events unseen.
 func TestOnlyTheBrokerInsertsEvents(t *testing.T) {
 	t.Parallel()
-	sources := moduleSources(t)
-	constants, err := stringConstants(sources)
+	sources := sourcetest.ModuleSources(t)
+	constants, err := sourcetest.StringConstants(sources)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var offences []string
 	broker, legionTest := 0, 0
 	for _, source := range sources {
-		path := filepath.ToSlash(source.path)
-		rel := strings.TrimPrefix(path, moduleRoot+"/")
-		for _, statement := range sqlStatements(source.file, constants) {
+		path := filepath.ToSlash(source.Path)
+		rel := strings.TrimPrefix(path, sourcetest.ModuleRoot+"/")
+		for _, statement := range sourcetest.SQLStatements(source.File, constants) {
 			if !eventInsertStatement.MatchString(statement) {
 				continue
 			}

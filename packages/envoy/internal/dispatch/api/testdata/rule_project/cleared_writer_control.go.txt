@@ -1,0 +1,6 @@
+// FillDocumentSearch's batch with its room locks removed: the document lookup can hold a
+// key-share lock while a removal holds its room and waits to clear this child's row.
+package store
+func FillDocumentSearch() {
+ pool.Exec(ctx, `insert into document_search (artifact_id, number) select artifact_id, number from artifact_versions`)
+}

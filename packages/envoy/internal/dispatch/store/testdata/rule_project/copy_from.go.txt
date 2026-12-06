@@ -1,0 +1,2 @@
+package store
+func writesWithoutColumns() { pool.CopyFrom(ctx, pgx.Identifier{"issues"}, []string{}, source) }

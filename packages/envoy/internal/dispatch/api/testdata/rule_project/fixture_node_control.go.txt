@@ -1,0 +1,6 @@
+// A test fixture on an ordinary copies-acting database must turn the copies off for this write.
+package api
+func TestBareNodeDelete() {
+ database := storetest.Open(t)
+ database.Pool.Exec(ctx, `delete from graph_nodes where kind = 'artifact' and id = $1`, id)
+}

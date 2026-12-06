@@ -1,0 +1,17 @@
+// Parsed by every_table_without_a_producer_is_listed, never compiled: an insert whose table a
+// kind map supplies, which the inventory must resolve, and one only its caller names, which it
+// must refuse rather than count as no producer.
+package api
+
+type kindTables struct{ blocks string }
+
+func tablesOf(kind string) kindTables {
+	if kind == "ask" {
+		return kindTables{blocks: "ask_blocks"}
+	}
+	return kindTables{blocks: "comment_blocks"}
+}
+
+func insertsBlocks(tables kindTables) { _ = `insert into ` + tables.blocks + ` (id) values ($1)` }
+
+func insertsWhereTold(table string) { _ = "insert into " + table + " (id) values ($1)" }
