@@ -242,6 +242,8 @@ var IssueRecordFields = []RecordFieldDecision{
 	{Field: "DeclaredAt", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ReleasedForWaitAt", Column: ColumnWithheld,
 		Reason: "the moment a started issue gave its admission slot back because it waits on another issue, which orders it in the waiting line; a reader acts on what it causes, the issue's place in `admission.waiting` and `admission.blocked` and its own `waitingLine`, and never on the moment itself"},
+	{Field: "SlotBinding", Column: ColumnWithheld,
+		Reason: "the effective review approval that keeps the issue's admission slot in accepting, retro and merging, and whether the admission pass still owes it that slot: a reader acts on what it causes, the slot the issue holds in `admission.active` and the slots reading, and never on the binding itself"},
 	{Field: "MovedAt", Column: ColumnWithheld,
 		Reason: "when this one issue last moved reaches no surface of its own: what a reader is served is its whole tree's measure, `treeMovedAt` and `quietHours`, which the projection builds from every member's movement and from their claims' steps (record.QuietTrees) and which no field of one record carries"},
 	{Field: "TreeStalledToldAt", Column: ColumnWithheld,

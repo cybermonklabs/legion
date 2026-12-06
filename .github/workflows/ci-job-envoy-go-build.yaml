@@ -155,15 +155,6 @@ jobs:
       - name: Test the architecture-note and spec-file rules and their commands
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/architecture-notes-and-specs.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/dispatch/architecture/notes/ ./internal/runnerlog/ ./internal/dispatch/specgraph/ ./cmd/architecture-check/ ./cmd/spec-check/ ./cmd/ci-report/
         working-directory: packages/envoy
-      # listenerwire's tests and wirecheck's need no database, and listenerwire's clients test
-      # type-checks the daemon's listener clients, so they run here, their one run, and a change to
-      # only those daemon packages starts this job rather than envoy-go's: envoy-go's unit legs
-      # leave both packages out, .github/go-legs.yaml naming them under `elsewhere`, which
-      # ci_job_reads.py holds to this step's package list, built from LISTENERWIRE_PACKAGES in
-      # .github/scripts/ci_job_reads.py.
-      - name: Test the listener's wire package, its clients and wirecheck
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/listener-wire.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./listenerwire/ ./internal/wirecheck/
-        working-directory: packages/envoy
       - name: Check Go contracts are generated from the shared schema
         run: bun run check:go
         working-directory: packages/contracts
@@ -209,8 +200,22 @@ jobs:
       - name: Test pmdoc's tables in a build without inlining
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/pmdoc-tables-no-inline.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -gcflags=all=-l -run '^(TestTable.*|TestReadForDisplayMatchesItsFixtures)$' ./internal/dispatch/pmdoc/
         working-directory: packages/envoy
+      # The services, and the four envoy packages whose listener calls listenerwire's clients test
+      # type-checks (its //ci:builds line): the test's go list -deps -export reads the export data
+      # of their closure, so this build writes that data into the build cache first, for this
+      # target and these flags, and the test step after it reads it rather than compiling it.
       - name: Build envoy services
-        run: go build ./cmd/dispatch ./cmd/listener
+        run: go build ./cmd/dispatch ./cmd/listener ./internal/cipher/wake ./internal/dispatch/envoy ./loadtest/listenerclient ./internal/testnats/cmd/refillrig
+        working-directory: packages/envoy
+      # listenerwire's tests and wirecheck's need no database, and listenerwire's clients test
+      # type-checks the daemon's listener clients, so they run here, their one run, and a change to
+      # only those daemon packages starts this job rather than envoy-go's: envoy-go's unit legs
+      # leave both packages out, .github/go-legs.yaml naming them under `elsewhere`, which
+      # ci_job_reads.py holds to this step's package list, built from LISTENERWIRE_PACKAGES in
+      # .github/scripts/ci_job_reads.py. It runs after the build step above, whose cache entries its
+      # clients test reads.
+      - name: Test the listener's wire package, its clients and wirecheck
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/listener-wire.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./listenerwire/ ./internal/wirecheck/
         working-directory: packages/envoy
       # A migration a database may already have run must keep its identity, or accept what such a
       # database records of it, its first identity, the base's text and every identity and text the
