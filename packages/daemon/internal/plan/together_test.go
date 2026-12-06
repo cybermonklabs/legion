@@ -9,21 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// Steps that a plan joins with `+` run together. The grammar reads `tester+reviewer` as two steps,
-// each at its own place and its own phase on the line, the reviewer's marked as run together with the tester's
-// (Step.Together), and Written gives the plan's words back as they were given, while Words keeps
-// one word for each step. A plan of one task with the steps `implementer tester+reviewer
-// acceptance:owner` is taken, and so is the join in the other order. A plan with its own key on
-// each joined step is refused for its keys alone (stepKey), and for no cause of the join. A plan
-// that joins two steps with one key is refused, by a reason that names the task, the join and the
-// key and that no release takes. A join this release does not run together, of a step of a role
-// but the tester and the reviewer, is refused with a reason that names the task and the join, as
-// each cause of Supported is. A `+` that stands between no two steps is outside the grammar.
-//
-// The controls, each alone on the file: the cut at `+` taken out of the grammar (StepWords answers
-// the word whole) fails the first row, since the plan with tester+reviewer is then refused; and
-// the refusal of one key on two joined steps taken out (Validate's call of joinKeyReasons) fails
-// the row of the join of one key, since no refusal then names the join.
 func TestStepsThatRunTogether(t *testing.T) {
 	const together = "implementer tester+reviewer acceptance:owner"
 	steps, err := ParseSteps(together)

@@ -9,21 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// A project's default steps join the tester and the reviewer, and a project's `default_steps`
-// can join steps. With no `default_steps` in the project file, the default steps are the planner,
-// the implementer, the tester and the reviewer run together (`tester+reviewer`) and the owner's acceptance, and the
-// settings write them so (plan.Written). The loader takes an entry that joins two steps, each at
-// its own place, the second run together with the first, and an entry with its own key on each
-// joined step is refused for the keys alone. An entry that joins two steps with one key is refused
-// by a reason that names the task default, the join and the key; a join this release does not run
-// together is refused by a reason that names the join; and a `+` that joins no two steps is outside
-// the role grammar, refused by its place.
-//
-// The controls, each alone on the file: the cut at `+` taken out of the grammar (plan.StepWords
-// answers the word whole), under which the default steps are themselves refused, and so is the
-// entry tester+reviewer (the loader's own cut taken out alone: its row fails); and the refusal of
-// one key on two joined steps taken out (plan's joinKeyReasons), under which no reason of the
-// entry with one key names the join.
 func TestStepsThatRunTogether(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer, tester+reviewer, acceptance:owner]}")), noEnv)
 	if err != nil {
