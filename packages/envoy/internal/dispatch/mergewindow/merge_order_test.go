@@ -377,9 +377,13 @@ func TestMergeOrderSharedHead(t *testing.T) {
 // A's completion is unknown. B, which merges after A, is Not judged naming A; A's rank, which
 // takes B's P1 only if the link is pending, is unread, so neither A nor C, which conflict, gets a
 // new success. A failed read of the order relation, or a waiting unit whose order no read
-// answered, makes every verdict not queued Not judged.
-// Negative control: read an unknown completion as finished (order.go: orderAt adds no fact for it,
-// and link treats it as complete in both runs of receive), and B is free.
+// answered, makes every verdict not queued Not judged, whatever holds it: a conflict hold rests on
+// ranks the order may raise, and a shared head a queued request keeps successful is no exception.
+// Negative controls: read an unknown completion as finished (order.go: orderAt adds no fact for
+// it, and link treats it as complete in both runs of receive), and B is free; let a hold stand or
+// a queued head's subject keep its verdict where the order is not read (order.go,
+// orderHold.apply: drop the h.notRead case), and the conflict rows' A is Held by #2 and the queued
+// head's P is free.
 func TestMergeOrderUnreadPredecessor(t *testing.T) {
 	t.Parallel()
 	t.Run("an unknown completion", func(t *testing.T) {
@@ -403,6 +407,36 @@ func TestMergeOrderUnreadPredecessor(t *testing.T) {
 		v := evaluate(s)
 		requireNotJudged(t, v, 1, "Not judged: merge order not read")
 		requireNotJudged(t, v, 3, "Not judged: merge order not read")
+	})
+	// A (P3) and B (P1) are ready and each adds a conflict to the other: read whole, B's order could
+	// lend A its P1 (TestMergeOrderTwoPRLiveness), so B holds A only by a rank A may have lost.
+	t.Run("a conflict holder with the order relation not read", func(t *testing.T) {
+		s := window(pull(1, orderRank("ACME-1", 3)), pull(2, orderRank("ACME-2", 1)))
+		s.OrderUnread = mergewindow.MergeOrderNotRead
+		v := evaluate(s, both(1, 2))
+		requireNotJudged(t, v, 1, "Not judged: merge order not read")
+		requireNotJudged(t, v, 2, "Not judged: merge order not read")
+		requireLine(t, v, 1, "is not judged. Not read: merge order not read")
+	})
+	t.Run("a conflict holder with a waiting unit's order not read", func(t *testing.T) {
+		s := ordered(window(pull(1, orderRank("ACME-1", 3)), pull(2, orderRank("ACME-2", 1))), order{})
+		delete(s.MergeOrders, "ACME-2")
+		v := evaluate(s, both(1, 2))
+		requireNotJudged(t, v, 1, "Not judged: merge order not read")
+		requireNotJudged(t, v, 2, "Not judged: merge order not read")
+	})
+	// Queued Q and P share a head: the head keeps Q's success for its stay, and P, not queued, is
+	// Not judged.
+	t.Run("a subject at a queued head with the order relation not read", func(t *testing.T) {
+		s := window(pull(1, orderRank("ACME-1", 2), atHead("s"), queued), pull(2, orderRank("ACME-2", 1), atHead("s")))
+		s.OrderUnread = mergewindow.MergeOrderNotRead
+		v := evaluate(s)
+		_, q := verdictOf(t, v, 1)
+		head, p := verdictOf(t, v, 2)
+		if q.Kind != mergewindow.Queued || p.Kind != mergewindow.NotJudged || head.Conclusion != "success" || head.Title != queuedTitle(1) {
+			t.Fatalf("Q = kind %d, P = kind %d held by %v, head %s %q; want Q queued and P Not judged under the queued success %q", q.Kind, p.Kind, holds(p), head.Conclusion, head.Title, queuedTitle(1))
+		}
+		requireLine(t, v, 2, "Not read: merge order not read", "cannot hold #2 while #1 is queued")
 	})
 }
 

@@ -535,22 +535,24 @@ func (w *window) cycleOf(u *orderUnit, x string) []string {
 }
 
 // orderHold is what the merge order of a check unit gives each subject at its head that is not
-// queued (judgeHead): the order's holders, the facts it was not read for, and each predecessor not
-// complete, which the check cannot enforce while a queued pull request stays at the head.
+// queued (judgeHead): the order's holders, the facts it was not read for, each predecessor not
+// complete, which the check cannot enforce while a queued pull request stays at the head, and
+// whether the pass judges no subject (orderFacts.notRead).
 type orderHold struct {
 	holders    []Holder
 	unread     facts
 	unfinished []string
+	notRead    bool
 }
 
-// orderAt is the hold of the merge order of the window's unit at head. Every subject is Not judged
-// for MergeOrderNotRead where the order could not be read (orderFacts.notRead), and so is one whose
-// unit holds a pull request whose issue, or that issue's order, was not read. Where the
-// repository's coverage is not enforced, a subject whose unit has an order, complete or not, is
-// Not judged naming CoverageOf's reason, and no order holds it; a zero Coverage, which no producer
-// filled, reads as the zero observation does, unread. Otherwise each predecessor of the unit's
-// orders that is pending holds it (holdReason), and each whose completion was not read leaves it
-// Not judged.
+// orderAt is the hold of the merge order of the window's unit at head. Where the order could not
+// be read (orderFacts.notRead), every subject is Not judged for MergeOrderNotRead, whatever holds
+// it. A subject whose unit holds a pull request whose issue, or that issue's order, was not read
+// gets that fact too, and is Not judged unless something holds it. Where the repository's coverage
+// is not enforced, a subject whose unit has an order, complete or not, is Not judged naming
+// CoverageOf's reason, and no order holds it; a zero Coverage, which no producer filled, reads as
+// the zero observation does, unread. Otherwise each predecessor of the unit's orders that is
+// pending holds it (holdReason), and each whose completion was not read leaves it Not judged.
 func (w *window) orderAt(head string) orderHold {
 	var h orderHold
 	o := w.order
@@ -558,6 +560,7 @@ func (w *window) orderAt(head string) orderHold {
 		return h
 	}
 	if o.notRead {
+		h.notRead = true
 		h.unread.add(MergeOrderNotRead)
 	}
 	u := o.unitAt[0][head]
@@ -592,21 +595,26 @@ func (w *window) orderAt(head string) orderHold {
 }
 
 // apply is j with h applied, for a subject not queued; queuedHere is whether a queued pull request
-// stays at its head, which keeps the head's success for that stay, so the subject's verdict only
-// lists each predecessor not complete as Unenforced. Elsewhere h's holders come before j's
-// conflict holders, which stay, and h's facts before j's: a subject h holds is Held, and one h has
-// only facts for is Not judged, unless a conflict holds it.
+// stays at its head, which keeps the head's success for that stay, so the subject's verdict lists
+// each predecessor not complete as Unenforced. Where the pass judges no subject (h.notRead), the
+// subject is Not judged, h's facts before j's, whatever holds it and at a queued head too: a rank
+// along the merge order that was not read may decide any hold or pass j rests on. Otherwise a
+// queued head keeps j, and elsewhere h's holders come before j's conflict holders, which stay,
+// and h's facts before j's: a subject h holds is Held, and one h has only facts for is Not judged,
+// unless a conflict holds it.
 func (h orderHold) apply(j judgement, queuedHere bool) judgement {
 	if queuedHere {
 		j.unenforced = h.unfinished
-		return j
 	}
-	if len(h.holders) == 0 && len(h.unread) == 0 {
+	if (queuedHere && !h.notRead) || (len(h.holders) == 0 && len(h.unread) == 0) {
 		return j
 	}
 	unread := slices.Clone(h.unread)
 	for _, f := range j.unread {
 		unread.add(f)
+	}
+	if h.notRead {
+		return judgement{kind: NotJudged, unread: unread, subjectUnread: j.subjectUnread, unenforced: j.unenforced}
 	}
 	holders := slices.Clone(h.holders)
 	if j.kind == Held {
