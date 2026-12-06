@@ -199,9 +199,10 @@ jobs:
       # both orders a database can meet them. The base is the commit the run's tree lands onto, as
       # envoy-go-build's edited-migrations step and ci.yaml's changes job take it:
       # .github/scripts/edited-migrations-base.sh picks it (the first parent of the commit the run
-      # checked out, on a pull request, in the merge queue and on the daily run; the migration-base
-      # input on the bypass check's dispatch of main, which fails here without one; the merge base
-      # with main on a dispatch of another branch), fetches it into this checkout, which is one
+      # checked out on a pull request and on the daily run; in the merge queue, main's commit under
+      # the group, the merge base of the group's head with main; the migration-base input on the
+      # bypass check's dispatch of main, which fails here without one; the merge base with main on
+      # a dispatch of another branch), fetches it into this checkout, which is one
       # commit deep, and prints it. The test reads the base's migrations from that commit with git,
       # so this runs before the race step, which hands the sha to the test as
       # DISPATCH_MIGRATION_BASE: a step's output, not $GITHUB_ENV, which would move what the race

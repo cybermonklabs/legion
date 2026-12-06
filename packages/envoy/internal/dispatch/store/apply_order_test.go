@@ -1586,6 +1586,28 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		})
 	}
 
+	// A trigger's raise can name the seeded table's own schema and table and a unique violation's
+	// code, yet name no constraint, so the seed does not drop the row it refuses.
+	t.Run("a trigger's raise that names its own table but no constraint is not dropped", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t,
+			"create table seed_probe_named_raise (n integer not null)",
+			`create function seed_probe_named_raise_one_row() returns trigger language plpgsql as $$
+			begin
+				if exists (select from seed_probe_named_raise) then
+					raise exception 'seed_probe_named_raise takes one row'
+						using errcode = 'unique_violation', schema = TG_TABLE_SCHEMA, table = TG_TABLE_NAME;
+				end if;
+				return new;
+			end
+			$$`,
+			"create trigger seed_probe_named_raise_one_row before insert on seed_probe_named_raise for each row execute function seed_probe_named_raise_one_row()")
+		requireSeedError(t, seeded, "seed_probe_named_raise holds no row after the seed: seed_probe_named_raise refuses the seed in its row 2: ",
+			"seed_probe_named_raise takes one row (SQLSTATE 23505)")
+		requireSeedRows(t, store, map[string]int{"seed_probe_named_raise": 0})
+		requireNoSeedLine(t, lines, "seed_probe_named_raise drops")
+	})
+
 	// The store's README: a deferred constraint trigger fires at the table's commit, after each
 	// row's savepoint, so the seed drops no row that such a trigger refuses, even with a unique
 	// violation's code: the refusal rolls back every row of the table.
