@@ -7,8 +7,11 @@ body: |-
   request's head, by the method of `.github/scripts/priority-conflicts.sh`: `clean`, `conflict`
   with the first 100 files git names and their count, `change_conflicts_base`, or `error`, each
   with the method's version. A stacked head whose lower layer is not one of its ancestors answers
-  `error`, the stack not up to date. `POST /v1/forward-merges` answers, for up to 64 pairs,
-  whether a head's new commits are only merges of the base, whichever parent the base holds, and `GET
+  `error`, the stack not up to date. `POST /v1/forward-merges` answers, for up to 64 pairs and
+  against the request's base, whether a head's new commits are only merges of that base, whichever
+  parent the base holds, that a clean re-merge of their parents writes again: a merge that resolved a
+  conflict or adds an edit answers false. Each answer also lists, in `conflict_merges`, every such
+  merge of the base in the range, and a forward-merge request moves none of the clone's base. `GET
   /livez` answers while it serves. It keeps a bare, blobless clone per repository. It probes
   for commits without a remote and then fetches the missing commits in one batch. It runs
   nothing a pull request's tree names, keeps fetch tokens out of files, and repacks after every 256
