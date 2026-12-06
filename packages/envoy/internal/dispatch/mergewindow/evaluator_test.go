@@ -1553,3 +1553,52 @@ func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 		t.Fatalf("worker deadline published no failure: %+v", h.Posted())
 	}
 }
+
+// A mint refused when an expired token is renewed for patches must establish the same
+// repository-wide mint cooldown as a mint refused at the beginning of a pass.
+func TestEvaluatorPostOrderKeepsRenewalMintBackoffAcrossReplicas(t *testing.T) {
+	requireDatabaseInCI(t)
+	x := newTwoRepositories(t)
+	h := x.h
+	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
+	h.Evaluator.Clock = h.Clock
+	recorder := &requestRecorder{}
+	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
+	h.Pass()
+	x.w.since()
+	x.grow(mergewindowtest.Repo)
+	x.loading = func(repo string) {
+		if repo == "o/s" {
+			h.Clock.Advance(59*time.Minute + 30*time.Second)
+			h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 100)
+			x.loading = nil
+		}
+	}
+	refusedMints := func() int {
+		n := 0
+		for _, request := range recorder.requests() {
+			if request.method == http.MethodPost && strings.HasSuffix(request.path, "/access_tokens") && request.status == http.StatusBadGateway {
+				n++
+			}
+		}
+		return n
+	}
+	h.Pass()
+	if got := refusedMints(); got != 1 {
+		t.Fatalf("the patch renewal made %d refused Checks write mints, want 1", got)
+	}
+	// Changed input bypasses only the publication retry, not a refused mint's cooldown.
+	x.grow(mergewindowtest.Repo)
+	h.Clock.Advance(time.Second)
+	// A complete read after the long pass keeps this case outside the give-way exception.
+	if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	second := replica(h.Evaluator)
+	second.QueueCaps = h.Evaluator.QueueCaps
+	second.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
+	second.Pass(t.Context())
+	if got := refusedMints(); got != 1 {
+		t.Fatalf("a fresh replica one second after a refused patch-renewal mint made %d refused Checks write mints, want 1 until the mint retry time", got)
+	}
+}
