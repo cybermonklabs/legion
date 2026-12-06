@@ -97,8 +97,9 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // its names as the census did. Beside the build's lock_timeout it sets statement_timeout at the
 // build's own bound, the migration's declared one or else IndexBuildStatementTimeout
 // (buildStatementTimeout), so the build and the drop of its leftover are bounded whatever the
-// session starts with, the role's default in Dispatch's database or none. Each takes its value
-// whatever the session, a connection option or a database default set. Each of the eight is read
+// session starts with, the role's default in Dispatch's database or none. The build itself runs
+// with maintenance_work_mem at IndexBuildMaintenanceWorkMem, which says why. Each takes its value
+// whatever the session, a connection option or a database default set. Each of the ten is read
 // first and given its value back on return, under diagnosisCleanupTimeout on l's Clock, so a
 // caller that pinned the session before it (PinSession) has the pinned values on return too,
 // lock_timeout at l's Timeout among them, and its session's own statement_timeout, whatever the
@@ -133,10 +134,11 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	// caller's session carries (the broker's role has none, and Dispatch's role's default is
 	// shorter than a build), and resolves the index's names as the build does.
 	pinned := l.pinSettings()
-	names := make([]string, 0, len(pinned)+1+len(resetSettings))
+	names := make([]string, 0, len(pinned)+len(resetSettings)+3)
 	for _, s := range pinned {
 		names = append(names, s.name)
 	}
+	names = append(names, "maintenance_work_mem", "max_parallel_maintenance_workers")
 	// The restore below picks session_authorization and role out by name and gives each back as its
 	// own statement, in the order resetSettings lists them, before the rest go back in one select.
 	// The restore is deferred before the session is pinned, so a pin that fails after one of its
@@ -172,14 +174,18 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	if err := l.PinSession(ctx, conn); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
-	// Session-local, as PinSession's lock_timeout is, which this replaces: the deferred restore
-	// above gives the caller's values back.
+	// Session-local, as PinSession's lock_timeout is, which this replaces, and as the build's
+	// maintenance memory and workers are (indexBuildMemory): the deferred restore above gives the
+	// caller's values back.
 	build, args := setConfig(false, []setting{
 		{"lock_timeout", l.indexBuildTimeoutSetting()},
 		{"statement_timeout", millisecondsSetting(migration.buildStatementTimeout())},
 	})
 	if _, err := conn.Exec(ctx, build, args...); err != nil {
 		return fmt.Errorf("migration %s: set the index build's lock_timeout and statement_timeout: %w", migration.Name, err)
+	}
+	if _, err := conn.Exec(ctx, indexBuildMemory, IndexBuildMaintenanceWorkMem); err != nil {
+		return fmt.Errorf("migration %s: set the index build's maintenance_work_mem and workers: %w", migration.Name, err)
 	}
 	if err := l.dropOwnLeftover(ctx, conn, migration, index, signIn); err != nil {
 		return err

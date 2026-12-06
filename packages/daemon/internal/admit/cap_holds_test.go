@@ -15,14 +15,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// What the cap can and cannot hold back, now that an issue holds its row from the moment the
-// daemon starts it while it stands in a phase that keeps one (record.KeepsSlot), except while it
-// waits on another issue there (releaseSlotsForWaits). Accepting, retro and merging hold none (in
-// the default steps, the phases after the review), and a step after accepting whose phase keeps a
-// slot waits for one again. An issue that holds a row starts its next phase whatever
-// admission_cap says, because its promotion takes no second row (admit's slotFor); an issue that
-// holds none takes one when the daemon starts it, and waits in the line while the project is at
-// its cap.
+// What the cap can and cannot hold back: an issue keeps the row it took at its start while
+// the slot rule lets it, except for waits that give the row back (releaseSlotsForWaits).
+// In accepting, retro and merging, an issue keeps its row only with a live binding
+// (record.SlotRule.KeepsSlotAt). An issue that holds a row starts its next phase whatever
+// admission_cap says, because its promotion takes no second row (admit's slotFor). An issue
+// that needs a slot and holds none takes one when the daemon starts it, and waits in the line
+// while the project is at its cap.
 
 // capMember records key under root in stands, with the Dispatch status a member in that phase
 // shows. It writes no row: what each case here is about is whether the issue holds one.
@@ -213,8 +212,8 @@ func TestAnIssueThatHoldsNoRowWaitsOnceAfterTheChange(t *testing.T) {
 // which is what ends the phase, so nothing of that phase ever waits on a person. The pass that
 // sends a role the work its phase entry names therefore sends its merger that work, where before
 // this release it passed over a merger whose own READY a closed design gate held (admit's
-// resumeSlottedWorkers, record.AtWork). The merger runs on no row: merging keeps none, so the
-// repair reaches it holding none (record.KeepsSlot).
+// resumeSlottedWorkers, record.AtWork). This merging issue has no live binding, so the repair
+// reaches it without a slot (record.KeepsSlot).
 func TestAMergingIssueStartsItsMerger(t *testing.T) {
 	const root, key = "LEGION-820", "LEGION-821"
 	pool := migratedPool(t)

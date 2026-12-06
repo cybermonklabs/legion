@@ -1908,6 +1908,9 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobPriorityMembersFill, seed: (*workerAloneRig).seedPriorityMembersFill, check: workerAloneSQL(`select
 		(select done from priority_members_fill)
 		and exists (select from priority_members where priority_id = 'alone-priority' and issue_key = 'ACME-1' and own)`)},
+	{job: jobIssueResolvedFill, seed: (*workerAloneRig).seedIssueResolvedFill, check: workerAloneSQL(`select
+		(select done from issue_resolved_fill)
+		and exists (select from issue_resolved where issue_key = 'ACME-1')`)},
 	{job: jobSettlementResumption, seed: (*workerAloneRig).seedSettlement, check: (*workerAloneRig).checkSettlement},
 	{job: jobTermStatisticsRefresh, check: workerAloneSQL(`select
 		exists (select from search_term_totals where project_key = 'ACME' and items > 0)
@@ -2199,6 +2202,13 @@ func (r *workerAloneRig) seedPriorityMembersFill() {
 		values ('issue', 'ACME-1', 'advances', 'priority', 'alone-priority', now(), ` + workerAloneActor + `, 0, true)`)
 	r.exec(`delete from priority_members`)
 	r.exec(`update priority_members_fill set cursor = '', done = false, completed_at = null`)
+}
+
+// seedIssueResolvedFill leaves the stored resolutions empty and the fill's record not done, as a
+// database migrated before the triggers holds it.
+func (r *workerAloneRig) seedIssueResolvedFill() {
+	r.exec(`delete from issue_resolved`)
+	r.exec(`update issue_resolved_fill set cursor = '', done = false, completed_at = null`)
 }
 
 func (r *workerAloneRig) seedLiveSearch() {

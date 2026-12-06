@@ -23,6 +23,8 @@ Under `RollingUpdate`, count that many new pods, that many terminating pods and 
 `dispatchRoleConnections` sums the entries' peak connection counts, and nothing outside the tests reads that sum.
 A consumer sets `databaseTier` to fit its workloads within `max_connections` less PostgreSQL's three superuser-reserved slots.
 
+Dispatch's server reaches the rest of this module only through its public packages: `packages/envoy/.golangci-boundaries.yml`, the boundary lint's file, which the lint job's blocking step runs over `internal/dispatch` and `cmd/dispatch`, refuses there an import of a package under `internal/` that is neither Dispatch's own nor on its allow list and a use of the bus client's raw NATS handles (`bus.Client`'s `JS`, `Connection`, `Conn`, `AddReconnectHook` and `ConfirmMarkedBy`), and excludes, by path and by the package or handle, each import or handle a file holds, until the issue its exclusion names removes it.
+
 Dispatch's stop route uses the live agent stream (`internal/dispatch/agentstream`).
 It sends an `interrupt` for one `turnId` through core NATS, with the same session-scoped reply subject as replay.
 The listener and JetStream do not relay or store the request.

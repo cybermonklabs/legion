@@ -1,3 +1,4 @@
+/** @stack real mark-all is a server write, including its refusal */
 import { GROUP_PAGE } from "../web/src/features/inbox/InboxGroups";
 
 import { setLiveSessions } from "./agents";

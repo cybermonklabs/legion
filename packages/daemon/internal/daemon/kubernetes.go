@@ -444,21 +444,22 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		// the same ack (shimwire.LauncherHelloAck.MemoryGuard, INFRA-3557). An issue pod launcher
 		// whose hello does not say that its guard acts again after a give-up gets issue_pods'
 		// settings at an act share the runtime settles by whether the file sets one.
-		MemoryGuard:            launcherMemoryGuard(k.MemoryGuard.IssuePods),
-		IssuePodsActPercentSet: k.MemoryGuard.IssuePodsActPercentSet,
-		ControllerMemoryGuard:  launcherMemoryGuard(k.MemoryGuard.ControllerPod),
-		LeakCheckSetting:       cfg.LeakCheck,
-		Contracts:              sandboxContracts(),
-		BootTimeout:            cfg.WorkerBootTimeout,
-		RegistrationIntervals:  cfg.WorkerBootRegistrationDeadlineIntervals,
-		BusyBackoff:            busyBackoffFirst,
-		TerminationGrace:       cfg.WorkerStopTimeout,
-		ProbeInterval:          cfg.ProbeInterval,
-		SlowCommandTimeout:     cfg.SlowCommandTimeout,
-		AgentSecrets:           agentSecrets,
-		RepositoryCache:        cache,
-		VolumeTrim:             volumeTrim,
-		Log:                    log,
+		MemoryGuard:             launcherMemoryGuard(k.MemoryGuard.IssuePods),
+		IssuePodsActPercentSet:  k.MemoryGuard.IssuePodsActPercentSet,
+		ControllerMemoryGuard:   launcherMemoryGuard(k.MemoryGuard.ControllerPod),
+		LeakCheckSetting:        cfg.LeakCheck,
+		GitHubSessionRESTBudget: cfg.GitHubSessionRESTBudget,
+		Contracts:               sandboxContracts(),
+		BootTimeout:             cfg.WorkerBootTimeout,
+		RegistrationIntervals:   cfg.WorkerBootRegistrationDeadlineIntervals,
+		BusyBackoff:             busyBackoffFirst,
+		TerminationGrace:        cfg.WorkerStopTimeout,
+		ProbeInterval:           cfg.ProbeInterval,
+		SlowCommandTimeout:      cfg.SlowCommandTimeout,
+		AgentSecrets:            agentSecrets,
+		RepositoryCache:         cache,
+		VolumeTrim:              volumeTrim,
+		Log:                     log,
 	}
 	opts.ExperimentVariants = experiment.DeclaredVariants(cfg.ExperimentsDeclared())
 	return opts, nil
