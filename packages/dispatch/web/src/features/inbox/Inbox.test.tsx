@@ -2376,8 +2376,9 @@ function readDropsX(step: OwnSendStep): boolean {
 /** What the rules say a step of an order leaves (`ownSendListing`), and for a way back to X what
  *  the reader does at it. */
 interface OwnSendAfter {
-  /** Whether the list holds X. */
-  readonly listed: boolean;
+  /** Whether the list holds X, or `"either"` where the rules allow both: X the only row, under the
+   *  reader's hand at a read once the write has answered (`ownSendListing`). */
+  readonly listed: boolean | "either";
   /** For a way back to X, what the reader does: `"taken"`, they come back to X's row; `"nothing"`,
    *  they press Escape in X's column once X's row has gone, which finds no row to go back to and
    *  does nothing; `"no input"`, the way back is none the reader can make, so they press nothing.
@@ -2387,32 +2388,35 @@ interface OwnSendAfter {
 }
 
 /** What the rules say each step of `order` leaves with the list of `size`, or null for an order in
- *  which the read-back answers before the write it reads back. Before the read the list holds X.
- *  At the read, X leaves while the column or the reading view shows it; while it shows Y, or
- *  nothing once Back has closed X's reading view, the list keeps X past the read, and from then on
- *  until the write answers, whichever row the reader picks. Once the write has answered and the
- *  read has left X out, X is gone, but for the hand rule beside the read: the reader's hand keeps
- *  X only where its band holds another row, so with X the only row X leaves with its band. The
- *  first read after the write's answer, its read-back, leaves X out whoever's hand is on it. The
- *  reader's hand is where their focus is: the pane, or the row they came to; a pick of Y puts it
- *  on Y's row and the column on Y. A pick of X comes back to X's row while the list holds it; with
- *  the row gone there is nothing to click. Escape comes back to X's row only from X's pane, while
- *  the list holds the row. From the pane with the row gone and the write out, the column still
- *  shows X (`ownSendHeld`), and Escape finds no row to go back to. Elsewhere Escape is no way back
- *  to X, so the reader presses nothing: with the write answered and the row gone the column shows
- *  Y, whose row Escape would come back to, and with the hand on Y's row Escape would clear the
- *  focus. Back comes before every read that leaves X out, so the list holds X then: it closes the
- *  view, which then shows nothing, and the return to the list puts the reader's hand on X's row. */
+ *  which the read-back answers before the write it reads back, or in which a step follows a read
+ *  whose listing is `"either"`. Before the read the list holds X. At the read, X leaves while the
+ *  column or the reading view shows it; while it shows Y, or nothing once Back has closed X's
+ *  reading view, the list keeps X past the read, and from then on until the write answers,
+ *  whichever row the reader picks. Once the write has answered and the read has left X out, X is
+ *  gone, but for the hand rule beside the read: the reader's hand keeps X where its band holds
+ *  another row, and with X the only row the rules allow either outcome (`"either"`): the hand
+ *  keeps X, or X leaves with its band. The first read after the write's answer, its read-back,
+ *  leaves X out whoever's hand is on it. The reader's hand is where their focus is: the pane, or
+ *  the row they came to; a pick of Y puts it on Y's row and the column on Y. A pick of X comes
+ *  back to X's row while the list holds it; with the row gone there is nothing to click. Escape
+ *  comes back to X's row only from X's pane, while the list holds the row. From the pane with the
+ *  row gone and the write out, the column still shows X (`ownSendHeld`), and Escape finds no row
+ *  to go back to. Elsewhere Escape is no way back to X, so the reader presses nothing: with the
+ *  write answered and the row gone the column shows Y, whose row Escape would come back to, and
+ *  with the hand on Y's row Escape would clear the focus. Back comes before every read that leaves
+ *  X out, so the list holds X then: it closes the view, which then shows nothing, and the return
+ *  to the list puts the reader's hand on X's row. */
 function ownSendListing(order: readonly OwnSendStep[], size: OwnSendSize): OwnSendAfter[] | null {
   let hand: "pane" | "X" | "Y" = "pane";
   let shown: "X" | "Y" | undefined = "X";
   let read = false;
   let kept = false;
-  let underHand = false;
+  let underHand: boolean | "either" = false;
   let landed = false;
-  const listed = () => !read || (landed ? underHand : kept);
+  const listed = (): boolean | "either" => !read || (landed ? underHand : kept);
   const after: OwnSendAfter[] = [];
   for (const step of order) {
+    if (after.at(-1)?.listed === "either") return null;
     let back: OwnSendAfter["back"];
     if (step === "pick Y") {
       hand = "Y";
@@ -2428,8 +2432,8 @@ function ownSendListing(order: readonly OwnSendStep[], size: OwnSendSize): OwnSe
     } else if (step === "read") {
       read = true;
       // A write answered first, its read-back still listing X, left X a plain row: a hand keeps it
-      // while its band holds another row.
-      if (landed) underHand = hand === "X" && size === "two rows";
+      // where its band holds another row, and with X the only row either outcome stands.
+      if (landed) underHand = hand !== "X" ? false : size === "two rows" ? true : "either";
       else kept = shown !== "X";
     } else if (step === "land" || step === "answer") {
       landed = true;
@@ -2547,10 +2551,12 @@ function readerLoss(order: readonly OwnSendStep[], at: number): boolean {
 /** Runs `order` after an own `send` from X's reading column or view (`heldOwnSend` in `layout`,
  *  with the list of `size`), with each read adopted at once or later, and holds the page after
  *  every step to the rules: the list holds X exactly where `expected` says (`ownSendListing`),
- *  and the focus is somewhere other than the body. Where X is the only row, the list holds no row
- *  once X has left, and the step that takes X's column or view away too leaves no row and no
- *  column or view stop: from then on the focus is on the list's own stop where that loss was the
- *  reader's (`readerLoss`), else on the body. */
+ *  and where the rules allow either (`"either"`) the page's own outcome is held to the rules of
+ *  that outcome; the focus is somewhere other than the body. Where X is the only row, the list
+ *  holds no row once X has left, and the step that takes X's column or view away too leaves no row
+ *  and no column or view stop: from then on the focus is on the list's own stop where that loss
+ *  was the reader's (`readerLoss`), else on the body, and that step moves no focus and scrolls
+ *  nothing. */
 async function ownSendThrough(
   layout: "column" | "view",
   size: OwnSendSize,
@@ -2577,6 +2583,7 @@ async function ownSendThrough(
     return threadsAnswer(threadRows);
   });
   const queryClient = own.render();
+  const moves = watchMoves();
   try {
     await own.pickAndSend();
     expect(screen.getByTestId("inbox-pane").contains(document.activeElement)).toBe(true);
@@ -2586,6 +2593,11 @@ async function ownSendThrough(
     for (const [at, step] of order.entries()) {
       const after = order.slice(0, at + 1).join(", ");
       const back = expected[at]?.back;
+      const before = {
+        focused: moves.focused.length,
+        scrolled: moves.scrolled.length,
+        scrollY: window.scrollY,
+      };
       if (step === "pick Y") {
         await user.click(shortRow("ask-b"));
         await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
@@ -2655,12 +2667,14 @@ async function ownSendThrough(
       }
       if (readBack === undefined) await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       await afterFrameAndTasks();
-      const listed = expected[at]?.listed;
+      const rule = expected[at]?.listed;
+      const listed = rule === "either" ? rowIds().includes(sent) : rule;
       const alone = size === "one row" && listed === false;
       if (alone && lostAt === undefined && screen.queryByTestId("inbox-pane") === null) {
         lostAt = at;
       }
       const byReader = lostAt === undefined || readerLoss(order, lostAt);
+      const quiet = lostAt === at && !byReader;
       expect({
         after,
         focusLost: focusLost(),
@@ -2669,16 +2683,25 @@ async function ownSendThrough(
         ...(lostAt === undefined
           ? {}
           : { onListStop: document.activeElement === screen.getByTestId("inbox-list") }),
+        ...(quiet
+          ? {
+              focused: moves.focused.length - before.focused,
+              scrolled: moves.scrolled.length - before.scrolled,
+              scrollY: window.scrollY,
+            }
+          : {}),
       }).toEqual({
         after,
         focusLost: !byReader,
         listed,
         ...(alone ? { rows: [] } : {}),
         ...(lostAt === undefined ? {} : { onListStop: byReader }),
+        ...(quiet ? { focused: 0, scrolled: 0, scrollY: before.scrollY } : {}),
       });
     }
   } finally {
     own.restore();
+    moves.restore();
     listMyReplies.mockRestore();
     getInbox.mockRestore();
   }
