@@ -813,19 +813,26 @@ func seedReadyPull(t *testing.T, ctx context.Context, pool *store.Pool, number i
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": strconv.Itoa(number), "sha": head})
 }
 
-// windowVerdicts is each head of acme/widgets as the merge window judges it now, from the snapshot
-// the evaluator loads (LoadWindowSnapshot), with every conflict question answered a conflict: its
-// conclusion and its title. Now is the database's clock, which stamps the repository's last
-// complete read (merge_window_repositories.read_at, seedWindowRepository and the pass's
-// windowClock), so the snapshot's bound on that read's age (mergewindow.GitHubReadBound) compares
-// two readings of one clock.
-func windowVerdicts(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
+// windowSnapshotNow is the moment a test hands LoadWindowSnapshot: the database's clock, which
+// stamps the repository's last complete read (merge_window_repositories.read_at,
+// seedWindowRepository and the pass's windowClock), so the snapshot's bound on that read's age
+// (mergewindow.GitHubReadBound) compares two readings of one clock, never the process's clock
+// against the database's.
+func windowSnapshotNow(t testing.TB, ctx context.Context, pool *store.Pool) time.Time {
 	t.Helper()
 	var now time.Time
 	if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
 		t.Fatalf("read the database's clock: %v", err)
 	}
-	s, err := LoadWindowSnapshot(ctx, pool, "acme/widgets", now)
+	return now
+}
+
+// windowVerdicts is each head of acme/widgets as the merge window judges it now, from the snapshot
+// the evaluator loads (LoadWindowSnapshot) at the database's clock (windowSnapshotNow), with every
+// conflict question answered a conflict: its conclusion and its title.
+func windowVerdicts(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
+	t.Helper()
+	s, err := LoadWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))
 	if err != nil {
 		t.Fatalf("load the window's snapshot: %v", err)
 	}

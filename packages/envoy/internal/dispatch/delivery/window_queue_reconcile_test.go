@@ -433,7 +433,7 @@ func TestAQueueReadRecordsTheQueueInOrder(t *testing.T) {
 	fake.mu.Unlock()
 	snapshot := func(step string) mergewindow.Snapshot {
 		t.Helper()
-		s, err := LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", time.Now())
+		s, err := LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool))
 		if err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
@@ -523,7 +523,7 @@ func TestAnEntryTheLastReadHeldKeepsItsHeldMarkBesideANewEntryAtItsHead(t *testi
 		if err := r.Pass(t.Context()); err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
-		s, err := LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", time.Now())
+		s, err := LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool))
 		if err != nil || s.QueueUnread != "" {
 			t.Fatalf("%s: the queue %+v, unread %q, %v; want it read", step, s.Queue, s.QueueUnread, err)
 		}
@@ -634,14 +634,14 @@ func TestLoadWindowSnapshotReadsTheFactsAndTheQueueAsOneSnapshot(t *testing.T) {
 		k := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 7 })
 		return k >= 0 && s.PullRequests[k].Queued
 	}
-	s, err := LoadWindowSnapshot(t.Context(), db, "acme/widgets", time.Now())
+	s, err := LoadWindowSnapshot(t.Context(), db, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if s.QueueUnread != "" || !queued(s) || len(s.Queue) != 1 {
 		t.Fatalf("a queue read that committed between the snapshot's reads left QueueUnread %q, #7 queued %t, queue %+v; want the queue as it was, whole and read", s.QueueUnread, queued(s), s.Queue)
 	}
-	if s, err = LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", time.Now()); err != nil || s.QueueUnread != "" || queued(s) || len(s.Queue) != 0 {
+	if s, err = LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool)); err != nil || s.QueueUnread != "" || queued(s) || len(s.Queue) != 0 {
 		t.Fatalf("the next snapshot = QueueUnread %q, #7 queued %t, queue %+v, %v; want the queue as that read left it", s.QueueUnread, queued(s), s.Queue, err)
 	}
 }

@@ -3,6 +3,7 @@ package delivery_test
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -10,6 +11,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+// databaseNow is the moment a row hands LoadWindowSnapshot: the database's clock, which stamps the
+// repository's last complete read (mergewindowtest.NewHarness writes its merge_window_repositories
+// row with now(), and a pass stamps read_at with the database's clock_timestamp()), so the
+// snapshot's bound on that read's age (mergewindow.GitHubReadBound) compares two readings of one
+// clock. The harness's own clock (h.Clock, clocktest.Held) is the process's wall clock.
+func databaseNow(t *testing.T, h *mergewindowtest.Harness) time.Time {
+	t.Helper()
+	var now time.Time
+	if err := h.Store.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	return now
+}
 
 func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 	t.Parallel()
@@ -24,7 +39,7 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 	h.Settle(1, base)
 	h.Approve(2, localHead)
 	h.Settle(2, localHead)
-	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +73,7 @@ func TestWindowSnapshotCarriesTheQueueHead(t *testing.T) {
 		"draft": "false", "issue_key": "ACME-1", "title": "feat: pull request 1",
 		"head_repo": mergewindowtest.Repo,
 	})
-	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +119,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 		"draft": "false", "issue_key": "ACME-2", "title": "feat: pull request 2",
 		"head_repo": mergewindowtest.Repo,
 	})
-	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
 	if err != nil {
 		t.Fatal(err)
 	}
