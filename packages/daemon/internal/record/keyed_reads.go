@@ -196,6 +196,12 @@ func (s *Postgres) UnclaimedKeptOf(ctx context.Context, tx pgx.Tx, root string, 
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, KeptApproval{}, fmt.Errorf("read the approval kept for %s: %w", root, err)
 	}
+	// A pair an earlier release kept of its `decisions` step names a document no step of this
+	// release records, so no task names it; the row stays as GatesOf leaves that step's rows.
+	// kept for one release: design-gate-rows
+	if err == nil && !approval.Step.Valid() {
+		approval = KeptApproval{}
+	}
 	return decisions, approval, nil
 }
 

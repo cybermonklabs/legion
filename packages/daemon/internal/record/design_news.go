@@ -166,8 +166,9 @@ const (
 type DesignChanges struct {
 	VersionPair
 	State DesignChangesState
-	// DecisionOnly says the two versions differ only in their decision blocks, so the change
-	// tells nobody anything about the work: Sections and Blocks are empty.
+	// DecisionOnly says the two versions differ only in their ask blocks, so the change
+	// tells nobody anything about the work: Sections and Blocks are empty. The name is that of
+	// the changes route's field decision_only, which names ask blocks, not `decision` blocks.
 	DecisionOnly bool
 	// Unchanged says Dispatch found no change at all between the two versions: their stored texts
 	// are the same, or what differs is in no section, run or block. It tells nobody anything about
@@ -183,7 +184,7 @@ type DesignChanges struct {
 }
 
 // WorkUnchanged says whether Dispatch read the pair and found that nothing of the work changed:
-// its two versions differ in decision blocks alone (DecisionOnly), or in nothing (Unchanged). It is
+// its two versions differ in ask blocks alone (DecisionOnly), or in nothing (Unchanged). It is
 // the one test of that rule, read by the reconcile, which raises what a holder took past such a
 // pair and sends nothing (the daemon's settlementOf), and by the news, which says such a pair
 // changed nothing the issue holds in place of a change list (workflow.RenderNews). An unavailable
@@ -359,11 +360,11 @@ func (i NewsItem) Question() DesignHistoryQuestion {
 }
 
 // stepConcerns says whether step concerns issue, a member of the tree of the gate root root: spec
-// and decisions concern every member, and criteria the gate root alone, since its checks are the
-// root's to prove. It is the one statement of that rule, read by what a member is owed and by why
-// it is owed nothing (OwedNews, UntoldNotConcerned), which the opened message's clause and the
-// root architect's summary read in turn, so a holder is never told that nothing changed while it
-// is owed news.
+// concerns every member, and criteria the gate root alone, since its checks are the root's to
+// prove. It is the one statement of that rule, read by what a member is owed and by why it is owed
+// nothing (OwedNews, UntoldNotConcerned), which the opened message's clause and the root
+// architect's summary read in turn, so a holder is never told that nothing changed while it is
+// owed news.
 func stepConcerns(step DesignStep, issue, root string) bool {
 	return step != DesignStepCriteria || issue == root
 }
@@ -380,8 +381,8 @@ func stepConcerns(step DesignStep, issue, root string) bool {
 //     facts of one answer tells nothing and the second tells once;
 //   - the step's approved version is above the version the agent's record took, or the record
 //     does not know that version (DesignTold.Took);
-//   - the step concerns the member (stepConcerns): spec and decisions concern every member, and
-//     criteria the gate root alone, since its checks are the root's to prove;
+//   - the step concerns the member (stepConcerns): spec concerns every member, and criteria the
+//     gate root alone, since its checks are the root's to prove;
 //   - the member is in Legion's work and its phase has a holder, including a deployment
 //     role at step; phases waiting on a person or children, and admission and holds, do not;
 //   - its pull request has not merged, in whatever phase it stands: merging is the usual case,

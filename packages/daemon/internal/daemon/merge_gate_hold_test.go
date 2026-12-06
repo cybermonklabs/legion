@@ -133,8 +133,8 @@ func TestAnIssueWaitsForEveryGateAboveIt(t *testing.T) {
 	t.Run("an issue whose gate opened and ran, then a step the deployment added", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
-		// The deployment gated the spec step when the gate opened; it gates decisions as well now.
-		added := append(slices.Clone(gated), record.DesignStepDecisions)
+		// The deployment gated the spec step when the gate opened; it gates criteria as well now.
+		added := append(slices.Clone(gated), record.DesignStepCriteria)
 		r := newMergeGateRig(t, added)
 		const key = "LEGION-600"
 		issue := r.putRoot(record.Issue{Key: key, Phase: phase.Merging, Status: "retro", TakenBack: true})
@@ -155,7 +155,7 @@ func TestAnIssueWaitsForEveryGateAboveIt(t *testing.T) {
 		merger := mustClaimToken(t, key, claim.RoleMerger)
 		if err := r.runner.execute(ctx, mustOutboxRow(t, key, record.SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleMerger,
 			Generation: issue.Generation, Phase: phase.Merging, Task: "Merge it."}, time.Now())); err != nil {
-			t.Fatalf("the merger's start of %s, whose gate opened before the deployment gated decisions = %v, want it run", key, err)
+			t.Fatalf("the merger's start of %s, whose gate opened before the deployment gated criteria = %v, want it run", key, err)
 		}
 		if spawns := r.spawnsOf(merger); spawns != 1 {
 			t.Fatalf("the runtime spawned %d merger sessions, want one: a step added after the gate opened holds no merge", spawns)

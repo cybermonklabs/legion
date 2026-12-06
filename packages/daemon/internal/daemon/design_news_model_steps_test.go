@@ -127,16 +127,16 @@ func (m *newsModel) enabled() []string {
 		switch {
 		case window:
 			add("approve-changed", 1)
-			add("approve-decision-only", 1)
+			add("approve-ask-only", 1)
 		case stale:
 			add("approve-changed", 6)
-			add("approve-decision-only", 6)
+			add("approve-ask-only", 6)
 		case architectOpening, prompt != "" && tells, prompt == "" && !reconciles && !starts:
 			add("approve-changed", 3)
-			add("approve-decision-only", 3)
+			add("approve-ask-only", 3)
 		default:
 			add("approve-changed", 1)
-			add("approve-decision-only", 1)
+			add("approve-ask-only", 1)
 		}
 	}
 	if rev.next != "" && rev.turn == "" {
@@ -245,8 +245,8 @@ func (m *newsModel) do(name string) {
 	m.t.Helper()
 	rev := m.reviewer
 	switch name {
-	case "approve-changed", "approve-decision-only":
-		m.approve(name == "approve-decision-only")
+	case "approve-changed", "approve-ask-only":
+		m.approve(name == "approve-ask-only")
 	case "close-and-reopen":
 		m.r.dispatchEvent(intake.DispatchArtifactChangesRequested, m.latest)
 		m.r.dispatchEvent(intake.DispatchArtifactApproved, m.latest)
