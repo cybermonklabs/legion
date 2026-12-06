@@ -131,6 +131,19 @@ func moveAppendAssert(t *testing.T, ctx context.Context, tx pgx.Tx, moved, asser
 	}
 }
 
+// moveAppendAttach moves moved's status and appends its event, as moveAppendAssert does, and then
+// inserts the issue_components row of attached, as an issue write that adds an issue's attachment
+// does (api's writeIssueComponents), in tx. The row's insert comes last: it queues
+// issue_components_issue_resolved, whose issue_resolved_recompute takes the lock exclusive, after
+// the fields trigger and the title, which take it shared, and its twin (20261206010001) marks the
+// transaction, so the first of them takes the lock exclusive.
+func moveAppendAttach(t *testing.T, ctx context.Context, tx pgx.Tx, moved, attached string) {
+	t.Helper()
+	lockOrderExec(t, ctx, tx, "move the status of "+moved, `update issues set status = 'in_progress', updated_at = now() where key = $1`, moved)
+	appendTitled(t, ctx, tx, moved, "issue.updated")
+	lockOrderExec(t, ctx, tx, "attach "+attached, `insert into issue_components (issue_key, mode, reason) values ($1, 'none', 'Not architectural')`, attached)
+}
+
 // deployStopForm is one two-session form: run seeds its rows in project, under priority, holds its
 // two transactions open with the form's writes, fires their deferred triggers in the order that
 // deadlocks where the lock's order is broken, and commits both at once (commitAtOnce).
@@ -142,7 +155,7 @@ type deployStopForm struct {
 // TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy migrates a database through
 // each stop of the deploy in turn, from the version before its first migration to its last
 // (priorityMembersDeployStops), the stop after the concurrent build of issues_in_flight included,
-// and at each stop runs four forms of two transactions of one session, each committed at once
+// and at each stop runs five forms of two transactions of one session, each committed at once
 // behind one barrier with neither commit allowed to fail (no 40P01, no lock timeout). A deferred
 // trigger the stop does not have yet queued no event, so its firing is skipped there.
 //
@@ -160,6 +173,10 @@ type deployStopForm struct {
 //     to a member and then makes an issue under it, so its title trigger is queued before its
 //     recompute, beside a comment of the same session. The first fires its title trigger; the
 //     comment then fires its own.
+//   - two_status_moves_that_attach: two transactions each move a member's status, append its event
+//     and insert the issue_components row of another issue (moveAppendAttach), whose recompute of
+//     issue_resolved takes the lock exclusive. The first fires its fields trigger, the second its
+//     fields trigger behind it.
 //
 // From 20261206010101 on, events_session_title takes the lock before the title row and every
 // trigger that takes the lock exclusive has its twin, so each first transaction holds the lock
@@ -167,16 +184,22 @@ type deployStopForm struct {
 // and the title takes no lock. The forms run one after another at a stop: they share its database,
 // whose one lock they are about.
 //
-// Negative control: the title's replacement moved out of 20261206010101, and the twin on
-// priority_tuples out of 20261206010000, into a migration after 20261206010103, so that from
-// 20261206010101 to 20261206010103 the triggers on issues take the lock shared while the title
-// takes no lock and an assert marks no transaction. At after_20261206010101, after_20261206010102
-// and after_20261206010103 a_child_made_under_a_member_beside_a_comment,
-// two_status_moves_that_assert and a_status_move_that_asserts_beside_a_status_patch each fail with
+// Negative control: the title's replacement moved out of 20261206010101, and the twins on
+// priority_tuples and on issue_components out of 20261206010000 and 20261206010001, into a
+// migration after 20261206010103, so that from 20261206010101 to 20261206010103 the triggers on
+// issues take the lock shared while the title takes no lock and neither an assert nor an
+// attachment marks a transaction. At after_20261206010101, after_20261206010102 and
+// after_20261206010103 a_child_made_under_a_member_beside_a_comment, two_status_moves_that_assert,
+// a_status_move_that_asserts_beside_a_status_patch and two_status_moves_that_attach each fail with
 // SQLSTATE 40P01. A second control, the title's replacement in 20261206010100 rather than
 // 20261206010101, fails an_append_then_a_child_made_under_a_member_beside_a_comment at
 // after_20261206010100 with SQLSTATE 40P01: the title takes the lock shared before the twins on
-// issues exist, and the recompute then asks for it exclusive.
+// issues exist, and the recompute then asks for it exclusive. A third control, 20261206010001
+// numbered after 20261206010103 (20261206010104), which takes its stop out of the list and leaves
+// issue_components with no twin from 20261206010101 to 20261206010103, fails
+// two_status_moves_that_attach at after_20261206010101, after_20261206010102 and
+// after_20261206010103 with SQLSTATE 40P01: each transaction's fields trigger takes the lock
+// shared, beside the other's, and its recompute of issue_resolved then asks for it exclusive.
 func TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy(t *testing.T) {
 	t.Parallel()
 	forms := []deployStopForm{
@@ -242,6 +265,22 @@ func TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy(t *testin
 			commitAtOnce(t, ctx,
 				lockOrderCommit{name: "the append and the child's making", tx: first},
 				lockOrderCommit{name: "the comment", tx: comment, before: commentFired})
+		}},
+		{"two_status_moves_that_attach", func(t *testing.T, ctx context.Context, stop deployStop, project, priority string) {
+			movedFirst := lockOrderMember(t, stop.database, project, 1, priority)
+			movedSecond := lockOrderMember(t, stop.database, project, 2, priority)
+			attachedFirst := insertPriorityIssue(t, stop.database, project, 3, nil)
+			attachedSecond := insertPriorityIssue(t, stop.database, project, 4, nil)
+			first := beginLockOrder(t, ctx, stop.database)
+			moveAppendAttach(t, ctx, first, movedFirst, attachedFirst)
+			second := beginLockOrder(t, ctx, stop.database)
+			moveAppendAttach(t, ctx, second, movedSecond, attachedSecond)
+
+			stop.fireNow(t, ctx, first, "issues_priority_members_fields")
+			secondFired := stop.fireBehind(t, ctx, first, second, "issues_priority_members_fields")
+			commitAtOnce(t, ctx,
+				lockOrderCommit{name: "the first status move and attachment", tx: first},
+				lockOrderCommit{name: "the second status move and attachment", tx: second, before: secondFired})
 		}},
 	}
 	for _, version := range priorityMembersDeployStops(t) {
