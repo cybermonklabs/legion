@@ -21,18 +21,10 @@ import (
 // under tmux, for the repository the issue's record names
 // (TestTheWorkspaceDirIsTheAgentContainersWorkingDirectory and
 // TestTheWorkspaceDirIsThePanesStartDirectory hold each runtime's own process to that directory).
-// The reviewer is told its own clone of the issue instead (workspace.ReviewLocation), on the
-// issue's volume under Kubernetes and under the state directory under tmux, at its phase's
-// composing and at every send to a reviewer's process, since it works there and in no other
-// role's workspace. A task on a branch of its own asks for the name of its working copy,
-// <KEY>.<part>, in place of the key, and gets that name's directory beside the issue's,
-// lower-cased as the issue's is (workspace.Location), for the reviewer too, since the reviewer's
-// adoption of a task's branch takes that task's working copy in the issue's clone. An issue whose
-// record holds no repository, or one that does not parse, names the branch alone on both runtimes:
-// no launch of such a record reaches the runtime (specs.workerSpawnSpec refuses it). A send to a
-// process whose launch named none is asked of the runtime for the zero
-// Repository, as its launch was: tmux starts such a pane in `<state_dir>/workspaces/<issue>`, and
-// the Sandbox runtime refuses it, so the line names the branch alone there.
+// Review roles use their own clones, including for task branches: the branch name remains the
+// task's, but the directory is the role's private clone, never a writer's task working copy.
+// Missing or malformed repositories name the branch alone. A process launched with no repository
+// keeps the runtime's existing no-repository directory behavior.
 func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", Phase: phase.Implementing}
@@ -50,11 +42,11 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	podReview, err := workspace.ReviewLocation(sandbox.TreeRoot, repo, issue.Key)
+	podReview, err := workspace.ReviewLocation(sandbox.TreeRoot, repo, issue.Key, claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	paneReview, err := workspace.ReviewLocation(stateDir, repo, issue.Key)
+	paneReview, err := workspace.ReviewLocation(stateDir, repo, issue.Key, claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,13 +70,49 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 			if got := dir(issue.Key, repo, claim.RoleReviewer); got != tc.review || got == tc.want {
 				t.Fatalf("the engine's workspace of the reviewer of %s = %q, want its own clone %q", issue.Key, got, tc.review)
 			}
+			custom := tc.cfg
+			custom.Roles = []config.Role{{Name: "security-reviewer", Type: "review"}, {Name: "critic", Type: "review"}}
+			customDir := engineWorkspaceDir(custom)
+			customEngine := workflow.New(record.NewStore(), engineConfig(custom, "", nil), quietLogger())
+			seen := map[string]bool{tc.review: true}
+			for _, role := range []claim.Role{"security-reviewer", "critic"} {
+				root := stateDir
+				if name == "kubernetes" {
+					root = sandbox.TreeRoot
+				}
+				want, err := workspace.ReviewLocation(root, repo, issue.Key, role)
+				if err != nil || seen[want] || customDir(issue.Key, repo, role) != want {
+					t.Fatalf("%s's task directory = %s, want distinct %s: %v", role, customDir(issue.Key, repo, role), want, err)
+				}
+				seen[want] = true
+				task := "Working copy: branch legion/LEGION-208, directory " + tc.want + ".\nIssue text."
+				sent := customEngine.WorkingCopyAtSend(task, issue.Key, repo, role)
+				if expected := "Working copy: branch legion/LEGION-208, directory " + want + ".\nIssue text."; sent != expected {
+					t.Fatalf("%s's send text = %q, want %q", role, sent, expected)
+				}
+				for _, working := range []string{"LEGION-208.b", "LEGION-208.b.2"} {
+					if got := customDir(working, repo, role); got != want {
+						t.Fatalf("%s's task-branch directory = %s, want its private clone %s", role, got, want)
+					}
+					task := "Working copy: branch legion/" + working + ", directory " + filepath.Join(filepath.Dir(tc.want), strings.ToLower(working)) + ".\nIssue text."
+					sent := customEngine.WorkingCopyAtSend(task, issue.Key, repo, role)
+					if expected := "Working copy: branch legion/" + working + ", directory " + want + ".\nIssue text."; sent != expected {
+						t.Fatalf("%s's task branch send = %q, want %q", role, sent, expected)
+					}
+				}
+			}
+			for _, role := range []claim.Role{claim.RoleTester, claim.RoleArchitect} {
+				if got := customDir(issue.Key, repo, role); got != tc.want {
+					t.Fatalf("%s's directory = %s, want shared %s", role, got, tc.want)
+				}
+			}
 			for _, working := range []string{"LEGION-208.b", "LEGION-208.b.2"} {
 				wantTask := filepath.Join(filepath.Dir(tc.want), strings.ToLower(working))
 				if got := dir(working, repo, claim.RoleImplementer); got != wantTask {
 					t.Fatalf("the engine's workspace of the working copy %s = %q, want %q, beside the issue's %q", working, got, wantTask, tc.want)
 				}
-				if got := dir(working, repo, claim.RoleReviewer); got != wantTask {
-					t.Fatalf("the engine's workspace of the reviewer of the working copy %s = %q, want %q, beside the issue's %q", working, got, wantTask, tc.want)
+				if got := dir(working, repo, claim.RoleReviewer); got != tc.review {
+					t.Fatalf("the reviewer of task branch %s uses %q, want its private clone %q, never writer directory %q", working, got, tc.review, wantTask)
 				}
 			}
 			if got, want := workflow.WorkingCopy(issue, dir).String(), "Working copy: branch legion/LEGION-208, directory "+tc.want+"."; got != want {
@@ -116,8 +144,8 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 			}
 			wantTaskB := filepath.Join(filepath.Dir(tc.want), "legion-208.b")
 			taskB := "Working copy: branch legion/LEGION-208.b, directory " + wantTaskB + "." + rest
-			if got := engine.WorkingCopyAtSend(taskB, issue.Key, repo, claim.RoleReviewer); got != taskB {
-				t.Fatalf("a task naming a task's working copy sent to the reviewer = %q, want %q", got, taskB)
+			if got, want := engine.WorkingCopyAtSend(taskB, issue.Key, repo, claim.RoleReviewer), "Working copy: branch legion/LEGION-208.b, directory "+tc.review+"."+rest; got != want {
+				t.Fatalf("a task branch sent to the reviewer = %q, want private clone %q", got, want)
 			}
 		})
 	}

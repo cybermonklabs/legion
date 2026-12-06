@@ -27,15 +27,8 @@ import (
 func TestAJoinOfStepsKeepsItsMarkInTheStore(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
-	v := PlanVersion{Issue: planIssue, Generation: 1, Version: 0, Source: PlanSourceDefault, GivenAt: planGivenAt}
-	tasks := []PlanTask{{Issue: planIssue, Generation: 1, Task: plan.DefaultTask, BlockText: "The project's default steps.",
-		StepsByDefault: true, State: TaskWaiting}}
-	steps := []PlanStep{
-		{Issue: planIssue, Generation: 1, Task: plan.DefaultTask, Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
-		{Issue: planIssue, Generation: 1, Task: plan.DefaultTask, Position: 2, Role: "tester", Type: plan.TypeTesting, Agent: "tester"},
-		{Issue: planIssue, Generation: 1, Task: plan.DefaultTask, Position: 3, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer", Together: true},
-		{Issue: planIssue, Generation: 1, Task: plan.DefaultTask, Position: 4, Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"},
-	}
+	v, tasks, steps := joinedPlan(planIssue, 1)
+	tasks[0].State, tasks[0].Place = TaskWaiting, TaskPlace{}
 	inTx(t, st, func(tx pgx.Tx) {
 		putPlan(t, tx, v, tasks, steps)
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, false))
@@ -65,11 +58,7 @@ func TestAJoinOfStepsKeepsItsMarkInTheStore(t *testing.T) {
 				t.Fatalf("the plan of %s at generation %d = none, want the written or carried plan", planIssue, generation)
 			}
 			got := read.Steps[plan.DefaultTask]
-			want := make([]PlanStep, len(steps))
-			for i, step := range steps {
-				step.Generation = generation
-				want[i] = step
-			}
+			want := ofGeneration(generation, steps)
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("the steps of %s at generation %d = %#v, want %#v, the reviewer's run together with the tester's", planIssue, generation, got, want)
 			}

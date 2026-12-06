@@ -1368,8 +1368,8 @@ test("the report of a retro beside the merge posts no handoff and no commit whil
 // A parent held for its children waits before its merge and its retro, whatever its hold is from:
 // merging on the line of the retro beside the merge, retro where the run's row of run_retros holds
 // retro_beside_merge false. A rated completion from its implementer is no report of that retro on
-// either line: it takes a step's path, looks up the handoff of the phase it is held from, and is
-// posted with that record and its commit, for the daemon's phase path to judge.
+// either line: it takes a step's path, looks up the handoff using held and the ordinary
+// step-completion mapping, and posts that record and its commit for the daemon's phase path to judge.
 test("the report of a retro beside the merge is no route for a parent held for its children, which takes a step's path from either hold", async () => {
   const reason = "The plan named the tests the change needed.";
   const sent = [];

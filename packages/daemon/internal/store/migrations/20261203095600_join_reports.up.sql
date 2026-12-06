@@ -33,7 +33,9 @@
 -- boots after the transaction too. It walks the steps of a join one after the other, so a task
 -- that stood at a join at the rollback stands under it at the join's first step alone, the tester
 -- on the default steps: where the join had taken the tester's report, that report moved nothing
--- and no tester runs, so the task's architect moves it (request_backward_move). With the columns
+-- and no tester runs. An architect moves a task back from accepting alone, so its move is refused
+-- there, and the agent of that first step moves the task (request_backward_move) once an operator
+-- starts it again (legion claims stop, then legion claims retry, of its claim). With the columns
 -- dropped and the row deleted, store.apply runs this file again at the roll forward, which adds the
 -- columns again, with no report taken.
 --

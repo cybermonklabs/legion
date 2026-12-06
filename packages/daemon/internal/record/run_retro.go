@@ -45,9 +45,9 @@ const (
 )
 
 // RunRetro is the one row of table run_retros for an issue and a run (its generation): when the
-// run started, when its retro started, and, for the retro Legion runs after the issue's close, the
-// moment that retro opened, its bound, the claim of its agent, its end and how it ended. It is
-// the one source of the rule that an issue whose last run had its retro gets none after its
+// run started, when its retro started, and, for a retro of no phase, opened after the issue's close
+// or beside its merge, the moment it opened, its bound, the claim of its agent, its end and how it
+// ended. It is the one source of the rule that an issue whose last run had its retro gets none after its
 // close and of every fence that rule's retro stands behind: the outbox start, the completion
 // route, the linger and the pod gate. Migration 20261126164240_run_retros adds the table and
 // fills each recorded issue's current run from what the database held then; from then on the
@@ -56,10 +56,10 @@ const (
 // StartedAt is when the run first started: its own first phase, or the first phase of an issue
 // beneath it. RetroStartedAt is when a retro step of the run first started, whatever its result
 // and whether before the close or after, and nil while none has. OpenedAt, BoundAt, Agent and
-// Entry belong to the retro after a close: OpenedAt is when the close opened it, BoundAt is
-// RetroAfterCloseBound after the retro step's start, Agent is the claim token of the agent that
-// does it, and Entry is the phase entry of a retro that was already running at the close (its
-// completion is taken on that entry), 0 for every other row. EndedAt, Outcome and EndedBy are set
+// Entry belong to the retro of no phase, opened after the close or beside the merge. OpenedAt is
+// when it opened, BoundAt is RetroAfterCloseBound after the retro step's start, and Agent is the
+// claim token of its agent. Entry is the phase entry of a retro already running at the close
+// (its completion is taken on that entry), 0 otherwise. EndedAt, Outcome and EndedBy are set
 // together when it ends. The table's checks hold each of these pairings, so a row that breaks one
 // is refused at its write rather than read back.
 //

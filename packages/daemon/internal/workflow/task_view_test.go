@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -58,6 +59,9 @@ func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, 
 		issue, err := engine.store.Issue(ctx, tx, key)
 		if err != nil {
 			return err
+		}
+		if issue == nil {
+			return fmt.Errorf("the store holds no %s", key)
 		}
 		s, err := engine.scopeOf(ctx, tx, *issue, task)
 		if err != nil {

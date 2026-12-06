@@ -183,9 +183,9 @@ first phase, so a child it files stops the child's phase in this way.
 
 ## Phase workers
 
-The daemon starts each phase's worker itself, one phase at a time, and runs only the phases of the
-steps the issue's [plan](#the-plan-of-an-issue) names, in the order the plan names them; the table
-below lists them in the order of the default steps. A role keeps
+The daemon starts each phase's worker itself and runs only the phases of the steps the issue's
+[plan](#the-plan-of-an-issue) names, in that order, with joined steps running together.
+The table below lists the default steps. A role keeps
 its session between its assignments, and also after its issue leaves the workflow, so its next task reaches
 the same session. Under the Kubernetes runtime the pod is shorter-lived than the session: the
 daemon releases an issue's pod once no role of it has a turn in progress or a turn due for ten
@@ -359,9 +359,10 @@ review.
 An issue with a live binding in `accepting`, `retro` or `merging` gives no slot back for a link wait.
 A parent that its open children stop moves into `awaiting_children` and gives its slot back, also
 after its approval, and comes back through the line.
-A parent that Legion holds before its retro for the issues beneath it holds no slot while the hold
-stands. When its retro starts, a parent with a live binding takes a slot again before the start
-can be claimed.
+A parent that Legion holds for the issues beneath it holds no slot while the hold stands.
+On a new run, that hold is before both the merge and the retro.
+At release, a parent with a live binding takes its slot before the merger's start can be claimed.
+On an old run, it takes the slot before the retro phase's start can be claimed instead.
 
 A wait on another issue in a phase that keeps a slot is the exception: a started issue that Dispatch shows
 blocked by an issue that is not `done`, or whose own first phase waits on an open child under
@@ -613,9 +614,10 @@ Legion uses GitHub's own review mechanisms rather than labels:
   undecided until the new head arrives; anything else sets it aside, and only an approval of the
   head itself or a request for changes ends the round. An approval does not end it on its own:
   the round ends once the record reaches the approved head and GitHub reports that head one the
-  issue may advance on. A head GitHub holds blocked leaves the issue in `reviewing` while a check of
-  it runs, while GitHub has not computed whether it merges, and while GitHub holds a review request
-  open; once it is mergeable, nothing of it runs, its own checks have concluded and no review is
+  issue may advance on. A head GitHub holds blocked leaves the review round in its standing phase:
+  `testing` on the default tester+reviewer join, or `reviewing` on sequential or reviewer-first steps.
+  It waits while a check runs, GitHub computes mergeability, or a review request is open;
+  once it is mergeable, nothing of it runs, its own checks have concluded and no review is
   asked for, the approval ends the round and the merger's merge answers the blocked state.
 - **CI** on the pull request's head is information, not a verdict. When GitHub's checks settle, the
   daemon names every check GitHub reported, with the conclusion GitHub gave it, and judges none of
@@ -890,8 +892,9 @@ Legion tells the owning architect at once, and no role reports them.
 A defect that a role finds after the task's last step passed starts one too: the role reports it
 with the `legion` tool's `report_defect`.
 A gap found before that goes back as any gap does, and in `accepting` by the owner's return.
-The retro's check gate does not change: a `before_merge` check with no pass at the head is a failed
-check, and the work goes back for it.
+The retro reports a `before_merge` check with no pass at the head as a defect with `report_defect`.
+It moves no work back and holds neither the merge nor the close.
+The checks themselves can still hold the close until their required passes stand.
 The next change is a new pull request of the same issue, on the same branch `legion/<KEY>`, which
 Legion first moves to the head of the base that the last pull request merged into.
 It runs the default steps, or the steps of a plan that its owning architect gives for it before its

@@ -1337,9 +1337,8 @@ func (i Issue) RolesAt(p phase.Phase) []claim.Role {
 
 // WorkerAt is the role that works the issue at p: the role of its first running step there
 // (RunningAt, in task id order), held or not, and phase.RoleFor's role of p where no step runs
-// there. Outside step that is phase.RoleFor's role of p either way, since a running step at any
-// other phase is that phase's role's (RunningStep.Role), and at step it is the role of the step
-// the plan names, or none.
+// there. A joined step keeps its own role at the join's standing phase, which can differ from
+// the phase of that step.
 func (i Issue) WorkerAt(p phase.Phase) claim.Role {
 	for _, step := range i.Running {
 		if step.Phase == p {

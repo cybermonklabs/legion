@@ -570,6 +570,11 @@ type IssuePodTaskBranches interface {
 	PodLacksTaskBranch(issue string) (pod string, lacks bool)
 }
 
+// IssuePodReviewClones is the targeted capability check for a custom review role's clone.
+type IssuePodReviewClones interface {
+	PodLacksReviewClone(issue string, role claim.Role) (pod string, lacks bool)
+}
+
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,
 // as PodDrift reads it of a claim's pod: one reason per facet with its kind, nil when nothing
 // differs, and ErrPodGone where the Sandbox holds no pod podUID or none at all. roles are the

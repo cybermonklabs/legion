@@ -9,9 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// Steps that a plan joins with `+` run together (check s2-plan of dispatch://INFRA-6539's
-// Verification document). The grammar reads `tester+reviewer` as two steps, each at its own place
-// and its own phase on the line, the reviewer's marked as run together with the tester's
+// Steps that a plan joins with `+` run together. The grammar reads `tester+reviewer` as two steps,
+// each at its own place and its own phase on the line, the reviewer's marked as run together with the tester's
 // (Step.Together), and Written gives the plan's words back as they were given, while Words keeps
 // one word for each step. A plan of one task with the steps `implementer tester+reviewer
 // acceptance:owner` is taken, and so is the join in the other order. A plan with its own key on
@@ -54,7 +53,7 @@ func TestStepsThatRunTogether(t *testing.T) {
 	}
 	// A join is part of the steps a block names: a later version that joins two steps it ran one
 	// after the other changes the task.
-	if got := ChangedTasks(oneTask("a", "implementer tester reviewer"), oneTask("a", together)); !slices.Equal(got, []string{"a"}) {
+	if got := ChangedTasks(oneTask("a", "implementer tester reviewer acceptance:owner"), oneTask("a", together)); !slices.Equal(got, []string{"a"}) {
 		t.Errorf("ChangedTasks(tester reviewer, then tester+reviewer) = %q, want the task changed", got)
 	}
 

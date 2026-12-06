@@ -136,9 +136,14 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 		return nil
 	}
 	issue := workspace.IssueWorkspace(dir)
+	reviews := os.Getenv(workspace.ReviewCloneEnv) == "1" || cfg.Role == string(claim.RoleReviewer)
+	role := claim.Role(os.Getenv("LEGION_ROLE"))
+	if os.Getenv(workspace.ReviewCloneEnv) != "1" && cfg.Role == string(claim.RoleReviewer) {
+		role = claim.RoleReviewer
+	}
 	switch {
-	case cfg.Role == string(claim.RoleReviewer) && issue != dir:
-		request, err := workspace.ReviewRequestFor(dir, os.Getenv("LEGION_ISSUE"), os.Getenv("LEGION_DEFAULT_BRANCH"), os.Getenv(workspace.ReviewHeadEnv))
+	case reviews && issue != dir:
+		request, err := workspace.ReviewRequestFor(dir, os.Getenv("LEGION_ISSUE"), role, os.Getenv("LEGION_DEFAULT_BRANCH"), os.Getenv(workspace.ReviewHeadEnv))
 		if err != nil {
 			return err
 		}
@@ -156,7 +161,7 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 		if err := workspace.ProvisionReviewClone(ctx, run, request); err != nil {
 			return fmt.Errorf("the reviewer's own clone: %w", err)
 		}
-	case cfg.Role != string(claim.RoleReviewer):
+	case !reviews:
 		// A workspace outside a state directory's layout has no reviews directory beside it, and
 		// no reviewer's clone the layout could name.
 		if root, err := workspace.ReviewRootOf(issue); err == nil {

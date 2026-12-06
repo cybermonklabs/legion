@@ -9,7 +9,9 @@ Use `dispatch results --issue <issue>` to check every `before_merge` check at al
 Require passes from the implementer.
 Require the tester's passes too where the tester's step runs ahead of yours: a task with no `Steps:` line, and a `Steps:` line that puts a comma between the two (`3 tester, 4 reviewer`).
 Where that line joins them with ` + ` (`3 tester + 4 reviewer`), the tester works the same head beside you, its passes are not yours to wait for, and the architect's acceptance reads them.
-Your process works in a clone of its own at the head under review: read the head at its SHA with git (`git show`, `git diff`), and run `jj` only with `--ignore-working-copy`, because a plain `jj` command snapshots the working copy the tester works.
+Your process works in its own clone at the head under review (`$LEGION_WORKSPACE`).
+Read the head at its SHA with git (`git show`, `git diff`).
+Run `jj` only with `--ignore-working-copy`.
 
 The command prints excluded results too.
 Passes at another commit, under older check words, or retracted passes do not count.

@@ -650,11 +650,9 @@ func TestADeliveryThatIsNoPhaseTaskAdoptsNothingAndWaitsForNoTurn(t *testing.T) 
 	}
 }
 
-// A step whose role commits nothing in its phase — the reviewer, and a review role a deployment
-// defines — takes its phase task with no working-copy adoption, and its turn holds no other
-// claim's adoption, so the tester and the reviewer of a join truly run together. Every claim that
-// commits in its phase (implementer, tester, planner, merger, and a non-review deployment role)
-// still adopts for its phase task and holds every other adoption while its turn runs.
+// A review role takes its phase task without adoption beside the tester's turn.
+// A current private-clone launch also exempts its turn from writer adoption holds.
+// Every shared-checkout role still adopts and holds other adoptions while working.
 func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
 	deployment.Roles["security-reviewer"] = plan.RoleDef{Name: "security-reviewer", Type: plan.TypeReview}
@@ -797,5 +795,33 @@ func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
 		tester.wantCalls("AdoptWorkingCopy", testerAdoptions)
 		tester.must(StreamTurnStart{Claim: testerToken})
 		tester.must(StreamTurnEnd{Claim: testerToken})
+	}
+}
+
+func TestReviewLaunchProvenanceProtectsSharedTurnsAndSends(t *testing.T) {
+	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+	deployment.Roles["security-reviewer"] = plan.RoleDef{Name: "security-reviewer", Type: plan.TypeReview}
+	for _, role := range []claim.Role{claim.RoleReviewer, "security-reviewer", claim.RoleTester, claim.RoleArchitect, claim.RoleController} {
+		for _, cloneGeneration := range []uint64{0, 1, 2} {
+			for _, state := range []ClaimState{StateReady, StateWorking} {
+				for _, sending := range []bool{false, true} {
+					view := ClaimView{Claim: Claim{Role: role, State: state, Generation: 2, ReviewLaunchGeneration: cloneGeneration},
+						SendInFlight: sending}
+					shared := role != claim.RoleController &&
+						(role == claim.RoleTester || role == claim.RoleArchitect || cloneGeneration != 2)
+					if got := ClaimHoldsAdoption(deployment.CommitsInPhase, view); got != (shared && (state == StateWorking || sending)) {
+						t.Errorf("role=%s clone-generation=%d state=%s sending=%t holds=%t, shared=%t",
+							role, cloneGeneration, state, sending, got, shared)
+					}
+				}
+			}
+		}
+	}
+	// The nil callback retains the built-in policy and still protects an unproven reviewer.
+	for _, generation := range []uint64{0, 1} {
+		view := ClaimView{Claim: Claim{Role: claim.RoleReviewer, State: StateWorking, Generation: 1, ReviewLaunchGeneration: generation}}
+		if got := ClaimHoldsAdoption(nil, view); got != (generation == 0) {
+			t.Errorf("built-in fallback at clone-generation=%d holds=%t", generation, got)
+		}
 	}
 }

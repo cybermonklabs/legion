@@ -1,9 +1,10 @@
 #!/bin/sh
 # The git first on a pod's PATH, /opt/legion/bin/git (worker.Dockerfile). It changes two commands,
-# a commit and a push, and, for the reviewer alone, every command; it runs every other one
+# a commit and a push, and, for a review-clone role, every command; it runs every other one
 # unchanged: the real git, /usr/bin/git, gets "$@" as it came.
 #
-# A reviewer's command (LEGION_ROLE=reviewer) that is neither a commit nor a push runs with
+# A review-clone command (LEGION_REVIEW_CLONE=1, or LEGION_ROLE=reviewer for an older daemon)
+# that is neither a commit nor a push runs with
 # `-c core.fsmonitor=false -c core.hooksPath=/dev/null` immediately before the subcommand, and a
 # diff, log, show, format-patch, whatchanged, blame, annotate or bare reflog also with
 # `--no-ext-diff --no-textconv` immediately after it, and a reflog show after its word show, so no
@@ -153,7 +154,7 @@ done
 if [ "$commit" -eq 1 ]; then
   exec "$legion" git --real "$real" -- "$@"
 fi
-if [ "$push" -eq 0 ] && { [ -z "$sub" ] || [ "${LEGION_ROLE:-}" != reviewer ]; }; then
+if [ "$push" -eq 0 ] && { [ -z "$sub" ] || { [ "${LEGION_ROLE:-}" != reviewer ] && [ "${LEGION_REVIEW_CLONE:-}" != 1 ]; }; }; then
   exec "$real" "$@"
 fi
 

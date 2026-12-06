@@ -2982,11 +2982,7 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason 
 			if err != nil || at != from || !s.walk.joins() {
 				return at, err
 			}
-			read, err := e.store.Issue(ctx, tx, issue.Key)
-			if err != nil || read == nil {
-				return at, err
-			}
-			if s, err = e.scopeOf(ctx, tx, *read, s.walk.Task); err != nil {
+			if s, err = e.scopeAgain(ctx, tx, s); err != nil {
 				return "", err
 			}
 		}

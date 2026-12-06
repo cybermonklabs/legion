@@ -10,9 +10,8 @@ import (
 )
 
 // A project's default steps join the tester and the reviewer, and a project's `default_steps`
-// can join steps (check s2-plan of dispatch://INFRA-6539's Verification document). With no
-// `default_steps` in the project file, the default steps are the planner, the implementer, the
-// tester and the reviewer run together (`tester+reviewer`) and the owner's acceptance, and the
+// can join steps. With no `default_steps` in the project file, the default steps are the planner,
+// the implementer, the tester and the reviewer run together (`tester+reviewer`) and the owner's acceptance, and the
 // settings write them so (plan.Written). The loader takes an entry that joins two steps, each at
 // its own place, the second run together with the first, and an entry with its own key on each
 // joined step is refused for the keys alone. An entry that joins two steps with one key is refused
@@ -40,10 +39,10 @@ func TestStepsThatRunTogether(t *testing.T) {
 
 	defaults := []plan.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer", Together: true}, {Role: "acceptance", Key: "owner"}}
 	if got := cfg.Projects["DEMO"].RunsByDefault(); !reflect.DeepEqual(got, defaults) {
-		t.Fatalf("DEMO, which names no default_steps, runs %+v, want %+v", got, defaults)
+		t.Fatalf("DEMO, which names no default_steps, runs %q, want %q", plan.Written(got), plan.Written(defaults))
 	}
 	if got := (Project{}).RunsByDefault(); !reflect.DeepEqual(got, defaults) {
-		t.Fatalf("Project{}.RunsByDefault() = %+v, want %+v", got, defaults)
+		t.Fatalf("Project{}.RunsByDefault() = %q, want %q", plan.Written(got), plan.Written(defaults))
 	}
 	if got, want := plan.Written(defaults), []string{"planner", "implementer", "tester+reviewer", "acceptance:owner"}; !slices.Equal(got, want) {
 		t.Fatalf("the default steps are written %q, want %q", got, want)

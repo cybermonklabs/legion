@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -45,7 +44,8 @@ func (w Walk) joinAt(place record.TaskPlace) []int {
 
 // joins says whether w's task stands at the first step of a join, where its steps run together.
 func (w Walk) joins() bool {
-	return len(w.joinAt(w.Place)) > 1
+	return w.Stored && w.Place.Kind == record.PlaceStep && w.Place.Position >= 1 &&
+		w.Place.Position < len(w.Steps) && w.Steps[w.Place.Position].Together
 }
 
 // joinedPlace is the place of the step of the join w's task stands at whose phase role works, 0
@@ -227,15 +227,11 @@ func (j joinedStep) head() string {
 // that type.
 func (w Walk) workFrom(from phase.Phase) (record.PlanStep, bool) {
 	at, _ := w.PlaceOf(from)
-	if at.Kind != record.PlaceStep {
+	back, ok := w.returnTarget(at)
+	if !ok {
 		return record.PlanStep{}, false
 	}
-	for _, step := range w.Steps[:at.Position-1] {
-		if step.Type == plan.TypeImplementation {
-			return step, true
-		}
-	}
-	return record.PlanStep{}, false
+	return w.Steps[back.Position-1], true
 }
 
 // reportJoined takes the report of the step at place, a step of the join s's task stands at, as
@@ -251,11 +247,7 @@ func (e *Engine) reportJoined(ctx context.Context, tx pgx.Tx, s TaskScope, place
 	}
 	e.logOnCommit(ctx, "workflow: a step of a join reported", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,
 		"place", placeWords(record.TaskPlace{Kind: record.PlaceStep, Position: place}), "returnTo", returnTo)
-	read, err := e.store.Issue(ctx, tx, issue.Key)
-	if err != nil || read == nil {
-		return err
-	}
-	reported, err := e.scopeOf(ctx, tx, *read, w.Task)
+	reported, err := e.scopeAgain(ctx, tx, s)
 	if err != nil {
 		return err
 	}
@@ -266,7 +258,7 @@ func (e *Engine) reportJoined(ctx context.Context, tx pgx.Tx, s TaskScope, place
 // (record.PlanTask.JoinReported), and does nothing before that. Each report is read from its
 // role's phases row (joinedStep).
 //
-//   - A step failed: the task returns once, to the earliest step the failed reports name: a
+//   - A step failed on the current head: the task returns once, to the earliest step the failed reports name: a
 //     tester's returnTo (record.PlanTask.JoinReturnTo), else the step returnTarget reads, the first
 //     of the type implementation before the join. Its trigger is a review's request for changes
 //     where the review failed, which counts one review round (recordRound), and the tester's fail
@@ -275,8 +267,8 @@ func (e *Engine) reportJoined(ctx context.Context, tx pgx.Tx, s TaskScope, place
 //   - Each step passed on one head, the pull request's: the task moves on to the step after the
 //     join, the owner's acceptance on the default steps, whose task names that head with every
 //     report of the join.
-//   - Each step passed, on more than one head: each step whose report is of another head than the
-//     pull request's starts again on that head, and the join waits for its report.
+//   - A report is of another head: each stale step starts again on the pull request's head,
+//     and the join waits for its report before returning or advancing.
 //
 // Each step of the join ends its run with its own report (nameJoinEnds), passed or failed, the
 // failed ones returning to the step the task returns to.
@@ -324,9 +316,6 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	for i, step := range steps {
 		reports[i] = step.row
 	}
-	if len(failed) > 0 {
-		return e.returnJoin(ctx, tx, s, steps, failed, task.JoinReturnTo, review, reports, pr)
-	}
 	var stale []joinedStep
 	for _, step := range steps {
 		if pr != nil && step.head() != pr.HeadSHA {
@@ -334,7 +323,10 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 		}
 	}
 	if len(stale) > 0 {
-		return e.startJoinedAgain(ctx, tx, s, steps, stale, pr)
+		return e.startJoinedAgain(ctx, tx, s, steps, stale, task.JoinReturnTo, pr)
+	}
+	if len(failed) > 0 {
+		return e.returnJoin(ctx, tx, s, steps, failed, task.JoinReturnTo, review, reports, pr)
 	}
 	trigger, handoff := TriggerTesterPassed, steps[0].row
 	if review >= 0 {
@@ -385,35 +377,35 @@ func (e *Engine) returnJoin(ctx context.Context, tx pgx.Tx, s TaskScope, steps, 
 }
 
 // startJoinedAgain starts again each step of stale, steps of the join s's task stands at whose
-// passes are of another head than pr's, steps being every step of the join: their reports are taken
-// back (record.Store.ReportJoinedStep) and their roles' handoffs cleared (clearHandoff), and each
-// starts on pr's head (Engine.start, which starts each step of the join whose report the join does
-// not hold), told why.
-func (e *Engine) startJoinedAgain(ctx context.Context, tx pgx.Tx, s TaskScope, steps, stale []joinedStep, pr *record.PullRequest) error {
+// reports are of another head than pr's, steps being every step of the join. Their reports are
+// taken back (record.Store.ReportJoinedStep), and the tester's stale return target is cleared.
+// Their handoffs are cleared (clearHandoff), and each starts on pr's head, told why.
+func (e *Engine) startJoinedAgain(ctx context.Context, tx pgx.Tx, s TaskScope, steps, stale []joinedStep, kept int, pr *record.PullRequest) error {
 	issue, w := s.issue, s.walk
 	said := make([]string, len(steps))
 	for i, step := range steps {
 		said[i] = fmt.Sprintf("step %d (%s) on %s", step.place, step.role, step.head())
 	}
 	for _, step := range stale {
-		if err := e.store.ReportJoinedStep(ctx, tx, issue.Key, issue.Generation, w.Task, step.place, 0, false); err != nil {
+		if step.role == claim.RoleTester {
+			kept = 0
+		}
+	}
+	for _, step := range stale {
+		if err := e.store.ReportJoinedStep(ctx, tx, issue.Key, issue.Generation, w.Task, step.place, kept, false); err != nil {
 			return err
 		}
 		if _, err := e.clearHandoff(ctx, tx, issue, w, step.role); err != nil {
 			return err
 		}
 	}
-	read, err := e.store.Issue(ctx, tx, issue.Key)
-	if err != nil || read == nil {
-		return err
-	}
-	again, err := e.scopeOf(ctx, tx, *read, w.Task)
+	again, err := e.scopeAgain(ctx, tx, s)
 	if err != nil {
 		return err
 	}
-	reason := fmt.Sprintf("each step that runs together with this one passed, and not on one head: %s, and the pull request's head is %s, so each step whose pass is of another head runs again on %s; a pass counts for the head its handoff record names",
+	reason := fmt.Sprintf("the steps that run together reported on different heads: %s, and the pull request's head is %s, so each step whose report is of another head runs again on %s; a report counts for the head its handoff record names",
 		strings.Join(said, ", "), pr.HeadSHA, pr.HeadSHA)
-	e.logOnCommit(ctx, "workflow: the steps of a join passed on more than one head", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,
+	e.logOnCommit(ctx, "workflow: the steps of a join reported on more than one head", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,
 		"reports", strings.Join(said, ", "), "head", pr.HeadSHA)
 	return e.start(ctx, tx, again, again.walk.endingRole(again.issue.Phase),
 		record.WaitedStart{StartReport: startReport(again.issue, record.PhaseRow{}, pr), StartReason: reason})

@@ -1,16 +1,19 @@
 package workflow
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
@@ -272,6 +275,96 @@ func TestAcceptanceStartsOnTheJointPass(t *testing.T) {
 	})
 }
 
+func TestAJoinWaitsForReportsOnTheCurrentHeadBeforeReturning(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		tester        string
+		review        string
+		staleReviewer bool
+		rerun         string
+		want          phase.Phase
+		target        int
+		rounds        int
+	}{
+		{"stale tester fail and current approval", "fail", "approved", false, "pass", phase.Accepting, 0, 0},
+		{"stale tester fail replaced by a new fail", "fail", "approved", false, "fail", phase.Implementing, 0, 0},
+		{"stale tester pass and current changes", "pass", "changes_requested", false, "pass", phase.Implementing, 0, 1},
+		{"stale reviewer changes and current pass", "pass", "changes_requested", true, "approved", phase.Accepting, 0, 0},
+		{"stale reviewer approval and current fail", "fail", "approved", true, "approved", phase.Planning, 1, 0},
+	} {
+		for _, testerFirst := range []bool{true, false} {
+			if tc.staleReviewer && testerFirst {
+				continue // A stale review must have decided before the push, or its footer is refused.
+			}
+			t.Run(fmt.Sprintf("%s/tester-first=%t", tc.name, testerFirst), func(t *testing.T) {
+				pool, engine, root := joinRoot(t)
+				implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
+				testHead, reviewHead := headOne, headTwo
+				if tc.staleReviewer {
+					testHead, reviewHead = headTwo, headOne
+					reviewerDecides(t, pool, engine, tc.review, reviewHead, "old review")
+				}
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
+					Branch: claim.IssueBranch(root.Key), HeadSHA: headTwo, Failing: []string{}})
+				tester := func() {
+					returnTo := 0
+					if tc.tester == "fail" {
+						returnTo = 1
+					}
+					testerReports(t, pool, engine, root.Key, tc.tester, testHead, "test-1", returnTo)
+				}
+				reviewer := func() { reviewerDecides(t, pool, engine, tc.review, reviewHead, "current review") }
+				switch {
+				case tc.staleReviewer:
+					tester()
+				case testerFirst:
+					tester()
+					reviewer()
+				default:
+					reviewer()
+					tester()
+				}
+				if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Testing {
+					t.Fatalf("mixed-head reports moved %s to %s, want testing until the stale step reports again", root.Key, got.Phase)
+				}
+				staleRole := claim.RoleTester
+				if tc.staleReviewer {
+					staleRole = claim.RoleReviewer
+				}
+				if roles := runningRoles(t, pool, engine, root.Key, phase.Testing); !slices.Equal(roles, []claim.Role{staleRole}) {
+					t.Fatalf("running roles = %v, want only the stale %s", roles, staleRole)
+				}
+				task := taskOf(t, pool, engine, root.Key)
+				if task.JoinReturnTo != tc.target || task.Counts.Pass != 0 || task.Counts.Rounds != 0 {
+					t.Fatalf("task after mixed-head reports = %+v, want target %d and no return or round", task, tc.target)
+				}
+				starts := roleStartsOf(t, pool, root.Key, staleRole)
+				if len(starts) == 0 || !strings.Contains(starts[len(starts)-1].Task, "runs again on "+headTwo) {
+					t.Fatalf("the stale step's starts = %+v, want a rerun on %s", starts, headTwo)
+				}
+				if tc.staleReviewer {
+					reviewerDecides(t, pool, engine, tc.rerun, headTwo, "new review")
+				} else {
+					testerReports(t, pool, engine, root.Key, tc.rerun, headTwo, "test-2", 0)
+				}
+				if got := issueOf(t, pool, engine, root.Key); got.Phase != tc.want {
+					t.Fatalf("after the common-head reports, phase = %s, want %s", got.Phase, tc.want)
+				}
+				counts := taskOf(t, pool, engine, root.Key).Counts
+				if counts.Rounds != tc.rounds {
+					t.Fatalf("rounds = %d, want %d", counts.Rounds, tc.rounds)
+				}
+				if tc.want == phase.Accepting {
+					assertAcceptingOn(t, pool, engine, root.Key, headTwo)
+				} else if counts.Pass != 1 {
+					t.Fatalf("return count = %d, want one common-head return", counts.Pass)
+				}
+			})
+		}
+	}
+}
+
 // assertAcceptingOn fails unless key stands in accepting and its owner was told one acceptance
 // whose task names head as the head the review approved, with the tester's verdict.
 func assertAcceptingOn(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, head string) {
@@ -401,6 +494,138 @@ func TestAJoinsReturnHeldForChildrenKeepsEachReport(t *testing.T) {
 	for _, want := range reports {
 		if task := starts[len(starts)-1].Task; !strings.Contains(task, want) {
 			t.Fatalf("the implementer's task after the return = %q, want it to hold %q", task, want)
+		}
+	}
+}
+
+// A join keeps the return target that a failed tester's report on the pull request's head names
+// while a stale step of the join runs again, and discards the target of a stale tester's report.
+// The plan `builder implementer tester+reviewer acceptance:owner` has a step of a deployment role
+// of the type implementation before the built-in implementer, so a kept target lost to 0 returns
+// the work to the builder, before the implementer the tester named, and a stale target kept
+// returns it to the implementer, which the tester's report on the current head no longer names.
+// Each case takes the two reports in both orders.
+//
+// The review route takes a review only on the pull request's head (its footer names the head it
+// read), so a stale review that comes before the push is taken on its route, and one that the join
+// takes after the tester's report on the new head is written on the reviewer's row and reported to
+// the join as the route reports it (reportJoined).
+func TestAJoinKeepsOnlyTheCurrentHeadTestersExplicitReturnTarget(t *testing.T) {
+	t.Parallel()
+	for _, staleTester := range []bool{false, true} {
+		for _, testerFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("stale-tester=%t/tester-first=%t", staleTester, testerFirst), func(t *testing.T) {
+				pool := migratedPool(t)
+				engine := returnEngine()
+				deployment := deploymentRoles()
+				deployment.Roles["builder"] = plan.RoleDef{Name: "builder", Type: plan.TypeImplementation}
+				engine.cfg.Deployment = deployment
+				root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+					Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+				seedIssue(t, pool, root)
+				seedTreeLifecycle(t, pool, root.Key)
+				pr := record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
+					Branch: claim.IssueBranch(root.Key), HeadSHA: headOne, Failing: []string{}}
+				seedPR(t, pool, pr)
+				version := record.PlanVersion{Issue: root.Key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+					GivenBy: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), GivenAt: stepClock}
+				task := record.PlanTask{Issue: root.Key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
+				builtin := plan.BuiltinRoles()
+				steps := []record.PlanStep{
+					{Role: "builder", Type: plan.TypeImplementation},
+					{Role: "implementer", Type: builtin["implementer"].Type},
+					{Role: "tester", Type: builtin["tester"].Type},
+					{Role: "reviewer", Type: builtin["reviewer"].Type, Together: true},
+					{Role: "acceptance", AgentKey: "owner", Type: builtin["acceptance"].Type},
+				}
+				for i := range steps {
+					steps[i].Issue, steps[i].Generation, steps[i].Task, steps[i].Position = root.Key, 1, "a", i+1
+				}
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().PutPlan(t.Context(), tx, version, []record.PlanTask{task}, steps)
+				})
+				seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
+				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+				move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
+				assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(2))
+				implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
+
+				testHead := headTwo
+				if staleTester {
+					testHead = headOne
+				}
+				tester := func() { testerReports(t, pool, engine, root.Key, "fail", testHead, "test-1", 2) }
+				pushed := func() {
+					pr.HeadSHA = headTwo
+					seedPR(t, pool, pr)
+				}
+				staleReviewTaken := func() {
+					onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+						rows, err := engine.store.Phases(ctx, tx, root.Key)
+						if err != nil {
+							return err
+						}
+						row := record.PhaseRowOf(rows, claim.RoleReviewer)
+						row.Issue, row.Role = root.Key, claim.RoleReviewer
+						row.Decision = &record.ReviewDecision{State: "approved", Head: headOne}
+						if err := engine.store.PutPhase(ctx, tx, row); err != nil {
+							return err
+						}
+						current, err := engine.store.PullRequest(ctx, tx, root.Key)
+						if err != nil {
+							return err
+						}
+						return engine.reportJoined(ctx, tx, s, s.walk.joinedPlace(claim.RoleReviewer), 0, current)
+					})
+				}
+				switch {
+				case staleTester && testerFirst:
+					pushed()
+					tester()
+					reviewerDecides(t, pool, engine, "approved", headTwo, "current approval")
+				case staleTester:
+					pushed()
+					reviewerDecides(t, pool, engine, "approved", headTwo, "current approval")
+					tester()
+				case testerFirst:
+					pushed()
+					tester()
+					staleReviewTaken()
+				default:
+					reviewerDecides(t, pool, engine, "approved", headOne, "old approval")
+					pushed()
+					tester()
+				}
+
+				wantTarget, staleRole := 2, claim.RoleReviewer
+				if staleTester {
+					wantTarget, staleRole = 0, claim.RoleTester
+				}
+				if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Testing {
+					t.Fatalf("mixed-head reports moved %s to %s, want testing until the stale step reports again", root.Key, got.Phase)
+				}
+				if got := taskOf(t, pool, engine, root.Key); got.JoinReturnTo != wantTarget || got.Counts.Pass != 0 || got.Counts.Rounds != 0 {
+					t.Fatalf("task after the stale report = target %d, counts %+v; want target %d and no return: only a stale tester's target is discarded",
+						got.JoinReturnTo, got.Counts, wantTarget)
+				}
+				if got := runningRoles(t, pool, engine, root.Key, phase.Testing); !slices.Equal(got, []claim.Role{staleRole}) {
+					t.Fatalf("running roles = %v, want only the stale %s", got, staleRole)
+				}
+				if starts := roleStartsOf(t, pool, root.Key, staleRole); len(starts) == 0 || !strings.Contains(starts[len(starts)-1].Task, "runs again on "+headTwo) {
+					t.Fatalf("the stale %s's starts = %+v, want a rerun on %s", staleRole, starts, headTwo)
+				}
+
+				if staleTester {
+					testerReports(t, pool, engine, root.Key, "fail", headTwo, "test-2", 0)
+					assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(1))
+				} else {
+					reviewerDecides(t, pool, engine, "approved", headTwo, "new approval")
+					assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(2))
+				}
+				if got := taskOf(t, pool, engine, root.Key).Counts; got.Pass != 1 || got.Rounds != 0 {
+					t.Fatalf("counts = %+v, want one return and no review round", got)
+				}
+			})
 		}
 	}
 }

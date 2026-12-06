@@ -3901,7 +3901,7 @@ A rollback undoes the newest migration first, whatever its version, so run the w
 On a store that the release of dispatch://INFRA-6539 that runs the steps a plan joins with `+` together, or a later one, migrated, run the way back in the header of `20261203095600_join_reports.up.sql`, the last paragraph of that header, in that session, first, before the way back of the mark of a step that runs together and every other way back of this section, since it is the newest.
 It drops `plan_tasks.join_reported` and `plan_tasks.join_return_to`, what a task keeps of the reports of the steps that run together at its place (the place of each step whose report the join has taken, and the earliest step a failed report named as the one the task returns to), with the check on the second, and deletes that migration's version row, so the roll-forward's `Migrate` adds the two columns again to the `plan_tasks` it creates, with no report kept on any task.
 The earlier release names neither column, so it boots and writes its tasks whether they stand or not; it walks the steps of a join one after the other, so a task that stood at a join at the rollback stands under it at the join's first step alone, the tester's on the default steps.
-Where the join had taken the tester's report, no tester is at work on that task under the earlier release, so its architect moves it with `request_backward_move`.
+Where the join had taken the tester's report, no tester is at work on that task under the earlier release, and an architect moves a task back from `accepting` alone, so its architect's `request_backward_move` is refused there; the agent of the join's first step, the tester on the default steps, moves the task with `request_backward_move` once an operator starts it again (`legion claims stop`, then `legion claims retry`, of its claim).
 Left out, that version row stays, the roll-forward creates `plan_tasks` without the two columns, and every read of the plan tasks fails (`column plan_tasks.join_reported does not exist`).
 Each of its statements runs again with no error too, where the columns or the table are gone, so it runs in each project's session as well.
 On a store that the same release, or a later one, migrated, then run the way back in the header of `20261203062644_plan_step_together.up.sql`, the last paragraph of that header, in that session, after the way back of the reports of the steps that run together, and before the cap prompt's way back and every other way back of this section.
@@ -4150,7 +4150,7 @@ A release before `20261201223437` knows no phase `verifying`.
 Every earlier release decodes an outbox row strictly, so it fails a row of a kind, a notice kind or a field it does not know at every attempt (`DisallowUnknownFields` in `record/outbox.go`).
 
 Which blocks run depends on the release the rollback goes to, and so does which ways back run before and after them.
-`git ls-tree --name-only <tag> packages/daemon/internal/store/migrations`, with `<tag>` the tag of that release, lists the migrations it holds; compare them with the versions the store recorded, `select version from schema_version order by version desc`.
+`git ls-tree -r --name-only <tag> -- packages/daemon/internal/store/migrations`, with `<tag>` the tag of that release, lists the migrations it holds; compare them with the versions the store recorded, `select version from schema_version order by version desc`.
 With every project's daemon on that database stopped, run the way back of each migration that the store recorded and the release the rollback goes to does not hold, newest first, whatever its version, as that migration's own rollback section gives it, such as the way back of [the release that clears stacked merge snapshots](rollbacks/20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots) or of [the release that reads the tree's run](rollbacks/20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run): a version number does not say which release added a migration, so one below `20261201223437_done_by_checks`, such as `20261201090000_run_retro_beside_merge`, can be one of them.
 Where `20261201223438_merged_new_work` is one of them, its way back, [Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column), runs last of those above this one, since it stands just above this one.
 At this one's place in that order, after the ways back of the migrations above it and before those below it, run block A for each project, and block B only where the release the rollback goes to does not hold `20261201223437` either.
@@ -6424,16 +6424,30 @@ The controller's pod is outside the floor: no round covers it, and its next laun
 
 The floor is the entry `reviewer-own-clone` (id 20261130013039), the reviewer's own clone.
 A pod's reviewer is told `LEGION_WORKSPACE=/legion/reviews/<owner>/<repo>/<issue key lowercased>`, and its role-init makes that clone, a partial clone of the pod's shared clone over its `file://` URL, or brings it to the head the daemon gives it (`LEGION_REVIEW_HEAD`, the head of the issue's pull request the daemon records), before the reviewer starts there; it refuses to start the reviewer, naming both commits, where `git rev-parse HEAD` in the clone is not that head.
+A deployment role of type `review` gets its own validated sibling path, `/legion/reviews/<owner>/<repo>/<issue key lowercased>_<role>`.
+Every such launch carries the runtime-owned `LEGION_REVIEW_CLONE=1`, which role-init and the image's git wrapper recognize.
+The built-in reviewer keeps its existing path and works with a new image even when an old daemon sends no signal.
+Custom review-role starts, tasks and held messages require the targeted capability of contract entry `20261206090929_joined-step-reports`.
+An older live pod receives no such delivery: the role waits for its normal update round, whose drift states the missing capability.
+This does not raise the project's general API floor or delay tester, implementer, architect or controller starts for this capability.
 A head the shared clone does not hold, such as the last head of a pull request whose branch was deleted when it merged, is fetched from GitHub with the reviewer's own credential helper into a new clone, which replaces a clone already there once it stands on the head (`fetchFromOrigin`, `internal/workspace/reviewclone.go`).
 GitHub can send that head as a pack thin against the commits the clone holds, whose delta bases the partial clone lacks, so git reads each such base from the shared clone over its `file://` URL; a head GitHub does not hold either refuses the start, naming it.
-Every other role's role-init covers `/legion/reviews` with an empty filesystem of its own, so no other role sees or writes the clone, and the image's git wrapper runs every git command of the reviewer but a commit and a push with `core.fsmonitor` off and `core.hooksPath=/dev/null`, a diff, log, show, format-patch, whatchanged, blame, annotate or `reflog show` with `--no-ext-diff --no-textconv`, and refuses a command that names `--ext-diff` or `--textconv`, a `range-diff` and a `format-patch --range-diff` (`packages/daemon/docker/git`).
-A reviewer's process outlives its round, and nothing moves its clone while it runs.
-So before the daemon sends a reviewer a task, or publishes it a merge forward's hold or landed message, it reads the pull request's head again; where that head is not the one the process's generation was given as `LEGION_REVIEW_HEAD`, the reviewer is started again on its session in the same pod first (`supervise.ReviewHeadMoved`), and the next generation's role-init brings the clone to the head as above.
-The claim's row keeps the head each launch was given (`claims.review_launch_head` and `claims.review_launch_generation`), so a daemon that restarts goes on sending a live reviewer its tasks in the process it found while the head has not moved; only a process an earlier release launched, whose row records no head, is started again at its next task.
-The task or message goes to that generation once it is ready.
-A relaunch whose launch still gives the reviewer another head is not raised a second time for that head: the task waits, with one error line, until the record holds another head.
-The reviewer's shim reads only its own clone, so every read of the issue's workspace that the daemon makes through the reviewer — the idle release's and a left pod's close in `reviewing`, and an update round's before a replacement — is made by the launcher of the pod the reviewer runs in, which reads the issue's workspace (`sandbox.Runtime.WorkspaceWork`).
-The launcher makes every such read, this one and the reads below where no role process runs, in a namespace of its own and never in its own: its child `legion launcher workspace-read` (`WorkspaceRead`, `internal/launcher/workspaceread.go`) runs in its own user, mount, PID and IPC namespaces, covers every path a role's namespace covers — the roles directory, which holds every role's launcher token, among them — and the volume's `/legion/reviews`, which every role but the reviewer covers, each with an empty filesystem of its own, and runs each jj in the role's own user namespace nested in it, where those covers are locked.
+Write roles' role-init covers `/legion/reviews` with an empty filesystem, so they see no review clone.
+Each review role sees the review-clone directory, but works in its own role's clone.
+The image's git wrapper applies the same safety rule to `LEGION_REVIEW_CLONE=1` and, for old daemons, `LEGION_ROLE=reviewer`: every command but a commit and push disables fsmonitor and hooks, diff-reading commands disable external diff and text conversion, and unsafe overrides, `range-diff` and `format-patch --range-diff` are refused (`packages/daemon/docker/git`).
+Every isolated review role can outlive its round, and nothing moves its clone while its process runs.
+Before a task or held merge-forward message is delivered, the daemon reads that role's current task PR head again.
+A process launched at another head is restarted on its session first (`supervise.ReviewHeadMoved`).
+The next generation's role-init brings its clone to that head before delivery.
+The claim stores the launch head and generation (`claims.review_launch_head` and `claims.review_launch_generation`).
+An unchanged head and matching nonzero launch generation let a restarted daemon reuse that private-clone process.
+When a task PR head is recorded, delivery also requires matching launch-generation evidence.
+A process without it waits for a current-head launch before receiving another task or held message.
+A relaunch that still receives no head is not repeated for that head.
+The delivery waits, with one error line, until the record holds another head.
+Each review-clone role's shim reads only its own clone, so every read of the shared issue workspace through such a role uses the pod's launcher (`sandbox.Runtime.WorkspaceWork`).
+That includes idle release, close, and the read before an update round replaces the pod, so a clean review clone cannot hide unpushed writer work.
+The launcher makes every such read, this one and the reads below where no role process runs, in a namespace of its own and never in its own: its child `legion launcher workspace-read` (`WorkspaceRead`, `internal/launcher/workspaceread.go`) runs in its own user, mount, PID and IPC namespaces, covers every path a role's namespace covers — the roles directory, which holds every role's launcher token, among them — and the volume's `/legion/reviews`, which write roles cover, each with an empty filesystem of its own, and runs each jj in the role's own user namespace nested in it, where those covers are locked.
 In a microVM pod the read is cloned as a microVM role-init is, with `--microvm`: its own user, mount and IPC namespaces and no PID namespace of its own, keeping the container's `/proc` as a microVM role does, since the guest kernel refuses it a procfs of its own and each jj's nested user namespace is mapped through `/proc`, and once the read has ended the launcher kills every process left in its user namespace or one nested under it (`sweepUserNamespace`), as a microVM role's end does ([Pods in microVMs](#pods-in-microvms)).
 So a configuration a live role writes into the workspace's `.jj` between the read's guards and jj's read, which jj loads, makes jj run a program that reads no launcher token, writes no reviewer's clone and can unmount no cover.
 A pod made by a daemon before that entry runs a role-init that makes no such clone, so a reviewer starts or relaunches only in a pod at or above the floor.
@@ -6448,7 +6462,10 @@ The daemon logs the wait once for the pod:
 `supervise: the issue pod is replaced before its reviewer starts, because it is below the contract floor`, with `issue`, `pod`, `contract` (the contract the pod records, `none` where it records none) and `floor`.
 The round asks each role in the pod to push and answer as every round does, and the reviewer starts in the pod that replaces it.
 The stale-plugin lane relaunches no reviewer in place in such a pod.
-A reviewer process that a daemon before this release started and that is in a turn when this release boots finishes that turn in the old pod's shared workspace, on its old contract; its next start goes through the replace.
+An in-flight turn of a legacy review process may finish before replacement.
+Without matching nonzero launch-generation evidence, its turns, sends and background jobs still hold writer adoption of the shared checkout.
+Review roles themselves adopt no shared working copy.
+An image probe or plugin contract does not prove which checkout an already-running process uses.
 
 A release that changes what a producer writes **into an envelope** is rolled in one order, which the contract number above does not cover:
 that number holds a process to the daemon's API, while an envelope is written by one process and read by another, and the two are pinned separately.
@@ -8615,9 +8632,10 @@ Under that setting a role in a pod that carries the exchange identity is told `D
 | `LEGION_CREDENTIAL_HELPER` | the runtime sets it in no container | — |
 | `DISPATCH_TOKEN_FILE` | `/var/run/legion/private/g<generation>/DISPATCH_TOKEN` | `manifest.go`, over `generationDir`, `names.go` |
 | `LEGION_ROOT_WORKSPACE` | the runtime sets it in no container | — |
-| `LEGION_WORKSPACE` | `/legion/workspaces/<owner>/<repo>/<key-lower>`; for the reviewer, its own clone, `/legion/reviews/<owner>/<repo>/<key-lower>` | `podkind.go`, over `workspace.Location` and `workspace.ReviewLocation`, `internal/workspace/provision.go` |
-| `LEGION_REVIEW_HEAD` | the reviewer alone: the head of the issue's pull request the daemon records, at which its role-init checks out its own clone; set in no container where the daemon records none | `agentEnv`, `podkind.go` |
-| `LEGION_DEFAULT_BRANCH` | the reviewer alone: the issue's default branch, which its clone stands on where the daemon gives no head and origin no longer holds the issue's branch | `agentEnv`, `podkind.go` |
+| `LEGION_WORKSPACE` | `/legion/workspaces/<owner>/<repo>/<key-lower>`; the reviewer uses `/legion/reviews/<owner>/<repo>/<key-lower>`, and a deployment review role uses `<key-lower>_<role>` in that review directory | `podkind.go`, over `workspace.Location` and `workspace.ReviewLocation`, `internal/workspace/provision.go` |
+| `LEGION_REVIEW_CLONE` | `1` for the reviewer and deployment review roles, absent for write roles, architect and controller | `agentEnv`, `podkind.go` |
+| `LEGION_REVIEW_HEAD` | review-clone roles: the recorded pull request head, checked out before the role starts; absent where the daemon records none | `agentEnv`, `podkind.go` |
+| `LEGION_DEFAULT_BRANCH` | review-clone roles: the default branch, used when no head is given and origin no longer holds the issue branch | `agentEnv`, `podkind.go` |
 | `LEGION_BOOT_TOKEN_FILE` | `/var/run/legion/private/g<generation>/LEGION_BOOT_TOKEN` | `launcherCommand`, `launcher.go` |
 | `LEGION_TERMINATION_GRACE_SECONDS` | the runtime sets it in no container; the pod's grace reaches the shim as its `--stop-grace` argument | `launcherCommand`, `launcher.go` |
 | `ENVOY_TOKEN_FILE` | `/var/run/legion/private/g<generation>/ENVOY_TOKEN` | `manifest.go` |
@@ -8812,7 +8830,7 @@ The roles of an issue share one scratch, the state homes under its `state` direc
 — the four the issue's roles share, plus the shared Go pair
 — before Oh My Pi starts (`podsafety.EnsureScratch`), since a role told a temporary directory nothing created cannot run;
 `podsafety.EnsureStateHome` makes Oh My Pi's profile directory under the state home.
-A reviewer's role-init makes the six directories first, before its shim starts, since the provisioning of the reviewer's own clone makes a directory in `TMPDIR` and the reviewer can be the first role a new issue pod starts (`roleWorkspace`, `internal/launcher/roleinit_linux.go`); the shim then finds them made.
+Each review role's role-init makes the six directories before its shim starts: provisioning its clone makes a private jj home in `TMPDIR`, and any review role can start first on a new volume (`roleWorkspace`, `internal/launcher/roleinit_linux.go`).
 The volume's directories carry the set-group-ID bit, which the kubelet sets with the pod's `fsGroup`, and Linux gives that bit to every directory made under one:
 so `podsafety.EnsureScratch` clears it on `TMPDIR`, one it makes and one it finds on a retained volume, and a directory a role's tool makes `0700` in its temporary directory is exactly `0700`.
 It changes nothing else: not `TMPDIR`'s access bits, owner or group, not its parent, and not the other directories of the scratch.
@@ -9327,9 +9345,12 @@ the `roles` container's spec holds only what the kubelet resolves, which is `POD
 `/proc/<agent pid>/environ`, the process whose `argv[0]` is `omp` under the role's `legion worker-shim`, holds the agent's whole environment.
 The shell starts in the issue's workspace, the container's working directory.
 The clone is at `/legion/repos/github.com/<owner>/<repo>` and the issue's workspace at `/legion/workspaces/<owner>/<repo>/<issue key lowercased>` (`workspace.Location`, `internal/workspace/provision.go`);
-the reviewer's own clone of the issue is at `/legion/reviews/<owner>/<repo>/<issue key lowercased>` (`workspace.ReviewLocation`), which every other role's namespace covers.
+the reviewer's clone is at `/legion/reviews/<owner>/<repo>/<issue key lowercased>` and each deployment review role's at its `<issue key lowercased>_<role>` sibling (`workspace.ReviewLocation`).
+Write roles cover the review directory in their namespaces; review roles can see the review clones but work in distinct ones.
 No other issue's workspace is on this volume.
-Every role but the reviewer writes the issue's shared clone and workspace, the reviewer writes its own clone alone, and no other role's process nor the launcher's workspace read sees that clone, so a role can plant configuration in the shared clone and workspace that starts a program
+Write roles use the shared clone and workspace, while review roles use their own clones.
+The launcher's workspace read covers every review clone.
+A role can plant configuration in the shared clone and workspace that starts a program
 — for jj a legacy `config.toml` without its `config-id` or a workspace's `.jj/repo` file pointing at a repository of the role's own, for git a filter, fsmonitor or promisor remote, for `omp` an extension under the workspace's `.omp/` — and a `jj`, `git` or `omp` run in this shell obeys it, as user 1000 outside every role's namespaces, with every role's credentials in reach.
 No flag makes a jj read safe: `--ignore-working-copy --no-pager` still verifies a signature through a planted `signing.backends.gpg.program`, and the migration of a planted legacy file writes the pod's shared config home.
 So run no `jj`, `git` or `omp` here; read files, and take work out of the pod as [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) says.

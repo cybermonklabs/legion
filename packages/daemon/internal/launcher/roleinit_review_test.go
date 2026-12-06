@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -102,6 +103,15 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 	if third := report["stage third"]; third == "" || !strings.Contains(string(output), "the head under review "+third) {
 		t.Errorf("the refused start names no head under review %q\n%s", third, output)
 	}
+	seen := map[string]bool{report["stage review"]: true}
+	for _, role := range []string{"security-reviewer", "critic"} {
+		dir := report["stage "+role+"-review"]
+		if dir == "" || seen[dir] || report["stage "+role+" status"] != "0" ||
+			report["agent-"+role+" pwd"] != dir || report["agent-"+role+" head"] != report["stage first"] {
+			t.Errorf("%s did not run in its own clone at the requested head:\n%s", role, output)
+		}
+		seen[dir] = true
+	}
 	for _, role := range []string{"tester", "implementer"} {
 		for _, want := range []struct{ key, value, why string }{
 			{"stage " + role + " status", "0", "the role's role-init covered the reviews directory and ran its shim"},
@@ -167,7 +177,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 			return err
 		}
 	}
-	for _, role := range []string{"reviewer", "tester", "implementer"} {
+	for _, role := range []string{"reviewer", "security-reviewer", "critic", "tester", "implementer"} {
 		for _, name := range []string{RoleLauncherDir, RoleGHDir, RoleStateDir, filepath.Join(RolePrivateDir, "g1")} {
 			if err := os.MkdirAll(filepath.Join(rolesDir, role, name), 0o755); err != nil {
 				return err
@@ -182,7 +192,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	if err != nil {
 		return err
 	}
-	review, err := workspace.ReviewLocation(state, repo, "ACME-1")
+	review, err := workspace.ReviewLocation(state, repo, "ACME-1", claim.RoleReviewer)
 	if err != nil {
 		return err
 	}
@@ -256,6 +266,10 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	generation := func(role, label, workspaceDir, head string) error {
 		roleEnv := append(slices.Clip(roleBase), "LEGION_WORKSPACE="+workspaceDir, "LEGION_ISSUE=ACME-1", "LEGION_DEFAULT_BRANCH=main",
 			"TMPDIR="+tmp, reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(state))
+		roleEnv = append(roleEnv, "LEGION_ROLE="+role)
+		if role == "security-reviewer" || role == "critic" {
+			roleEnv = append(roleEnv, workspace.ReviewCloneEnv+"=1")
+		}
 		if head != "" {
 			roleEnv = append(roleEnv, "LEGION_REVIEW_HEAD="+head)
 		}
@@ -281,6 +295,16 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	}
 	if err := generation("reviewer", "agent-reviewer", review, first); err != nil {
 		return err
+	}
+	for _, role := range []claim.Role{"security-reviewer", "critic"} {
+		dir, err := workspace.ReviewLocation(state, repo, "ACME-1", role)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("stage %s-review=%s\n", role, dir)
+		if err := generation(string(role), "agent-"+string(role), dir, first); err != nil {
+			return err
+		}
 	}
 	second, err := commit("base\nfirst\nsecond\n", "second")
 	if err != nil {

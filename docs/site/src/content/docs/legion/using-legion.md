@@ -141,9 +141,10 @@ template, and the later phases fill in their own lines:
   the whole change, the way those instructions say.
 
 Legion's reviewer posts its review as the review App. A review from anyone with write access to the
-repository, submitted on GitHub while the issue is in `needs_review`, counts the same way:
-**Request changes** sends the work back to the implementer with your comments, and an approval of
-the head can end the round once Legion's reviewer has completed its round at that head. Until then
+repository counts while the review round is open, including `testing` on the default tester+reviewer
+join and `needs_review` on sequential or reviewer-first steps.
+**Request changes** returns the work with your comments, after both reports at a join.
+An approval of the head can end the round once Legion's reviewer has completed its round at that head. Until then
 your approval waits: a review the reviewer submits after it decides the round instead, and the
 reviewer's completion at the approved head with no review of its own ends the round on your
 approval. A completion at another head leaves the round stuck until the reviewer reviews the head
@@ -246,7 +247,7 @@ of the phase the issue stands in, at each boot and then every `controller_wake_i
 | `backlog` | a person, the controller, or the architect that owns a child | Should not run now: a person asked for that, for example while it waits on a decision or a deploy. A root also goes here when its work is done, folded into another issue or no longer needed. The architect that owns a child writes `backlog` on it only when a person asked for that, or as the first step of a restart (`backlog`, then `rerun_child`), and it closes a child whose work is done, folded or no longer needed with `done`. Legion does not run it. |
 | `todo` | a person, the controller, or the daemon for a person's handover | Ready. A labelled root is admitted when a slot is free and waits in line until then. A child in `todo` waits in the same line for a slot of its own, and shows `todo` only until its first phase: the move into its first step sets it to `in_progress`. |
 | `in_progress` | the daemon | Admitted: the architect is writing the spec or waiting for your approval, or the planner or implementer is working. Work sent back by a failed test or a review returns here. A head that conflicts with its base keeps the status it has: until every step of the task has run the implementer merges the base forward, and then the merger does when it merges, while the issue stays in its phase. |
-| `testing` | the daemon | The implementer opened the pull request and finished; the tester is checking the change. After the merge the issue shows `testing` again while it stands in `verifying`, until its checks pass: its document `close-wait.md` names what its close waits for. |
-| `needs_review` | the daemon | A step that reviews the change runs: Legion's reviewer, or the architect's acceptance, where the task's plan places it. Your GitHub review counts now. |
-| `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. The issue stays here through the merge and the retro beside it. |
+| `testing` | the daemon | The tester is checking the change, with the reviewer beside it on the default tester+reviewer join. Your GitHub review counts while that review round is open. After the merge the issue shows `testing` again while it stands in `verifying`, until its checks pass: its document `close-wait.md` names what its close waits for. |
+| `needs_review` | the daemon | A reviewer-first or sequential review step, or the architect's acceptance, runs where the plan places it. Your GitHub review counts while the reviewer's round is open, not during acceptance. |
+| `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. This status lasts until the merge. The retro task can continue during `verifying` (status `testing`) or after close. |
 | `done` | the daemon when the checks pass, a person, or the architect that owns a child whose pull request has not merged | Finished: the pull request merged and the checks of the issue passed, with its production check where your project runs one ([Merge](#merge)), or a person closed it, or, for a child whose pull request has not merged, the architect that owns it closed it because its work is done, folded into another issue or no longer needed. The tree lingers, then closes. |

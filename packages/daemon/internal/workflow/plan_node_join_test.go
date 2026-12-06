@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"regexp"
 	"slices"
 	"testing"
 
@@ -9,13 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-// stepWordOfEveryDispatch is a step word that Dispatch's plan record takes in every release: the
-// check of the release before the one that joins steps (workflowstore's attributes in
-// packages/envoy), which cuts the word at `:` and holds the role to a step record's role
-// (roleForm) and the key to stepKeyForm, so it refuses a word with `+` with 400 PLAN_INPUT, which
-// ends the outbox row (internal/daemon's recordRefused).
-var stepWordOfEveryDispatch = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}(:[a-z][a-z0-9-]*)?$`)
 
 // The plan node of a run whose steps join the tester and the reviewer, the default steps of this
 // release, names each step by its own word (plan.Words), one word for each place, and no word with
@@ -38,10 +30,5 @@ func TestThePlanNodeNamesEachStepOfAJoinByItsOwnWord(t *testing.T) {
 	want := []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
 	if len(node.Tasks) != 1 || !slices.Equal(node.Tasks[0].Steps, want) {
 		t.Fatalf("the plan node of a run on joined steps = %+v, want the one task with the steps %q, each its own word", node, want)
-	}
-	for _, word := range node.Tasks[0].Steps {
-		if !stepWordOfEveryDispatch.MatchString(word) {
-			t.Errorf("the plan node names the step %q, which a Dispatch of the release before refuses", word)
-		}
 	}
 }

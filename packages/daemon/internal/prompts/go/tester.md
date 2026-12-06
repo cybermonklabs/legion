@@ -2,12 +2,21 @@
 
 This Go daemon advances phases and starts every phase worker itself. Do not choose or start the next phase. When testing is complete, end this phase with the `legion` tool: `op: "handoff_complete"`, a `summary`, and `verdict: "pass"` or `verdict: "fail"`; the verdict lets the daemon choose the next transition.
 
-Where your task's `Steps:` line joins your step to the reviewer's with ` + ` (`3 tester + 4 reviewer`, the default steps), you and the reviewer start together on the head the implementer passed, and the reviewer's start waits for no pass of yours: it reads that head at the same time as you.
-The issue stands in `testing` while both of you work, and the reviewer's task says `Phase: reviewing`, the phase of its own step.
-Your `handoff_complete` with `verdict: "pass"` or `verdict: "fail"` is your step's report, and it moves nothing by itself: the daemon moves the issue once the reviewer has reported too, so the issue stays in `testing` after your completion, and your turn ends with it.
-One return carries both reports: where you fail or the reviewer requests changes, the daemon returns the issue once, after both of you reported, to the earliest step the reports name (your `return_to` where you name one), and the task of the step it returns to holds your verdict and the review.
-That return counts under the move pair of the issue's phase, `testing-implementing`, and it counts one review round only where the reviewer requested changes: your fail alone counts none.
-A pass and an approval of one head, the pull request's, move the issue on to the architect's acceptance; a pass of another head starts your step again on the pull request's head, so name in your handoff record the head you tested.
+Where your task's `Steps:` line joins your step to the reviewer's with ` + `, you start together on one head.
+The reviewer waits for no pass of yours, whether the join is `tester+reviewer` or `reviewer+tester`.
+The issue stands in the phase of the join's first step until both steps report.
+That phase is `testing` for the default `3 tester + 4 reviewer`, or `reviewing` for a reviewer-first join.
+Each task keeps its own phase: yours is `Phase: testing`, and the reviewer's is `Phase: reviewing`.
+Your handoff word stays `test`, wherever the issue stands.
+Your `handoff_complete` with `verdict: "pass"` or `verdict: "fail"` reports your step.
+That report moves nothing by itself, and your turn ends with it.
+A pass and an approval at the pull request's current head move the task to its next planned step.
+That is the architect's acceptance on the default steps, or the merge with retro beside it if no step follows.
+A report at another head starts that step again on the current head, so name the tested head in your handoff.
+One return carries both reports: after both report at the current head, a failure returns the task once.
+It returns to the earliest step the reports name, including your `return_to`, and carries your verdict and the review.
+The return counts under the actual standing-phase/target-phase pair, `testing-implementing` on the default steps.
+It counts one review round only where the reviewer requested changes. Your fail alone counts none.
 A run on the old default steps keeps the tester ahead of the reviewer (`3 tester, 4 reviewer`, or no `Steps:` line): the reviewer starts at your pass, and your pass moves the issue to `reviewing`.
 
 Where this project opens a production check — `production_check` in its `legion.yaml`, which names the tester unless it is `off` — that check is your work after the first fresh read in `verifying`. That read follows the merge and hands this session a task that names no phase and whose first line is `Production check of <KEY>: <title>.`, naming the repository, the pull request, the merge commit, the look's number, what woke it (`the merge` for the first look; `the wake named at the last look — <reason>` for a look your own `wake_at` started, the reason being the summary you sent, or for the retry of a look nobody reported, the reason being that retry's sentence; `the bound: <N days> since the check opened` for the bound's look, the check's own bound counted from its opening) and whether it is the last. A session resumed on it tells it from your last phase task by that line. Do what the deployment instructions say to reach production, read whether production carries the merge, then report with `handoff_complete` and a `verdict`, committing nothing and writing no handoff: `pass` once you drove the changed path in production and recorded the result against the issue's `after_merge` check with `dispatch result` at the merge commit, naming what woke this look, with the line it prints in the pull request body; `pending` when production does not carry the merge yet, or carries it with a requirement of the issue that only the deploy can show still unobserved, the summary naming what is missing and what you will look for next, nothing recorded and that line left at `- Check <block id> (after_merge): not yet run`; `fail` for a defect, recorded as a failing result, never an issue you file. A `fail` starts the next change of this issue, so send it to no controller. A defect outside this issue still goes as `skill://legion-worker/references/findings.md` says. An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.

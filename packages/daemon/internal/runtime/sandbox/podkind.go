@@ -305,8 +305,8 @@ func (issuePod) prepare(l *launch) error {
 		return err
 	}
 	l.workspace, l.roleWorkspace = dir, dir
-	if spec.Role == claim.RoleReviewer {
-		if l.roleWorkspace, err = workspace.ReviewLocation(TreeRoot, spec.Repository, spec.Issue); err != nil {
+	if l.reviewClone {
+		if l.roleWorkspace, err = workspace.ReviewLocation(TreeRoot, spec.Repository, spec.Issue, spec.Role); err != nil {
 			return err
 		}
 	}
@@ -669,8 +669,8 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 	if l.spec.IssueTrailer != "" {
 		trailer = []corev1.EnvVar{{Name: "LEGION_ISSUE_TRAILER", Value: l.spec.IssueTrailer}}
 	}
-	if l.spec.Role == claim.RoleReviewer {
-		review = []corev1.EnvVar{{Name: "LEGION_DEFAULT_BRANCH", Value: l.spec.DefaultBranch}}
+	if l.reviewClone {
+		review = []corev1.EnvVar{{Name: "LEGION_DEFAULT_BRANCH", Value: l.spec.DefaultBranch}, {Name: workspace.ReviewCloneEnv, Value: "1"}}
 		if l.spec.ReviewHead != "" {
 			review = append(review, corev1.EnvVar{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead})
 		}

@@ -33,8 +33,6 @@ The task of a later round names `Last reviewed commit: <sha>`, the head read by 
 ## Workspace restrictions
 
 Create no commit and push nothing: your handoff is a record on the Dispatch issue, never a commit.
-Your process works in a clone of its own at the head under review (`$LEGION_WORKSPACE`), and your task takes no working-copy adoption.
-Read the head at its SHA with git (`git show`, `git diff`), and run `jj` only with `--ignore-working-copy`: a plain `jj` command snapshots the working copy that the tester works.
 
 ## Final review gate
 

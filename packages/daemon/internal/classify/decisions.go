@@ -1530,9 +1530,9 @@ func implementerPlace(line []phase.Phase) (record.TaskPlace, bool) {
 // and the reviewer's rounds, which a confirmed conflict does not interrupt. A hold counts as the
 // phase it is held from (record.StandsAt). Entry to either phase withdraws the implementer's
 // earlier merge-forward ask, even one that would otherwise stand (workflow's mergeForwardOnEntry
-// and withdrawUnowed). ConflictNeedsMerge requests no merge in either phase, except for an issue
-// in reviewing itself, not held from it, after a technical handoff at the conflicting head
-// (ReviewedConflictingHead): ConflictNeedsMerge reads that case before this one and decides it
+// and withdrawUnowed). ConflictNeedsMerge requests no merge in either phase, except for an open
+// review round, not held, after a technical handoff at the conflicting head (ReviewedConflictingHead):
+// ConflictNeedsMerge reads that case before this one and decides it
 // with technicalReviewNeedsMerge.
 func ConflictDefersForRound(issue record.Issue) bool {
 	at := record.StandsAt(issue)
@@ -1560,7 +1560,7 @@ func MergeStateReadOnce(issue record.Issue) bool {
 //
 //   - Merging, or held from it but not for its children (record.StandsIn):
 //     record.ConflictMergeNext. The merger merges the base forward.
-//   - Reviewing, not held, after a technical handoff at the conflicting head
+//   - An open review round, not held, after a technical handoff at the conflicting head
 //     (ReviewedConflictingHead): technicalReviewNeedsMerge gives the answer.
 //   - Testing and reviewing otherwise (ConflictDefersForRound), retro, and an acceptance that no
 //     step of the task follows (MergeComesNext): empty. The round goes on at this head, or the
@@ -1573,7 +1573,7 @@ func ConflictNeedsMerge(issue record.Issue, line []phase.Phase, pr *record.PullR
 	switch {
 	case record.StandsIn(issue, phase.Merging):
 		return record.ConflictMergeNext
-	case issue.Phase == phase.Reviewing && ReviewedConflictingHead(reviewer, pr):
+	case issue.ReviewOpen() && ReviewedConflictingHead(reviewer, pr):
 		return technicalReviewNeedsMerge(pr, rules)
 	case ConflictDefersForRound(issue), MergeComesNext(issue, line):
 		return ""
@@ -1590,7 +1590,7 @@ func ConflictNeedsMerge(issue record.Issue, line []phase.Phase, pr *record.PullR
 	return ""
 }
 
-// technicalReviewNeedsMerge is ConflictNeedsMerge's answer in reviewing after a technical handoff
+// technicalReviewNeedsMerge is ConflictNeedsMerge's answer in an open review after a technical handoff
 // at the conflicting head pr stands at (ReviewedConflictingHead). The first case that holds, in
 // this order, is the answer:
 //

@@ -138,11 +138,11 @@ func projectField(key string, project Project) string {
 }
 
 // defaultStepWords is `default_steps` for a project that names none, as the file would write it:
-// the planner, the implementer, the tester and the reviewer, which run together (`+`,
-// plan.Step.Together), and the owner's acceptance. With the retro and the merge Legion runs after
-// them, each step at its own phase, that is today's seven phases. It is the one definition of the
-// default steps. A run with no plan rows walks the five steps of the release before instead, the
-// tester before the reviewer (the workflow's todaysSteps).
+// the planner, the implementer, the tester and reviewer joined with `+` (plan.Step.Together),
+// and the owner's acceptance. The join stands in testing. Each worker's task names its own step's
+// phase. A new run merges next, with the retro beside the merge and no retro phase.
+// This is the one definition of the default steps. A run with no plan rows walks the five steps
+// of the release before instead, the tester before the reviewer (the workflow's todaysSteps).
 var defaultStepWords = []string{"planner", "implementer", "tester+reviewer", "acceptance:owner"}
 
 // unsetDefaultSteps is defaultStepWords read as steps, once.

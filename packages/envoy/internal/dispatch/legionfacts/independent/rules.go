@@ -686,16 +686,11 @@ func legionRole(role string) bool {
 	return slices.Contains(legionRoles, role)
 }
 
-// planLine is the line a plan whose one task holds these steps orders the issue's phases by:
-// "design, then the phase of each step of the plan's one task in the task's order, then retro and
-// merging", where "such a step", one of a role the deployment defines, "names the phase `step` in
-// the plan's order" (dispatch://INFRA-5577's spec, R2). A word of "steps that the plan joins with
-// `+`" (dispatch://INFRA-6539's spec, R2; `tester+reviewer`, stepJoin) is each of its steps, in
-// its order, each at a place of its own and naming its own phase. It is nil, which reads the
-// default steps' line, where "a step that names no phase reads the default steps": a step of the
-// architect or the merger, Legion's own roles that work no step of a plan. It is nil too where the
-// task holds no step and so names no phase at all, and where the steps put the phases in the
-// default steps' own order, the default steps that join the tester and the reviewer among them.
+// planLine orders the phases of a plan's one task: design, each planned step's phase in order,
+// then retro and merging. Each deployment-defined role runs as step. A word joined with `+`
+// (stepJoin) contributes each of its steps at its own place and phase. It returns nil for a task
+// with no steps, a role with no planned phase (architect or merger), or the default phase order.
+// Nil selects the default line.
 func planLine(steps []string) []string {
 	if len(steps) == 0 {
 		return nil

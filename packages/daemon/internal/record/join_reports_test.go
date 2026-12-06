@@ -35,7 +35,7 @@ func joinedPlan(issue string, generation uint64) (PlanVersion, []PlanTask, []Pla
 // with its own role and agent. ReportJoinedStep takes the report of one of them, so that step runs
 // no longer and the other still does, keeps a place taken twice once, keeps the earliest step a
 // failed report named as the one the task returns to, and takes a report back, after which that
-// step runs again and the step to return to stands. A carry that carries its run copies what the
+// step runs again with the caller's retained return target. A carry that carries its run copies what the
 // task kept, and one that does not copies none of it. A move and a stop of the task each clear it.
 // A place below 1, a step to return to below 0, a task that does not run and a task the plan does
 // not hold are refused.
@@ -90,7 +90,7 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 		stands(tx, "after the reviewer's report naming step 1", nil, []int{2, 3}, 1)
 		report(tx, 3, 3, true)
 		stands(tx, "after a report naming the later step 3", nil, []int{2, 3}, 1)
-		report(tx, 2, 0, false)
+		report(tx, 2, 1, false)
 		stands(tx, "after the tester's report is taken back", []RunningStep{tester}, []int{3}, 1)
 
 		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 2, true))
@@ -101,6 +101,8 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 		if fresh := readPlan(t, tx, planIssue, 3).Tasks[0]; fresh.JoinReported != nil || fresh.JoinReturnTo != 0 {
 			t.Fatalf("the task a carry copied with no run keeps %v and %d, want none", fresh.JoinReported, fresh.JoinReturnTo)
 		}
+		report(tx, 3, 0, false)
+		stands(tx, "after the stale return target is discarded", []RunningStep{tester, reviewer}, nil, 0)
 
 		must(t, records.MoveTask(ctx, tx, planIssue, 1, plan.DefaultTask, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
 		if moved := readPlan(t, tx, planIssue, 1).Tasks[0]; moved.JoinReported != nil || moved.JoinReturnTo != 0 {

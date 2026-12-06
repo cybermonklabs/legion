@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -216,7 +215,7 @@ func (w *workflowRuntime) conflictingReviewNeedsRollup(ctx context.Context, pr r
 	var needed bool
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := w.records.Issue(ctx, tx, pr.Issue)
-		if err != nil || issue == nil || issue.Phase != phase.Reviewing {
+		if err != nil || issue == nil || !issue.ReviewOpen() {
 			return err
 		}
 		rows, err := w.records.Phases(ctx, tx, pr.Issue)

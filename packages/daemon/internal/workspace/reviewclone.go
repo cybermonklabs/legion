@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"golang.org/x/sys/unix"
@@ -25,6 +26,9 @@ import (
 // from before it sets none, which ReviewRequestFor reads as no head given.
 const ReviewHeadEnv = "LEGION_REVIEW_HEAD"
 
+// ReviewCloneEnv is the runtime-owned signal that role-init and the image's git wrapper use.
+const ReviewCloneEnv = "LEGION_REVIEW_CLONE"
+
 // ReviewRequestFor is the request a pod reviewer's role-init makes or refreshes its own clone with
 // (internal/launcher): dir, its LEGION_WORKSPACE, must be the ReviewLocation of issue's workspace in
 // a state directory's layout, and that workspace's shared clone is what it is cloned from; head is
@@ -33,13 +37,13 @@ const ReviewHeadEnv = "LEGION_REVIEW_HEAD"
 // layout names (the issue's recorded repository, which the runtime built the layout from), with
 // the reviewer's own GitHub credential helper (OriginWithHelper), the one its gh bundle answers.
 // Any other dir is refused, naming it.
-func ReviewRequestFor(dir, issue, defaultBranch, head string) (ReviewRequest, error) {
+func ReviewRequestFor(dir, issue string, role claim.Role, defaultBranch, head string) (ReviewRequest, error) {
 	shared := IssueWorkspace(dir)
 	located, err := locationOf(shared)
 	if err != nil || shared == dir {
 		return ReviewRequest{}, fmt.Errorf("%s is no reviewer's clone of an issue's workspace in a state directory's layout", dir)
 	}
-	if want, err := ReviewLocation(stateDirOf(shared), located.Repo, issue); err != nil || want != dir {
+	if want, err := ReviewLocation(stateDirOf(shared), located.Repo, issue, role); err != nil || want != dir {
 		return ReviewRequest{}, fmt.Errorf("%s is not the reviewer's clone of %s", dir, issue)
 	}
 	return ReviewRequest{Clone: located.Clone, Dir: dir, Repo: located.Repo, Issue: issue, DefaultBranch: defaultBranch, Head: head,
@@ -842,4 +846,38 @@ func RemoveReviewClone(dir string) error {
 		}
 	}
 	return rolefile.RemoveTree(aside)
+}
+
+// ReviewClones selects the built-in clone and validated custom-role siblings of this issue.
+// Removing-only siblings name their original clone, so interrupted cleanup can finish.
+func ReviewClones(stateDir string, repository ghrepo.Repository, issue string) ([]string, error) {
+	base, err := ReviewLocation(stateDir, repository, issue, claim.RoleReviewer)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseSymlinkedLayout(base, base); err != nil {
+		return nil, err
+	}
+	clones := []string{base}
+	entries, err := os.ReadDir(filepath.Dir(base))
+	if errors.Is(err, fs.ErrNotExist) {
+		return clones, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list review clones of %s: %w", issue, err)
+	}
+	seen := map[string]bool{base: true}
+	for _, entry := range entries {
+		original := strings.TrimSuffix(entry.Name(), removingSuffix)
+		name, custom := strings.CutPrefix(original, filepath.Base(base)+"_")
+		if !custom || claim.Role(name) == claim.RoleReviewer || !claim.IsRole(claim.Role(name)) {
+			continue
+		}
+		dir := filepath.Join(filepath.Dir(base), original)
+		if !seen[dir] {
+			clones = append(clones, dir)
+			seen[dir] = true
+		}
+	}
+	return clones, nil
 }

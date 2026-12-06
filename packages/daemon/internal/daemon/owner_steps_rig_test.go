@@ -247,27 +247,61 @@ func stepPhase(t *testing.T, step string) phase.Phase {
 	return ""
 }
 
-// walkSteps walks the task of the walk's issue through steps from its first, the issue standing in
-// the first already, each step's agent answering as answers says in the order the steps run
-// (answerPass where answers names nothing), then its retro and its merge (merge): the pass of the
-// last step moves the issue into the phase after it on its run's line (lastStepInto). A failed step
-// returns the task to its implementer, as the walk returns it.
+// walkSteps drives each step's report, waiting for all reports of a stored join before a return.
+// With no stored join, including the no-plan-rows fallback, it walks the steps sequentially.
 func (r *ownerStepsRig) walkSteps(steps []string, answers ...stepAnswer) {
 	r.t.Helper()
-	for place, run := 0, 0; place < len(steps); run++ {
-		answer := answerPass
-		if run < len(answers) {
-			answer = answers[run]
+	joined := map[int]bool{}
+	if r.runsTogether() {
+		rows, err := r.st.Pool().Query(context.Background(), `select position from plan_steps s
+			where issue = $1 and generation = (select generation from issues where key = $1)
+			and to_jsonb(s)->>'together' = 'true'`, r.key)
+		if err != nil {
+			r.t.Fatalf("read the joined steps of %s: %v", r.key, err)
 		}
-		step := steps[place]
-		next := r.lastStepInto()
-		if answer == answerFail {
+		for rows.Next() {
+			var position int
+			if err := rows.Scan(&position); err != nil {
+				rows.Close()
+				r.t.Fatal(err)
+			}
+			joined[position] = true
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	for place, run := 0, 0; place < len(steps); {
+		end := place + 1
+		for end < len(steps) && joined[end+1] {
+			end++
+		}
+		failed := false
+		for at := place; at < end; at++ {
+			answer := answerPass
+			if run < len(answers) {
+				answer = answers[run]
+			}
+			run++
+			failed = failed || answer == answerFail
+			next := stepPhase(r.t, steps[place])
+			if at == end-1 {
+				switch {
+				case failed:
+					next = phase.Implementing
+				case end < len(steps):
+					next = stepPhase(r.t, steps[end])
+				default:
+					next = r.lastStepInto()
+				}
+			}
+			r.runStep(steps[at], answer, next)
+		}
+		place = end
+		if failed {
 			place = slices.Index(steps, "implementer")
-			next = phase.Implementing
-		} else if place++; place < len(steps) {
-			next = stepPhase(r.t, steps[place])
 		}
-		r.runStep(step, answer, next)
 	}
 	r.retro()
 	r.merge()

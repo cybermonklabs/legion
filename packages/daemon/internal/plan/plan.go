@@ -224,10 +224,10 @@ func (d Deployment) Defines(role string) bool {
 
 // CommitsInPhase reports whether a claim of role commits to the issue's shared working copy in its
 // phase. A step whose role is of type review — the reviewer, and any review role the deployment
-// defines — commits nothing in its phase, so its phase task adopts no working copy and its turn
-// holds no other claim's adoption; every other role that works in the shared checkout (planner,
-// implementer, tester, merger, and any non-review deployment role) commits in its phase. The
-// project controller works no checkout and commits nothing.
+// defines — commits nothing in its phase, so its phase task adopts no working copy. Its current
+// private-clone launch holds no other claim's adoption. A legacy process without that launch
+// evidence still protects the shared checkout. Every other shared-checkout role commits in its
+// phase. The project controller works no checkout and commits nothing.
 func (d Deployment) CommitsInPhase(role claim.Role) bool {
 	if role == claim.RoleController {
 		return false
@@ -236,6 +236,11 @@ func (d Deployment) CommitsInPhase(role claim.Role) bool {
 		return def.Type != TypeReview
 	}
 	return role != claim.RoleReviewer
+}
+
+// ReviewsInOwnClone selects review workers, never the owning architect or project controller.
+func (d Deployment) ReviewsInOwnClone(role claim.Role) bool {
+	return role != claim.RoleArchitect && role != claim.RoleController && !d.CommitsInPhase(role)
 }
 
 // Refusal is one reason Legion does not take a plan: the task it names, "" for a cause of the

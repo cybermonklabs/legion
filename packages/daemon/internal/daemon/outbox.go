@@ -5242,7 +5242,7 @@ func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Re
 // provisionIn mints its own (workspace.OriginWithToken); nothing of the shared clone's
 // configuration is read by that fetch. What the clone logs, a stale lock it removed or a clone it
 // made again, is a warning.
-func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.Repository, defaultBranch, head string) error {
+func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.Repository, role claim.Role, defaultBranch, head string) error {
 	if r.podsProvision() {
 		return nil
 	}
@@ -5250,7 +5250,7 @@ func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.
 	if err != nil {
 		return fmt.Errorf("provision the review clone of %s: %w", key, err)
 	}
-	dir, err := workspace.ReviewLocation(r.stateDir, repo, key)
+	dir, err := workspace.ReviewLocation(r.stateDir, repo, key, role)
 	if err != nil {
 		return fmt.Errorf("provision the review clone of %s: %w", key, err)
 	}
@@ -6896,13 +6896,13 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	// The workspace goes only once the close has retired every claim of the issue: a claim whose
 	// release the runtime refused still runs there, and one that is re-admitted before its close
 	// lands goes on in it. A retired claim's relaunch provisions the workspace again.
-	for _, role := range claim.Roles {
-		token, err := claim.NewToken(r.project, row.Issue, role)
-		if err != nil {
-			return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+	for _, machine := range r.supervisor.supervised() {
+		if machine.Published().Issue != row.Issue {
+			continue
 		}
-		if machine, found := r.supervisor.Machine(token); found && machine.Claim().State != supervise.StateRetired {
-			return wait.Errorf("workspace removal of %s waits for the tree's close to retire claim %s (%s)", row.Issue, token, machine.Claim().State)
+		c := machine.Claim()
+		if c.State != supervise.StateRetired {
+			return wait.Errorf("workspace removal of %s waits for the tree's close to retire claim %s (%s)", row.Issue, c.Token, c.State)
 		}
 	}
 	repo, err := issue.Repository()
@@ -6927,14 +6927,15 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	if err := r.remove(ctx, working, store); err != nil {
 		return fmt.Errorf("remove workspace for %s: %w", row.Issue, err)
 	}
-	// The reviewer's own clone goes with the workspace, under the same turn: it is the issue's,
-	// and a reviewer relaunched after this provisions it again (ensureReviewClone).
-	review, err := workspace.ReviewLocation(r.stateDir, repo, row.Issue)
+	// Each role's review clone goes with its issue's workspace under the same issue turn.
+	reviews, err := workspace.ReviewClones(r.stateDir, repo, row.Issue)
 	if err != nil {
-		return fmt.Errorf("locate the review clone of %s: %w", row.Issue, err)
+		return fmt.Errorf("locate the review clones of %s: %w", row.Issue, err)
 	}
-	if err := workspace.RemoveReviewClone(review); err != nil {
-		return fmt.Errorf("remove the review clone of %s: %w", row.Issue, err)
+	for _, review := range reviews {
+		if err := workspace.RemoveReviewClone(review); err != nil {
+			return fmt.Errorf("remove the review clone of %s: %w", row.Issue, err)
+		}
 	}
 	return nil
 }

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -329,14 +328,6 @@ func comparedRow(queued heldRow) string {
 		return fmt.Sprintf("%s %s %s", row, p.Role, p.Step)
 	}
 	return row
-}
-
-// laterPlan is version 3 of the owner's plan of LEGION-208's run at generation, the version after
-// the one seedStepsPlan seeds, giving task, as register_plan's route records it (planGiven).
-func laterPlan(t *testing.T, generation uint64, task plan.Task) intake.PlanGiven {
-	t.Helper()
-	return intake.PlanGiven{Issue: "LEGION-208", Generation: generation, GivenBy: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)),
-		Plan: plan.Plan{ArtifactID: "plan-artifact", Version: 3, Tasks: []plan.Task{task}}}
 }
 
 // heldParentAsks are the three kinds of merge-forward ask the record can hold of #42's head while
@@ -939,8 +930,8 @@ func heldParentReaders() []heldParentReader {
 		{"workflow planGiven and afterVersion: a later version of the plan that changes only the text of the held parent's running task, and one that changes its steps", func(t *testing.T, h heldParent) any {
 			generation := h.issue(t).Generation
 			return []string{
-				h.r.written(t, key, h.r.applying(laterPlan(t, generation, givenTask(t, "Build the widget and its tests.", "implementer", "reviewer")))),
-				h.r.written(t, key, h.r.applying(laterPlan(t, generation, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer")))),
+				h.r.written(t, key, h.r.applying(laterVersion(t, "LEGION-208", generation, 3, givenTask(t, "Build the widget and its tests.", "implementer", "reviewer")))),
+				h.r.written(t, key, h.r.applying(laterVersion(t, "LEGION-208", generation, 3, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer")))),
 			}
 		}},
 		{"workflow restartTask: the owner's stop of the held parent, then a person's todo on the stopped root (releaseHeldRoot) or a later version of the plan that changes the stopped task (afterVersion)", func(t *testing.T, h heldParent) any {
@@ -948,7 +939,7 @@ func heldParentReaders() []heldParentReader {
 			stop := h.r.applying(ownersStop(t, issue, "a"))
 			return []string{
 				h.r.written(t, key, stop, h.r.applying(h.r.moved(t, key, "todo", ""))),
-				h.r.written(t, key, stop, h.r.applying(laterPlan(t, issue.Generation, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer")))),
+				h.r.written(t, key, stop, h.r.applying(laterVersion(t, "LEGION-208", issue.Generation, 3, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer")))),
 			}
 		}},
 		{"workflow merged and closeMerged: GitHub's merge of the held parent's pull request, and of the pull request of the parent its owner then stopped", func(t *testing.T, h heldParent) any {

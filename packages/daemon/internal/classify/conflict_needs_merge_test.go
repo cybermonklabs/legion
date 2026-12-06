@@ -138,8 +138,11 @@ func TestConflictNeedsMergeAfterTechnicalReviewDependsOnMissingChecks(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head,
 				HeadChecks: tc.checks, CheckRuns: tc.runs}
-			if got := ConflictNeedsMerge(issue, phase.Order, &pr, &reviewer, tc.rules, GreenContexts(pr)); got != tc.want {
-				t.Errorf("ConflictNeedsMerge = %q, want %q", got, tc.want)
+			joined := record.Issue{Phase: phase.Testing, Running: []record.RunningStep{{Phase: phase.Testing, Role: "reviewer"}}}
+			for _, at := range []record.Issue{issue, joined} {
+				if got := ConflictNeedsMerge(at, phase.Order, &pr, &reviewer, tc.rules, GreenContexts(pr)); got != tc.want {
+					t.Errorf("ConflictNeedsMerge(%s, running %+v) = %q, want %q", at.Phase, at.Running, got, tc.want)
+				}
 			}
 		})
 	}
@@ -149,6 +152,17 @@ func TestConflictNeedsMergeAfterTechnicalReviewDependsOnMissingChecks(t *testing
 		pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head}
 		if got := ConflictNeedsMerge(held, phase.Order, &pr, &reviewer, nil, nil); got != "" {
 			t.Errorf("ConflictNeedsMerge = %q, want none", got)
+		}
+	})
+	t.Run("held join and testing without a reviewer still defer", func(t *testing.T) {
+		pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head, HeadChecks: record.HeadChecksConcluded}
+		for _, at := range []record.Issue{
+			{Phase: phase.Testing},
+			{Phase: phase.Held, Hold: &record.Hold{From: phase.Testing}, Running: []record.RunningStep{{Phase: phase.Testing, Role: "reviewer"}}},
+		} {
+			if got := ConflictNeedsMerge(at, phase.Order, &pr, &reviewer, requiresCI, nil); got != "" {
+				t.Errorf("ConflictNeedsMerge(%+v) = %q, want the round to defer", at, got)
+			}
 		}
 	})
 }

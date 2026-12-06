@@ -47,20 +47,6 @@ func seedJoin(t *testing.T, h *harness, key string) {
 	}
 }
 
-// issueNow is key as the record holds it.
-func issueNow(t *testing.T, h *harness, key string) record.Issue {
-	t.Helper()
-	var issue *record.Issue
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		issue, err = record.NewStore().Issue(ctx, tx, key)
-		return err
-	}); err != nil || issue == nil {
-		t.Fatalf("read %s: %v", key, err)
-	}
-	return *issue
-}
-
 // The reviewer of `tester+reviewer` completes its review while its issue stands in testing, the
 // phase of the join's first step, where its own step runs beside the tester's. The completion
 // route takes it as the completion of a running step: one naming no review record is refused
@@ -80,15 +66,19 @@ func TestAReviewersCompletionAtAJoinInTestingIsTaken(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	const key = "LEGION-231"
 	seedJoin(t, h, key)
-	if roles := issueNow(t, h, key).RolesAt(phase.Testing); len(roles) != 2 || roles[0] != claim.RoleTester || roles[1] != claim.RoleReviewer {
+	at := readIssue(t, h, key)
+	if at == nil {
+		t.Fatalf("read %s: no issue recorded", key)
+	}
+	if roles := at.RolesAt(phase.Testing); len(roles) != 2 || roles[0] != claim.RoleTester || roles[1] != claim.RoleReviewer {
 		t.Fatalf("the roles of the running steps of %s at testing = %v, want the tester and the reviewer", key, roles)
 	}
 
 	tester := newLiveClaim(t, h, key, claim.RoleTester)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Commit: headSHA,
 		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
-	if at := issueNow(t, h, key); at.Phase != phase.Testing || !at.RunsAt(phase.Testing, claim.RoleReviewer) || at.RunsAt(phase.Testing, claim.RoleTester) {
-		t.Fatalf("%s after the tester's pass stands in %s with running steps %+v, want testing with the reviewer's step alone", key, at.Phase, at.Running)
+	if at := readIssue(t, h, key); at == nil || at.Phase != phase.Testing || !at.RunsAt(phase.Testing, claim.RoleReviewer) || at.RunsAt(phase.Testing, claim.RoleTester) {
+		t.Fatalf("%s after the tester's pass = %+v, want testing with the reviewer's step alone", key, at)
 	}
 
 	reviewer := newLiveClaim(t, h, key, claim.RoleReviewer)
@@ -117,7 +107,7 @@ func TestAReviewersCompletionAtAJoinInTestingIsTaken(t *testing.T) {
 	if row := phaseRowOf(t, h, key, claim.RoleReviewer); row == nil || row.HandoffRecord != written || row.HandoffCommit != headSHA || row.CompletedAt.IsZero() {
 		t.Fatalf("the reviewer's row = %+v, want its completion naming %s at %s", row, written, headSHA)
 	}
-	if at := issueNow(t, h, key); at.Phase != phase.Accepting {
-		t.Fatalf("%s after the reviewer's completion stands in %s, want accepting: the tester passed and the reviewer approved %s", key, at.Phase, headSHA)
+	if at := readIssue(t, h, key); at == nil || at.Phase != phase.Accepting {
+		t.Fatalf("%s after the reviewer's completion = %+v, want accepting: the tester passed and the reviewer approved %s", key, at, headSHA)
 	}
 }
