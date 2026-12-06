@@ -266,16 +266,6 @@ func rosterTmuxPlace(window string, index int) map[string]any {
 	}
 }
 
-// sessionsDo is changes, one after the other, as one change.
-func sessionsDo(changes ...func([]map[string]any) []map[string]any) func([]map[string]any) []map[string]any {
-	return func(sessions []map[string]any) []map[string]any {
-		for _, change := range changes {
-			sessions = change(sessions)
-		}
-		return sessions
-	}
-}
-
 // A scoped view's rows are the states read's rows for its query, the sessions it names by id and
 // the holder of the role it names, each once, ordered by session id, with no row for a named id
 // the listener does not list; with seen or without, the rows and the total are the same. With

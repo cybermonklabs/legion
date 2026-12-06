@@ -7,19 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -40,7 +40,8 @@ import (
 const pendingRoute = "GET /v1/pending"
 
 // credentialViewRig is that server, behind a real listener so a page's socket reaches it, with the
-// notes its broker readers send: each read's end, and each decision's notification it heard.
+// notes its broker readers send: each read's end, and each decision's notification it heard; and
+// the login of each notification its listener hub handed on.
 type credentialViewRig struct {
 	*liveSocketRig
 	broker *fakeBrokerRig
@@ -48,6 +49,7 @@ type credentialViewRig struct {
 	// t0 is the clock's moment as the rig starts, where it stands until the test moves it.
 	t0           time.Time
 	reads, heard chan credentialReaderNote
+	notified     chan string
 }
 
 // newCredentialViewRig starts the rig on options, its fake broker listing pending for anyone.
@@ -58,9 +60,10 @@ func newCredentialViewRig(t *testing.T, options testServerOptions, pending ...wi
 	fake := clocktest.New(time.Now())
 	options.store = storetest.Open(t)
 	options.agentSecretsURL, options.clock = broker.server.URL, fake
-	options.credentialDecisions = listenForCredentialDecisions(t, options.store)
+	decisions, notified := listenForCredentialDecisions(t, options.store)
+	options.credentialDecisions = decisions
 	rig := &credentialViewRig{
-		broker: broker, clock: fake, t0: fake.Now(),
+		broker: broker, clock: fake, t0: fake.Now(), notified: notified,
 		reads: make(chan credentialReaderNote, 1024), heard: make(chan credentialReaderNote, 64),
 	}
 	rig.liveSocketRig = newLiveSocketRig(t, options, nil)
@@ -69,14 +72,17 @@ func newCredentialViewRig(t *testing.T, options testServerOptions, pending ...wi
 }
 
 // listenForCredentialDecisions is what a process on database hears on CredentialsDecidedChannel,
-// through a listener hub of its own registered as cmd/dispatch registers it on the shared one. It
-// answers once the hub has LISTENed, and the hub stops at the test's end, before the database
-// closes.
-func listenForCredentialDecisions(t *testing.T, database *store.Store) *CredentialDecisions {
+// through a listener hub of its own registered as cmd/dispatch registers it on the shared one, and
+// the login of each notification the hub handed it, once it holds that one: the hub calls a
+// channel's handlers in the order they registered. It answers once the hub has LISTENed, and the
+// hub stops at the test's end, before the database closes.
+func listenForCredentialDecisions(t *testing.T, database *store.Store) (*CredentialDecisions, chan string) {
 	t.Helper()
 	decisions := NewCredentialDecisions()
+	notified := make(chan string, 64)
 	hub := &pglisten.Hub{Owner: "credential decisions test", Dial: database.Pool.Listener}
 	hub.Handle(CredentialsDecidedChannel, decisions.Note)
+	hub.Handle(CredentialsDecidedChannel, func(login string) { offerNote(notified, login) })
 	hub.OnConnected(decisions.Connected)
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
@@ -91,7 +97,7 @@ func listenForCredentialDecisions(t *testing.T, database *store.Store) *Credenti
 		testwait.Receive(t, "the listener hub to stop", ran)
 	})
 	testwait.Receive(t, "the listener hub's LISTEN", connected)
-	return decisions
+	return decisions, notified
 }
 
 func (rig *credentialViewRig) observe(note credentialReaderNote) {
@@ -373,22 +379,8 @@ func TestADecisionThroughDispatchReadsTheBrokerAtOnce(t *testing.T) {
 // to brokerURL, and answers its handler.
 func secondCredentialProcess(t *testing.T, database *store.Store, brokerURL string) http.Handler {
 	t.Helper()
-	second := storetest.SecondProcess(t, database)
-	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
-	deps, err := NewDeps(DepsInput{
-		Store: second, Identity: headerIdentity(second), AgentTokens: sharedAgentTokens(t, "agent-token"),
-		ServerURL: testServerURL, Docs: documents, Events: broker,
-		AgentSecretsURL: brokerURL, AgentSecretsTokenFile: accountTokenFile(t, credentialTestAccountToken),
-	})
-	if err != nil {
-		t.Fatalf("second process's dependencies: %v", err)
-	}
-	mux := http.NewServeMux()
-	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
-	return mux
+	handler, _, _ := newTestServer(t, testServerOptions{store: storetest.SecondProcess(t, database), agentSecretsURL: brokerURL})
+	return handler
 }
 
 // A dismissal through the other process, which holds no view, reaches the process that holds the
@@ -418,6 +410,165 @@ func TestADecisionOnTheOtherProcessReadsTheBrokerAtOnce(t *testing.T) {
 	}
 	if got := rig.pendingReads(); got != 2 {
 		t.Errorf("the broker was read %d times, want 2: as the view started, and once for the dismissal", got)
+	}
+}
+
+// Two dismissals through this process whose own notifications the listener hub hands on before
+// the broker readers take either are two echoes, taken together: neither reads the broker again,
+// and the dismissal made next, through the other process, reads the list at once, with the clock
+// standing still, and the view's next frame drops its request. The intake of the decisions heard
+// holds on its note of a decision of bob's, who holds no view here, while the two come.
+func TestADecisionOnTheOtherProcessAfterTwoOwnHeardTogetherReadsTheBrokerAtOnce(t *testing.T) {
+	t.Parallel()
+	listed := []wire.PendingEntry{
+		credentialRow("rec-1", "expired", credentialNoon),
+		credentialRow("rec-2", "expired", credentialNoon.Add(-time.Hour)),
+		credentialRow("rec-3", "expired", credentialNoon.Add(-2*time.Hour)),
+	}
+	rig := newCredentialViewRig(t, testServerOptions{}, listed...)
+	second := secondCredentialProcess(t, rig.database, rig.broker.server.URL)
+	const elsewhere = "bob"
+	held := make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
+	observe := rig.served.brokerReaders.observe
+	rig.served.brokerReaders.observe = func(note credentialReaderNote) {
+		observe(note)
+		if note.what == "heard" && note.login == elsewhere {
+			<-held
+		}
+	}
+	conn := newFakeLiveConn()
+	rig.subscribe(t, conn, aliceCookie, "c")
+	listSnapshot(t, conn, "c")
+	rig.nextRead(t, "the broker read as the view starts")
+
+	rig.served.deps.CredentialDecisions.Note(elsewhere)
+	if heard := testwait.Receive(t, "the intake's note of bob's decision, which it holds on", rig.heard); heard.login != elsewhere || heard.kicked {
+		t.Fatalf("the intake's first note = %+v, want bob's, reading nothing", heard)
+	}
+	for index, row := range listed[:2] {
+		rig.setPending(t, listed[index+1:]...)
+		path := "/api/v1/credential-requests/" + row.RecordID + "/dismiss"
+		if response := dispatchRequest(t, rig.handler, http.MethodPost, path, nil, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("POST %s: status=%d body=%s", path, response.Code, response.Body.String())
+		}
+		rig.nextRead(t, "the broker read the dismissal of "+row.RecordID+" asks for")
+		rig.passQuiet(t)
+		if changes := listDelta(t, conn, "c").Items["pending"]; !slices.Equal(changes.Remove, []string{row.RecordID}) || len(changes.Upsert) != 0 {
+			t.Errorf("the delta after the dismissal of %s changes pending by %+v, want it removed alone", row.RecordID, changes)
+		}
+	}
+	for range 2 {
+		if login := testwait.Receive(t, "the listener hub's notification of a dismissal through this process", rig.notified); login != "alice" {
+			t.Fatalf("the listener hub handed on a notification of %q, want alice's", login)
+		}
+	}
+	release()
+	if heard := testwait.Receive(t, "the intake's note of the two notifications, taken together", rig.heard); heard.login != "alice" || heard.kicked {
+		t.Fatalf("the two dismissals' own notifications = %+v, want alice's, reading nothing more", heard)
+	}
+	rig.noReadQueued(t, "the two dismissals' own notifications")
+
+	rig.setPending(t)
+	if response := dispatchRequest(t, second, http.MethodPost, "/api/v1/credential-requests/rec-3/dismiss", nil, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("dismiss on the second process: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if heard := testwait.Receive(t, "the other process's notification", rig.heard); heard.login != "alice" || !heard.kicked {
+		t.Fatalf("the other process's notification = %+v, want alice's, reading her list again: the two before it were two echoes", heard)
+	}
+	rig.nextRead(t, "the broker read the other process's dismissal asks for, the clock standing still")
+	rig.passQuiet(t)
+	if changes := listDelta(t, conn, "c").Items["pending"]; !slices.Equal(changes.Remove, []string{"rec-3"}) || len(changes.Upsert) != 0 {
+		t.Errorf("the delta after the other process's dismissal changes pending by %+v, want rec-3 removed alone", changes)
+	}
+	if got := rig.pendingReads(); got != 4 {
+		t.Errorf("the broker was read %d times, want 4: as the view started, and once for each dismissal", got)
+	}
+}
+
+// heldNotify is a tracer (storetest.Traced) that, once armed, holds its server's next notification
+// on CredentialsDecidedChannel before it is sent, until the test lets it go or ends, and then runs
+// it on a context already cancelled, so it never goes out, as one that ran out of its bound does
+// not. reached closes once it holds one.
+type heldNotify struct {
+	armed   atomic.Bool
+	reached chan struct{}
+	release chan struct{}
+	ended   <-chan struct{}
+	once    sync.Once
+}
+
+func newHeldNotify(t *testing.T) *heldNotify {
+	held := &heldNotify{reached: make(chan struct{}), release: make(chan struct{}), ended: t.Context().Done()}
+	t.Cleanup(held.let)
+	return held
+}
+
+func (h *heldNotify) let() { h.once.Do(func() { close(h.release) }) }
+
+func (h *heldNotify) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if len(data.Args) == 0 || data.Args[0] != CredentialsDecidedChannel || !h.armed.CompareAndSwap(true, false) {
+		return ctx
+	}
+	close(h.reached)
+	select {
+	case <-h.release:
+	case <-h.ended:
+	}
+	failed, cancel := context.WithCancel(ctx)
+	cancel()
+	return failed
+}
+
+func (*heldNotify) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// A dismissal through this process whose own notification never goes out, while the notification
+// of the other process's dismissal was taken for its echo, reads the list again once its notify has
+// failed: the other process's dismissal reaches the view with the clock standing still, and the
+// view's next frame drops its request.
+func TestADecisionOnTheOtherProcessTakenForAnEchoThatNeverComesReadsTheBroker(t *testing.T) {
+	t.Parallel()
+	held := newHeldNotify(t)
+	first, last := credentialRow("rec-1", "expired", credentialNoon), credentialRow("rec-2", "expired", credentialNoon.Add(-time.Hour))
+	rig := newCredentialViewRig(t, testServerOptions{tracer: held}, first, last)
+	second := secondCredentialProcess(t, rig.database, rig.broker.server.URL)
+	conn := newFakeLiveConn()
+	rig.subscribe(t, conn, aliceCookie, "c")
+	listSnapshot(t, conn, "c")
+	rig.nextRead(t, "the broker read as the view starts")
+
+	rig.setPending(t, last)
+	held.armed.Store(true)
+	dismissed := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		dismissed <- dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/credential-requests/rec-1/dismiss", nil, "alice")
+	}()
+	testwait.Receive(t, "the dismissal's notification, held before it is sent", held.reached)
+	rig.nextRead(t, "the broker read the dismissal asks for")
+	rig.passQuiet(t)
+	if changes := listDelta(t, conn, "c").Items["pending"]; !slices.Equal(changes.Remove, []string{"rec-1"}) || len(changes.Upsert) != 0 {
+		t.Errorf("the delta after the dismissal changes pending by %+v, want rec-1 removed alone", changes)
+	}
+
+	rig.setPending(t)
+	if response := dispatchRequest(t, second, http.MethodPost, "/api/v1/credential-requests/rec-2/dismiss", nil, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("dismiss on the second process: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if heard := testwait.Receive(t, "the other process's notification", rig.heard); heard.login != "alice" || heard.kicked {
+		t.Fatalf("setup: the other process's notification = %+v, want alice's, taken for the held dismissal's echo", heard)
+	}
+	held.let()
+	if response := testwait.Receive(t, "the dismissal's answer, once its notify failed", dismissed); response.Code != http.StatusOK {
+		t.Fatalf("dismiss on this process: status=%d body=%s", response.Code, response.Body.String())
+	}
+	rig.nextRead(t, "the broker read for the other process's dismissal, once the held notify failed, the clock standing still")
+	rig.passQuiet(t)
+	if changes := listDelta(t, conn, "c").Items["pending"]; !slices.Equal(changes.Remove, []string{"rec-2"}) || len(changes.Upsert) != 0 {
+		t.Errorf("the delta after the other process's dismissal changes pending by %+v, want rec-2 removed alone", changes)
+	}
+	if got := rig.pendingReads(); got != 3 {
+		t.Errorf("the broker was read %d times, want 3: as the view started, and once for each dismissal", got)
 	}
 }
 

@@ -203,7 +203,11 @@ func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRe
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(len(args))
 	}
-	statement := `
+	var statement string
+	if read.bound > 0 {
+		statement = inboxBoundedStatement(&args, read, snoozeColumn, snoozeJoin)
+	} else {
+		statement = `
 		with recursive subjects as (
 			select distinct i.key
 			from asks a
@@ -222,9 +226,7 @@ func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRe
 		       or ($2 = 'login' and ` + askedOfPersonExpression + ` = $3))
 		order by ` + refs.IssuePriorityResolved + ` asc nulls last, waiting_on desc,
 		         coalesce(lr.created_at, a.created_at) desc, a.id desc
-	`
-	if read.bound > 0 {
-		statement = inboxBoundedStatement(&args, read, snoozeColumn, snoozeJoin)
+		`
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
@@ -232,21 +234,22 @@ func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRe
 	}
 	defer rows.Close()
 	listing := inboxListing{asks: []inboxAsk{}}
+	// A bounded read's rows end in their key columns, which every row of it scans into listed (keys)
+	// before listing copies it. A row past the bound reads its key columns alone, into past: every
+	// column before them is null (inboxBoundedStatement), which a nil destination skips. past is made
+	// at the first row past the bound and serves every row after it.
+	var listed inboxListedAsk
+	var keys, past []any
+	if read.bound > 0 {
+		keys = []any{&listed.id, &listed.issue, &listed.document, &listed.project}
+	}
 	for place := int64(0); rows.Next(); place++ {
-		// A bounded read's rows end in their key columns, which every row of it scans.
-		var listed inboxListedAsk
-		var keys []any
-		if read.bound > 0 {
-			keys = []any{&listed.id, &listed.issue, &listed.document, &listed.project}
-		}
 		if read.bound > 0 && place >= read.bound {
-			// A row past the bound reads its key columns alone: every column before them is null
-			// (inboxBoundedStatement).
-			past := make([]any, len(rows.FieldDescriptions())-len(keys))
-			for index := range past {
-				past[index] = new(any)
+			if past == nil {
+				past = make([]any, len(rows.FieldDescriptions()))
+				copy(past[len(past)-len(keys):], keys)
 			}
-			if err := rows.Scan(append(past, keys...)...); err != nil {
+			if err := rows.Scan(past...); err != nil {
 				return inboxListing{}, err
 			}
 			listing.listed = append(listing.listed, listed)

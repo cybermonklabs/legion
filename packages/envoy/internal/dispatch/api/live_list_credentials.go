@@ -52,16 +52,18 @@ const CredentialsDecidedChannel = "dispatch_credentials_decided"
 // CredentialDecisions is what a process heard on CredentialsDecidedChannel, kept for its broker
 // readers: cmd/dispatch's shared listener hub hands it each notification's login (Note) and each
 // LISTEN on a new connection (Connected), on the hub's own goroutine, which must not block, and the
-// broker readers take what it holds (take) as it wakes them. A login heard twice before a take is
-// held once, so nothing heard is dropped and neither side waits on the other. A nil one, as a
-// process with no broker and every test that wires no hub has, holds nothing, and a decision then
-// reaches only the process that made it.
+// broker readers take what it holds (take) as it wakes them. It counts the notifications of each
+// login heard before a take, since each is one decision, and the process that made a decision takes
+// its own notification back as one echo (credentialBrokerReader.echoes): nothing heard is dropped,
+// and neither side waits on the other. A nil one, as a process with no broker and every test that
+// wires no hub has, holds nothing, and a decision then reaches only the process that made it.
 type CredentialDecisions struct {
 	// wake holds at most one pending signal: something was noted since the last take.
 	wake chan struct{}
 
-	mu     sync.Mutex
-	logins map[string]struct{}
+	mu sync.Mutex
+	// heard counts the notifications of each login since the last take.
+	heard map[string]int
 	// again is set by a LISTEN on a new connection: a notification sent while the hub had none
 	// reached nobody, so every broker reader reads again.
 	again bool
@@ -69,14 +71,14 @@ type CredentialDecisions struct {
 
 // NewCredentialDecisions is an empty CredentialDecisions.
 func NewCredentialDecisions() *CredentialDecisions {
-	return &CredentialDecisions{wake: make(chan struct{}, 1), logins: map[string]struct{}{}}
+	return &CredentialDecisions{wake: make(chan struct{}, 1), heard: map[string]int{}}
 }
 
-// Note holds login, a notification's payload on CredentialsDecidedChannel, until the broker
+// Note counts login, a notification's payload on CredentialsDecidedChannel, until the broker
 // readers take it. It never blocks.
 func (d *CredentialDecisions) Note(login string) {
 	d.mu.Lock()
-	d.logins[login] = struct{}{}
+	d.heard[login]++
 	d.mu.Unlock()
 	signal(d.wake)
 }
@@ -90,17 +92,16 @@ func (d *CredentialDecisions) Connected() {
 	signal(d.wake)
 }
 
-// take answers every login noted since the last take, and whether a LISTEN came meanwhile, and
-// forgets them.
-func (d *CredentialDecisions) take() (logins []string, again bool) {
+// take answers how many notifications of each login came since the last take, nil when none did,
+// and whether a LISTEN came meanwhile, and forgets them.
+func (d *CredentialDecisions) take() (heard map[string]int, again bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for login := range d.logins {
-		logins = append(logins, login)
+	if len(d.heard) > 0 {
+		heard, d.heard = d.heard, map[string]int{}
 	}
-	clear(d.logins)
 	again, d.again = d.again, false
-	return logins, again
+	return heard, again
 }
 
 // What a credential_requests view's body says of the broker (credentialRequestsLiveBody.Broker).
@@ -184,7 +185,10 @@ type credentialBrokerReader struct {
 
 	views int
 	// echoes counts the decisions this process made for login whose own notification it has not
-	// heard back yet, each of which read already (decided), so hearing one reads nothing more.
+	// heard back yet, each of which read already (decided), so hearing one reads nothing more. A
+	// notification names its login alone, so each one heard while any echo is counted is taken for
+	// one (heard); another process's decision taken so is read once the echo it stood for comes all
+	// the same, or once that echo's notification fails (decided).
 	echoes int
 	// readOnce is set once a read has ended. rows are every row the last read that found an answer
 	// listed, in the view's order, and encoded their JSON, which the next read's rows are compared
@@ -197,7 +201,8 @@ type credentialBrokerReader struct {
 
 // credentialReaderNote is one thing the broker readers did, for a test's observe: "read", one read
 // of the broker's list for login ended (failed when it found no answer) and marked what it moved;
-// "heard", the notification of a decision of login came (kicked when it made a read).
+// "heard", the notifications of one or more decisions of login came, taken together (kicked when
+// they made a read).
 type credentialReaderNote struct {
 	what           string
 	login          string
@@ -401,12 +406,12 @@ func (b *credentialBrokerReaders) takeDecisionsLocked() {
 				return
 			case <-decisions.wake:
 			}
-			logins, again := decisions.take()
+			heard, again := decisions.take()
 			if again {
 				b.connected()
 			}
-			for _, login := range logins {
-				b.heard(login)
+			for login, count := range heard {
+				b.heard(login, count)
 			}
 		}
 	})
@@ -425,20 +430,21 @@ func (b *credentialBrokerReaders) connected() {
 	}
 }
 
-// heard reads login's list again at once, for a decision that went through Dispatch on any process
-// (CredentialsDecidedChannel), unless it is the notification of a decision this process made, which
-// read already (decided).
-func (b *credentialBrokerReaders) heard(login string) {
+// heard reads login's list again at once for count notifications of decisions that went through
+// Dispatch on any process (CredentialsDecidedChannel), unless each is the notification of a
+// decision this process made, which read already (decided): each notification takes back one echo
+// the reader counts, and any left over reads the list once, however many are left.
+func (b *credentialBrokerReaders) heard(login string, count int) {
 	b.mu.Lock()
 	reader := b.readers[login]
 	kicked := false
-	switch {
-	case reader == nil:
-	case reader.echoes > 0:
-		reader.echoes--
-	default:
-		signal(reader.kick)
-		kicked = true
+	if reader != nil {
+		echoes := min(count, reader.echoes)
+		reader.echoes -= echoes
+		if count > echoes {
+			signal(reader.kick)
+			kicked = true
+		}
 	}
 	b.mu.Unlock()
 	b.note(credentialReaderNote{what: "heard", login: login, kicked: kicked})
@@ -472,9 +478,15 @@ func (b *credentialBrokerReaders) decided(ctx context.Context, login string) {
 	if _, err := database.Pool.Exec(notifyCtx, `select pg_notify($1, $2)`, CredentialsDecidedChannel, login); err != nil {
 		slog.Warn("dispatch: could not tell the other processes of a credential decision; their credential_requests views read it at their next period", "error", err)
 		b.mu.Lock()
-		// The echo it counted never comes; a LISTEN since has forgotten every echo already.
-		if hears && reader != nil && b.connection == connection && reader.echoes > 0 {
-			reader.echoes--
+		// The echo it counted never comes; a LISTEN since has forgotten every echo already, and
+		// read again. Where no echo is left to forget, the notification of another process's
+		// decision was taken for this echo meanwhile (heard), so the reader reads that decision now.
+		if hears && reader != nil && b.connection == connection {
+			if reader.echoes > 0 {
+				reader.echoes--
+			} else {
+				signal(reader.kick)
+			}
 		}
 		b.mu.Unlock()
 	}

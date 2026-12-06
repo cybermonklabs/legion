@@ -14,9 +14,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -991,7 +988,9 @@ func takeFrameBytes(t *testing.T, client *socketClient, what string) []byte {
 
 // /metrics counts each list view read by its kind and source, and each frame and its bytes by kind
 // and frame; under the test hooks it counts each read by its reader too, and without them it has no
-// such counter at all.
+// such counter at all. The hub counts a frame once it has queued it, and ends its read after that,
+// so the test scrapes once the read that sent the delta has ended, and holds each count to its
+// whole line.
 func TestTheListViewCountersCountReadsFramesAndBytes(t *testing.T) {
 	t.Parallel()
 	for name, testHooks := range map[string]bool{"with the test hooks": true, "without the test hooks": false} {
@@ -1000,14 +999,23 @@ func TestTheListViewCountersCountReadsFramesAndBytes(t *testing.T) {
 			registry := metrics.New()
 			kind := newTestListKind(rows(testListRow{ID: "a", Title: "a"}))
 			rig := newLiveSocketRig(t, testServerOptions{metrics: registry, testHooks: testHooks, listKinds: map[string]listKind{testListView: kind.kind()}}, nil)
+			ended := make(chan listHubNote, 8)
+			rig.served.listHub.observe = func(note listHubNote) {
+				if note.what == "read end" {
+					offerNote(ended, note)
+				}
+			}
 			client := rig.dial(t, asUser("alice"))
 			client.send(t, liveSubscribe("l", testListLiveView(testListView), ""))
 			snapshot := takeFrameBytes(t, client, "the snapshot")
+			testwait.Receive(t, "the end of the read that sent the snapshot", ended)
 			kind.set(rows(testListRow{ID: "a", Title: "a, retitled"}))
 			markAll(rig.served.listHub, testListView)
 			delta := takeFrameBytes(t, client, "the delta")
+			testwait.Receive(t, "the end of the read that sent the delta", ended)
 
 			scraped := scrape(t, registry)
+			lines := strings.Split(scraped, "\n")
 			for _, want := range []string{
 				listViewReadsMetric + `{kind="test_list",source="database"} 2`,
 				listViewFramesMetric + `{kind="test_list",frame="snapshot"} 1`,
@@ -1015,13 +1023,13 @@ func TestTheListViewCountersCountReadsFramesAndBytes(t *testing.T) {
 				fmt.Sprintf(listViewFrameBytesMetric+`{kind="test_list",frame="snapshot"} %d`, len(snapshot)),
 				fmt.Sprintf(listViewFrameBytesMetric+`{kind="test_list",frame="delta"} %d`, len(delta)),
 			} {
-				if !strings.Contains(scraped, want) {
+				if !slices.Contains(lines, want) {
 					t.Errorf("the metrics hold no line %q:\n%s", want, scraped)
 				}
 			}
 			readerLine := listViewReaderReadsMetric + `{kind="test_list",source="database",reader="person:alice"} 2`
 			switch {
-			case testHooks && !strings.Contains(scraped, readerLine):
+			case testHooks && !slices.Contains(lines, readerLine):
 				t.Errorf("the metrics hold no line %q:\n%s", readerLine, scraped)
 			case !testHooks && strings.Contains(scraped, listViewReaderReadsMetric):
 				t.Errorf("a process without the test hooks counts reads by reader:\n%s", scraped)
@@ -1036,19 +1044,7 @@ func TestTheListViewCountersCountReadsFramesAndBytes(t *testing.T) {
 // sends from then on reaches it.
 func secondListSettingsProcess(t *testing.T, database *store.Store) *server {
 	t.Helper()
-	second := storetest.SecondProcess(t, database)
-	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
-	deps, err := NewDeps(DepsInput{
-		Store: second, Identity: headerIdentity(second), AgentTokens: sharedAgentTokens(t, "agent-token"),
-		ServerURL: testServerURL, Docs: documents, Events: broker, TestHooksEnabled: true, ListenerRosterUncached: true,
-	})
-	if err != nil {
-		t.Fatalf("second process's dependencies: %v", err)
-	}
-	served := register(http.NewServeMux(), t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, listenerRosterUncached: true, store: storetest.SecondProcess(t, database)})
 	if _, err := served.testHooks.awaitOwnLock(testwait.Context(t)); err != nil {
 		t.Fatalf("the second process's test-hook listener did not take its lock: %v", err)
 	}
