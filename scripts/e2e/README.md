@@ -160,6 +160,13 @@ Each item below names a script, then what it proves.
   A session on the released pi-envoy shows the restart notice.
   A switch is stored under the person who sent it
 
+- `dispatch-live-stop.sh`
+
+  Chromium presses Stop on a real Oh My Pi session, then sends another message to the same process.
+  The proof checks the session file, Dispatch's stored receipts, the NATS control subject and the stop log.
+  It compares the base and released plugins, the released CLI and the production dashboard.
+  It runs against a local stack and needs no model provider key.
+
 - `envoy-session-states.sh`
 
   a session is live, unresponsive or gone by its registration record's age alone (INFRA-392), run in a Legion pod against a listener and a NATS of its own and real sessions of both plugin hosts
@@ -372,7 +379,7 @@ Each item below names a script, then what it proves.
   the sign-off and `retro` ask nothing either, and the move into `merging` starts the merger and asks it on its own role topic to merge the base forward, while the implementer's topic takes no merge-forward message and the architect is told once in a `checks-red` notice naming `merging` and the merger;
   once the merger's merge lands it is told to merge the new head once the checks that the repository requires pass, and the reviewer is asked for no new review;
   a required check that settles red on the new head is told to the merger and the architect, not the implementer;
-  GitHub's merge closes the issue, every move the daemon logged for it went from `accepting` to `retro`, `merging` and `done`, no read of the state ever showed it in `implementing`, nor did the daemon write `in_progress`;
+  GitHub's merge moves the issue to `verifying`, and the read of its checks after the merge closes it, since the project runs no production check and the issue has no check to wait for; every move the daemon logged for it went from `accepting` to `retro`, `merging`, `verifying` and `done`, no read of the state ever showed it in `implementing`, nor did the daemon write `in_progress`;
   and the merger's launch names the role prompt parts the daemon composed for a merger, not the driver's own prompt, whose headings are printed beside the messages the daemon sent it
 
 - `conflict-accepting.sh` and `conflict-retro.sh`
@@ -461,18 +468,6 @@ Each item below names a script, then what it proves.
   and a phase worker and a root architect that die with a `task` subagent running, the architect a second time holding a task in its turn, and a worker that dies in its task's turn with an `async` bash job running are each sent a first prompt that names that work and the death, the root architect's catch-up opens with the same sentence, and each claim row's `ended_work` records it.
   `--base-commit <rev>` makes the same run over a `git archive` of that commit, which is the negative control: five of the steps fail there, each at the assertion it names.
   Needs an Oh My Pi (`LEGION_OMP_PATH`), `git` and `jj` 0.38 or later; no cluster, no Claude Code and no tmux, so a Legion pod and a devbox both run it
-
-- `refusal-fallback-omp.sh`
-
-  a Legion worker a provider refused stays off that model for the plugin's cooldown and returns when it ends, measured on four real panes of the pinned Oh My Pi:
-  two panes get content-filter refusals, before and after streamed text, and two get HTTP 429 with `retry-after: 60`, one retried by the transport and one with `x-should-retry: false`;
-  each pane's first request goes to the refused model and the next to the chain's next one;
-  the arming the pane recorded carries the cause and the due time that fallback calls for;
-  no request at all reaches the refused model between the fifth minute and the cooldown's end at the tenth, which is the window a restore of Oh My Pi's own would show in;
-  the first request after the cooldown goes to that model again;
-  the retried 429 ends as a timeout after ten minutes, and its return waits on the host's five-minute suppression;
-  the final 429 returns after its sixty-second suppression, with requests ten seconds apart so an early return is observable.
-  Needs an Oh My Pi (`LEGION_OMP_PATH`), `go` for its NATS server, `bun` with the checkout's dependencies and twenty-one minutes of driving time; no cluster, no PostgreSQL and no tmux, so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run it.
 
 - `live-rig-smoke.sh`
 
@@ -629,10 +624,10 @@ Each item below names a script, then what it proves.
 - `owner-steps.sh`
 
   the plan the owner of an issue gives picks which of today's steps run and in which order, driven against the real Dispatch server this checkout builds, on a database of its own, and the whole daemon booted with `dispatch_url` at it, over a PostgreSQL the caller names and a `nats-server` of the run's own, with five issues of one project:
-  the owner writes `plan.md` with one task `a` whose steps are `implementer reviewer` through the real `dispatch artifact` command and gives it with `register_plan` before the gate opens, and the issue walks implementing, reviewing, retro and merging to done with no planner and no tester launched;
+  the owner writes `plan.md` with one task `a` whose steps are `implementer reviewer` through the real `dispatch artifact` command and gives it with `register_plan` before the gate opens, and the issue walks implementing, reviewing, retro and merging with no planner and no tester launched, and GitHub's merge takes it to `verifying`, where its close waits for its checks, or on through it to `done` once they pass;
   `dispatch steps --issue <KEY>`, run as a person, prints task `a`'s two steps, then the retro and the merge;
   an issue given no plan walks the project's default steps and holds their rows;
-  an issue given `implementer reviewer tester` launches its steps in that order and walks them to done;
+  an issue given `implementer reviewer tester` launches its steps in that order and walks them to its merge;
   its controls delete an issue's plan rows, during its planner's work and before its gate opens, give a plan with a role nobody defines, which is refused `409 PLAN_REFUSED`, and give the plan `tester implementer`, which is refused `409 PLAN_REFUSED` too.
   No GitHub, no cluster
 
@@ -728,7 +723,7 @@ Each item below names a script, then what it proves.
 [`.github/workflows/e2e.yaml`](../../.github/workflows/e2e.yaml) runs one proof per job on `ubuntu-24.04`, against a Postgres service.
 Every script the `hosted` list of `.github/e2e-scripts.json` names runs there, and the `daemon-go` job of `ci.yaml` also runs `stage1-skeleton.sh`.
 A proof whose row sets `omp` gets the Oh My Pi `.omp-pin` names, installed by `.github/actions/install-omp` and named to the script as `LEGION_OMP_PATH`:
-`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh`, `refusal-fallback-omp.sh` and `live-rig-smoke.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
+`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh` and `live-rig-smoke.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
 None of them needs a secret, and none there may:
 No API key goes into this repository, and a smoke test which calls a model runs in the deployment repository on workload identity federation.
 The workflow refuses every other script by name with that row's `needs` text.
@@ -803,8 +798,6 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR`
 
 - `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`
-
-- `REFUSAL_FALLBACK_EVIDENCE_DIR`
 
 - `REGISTER_GATE_BASIS_EVIDENCE_DIR`
 
@@ -1114,6 +1107,69 @@ and its Legion role (`LEGION_*`), all but the run's own `LEGION_E2E_*` inputs an
 Everything else stays, `HOME`, `PATH`, `TMPDIR` and the broker's own `AGENT_SECRETS_*` among it, and the run's notes name each variable it dropped, never a value.
 With `LEGION_ROLE` unset, as in an operator's own session, it drops nothing.
 The `EXIT` trap stops every process and container, `legion-testpg`'s cluster with `legion-testpg stop` and the `go run` of nats-server with its tree before the sweep of the run's processes, copies every Oh My Pi session and Claude Code transcript into the evidence directory's `transcripts/`, closes any pull request of the run's project, and deletes the issue's branch on the smoke repository.
+
+## dispatch-live-stop.sh
+
+This proof stops a running turn from Dispatch's live view.
+It runs on Linux with Go, Bun, Git history, `jq`, `curl`, `psql`, `tar` and Python 3.
+Set `LEGION_TEST_PG_DSN` to a loopback PostgreSQL server with pgvector in its template database.
+The script creates and drops only its own database.
+It builds the checkout and the comparison commits under `TMPDIR` and starts an Envoy listener, NATS and two Dispatch processes on loopback.
+They share the database and bus.
+Each Dispatch process serves a different dashboard.
+The only model endpoint is a local stand-in.
+It answers text, calls `sleep 60`, or streams for 60 seconds.
+The queue check holds a streaming reply.
+Oh My Pi can move a sleeping bash tool to the background and run the next Send before Stop.
+
+Read `.commit` from production Dispatch's `/healthz` into `production_commit`.
+
+```sh
+LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-stop.sh
+```
+
+- `LIVE_STOP_OLD_WEB_COMMIT` is required and must name that commit in local Git history.
+
+- `LIVE_STOP_BASE_COMMIT` defaults to `git merge-base HEAD origin/main`.
+  The script packs the base commit's pi-envoy as the negative control.
+
+- `LIVE_STOP_RELEASED_PI_ENVOY` defaults to `21.71.0`.
+  The script prints the release tag and commit.
+  An override needs its local Git tag.
+
+- `LIVE_STOP_CHROMIUM` defaults to `/usr/local/bin/chromium`.
+  `LEGION_TEST_OMP` defaults to `/opt/omp/bin/omp`.
+
+- `LEGION_E2E_NATS_BIN` can name a local `nats-server`.
+  If unset, the script builds v2.15.1 inside the run's directory.
+
+- `LIVE_STOP_ONLY` takes comma-separated check names.
+  The selected checks run in the order below.
+  A check can prepare its own stopped turn or withdrawal when the earlier check did not run.
+
+- `LIVE_STOP_BUILD_CACHE` can name a directory you created under `TMPDIR`.
+  The script reuses Go and Bun build inputs there and leaves that directory for you to remove.
+
+| Check | What it verifies |
+| --- | --- |
+| `stop-running-turn` | The browser click ends the active bash turn, with at most 2 seconds between the click and the saved abort, and the page says the turn stopped. |
+| `next-message-same-session` | The same Oh My Pi process and session answer the next Send. |
+| `queued-send-runs-after-stop` | Oh My Pi holds the next Send in its steering queue during the first reply, then records the abort, publishes an idle frame and a new turn id, and runs the queued Send with Stop available again. |
+| `base-plugin-negative-control` | The base plugin finishes its bash turn while the page offers no Stop and says the session does not report its turns. |
+| `nothing-to-stop-when-idle` | Stop answers `nothing_to_stop` and changes no session entry. |
+| `ended-turn-stops-nothing` | Stop names a past turn, and the current turn finishes on its own. |
+| `press-as-turn-ends` | When the session ends its turn without publishing a frame, the stale Stop press reports that there was nothing to stop. |
+| `cannot-stop-sessions` | Neither session shows Stop: one gives its reason, and the silent session shows that it is not answering. |
+| `codex-session` | The rig reports whether Codex is installed and why it starts none; the live-view browser matrix covers the corresponding page states. |
+| `who-may-stop` | Unauthenticated, shared bearer and malformed-session requests publish no interrupt, while a trusted-header person and a personal token with `person` scope each stop a turn. |
+| `withdrawn-not-run` | Both people see the same two withdrawal marks, including after reload; HTTP omits `withdrawn_at` on the other session's attempt, the released CLI reads the body, and Send again stores one new message. |
+| `released-pi-envoy-ignores-interrupt` | Stop times out in five seconds, the turn finishes, and the released plugin answers a later replay. |
+| `old-page-ignores-turn-frame` | The older page receives a withdrawal event and shows its normal update banner, with the same conversation and without Stop or withdrawal marks. |
+| `stop-log-line` | Dispatch logs each admitted Stop once, with caller, plugin, outcome, elapsed time and withdrawal counts. |
+
+The script prints the evidence directory under `TMPDIR`.
+It contains the transcript, Playwright traces, screenshots, the session files and service logs.
+The transcript records the Stop click and its time to the saved abort, the unchanged session id and PID, withdrawn receipt ids and the refused calls that published nothing.
 
 ## dispatch-session-settings.sh
 
@@ -1450,8 +1506,8 @@ Each item below names an observation, then what it judges; an item that names no
 
 - `second-owner <O child> <pod> [role]`
 
-  `.issues[<child>].pullRequest.repo` is O and its phase is `done` (the phase a merge closes an issue into);
-  `gh api repos/<O>/pulls/<n> --jq .merged` is `true` (the daemon's `done` alone is never merge proof); the pod's `legion.dev/issue` label matches the issue.
+  `.issues[<child>].pullRequest.repo` is O and its phase is `verifying` or `done` (where a merged issue waits for its checks, and then stands once they pass);
+  `gh api repos/<O>/pulls/<n> --jq .merged` is `true` (the daemon's phase alone is never merge proof); the pod's `legion.dev/issue` label matches the issue.
   The credential evidence is `lib/as-role.py`'s, streamed over `kubectl exec -i` into the pod's `roles` container and from there into the named role's own namespaces (the role's `legion launcher role-init`'s user, mount, PID and IPC namespaces, then its worker-shim's user namespace;
   `[role]` defaults to `implementer`), where it runs as `python3 -I -` (`-I`:
   no working directory and no user site on `sys.path`, since both are agent-writable).
@@ -2291,7 +2347,7 @@ Each item below names a case and how it is driven, then what must hold for it to
 - `values-kept` — one issue with three `before_merge` checks, and five steps.
   Step 1 records a result for the first check with `--run "go test ./internal/workflow/ -run 'AppendOnly|Line|StartWrittenOverAnOwedRow' -count=1"`, with `--observed-file -` fed the two lines `--- PASS: TestAppendOnly (0.00s)` and `ok`, and with `--negative-control "-run 'A|B' with the guard taken out: 2 tests fail"`.
   Step 2 records a result for the second check with `--observed='--- PASS: TestLine (0.00s)'`, and with `--negative-control-file` naming a file that holds the one character `-` and no line feed.
-  Step 3 records a result for the third check with `--observed-file -` fed the one character `-` and no line feed.
+  Step 3 records a result for the third check with `--observed-file -` fed the one character `-` and no line feed, and with `--negative-control` set to the control step 1 sends, because the server refuses a `before_merge` pass that states none.
   Step 4 gives the third check `--observed '--- PASS: TestLine (0.00s)'`, the value as a word of its own.
   Step 5 reads `GET /api/v1/issues/{key}/results`
 
@@ -2516,11 +2572,11 @@ A retro's task is read for its prose: the clause that the issue is closed, that 
 | `child-closed` (2, A1) | T's architect's own write of `done` on C, whose implementer is live | the same: one task to C's implementer, the clauses, naming T's architect's role topic and not that of C's own architect, which step 1 registered; a backward move of C with that agent's grant refused `BACKWARD_REFUSED` while the retro runs, the retro completes, C stays `done` |
 | `person-closed` (3) | a person's `done` on a second started child (C2) | one task to its retro agent, its retro row started and not ended; the retro is left unreported until `member-open-at-root-close` |
 | `backlog-then-closed` (4) | a third child run into `implementing`, so its implementer has launched and holds a session, a person's move to `backlog`, then a person's `done` | no task, launch or retro row while it sits in `backlog`, its implementer suspended by the daemon with its session file kept; after the `done`, one task to that implementer, launched by a `Resume` of the kept session file; the retro completes |
-| `retro-had` (5) | a fourth child run through its plan, its retro completing, and then closed by its merge (GitHub's merge of its pull request) | one retro row, `passed`, and over `liveSettle` no task, launch or other row after the close |
+| `retro-had` (5) | a fourth child run through its plan, its retro completing, and then merged (GitHub's merge of its pull request) and closed on its checks | one retro row, `passed`, and over `liveSettle` no task, launch or other row after the close |
 | `never-started` (6) | a fifth child, held at `admitted` by a `blocked_by` link to an open issue, closed by a person | no task, launch or row |
 | `parent-closed` (7) | a test parent P on the default steps, held at `admitted` by a `blocked_by` link to an open issue of the test while its child PC's first phase starts (a person's `todo` of PC under P); a person's `done` on P while PC runs | one task, to P's implementer, which the fake runtime recorded as a `Spawn`; the retro completes |
 | `closed-in-retro` (8) | a sixth child run to its retro, and a person's `done` while that turn runs: the retro's completion is sent, with the grant its agent bought before the close, and its answer recorded first, whatever its code | answered 200 with the rating; from the close to that answer the runtime was asked for no suspend, release, resume or spawn of the claim and its session is the one it had; no second retro task; the row ends `passed` with the rating |
-| `merged-early` (9) | a seventh child run to `accepting`, its pull request merged there (GitHub's merge event), then T's architect's sign-off | its retro task, while the issue is open, names T's architect as where an unmet requirement goes and says one another open child carries is pending, and does not say the issue is closed; the retro completes; the merge closes the child at `merging`, and no retro task follows |
+| `merged-early` (9) | a seventh child run to `accepting`, its pull request merged there (GitHub's merge event), then T's architect's sign-off | its retro task, while the issue is open, names T's architect as where an unmet requirement goes and says one another open child carries is pending, and does not say the issue is closed; the retro completes; the child, merged before `merging`, closes on its checks once it reaches `merging`, and no retro task follows |
 | `sent-back-then-closed` (17) | another child run to its retro, whose implementer moves the work back to `implementing` (`request_backward_move`), then a person's `done` | the retro's row ends `failed` with no rating; after the close no task, launch or row |
 | `retro-task-held-at-close` (18) | another child run to `accepting`, its implementer then in a turn of its own (the driver's agent reports it streaming), T's architect's sign-off, so the retro's task is queued on that claim behind the turn and no turn has taken it, then a person's `done`, then the end of the agent's own turn | the claim holds the retro phase's task unconfirmed when the close comes; after the turn ends that task reaches the agent, its completion with a rating is answered 200 and the row ends `passed` with the rating; no other retro task comes |
 | `todo-ends-retro` (14) | another child closed (one task, its row started), the retro left open, the child set back to `todo` under T blocked by an open issue (so it stands at `admitted`), then closed again | the row ends `stopped` with no rating; after the second close no task, launch or row |
@@ -2681,7 +2737,7 @@ So the order of the moves is read from the daemon's own `workflow: phase changed
 | `step2-sign-off-and-retro-ask-nothing-and-merging-asks-the-merger` | the architect's `POST /legion/v1/signoff` from a turn of its own; the implementer's registration, readiness and retro task; session `ses_merger` named as the holder of the merger's role on the Envoy stand-in while the merger has no claim, the case the first-launch wait of `deliverHeld` guards; the implementer's completion of `retro` at `head-accepted`, rating the plan; the merger's registration and readiness once it is launched | the issue in `retro`, where the daemon asked no merge forward, the record holds none, the architect took no notice and the implementer's topic took nothing; then the issue in `merging`, `workflow: merge forward asked` naming `merging` and `merge-next`, the merger launched, exactly one message on the merger's role topic, published only once the merger's launch registered its session, the ask `record.MergeForwardMessage` writes to the merger, printed in full, and one `checks-red` notice on the architect's naming `merging` and the merger; the merger's merging task; over three seconds nothing more on any topic, and no merge-forward message logged to the implementer |
 | `step3-the-mergers-push-lands-and-asks-no-review` | the merger's push of `head-merged`, its merge of the base, as `legion-implementer[bot]`, and GitHub's synchronize, GitHub answering it mergeable | the landing on the merger's role topic, naming both heads and telling it to merge the new head once the checks that the repository requires pass, with no new review; the record's merge forward asked of the merger, landed at `head-merged`; over three seconds nothing on the merger's connection; the issue still in `merging` |
 | `step4-a-red-check-in-merging-reaches-the-merger-and-not-the-implementer` | CI's settlement of `head-merged` with `ci` failed, while the implementer's claim is `idle`, so a message to it would be published | the settled checks on the merger's role topic and on the architect's; over three seconds nothing on the implementer's or any other topic, and no role message logged to the implementer; the issue still in `merging` |
-| `step5-githubs-merge-closes-the-issue-which-never-entered-implementing` | GitHub's merge of the pull request at `head-merged` | the issue `done`; the moves the daemon logged for it (`workflow: phase changed`), exactly `accepting` to `retro`, `retro` to `merging` and `merging` to `done`; every read of the state over the whole run showed `accepting` first and `done` last, each phase in that order, and never `implementing`; the statuses the daemon wrote to Dispatch, none of them `in_progress`; the merge-forward messages the daemon logged, to the merger and none to the implementer or the reviewer |
+| `step5-githubs-merge-moves-the-issue-to-verifying-and-its-checks-close-it-which-never-entered-implementing` | GitHub's merge of the pull request at `head-merged` | the issue `done` once the read of its checks after the merge closes it (the project runs no production check and the issue has no check to wait for); the moves the daemon logged for it (`workflow: phase changed`), exactly `accepting` to `retro`, `retro` to `merging`, `merging` to `verifying` and `verifying` to `done`; every read of the state over the whole run showed `accepting` first and `done` last, each phase in that order, and never `implementing`; the statuses the daemon wrote to Dispatch, none of them `in_progress`; the merge-forward messages the daemon logged, to the merger and none to the implementer or the reviewer |
 | `step6-the-mergers-prompt-as-its-launch-carries-it` | nothing: the role prompt parts the merger's launch names, which the daemon composed at boot | exactly the parts the composer gives a merger, in its order, below the state directory's `prompts/`: `shared/mechanics/headless.md`, `shared/merger.md`, `go/merger.md` and `go/worker-common.md`, each read and none empty, so not the driver's own prompt file `prompts/<token>.md`, which a launch names alone once a seed writes one (`specs.rolePromptPaths`) and which a failure names; and each part's Markdown headings, the lines outside a fenced block that start with `#`, printed beside the messages steps 2 to 4 printed |
 
 What the proof stands in for lies outside the change:
@@ -3160,61 +3216,6 @@ The configuration, the store and its migrations, the HTTP API, the claim supervi
 `BUSY_RELAUNCH_DELIVERY_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, each pane's output and the driver's output, and with `--base-commit` the base run's and the negative control's own transcript;
 the run's work directory, the driver binary among it, is under `TMPDIR` too.
 
-## refusal-fallback-omp.sh
-
-```sh
-LEGION_OMP_PATH=/opt/omp/bin/omp bash scripts/e2e/refusal-fallback-omp.sh     # → "refusal fallback e2e: PASS in <n>s", exit 0
-```
-
-A content-filter refusal must move the same session to the next model until the plugin's cooldown ends, so this proof measures both switches in a long turn.
-A rate limit instead waits only for the host's suppression.
-Its four panes run together for twenty-one minutes, outside the plugin's unit-test suite.
-The retried-429 pane needs the transport's ten-minute first-event budget, the host's five-minute suppression and the request after the return within that span.
-It runs on any Linux host with `bash`, `bun` (after `bun install` at the checkout's root) and `go`, which builds the one server it starts — no PostgreSQL, no Docker, no kube context and no tmux, so a Legion pod, a devbox and a runner holding the pinned binary all run it.
-`LEGION_OMP_PATH` is required and names the Oh My Pi every pane runs, an absolute executable, as for [`provider-error-retry.sh`](#provider-error-retrysh), and the script prints which build it ran.
-It reaches no network:
-each pane's model gateway, the stand-in daemon and the stand-in Envoy listener are loopback servers of the driver's, and the NATS server the Envoy extension connects to is one the run builds and starts itself (`packages/envoy/internal/testnats/cmd/natsd`, on a port the kernel picks, logged to the evidence directory), since a session a listener can give no consumer receives nothing and its claim boot ends it.
-A pane that does not settle is bounded by the driving span and two allowances of 150 seconds for its last return and shutdown.
-The inventory allows thirty minutes, including setup, so the proof can report those failures itself.
-
-| check | what it holds |
-| :--- | :--- |
-| `prerequisites` | `bun` on PATH, the driver and the two packages' `node_modules`, and the Oh My Pi `LEGION_OMP_PATH` names, whose version is printed with the run's cooldown and drive times |
-| `nats` | the JetStream server the run builds and starts (`packages/envoy/internal/testnats/cmd/natsd`), whose URL the driver is given as `REFUSAL_FALLBACK_NATS_URL` |
-| `runs` | the driver (`packages/pi-legion/scripts/refusal-fallback-pane.ts`, run with `bun`), which prints one section per expectation of its own |
-
-Four Legion panes run together, each the root architect of its own issue, each one real `omp --mode rpc` child with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` loaded and its own OpenAI-shaped stand-in.
-The profile walks from `standin/strong-model` to `standin/weak-model`, with `retry.fallbackRevertPolicy: never` and `retry.rateLimitWalksChain: true`.
-The stand-in answers each request with a `bash sleep`, which keeps the turn running and makes the next request another reading of the model.
-The final-429 pane sleeps ten seconds; the other panes keep their 58-second sleeps even when the driving span grows.
-The panes differ in the answer that refuses:
-
-- `filtered-clean`: `finish_reason: content_filter` with no content, which Oh My Pi may replay, so the host walks its own chain and the plugin arms the return from the host's own reason;
-
-- `filtered-after-text`: the same after streamed text, which is replay-unsafe, so the host leaves the session where it is and the plugin walks the chain itself;
-
-- `rate-limited`: HTTP 429 with `retry-after: 60`, retried inside the transport until its first-event budget ends.
-  The host then sees a timeout with no retry-after, walks the chain and suppresses the model for its five-minute floor.
-  The plugin returns within one request's cadence after that suppression, before the ten-minute plugin cooldown would end.
-
-- `rate-limited-final`: the same 429 with `x-should-retry: false`, which the transport surfaces.
-  The host walks the chain and suppresses the model for sixty seconds.
-  This pane requests every ten seconds, so a plugin that ignores suppression produces a request before it ends.
-
-What the run holds each pane to:
-the first request goes to the refused model and the next to the chain's next one (`<pane>-walks-the-chain`);
-the arming the pane recorded in its own transcript has the cause and the due time that fallback calls for (`<pane>-arms-the-return`);
-no request at all goes to the refused model between the fifth minute and the end of the ten-minute cooldown (`<pane>-quiet-between-five-and-ten`), which is the window a restore of Oh My Pi's own would show in, since five minutes is its own floor for a suppression it cannot time;
-the first request after the cooldown goes to that model again (`<pane>-comes-back-after-ten`);
-and each rate-limited pane returns after its host suppression, with the transcript's `model_change` timestamp within one request's cadence after that suppression (`<pane>-comes-back-on-the-suppression`).
-The first request on the strong model must also precede the plugin cooldown's end.
-The transcript is needed because the host chooses a request's model before the plugin's context hook switches it: a request alone reads the switch one request late.
-Unlike a stage proof, a failed expectation does not stop the driver:
-every measurement is reported and any failed expectation makes the run exit non-zero.
-`REFUSAL_FALLBACK_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) holds the transcript, `logs/nats.log` of the JetStream server the run starts, and a copy of every pane's Oh My Pi transcript;
-each pane's scratch root is under `TMPDIR` too, since a pod's own disk is small and its `TMPDIR` names the issue's volume.
-The run's own scratch directory, which holds the natsd it built and that server's JetStream store, is removed at the end with the server, however the run ended; the evidence directory is never touched.
-
 ## live-rig-smoke.sh
 
 ```sh
@@ -3686,7 +3687,7 @@ and every check that nothing arrives watches a window, from the act it is about 
 | `a1-one-request-opens-both-rows` | a root in `admitted` with a Verification document: its architect's one approval request with `include_verification`, `register_gate` of `criteria` and then of `spec`, the person's one approval of the spec, then version 2 of the Verification document | the ask names both documents at version 1; `GET /legion/v1/state`'s `gatedSteps` both registered and `waiting`, then both `approved`, with the root released into `planning`; then `criteria` waiting at version 2 with version 1 approved, `spec` still approved |
 | `a3-a-checks-change-reaches-accepting-and-implementing` | a root in `accepting` and a root in `implementing`, each registering both documents, the second's spec holding an open decision block: the person's answer to that block, which Dispatch writes as version 2 and approves by carrying the approval before it; in that window version 2 of the first root's Verification document, changing its check, approved; then the same of the second root's | the second root's `spec` row open at version 2; the root architect, which holds the first root in `accepting`, sent a task naming the changed check and versions 1 and 2, at the entry the start path gave it, the root still `accepting` three seconds on; the second root's implementer and architect sent nothing in that window; then that implementer sent a task naming its changed check and versions 1 and 2, and no spec section |
 | `a5-the-tester-passes-and-the-reviewer-is-told` | a root in `testing` with no child, registering both documents: the root tester's own turn; version 2 of the root's Verification document, approved; in that turn, the tester's `test` handoff written on Dispatch's handoff route and its completion with a pass; then the turn's end; then a second tree, a root at `admitted` with a child in `testing`, registering both documents, version 2 of that root's Verification document, approved, and the child's tester's handoff and pass (a root in `testing` with an open child would wait in `awaiting_children`, dispatch://INFRA-3320 R9) | the news queued behind the turn; the completion 200 and the root in `reviewing`; the reviewer the pass launches, brought to ready, sent a start task naming the changed check and versions 1 and 2; the tester, whose phase ended before its task could go, sent nothing in that window; the second tree's gate open at version 1; the child in `reviewing`, and its reviewer's start task naming no check and no change, the version having changed nothing the child holds |
-| `a6-a-merged-root-is-told-nothing` | a root in `merging` with its child in `reviewing`, registering its spec alone: GitHub's close of the root's pull request as merged, a `notifications.github.…pr.<n>` envelope as Envoy relays the webhook; then version 2 of the spec, approved; then the merger's `request_backward_move` to `implementing` | the merge recorded and the root still in `merging`, its close waiting for the child; the child's reviewer sent a task naming `"Design"` and versions 1 and 2; the merger sent nothing in that window; the move refused `BACKWARD_REFUSED` naming the merge, the root still `merging` |
+| `a6-a-merged-root-is-told-nothing` | a root in `merging` with its child in `reviewing`, registering its spec alone: GitHub's close of the root's pull request as merged, a `notifications.github.…pr.<n>` envelope as Envoy relays the webhook; then version 2 of the spec, approved; then the merger's `request_backward_move` to `implementing` | the merge recorded and the root in `verifying`, its close waiting for the child; the child's reviewer sent a task naming `"Design"` and versions 1 and 2; the merger sent nothing in that window; the move refused `BACKWARD_REFUSED`, since no role runs `verifying` and a merged change never moves back, the root still `verifying` |
 | `a7-the-merger-waits-then-reads-the-opening` | two roots in `retro` registering both documents: version 2 of the first one's Verification document, which closes its gate; both implementers' completions of retro; then the person's approval of version 2 | both in `merging`; the second's merger launched, and in that window the first's merger not launched; after the approval the first's merger launched, brought to ready and sent a start task holding its own text, a blank line, and then `The design gate of <root> opened`, naming the changed check and versions 1 and 2 |
 | `r6-only-the-root-is-told-of-its-checks` | a root in `retro` with a child in `implementing` and a child in `testing`, registering both documents (a root in `implementing` with an open child would wait in `awaiting_children`): version 2 of the root's Verification document, approved | the root's implementer sent a task naming the changed check and versions 1 and 2, and the root's architect a summary naming the same, each at the entry the start path gave it; neither child's worker sent any task in that window |
 | `off-the-daemon-sends-nothing` | the second daemon, under `gates.design: off`, with a project of its own and `acme/gadgets` on each tree's root: two trees' architects register their specs, the first tree's root in `retro` with a child in `reviewing`; version 2 of the first tree's spec, approved; the second tree's tester writes its `test` handoff and passes | each gate approved at version 1 at its registration, with no person asked; the approval's `artifact.approved` event in the daemon's `processed_events`; the reviewer the pass launches sent its task; the first tree's architect, implementer and child reviewer sent nothing in that window |
@@ -3928,7 +3929,7 @@ The reader is the real `dispatch` CLI (`bun packages/envoy-client/bin/dispatch.t
 | step | driven by | read back as |
 | :--- | :--- | :--- |
 | `walk-to-the-second-review-with-dispatch-up` | planning, implementing and testing, each completing with its handoff record; a person's review requesting changes on the pull request's head; implementing and testing again | the issue in `implementing` after the review, then in `reviewing` again; each of those completions reads its handoff record from Dispatch, which is why Dispatch is up for them (with it stopped, the completion is refused `502 DISPATCH_READ_FAILED`) |
-| `a-phase-moves-while-dispatch-is-down` | the Dispatch process stopped (SIGINT); the second review approving; the architect's sign-off; the retro's completion; Dispatch started again on the same database and port; GitHub's merge | control while Dispatch is stopped: `dispatch steps` exits non-zero with `Dispatch at <url> is unreachable`, and the daemon's outbox holds the issue's `step_record` rows unfinished; within the outbox's longest backoff and one lease (94 s) after Dispatch's start, `dispatch steps` prints the review's second run, the acceptance and the retro, each ended `passed`; then the merge walks the issue to `done`, and within the same bound after the merge `dispatch steps` prints the merge ended `passed` |
+| `a-phase-moves-while-dispatch-is-down` | the Dispatch process stopped (SIGINT); the second review approving; the architect's sign-off; the retro's completion; Dispatch started again on the same database and port; GitHub's merge | control while Dispatch is stopped: `dispatch steps` exits non-zero with `Dispatch at <url> is unreachable`, and the daemon's outbox holds the issue's `step_record` rows unfinished; within the outbox's longest backoff and one lease (94 s) after Dispatch's start, `dispatch steps` prints the review's second run, the acceptance and the retro, each ended `passed`; then the merge walks the issue to `verifying`, where its close waits for the read of its checks from Dispatch, and that read closes it, `done`, since the project runs no production check and the issue has no check to wait for; within the same bound after the merge `dispatch steps` prints the merge ended `passed` |
 | `walk-to-done-with-one-failed-review` | `dispatch steps --issue <KEY>` as the person | the header `<KEY>: 10 steps in 1 tasks`, the line of the plan's one task (`task default needs []: 1 planner passed, …`), which the parse passes over as no run, and exactly ten lines of runs: step 1; steps 2 and 3 attempts 1 and 2; step 4 attempt 1 `failed` and attempt 2 `passed`; step 5; the retro; the merge; each of task `default` with its role and type, an agent, a start, an end and its result, and each of kind `step` with the model `stand-in/model`; control: the failed review's record deleted from Dispatch's database (its `workflow_nodes` row and every `workflow_tuples` row naming it), the same parse of the same command reports `4 step reviewer review attempt 1 … failed` missing |
 | `a-write-that-names-another-session-is-refused` | a step write to a new id with the agent's bearer and the actor `ses_step_agent`; then the same body with the daemon's own credential (the token its `dispatch_token_file` holds) and the actor `legion-daemon:<PROJECT>` | `403 STEP_WRITER` and no record of that id; control: `200` and the record read back; what the check holds, and no more: a write that names another session is refused, while a credential that proves no session can still name the daemon's session, as it can for the daemon's status writes |
 
@@ -4272,10 +4273,10 @@ The owner writes with the real `dispatch` CLI under bun in the architect's sessi
 | :--- | :--- | :--- | :--- |
 | `plan-written` | the owner's session writes `plan.md` on the first issue with one block `:::plan_task{#a steps="implementer reviewer"}` through `dispatch artifact` | the daemon's own client reads version 1 with one `plan_task` block `a` whose `steps` is `implementer reviewer` | Dispatch drops the `steps` attribute of a block, or keeps no blocks for a version |
 | `plan-registered` | `POST /legion/v1/plans/register` with the architect's grant and version 1, while the issue stands at admitted | `200` with the plan at version 1 and one task `a` naming `implementer` and `reviewer` | the route refuses an owner's plan this release carries out, or reads another version |
-| `walk-implementer-reviewer` | the spec approved and registered; the walk of the plan: the implementer's completion, a person's approving review, the retro, GitHub's merge | the issue stands in implementing, reviewing, retro, merging and done in turn, and no planner and no tester was ever launched | the walk runs today's line, or a step the plan does not name |
+| `walk-implementer-reviewer` | the spec approved and registered; the walk of the plan: the implementer's completion, a person's approving review, the retro, GitHub's merge | the issue stands in implementing, reviewing, retro and merging in turn, then leaves merging for `verifying`, where its close waits for its checks, or for `done` once they pass, and no planner and no tester was ever launched | the walk runs today's line, or a step the plan does not name |
 | `steps-read` | `dispatch steps --issue <KEY>` as the person | the header `<KEY>: 4 steps in 1 tasks`, task `a`'s step 1 implementer and step 2 reviewer, then the retro and the merge, each ended `passed` with an agent | a step record names the task `default` or the place of today's line |
-| `walk-default-steps` | the second issue, given no plan, walked from planning to done, the architect signing off its acceptance | the eight phases in turn; `issue_plans` version 0 of the source `default`, `plan_tasks` task `default` ending `done`, `plan_steps` at places 1 to 5, one start of each step in `step_starts`, and the seven records of task `default` in `dispatch steps` | an issue with no plan gets no rows of the default steps, or its walk drops one |
-| `control-default-rows-deleted` | the third issue, given no plan, with its rows deleted from `plan_steps`, `plan_tasks` and `issue_plans` while its planner works; it walks today's line to done | the check of `walk-default-steps`' rows fails on it, saying its `issue_plans` rows are `[]` | that check passes whatever the store holds |
+| `walk-default-steps` | the second issue, given no plan, walked from planning to its merge, the architect signing off its acceptance | the seven phases from planning to merging in turn, then `verifying` or `done`; `issue_plans` version 0 of the source `default`, `plan_tasks` task `default` ending `done`, `plan_steps` at places 1 to 5, one start of each step in `step_starts`, and the seven records of task `default` in `dispatch steps` | an issue with no plan gets no rows of the default steps, or its walk drops one |
+| `control-default-rows-deleted` | the third issue, given no plan, with its rows deleted from `plan_steps`, `plan_tasks` and `issue_plans` while its planner works; it walks today's line to its merge | the check of `walk-default-steps`' rows fails on it, saying its `issue_plans` rows are `[]` | that check passes whatever the store holds |
 | `control-refused` | `register_plan` of a plan whose task `a` names `implementer checker` | `409 PLAN_REFUSED` with the reason `step 2 of task a names the role checker, which neither the deployment nor the plan defines.`, and no plan rows | the route takes a role nobody defines |
 | `control-no-plan-rows` | the fourth issue given the plan `implementer reviewer`, with its rows deleted before its spec is registered | it starts a planner, and the check of `walk-implementer-reviewer` fails on it, naming planning as its first step | that check passes on an issue that walks today's line |
 | `control-tester-first` | `register_plan` of the fifth issue's plan whose task `a` names `tester implementer`, while it stands at admitted | `409 PLAN_REFUSED` with the one reason `step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet.`, and no plan rows | the route takes a step that reads a pull request no step before it opens |
@@ -5444,7 +5445,7 @@ a file it can open takes both, which still reach the reader, and a file whose di
 A proof's last line, and the mark it rests on: the one rule for every script here whose `EXIT` trap prints PASS.
 Sourced by each of them, never run.
 Every other `EXIT` trap here that prints a verdict prints FAIL only, from a mark of its own, and its script does not source the lib.
-[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) and [`lib/two-builds.sh`](#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `refusal-fallback-omp.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and `hook-prompt-two-builds.sh` source it themselves.
+[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) and [`lib/two-builds.sh`](#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and `hook-prompt-two-builds.sh` source it themselves.
 
 ```sh
 . "$root/scripts/e2e/lib/run-verdict.sh"     # sourced, never run
@@ -5469,8 +5470,8 @@ A run a signal ends never reaches that statement, so the mark alone keeps it fro
 The lib sets no signal trap, and a script needs none for this rule.
 bash runs a trapped signal's handler only once the foreground command returns, and a proof runs its driver in the foreground for up to an hour, so a trap would make a killed proof wait for its driver:
 measured in a Legion pod, a `TERM` trap held a shell's exit for 6069 ms behind a 6 s `sleep`, against 1217 ms with no trap.
-`dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `refusal-fallback-omp.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh` and [`lib/two-builds.sh`](#libtwo-buildssh) trap `INT` and `TERM` for their own teardown, and pass the signal's status (130, 143) to `run_verdict`:
-`dispatch-session-settings.sh` traps each to an `exit` with that status, which its `EXIT` trap reads, and the other seven trap each to their teardown with it.
+`dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh` and [`lib/two-builds.sh`](#libtwo-buildssh) trap `INT` and `TERM` for their own teardown, and pass the signal's status (130, 143) to `run_verdict`:
+`dispatch-session-settings.sh` traps each to an `exit` with that status, which its `EXIT` trap reads, and the other six trap each to their teardown with it.
 A `HUP`, which none of them traps, reaches their `EXIT` trap as status 0 and reads FAIL by the mark.
 
 Each item below names a function, then what it does.
