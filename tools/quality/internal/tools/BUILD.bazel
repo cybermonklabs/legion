@@ -39,6 +39,7 @@ go_test(
         "ryl_test.go",
         "shellcheck_test.go",
         "sqruff_test.go",
+        "tsc_composite_test.go",
         "tsc_test.go",
         "unread_test.go",
     ],

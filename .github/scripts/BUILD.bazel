@@ -716,6 +716,17 @@ harness_test(
     ],
 )
 
+# Job test: the fetch of main's history and the release tags that the two-build jobs and the
+# browser suite's multiprocess job run (a fixture git remote; pkill and pgrep stand-ins).
+harness_test(
+    name = "fetch_main_history_test",
+    src = "fetch-main-history.test.sh",
+    data = [
+        "fetch-main-history.sh",
+        "test-lib.sh",
+    ],
+)
+
 # Job test: the browser lane's blob attempt selection.
 harness_test(
     name = "dispatch_browser_latest_blobs_test",
@@ -1200,6 +1211,7 @@ exports_files(
         "dispatch-browser-visual-suite.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
+        "fetch-main-history.sh",
         "gh-read.sh",
         # The test job's step runs its real Runner.Worker case on the step's shell.
         "gh-read.test.sh",

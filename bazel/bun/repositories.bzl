@@ -132,6 +132,8 @@ _MANIFEST_FIELDS = [
     "name",
     "version",
     "workspaces",
+    "catalog",
+    "catalogs",
     "dependencies",
     "devDependencies",
     "optionalDependencies",

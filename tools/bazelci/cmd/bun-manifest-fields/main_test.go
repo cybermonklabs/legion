@@ -122,6 +122,48 @@ func TestEveryReadFieldIsKept(t *testing.T) {
 	}
 }
 
+// Bun reads the root manifest's catalog and named catalogs at install: each `catalog:` or
+// `catalog:<name>` version of a workspace takes its range from them, and an install with a
+// `catalog:` version and no catalog fails. A change to a range changes the install.
+func TestKeepsTheRootCatalogs(t *testing.T) {
+	t.Parallel()
+	root := `{
+  "name": "legion",
+  "scripts": {"test": "bun test"},
+  "workspaces": ["packages/a"],
+  "catalogs": {"editor": {"yjs": "^13.6.32"}},
+  "catalog": {"react": "^19.2.8"},
+  "devDependencies": {"prosemirror-model": "catalog:"}
+}`
+	got := fieldsOf(t, root)
+	want := `{
+  "name": "legion",
+  "workspaces": [
+    "packages/a"
+  ],
+  "catalog": {
+    "react": "^19.2.8"
+  },
+  "catalogs": {
+    "editor": {
+      "yjs": "^13.6.32"
+    }
+  },
+  "devDependencies": {
+    "prosemirror-model": "catalog:"
+  }
+}
+`
+	if got != want {
+		t.Fatalf("field file:\n%s\nwant:\n%s", got, want)
+	}
+	for _, change := range [][2]string{{"^19.2.8", "^19.3.0"}, {"^13.6.32", "^13.7.0"}} {
+		if moved := fieldsOf(t, strings.Replace(root, change[0], change[1], 1)); moved == got {
+			t.Fatalf("a catalog range change from %s to %s left the field file as it was:\n%s", change[0], change[1], moved)
+		}
+	}
+}
+
 func TestTheLinkedFieldFilesMustBeExactlyTheWorkspacesTheManifestLinks(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

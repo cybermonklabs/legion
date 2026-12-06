@@ -16,13 +16,13 @@ and runs there, so a file the target does not declare is missing when it runs. E
 the pinned Bun, .bun-version and //:bazel_pins. A target with the install (install = True, the
 default) also holds the node_modules repository's install_fields.json, //:bun_install_inputs
 (bun.lock, the root manifest's fields, patches/, the proof SDK's tarballs and .bun-version) and the
-package_fields of the workspace its package is in, so a change to a field that the install or the
-resolution reads in a manifest it installs from reaches it. A change to another field of another
-workspace's manifest it installs from leaves the target's action key the same, so a run that reads
-the cache serves the target from it; CI's change selection (bazel-diff) still reaches the target,
-since the field rule's input is that whole manifest. Its own workspace's manifest is a source of
-the target whole, through the package's files; the runner puts each other manifest's
-package_fields.json in place of that manifest.
+package_fields of each workspace it installs from (BUN_WORKSPACES), so a change to a field that
+the install or the resolution reads in a manifest it installs from reaches it. A change to another
+field of another workspace's manifest it installs from leaves the target's action key the same, so
+a run that reads the cache serves the target from it; CI's change selection (bazel-diff) still
+reaches the target, since the field rule's input is that whole manifest. Its own workspace's
+manifest is a source of the target whole, through the package's files; the runner puts each other
+manifest's package_fields.json in place of that manifest.
 """
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
@@ -38,35 +38,50 @@ _INSTALL = [
     "//:bun_install_inputs",
 ]
 
-# The workspaces the root manifest lists. A target whose package is one of these directories, or
-# under one, installs from that workspace as well as from the root: its files resolve their imports
-# through that workspace's node_modules. .github/scripts/ci-bazel-jobs.test.sh's lock-inputs case
-# holds each Bun target to the package_fields of its workspace. The root BUILD.bazel builds
-# //:bun_workspace_fields and //:bun_frozen_install_inputs from it.
-BUN_WORKSPACES = [
-    "docs/site",
-    "packages/cipher-client",
-    "packages/claude-envoy",
-    "packages/contracts",
-    "packages/dispatch",
-    "packages/envoy-client",
-    "packages/envoy/internal/dispatch/pmdoc/gen",
-    "packages/pi-envoy",
-    "packages/pi-legion",
-    "packages/pi-shared",
-    "packages/proof-editor",
-    "packages/test-fixtures",
-    "scripts",
-]
+# The workspaces the root manifest lists, each the directory of its manifest from the root, with
+# the Bazel package whose BUILD file owns that manifest and its package_fields: the directory
+# itself, but for packages/dispatch/e2e (@legion/dispatch-e2e), a directory of the package
+# packages/dispatch. A target installs from the deepest workspace whose directory holds its
+# package and from each workspace whose manifest its package owns, as well as from the root: its
+# files resolve their imports through those workspaces' node_modules.
+# .github/scripts/ci-bazel-jobs.test.sh's lock-inputs case holds each Bun target to the
+# package_fields of those workspaces. The root BUILD.bazel builds //:bun_workspace_fields and
+# //:bun_frozen_install_inputs from it.
+BUN_WORKSPACES = {
+    "docs/site": "docs/site",
+    "packages/cipher-client": "packages/cipher-client",
+    "packages/claude-envoy": "packages/claude-envoy",
+    "packages/contracts": "packages/contracts",
+    "packages/dispatch": "packages/dispatch",
+    "packages/dispatch/e2e": "packages/dispatch",
+    "packages/envoy-client": "packages/envoy-client",
+    "packages/envoy/internal/dispatch/pmdoc/gen": "packages/envoy/internal/dispatch/pmdoc/gen",
+    "packages/pi-envoy": "packages/pi-envoy",
+    "packages/pi-legion": "packages/pi-legion",
+    "packages/pi-shared": "packages/pi-shared",
+    "packages/proof-editor": "packages/proof-editor",
+    "packages/test-fixtures": "packages/test-fixtures",
+    "scripts": "scripts",
+}
+
+def bun_workspace_file(workspace, name):
+    """The label of name (package.json, or package_fields) in the directory of a workspace."""
+    package = BUN_WORKSPACES[workspace]
+    if workspace == package:
+        return "//%s:%s" % (package, name)
+    return "//%s:%s/%s" % (package, workspace[len(package) + 1:], name)
 
 def _workspace_fields(package):
-    """The package_fields of the workspace package is in, or none outside every workspace."""
+    """The package_fields of each workspace a target of package installs from (BUN_WORKSPACES), or
+    none outside every workspace."""
     found = None
     for workspace in BUN_WORKSPACES:
         if package == workspace or package.startswith(workspace + "/"):
             if found == None or len(workspace) > len(found):
                 found = workspace
-    return ["//%s:package_fields" % found] if found != None else []
+    installed = [found] if found != None else []
+    installed += [workspace for workspace, owner in BUN_WORKSPACES.items() if owner == package and workspace != found]
+    return [bun_workspace_file(workspace, "package_fields") for workspace in installed]
 
 # A `before` for a target whose tests read packages/contracts/dist (Playwright's Node, which reads
 # the package's built modules): the contracts build in the target's own copy, which then holds
@@ -227,7 +242,7 @@ _ManifestFieldsInfo = provider(
 )
 
 def _bun_manifest_fields_impl(ctx):
-    out = ctx.actions.declare_file("package_fields.json")
+    out = ctx.actions.declare_file(ctx.label.name + ".json")
     linked = [dep[_ManifestFieldsInfo].fields for dep in ctx.attr.deps]
     args = ctx.actions.args()
     args.add(ctx.file.manifest)
@@ -261,26 +276,29 @@ _bun_manifest_fields = rule(
 )
 
 def bun_manifest_fields(name, deps = [], visibility = ["//visibility:public"], **kwargs):
-    """package_fields.json: the fields of this package's package.json that `bun install` and Bun's
-    module resolution read (tools/bazelci/cmd/bun-manifest-fields).
+    """package_fields.json: the fields of a workspace's package.json that `bun install` and Bun's
+    module resolution read (tools/bazelci/cmd/bun-manifest-fields), beside that manifest.
 
     Its files are it and those of each workspace it links, transitively, so a target that holds it
     holds the fields of every manifest it installs from; bazel/bun/runner.sh puts each in place of
     its package.json in a target's copy that does not hold that manifest whole. One a workspace.
 
     Args:
-      name: package_fields, the name bazel/bun/runner.sh and the macros above find it by.
+      name: package_fields, for this package's package.json, the name bazel/bun/runner.sh and the
+        macros above find it by; or <directory>/package_fields, for the package.json of a directory
+        of this package that is a workspace of its own (bun_workspace_file).
       deps: the package_fields of each workspace the manifest links with a `workspace:` version;
         the action fails when they are not exactly those workspaces.
       visibility: Bazel's visibility; public, since a Bun target of any package may install from it.
       **kwargs: passed to the rule.
     """
-    if name != "package_fields":
-        fail("bun_manifest_fields %s: name it package_fields, the name bazel/bun/runner.sh and _workspace_fields find it by" % name)
+    directory, _, base = name.rpartition("/")
+    if base != "package_fields":
+        fail("bun_manifest_fields %s: name it package_fields, or <directory>/package_fields, the names bazel/bun/runner.sh and _workspace_fields find it by" % name)
     _bun_manifest_fields(
         name = name,
         deps = deps,
-        manifest = "package.json",
+        manifest = directory + "/package.json" if directory else "package.json",
         visibility = visibility,
         **kwargs
     )

@@ -26,6 +26,7 @@ go_test(
         "refuse_test.go",
         "settle_test.go",
         "split_test.go",
+        "typescript_test.go",
     ],
     embed = [":carry"],
     deps = [

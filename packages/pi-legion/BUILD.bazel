@@ -211,6 +211,7 @@ bun_manifest_fields(
     name = "package_fields",
     deps = [
         "//packages/contracts:package_fields",
+        "//packages/dispatch:e2e/package_fields",
         "//packages/envoy-client:package_fields",
         "//packages/pi-shared:package_fields",
         "//packages/test-fixtures:package_fields",

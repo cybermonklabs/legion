@@ -28,11 +28,14 @@ import (
 )
 
 // fields are what `bun install` reads of a manifest, then what the module resolution reads beside
-// them, in the order the output holds them.
+// them, in the order the output holds them. `catalog` and `catalogs` are the root's: they give
+// each `catalog:` version of a workspace its range.
 var fields = []string{
 	"name",
 	"version",
 	"workspaces",
+	"catalog",
+	"catalogs",
 	"dependencies",
 	"devDependencies",
 	"optionalDependencies",

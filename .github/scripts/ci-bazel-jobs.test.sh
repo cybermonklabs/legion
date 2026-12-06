@@ -58,14 +58,15 @@
 #                              fields bun install and Bun's module resolution read,
 #                              bun_manifest_fields of bazel/bun/defs.bzl) are inputs of every Bun
 #                              test target that installs (rdeps), and so is the package_fields of
-#                              the workspace its package is in; no such target's runfiles hold a
-#                              workspace manifest whole but its own workspace's, beyond the rows
-#                              of WHOLE_MANIFEST_READS, so a change to a field no install or
-#                              resolution reads leaves the action key of each Bun target of
-#                              another workspace the same, and a run that reads the cache serves
-#                              it (CI's bazel-diff selection still reaches each target that holds
-#                              that workspace's package_fields, whose rule reads the whole
-#                              manifest). One tagged bun-no-install (install = False in
+#                              each workspace it installs from (the one its package is in, and
+#                              each whose manifest its package's BUILD file owns); no such
+#                              target's runfiles hold a workspace manifest whole but those
+#                              workspaces', beyond the rows of WHOLE_MANIFEST_READS, so a change
+#                              to a field no install or resolution reads leaves the action key of
+#                              each Bun target of another workspace the same, and a run that reads
+#                              the cache serves it (CI's bazel-diff selection still reaches each
+#                              target that holds that workspace's package_fields, whose rule reads
+#                              the whole manifest). One tagged bun-no-install (install = False in
 #                              bazel/bun/defs.bzl) runs with no node_modules and reads none of
 #                              them.
 #                              //:bun_frozen_install_inputs holds the lock and every manifest
@@ -683,6 +684,21 @@ def workspace_of(package):
     return found
 
 
+def installed_by(package):
+    """The workspaces a Bun target of a package installs from (BUN_WORKSPACES of
+    bazel/bun/defs.bzl): the one whose directory holds the package, and each whose manifest the
+    package's BUILD file owns (a directory of the package that is a workspace of its own)."""
+    found = workspace_of(package)
+    owned = [workspace for workspace in workspaces()
+             if workspace != found and package_of(label_of(f"{workspace}/package.json")) == package]
+    return ([found] if found is not None else []) + owned
+
+
+def fields_of(workspace):
+    """The label of a workspace's package_fields, beside its manifest in the package that owns it."""
+    return label_of(f"{workspace}/package_fields")
+
+
 def manifests():
     """The root manifest and each workspace manifest it lists."""
     return ["package.json"] + [f"{workspace}/package.json" for workspace in workspaces()]
@@ -708,6 +724,12 @@ def lock_sources():
 # the target reads of it that its package_fields.json does not hold).
 WHOLE_MANIFEST_READS = [
     (
+        "//packages/dispatch:check_programs",
+        "packages/proof-editor/package.json",
+        "scripts/check-programs.ts reads the proof editor's scripts: the project its typecheck script hands "
+        "tsc, and each script //packages/proof-editor's targets run with bun run",
+    ),
+    (
         "//packages/pi-legion:bun_test",
         "packages/pi-envoy/package.json",
         "rig.sh packs pi-envoy (scripts/e2e/lib/pack-plugin.sh), and the pack reads its scripts, files and omp fields",
@@ -726,10 +748,10 @@ WHOLE_MANIFEST_READS = [
 
 
 def bun_fields(universe):
-    """The Bun targets of universe hold the package_fields of the root and of their own workspace,
-    and no workspace manifest whole but their own workspace's and the rows of WHOLE_MANIFEST_READS:
-    so a change to a field that no install or resolution reads, in one workspace's manifest, leaves
-    the action key of each Bun target of another the same."""
+    """The Bun targets of universe hold the package_fields of the root and of each workspace they
+    install from, and no workspace manifest whole but those workspaces' and the rows of
+    WHOLE_MANIFEST_READS: so a change to a field that no install or resolution reads, in one
+    workspace's manifest, leaves the action key of each Bun target of another the same."""
     found, error = query(universe)
     if found is None:
         problems.append(f"the Bun test targets that install cannot be listed: {error}")
@@ -737,24 +759,27 @@ def bun_fields(universe):
     held_labels(["//:package_fields"], universe, "every Bun test target that installs")
 
     by_workspace = {}
-    workspace_by_target = {}
     for target in found:
-        workspace = workspace_of(package_of(target))
-        if workspace is not None:
+        for workspace in installed_by(package_of(target)):
             by_workspace.setdefault(workspace, []).append(target)
-            workspace_by_target[target] = workspace
-    terms = []
+    terms = {}
     for workspace, members in sorted(by_workspace.items()):
         members_set = f"set({' '.join(members)})"
-        terms.append(f'({members_set} except rdeps({members_set}, "//{workspace}:package_fields"))')
+        terms[workspace] = f'({members_set} except rdeps({members_set}, "{fields_of(workspace)}"))'
     if terms:
-        missing, error = query(" + ".join(terms))
+        missing, error = query(" + ".join(terms.values()))
         if missing is None:
             problems.append(f"the query of each Bun target's own workspace fields fails: {error}")
-        for target in missing or []:
-            workspace = workspace_by_target[target]
-            problems.append(f"{target}: //{workspace}:package_fields is no input of it, and a Bun target "
-                            f"of the workspace {workspace} must hold it (bazel/bun/defs.bzl adds it)")
+        elif missing:
+            # Only where some target misses one does a query a workspace say which.
+            for workspace, term in terms.items():
+                lacking, error = query(term)
+                if lacking is None:
+                    problems.append(f"{fields_of(workspace)}: the query of its holders fails: {error}")
+                for target in lacking or []:
+                    problems.append(f"{target}: {fields_of(workspace)} is no input of it, and a Bun target "
+                                    f"that installs from the workspace {workspace} must hold it "
+                                    f"(bazel/bun/defs.bzl adds it)")
 
     # A target's graph holds a manifest whole when a node of its closure other than a
     # bun_manifest_fields rule names the manifest directly (its own data, a filegroup's srcs): the
@@ -805,10 +830,10 @@ def bun_fields(universe):
                         continue
                     for target in holders:
                         if manifest in held[target]:
-                            problems.append(f"{target}: holds {manifest} whole, which is no manifest of its own "
-                                            f"workspace: hold that workspace's package_fields (bazel/bun/defs.bzl), "
-                                            f"or add a row to WHOLE_MANIFEST_READS naming what it reads beyond those "
-                                            f"fields")
+                            problems.append(f"{target}: holds {manifest} whole, which is no manifest of a "
+                                            f"workspace it installs from: hold that workspace's package_fields "
+                                            f"(bazel/bun/defs.bzl), or add a row to WHOLE_MANIFEST_READS naming "
+                                            f"what it reads beyond those fields")
 
     if WHOLE_MANIFEST_READS:
         # A row's target holds its manifest whole where its runfiles hold it, and the row is stale
@@ -831,7 +856,7 @@ def lock_inputs():
         bun_fields(installing)
     held_by([*manifests(), *lock_sources()], "//:bun_frozen_install_inputs", "//:bun_frozen_install_inputs")
     held_labels(
-        ["//:package_fields"] + [f"//{workspace}:package_fields" for workspace in workspaces()],
+        ["//:package_fields"] + [fields_of(workspace) for workspace in workspaces()],
         "//:bun_workspace_fields",
         "//:bun_workspace_fields",
     )

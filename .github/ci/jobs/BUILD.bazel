@@ -562,9 +562,17 @@ job_steps_test(
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-verdict.sh",
         "//.github/scripts:dispatch-browser-visual-suite.sh",
+        # The multiprocess job's step "Fetch main's history and the release tags, without their
+        # files".
+        "//.github/scripts:fetch-main-history.sh",
         # The dashboard job's step "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
+        # The multiprocess job's step "Find the retention pair the roll rows need".
+        "//packages/dispatch:e2e/tools/retention-pair.ts",
         "//packages/envoy:go.mod",
+        # The multiprocess job's steps "Resolve the previous build's commit" and "Build the
+        # previous build"; its restore keys that build on the script's hash.
+        "//packages/envoy/scripts:build-dispatch-build.sh",
     ],
 )
 
@@ -631,13 +639,18 @@ job_steps_test(
         ":action_setup_bazel",
         ":action_setup_bun",
         ":pg_connection_ceiling",
+        "//.github/scripts:fetch-main-history.sh",
         "//.github/scripts:go-tagged-tests.sh",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:build-dispatch-build.sh",
     ],
 )
 
-# dispatch-ui: .github/workflows/ci-job-dispatch-ui.yaml.
+# dispatch-ui: .github/workflows/ci-job-dispatch-ui.yaml. Beside its actions, what the two steps
+# that run in the checkout read outside the files its targets hold: the census of the web
+# package's guides and scripts, the workflows, guides and citing files of //:reads_dispatch_census
+# and the citing files of other packages; the clone gate reads only the two packages' sources and
+# its baseline, which the targets hold.
 job_steps_test(
     name = "dispatch-ui_steps",
     data = [
@@ -645,6 +658,12 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_install_zsh",
         ":action_setup_bazel",
+        ":action_setup_bun",
+        "//.github/scripts:dispatch-browser-reading-rows.sh",
+        "//:reads_dispatch_census",
+        "//docs/site:src/content/docs/dispatch/running-dispatch.md",
+        "//packages/envoy:deploy/compose/dispatch.acceptance.compose.yml",
+        "//packages/envoy/cmd/dispatch:README.md",
     ],
 )
 

@@ -1,7 +1,13 @@
 load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test")
 
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui): the package's test script
-# (`bun run test`: src/tests and tests).
+# (`bun run test`: src/tests and tests). tests/biome-coverage.test.ts asks git which files of src/
+# it tracks (git ls-files), so the copy is a repository whose index holds what the checkout's does,
+# and runs the root's Biome over them with biome.json; tests/check-copies.test.ts copies biome.json
+# and .gitignore into the trees it checks; tests/patched-dependencies.test.ts reads the root
+# manifest's patchedDependencies, one of its install fields, and bun.lock (//:bun_install_inputs,
+# which every target with the install holds); tests/entries.test.ts draws the dashboard's
+# display-tree fixture.
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
@@ -9,16 +15,19 @@ bun_test(
         ["**"],
         exclude = ["**/*.test.ts"],
     ) + [
+        "//:biome_config",
         "//packages/contracts:srcs",
+        "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
         "//packages/test-fixtures:srcs",
         # The Go side's tables its tests hold the editor to, read by relative path.
         "//packages/envoy/going:reads_proof_editor",
         "//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor",
     ],
+    git_index = True,
 )
 
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui): the package's typecheck (`bun run typecheck`:
-# contracts' gen-api.ts, then tsc -p tsconfig.check.json, which reads upstream/'s declarations).
+# contracts' gen-api.ts, then tsc over tsconfig.json, which takes src/, tests/ and scripts/).
 bun_script_test(
     name = "typecheck",
     data = glob(["**"]) + [
@@ -28,20 +37,26 @@ bun_script_test(
     ],
 )
 
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the copies' check (`bun run check:copies`):
+# each file of src/ copied from another project against its snapshot and its record under
+# copies/ (docs/copied-files.md), both sides formatted by the root's Biome with biome.json and
+# the .gitignore its vcs block names.
+bun_script_test(
+    name = "check_copies",
+    data = glob(["**"]) + ["//:biome_config"],
+    script = "check:copies",
+)
+
 # The sources a package that imports @legion/proof-editor reads: the modules its exports map
-# names, the declarations of the pinned upstream (tsconfig.check.json), the manifest's install and
-# resolution fields, both tsconfig files (Bun reads tsconfig.json's paths for the upstream sources),
-# and @legion/contracts, which they import.
+# names (src/), the manifest's install and resolution fields, its tsconfig.json, and
+# @legion/contracts, which they import. The upstream modules the tarball beside the manifest
+# installs are the install's (//:bun_install_inputs holds the tarball).
 filegroup(
     name = "srcs",
     srcs = glob(
-        [
-            "src/**",
-            "upstream/**",
-        ],
+        ["src/**"],
         exclude = ["**/*.test.ts"],
     ) + [
-        "tsconfig.check.json",
         "tsconfig.json",
         ":package_fields",
         "//packages/contracts:srcs",
