@@ -18,7 +18,8 @@ GATE = harness("ci_ok_merge_group_test", "Test the merge-group verdict's wait (a
      "`.github/scripts/ci-ok-merge-group.sh#$script_dir/gh-read.sh` sources it for every read of the wait and for its clock "
      "and formatters: `.github/scripts/gh-read.sh#gh_read_secs`, `.github/scripts/gh-read.sh#gh_read_now_ms`, "
      "`.github/scripts/gh-read.sh#gh_read_left`, `.github/scripts/gh-read.sh#gh_read_utc` and "
-     "`.github/scripts/gh-read.sh#gh_read_header`; the harness's NC rows run mutants of a copy of it"),
+     "`.github/scripts/gh-read.sh#gh_read_header`; `.github/scripts/ci-ok-merge-group.sh#changes_artifact` runs its gh "
+     "through `.github/scripts/gh-read.sh#_gh_read_forward`; the harness's NC rows run mutants of a copy of it"),
     (f"{SCRIPTS}/ci-ok-classes.sh", "`.github/scripts/ci-ok-merge-group.sh#wait_inputs` reads ci-ok's classes through it, and "
                                     "`.github/scripts/ci-ok-merge-group.test.sh#run_ci_ok` too"),
     (f"{SCRIPTS}/ci-ok-classes.jq", "`.github/scripts/ci-ok-classes.sh#ci-ok-classes.jq` is the program it runs"),

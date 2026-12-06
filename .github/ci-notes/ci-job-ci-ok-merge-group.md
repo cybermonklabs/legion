@@ -136,38 +136,43 @@ No lock serializes the requests, and each call writes through files of its own.
 GitHub does not count a 304 answer to a conditional request against the primary rate limit
 (https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests-if-appropriate).
 
-No loop of calls of the replacement script, or of full reads, runs without a sleep.
 The script answers from reads of its own, which GitHub can answer behind the wait's,
 so the wait may call it again on the same full read, with no sleep, by the rule of `.github/scripts/ci-ok-merge-group.sh#calls_more`, which that script's header states in full.
 The rule's caps, with the cases of .github/scripts/ci-ok-merge-group.test.sh that hold each and the seconds of their calls:
 
 | State the last call left on one full read | Calls after the first, on that read | Cases |
 | --- | --- | --- |
-| The script answers `replacing <run id>` for a run that the wait's own read of its `attempts/1` shows completed, every job of its work in this run has ended, and no work's answer is `replacing pending`: that answer is a stale read of GitHub | Again while that holds, at most two | R35i, whose dispatch returned its run id (30 and 31, the second call answering `replaced`; 30, 31 and 32, the third answering `replaced`); R35h, whose script's list shows the run running (60 and 61); R35o, whose first extra learns the run id but reads its attempt stale (60, 61 and 62, the third answering `replaced`); R35l, whose id is learned at 30 (30, 31 and 32, and three calls each at 60, 90 and 120, all `replacing`); R35n, dispatched with its id (60, 61 and 62, all `replacing`, then 90 and 91, the extra call answering `replaced`) |
-| The script answers `replacing pending` for a work, and the wait's own list of the group's runs shows a run of that work that no answer names, whose `attempts/1` the wait reads completed | One while the answer stays `replacing pending`; if that extra call names the run and its answer is stale as in the first row, that row's rule applies, up to two calls after the first in all | R35h, whose script's list omits the run (60 and 61); R35o, whose script's list omits the run at 60 and names it at 61, with a stale attempt read (60, 61 and 62); R35i, whose dispatch returned no run id (60 and 61); R35k with no daemon-go replacement (60 and 61) |
-| One work's answer is `replacing pending` while another's is a stale `replacing <run id>`, as in the first row | One, by either rule above, although the stale run alone would allow two | R35k, whose daemon-go dispatch returned its run id or whose run the script found at 30 (60 and 61); R35m (two calls 5 seconds apart on each full read to 600) |
-| An answer is still `replacing` once the calls reach their cap | None: the work waits for the next 30-second read, which starts a full read at once where the poll counts no judged job unfinished, and that read's calls have the same caps | R35n, whose dispatch returned its run id and whose script reads its `attempts/1` 46 seconds late (decided on the read at 90); R35i's no-run-id upper-cap case and each R35k case (decided at 90); R35l's learned-id case (decided at 150); R35m (every 30 seconds until the answers change, decided at 630) |
+| The script answers `replacing <run id>` for a run that the wait's own read of its `attempts/1` shows completed, every other kept run of its work has completed, and no work's answer is `replacing pending`: that answer may be a stale read of GitHub, and where a job of its work in this run is still unfinished, `replacing` is the script's true answer | The call due, then again while that holds, at most two in all | R35i, whose dispatch returned its run id (30 and 31, the second call answering `replaced`; with the script's read 31 seconds late, 30, 31 and 32, the third answering `replaced`, or 30 and 31 and then the read at 60); R35h, whose script's list shows the run running (60 and 61); R35l, whose id is learned at 30 (two or three calls on each of the reads at 30, 60, 90 and 120, all `replacing`); R35n, dispatched with its id (two or three calls from 60, all `replacing`, then 90 and 91, the extra call answering `replaced`); R42c's second-40 case and R35j (a) and (c), whose `merge` in this run still runs (two or three calls, all `replacing`) |
+| The script answers `replacing pending` for a work, and the wait's own list of the group's runs shows a run of that work that no answer names, whose `attempts/1` the wait reads completed | One while the answer stays `replacing pending`; where that call names the run, the first row's rule allows one more, up to two after the first in all, which the wait may make or leave to the next 30-second read | R35h, whose script's list omits the run (60 and 61); R35o, whose script's list omits the run at 60 and names it at 61, with a stale attempt read (60, 61 and 62, the third answering `replaced`, or 60 and 61 and then the read at 90); R35q, the same with the attempt read still stale at 62 (60, 61 and at most 62, all `replacing`, then the read at 90); R35i, whose dispatch returned no run id (60 and 61); R35k with no daemon-go replacement (60 and 61) |
+| One work's answer is `replacing pending` while another's is a stale `replacing <run id>`, as in the first row | One, by either rule above, although the stale run alone would allow two | R35k, whose daemon-go dispatch returned its run id, or whose run the script found at 30, or whose run the extra call at 61 found (60 and 61); R35m (two calls 5 seconds apart on each full read to 600) |
+| An answer is still `replacing` once the calls reach their cap, or once the wait leaves the further call | None: the work waits for the next 30-second read, which starts a full read at once where the poll counts no judged job unfinished, and that read's calls have the same caps | R35n, whose dispatch returned its run id and whose script reads its `attempts/1` 46 seconds late (decided on the read at 90); R35i's no-run-id upper-cap case, R35q and each R35k case (decided at 90); R35l's learned-id case (decided at 150); R35m (every 30 seconds until the answers change, decided at 630) |
 
 The calls key on the script's answer, not on the dispatch:
-a work whose dispatch returned no run id counts as named once an answer names its run, as in R35l and in R35k with daemon-go's run found at 30.
-Rows R35h and R35i also run a wait that sleeps a second before each extra call, and R35i's still-pending case, R35l and R35n one that makes one call past the cap on each full read, and each fails there.
-R35l also rejects a wait that keeps a learned id under the pending cap: it makes only two calls on the read at 30, omitting its allowed second extra.
+a work whose dispatch returned no run id counts as named once an answer names its run, as in R35l, R35o and R35q, and in R35k with daemon-go's run found at 30 or by the extra call at 61.
+A job of the work still unfinished in this run, as R42c's `merge` or R35j's, keeps `replacing` the script's true answer, and the calls stay within the same caps: in R42c's second-40 case the read at 60 makes the extra call and at most one more, all answered `replacing`, and the read at 120 decides.
+Each cap is a maximum, not a count the wait must reach: the extra call due once the wait's own read shows the run completed is required, and past it the wait may make the further call or leave the work to the next 30-second read.
+So each row that holds a cap of two accepts both, and rows R35i, R35l, R35n, R35o, R35q and R42c's second-40 case also run a copy that makes no further call (R35i, R35n and R42c's second-40 case), that keeps one call after a pending answer's extra call (R35o and R35q), or that keeps a learned id under the pending cap (R35l), as a positive control that must pass the row.
+The times in the table are what this production does with each fixture; a row asks only the call due and the cap.
+Rows R35h and R35i also run a wait that sleeps a second before an extra call, R42c's second-40 case one that makes no extra call, and R35i's still-pending case, R35l, R35n, R35q and R42c's second-40 case one that makes one call past the cap on each full read, and each fails there.
+R35i holds its cap with the script's read 32 seconds late, where the calls at 30, 31 and 32 all answer `replacing` and the read at 60 decides: a fourth call on the read at 30, at 33, fails the row.
+In R35k a wait that lets the id the extra call at 61 learns pass the stop for test, which still answers pending, makes a third call on the read at 60 and fails.
 In R35o the call at 60 answers pending, the wait's own list and `attempts/1` show the run completed at 61, and the extra call at 61 names the run but still reads its attempt running.
-The second extra call at 62 answers `replaced`, with no sleep on that read; a control that restores the old bound after the pending extra instead sleeps from 62 to 90 and first answers `replaced` there.
+This production then makes a further call at 62, which answers `replaced`, with no sleep on that read; the copy that keeps one call after the pending extra instead sleeps from 62 to 90 and first answers `replaced` there, and both pass the row.
+In R35q the script's attempt read stays stale until 70, so a further call at 62 still answers `replacing`; a fourth call on that read, at 63, is past the cap, and the row fails it by the stand-in's log of calls and its request log of the run's `attempts/1`.
 In R35n the replacement completes at 45, after its last job ends at 43.
 The script's lagged `attempts/1` answers still say running to its call at 90 and completed from 91.
-The wait's own completed `attempts/1` read at 61 triggers the extras on the read at 60.
-After the cap, it sleeps from 62 to 90; that poll counts none and starts a new full read, whose call at 90 still answers `replacing` and whose extra call at 91 answers `replaced`.
-The fixture gives the first call at 0 and the call at 62 no fake duration, and every other call one second.
-A wait that instead returns to the 60-second grid after the cap sleeps from 62 to 120, skips the read at 90, and fails the row.
+The wait's own completed `attempts/1` read at 61 triggers the extra call on the read at 60.
+This production makes calls at 60, 61 and 62 and sleeps from 63 to 90; that poll counts none and starts a new full read, whose call at 90 still answers `replacing` and whose extra call at 91 answers `replaced`.
+The fixture gives the first call at 0 no fake duration and every later call one second, so a wait that makes no call after the one at 61 sleeps from 62 to 90 and reaches the same reads.
+A wait that instead returns to the 60-second grid after the cap sleeps from 63 to 120, skips the read at 90, and fails the row.
 
 Only the replacement script decides that a work is replaced, and with what conclusion.
 So the replacement's clock is the script's answer: a replacement run, whether its dispatch returned its id or a later answer named it, ends for the bounds above at the first full read on which the script answers `replaced` for its work.
 GitHub can show the run completed earlier, to the wait's own reads or to the script's, by more than one 30-second read, and no such earlier read starts the bounds:
 in R35l the script learns the id on the read at 30, whose list shows the run completed, but answers `replacing` there and on the next three reads at 60, 90 and 120.
 It first answers `replaced` on the read at 150, which starts the bound; no sleep follows that read's start.
-The wait's own completed `attempts/1` read at 31 triggers the extras, and the script's `attempts/1` reads lag by 130 seconds.
-The read at 30 prefetches the authoritative replacement's `changes-outputs` at 33, after its three calls; the read at 150 reuses them, with one artifact list and one download in all, and NEEDS selects test from those outputs, never this run's.
+The wait's own completed `attempts/1` read at 31 triggers the extra call due on that read, and the script's `attempts/1` reads lag by 130 seconds.
+The read at 30 prefetches the authoritative replacement's `changes-outputs` once its calls end, at 33 after this production's three; the read at 150 reuses them, with one artifact list and one download in all, and NEEDS selects test from those outputs, never this run's.
 A verdict that concludes from its completed run list before the script answers `replaced` instead concludes on the read at 30 and fails the row.
 The trail of the script's reads behind the wait's therefore leaves no gap in the bounds: the 30 seconds of wait count from the start of the read whose call answers `replaced`.
 At its end the wait logs one line for each replacement run, which names that full read and its call as the run's end for the 30-second bound.
@@ -177,8 +182,8 @@ raw elapsed time, kept apart from the bound's clock.
 A pending answer classifies that dispatch only when its call was at or after that run's creation and no later than the read that first named it; an earlier attempt's pending answer does not classify a later attempt.
 The rows of .github/scripts/ci-ok-merge-group.test.sh that replace a work find, in the stand-in's log of its calls, the full read whose call first answered `replaced`.
 They convert the fixture's times to the wait's grid from the whole second of the first jobs-page request in the stand-in's request log, independently of the wait's saved `t0`.
-Where that read is the last, they check that no sleep follows its start (R11f, R11g, R35, R35b, R35c, R35d, R35h, R35i, R35j, R35k, R35l, R35n, R35o, R42c),
-and they check that the wait's line names exactly that read as the run's end (R11g, R35c, R35h, R35i, R35j, R35k, R35l, R35n, R35o).
+Where that read is the last, they check that no sleep follows its start (R11f, R11g, R35, R35b, R35c, R35d, R35h, R35i, R35j, R35k, R35l, R35n, R35o, R35q, R42c),
+and they check that the wait's line names exactly that read as the run's end (R11g, R35c, R35h, R35i, R35j, R35k, R35l, R35n, R35o, R35q).
 In R35j (b)/(c), executable log-reader negative controls take the raw completion or the wait's first read that showed the run completed as the run's end; each reads an earlier time and fails the row's assertion, without mutating a script copy.
 R35p separates the first `replaced` read from the last: test's replacement first answers `replaced` on full read 2 at 60, while daemon-go leg 3 runs until 95, and full read 3 at 120 answers `replaced` again before the wait ends at 121.
 Its log must still name full read 2 as the replacement's end; a control that chooses the last deciding call instead logs full read 3 and fails that check.
@@ -230,9 +235,12 @@ of that run's `changes-outputs` artifacts, the one created while that `changes` 
 Preparation, download and extraction form one attempt of `.github/scripts/ci-ok-merge-group.sh#changes_artifact`, retried together by gh_read.
 Either a failed download or a failed unzip retries from an empty directory, including another download, up to three attempts with the same 10- and 20-second pauses and spent-budget handling within the run's bound.
 Exhaustion or a refused budget wait leaves `changes` unread and fails the verdict; a deadline cut fails the verdict on the bound.
-The helper keeps `timeout --foreground --kill-after=1`, so the artifact shell forwards TERM, INT and HUP to gh and waits for it to be reaped.
-The helper's gh forwards those signals to the real download process, so the request's socket closes before the deadline refusal returns.
-After a successful download the shell execs unzip, so the same timeout monitors extraction directly.
+The attempt runs in a fresh bash that holds only that function, the shared helper `.github/scripts/gh-read.sh#_gh_read_forward`, and two arguments: the directory and the artifact's route.
+gh_read keeps `timeout --foreground --kill-after=1`, which signals that bash alone, so the bash runs gh through that helper, which forwards TERM, INT and HUP to gh and returns once gh is reaped.
+The helper's gh runs the real download process through the same helper, so the request's socket closes before the deadline refusal returns.
+Row R44-real holds that with the real gh, timeout and clock: its gh keeps the download, and its socket, open half a second after the TERM, and on gh_read's 79 the download is gone and the server saw its connection close.
+A copy whose helper returns after the first wait that a signal ends instead returns while the download still holds its socket, and fails that row.
+After a successful download the bash execs unzip, so the same timeout monitors extraction directly.
 ZIP bytes stay in the attempt's file, never gh_read's command-substitution stdout.
 It keeps the outputs, so no read of them falls between the last judged job's end and the verdict.
 Where `changes` itself was cancelled from outside and replaced, the outputs are the replacement run's, read the same way once its `changes` ends `success`.
@@ -349,6 +357,8 @@ The wait's own requests in those two states and outside them, counted from its c
 - While the script still answers `replacing` for a run the wait's own reads show completed, and no other judged job is unfinished,
   whether that run's dispatch returned its id or a later answer named it (R35l, R35n),
   the same, with up to three calls a full read: 2 + 2 × (P + 3) requests a minute, 18 at five pages.
+  Where a job of that work in this run is still unfinished, as R42c's `merge` is, the polls count it and the full reads stay at one a minute, under that figure.
+  R35j's work, dispatched with no run id, keeps its polls starting full reads although its `merge` in this run is still unfinished, so it makes two full reads a minute and reaches that figure instead.
 
 The reads of each replacement run not yet seen completed, made at each call, and the reads made once,
 of the run and of `changes`' outputs, come on top.
@@ -356,7 +366,7 @@ With the queue's 5 groups building at once, the three figures are 3,600, 4,800 a
 before GitHub's 304 answers, which cost nothing.
 Each is under the installation's core limit of 15,000 requests an hour, as the description of .github/actions/install-omp/action.yml records it (`github rate limit: 0/15000 (core)`).
 The pending-dispatch figures are accepted: GitHub answers a dispatch with no run id rarely, since the replacement script asks for the run's details.
-The 16-a-minute, 4,800-an-hour model applies while an answer is still pending; an id learned later can permit three calls a read, as R35l does, and uses the 18-a-minute, 5,400-an-hour model instead.
+The 16-a-minute, 4,800-an-hour model applies while an answer is still pending; an id learned later can permit three calls a read, as in R35l, or on the one read where the extra call for a pending answer learns it, as in R35o and R35q, and those reads use the 18-a-minute, 5,400-an-hour model instead.
 
 Row R35m of .github/scripts/ci-ok-merge-group.test.sh runs the third state of the first section's table of calls on a listing cut to one jobs page.
 There each full read makes two calls and each poll counts no judged job unfinished, so the second bullet above gives its count: 2 + 2 × (1 + 2), 8 requests a minute.

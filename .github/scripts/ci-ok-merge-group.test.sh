@@ -86,7 +86,10 @@
 # row can hold the wait's whole time to them. Each NC row runs the one mutation it names on a copy
 # of the scripts under its own mktemp -d (or of the stand-in GitHub's, for a mutation of the
 # stand-in of the replacement script), except R35j (b)/(c)'s executable log-reader controls.
-# Each passes only when the assertion it names fails for that mutation or log reader. A row
+# Each passes only when the assertion it names fails for that mutation or log reader. Rows R35i,
+# R35l, R35n, R35o, R35q and R42c's second-40 case, which hold a cap of the calls on one full read,
+# also run a copy that makes fewer calls than the cap allows, an alternate the cap permits, which
+# passes only when that same assertion holds. A row
 # that bounds the tail asserts R1's one sleep: at most one sleep call overlaps the time from the
 # last judged job's end to the end of the wait (or of the job's last step, for a row that runs
 # them), a sleep in progress at that end counting as that one, and its part after that end is at
@@ -505,7 +508,7 @@ done
 # mktemp -d with one exact substring replaced in <file> (none where <file> is empty), and prints
 # the copy's directory.
 mutant_copy() {
-  local file=$1 old=$2 new=$3 dir content count
+  local file=$1 old=$2 new=$3 dir
   dir=$(mktemp -d "$work/mutant.XXXXXX")
   cp "$script_dir/ci-ok-merge-group.sh" "$script_dir/ci-ok-judged.jq" "$script_dir/ci-ok-ended.jq" \
     "$script_dir/ci-ok-replace-lines.jq" "$script_dir/gh-read.sh" "$script_dir/ci-ok-classes.sh" \
@@ -513,15 +516,22 @@ mutant_copy() {
     "$script_dir/ci-ok-hold.sh" "$script_dir/ci-ok-reconcile.sh" "$dir/"
   chmod +x "$dir/ci-ok-merge-group.sh" "$dir/ci-ok-classes.sh" "$dir/ci-ok.sh" "$dir/ci-ok-hold.sh" \
     "$dir/ci-ok-reconcile.sh"
-  [ -n "$file" ] || { printf '%s\n' "$dir"; return 0; }
-  count=$(grep -F -c -- "$old" "$dir/$file" || true)
+  [ -z "$file" ] || mutate "$dir" "$file" "$old" "$new" || return 1
+  printf '%s\n' "$dir"
+}
+
+# mutate <copy> <file> <old_line> <new_line>: replaces the one exact substring <old_line> of
+# <copy>/<file> with <new_line>, for a row that changes a second file of a copy; fails, naming the
+# count, where <old_line> is not on exactly one line.
+mutate() {
+  local count content
+  count=$(grep -F -c -- "$3" "$1/$2" || true)
   if [ "$count" != 1 ]; then
-    echo "mutant_copy: expected 1 match for mutation target in $file, got $count" >&2
+    echo "mutate: expected 1 match for mutation target in $2, got $count" >&2
     return 1
   fi
-  content=$(<"$dir/$file")
-  printf '%s\n' "${content/"$old"/"$new"}" > "$dir/$file"
-  printf '%s\n' "$dir"
+  content=$(<"$1/$2")
+  printf '%s\n' "${content/"$3"/"$4"}" > "$1/$2"
 }
 
 # fails_there <true|false>: an NC passes when the row's check fails on the mutated copy.
@@ -2272,35 +2282,64 @@ check "R44 NC: a case 6 that writes needs alone lets ci-ok.sh pass the skipped t
     && [ "$job_conclusion" = success ] && echo true || echo false)"
 fi
 
-if case_; then
-echo "case R44-real: the actual artifact caller's foreground deadline reaps the real gh and closes its held HTTP connection"
-# The fake timeout kills whole groups and cannot expose a shell orphaning gh. This row uses the
-# same HTTP server with no simulated deadline registered, but the real clock, timeout and gh.
-# The copy adds only an observer immediately after mg_read's gh_read returns: it records 79 and
-# reads the download pid at that point, with no grace period or group cleanup before the reading.
+# R44-real: the fake timeout kills whole groups and cannot expose a shell that leaves its gh behind.
+# These runs use the same HTTP server with no simulated deadline registered, but the real clock,
+# timeout and gh. Each copy adds only an observer right after mg_read's gh_read: on a 79 it records
+# the real time, the state and sockets of the real download and the spy's log so far, with no
+# grace period or cleanup before the reading. The gh first on PATH, the spy, records its own pid,
+# starts the real gh as its child and records that pid; on a TERM it keeps that download, and its
+# socket, open for half a second, then sends it the TERM and reaps it, logging each step by the
+# real clock. So a helper that returns before its child is reaped returns while the download still
+# holds its socket. The timeout first on PATH logs each timeout's arguments and status.
 artifact_read_line='  gh_read "${counted[@]}" "$tmp/runs" "$@" > "$out" || status=$?'
-artifact_caller=$(mutant_copy ci-ok-merge-group.sh "$artifact_read_line" "$artifact_read_line"$'\n  if [ "$status" -eq "$GH_READ_DEADLINE_STATUS" ]; then bash "$ARTIFACT_OBSERVER" "$status" > "$ARTIFACT_OBSERVATIONS"; fi')
-artifact_spy=$artifact_caller/bin
-mkdir "$artifact_spy" "$artifact_caller/temp" "$artifact_caller/runner"
-printf '#!/usr/bin/env bash\nexit 0\n' > "$artifact_caller/replace"
-{
-  printf '#!/usr/bin/env bash\nreal=%q\n' "$(type -P gh)"
-  cat <<'SH'
-if [[ $* == *"/actions/artifacts/"*"/zip"* ]]; then
-  printf '%s %s\n' "$$" "$*" >> "$ARTIFACT_PIDS"
+artifact_observed=$artifact_read_line$'\n  if [ "$status" -eq "$GH_READ_DEADLINE_STATUS" ]; then bash "$ARTIFACT_OBSERVER" "$status" > "$ARTIFACT_OBSERVATIONS"; fi'
+# A helper that waits once: the wait a trapped signal ends is its last, so it returns while its
+# child still runs, as the helper's loop would if its completion test always broke out of it.
+waits_once=(gh-read.sh '    if [ "$status" -le 128 ] || [ -n "${waited:-}" ]; then' '    if :; then')
+# artifact_run <name> <copy>: the wait of <copy>, a copy with the observer, against a zip held
+# open, with its bound 10 real seconds off. Its files are <copy>'s: out, the wait's output;
+# timeouts, each timeout's arguments and then its status; pids, the real download's pid and
+# arguments; spy, the spy's log; observed, the observation at gh_read's 79. Sets artifact_status.
+artifact_run() {
+  local copy=$2 now
+  mkdir "$copy/bin" "$copy/temp" "$copy/runner"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$copy/replace"
+  {
+    printf '#!/usr/bin/env bash\nreal=%q\nsleep=%q\n' "$(type -P gh)" "$real_sleep"
+    cat <<'SH'
+[[ $* == *"/actions/artifacts/"*"/zip"* ]] || exec "$real" "$@"
+termed=''
+trap 'termed=yes' TERM
+printf 'spy %s\n' "$$" >> "$ARTIFACT_SPY"
+"$real" "$@" &
+download=$!
+printf '%s %s\n' "$download" "$*" >> "$ARTIFACT_PIDS"
+status=0
+[ -n "$termed" ] || wait "$download" || status=$?
+if [ -n "$termed" ]; then
+  printf 'term %s\n' "${EPOCHREALTIME//[!0-9]/}" >> "$ARTIFACT_SPY"
+  "$sleep" 0.5
+  kill -s TERM "$download" 2> /dev/null
+  status=0
+  wait "$download" || status=$?
+  printf 'reaped %s %s\n' "$status" "${EPOCHREALTIME//[!0-9]/}" >> "$ARTIFACT_SPY"
 fi
-exec "$real" "$@"
+exit "$status"
 SH
-} > "$artifact_spy/gh"
-{
-  printf '#!/usr/bin/env bash\nreal=%q\n' "$(type -P timeout)"
-  cat <<'SH'
+  } > "$copy/bin/gh"
+  {
+    printf '#!/usr/bin/env bash\nreal=%q\n' "$(type -P timeout)"
+    cat <<'SH'
 printf '%s\n' "$*" >> "$ARTIFACT_TIMEOUTS"
-exec "$real" "$@"
+status=0
+"$real" "$@" || status=$?
+printf 'status %s %s\n' "$status" "$*" >> "$ARTIFACT_TIMEOUTS"
+exit "$status"
 SH
-} > "$artifact_spy/timeout"
-cat > "$artifact_caller/observe" <<'SH'
+  } > "$copy/bin/timeout"
+  cat > "$copy/observe" <<'SH'
 printf 'return %s\n' "$1"
+printf 'at %s\n' "${EPOCHREALTIME//[!0-9]/}"
 while read -r pid arguments; do
   state=gone sockets=0
   if read -r stat 2> /dev/null < "/proc/$pid/stat"; then
@@ -2312,50 +2351,107 @@ while read -r pid arguments; do
   fi
   printf 'pid %s %s %s %s\n' "$pid" "$state" "$sockets" "$arguments"
 done < "$ARTIFACT_PIDS"
+while read -r line; do
+  printf 'spy %s\n' "$line"
+done < "$ARTIFACT_SPY"
 SH
-chmod +x "$artifact_spy/gh" "$artifact_spy/timeout" "$artifact_caller/replace"
-: > "$artifact_caller/pids"
-: > "$artifact_caller/timeouts"
-artifact_now=$("$real_date" +%s)
-gh_row r44-real "$artifact_now"
-serve_run 'last(-10; -5)' $((artifact_now - bound + 10))
-rules '[{route: "/zip$", answer: "hold", until: null}]'
-artifact_status=0
-env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES -u GH_READ_DEADLINE -u GH_READ_NO_BUDGET_WAIT \
-  -u GITHUB_TOKEN -u GH_READ_GH -u CI_OK_FAKE_SCOPE \
-  PATH="$artifact_spy:$PATH" GH_HOST=github.localhost GH_TOKEN=t GITHUB_API_URL=http://api.github.localhost \
-  GH_CONFIG_DIR="$work/gh-config" GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 GH_RETRY_SECONDS=0 \
-  HTTP_PROXY="http://127.0.0.1:$port" http_proxy="http://127.0.0.1:$port" NO_PROXY= no_proxy= \
-  GITHUB_REPOSITORY=cybermonklabs/legion GITHUB_RUN_ID="$run_id" GITHUB_EVENT_PATH="$work/event.json" \
-  CI_OK_WORKFLOW="$wf/ci.yaml" CI_OK_REPLACE_SCRIPT="$artifact_caller/replace" CI_OK_WAIT_AGE_SECONDS="$bound" \
-  RUNNER_TEMP="$artifact_caller/runner" TMPDIR="$artifact_caller/temp" \
-  ARTIFACT_PIDS="$artifact_caller/pids" ARTIFACT_TIMEOUTS="$artifact_caller/timeouts" \
-  ARTIFACT_OBSERVER="$artifact_caller/observe" ARTIFACT_OBSERVATIONS="$artifact_caller/observed" \
-  timeout --kill-after=1 30 "$artifact_caller/ci-ok-merge-group.sh" wait > "$artifact_caller/out" 2>&1 || artifact_status=$?
+  chmod +x "$copy/bin/gh" "$copy/bin/timeout" "$copy/replace"
+  : > "$copy/pids"
+  : > "$copy/spy"
+  : > "$copy/timeouts"
+  now=$("$real_date" +%s)
+  gh_row "$1" "$now"
+  serve_run 'last(-10; -5)' $((now - bound + 10))
+  rules '[{route: "/zip$", answer: "hold", until: null}]'
+  artifact_status=0
+  env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES -u GH_READ_DEADLINE -u GH_READ_NO_BUDGET_WAIT \
+    -u GITHUB_TOKEN -u GH_READ_GH -u CI_OK_FAKE_SCOPE \
+    PATH="$copy/bin:$PATH" GH_HOST=github.localhost GH_TOKEN=t GITHUB_API_URL=http://api.github.localhost \
+    GH_CONFIG_DIR="$work/gh-config" GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 GH_RETRY_SECONDS=0 \
+    HTTP_PROXY="http://127.0.0.1:$port" http_proxy="http://127.0.0.1:$port" NO_PROXY= no_proxy= \
+    GITHUB_REPOSITORY=cybermonklabs/legion GITHUB_RUN_ID="$run_id" GITHUB_EVENT_PATH="$work/event.json" \
+    CI_OK_WORKFLOW="$wf/ci.yaml" CI_OK_REPLACE_SCRIPT="$copy/replace" CI_OK_WAIT_AGE_SECONDS="$bound" \
+    RUNNER_TEMP="$copy/runner" TMPDIR="$copy/temp" \
+    ARTIFACT_PIDS="$copy/pids" ARTIFACT_SPY="$copy/spy" ARTIFACT_TIMEOUTS="$copy/timeouts" \
+    ARTIFACT_OBSERVER="$copy/observe" ARTIFACT_OBSERVATIONS="$copy/observed" \
+    timeout --kill-after=1 30 "$copy/ci-ok-merge-group.sh" wait > "$copy/out" 2>&1 || artifact_status=$?
+}
+# artifact_reaped <copy>: the observation at gh_read's 79 found exactly one real download pid, gone
+# or a zombie with no socket.
+artifact_reaped() {
+  awk '$1 == "pid" { n++; if (($3 != "gone" && $3 != "Z") || $4 != 0) bad++ }
+    END { print (n == 1 && !bad) ? "true" : "false" }' "$1/observed"
+}
+# artifact_closed: the held server observed the client close the zip request's connection, within
+# 2 real seconds. Only the server's acknowledgement is awaited: the observation was taken at return.
+artifact_closed() {
+  local _
+  for _ in $(seq 100); do
+    if [ "$(answered '/zip$' | awk '$2 == "-" { n++ } END { print n+0 }')" = 1 ]; then
+      echo true
+      return 0
+    fi
+    "$real_sleep" 0.02
+  done
+  echo false
+}
+# pid_state <pid>: the state /proc gives that process, or `gone`.
+pid_state() {
+  local stat
+  if read -r stat 2> /dev/null < "/proc/$1/stat"; then
+    stat=${stat##*) }
+    echo "${stat%% *}"
+  else
+    echo gone
+  fi
+}
+# artifact_end <copy>: waits up to 5 real seconds for each pid the spy of <copy> recorded, its own
+# and its download's, to end (gone, or a zombie its parent has not reaped yet), and sends KILL at 3
+# to one still running whose command line holds the artifact's route; prints whether each ended.
+artifact_end() {
+  local pid n ended=true
+  for pid in $(awk '$1 == "spy" { print $2 }' "$1/spy") $(awk '{ print $1 }' "$1/pids"); do
+    for n in $(seq 250); do
+      case $(pid_state "$pid") in gone | Z) break ;; esac
+      if [ "$n" = 150 ] && grep -aqF /zip "/proc/$pid/cmdline" 2> /dev/null; then
+        kill -KILL "$pid" 2> /dev/null || true
+      fi
+      "$real_sleep" 0.02
+    done
+    case $(pid_state "$pid") in gone | Z) ;; *) ended=false ;; esac
+  done
+  echo "$ended"
+}
+if case_; then
+echo "case R44-real (+NC): the actual artifact caller's foreground deadline reaps the real gh and closes its held HTTP connection"
+artifact_caller=$(mutant_copy ci-ok-merge-group.sh "$artifact_read_line" "$artifact_observed")
+artifact_run r44-real "$artifact_caller"
 check "R44-real: the actual changes_outputs download reaches gh_read's 79, not the outer guard" \
   "$([ "$artifact_status" = 0 ] && [ "$(head -n 1 "$artifact_caller/observed")" = 'return 79' ] \
     && [ "$(requests '/zip$' | wc -l)" = 1 ] && echo true || echo false)"
+check "R44-real: the spy got the TERM, held its download half a second, then sent it the TERM and reaped it, all before gh_read returned; the artifact's timeout kept --foreground --kill-after=1 and ended on its TERM, 124" \
+  "$([ "$(awk '$1 == "spy" && $2 == "term" { t = $3 } $1 == "spy" && $2 == "reaped" { r = $4 } $1 == "at" { a = $2 }
+      END { print (t && r && r - t >= 450000 && a >= r) ? "true" : "false" }' "$artifact_caller/observed")" = true ] \
+    && grep -q '^status 124 --foreground --kill-after=1 [0-9.]* bash -c ' "$artifact_caller/timeouts" && echo true || echo false)"
 check "R44-real: exactly one real download pid was observed on return, gone or a socket-free zombie" \
-  "$(awk '$1 == "pid" { n++; if (($3 != "gone" && $3 != "Z") || $4 != 0) bad++ }
-    END { print (n == 1 && !bad) ? "true" : "false" }' "$artifact_caller/observed")"
-check "R44-real: the helper kept --foreground --kill-after=1 for the shell-wrapped artifact" \
-  "$(grep -q '^--foreground --kill-after=1 [0-9.]* bash -c ' "$artifact_caller/timeouts" && echo true || echo false)"
-# Only the server's acknowledgement is awaited; the process/socket observation above was taken
-# at return. Save this before killing any process a broken caller might have left behind.
-artifact_closed=false
-for _ in $(seq 100); do
-  if [ "$(answered '/zip$' | awk '$2 == "-" { n++ } END { print n+0 }')" = 1 ]; then
-    artifact_closed=true
-    break
-  fi
-  "$real_sleep" 0.02
-done
-check "R44-real: the held server observed the client close its connection" "$artifact_closed"
+  "$(artifact_reaped "$artifact_caller")"
+check "R44-real: the held server observed the client close its connection" "$(artifact_closed)"
 check "R44-real: the wait records the artifact deadline as a verdict refusal" \
   "$(contains "$(cat "$artifact_caller/runner/ci-ok-merge-group/refused" 2> /dev/null || true)" 'the changes-outputs artifact 900001 of run 47066326538 was cut')"
-while read -r pid _; do
-  kill -KILL "$pid" 2> /dev/null || true
-done < "$artifact_caller/pids"
+check "R44-real: the spy and its download have ended" "$(artifact_end "$artifact_caller")"
+artifact_once=$(mutant_copy "${waits_once[@]}")
+mutate "$artifact_once" ci-ok-merge-group.sh "$artifact_read_line" "$artifact_observed"
+artifact_run r44-real-nc "$artifact_once"
+artifact_once_ended=$(artifact_end "$artifact_once")
+check "R44-real NC: a helper that returns after the first wait a trapped signal ends reaches gh_read's 79 while the held download still runs with its socket, and fails the observation above" \
+  "$([ "$artifact_status" = 0 ] && [ "$(head -n 1 "$artifact_once/observed")" = 'return 79' ] \
+    && [ "$(requests '/zip$' | wc -l)" = 1 ] && [ "$(fails_there "$(artifact_reaped "$artifact_once")")" = true ] \
+    && [ "$(awk '$1 == "pid" { n++; if ($3 != "gone" && $3 != "Z" && $4 > 0) live++ } $1 == "spy" && $2 == "reaped" { r++ }
+      END { print (n == 1 && live == 1 && !r) ? "true" : "false" }' "$artifact_once/observed")" = true ] && echo true || echo false)"
+check "R44-real NC: its spy got the TERM and reaped the download half a second later, after gh_read had returned; the server then saw the connection close, and the spy and its download have ended" \
+  "$([ "$artifact_once_ended" = true ] && [ "$(artifact_closed)" = true ] \
+    && [ "$(awk -v a="$(awk '$1 == "at" { print $2 }' "$artifact_once/observed")" '$1 == "term" { t = $2 } $1 == "reaped" { r = $3 }
+      END { print (t && r && r - t >= 450000 && r > a) ? "true" : "false" }' "$artifact_once/spy")" = true ] && echo true || echo false)"
 clock_op drain || exit 1
 fi
 
@@ -2908,15 +3004,15 @@ check "N3: a changes-outputs.json missing an output SELECTED_BY reads: changes f
 fi
 
 if case_; then
-echo "case R18c: a transient artifact-download failure retries the whole attempt and keeps the outputs"
-outputs_case r18c
+echo "case R18f: a transient artifact-download failure retries the whole attempt and keeps the outputs"
+outputs_case r18f
 rules '[{route: "/zip$", attempts: [1], answer: "502"}]'
-run_wait r18c
-check "R18c: the second download succeeds, and NEEDS has the real artifact's outputs with no refusal" \
+run_wait r18f
+check "R18f: the second download succeeds, and NEEDS has the real artifact's outputs with no refusal" \
   "$([ "$(requests '/zip$' | wc -l)" = 2 ] && [ "$(no_refused)" = true ] \
     && needs_is ".changes.result == \"success\" and .changes.outputs == $(jq -c . "$changes_outputs_47066")")"
-run_step --dir "$chain" r18c verdict
-check "R18c: the consumer verdict still passes a valid artifact downloaded before the deadline" \
+run_step --dir "$chain" r18f verdict
+check "R18f: the consumer verdict still passes a valid artifact downloaded before the deadline" \
   "$([ "$step_status" = 0 ] && [ "$(spied ci-ok 'length == 1')" = true ] && echo true || echo false)"
 fi
 
@@ -4360,8 +4456,8 @@ r42b_twice_data r42b-twice-nc
 run_wait --dir "$(mutant_copy "${newest_run_only[@]}")" r42b-twice-nc
 check "R42b NC: a wait whose poll counts only the newest run of a work starts a full read at the poll" \
   "$([ "$(fails_there "$(r42b_twice_held)")" = true ] && first_pages | grep -qx 30.000 && echo true || echo false)"
-# The calls on one full read (the header's): a stale replacing is one whose run, every other
-# run of its work and every job of its work in this run have ended on the wait's own reads.
+# The calls on one full read (the header's): a replacing that may be stale is one whose run and
+# every other run of its work have ended on the wait's own reads.
 others_unchecked=(ci-ok-merge-group.sh '       | select(all($k[] | select(.id != $n and (.work as $w | $works | index([$w]))); done(.id)))' '       | .')
 r42b_twice_data r42b-twice-nc2 5
 run_wait --dir "$(mutant_copy "${others_unchecked[@]}")" r42b-twice-nc2
@@ -4475,6 +4571,65 @@ check "R42b NC: a wait that tracks only the run ids lines name misses <run2>, ta
     && echo true || echo false)"
 fi
 
+# The lines of read_calls the rows below mutate: the extra call's log line, written just before the
+# call, and the line past the caps of the header's calls on one full read. The waits that break
+# them: one that makes no call after the first (no_more_calls); one that sleeps a second before
+# each extra call (sleep_before_extra); one that makes one call past the cap on each full read, a
+# second extra call where the cap is one and a third where it is two (past_cap); and three that
+# call on past the caps with no sleep: one that makes the further call in a new full read started
+# at once (reads_at_once), one that makes it on the same read (calls_on), and a loop with no sleep
+# and no bound (loop_no_sleep): a new full read at once once the one call for a work dispatched
+# with no run id was made on the read, else a call on the same read.
+read_calls_more='    more=$(calls_more "$more_calls")'
+no_more_calls=(ci-ok-merge-group.sh "$read_calls_more" '    more=stop')
+extra_call='        mg_log "full read $read_n calls ci-ok-replace.sh again, with no sleep: ${more#*: }"'
+sleep_before_extra=(ci-ok-merge-group.sh "$extra_call"
+  '        sleep 1; mg_log "full read $read_n calls ci-ok-replace.sh again, after a sleep: ${more#*: }"')
+past_bound='      bound:*) mg_log "full read $read_n calls ci-ok-replace.sh no more: ${more#*: }"; break ;;'
+past_cap=(ci-ok-merge-group.sh "$past_bound"
+  '      bound:*) if [ "${past_read:-}" != "$read_n" ]; then past_read=$read_n; call_again; else break; fi ;;')
+reads_at_once=(ci-ok-merge-group.sh "$past_bound"
+  '      bound:*) mg_warn; full_read "started at once for a further call of ci-ok-replace.sh"; more_calls=0 ;;')
+calls_on=(ci-ok-merge-group.sh "$past_bound" '      bound:*) more_calls=$((more_calls + 1)); call_again ;;')
+loop_no_sleep=(ci-ok-merge-group.sh "$read_calls_more"
+  '    local loop_extra=${loop_extra:-}; more=$(calls_more "$more_calls"); case $more in extra:*) loop_extra=yes ;; bound:*) if [ -n "$loop_extra" ]; then mg_warn; full_read "started at once for a further call of ci-ok-replace.sh"; loop_extra= more_calls=0; else call_again; fi; continue ;; esac')
+# The caps are maxima: past the call due on a full read whose own reads show the run completed, a
+# wait may make the further call a cap allows or leave the work to the next 30-second read. Two
+# copies take that choice, and the rows that hold a cap run each as a positive control, which must
+# pass the row's own predicate: one makes one call after the first for a stale `replacing <run id>`
+# and stops there (stale_once), and one keeps a bound of one call after the extra call for a
+# `replacing pending` answer, also once that call has learned the run's id (pending_extra_once),
+# its flag local to one read_calls call.
+stale_once=(ci-ok-merge-group.sh '      elif ($stale | length) > 0 then "again: replacing \($stale | join(", ")) is stale"'
+  '      elif ($stale | length) > 0 and $calls == 0 then "extra: replacing \($stale | join(", ")) is stale"')
+pending_extra_once=(ci-ok-merge-group.sh "$read_calls_more"
+  '    local pending_extra=${pending_extra:-}; more=$(calls_more "$more_calls"); if [ "$more_calls" -eq 1 ] && [ "$pending_extra" = yes ] && [ "$more" != stop ]; then more="bound: the call for a work dispatched with no run id was made"; fi; [ "${more%%:*}" != extra ] || pending_extra=yes')
+# capped_calls <from> <to>: the calls of the script that started at or after <from> and before
+# <to> (offsets) are two or three, each starting where the one before it ended, so with no sleep
+# between them: the first call of a full read, the extra call due on it, and at most one more.
+capped_calls() {
+  script_calls | awk -v a="$1" -v b="$2" '$1 >= a - 0.0005 && $1 < b - 0.0005 {
+      if (n && ($1 - e > 0.0005 || e - $1 > 0.0005)) gap++
+      n++; e = $2 }
+    END { print (n >= 2 && n <= 3 && !gap) ? "true" : "false" }'
+}
+# answers_in <from> <to> <job name prefix>: the distinct answers, without the job-name field, that
+# the calls of the script that started at or after <from> and before <to> gave the jobs whose names
+# start with the prefix, one a line.
+answers_in() {
+  jq -r -s --argjson t0 "$T0" --argjson a "$1" --argjson b "$2" --arg p "$3" \
+    '[.[] | select(.entry - $t0 >= $a - 0.0005 and .entry - $t0 < $b - 0.0005) | .lines[] | split("\t")
+      | select(.[0] | startswith($p)) | .[1:] | join("\t")] | unique | .[]' "$srv/replace-calls"
+}
+# replaced_call <run id>: the number of the first call of the stand-in script that printed replaced
+# naming that run.
+replaced_call() {
+  jq -r -s --arg id "$1" \
+    'first(to_entries[] | select(any(.value.lines[]; split("\t") | .[1] == "replaced" and .[3] == $id)) | .key + 1)' "$srv/replace-calls"
+}
+# full_read_at <offset>: the number of the full read that starts at that offset, by first_pages.
+full_read_at() { first_pages | awk -v t="$1" '$1 == t { print NR; exit }'; }
+
 # R42c's run: dispatch-browser's replacement, run 47500000251, dispatched at -100, completes at 5,
 # while this run's shard (3) (job 144781054449) runs until <end> and ends <conclusion>; merge, which
 # needs shard and runs under !cancelled(), is created then, starts 10 s later and ends 60 s after it
@@ -4492,6 +4647,15 @@ r42c_data() {
     '{"dispatch-browser": [{run: 47500000251, jobs: "rep-browser.json", complete_after: 105}]}'
   front_of_queue
 }
+# r42c_held: R42c's second-40 case. The read at 60 sees the replacement completed while this run's
+# merge runs: its calls, the first, the extra call due on it and at most one more (capped_calls),
+# all answer replacing for every job of the work; the poll at 90 counts merge, and the read at 120
+# is the first whose call answers replaced, with no sleep from its start.
+r42c_held() {
+  [ "$(capped_calls 60 90)" = true ] && [ "$(answers_in 60 90 'dispatch-browser / ')" = "replacing	47500000251" ] \
+    && [ "$(lines "$(first_pages) | $(polls queued)")" = "0.000 60.000 120.000 | 30.000 90.000" ] \
+    && [ "$(replaced_without_sleep 47500000251 120.000)" = true ] && echo true || echo false
+}
 if case_; then
 echo "case R42c (+NC): the replacement completes while a job of the work in this run still runs: the lines stay replacing until that job, and the one it makes, have ended"
 r42c_data r42c 40 success
@@ -4506,17 +4670,22 @@ check "R42c (a): the read at 60 gets replacing while merge runs, the poll at 90 
     && [ "$job_conclusion" = success ] && echo true || echo false)"
 check "R42c (a): this run's merge ends at 100, the read at 120 is the first whose call answers replaced, and from its start through the reconcile step no sleep" \
   "$(replaced_without_sleep 47500000251 120.000)"
-check "R35i: the read at 60 sees the replacement completed while this run's merge runs, gets replacing, and makes no second call" \
-  "$([ "$(call_lines "$(call_at 60.000)" | cut -f2- | sort -u)" = "replacing	47500000251" ] && [ "$(calls_in 60 61)" = 1 ] && echo true || echo false)"
-jobs_ended_unchecked=(ci-ok-merge-group.sh '       | select(all($works[]; . as $w | $ended | index([$w]) != null))' '       | .')
-# The first call takes no time and each later one 5 fake seconds; the run's bound is at 95, before
-# merge ends at 100. The calls and the bound use the same simulated timeline, as above.
-r42c_data r42c-nc2 40 success $((T0 - bound + 95)) '0 5'
-run_wait --dir "$(mutant_copy "${jobs_ended_unchecked[@]}")" r42c-nc2
-check "R35i NC: a wait that repeats the call whenever the replacement has completed makes a call beyond the first on the read at 60, three calls there, the bound's, then sleeps to the poll at 90, until the run's bound" \
-  "$([ "$(fails_there "$([ "$(calls_in 60 90)" = 1 ] && echo true || echo false)")" = true ] \
-    && [ "$(lines "$(script_calls | cut -d' ' -f1 | awk '$1 >= 60 && $1 < 90')")" = "60.000 65.000 70.000" ] && sleeps | grep -qx '75.000 90.000' \
-    && [ "$(off "$wait_end")" = 95.000 ] && grep -q "the run's 170-minute bound" "$mg/refused" && [ "$(calls_in 1 60)" = 0 ] && echo true || echo false)"
+check "R35i: the read at 60 sees the replacement completed while this run's merge runs: its first call, the extra call due on it and at most one more, with no sleep between them, answer replacing for every job of the work, and the read at 120 decides" \
+  "$(r42c_held)"
+r42c_data r42c-alt 40 success
+run_wait --dir "$(mutant_copy "${stale_once[@]}")" r42c-alt
+check "R35i alternate: a wait that makes the extra call due at 60 and no further call holds the same, with two calls at 60" \
+  "$([ "$(r42c_held)" = true ] && [ "$(calls_in 60 90)" = 2 ] && echo true || echo false)"
+r42c_data r42c-nc2 40 success
+run_wait --dir "$(mutant_copy "${past_cap[@]}")" r42c-nc2
+check "R35i NC: a wait that calls past R1's bound on the read at 60 makes a fourth call there, while the script still answers replacing" \
+  "$([ "$(fails_there "$(r42c_held)")" = true ] && [ "$(calls_in 60 90)" = 4 ] \
+    && [ "$(answers_in 60 90 'dispatch-browser / ')" = "replacing	47500000251" ] && echo true || echo false)"
+r42c_data r42c-nc3 40 success
+run_wait --dir "$(mutant_copy "${no_more_calls[@]}")" r42c-nc3
+check "R35i NC: a wait that suppresses the extra call due at 60, once its own read shows the replacement completed, makes one call there" \
+  "$([ "$(fails_there "$(r42c_held)")" = true ] && [ "$(calls_in 60 90)" = 1 ] && [ "$(replaced_read 47500000251)" = 120.000 ] \
+    && echo true || echo false)"
 r42c_data r42c-b 40 failure
 run_job r42c-b
 check "R42c (b): shard (3) fails at 40: the read at 60, while merge runs, gets no-replacement naming it for each ended job of the work and no line for merge, and the hold runs" \
@@ -4917,27 +5086,6 @@ check "S6b NC: a poll that counts the pending replacement's running check run by
   "$([ "$(fails_there "$(r35e_poll_held)")" = true ] && first_pages | grep -qx 60.000 && echo true || echo false)"
 fi
 
-# The lines of read_calls the rows below mutate: the extra call's log line, written just before the
-# call, and the line past the caps of the header's calls on one full read. The waits that break
-# them: one that sleeps a second before each extra call (sleep_before_extra); one that makes one
-# call past the cap on each full read, a second extra call where the cap is one and a third where it
-# is two (past_cap); and three that call on past the caps with no sleep: one that makes the further
-# call in a new full read started at once (reads_at_once), one that makes it on the same read
-# (calls_on), and a loop with no sleep and no bound (loop_no_sleep): a new full read at once once
-# the one call for a work dispatched with no run id was made on the read, else a call on the same
-# read.
-read_calls_more='    more=$(calls_more "$more_calls")'
-extra_call='        mg_log "full read $read_n calls ci-ok-replace.sh again, with no sleep: ${more#*: }"'
-sleep_before_extra=(ci-ok-merge-group.sh "$extra_call"
-  '        sleep 1; mg_log "full read $read_n calls ci-ok-replace.sh again, after a sleep: ${more#*: }"')
-past_bound='      bound:*) mg_log "full read $read_n calls ci-ok-replace.sh no more: ${more#*: }"; break ;;'
-past_cap=(ci-ok-merge-group.sh "$past_bound"
-  '      bound:*) if [ "${past_read:-}" != "$read_n" ]; then past_read=$read_n; call_again; else break; fi ;;')
-reads_at_once=(ci-ok-merge-group.sh "$past_bound"
-  '      bound:*) mg_warn; full_read "started at once for a further call of ci-ok-replace.sh"; more_calls=0 ;;')
-calls_on=(ci-ok-merge-group.sh "$past_bound" '      bound:*) more_calls=$((more_calls + 1)); call_again ;;')
-loop_no_sleep=(ci-ok-merge-group.sh "$read_calls_more"
-  '    local loop_extra=${loop_extra:-}; more=$(calls_more "$more_calls"); case $more in extra:*) loop_extra=yes ;; bound:*) if [ -n "$loop_extra" ]; then mg_warn; full_read "started at once for a further call of ci-ok-replace.sh"; loop_extra= more_calls=0; else call_again; fi; continue ;; esac')
 # own_attempt_trigger <run id> <n> <read offsets>: the wait's own attempts/1 reads came at exactly
 # those offsets (space-separated), the state keeps the run completed from the last, and full read
 # <n> called the script again because a line's `replacing <run id>` was stale against that read:
@@ -4958,7 +5106,6 @@ r35h_data() {
   echo 1 > "$srv/replace-seconds"
 }
 r35h_held() { [ "$(calls_in 60 62)" = 2 ] && [ "$(off "$wait_end")" = 62.000 ] && [ "$(replaced_without_sleep 47500000461 60.000)" = true ] && echo true || echo false; }
-no_more_calls=(ci-ok-merge-group.sh "$read_calls_more" '    more=stop')
 if case_; then
 echo "case R35h (+NC): at the read at 60 the script's list omits the completed replacement and the wait's, after the call, shows it: one call more, on that read"
 r35h_data r35h 'listed_after: 160.5, complete_after: 150'
@@ -4999,40 +5146,93 @@ fi
 
 # R35o uses R35h's no-run-id changes replacement: the script's list omits it at 60 and shows it
 # completed at 61, as the wait's list and attempts/1 do at 61. Only the script's attempts/1 lags,
-# by 12 s: the run completes at 50, so that read says running at 61 and completed at 62.
-# Thus the calls at 60, 61 and 62 answer pending, replacing <run2> and replaced, with no sleep.
+# by 12 s: the run completes at 50, so that read says running at 61 and completed from 62. So the
+# call at 60 answers pending, and the extra call due at 61 learns the run's id and still answers
+# replacing <run2>. A further call on that read, at 62, answers replaced; a wait that leaves the
+# work to the next 30-second read gets replaced on the read at 90.
 r35o_data() {
   r35h_data "$1" 'listed_after: 160.5, complete_after: 150'
   rules '[{route: "/actions/runs/47500000461/attempts/1$", agent: "ci-ok-replace-stand-in", lag: 12}]'
 }
+# r35o_held: calls at 0 and 30; at 60 the call that answers pending and the extra call at 61 that
+# names the run and still reads its attempt running, with at most one call more and no sleep
+# between them; the wait ends on the first full read whose call answers replaced, with no sleep
+# after its start, and the log names that read: the read at 60, whose call at 62 answers replaced,
+# or else the read at 90.
 r35o_held() {
-  [ "$(lines "$(script_calls | cut -d' ' -f1)")" = "0.000 30.000 60.000 61.000 62.000" ] \
-    && [ "$(calls_in 60 90)" = 3 ] && [ "$(off "$wait_end")" = 63.000 ] \
-    && [ "$(replaced_without_sleep 47500000461 60.000)" = true ] && echo true || echo false
+  local at
+  at=$(replaced_read 47500000461)
+  [ "$(capped_calls 60 90)" = true ] && [ "$(lines "$(script_calls | cut -d' ' -f1 | awk '$1 < 62')")" = "0.000 30.000 60.000 61.000" ] \
+    && [ "$(answers_in 60 61 changes)" = "replacing	pending" ] && [ "$(answers_in 61 62 changes)" = "replacing	47500000461" ] \
+    && [ "$(call_saw_completed "$(call_at 61.000)" 47500000461)" = false ] \
+    && { { [ "$at" = 60.000 ] && [ "$(calls_in 60 90)" = 3 ] && [ "$(lines "$(first_pages)")" = "0.000 30.000 60.000" ] \
+        && [ "$(off "$wait_end")" = 63.000 ]; } \
+      || { [ "$at" = 90.000 ] && [ "$(calls_in 60 90)" = 2 ] && [ "$(lines "$(first_pages)")" = "0.000 30.000 60.000 90.000" ] \
+        && [ "$(off "$wait_end")" = 91.000 ]; }; } \
+    && [ "$(replaced_without_sleep 47500000461 "$at")" = true ] && [ "$(bound_logged 47500000461 "$(full_read_at "$at")")" = true ] \
+    && echo true || echo false
 }
-# Reinstate the old bound after the pending extra, with the flag local to one read_calls call.
-pending_extra_once=(ci-ok-merge-group.sh "$read_calls_more"
-  '    local pending_extra=${pending_extra:-}; more=$(calls_more "$more_calls"); if [ "$more_calls" -eq 1 ] && [ "$pending_extra" = yes ] && [ "$more" != stop ]; then more="bound: the call for a work dispatched with no run id was made"; fi; [ "${more%%:*}" != extra ] || pending_extra=yes')
 if case_; then
-echo "case R35o (+NC): the extra call for pending work learns its run id but its attempt read is stale: the second extra on that full read answers replaced"
+echo "case R35o: the extra call for pending work learns its run id but its attempt read is stale: one call more on that full read answers replaced, and a wait may make it or leave the work to the next 30-second read"
 r35o_data r35o
 run_wait r35o
-check "R35o: calls at 60, 61 and 62 answer pending, replacing <run2> and replaced, and the wait ends on that read with no sleep after its start" \
-  "$([ "$(r35o_held)" = true ] \
-    && [ "$(lines "$(job_lines changes "$(call_at 60.000)" "$(call_at 62.000)")")" = "$(lines "$(printf 'replacing\tpending\nreplacing\t47500000461\nreplaced\tsuccess\t47500000461')")" ] \
-    && [ "$(needs_is '.changes.result == "success" and .changes.outputs.test == "true"')" = true ] && [ "$(no_refused)" = true ] && echo true || echo false)"
-check "R35o: the wait's completed attempts/1 read at 61 triggers both extras, and the log names full read 3 as the end for the 30-second bound" \
-  "$([ "$(own_attempt_trigger 47500000461 3 61.000)" = true ] && [ "$(bound_logged 47500000461 3)" = true ] \
-    && [ "$(call_saw_completed "$(call_at 61.000)" 47500000461)" = false ] \
-    && [ "$(call_saw_completed "$(call_at 62.000)" 47500000461)" = true ] && echo true || echo false)"
-r35o_data r35o-nc
-run_wait --dir "$(mutant_copy "${pending_extra_once[@]}")" r35o-nc
-check "R35o NC: the old pending-extra bound makes only two calls at 60 and 61, sleeps from 62 to 90, and first answers replaced on the read at 90" \
-  "$([ "$(fails_there "$(r35o_held)")" = true ] && [ "$(calls_in 60 90)" = 2 ] \
-    && [ "$(lines "$(script_calls | cut -d' ' -f1)")" = "0.000 30.000 60.000 61.000 90.000" ] \
-    && sleeps | grep -qx '62.000 90.000' && [ "$(replaced_read 47500000461)" = 90.000 ] \
-    && [ "$(call_lines "$(call_at 90.000)" | grep '^changes	')" = "changes	replaced	success	47500000461" ] \
+check "R35o: at 60 the call answers pending and the extra call at 61 names <run2> but reads its attempt running, with at most one call more and no sleep; the wait ends on the first full read whose call answers replaced, with no sleep after its start, and the log names that read" \
+  "$([ "$(r35o_held)" = true ] && [ "$(needs_is '.changes.result == "success" and .changes.outputs.test == "true"')" = true ] \
+    && [ "$(no_refused)" = true ] && echo true || echo false)"
+check "R35o: the wait's own attempts/1 read at 61 shows <run2> completed and triggers the extra call, and the first call that answers replaced read that attempt completed" \
+  "$([ "$(lines "$(requests_by "$gh_agent" '/actions/runs/47500000461/attempts/1$')")" = 61.000 ] \
+    && grep -q 'full read 3 calls ci-ok-replace.sh again, with no sleep: replacement run 47500000461 of pending work changes completed' <<<"$wait_out" \
+    && [ "$(call_saw_completed "$(replaced_call 47500000461)" 47500000461)" = true ] && echo true || echo false)"
+r35o_data r35o-alt
+run_wait --dir "$(mutant_copy "${pending_extra_once[@]}")" r35o-alt
+check "R35o alternate: a wait that keeps the bound of one call after the pending extra, which learned the run's id, holds the same: it sleeps from 62 to 90 and first answers replaced on the read at 90" \
+  "$([ "$(r35o_held)" = true ] && [ "$(calls_in 60 90)" = 2 ] && sleeps | grep -qx '62.000 90.000' \
     && grep -qF 'full read 3 calls ci-ok-replace.sh no more: the call for a work dispatched with no run id was made' <<<"$wait_out" \
+    && echo true || echo false)"
+fi
+
+# R35q reuses R35h's run with the script's attempts/1 read 20 s behind: the run completes at 50, so
+# that read says running until 70. The call at 60 answers pending, the extra call due at 61 learns
+# the run's id and answers replacing <run2>, and a further call at 62, where the wait makes it,
+# still answers replacing: the cap of two calls after the first ends that read, and the read the
+# poll at 90 starts answers replaced.
+r35q_data() {
+  r35h_data "$1" 'listed_after: 160.5, complete_after: 150'
+  rules '[{route: "/actions/runs/47500000461/attempts/1$", agent: "ci-ok-replace-stand-in", lag: 20}]'
+}
+# r35q_held: at 60 the call that answers pending, the extra call at 61 that learns the run's id and
+# at most one call more, with no sleep between them, each after the first answering replacing
+# <run2>; by the request log the script reads the run's attempts/1 once in each of those calls and
+# in no other on that read; then one sleep, from the end of the last of those calls to 90, whose
+# read is the first that answers replaced and ends the wait, with no sleep after its start.
+r35q_held() {
+  local n
+  n=$(calls_in 60 90)
+  [ "$(capped_calls 60 90)" = true ] && [ "$(lines "$(script_calls | cut -d' ' -f1 | awk '$1 < 62')")" = "0.000 30.000 60.000 61.000" ] \
+    && [ "$(answers_in 60 61 changes)" = "replacing	pending" ] && [ "$(answers_in 61 90 changes)" = "replacing	47500000461" ] \
+    && [ "$(requests_by ci-ok-replace-stand-in '/actions/runs/47500000461/attempts/1$' | awk '$1 >= 60 && $1 < 90' | wc -l)" = $((n - 1)) ] \
+    && [ "$(lines "$(first_pages)")" = "0.000 30.000 60.000 90.000" ] && [ "$(lines "$(sleeps | awk '$1 >= 60')")" = "$((60 + n)).000 90.000" ] \
+    && [ "$(replaced_without_sleep 47500000461 90.000)" = true ] && [ "$(off "$wait_end")" = 91.000 ] && echo true || echo false
+}
+if case_; then
+echo "case R35q (+NC): the extra call for pending work learns its run id and the further call still answers replacing: at most one call follows the learned id on that full read"
+r35q_data r35q
+run_wait r35q
+check "R35q: at 60 the pending call and the extra call at 61 that learns <run2>, at most one call more, all without sleep and still replacing; the read at 90 decides, with no sleep after its start, and the log names it" \
+  "$([ "$(r35q_held)" = true ] && [ "$(lines "$(requests_by "$gh_agent" '/actions/runs/47500000461/attempts/1$')")" = 61.000 ] \
+    && grep -q 'full read 3 calls ci-ok-replace.sh again, with no sleep: replacement run 47500000461 of pending work changes completed' <<<"$wait_out" \
+    && [ "$(bound_logged 47500000461 4)" = true ] && [ "$(needs_is '.changes.result == "success" and .changes.outputs.test == "true"')" = true ] \
+    && [ "$(no_refused)" = true ] && echo true || echo false)"
+r35q_data r35q-alt
+run_wait --dir "$(mutant_copy "${pending_extra_once[@]}")" r35q-alt
+check "R35q alternate: a wait that makes no call after the extra call that learned the run's id holds the same, with two calls at 60" \
+  "$([ "$(r35q_held)" = true ] && [ "$(calls_in 60 90)" = 2 ] && echo true || echo false)"
+r35q_data r35q-nc
+run_wait --dir "$(mutant_copy "${past_cap[@]}")" r35q-nc
+check "R35q NC: a wait that calls past the cap makes a fourth call on the read at 60, at 63, while the script still answers replacing <run2>, and the script reads the run's attempts/1 a third time there" \
+  "$([ "$(fails_there "$(r35q_held)")" = true ] && [ "$(lines "$(script_calls | cut -d' ' -f1 | awk '$1 >= 60 && $1 < 90')")" = "60.000 61.000 62.000 63.000" ] \
+    && [ "$(answers_in 61 90 changes)" = "replacing	47500000461" ] \
+    && [ "$(lines "$(requests_by ci-ok-replace-stand-in '/actions/runs/47500000461/attempts/1$' | awk '$1 >= 60 && $1 < 90')")" = "61.000 62.000 63.000" ] \
     && echo true || echo false)"
 fi
 
@@ -5074,24 +5274,48 @@ check "R35i NC: a wait that sleeps before the extra call sleeps from 31 to 32, a
     && [ "$(job_lines 'test / test' "$(call_at 32.000)")" = "$(printf 'replaced\tsuccess\t47500000471')" ] && echo true || echo false)"
 fi
 
-r35i_held() {
-  [ "$(lines "$(script_calls | cut -d' ' -f1)")" = "0.000 30.000 31.000 32.000" ] && [ "$(off "$wait_end")" = 33.000 ] \
-    && [ "$(replaced_without_sleep 47500000471 30.000)" = true ] && echo true || echo false
+# r35i_capped_held: the empty poll at 30 starts the read; its call at 30 and the extra call due at
+# 31, with at most one call more, follow one another with no sleep (capped_calls); the wait ends on
+# the first full read whose call answers replaced, with no sleep after its start, and the log names
+# that read: the read at 30, where a call there answered replaced, or else the full read at 60.
+r35i_capped_held() {
+  local at
+  at=$(replaced_read 47500000471)
+  [ "$(capped_calls 30 60)" = true ] && [ "$(lines "$(script_calls | cut -d' ' -f1 | awk '$1 < 32')")" = "0.000 30.000 31.000" ] \
+    && { { [ "$at" = 30.000 ] && [ "$(lines "$(first_pages)")" = "0.000 30.000" ]; } \
+      || { [ "$at" = 60.000 ] && [ "$(lines "$(first_pages)")" = "0.000 30.000 60.000" ]; }; } \
+    && [ "$(replaced_without_sleep 47500000471 "$at")" = true ] && [ "$(bound_logged 47500000471 "$(full_read_at "$at")")" = true ] \
+    && echo true || echo false
 }
-stale_once=(ci-ok-merge-group.sh '      elif ($stale | length) > 0 then "again: replacing \($stale | join(", ")) is stale"'
-  '      elif ($stale | length) > 0 and $calls == 0 then "extra: replacing \($stale | join(", ")) is stale"')
 if case_; then
-echo "case R35i (+NC): the same with the script's read trailing by 31 s: calls on that read until replaced, the second extra call deciding"
+echo "case R35i (+NC): the same with the script's read trailing by 31 s: the third call on that read answers replaced, and a wait may make it or leave the work to the full read at 60"
 r35i_data r35i 31
 run_wait r35i
-check "R35i: the empty poll at 30 starts the read, whose calls at 30 and 31 get replacing <run2> and at 32 replaced success, the first replaced answer, with no sleep between them, and the wait ends there" \
-  "$([ "$(r35i_held)" = true ] && [ "$(lines "$(first_pages)")" = "0.000 30.000" ] \
-    && [ "$(lines "$(job_lines 'test / test' 2 4)")" = "$(lines "$(printf 'replacing\t47500000471\nreplacing\t47500000471\nreplaced\tsuccess\t47500000471')")" ] \
+check "R35i: the empty poll at 30 starts the read, whose calls at 30 and 31 get replacing <run2>, with at most one call more and no sleep between them, and the wait ends on the first full read whose call answers replaced, with no sleep after its start" \
+  "$([ "$(r35i_capped_held)" = true ] \
+    && [ "$(lines "$(job_lines 'test / test' 2 3)")" = "$(lines "$(printf 'replacing\t47500000471\nreplacing\t47500000471')")" ] \
     && echo true || echo false)"
+r35i_data r35i-alt 31
+run_wait --dir "$(mutant_copy "${stale_once[@]}")" r35i-alt
+check "R35i alternate: a wait that makes one call after the first for the stale replacing <run2> holds the same: it sleeps from 32 to 60, and the read at 60 answers replaced" \
+  "$([ "$(r35i_capped_held)" = true ] && [ "$(calls_in 30 60)" = 2 ] && sleeps | grep -qx '32.000 60.000' \
+    && [ "$(replaced_read 47500000471)" = 60.000 ] && echo true || echo false)"
 r35i_data r35i-nc 31
-run_wait --dir "$(mutant_copy "${stale_once[@]}")" r35i-nc
-check "R35i NC: a wait that applies the no-run-id rule to the run a line names, one call more and then the next 30-second read, sleeps from 32 to 60 before the call that answers replaced" \
-  "$([ "$(fails_there "$(r35i_held)")" = true ] && sleeps | grep -qx '32.000 60.000' && echo true || echo false)"
+run_wait --dir "$(mutant_copy "${sleep_before_extra[@]}")" r35i-nc
+check "R35i NC: a wait that sleeps before the extra call sleeps from 31 to 32, and its call at 32 answers replaced on the read at 30 only after that sleep" \
+  "$([ "$(fails_there "$(r35i_capped_held)")" = true ] && sleeps | grep -qx '31.000 32.000' && [ "$(replaced_read 47500000471)" = 30.000 ] \
+    && echo true || echo false)"
+r35i_data r35i-cap 32
+run_wait r35i-cap
+check "R35i: with the script's read trailing by 32 s the calls at 30, 31 and 32 all answer replacing, the read at 60 decides, and the same predicate holds" \
+  "$([ "$(r35i_capped_held)" = true ] && [ "$(calls_in 30 60)" = 3 ] && [ "$(answers_in 30 60 'test / test')" = "replacing	47500000471" ] \
+    && echo true || echo false)"
+r35i_data r35i-cap-nc 32
+run_wait --dir "$(mutant_copy "${past_cap[@]}")" r35i-cap-nc
+check "R35i NC: there a wait that calls past R1's bound makes a fourth call on the read at 30, at 33, after the third still answered replacing, and the same predicate fails it" \
+  "$([ "$(fails_there "$(r35i_capped_held)")" = true ] \
+    && [ "$(lines "$(script_calls | cut -d' ' -f1 | awk '$1 >= 30 && $1 < 60')")" = "30.000 31.000 32.000 33.000" ] \
+    && [ "$(job_lines 'test / test' "$(call_at 32.000)")" = "$(printf 'replacing\t47500000471')" ] && echo true || echo false)"
 fi
 
 # R35i's no-run-id case: changes' replacement, run 47500000481, dispatched at -100 with no run id, its
@@ -5152,10 +5376,11 @@ if case_; then
 echo "case R35j (+NC): (a) the script's list shows the replacement completed at 60 while this run's merge runs until 70; the poll at 90 starts the read that decides"
 r35j_data r35j-a 70 'listed_after: 150'
 run_wait r35j-a
-check "R35j (a): pending at 0 and 30, replacing <run2> at 60, where the script's own reads show it completed, with one call, and replaced at the read the poll at 90 starts" \
+check "R35j (a): pending at 0 and 30; at 60 replacing <run2>, where the script's own reads show it completed, on the first call, on the extra call due once the wait's own reads show it completed and on at most one call more, with no sleep between them; replaced at the read the poll at 90 starts" \
   "$([ "$(lines "$(first_pages)")" = "0.000 30.000 60.000 90.000" ] && [ "$(r35j_line 1)" = "replacing	pending" ] && [ "$(r35j_line 2)" = "replacing	pending" ] \
-    && [ "$(r35j_line 3)" = "replacing	47500000491" ] && [ "$(r35j_line 4)" = "replaced	success	47500000491" ] && [ "$(call_saw_completed 3 47500000491)" = true ] \
-    && [ "$(calls_in 60 61)" = 1 ] && echo true || echo false)"
+    && [ "$(capped_calls 60 90)" = true ] && [ "$(answers_in 60 90 'dispatch-browser / ')" = "replacing	47500000491" ] \
+    && [ "$(call_saw_completed 3 47500000491)" = true ] && [ "$(r35j_line "$(call_at 90.000)")" = "replaced	success	47500000491" ] \
+    && echo true || echo false)"
 check "R35j (a): merge ends at 70; the read the poll at 90 starts, the first whose call answers replaced, is the end the log names, not the read at 60, and no sleep follows its start" \
   "$([ "$(r35j_a_held)" = true ] && [ "$(bound_logged 47500000491 4)" = true ] && echo true || echo false)"
 r35j_data r35j-a-nc 70 'listed_after: 150'
@@ -5190,9 +5415,11 @@ if case_; then
 echo "case R35j (+NC): (c) the read starting at 30 is in progress at the replacement's completion at 32; the script's list at 36 sees it, and merge runs until 45"
 r35j_data r35j-c 45 'listed_after: 133, complete_after: 132' "$r35j_c_rules"
 run_wait r35j-c
-check "R35j (c): the call at 36 gets replacing <run2> though its own reads show <run2> completed, and the read at 60 replaced" \
+check "R35j (c): the call at 36 gets replacing <run2> though its own reads show <run2> completed, as do the extra call due on that read and at most one call more, with no sleep between them, and the read at 60 replaced" \
   "$([ "$(lines "$(first_pages)")" = "0.000 30.000 60.000" ] && [ "$(call_lines "$(call_at 36.000)" | cut -f2- | sort -u)" = "replacing	47500000491" ] \
-    && [ "$(call_saw_completed "$(call_at 36.000)" 47500000491)" = true ] && [ "$(r35j_line 3)" = "replaced	success	47500000491" ] && echo true || echo false)"
+    && [ "$(call_saw_completed "$(call_at 36.000)" 47500000491)" = true ] && [ "$(capped_calls 36 60)" = true ] \
+    && [ "$(answers_in 36 60 'dispatch-browser / ')" = "replacing	47500000491" ] \
+    && [ "$(r35j_line "$(call_at 60.000)")" = "replaced	success	47500000491" ] && echo true || echo false)"
 check "R35j (c): merge ends at 45; the log names the read at 60, the first whose call answers replaced, as the run's end for the 30-second bound, not the read at 30 whose call saw it completed, and no sleep follows its start" \
   "$([ "$(replaced_without_sleep 47500000491 60.000)" = true ] && [ "$(bound_logged 47500000491 3)" = true ] \
     && echo true || echo false)"
@@ -5269,6 +5496,27 @@ check "R35k: the read at 30 gets daemon-go replacing <run3>, found on the script
     && grep -qF '; beside it, starting no bound: its dispatch returned no run id; first named by ci-ok-replace.sh on full read 2 (t0+30.000 s), by the call at t0+30.000 s;' <<<"$(run_log 47500000511)" \
     && echo true || echo false)"
 fi
+# A wait whose stop for a work still pending is gone, so that an id the extra call learns lets a
+# further call come on the same read.
+pending_stop_dropped=(ci-ok-merge-group.sh '      elif $calls >= 1 and ($pending | length) > 0 then "bound: a work dispatched with no run id is pending"'
+  '      elif false then "bound: a work dispatched with no run id is pending"')
+if case_; then
+echo "case R35k (+NC): the same with daemon-go's replacement dispatched with no run id and its id learned on the extra call at 61 while test stays pending: the stop for the pending work wins, and the third call comes in a new full read"
+r35k_data r35k-learned ', complete_after: 150, returns_id: false, listed_after: 144'
+run_wait r35k-learned
+check "R35k: at 60 both works are pending; the extra call at 61 learns daemon-go's <run3> while test stays pending, and no call follows on that read; the full read the poll at 90 starts decides both" \
+  "$([ "$(r35k_held "0.000 30.000 60.000 61.000 90.000")" = true ] \
+    && [ "$(lines "$(call_lines 3 | grep -e '^test / test	' -e '^daemon-go / daemon-go (leg 3)	' | cut -f2-)")" = "$(lines "$(printf 'replacing\tpending\nreplacing\tpending')")" ] \
+    && [ "$(lines "$(call_lines 4 | grep -e '^test / test	' -e '^daemon-go / daemon-go (leg 3)	' | cut -f2-)")" = "$(lines "$(printf 'replacing\tpending\nreplacing\t47500000511')")" ] \
+    && grep -qF 'full read 3 calls ci-ok-replace.sh no more: a work dispatched with no run id is pending' <<<"$wait_out" \
+    && grep -qF '; beside it, starting no bound: its dispatch returned no run id; first named by ci-ok-replace.sh on full read 3 (t0+60.000 s), by the call at t0+61.000 s;' <<<"$(run_log 47500000511)" \
+    && echo true || echo false)"
+r35k_data r35k-learned-nc ', complete_after: 150, returns_id: false, listed_after: 144'
+run_wait --dir "$(mutant_copy "${pending_stop_dropped[@]}")" r35k-learned-nc
+check "R35k NC: a wait that lets the learned id pass the stop for the work still pending makes a third call on the read at 60, at 62, with no new jobs listing before it, and decides <run2> on the read where its run was omitted" \
+  "$([ "$(fails_there "$(r35k_held "0.000 30.000 60.000 61.000 90.000")")" = true ] && [ "$(calls_in 62 63)" = 1 ] \
+    && [ "$(listed_before 5)" = false ] && [ "$(replaced_read 47500000501)" = 60.000 ] && echo true || echo false)"
+fi
 r35k_alone_held() { [ "$(lines "$(script_calls | cut -d' ' -f1)")" = "0.000 30.000 60.000 61.000 90.000" ] && echo true || echo false; }
 if case_; then
 echo "case R35k (+NC): the same with no daemon-go replacement: two calls at the read at 60, then the next 30-second read"
@@ -5296,14 +5544,24 @@ r35l_data() {
   rules '[{route: "/actions/runs/47500000521/attempts/1$", agent: "ci-ok-replace-stand-in", lag: 130}]'
   echo 1 > "$srv/replace-seconds"
 }
-# r35l_held: four reads each make the first call and two extras without sleep or a conclusion;
-# each 30-second read starts a full read, and no sleep follows the first replaced read at 150.
+# r35l_held: pending at 0; each of the reads at 30, 60, 90 and 120 makes its first call at its start,
+# the extra call due on it and at most one more, with no sleep between them (capped_calls), all
+# answering replacing <run2>; one sleep after each read, to the next 30-second read, which starts a
+# full read at once; replaced first on the read at 150, with no sleep after its start.
 r35l_held() {
-  [ "$(lines "$(script_calls | cut -d' ' -f1)")" = "0.000 30.000 31.000 32.000 60.000 61.000 62.000 90.000 91.000 92.000 120.000 121.000 122.000 150.000" ] \
+  local at held=true
+  for at in 30 60 90 120; do
+    [ "$(capped_calls "$at" $((at + 30)))" = true ] && [ "$(answers_in "$at" $((at + 30)) changes)" = "replacing	47500000521" ] \
+      || held=false
+  done
+  [ "$held" = true ] && [ "$(answers_in 0 30 changes)" = "replacing	pending" ] \
+    && [ "$(lines "$(script_calls | cut -d' ' -f1 | awk '$1 == int($1) && $1 % 30 == 0')")" = "0.000 30.000 60.000 90.000 120.000 150.000" ] \
     && [ "$(lines "$(first_pages)")" = "0.000 30.000 60.000 90.000 120.000 150.000" ] \
-    && [ "$(lines "$(sleeps)")" = "1.000 30.000 33.000 60.000 63.000 90.000 93.000 120.000 123.000 150.000" ] \
+    && [ "$(lines "$(sleeps | cut -d' ' -f2)")" = "30.000 60.000 90.000 120.000 150.000" ] \
     && [ "$(replaced_without_sleep 47500000521 150.000)" = true ] && [ "$(off "$wait_end")" = 151.000 ] && echo true || echo false
 }
+# A wait that keeps a learned id under the pending cap, one call after the first on each read: a
+# choice the caps allow (the paragraph above stale_once), so R35l runs it as a positive control.
 listed_as_pending=(ci-ok-merge-group.sh '      [$records[0][] | select(.state == "replacing") | . + {top: $top[.job]}] as $rep'
   '      [$records[0][] | select(.state == "replacing") | . + {top: $top[.job]} | if (.job as $j | $nori | index([$j])) then .run = null | .detail = "pending" else . end] as $rep')
 # A wait that ends a work once its own run list shows the run of a `replacing <run id>` line
@@ -5316,19 +5574,18 @@ if case_; then
 echo "case R35l (+NC): changes' replacement dispatched with no run id is learned at 30 on a completed list, stays replacing at 30, 60, 90 and 120, and first answers replaced on the read at 150"
 r35l_data r35l
 run_wait r35l
-check "R35l: pending at 0; the learned read at 30 and the next three reads at 60, 90 and 120 each get replacing <run2> on three calls without sleep; replaced first on the read at 150, with no sleep after its start" \
+check "R35l: pending at 0; the learned read at 30 and the next three reads at 60, 90 and 120 each get replacing <run2> on the first call, the extra call due and at most one more, without sleep; replaced first on the read at 150, with no sleep after its start" \
   "$([ "$(r35l_held)" = true ] \
-    && [ "$(lines "$(job_lines changes 1 14)")" \
-      = "$(lines "$(printf 'replacing\tpending\n'; for n in $(seq 12); do printf 'replacing\t47500000521\n'; done; printf 'replaced\tsuccess\t47500000521')")" ] \
     && jq -e -s '.[1].reads | any(.[]; any(.runs[]?; .id == 47500000521 and .status == "completed"))
       and any(.[]; (.route | test("47500000521/attempts/1$")) and .run_status == "in_progress")' "$srv/replace-calls" > /dev/null \
     && echo true || echo false)"
-check "R35l: the wait's own attempts/1 read at 31 shows <run2> completed and triggers the extras; four reads log their cap and all three polls start full reads" \
-  "$([ "$(own_attempt_trigger 47500000521 2 31.000)" = true ] \
-    && [ "$(grep -c 'calls ci-ok-replace.sh no more: two calls after the first' <<<"$wait_out")" = 4 ] \
+check "R35l: the wait's own attempts/1 read at 31, its only one, shows <run2> completed, and all three polls start full reads" \
+  "$([ "$(lines "$(requests_by "$gh_agent" '/actions/runs/47500000521/attempts/1$')")" = 31.000 ] \
+    && [ "$(jq -r .status "$mg/replacement-47500000521.json" 2> /dev/null)" = completed ] \
     && [ "$(grep -c 'poll: full: a work waits for a replacement dispatched with no run id' <<<"$wait_out")" = 3 ] && echo true || echo false)"
-check "R35l: the read at 30 prefetches <run2>'s changes outputs at 33; the read at 150 reuses them, one artifact list and download in all, never this run's outputs, and NEEDS judges test selected and successful" \
-  "$([ "$(lines "$(requests '/actions/runs/47500000521/artifacts|/actions/artifacts/900521/zip$')")" = "33.000 33.000" ] \
+r35l_after=$(script_calls | awk '$1 >= 29.9995 && $1 < 59.9995 { e = $2 } END { printf "%.3f\n", e }')
+check "R35l: the read at 30 prefetches <run2>'s changes outputs at the end of its last call; the read at 150 reuses them, one artifact list and download in all, never this run's outputs, and NEEDS judges test selected and successful" \
+  "$([ "$(lines "$(requests '/actions/runs/47500000521/artifacts|/actions/artifacts/900521/zip$')")" = "$r35l_after $r35l_after" ] \
     && [ "$(requests '/artifacts|/zip$' | wc -l)" = 2 ] && [ -z "$(requests "/actions/runs/$run_id/artifacts")" ] \
     && [ "$(<"$mg/changes-outputs.run")" = 47500000521 ] \
     && grep -qF 'kept the outputs of changes from the changes-outputs artifact 900521 of run 47500000521, read ahead' <<<"$wait_out" \
@@ -5350,18 +5607,18 @@ run_wait --dir "$(mutant_copy "${past_cap[@]}")" r35l-nc2
 check "R35l NC: a wait that makes a third extra call on a read calls at 33, where the stand-in still answers replacing <run2>" \
   "$([ "$(fails_there "$(r35l_held)")" = true ] && [ "$(calls_in 30 60)" = 4 ] \
     && [ "$(job_lines changes "$(call_at 33.000)")" = "$(printf 'replacing\t47500000521')" ] && echo true || echo false)"
-r35l_data r35l-nc3
-run_wait --dir "$(mutant_copy "${listed_as_pending[@]}")" r35l-nc3
-check "R35l NC: a wait that keeps a learned id under the pending cap makes only two calls on the read at 30 and sleeps from 32 to 60, omitting its allowed second extra" \
-  "$([ "$(fails_there "$(r35l_held)")" = true ] && [ "$(calls_in 30 60)" = 2 ] \
-    && sleeps | grep -qx '32.000 60.000' && echo true || echo false)"
+r35l_data r35l-alt
+run_wait --dir "$(mutant_copy "${listed_as_pending[@]}")" r35l-alt
+check "R35l alternate: a wait that keeps a learned id under the pending cap, the extra call due and no further call on each read, holds the same: two calls on each of the reads at 30, 60, 90 and 120, a sleep from 32 to 60, and replaced first on the read at 150" \
+  "$([ "$(r35l_held)" = true ] && [ "$(calls_in 30 150)" = 8 ] && sleeps | grep -qx '32.000 60.000' && echo true || echo false)"
 fi
 
 # R35n's run: test / test's replacement, run 47500000571, dispatched at -100 WITH its run id.
 # Its test / test ends at 43 and the run completes at 45; only the script's attempts/1 reads lag,
-# by 46 s, so they first answer completed at 91. The call at 0 and the third call at 62 take no
-# fake time; every other call takes 1 s. Thus the capped read at 60 ends at 62 and waits until 90,
-# whose first call still answers replacing and whose extra call at 91 answers replaced.
+# by 46 s, so they first answer completed at 91. The call at 0 takes no fake time and every later
+# call 1 s. So the read at 60 makes its first call and the extra call due on it at 60 and 61, and,
+# where the wait makes it, a third at 62, all replacing; it then waits until 90, whose first call
+# still answers replacing and whose extra call at 91 answers replaced.
 r35n_data() {
   gh_row "$1" "$T0"
   serve_recovery 'upto(-10) | cancel("test / test"; -50)'
@@ -5369,12 +5626,20 @@ r35n_data() {
   before_plan '{work: "test", attempt: 1, at: ($t0 - 100)}' \
     '{test: [{run: 47500000571, jobs: "rep-test.json", complete_after: 145}]}'
   rules '[{route: "/actions/runs/47500000571/attempts/1$", agent: "ci-ok-replace-stand-in", lag: 46}]'
-  printf '0\n1\n1\n0\n1\n' > "$srv/replace-seconds"
+  printf '0\n1\n' > "$srv/replace-seconds"
 }
+# r35n_held: the call at 0 and, on the read at 60, the first call, the extra call due at 61 and at
+# most one call more, with no sleep between them, all replacing <run2>; one sleep from the end of
+# those calls to the poll at 90, which starts the next full read; its call at 90 answers replacing
+# and its extra call at 91 replaced, the first replaced answer, with no sleep from 90 on.
 r35n_held() {
-  [ "$(lines "$(script_calls | cut -d' ' -f1)")" = "0.000 60.000 61.000 62.000 90.000 91.000" ] \
-    && [ "$(lines "$(first_pages)")" = "0.000 60.000 90.000" ] \
-    && [ "$(lines "$(sleeps)")" = "0.000 30.000 30.000 60.000 62.000 90.000" ] \
+  local end
+  end=$(script_calls | awk '$1 >= 59.9995 && $1 < 89.9995 { e = $2 } END { printf "%.3f\n", e }')
+  [ "$(capped_calls 60 90)" = true ] \
+    && [ "$(lines "$(script_calls | cut -d' ' -f1 | awk '$1 < 61.5 || $1 >= 90')")" = "0.000 60.000 61.000 90.000 91.000" ] \
+    && [ "$(answers_in 0 91 'test / test')" = "replacing	47500000571" ] \
+    && [ "$(answers_in 91 92 'test / test')" = "replaced	success	47500000571" ] \
+    && [ "$(lines "$(first_pages)")" = "0.000 60.000 90.000" ] && [ "$(lines "$(sleeps)")" = "0.000 30.000 30.000 60.000 $end 90.000" ] \
     && [ "$(replaced_without_sleep 47500000571 90.000)" = true ] && [ "$(off "$wait_end")" = 92.000 ] && echo true || echo false
 }
 # A wait that treats reaching the call cap as a reason to skip this grid interval's poll and wait
@@ -5382,15 +5647,11 @@ r35n_held() {
 cap_to_grid=(ci-ok-merge-group.sh "$past_bound"
   '      bound:*) poll_k=$k; break ;;')
 if case_; then
-echo "case R35n (+NC): a replacement dispatched with its run id completes at 45; calls at 60, 61 and 62 stay replacing, then the new read at 90 answers replacing at 90 and replaced on its extra call at 91"
+echo "case R35n (+NC): a replacement dispatched with its run id completes at 45; the read at 60's calls, the extra call due at 61 and at most one more, stay replacing, then the next 30-second read at 90 answers replacing at 90 and replaced on its extra call at 91"
 r35n_data r35n
 run_wait r35n
-check "R35n: the wait's attempts/1 read at 61 shows completion and triggers the read at 60's three replacing calls; the poll at 90 counts none and starts a new read, whose call at 91 is the first replaced answer" \
-  "$([ "$(r35n_held)" = true ] \
-    && [ "$(lines "$(job_lines 'test / test' 1 6)")" \
-      = "$(lines "$(printf 'replacing\t47500000571\nreplacing\t47500000571\nreplacing\t47500000571\nreplacing\t47500000571\nreplacing\t47500000571\nreplaced\tsuccess\t47500000571')")" ] \
-    && [ "$(own_attempt_trigger 47500000571 2 "0.000 61.000")" = true ] \
-    && grep -qF 'full read 2 calls ci-ok-replace.sh no more: two calls after the first' <<<"$wait_out" \
+check "R35n: the wait's attempts/1 read at 61 shows completion and triggers the extra call on the read at 60, whose calls all answer replacing; the poll at 90 counts none and starts a new read, whose call at 91 is the first replaced answer" \
+  "$([ "$(r35n_held)" = true ] && [ "$(own_attempt_trigger 47500000571 2 "0.000 61.000")" = true ] \
     && [ "$(lines "$(polls queued)")" = "30.000 90.000" ] \
     && grep -qF 'poll: full: no judged job queued or in progress' <<<"$wait_out" \
     && [ "$(listed_before "$(call_at 90.000)")" = true ] \
@@ -5399,16 +5660,20 @@ check "R35n: the log names exactly the first replaced read at 90, full read 3, a
   "$([ "$(bound_logged 47500000571 3)" = true ] \
     && grep -qF '; beside it, starting no bound: its dispatch returned its id; first named by ci-ok-replace.sh on full read 1 (t0+0.000 s), by the call at t0+0.000 s; first shown completed by the wait'\''s own read on full read 2 (t0+60.000 s); GitHub gives its completion as 2026-12-04T02:56:42Z (t0+45.000 s);' <<<"$(run_log 47500000571)" \
     && echo true || echo false)"
+r35n_data r35n-alt
+run_wait --dir "$(mutant_copy "${stale_once[@]}")" r35n-alt
+check "R35n alternate: a wait that makes the extra call due at 61 and no further call holds the same: it sleeps from 62 to 90, and the read at 90 answers replacing at 90 and replaced on its extra call at 91" \
+  "$([ "$(r35n_held)" = true ] && [ "$(calls_in 60 90)" = 2 ] && sleeps | grep -qx '62.000 90.000' && echo true || echo false)"
 r35n_data r35n-nc
 run_wait --dir "$(mutant_copy "${past_cap[@]}")" r35n-nc
-check "R35n NC: a wait that makes a third extra call on the read at 60 makes a fourth call there, at 62, still answering replacing <run2>" \
+check "R35n NC: a wait that makes a third extra call on the read at 60 makes a fourth call there, at 63, still answering replacing <run2>" \
   "$([ "$(fails_there "$(r35n_held)")" = true ] && [ "$(calls_in 60 90)" = 4 ] \
-    && [ "$(script_calls | awk 'NR == 5 { print $1 }')" = 62.000 ] \
+    && [ "$(script_calls | awk 'NR == 5 { print $1 }')" = 63.000 ] \
     && [ "$(job_lines 'test / test' 5)" = "$(printf 'replacing\t47500000571')" ] && echo true || echo false)"
 r35n_data r35n-nc2
 run_wait --dir "$(mutant_copy "${cap_to_grid[@]}")" r35n-nc2
-check "R35n NC: a wait that falls back to the 60-second grid after the cap sleeps from 62 to 120, skips the read at 90 and first answers replaced on the read at 120" \
-  "$([ "$(fails_there "$(r35n_held)")" = true ] && sleeps | grep -qx '62.000 120.000' \
+check "R35n NC: a wait that falls back to the 60-second grid after the cap sleeps from 63 to 120, skips the read at 90 and first answers replaced on the read at 120" \
+  "$([ "$(fails_there "$(r35n_held)")" = true ] && sleeps | grep -qx '63.000 120.000' \
     && ! first_pages | grep -qx 90.000 && [ "$(replaced_read 47500000571)" = 120.000 ] && echo true || echo false)"
 fi
 

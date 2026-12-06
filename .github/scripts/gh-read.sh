@@ -120,10 +120,13 @@
 # leaves no gh behind; a `timeout` without --foreground leads a group of its own, which the
 # caller's cut misses, and its gh would hold its request open for the rest of its own bound. In
 # this mode `timeout` signals its command alone, not the command's children: gh ends on the TERM,
-# and the helper's gh hands it to the real one (_gh_read_gh), but a shell that runs gh among other
-# commands (`bash -c 'gh ...; ...'`) ends without it, and that gh runs on to its own end or to the
-# end of the caller's group. A command still running a second after the TERM is killed, and the
-# cut's status is then 137 rather than 124.
+# but a shell that runs gh among other commands (`bash -c 'gh ...; ...'`) ends without it, and
+# that gh runs on to its own end or to the end of the caller's group. So a shell under gh_read
+# runs such a child through _gh_read_forward <command>..., which passes TERM, INT and HUP on to it
+# and returns its status once it has been reaped: the helper's gh runs the real one so
+# (_gh_read_gh), and so does ci-ok-merge-group.sh's artifact attempt with its gh
+# (changes_artifact). A command still running a second after the TERM is killed, and the cut's
+# status is then 137 rather than 124.
 #
 # A read that waits for no spent budget. With GH_READ_NO_BUDGET_WAIT=1 the helper reads GitHub's
 # rate_limit route at neither place it reads it: a spent-budget answer fails by name with 75 at
@@ -506,6 +509,50 @@ _gh_read_run() {
   return "$status"
 }
 
+# _gh_read_forward <command>...: runs the command as a child of this shell, and returns its status
+# once the child has been reaped: the way a shell under gh_read runs a child that a signal sent to
+# that shell alone must reach (the header's "The process group"). A TERM, INT or HUP that comes
+# while the command runs is passed on to the child, and one that comes before the child's pid is
+# known is passed on once it is. Requires Bash 5.2: `wait -p waited "$pid"` unsets waited on entry
+# and sets it to the child's pid only when returning its status, including a cached status for a
+# child already reaped. A trapped signal instead ends wait with 128 + its number and leaves waited
+# unset, even if the child has just ended. The helper waits again until wait returns 128 or less
+# or identifies the child, so a signal's status cannot replace the child's own, even above 128
+# (gh-read.test.sh holds it). The child starts from a subshell in the background. A background
+# simple command starts with INT and QUIT ignored and stdin at /dev/null; gh keeps an ignored INT
+# until it sets a handler. A subshell's exec starts it with the signals this shell started with (measured
+# with bash 5.2.21; gh-read.test.sh holds it). The subshell hands the child this shell's stdin
+# (`gh api --input -` reads it), or none where the caller closed it. The assignments and
+# redirections of the call (`NAME=value _gh_read_forward <command>... 2> <file>`) reach the child,
+# and the helper writes nothing of its own. It traps TERM, INT and HUP while the child runs and
+# leaves them at their defaults when it returns, so a caller with traps of its own for them does
+# not call it.
+_gh_read_forward() {
+  local pid='' pending='' stdin='' status=0 waited
+  { exec {stdin}<&0; } 2> /dev/null || stdin=''
+  trap 'if [ -n "$pid" ]; then kill -s TERM "$pid" 2> /dev/null; else pending=TERM; fi' TERM
+  trap 'if [ -n "$pid" ]; then kill -s INT "$pid" 2> /dev/null; else pending=INT; fi' INT
+  trap 'if [ -n "$pid" ]; then kill -s HUP "$pid" 2> /dev/null; else pending=HUP; fi' HUP
+  (
+    if [ -n "$stdin" ]; then
+      exec "$@" <&"$stdin" {stdin}<&-
+    fi
+    exec "$@" <&-
+  ) &
+  pid=$!
+  [ -z "$pending" ] || kill -s "$pending" "$pid" 2> /dev/null
+  [ -z "$stdin" ] || exec {stdin}<&-
+  while :; do
+    status=0
+    wait -p waited "$pid" || status=$?
+    if [ "$status" -le 128 ] || [ -n "${waited:-}" ]; then
+      break
+    fi
+  done
+  trap - TERM INT HUP
+  return "$status"
+}
+
 # _gh_read_gh <answer file> <gh argument>...: the real gh ($GH_READ_GH) with those arguments, as
 # the gh <dir>/bin/gh runs, with <dir>/bin taken off the front of PATH (the header says why). The
 # answer file gets an answer (_gh_read_answer), or `unread <budget>...`, the budgets the command
@@ -513,16 +560,11 @@ _gh_read_run() {
 # request, runs under GH_DEBUG=api; every other gh command, a paginated `gh api` among them
 # (several requests, each page's body inside the log), is unread and runs as it is, by exec.
 #
-# gh runs as a child here, so a TERM, INT or HUP sent to this process alone (`timeout
-# --foreground`) is passed on to it, and the log, in the helper's work directory, is removed once
-# gh ends. The traps are set before gh starts, and a signal that comes before its pid is known is
-# passed on once it is. gh starts from a subshell in the background: a background simple command
-# would start with INT and QUIT ignored and stdin at /dev/null, and gh keeps an ignored INT until
-# it sets a handler, while a subshell's exec starts it with the signals this process started with
-# (measured with bash 5.2.21; gh-read.test.sh holds it). The subshell hands gh this process's
-# stdin (`gh api --input -` reads it), or none where the caller closed it.
+# The traced gh runs as a child here, through _gh_read_forward, so a TERM, INT or HUP sent to this
+# process alone (`timeout --foreground`) is passed on to it, and the log, in the helper's work
+# directory, is read and removed once gh has been reaped. GH_DEBUG=api and the log reach gh alone.
 _gh_read_gh() {
-  local answer=$1 status=0 arg traced='' trace pid='' pending='' stdin='' budgets
+  local answer=$1 status=0 arg traced='' trace budgets
   shift
   PATH=${PATH#"${answer%/answer}/bin:"}
   budgets=$(_gh_read_budgets "$@")
@@ -536,29 +578,7 @@ _gh_read_gh() {
     echo "unread $budgets" > "$answer"
     exec "$GH_READ_GH" "$@"
   fi
-  { exec {stdin}<&0; } 2> /dev/null || stdin=''
-  trap 'if [ -n "$pid" ]; then kill -s TERM "$pid" 2> /dev/null; else pending=TERM; fi' TERM
-  trap 'if [ -n "$pid" ]; then kill -s INT "$pid" 2> /dev/null; else pending=INT; fi' INT
-  trap 'if [ -n "$pid" ]; then kill -s HUP "$pid" 2> /dev/null; else pending=HUP; fi' HUP
-  (
-    export GH_DEBUG=api
-    if [ -n "$stdin" ]; then
-      exec "$GH_READ_GH" "$@" <&"$stdin" {stdin}<&- 2> "$trace"
-    fi
-    exec "$GH_READ_GH" "$@" <&- 2> "$trace"
-  ) &
-  pid=$!
-  [ -z "$pending" ] || kill -s "$pending" "$pid" 2> /dev/null
-  [ -z "$stdin" ] || exec {stdin}<&-
-  # A signal trapped above ends the wait with 128 + its number while gh still runs: wait again.
-  while :; do
-    status=0
-    wait "$pid" || status=$?
-    if [ "$status" -le 128 ] || ! kill -0 "$pid" 2> /dev/null; then
-      break
-    fi
-  done
-  trap - TERM INT HUP
+  GH_DEBUG=api _gh_read_forward "$GH_READ_GH" "$@" 2> "$trace" || status=$?
   _gh_read_answer "$trace" "$answer" "$budgets" >&2
   rm -f "$trace"
   return "$status"

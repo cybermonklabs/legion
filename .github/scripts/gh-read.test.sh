@@ -1650,6 +1650,97 @@ check "the run's cut NC: its gh was running and holding a socket when the waiter
   "$(is "$(contains "$out" '^pid [0-9]* [RSD] [1-9][0-9]* api repos/o/r/pulls/1')|$(contains "$out" '^open$')" 'true|true')"
 rm -rf "$work/pidbin" "$work/held.sh" "$work/heldtmp"
 
+echo "case: a child that outlives a TERM sent to the helper's shell alone gives the helper its own status"
+# A trapped signal ends the helper's wait with 128 + its number, 143 for a TERM, and the child can
+# end, and the shell reap it, before the helper looks again: the helper must then return the
+# child's own status, 0, 17 or one above 128. The child, outlives.sh, ignores TERM, waits until its
+# parent, the shell that runs the helper, sleeps in that wait (state S in /proc/<pid>/stat: nothing
+# else that shell does sleeps), and sends that shell alone a TERM. The shell's kill, a function the
+# helper's trap calls by name, runs the real one and then, for the trap's TERM to the child, lets
+# the child exit and returns only once the shell has reaped it (/proc/<pid> gone): the helper looks
+# again with its child reaped, as on a loaded host, every time. The NC is the helper as it was,
+# which took the 143 for the child's status once kill -0 found the child gone.
+mkdir -p "$work/outlives"
+cat > "$work/outlives/outlives.sh" <<'SH'
+# outlives.sh <directory> <status>: ignores TERM, sends its parent a TERM once the parent sleeps,
+# and exits with <status> once <directory>/go exists.
+trap '' TERM
+parent_state() {
+  local line
+  read -r line < "/proc/$PPID/stat" || return
+  line=${line##*) }
+  echo "${line%% *}"
+}
+for _ in $(seq 1000); do
+  [ "$(parent_state)" != S ] || break
+  sleep 0.01
+done
+kill -s TERM "$PPID"
+for _ in $(seq 1000); do
+  [ ! -e "$1/go" ] || break
+  sleep 0.01
+done
+exit "$2"
+SH
+outlives_call='kill() {
+  builtin kill "$@" || return
+  if [ "$1 $2" = "-s TERM" ]; then
+    : > "$CASE_DIR/go"
+    for _ in $(seq 1000); do
+      [ -e "/proc/$3" ] || break
+      sleep 0.01
+    done
+    [ -e "/proc/$3" ] || echo reaped
+  fi
+}
+_gh_read_forward bash "$CASE_DIR/outlives.sh" "$CASE_DIR" "$WANT"
+echo "status $?"'
+# outlives <status> [<assignment>...]: the helper's run of outlives.sh, which exits with <status>,
+# each assignment passed to drive.
+outlives() {
+  rm -f "$work/outlives/go"
+  drive --no-worker CASE_DIR="$work/outlives" WANT="$1" "${@:2}" -- "$outlives_call"
+}
+# The helper as gh-read.sh held it before it waited again for a child kill -0 finds gone.
+forward_before=$(cat <<'SH'
+  local pid='' pending='' stdin='' status=0
+  { exec {stdin}<&0; } 2> /dev/null || stdin=''
+  trap 'if [ -n "$pid" ]; then kill -s TERM "$pid" 2> /dev/null; else pending=TERM; fi' TERM
+  trap 'if [ -n "$pid" ]; then kill -s INT "$pid" 2> /dev/null; else pending=INT; fi' INT
+  trap 'if [ -n "$pid" ]; then kill -s HUP "$pid" 2> /dev/null; else pending=HUP; fi' HUP
+  (
+    if [ -n "$stdin" ]; then
+      exec "$@" <&"$stdin" {stdin}<&-
+    fi
+    exec "$@" <&-
+  ) &
+  pid=$!
+  [ -z "$pending" ] || kill -s "$pending" "$pid" 2> /dev/null
+  [ -z "$stdin" ] || exec {stdin}<&-
+  while :; do
+    status=0
+    wait "$pid" || status=$?
+    if [ "$status" -le 128 ] || ! kill -0 "$pid" 2> /dev/null; then
+      break
+    fi
+  done
+  trap - TERM INT HUP
+  return "$status"
+SH
+)
+for want in 0 17 200; do
+  outlives "$want"
+  check "exit $want: the shell trapped the TERM and reaped the child before the helper looked again, and the helper returns $want" \
+    "$(is "$status|$out|$err" "0|reaped
+status $want|")"
+done
+outlives 17 GH_READ="$(mutant _gh_read_forward "$forward_before")"
+check "NC: the helper as it was returns the TERM's 143 for the child that exited 17" \
+  "$([ "$(fails_there "$(is "$status|$out|$err" "0|reaped
+status 17|")")" = true ] && [ "$out" = "reaped
+status 143" ] && echo true || echo false)"
+rm -rf "$work/outlives"
+
 echo "case: an error of the stand-in's own reaches the log as its traceback"
 # The stand-in drops one kind of error alone: a ConnectionError, its write into a socket gh
 # closed. Any other error is a fault of its own, and it prints the traceback, so a case the fault

@@ -85,17 +85,20 @@
 #
 #     The calls on one full read. The script answers from reads of its own, which GitHub can answer
 #     behind the wait's, so the wait calls it again on the same full read, with no sleep:
-#       - while each run a `replacing <id>` record names has completed at its attempt 1 on the
-#         wait's own read, so has each other kept run of the works that run covers (its title's
-#         work and the works of the jobs whose records name it), no record of those works says
-#         `replacing pending`, and every job of those works in this run has ended by the rule over
-#         this run's listing alone: that `replacing` is a stale read;
+#       - while a run a `replacing <id>` record names has completed at its attempt 1 on the wait's
+#         own read, so has each other kept run of the works that run covers (its title's work and
+#         the works of the jobs whose records name it), and no record of those works says
+#         `replacing pending`: that `replacing` may be a stale read. A job of those works still
+#         unfinished in this run keeps `replacing` the script's true answer, and the calls stay
+#         within the same caps;
 #       - once, where a kept run of a work whose records say `replacing pending` has completed on
 #         the wait's own reads and no record names it.
 #     At most two calls after the first, and at most one while a record says `replacing pending`.
 #     Past them the work waits for the next 30-second read. Once an answer names the run, the
 #     stale-read rule above applies, up to two calls after the first in all; a run that never shows
-#     costs at most two calls a 30-second read.
+#     costs at most two calls a 30-second read. The first further call is due on a full read whose
+#     own reads show the run completed; past it the caps are maxima, and the wait makes each call
+#     they allow.
 #
 #     A poll: one conditional request (gh_read_conditional: no retry, no wait, and GitHub counts no
 #     304 against the API budget) to each of commits/$HEAD_SHA/check-runs?status=queued and
@@ -521,7 +524,6 @@ full_read() {
   echo "$read_n" > "$state/full-reads"
   notes_for="full read $read_n"
   mg_log "full read $read_n ($1) starts"
-  rm -f "$tmp/raw.json"
   mg_pages --past "jobs page %s of run $GITHUB_RUN_ID" \
     "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=30" '.jobs[]' "$tmp/jobs.ndjson"
   jq -s . "$tmp/jobs.ndjson" > "$state/jobs.json"
@@ -574,10 +576,8 @@ call_again() { replace_states "$state/jobs.json" "$tmp/lines" "$tmp/records.json
 # or `stop`. <calls> counts the calls after the first made on this full read.
 calls_more() {
   kept_runs "$tmp/runs.json"
-  [ -f "$tmp/raw.json" ] || (cmd_ended "$state/declared.json" "$state/jobs.json") > "$tmp/raw.json"
   jq -n -r --slurpfile records "$tmp/records.json" --rawfile nori "$state/nori" --slurpfile kept "$state/replacements.json" \
-    --slurpfile runs "$tmp/runs.json" --argjson top "$top" --slurpfile raw "$tmp/raw.json" \
-    --argjson calls "$1" '
+    --slurpfile runs "$tmp/runs.json" --argjson top "$top" --argjson calls "$1" '
     ($nori | split("\n") | map(select(. != ""))) as $nori
     | ($kept[0] // {}) as $k
     | ($runs[0] | map({key: (.id | tostring), value: .}) | from_entries) as $r
@@ -585,12 +585,10 @@ calls_more() {
       [$records[0][] | select(.state == "replacing") | . + {top: $top[.job]}] as $rep
     | ([$rep[].run // empty] | unique) as $named
     | ([$rep[] | select(.detail == "pending") | .top] | unique) as $pending
-    | [$raw[0].jobs[] | select(.state != "unfinished") | .id] as $ended
     | [$named[] as $n
        | ([$rep[] | select(.run == $n) | .top] + [$k[$n].work // empty] | unique) as $works
        | select(done($n))
        | select(all($k[] | select(.id != $n and (.work as $w | $works | index([$w]))); done(.id)))
-       | select(all($works[]; . as $w | $ended | index([$w]) != null))
        | select(all($pending[]; . as $p | $works | index([$p]) | not))
        | $n] as $stale
     | [$k[] | select(done(.id) and (.id as $i | $named | index([$i]) | not) and (.work as $w | $pending | index([$w])))
@@ -798,31 +796,21 @@ changes_authoritative() {
   fi
 }
 
-# changes_artifact <directory> <id>: one whole attempt of preparation, download and extraction.
-# gh_read retries that whole attempt on either a failed download or a failed unzip, as before.
-# Its foreground timeout signals this shell alone, so pass TERM/INT/HUP to the helper's gh,
-# which passes them to the real gh (_gh_read_gh), and reap it before returning.
-# Once downloaded, exec makes unzip the command timeout monitors, with no child left behind.
+# changes_artifact <directory> <route>: one whole attempt of preparation, download and extraction
+# of the artifact at that route, which gh_read makes again whole after a failed download or a
+# failed unzip. It runs only as text, in a fresh bash that changes_outputs starts with the
+# definitions of this function and gh-read.sh's _gh_read_forward and these two arguments: that
+# bash holds no other function and no variable of this script but what the environment exports,
+# so it calls nothing else and reads nothing else, and a call of any other function fails there
+# with 127 at run time, which gh_read takes for a failed attempt. gh_read's foreground timeout
+# signals that bash alone, so it runs gh through _gh_read_forward, which passes TERM, INT and HUP
+# on to the helper's gh, which passes them to the real gh (_gh_read_gh), and returns once gh has
+# been reaped. A downloaded zip is then extracted by exec, so the same timeout watches unzip
+# itself, and no child of that bash is left behind.
 changes_artifact() {
-  local dir=$1 id=$2 pid='' pending='' status=0
+  local dir=$1 route=$2 status=0
   rm -rf "$dir" && mkdir "$dir" || return $?
-  trap 'if [ -n "$pid" ]; then kill -s TERM "$pid" 2> /dev/null; else pending=TERM; fi' TERM
-  trap 'if [ -n "$pid" ]; then kill -s INT "$pid" 2> /dev/null; else pending=INT; fi' INT
-  trap 'if [ -n "$pid" ]; then kill -s HUP "$pid" 2> /dev/null; else pending=HUP; fi' HUP
-  (
-    exec gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$dir/a.zip"
-  ) &
-  pid=$!
-  [ -z "$pending" ] || kill -s "$pending" "$pid" 2> /dev/null
-  # A trapped signal interrupts wait before the child ends: wait again until it is reaped.
-  while :; do
-    status=0
-    wait "$pid" || status=$?
-    if [ "$status" -le 128 ] || ! kill -0 "$pid" 2> /dev/null; then
-      break
-    fi
-  done
-  trap - TERM INT HUP
+  _gh_read_forward gh api "$route" > "$dir/a.zip" || status=$?
   [ "$status" -eq 0 ] || return "$status"
   exec unzip -q "$dir/a.zip" -d "$dir"
 }
@@ -843,7 +831,8 @@ changes_outputs() {
   fi
   dir=$tmp/changes-outputs-$run
   mg_read --for changes "the changes-outputs artifact $id of run $run" /dev/null \
-    bash -c "$(declare -f changes_artifact)"$'\nchanges_artifact "$@"' _ "$dir" "$id"
+    bash -c "$(declare -f _gh_read_forward changes_artifact)"$'\nchanges_artifact "$@"' _ \
+    "$dir" "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
   if [ ! -f "$dir/changes-outputs.json" ]; then
     outputs_missing "$ahead" "$run" "the changes-outputs artifact $id of run $run holds no changes-outputs.json" || return 0
   elif ! jq -e 'type == "object" and all(.[]; type == "string")' "$dir/changes-outputs.json" > /dev/null 2>&1; then
