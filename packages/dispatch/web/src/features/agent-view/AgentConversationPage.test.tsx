@@ -2433,6 +2433,51 @@ test("a row drawn above a pending Send leaves the focus in the message box and t
   expect(document.activeElement).toBe(input);
 });
 
+// A BTW never becomes the session's turn, and a refused Send reaches no session, so neither waits
+// as the last row the way the Send above does: a row the session writes after the press is drawn
+// below it, and the BTW or the refused Send keeps its element.
+test.each([
+  ["a BTW", "btw", false],
+  ["a refused Send", "steer", true],
+] as const)("a row streamed after %s is drawn below it", async (_, mode, refused) => {
+  const { createAgentMessage, held } = holdSends();
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const later = "A row the session wrote after the press";
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [userFrame(1, at, "Last turn before sending")],
+  });
+  await modeSettled("steer");
+  await screen.findByText("Last turn before sending");
+  const user = userEvent.setup();
+  await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), mode);
+  const input = await modeSettled(mode);
+  await type(user, input, "try the other branch");
+  await user.keyboard("{Enter}");
+  const row = await screen.findByTestId("agent-send-held");
+  await waitFor(() =>
+    expect(createAgentMessage).toHaveBeenCalledWith(
+      SESSION,
+      { body: "try the other branch", delivery: mode },
+      keyedAttempt
+    )
+  );
+  if (refused) {
+    await act(async () => {
+      held[0]?.reject(new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" }));
+    });
+    await screen.findByTestId("agent-send-error");
+  }
+
+  view.frame(userFrame(2, at + 560, later));
+  const drawn = await screen.findByText(later);
+  expect(row.compareDocumentPosition(drawn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByTestId("agent-send-held")).toBe(row);
+  expect(within(row).getByText("try the other branch")).toBeTruthy();
+});
+
 /** Dispatch's stored read of message `id`, whose one attempt this session took as its user's own
  *  turn and then answered with `answer`: the reply under the message, named by the attempt. */
 function answeredRead(id: string, body: string, answer: string): AgentConversationRead {

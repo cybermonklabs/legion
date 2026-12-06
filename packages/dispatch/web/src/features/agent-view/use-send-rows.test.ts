@@ -1,7 +1,14 @@
 import { expect, test } from "bun:test";
 
+import type { HeldSend } from "../conversation/held-sends";
 import { dispatchMetadata, type KeyedMessage, messageKey, sendRowId } from "./dispatch-marks";
-import { placeSendRows, type TranscriptMessage, type TranscriptSend } from "./use-send-rows";
+import {
+  placeSendRows,
+  type SendSlot,
+  type TranscriptMessage,
+  type TranscriptSend,
+  takesTurn,
+} from "./use-send-rows";
 
 function* permutations<T>(items: readonly T[]): Generator<T[]> {
   if (items.length === 0) yield [];
@@ -233,4 +240,25 @@ test("a Send the session takes as no turn of its own keeps its press placement",
 
   const arrived = placeSendRows(pressed, [history, newer], btw, new Set(), true);
   expect(arrived.messages.map(messageKey)).toEqual([history.id, message.id, newer.id]);
+});
+
+test("a Send or an Aside waits for the session's turn, and a BTW, a refused Send and a write that is no message to the session wait for none", () => {
+  const attempt = { attemptId: 1, requestKey: "send-key", rowKey: "send-key" } as const;
+  // Whether a held send waits reads only its status, so this one carries no other field.
+  const refused = { status: "refused" } as HeldSend;
+  const slots: readonly (readonly [string, SendSlot])[] = [
+    ["Send", { ...attempt, body: "Send", delivery: "steer", kind: "acknowledged" }],
+    ["Aside", { ...attempt, delivery: "aside", held: false, kind: "bound", messageId: "aside" }],
+    ["BTW", { ...attempt, body: "BTW", delivery: "btw", kind: "acknowledged" }],
+    ["no message", { ...attempt, held: false, kind: "bound", messageId: "no-message" }],
+    ["refused Send", { ...attempt, delivery: "steer", kind: "held", send: refused }],
+  ];
+
+  expect(slots.map(([name, slot]) => [name, takesTurn(slot)])).toEqual([
+    ["Send", true],
+    ["Aside", true],
+    ["BTW", false],
+    ["no message", false],
+    ["refused Send", false],
+  ]);
 });
