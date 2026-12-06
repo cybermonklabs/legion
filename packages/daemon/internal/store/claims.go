@@ -608,7 +608,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
 		case when $11 in ('suspended', 'retired') then now() end,
-		case when $11 = any($76::text[]) then now() end)
+		case when $11 = any($75::text[]) then now() end)
 		on conflict (token) do update set project = excluded.project, tree = excluded.tree,
 		issue = excluded.issue, role = excluded.role, generation = excluded.generation, tree_epoch = excluded.tree_epoch,
 		session = excluded.session, session_file = excluded.session_file,
@@ -633,8 +633,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		-- agent's ready (record.HolderClaim.StartingSince): this write's own time on the move into
 		-- such a state from one that is none, the moment already held on a move between two of
 		-- them, and nothing in any other state (this function's doc).
-		starting_since = case when excluded.state <> all($76::text[]) then null
-			when claims.state = any($76::text[]) then claims.starting_since else now() end,
+		starting_since = case when excluded.state <> all($75::text[]) then null
+			when claims.state = any($75::text[]) then claims.starting_since else now() end,
 		serving_generation = excluded.serving_generation,
 		given_entry = excluded.given_entry,
 		served_entry = excluded.served_entry,
