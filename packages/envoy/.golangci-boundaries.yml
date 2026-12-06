@@ -132,6 +132,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
@@ -215,6 +216,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
@@ -280,6 +282,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
@@ -337,6 +340,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
@@ -457,6 +461,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
@@ -516,6 +521,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
@@ -546,6 +552,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -595,6 +602,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
@@ -647,6 +655,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
@@ -672,6 +681,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -723,6 +733,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
@@ -755,6 +766,74 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/decisionread$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs/refstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
+            - pkg: github.com/sjawhar/envoy/steprecord$
+            - pkg: github.com/sjawhar/envoy/loadtest$
+            - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
+            - pkg: github.com/sjawhar/envoy/dispatchbody$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/searchtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/searchorigin$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+        dispatch-module-order-issues:
+          list-mode: lax
+          files:
+            - '**/packages/envoy/internal/dispatch/deliveryrank/**.go'
+            - '**/packages/envoy/dispatchwire/issues/**.go'
+            - '**/packages/envoy/dispatchwire/events/issues.go'
+            - '!$test'
+          deny:
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/specform$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/specform/ste$
+            - pkg: github.com/sjawhar/envoy/dispatchblocks$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docspeer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion$
+            - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -806,6 +885,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
@@ -887,6 +967,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
@@ -922,6 +1003,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -1033,6 +1115,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
             - github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - github.com/sjawhar/envoy/internal/dispatch/mergewindow$
             - github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
@@ -1068,6 +1151,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/identity$
             - github.com/sjawhar/envoy/internal/dispatch/cipher$
             - github.com/sjawhar/envoy/internal/dispatch/auth$
+            - github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
             - github.com/sjawhar/envoy/internal/dispatch/legion$
             - github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -1158,6 +1242,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
@@ -1210,6 +1295,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
@@ -1245,6 +1331,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -1352,6 +1439,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
@@ -1387,6 +1475,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -1436,6 +1525,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
@@ -1491,6 +1581,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
@@ -1526,6 +1617,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryrank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -1577,6 +1669,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
@@ -1706,6 +1799,7 @@ linters:
             - '**/packages/envoy/dispatchwire/identity/**.go'
             - '**/packages/envoy/dispatchwire/events/identity.go'
             - '**/packages/envoy/internal/dispatch/auth/**.go'
+            - '**/packages/envoy/internal/dispatch/deliveryrank/**.go'
             - '**/packages/envoy/dispatchwire/issues/**.go'
             - '**/packages/envoy/dispatchwire/events/issues.go'
             - '**/packages/envoy/internal/dispatch/legion/**.go'
@@ -1840,6 +1934,7 @@ linters:
             - '**/packages/envoy/dispatchwire/identity/**.go'
             - '**/packages/envoy/dispatchwire/events/identity.go'
             - '**/packages/envoy/internal/dispatch/auth/**.go'
+            - '**/packages/envoy/internal/dispatch/deliveryrank/**.go'
             - '**/packages/envoy/dispatchwire/issues/**.go'
             - '**/packages/envoy/dispatchwire/events/issues.go'
             - '**/packages/envoy/internal/dispatch/legion/**.go'
@@ -2269,6 +2364,9 @@ linters:
       - linters: [depguard]
         path: ^internal/dispatch/legion/legionbench/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/delivery' is not allowed from list 'dispatch-module-order-legion'
+      - linters: [depguard]
+        path: ^internal/dispatch/legion/legionbench/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory' is not allowed from list 'dispatch-module-order-legion'
       - linters: [depguard]
         path: ^internal/dispatch/legion/legionbench/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-legion'

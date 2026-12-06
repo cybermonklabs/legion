@@ -35,6 +35,7 @@ internal/dispatch/legion internal/ciphertoken dispatch-cipher-published-only INF
 internal/dispatch/legion internal/dispatch/delivery dispatch-module-order-legion INFRA-7505
 internal/dispatch/legion internal/dispatch/model dispatch-module-order-legion INFRA-7504
 internal/dispatch/legion/legionbench internal/dispatch/delivery dispatch-module-order-legion INFRA-7505
+internal/dispatch/legion/legionbench internal/dispatch/delivery/linearhistory dispatch-module-order-legion INFRA-7505
 internal/dispatch/legion/legionbench internal/dispatch/model dispatch-module-order-legion INFRA-7504
 internal/dispatch/legion/legionbench internal/dispatch/textversions dispatch-module-order-legion INFRA-7504
 internal/dispatch/legion/legionbench/cmd internal/dispatch/model dispatch-module-order-legion INFRA-7504
