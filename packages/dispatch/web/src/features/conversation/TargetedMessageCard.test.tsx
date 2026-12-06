@@ -356,11 +356,11 @@ test("a duplicate BTW still reads as waiting on an answer", () => {
   }
 });
 
-// A role-routed message to a Legion role no live session holds (unheldRoleTarget,
-// publishForRole) is deferred by the listener for the role's next holder, for one hour.
-// The card says so, rather than calling the role a session whose agent is not running, and
-// offers no Retry: the listener stored the message, and a repeat would defer a second copy for
-// the same role.
+// A role-routed message to a Legion role no live session holds, whose publish the listener
+// answered 202 (unheldRoleTarget, publishForRole), is deferred by the listener for the role's
+// next holder, for one hour. The card says so, rather than calling the role a session whose agent
+// is not running, and offers no Retry: the listener stored the message, and a repeat would defer
+// a second copy for the same role.
 test("a queued attempt deferred for a role reads as deferred for the role's next holder, with no Retry", () => {
   const role = "role:legion-infra-infra-204-planner";
   const view = render(

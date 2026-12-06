@@ -5,6 +5,7 @@ package envoy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1204,7 +1205,7 @@ type RolePublishInput struct {
 // RolePublishResult is what the listener did with a role publish it took. Kept false is its 200:
 // the message reached a session, and EnvelopeID names the envelope forwarded to it, or the
 // hand-off's. Session is the session that 200 names: the role's live holder that took the message
-// (listenerwire.PublishResponse.Holder), or, with HandedOff set, the role's stopped Legion agent
+// (listenerwire.PublishResponse.Holder), or the role's stopped Legion agent
 // whose daemon the listener handed the message to while no live session held the role
 // (listenerwire.PublishResponse.Recipient). An answer that names neither, as an older listener's
 // may, leaves Session empty. Kept true is its 202: no live session holds the role, and the
@@ -1220,7 +1221,6 @@ type RolePublishResult struct {
 	Kept       bool
 	KeptUntil  int64
 	Session    string
-	HandedOff  bool
 }
 
 // PublishToRole publishes a Dispatch frame on a role's topic (contracts.RoleTopicPrefix + role)
@@ -1229,7 +1229,7 @@ type RolePublishResult struct {
 // own default written out), and naming the post the publish delivers
 // (listenerwire.PublishRequest.DispatchPost). The route answers a role publish one of three ways
 // (roleSend): 200, a live holder took it or the role's Legion daemon was handed it for the role's
-// stopped agent (RolePublishResult.Session, HandedOff); 202, it was kept (RolePublishResult.Kept);
+// stopped agent (RolePublishResult.Session); 202, it was kept (RolePublishResult.Kept);
 // 404, nothing was kept, which is an error carrying the listener's own text that matches
 // ErrNoRoleHolder. Every other answer and every failure is Send's: a refusal the listener named is
 // its reason alone; a listener outage (listenerwire.Outage: a 408, a 429, each 5xx but 500) and a
@@ -1286,10 +1286,8 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 	switch {
 	case response.StatusCode == http.StatusAccepted:
 		result.Kept = true
-	case answer.Recipient != "":
-		result.Session, result.HandedOff = answer.Recipient, true
 	default:
-		result.Session = answer.Holder
+		result.Session = cmp.Or(answer.Recipient, answer.Holder)
 	}
 	return result, nil
 }

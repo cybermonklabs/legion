@@ -295,11 +295,12 @@ export const deferredForRoleWait =
   "No live session is its holder. The listener defers the message for its next holder, for one hour.";
 
 /** Whether a queued attempt was deferred for its role rather than stored for a session. Dispatch
- *  records a queued attempt that names no session only for a Legion role no live session holds
- *  (`unheldRoleTarget`, `publishForRole` in the Go API). The listener keeps the message on the
- *  role's lane for its next holder and reports the role's wake to Legion. A queued attempt stored
- *  for a session always names that session, a role's holder included. `target` is the delivery's
- *  address, and `sessionId` the session its attempt recorded, empty or null for none. */
+ *  records a queued attempt that names no session for one answer only: the listener's 202 to
+ *  Dispatch's publish for a Legion role no live session holds (`unheldRoleTarget`,
+ *  `publishForRole` in the Go API). The listener keeps the message on the role's lane for its next
+ *  holder and reports the role's wake to Legion. A queued attempt stored for a session always
+ *  names that session, a role's holder included. `target` is the delivery's address, and
+ *  `sessionId` the session its attempt recorded, empty or null for none. */
 export function deferredForRole(
   target: string | null | undefined,
   sessionId: string | null | undefined

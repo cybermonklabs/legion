@@ -238,10 +238,10 @@ test("a mention receipt says whether the mention reached its target", () => {
   ]);
 });
 
-// A mention of a Legion role no live session holds (unheldRoleTarget, publishForRole) is
-// deferred by the listener for the role's next holder, so the line says it is queued for the role
-// and for how long the listener defers it, rather than calling the role a session whose agent
-// is not running.
+// A mention of a Legion role no live session holds, whose publish the listener answered 202
+// (unheldRoleTarget, publishForRole), is deferred by the listener for the role's next holder, so
+// the line says it is queued for the role and for how long the listener defers it, rather than
+// calling the role a session whose agent is not running.
 // A role's holder whose session stopped is still a session the message was stored for.
 test("a mention receipt deferred for a role says the listener defers it for the role's next holder", () => {
   const role = "role:legion-infra-infra-204-planner";
