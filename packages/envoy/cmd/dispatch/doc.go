@@ -298,6 +298,10 @@
 // the search response. A warning names the record ID and source, not the search text, caller or
 // client.
 //
+// envoy_dispatch_question_blocks_cache_entries and envoy_dispatch_question_blocks_cache_bytes,
+// with no label, are the process's cache of parsed question blocks: the document versions it holds
+// and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
+//
 // The process serves metrics before the dashboard router. Anyone who can reach the HTTP port can
 // read them.
 //
