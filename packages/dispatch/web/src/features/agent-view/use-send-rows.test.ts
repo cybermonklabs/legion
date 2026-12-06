@@ -31,6 +31,17 @@ function streamed(
   return { content: id, createdAt: new Date(at), id, role, stream: { at, id, sequence } };
 }
 
+function ordered(id: string, ms: number, sequence: number, order: number): TranscriptMessage {
+  const at = start + ms;
+  return {
+    content: id,
+    createdAt: new Date(at),
+    id,
+    role: "user",
+    stream: { at, id, order, sequence },
+  };
+}
+
 test.each([
   ["echo in the reconnect replay", 588],
   ["echo before the reconnect replay", 2_400],
@@ -240,6 +251,81 @@ test("a Send the session takes as no turn of its own keeps its press placement",
 
   const arrived = placeSendRows(pressed, [history, newer], btw, new Set(), true);
   expect(arrived.messages.map(messageKey)).toEqual([history.id, message.id, newer.id]);
+});
+
+test("a row streamed while a Send waits for its turn goes above that Send, not below a later BTW", () => {
+  const history = streamed("history", 10, 1);
+  const one: KeyedMessage = { content: "Send", id: sendRowId("one"), role: "user" };
+  const btw: KeyedMessage = { content: "BTW", id: sendRowId("btw"), role: "user" };
+  const steer: TranscriptSend = { awaitsTurn: true, message: one };
+  const btwSend: TranscriptSend = { message: btw };
+  const waiting = new Map([
+    [one.id, steer],
+    [btw.id, btwSend],
+  ]);
+  const turn = { at: start + 30, id: "the steer's turn", sequence: 3 };
+  const taken = new Map<string, TranscriptSend>([
+    [one.id, { message: one, stream: turn }],
+    [btw.id, btwSend],
+  ]);
+  const beforeTurn = streamed("before-first-turn", 20, 2);
+  const afterTake = streamed("after the take", 40, 4);
+  const ready = placeSendRows(null, [history], new Map(), new Set(), true);
+  const steered = placeSendRows(ready, [history], new Map([[one.id, steer]]), new Set(), true);
+  const pressed = placeSendRows(steered, [history], waiting, new Set(), true);
+  expect(pressed.messages.map(messageKey)).toEqual([history.id, one.id, btw.id]);
+
+  const arrived = placeSendRows(pressed, [history, beforeTurn], waiting, new Set(), true);
+  expect(arrived.messages.map(messageKey)).toEqual([history.id, beforeTurn.id, one.id, btw.id]);
+  const settled = placeSendRows(arrived, [history, beforeTurn], taken, new Set(), true);
+  expect(settled.messages.map(messageKey)).toEqual([history.id, beforeTurn.id, one.id, btw.id]);
+  const later = placeSendRows(settled, [history, beforeTurn, afterTake], taken, new Set(), true);
+  expect(later.messages.map(messageKey)).toEqual([
+    history.id,
+    beforeTurn.id,
+    one.id,
+    btw.id,
+    afterTake.id,
+  ]);
+});
+
+test.each([
+  ["a Send waiting for its turn", true],
+  ["a BTW", false],
+] as const)(
+  "a corrected publisher order redraws the rows above %s as a fresh placement does",
+  (_, waits) => {
+    const message: KeyedMessage = { content: "Send", id: sendRowId("press"), role: "user" };
+    const send: TranscriptSend = waits ? { awaitsTurn: true, message } : { message };
+    const local = new Map([[message.id, send]]);
+    const a = ordered("A", 100, 1, 10);
+    const b = ordered("B", 100, 2, 20);
+    const corrected = ordered("B", 100, 2, 9);
+    const replayedIds = new Set([a.id, b.id]);
+    const ready = placeSendRows(null, [a, b], new Map(), replayedIds, true);
+    const pressed = placeSendRows(ready, [a, b], local, replayedIds, true);
+    expect(pressed.messages.map(messageKey)).toEqual([a.id, b.id, message.id]);
+
+    const live = placeSendRows(pressed, [a, corrected], local, replayedIds, true);
+    expect(live.messages.map(messageKey)).toEqual([b.id, a.id, message.id]);
+    expect(live.messages).toEqual(
+      placeSendRows(null, [a, corrected], local, replayedIds, true).messages
+    );
+  }
+);
+
+test("a row of a drawn row's millisecond that the reconnect replay brings goes above it in stream order", () => {
+  const message: KeyedMessage = { content: "Send", id: sendRowId("press"), role: "user" };
+  const local = new Map<string, TranscriptSend>([[message.id, { awaitsTurn: true, message }]]);
+  const drawn = ordered("A", 100, 2, 20);
+  const older = ordered("C", 100, 1, 10);
+  const ready = placeSendRows(null, [drawn], new Map(), new Set(), true);
+  const pressed = placeSendRows(ready, [drawn], local, new Set(), true);
+  expect(pressed.messages.map(messageKey)).toEqual([drawn.id, message.id]);
+
+  const replayedIds = new Set([drawn.id, older.id]);
+  const replayed = placeSendRows(pressed, [drawn, older], local, replayedIds, true);
+  expect(replayed.messages.map(messageKey)).toEqual([older.id, drawn.id, message.id]);
 });
 
 test("a Send or an Aside waits for the session's turn, and a BTW, a refused Send and a write that is no message to the session wait for none", () => {

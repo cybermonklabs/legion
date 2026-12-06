@@ -2405,8 +2405,6 @@ test("Send stays open with text while an earlier send is out or late, and each p
   expect(second).not.toBe(first);
 });
 
-// A row the session writes after a press and before it takes the Send as its turn is drawn above
-// the pending Send, which stays the last row: the Send keeps its element, the box its focus.
 test("a row drawn above a pending Send leaves the focus in the message box and the Send's element", async () => {
   holdSends();
   const at = Date.parse("2026-09-27T21:16:16Z");
@@ -2478,8 +2476,6 @@ test.each([
   expect(within(row).getByText("try the other branch")).toBeTruthy();
 });
 
-/** Dispatch's stored read of message `id`, whose one attempt this session took as its user's own
- *  turn and then answered with `answer`: the reply under the message, named by the attempt. */
 function answeredRead(id: string, body: string, answer: string): AgentConversationRead {
   const read = withdrawnRead(id, body);
   const [attempt] = read.message.deliveries ?? [];
@@ -2492,8 +2488,6 @@ function answeredRead(id: string, body: string, answer: string): AgentConversati
   };
 }
 
-/** A steer Send that Dispatch made as message `id`, waiting for the session's turn, and the row the
- *  session wrote after the press, drawn above the waiting Send. */
 async function waitingSteerSend(id: string, body: string) {
   const { held } = holdSends();
   const at = Date.parse("2026-09-27T21:16:16Z");

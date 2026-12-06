@@ -412,16 +412,10 @@ function belowLostEcho(
  *  rows are placed against that position. When the Send's stored message shows instead that no
  *  turn will come (`TranscriptSend.awaitsTurn` names the two signals), the Send stays where it
  *  stands and the press placement places later rows. A Send that shows neither and never gets its
- *  turn stays the last row. Apart from a lost echo (`belowLostEcho`), a surviving transcript row
- *  never changes sides of a surviving local Send.
- *
- *  A newly drawn stored row compares exact Dispatch times with every Send; it goes above a Send
- *  with no stored time. A Send with its turn's stream position, from the press on a Send the
- *  session takes as no turn (a BTW, a refused Send, or a write that is no message to it), and from
- *  the end of its wait a Send whose turn will not come, place other new rows so: for a streamed
- *  row, the echo's host time and first sequence take precedence over the press anchor. Without an
- *  echo, a ready press uses its visible anchor (or goes first if none); before readiness, replay
- *  and the stream position seen at the press distinguish history from new frames. */
+ *  turn stays the last row. No streamed row passes a Send that waits for its turn, even to follow
+ *  a later Send. The streamed rows on one side of a Send keep the conversation's stream order.
+ *  Apart from a lost echo (`belowLostEcho`), a surviving transcript row never changes sides of a
+ *  surviving local Send. */
 export function placeSendRows(
   previous: PlacedTranscript | null,
   candidates: readonly TranscriptMessage[],
@@ -483,6 +477,16 @@ export function placeSendRows(
     return drawn.get(key) ?? (key === row.id ? undefined : drawn.get(row.id));
   }
 
+  // Two streamed rows keep the conversation's own order (`applyFrame`): the sort time, the
+  // publisher's position, then the id, so a replay draws them as the live view did.
+  function streamOrder(left: StreamPosition, right: StreamPosition): number {
+    return (
+      left.at - right.at ||
+      (left.order ?? 0) - (right.order ?? 0) ||
+      left.id.localeCompare(right.id)
+    );
+  }
+
   const timeline = [...candidates].sort((left, right) => {
     const at = messageTime(left);
     const byTime = at - messageTime(right);
@@ -495,13 +499,7 @@ export function placeSendRows(
     }
     if (left.stream === undefined) return right.stream === undefined ? 0 : 1;
     if (right.stream === undefined) return -1;
-    // Two streamed rows keep the conversation's own order (`applyFrame`): the publisher's
-    // position, then the id, so a replay draws them as the live view did.
-    return (
-      left.stream.at - right.stream.at ||
-      (left.stream.order ?? 0) - (right.stream.order ?? 0) ||
-      left.stream.id.localeCompare(right.stream.id)
-    );
+    return streamOrder(left.stream, right.stream);
   });
   let streamTail: StreamPosition | undefined;
   for (const row of timeline) {
@@ -525,9 +523,18 @@ export function placeSendRows(
   for (const row of timeline) {
     const prior = priorOf(row);
     let group = prior?.group ?? 0;
-    // Already drawn rows cannot pass a surviving Send or one just pressed in this view.
+    // Already drawn rows cannot pass a surviving Send or one just pressed in this view, and a
+    // streamed row cannot pass a Send that waits for its turn.
     let last = sends.length;
     if (prior !== undefined) last = group < survivingSends ? group : firstNewPress;
+    if (row.storedAt === undefined) {
+      for (let i = group; i < last; i++) {
+        if (sends[i]?.send.awaitsTurn) {
+          last = i;
+          break;
+        }
+      }
+    }
     for (let i = last; i > group; i--) {
       const entry = sends[i - 1];
       if (
@@ -544,13 +551,22 @@ export function placeSendRows(
     else rows.push(row);
   }
 
+  // On each side of a Send, streamed rows fill the slots streamed rows hold in stream order, which
+  // a corrected publisher position can change after they were drawn; a stored row keeps its slot.
   const messages: TranscriptMessage[] = [];
   let lastRow: TranscriptMessage | undefined;
   for (let i = 0; i <= sends.length; i++) {
     const rows = groups[i];
     if (rows !== undefined) {
-      for (const row of rows) messages.push(row);
-      lastRow = rows.at(-1);
+      const inStreamOrder = rows
+        .filter(
+          (row): row is TranscriptMessage & { readonly stream: StreamPosition } =>
+            row.stream !== undefined
+        )
+        .sort((left, right) => streamOrder(left.stream, right.stream));
+      let next = 0;
+      for (const row of rows) messages.push(row.stream === undefined ? row : inStreamOrder[next++]);
+      lastRow = messages.at(-1);
     }
     const entry = sends[i];
     if (entry !== undefined) messages.push(entry.send.message);
