@@ -44,8 +44,9 @@ type windowQueue struct {
 // marked. An entry GitHub answers with no pull request names no pull request to take out of the
 // queue: every other row Dispatch holds as queued then has its queue place unread, and every
 // queue move not answered stays so, until a read that names every entry's pull request. An entry
-// with no head commit leaves every group open, unless GitHub holds it QUEUED and the read names
-// its pull request: GitHub builds no group for such an entry yet.
+// with no head commit leaves every group open unless it is QUEUED and its pull request was read.
+// GitHub builds no merge group for a QUEUED entry. The prune nevertheless requires its pull
+// request to be read before trusting that entry's state.
 //
 // A read that fails, in a complete pass or in a refresh, marks the queue place of every row held
 // as queued or waiting for a read unread, keeps each row's last answer, and holds the
@@ -145,9 +146,6 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 				groups = append(groups, entry.Head.OID)
 				record.Group = entry.Head.OID
 			} else if entry.State != mergewindow.QueuedState || record.Number == 0 {
-				// GitHub builds no merge group for a QUEUED entry, so it heads none. Any other entry
-				// with no head, or one whose pull request the read could not read, may head a group
-				// the read did not see.
 				everyHead = false
 			}
 			recorded = append(recorded, record)

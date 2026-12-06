@@ -865,9 +865,9 @@ func TestAPrunedMergeGroupDoesNotOpenAgain(t *testing.T) {
 // A queue read marks destroyed a merge group no entry heads an hour after it was recorded once
 // every entry GitHub has built a group for has its head read. An entry GitHub holds QUEUED has no
 // head commit, and where the read names its pull request it holds no prune back: stale is
-// destroyed beside it. An entry in another state with no head commit, and one the read could not
-// read (a QUEUED entry with no pull request, or a null node), may head a group the read did not
-// see, so every group stays open beside it. In every row the built entry's own group, group-7,
+// destroyed beside it. A non-QUEUED entry with no head commit may hide a live group, so every
+// group stays open. An incomplete entry (QUEUED without a pull request, or a null node) also leaves
+// groups open. In every row the built entry's own group, group-7,
 // older than an hour, and young, recorded within the hour, stay open. Two negative controls fail
 // the first row: making every entry with no head commit leave the groups open again keeps stale
 // open, and dropping the prune's exclusion of the heads the read found destroys group-7, the
