@@ -166,6 +166,7 @@ on:
       - 'packages/envoy/internal/cipher/answer/**'
       - 'packages/envoy/internal/cipher/api/*'
       - 'packages/envoy/internal/cipher/approval/**'
+      - 'packages/envoy/internal/cipher/approvalload/*'
       - 'packages/envoy/internal/cipher/awssdk/**'
       - 'packages/envoy/internal/cipher/config/**'
       - 'packages/envoy/internal/cipher/dispatchread/**'

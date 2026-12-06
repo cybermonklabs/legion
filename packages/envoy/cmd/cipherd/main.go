@@ -1920,9 +1920,10 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, st *store.St
 	}
 }
 
-// endSessionsCommand and versionsCommand are two of the four subcommands the broker takes in
-// place of serving; the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand) and
-// `profiles check` (profilesCommand, profilescheck.go).
+// endSessionsCommand and versionsCommand are two of the five subcommands the broker takes in
+// place of serving; the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand),
+// `profiles check` (profilesCommand, profilescheck.go) and `approvals count` (approvalsCommand,
+// approvals.go).
 const (
 	endSessionsCommand = "end-sessions"
 	versionsCommand    = "versions"
@@ -1931,7 +1932,7 @@ const (
 // runSubcommand runs the subcommand args name and answers its exit code. It is every argument
 // this binary takes: an unknown name, a missing or malformed argument to a name it knows, is
 // refused with 2 and a usage line, never a fall-through to serving. A removed subcommand is
-// refused the same way, naming the one that replaced it. There are five names, so a switch still
+// refused the same way, naming the one that replaced it. There are six names, so a switch still
 // reads as one thing (cmd/dispatch/subcommands.go keeps a table for its eleven).
 func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
@@ -1959,13 +1960,19 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return 2
 		}
 		return runProfilesCheck(args[2:], stdout, stderr)
+	case approvalsCommand:
+		if len(args) < 2 || args[1] != approvalsCountCommand {
+			fmt.Fprintln(stderr, approvalsCountUsage)
+			return 2
+		}
+		return runApprovalsCount(args[2:], stdout, stderr)
 	case removedAirlockCheckCommand:
 		fmt.Fprintf(stderr, "broker: %s is removed: the airlock's rules are the kinds of the profiles file now; check that file with broker %s\n",
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm, approvalsCountForm)
 	return 2
 }
 

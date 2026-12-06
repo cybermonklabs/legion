@@ -1110,20 +1110,26 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		id: uuid.NewString(), enrollmentID: enrollmentID, reason: obj.Reason, state: e.state,
 		approver: e.approver, rulesVersion: set.Version, sessionID: sessionID, lifetime: lifetime, decisions: e.decisions,
 		requester: requester, denials: e.denials, unexplained: e.unexplained, projectMissing: e.projectMissing,
-	}
-	if narrowing != nil {
-		readOnly := narrowing.ReadOnly
-		r.gitHubAppField, r.gitHubAppReadOnly = true, &readOnly
+		narrowing: narrowing,
 	}
 	if e.state == "pending" && e.approver == record.AnyoneApprover {
 		r.notify = m.responsiblePerson(enr, requester, assignee)
 	}
+	if e.state == "pending" {
+		// The deadline at the microsecond Postgres holds it to, so the request.created detail
+		// names the very deadline the requests row holds.
+		r.pendingExpiresAt = m.clock().Now().Add(m.PendingTTL).UTC().Truncate(time.Microsecond)
+		r.judgeHolds = judgeHolds
+	}
+	// created is the request.created detail, built once: the audit row insertRequest writes and
+	// the grant-log line logged once the transaction has committed carry this one object.
+	created := r.auditDetail()
 	// Both branches end the same way — commit, then the one grant-log line for the request.created
 	// audit row insertRequest wrote — so only how req is produced differs between them.
 	var req Request
 	if e.state != "pending" {
 		req = Request{ID: r.id, State: r.state, Secrets: r.decisions, LifetimeSeconds: r.lifetime, Detail: nullable(r.decisionDetail())}
-		if err := m.insertRequest(ctx, tx, r); err != nil {
+		if err := m.insertRequest(ctx, tx, r, created); err != nil {
 			return Request{}, err
 		}
 		if r.state == "granted" {
@@ -1134,9 +1140,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			req.GrantID = &grantID
 		}
 	} else {
-		r.pendingExpiresAt = m.clock().Now().Add(m.PendingTTL)
-		r.judgeHolds = judgeHolds
-		pending, err := m.createPending(ctx, tx, enr, r, obj)
+		pending, err := m.createPending(ctx, tx, enr, r, obj, created)
 		if err != nil {
 			return Request{}, err
 		}
@@ -1147,7 +1151,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		return Request{}, err
 	}
 	m.logBrokerMoved(ended, r.id, enrollmentID)
-	store.LogGrantEvent(m.logger(), r.createdRequestLogEvent(enr))
+	store.LogGrantEvent(m.logger(), r.createdRequestLogEvent(enr, created))
 	// The model judge, for a request this call has just written pending and held for it. It is
 	// called here, past the commit and past the grant-log line, so the judge's own reads find the
 	// request and the record that are now there and nothing it does runs inside the transaction.
@@ -1496,12 +1500,12 @@ type newRequest struct {
 	id, enrollmentID, reason, state, approver, rulesVersion, sessionID, recordID string
 	lifetime                                                                     *int
 	decisions                                                                    []SecretDecision
-	// gitHubAppField marks a request an earlier agent-secrets made with a github_app field
-	// (CreateNarrowed), and gitHubAppReadOnly what that field's read_only said, nil for every
-	// other request. Each name of the request records both (insertRequest), so a release and a
-	// reuse read how the request was made (requestedSecret).
-	gitHubAppField    bool
-	gitHubAppReadOnly *bool
+	// narrowing is the github_app field an earlier agent-secrets made the request with
+	// (CreateNarrowed), nil for every other request. Each name of the request records whether it
+	// had one and what its read_only said (insertRequest), so a release and a reuse read how the
+	// request was made (requestedSecret), and the request.created detail names it whole
+	// (auditDetail).
+	narrowing *GitHubAppNarrowing
 	// denials are the denied names a reason was named for (evaluation.denials), which
 	// decisionDetail turns into the row's decision_detail, as it does unexplained: whether some
 	// other name was denied with no reason to name.
@@ -1516,7 +1520,9 @@ type newRequest struct {
 	// decision was made under rather than whoever a second read would answer later.
 	requester policy.Requester
 	// pendingExpiresAt is set only when state == "pending"; it is also the credential-request
-	// record's own ExpiresAt, computed once so the two never drift a few microseconds apart.
+	// record's own ExpiresAt, computed once so the two never drift a few microseconds apart, and
+	// at the microsecond the requests row holds it to, so the request.created detail names the
+	// row's own deadline.
 	pendingExpiresAt time.Time
 	// notify is the person whose Inbox alone lists a pending request that waits on
 	// record.AnyoneApprover (responsiblePerson), "" for everyone's; createPending writes it as
@@ -1535,6 +1541,24 @@ func (r newRequest) names() []string {
 		names[i] = d.Name
 	}
 	return names
+}
+
+// target is the request's one target, which create gives every decision of it: the zero Target
+// for a request that names none.
+func (r newRequest) target() record.Target {
+	if len(r.decisions) == 0 {
+		return record.Target{}
+	}
+	return r.decisions[0].Target
+}
+
+// gitHubAppReadOnly is what the request's github_app field said of read_only, nil for a request
+// made with no such field: request_secrets.github_app_read_only.
+func (r newRequest) gitHubAppReadOnly() *bool {
+	if r.narrowing == nil {
+		return nil
+	}
+	return &r.narrowing.ReadOnly
 }
 
 // decisionDetail is the row's decision_detail, which Create also answers as the request's own
@@ -1564,8 +1588,15 @@ func (r newRequest) decisionDetail() string {
 // key whose value is empty is left out rather than written as "", since the grant-log route reads
 // service off this row and a request no service made should answer nothing there rather than an
 // empty service name.
+//
+// Two keys are the exception and are always written: target, the request's target as
+// record.Target.String spells it, "" for none, and github_narrowing, its github_app field, null
+// for none. They are the request's scope beside its names, and the weekly approval count
+// (approvalload) keys a request by them: written empty, they tell a request that named no scope
+// from a line written before the broker recorded one, which has neither key. A pending request
+// also names pending_expires_at, the deadline its row holds, after which the sweep expires it.
 func (r newRequest) auditDetail() auditDetail {
-	detail := auditDetail{"state": r.state, "secrets": r.names()}
+	detail := auditDetail{"state": r.state, "secrets": r.names(), "target": r.target().String(), "github_narrowing": r.narrowing}
 	if r.requester.Operator != "" {
 		detail["person"] = r.requester.Operator
 	}
@@ -1575,6 +1606,9 @@ func (r newRequest) auditDetail() auditDetail {
 	if len(r.projectMissing) > 0 {
 		detail["project_missing"] = r.projectMissing
 	}
+	if r.state == "pending" {
+		detail["pending_expires_at"] = r.pendingExpiresAt
+	}
 	return detail
 }
 
@@ -1582,10 +1616,10 @@ func (r newRequest) auditDetail() auditDetail {
 // as the grant-log line Create logs once its transaction has committed. Every field it
 // carries is one the decision itself was made with: the requester the policy saw, the request's
 // names and their decisions in name order — the order store.ReadGrantLog answers them in, so the
-// line and the route's event read the same way round — and the audit row's own detail. It is
-// named for the row it carries, as endedRequestLogEvent is, so a reader at the call site tells
-// it from the package-level grantLogEvent it builds on.
-func (r newRequest) createdRequestLogEvent(enr enrollmentRow) store.GrantLogEvent {
+// line and the route's event read the same way round — and created, the audit row's own detail
+// object (auditDetail). It is named for the row it carries, as endedRequestLogEvent is, so a
+// reader at the call site tells it from the package-level grantLogEvent it builds on.
+func (r newRequest) createdRequestLogEvent(enr enrollmentRow, created auditDetail) store.GrantLogEvent {
 	ev := grantLogEvent("request.created", "session:"+r.enrollmentID, enr)
 	ev.RequestID = r.id
 	ev.Service = r.requester.Service
@@ -1601,13 +1635,14 @@ func (r newRequest) createdRequestLogEvent(enr enrollmentRow) store.GrantLogEven
 	}
 	ev.Reason = r.reason
 	ev.Detail = r.decisionDetail()
-	ev.Raw = rawJSON(r.auditDetail())
+	ev.Raw = rawJSON(created)
 	return ev
 }
 
 // insertRequest writes the request row, its per-secret decisions, and its request.created audit
-// row. A pending row's record_id is filled in by createPending in the same transaction.
-func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest) error {
+// row, whose detail is created (auditDetail). A pending row's record_id is filled in by
+// createPending in the same transaction.
+func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest, created auditDetail) error {
 	var pendingExpires *time.Time
 	var holdSeconds *int
 	if r.state == "pending" {
@@ -1626,16 +1661,17 @@ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest) er
 	}
 	for _, d := range r.decisions {
 		if _, err := tx.Exec(ctx, `insert into request_secrets (request_id, name, decision, source, airlock_digest, airlock_kind, target_account, target_repositories, github_app_field, github_app_read_only) values ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10)`,
-			r.id, d.Name, d.Decision, d.Source, d.ProfileDigest, d.Kind.column(), nullable(d.Target.Account), d.Target.Repositories, r.gitHubAppField, r.gitHubAppReadOnly); err != nil {
+			r.id, d.Name, d.Decision, d.Source, d.ProfileDigest, d.Kind.column(), nullable(d.Target.Account), d.Target.Repositories, r.narrowing != nil, r.gitHubAppReadOnly()); err != nil {
 			return err
 		}
 	}
-	return audit(ctx, tx, "request.created", r.enrollmentID, r.id, nil, "session:"+r.enrollmentID, r.auditDetail())
+	return audit(ctx, tx, "request.created", r.enrollmentID, r.id, nil, "session:"+r.enrollmentID, created)
 }
 
 // createPending writes, in Create's transaction, a pending request and its credential-request
-// record, with the person the record is listed for (r.notify, NULL for everyone).
-func (m *Machine) createPending(ctx context.Context, tx pgx.Tx, enr enrollmentRow, r newRequest, obj record.RequestObject) (Request, error) {
+// record, with the person the record is listed for (r.notify, NULL for everyone), and its
+// request.created audit row, whose detail is created.
+func (m *Machine) createPending(ctx context.Context, tx pgx.Tx, enr enrollmentRow, r newRequest, obj record.RequestObject, created auditDetail) (Request, error) {
 	body := record.Body{
 		Request:         obj.Compact,
 		Approver:        r.approver,
@@ -1650,7 +1686,7 @@ func (m *Machine) createPending(ctx context.Context, tx pgx.Tx, enr enrollmentRo
 		return Request{}, err
 	}
 	r.recordID = recordID
-	if err := m.insertRequest(ctx, tx, r); err != nil {
+	if err := m.insertRequest(ctx, tx, r, created); err != nil {
 		return Request{}, err
 	}
 	return Request{ID: r.id, State: "pending", Secrets: r.decisions, RecordID: &recordID, Approver: &body.Approver, LifetimeSeconds: r.lifetime}, nil

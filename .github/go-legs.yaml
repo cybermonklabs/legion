@@ -265,6 +265,7 @@ packages/envoy:
       - internal/cipher/store/storetest
       - internal/cipher/config
       - internal/cipher/answer
+      - internal/cipher/approvalload
       - internal/cipher/projectaccess
       - internal/cipher/record
       - internal/cipher/logmask

@@ -47,7 +47,7 @@ everything the broker depends on, and its generated configuration reference list
 with its default.
 
 `envoy-broker` with no argument serves.
-It takes four subcommands in place of serving; one of them, `envoy-broker versions`, is in the
+It takes five subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
 page and prints how many it ended;
@@ -152,6 +152,27 @@ Its host must also be one private destination's, which only the broker's own
 without the flag each such profile gets one line saying its tie to the destination was not checked.
 `profiles check` reads no configuration, opens no database and binds nothing.
 The removed `envoy-broker airlock-check` exits 2 naming `profiles check`.
+`envoy-broker approvals count --from <day> --to <day> <file>` counts the person decisions of the
+UTC days `--from` to `--to` (the period `[from 00:00, the day after to 00:00)`), and the waits that
+asked for them, from the broker's `broker: grant log` lines in a file: a JSON array of log entries
+as `gcloud logging read --format=json` writes them, of which it reads each entry whose
+`jsonPayload.message` is `broker: grant log` and no other, ordered by the entries' timestamps.
+A wait is a `request.created` line that gives one of its names decision `approval`, a judge-held
+request among them; a person decision is a `request.granted` or `request.denied` line whose
+`decided_by` is a person's login, the email address the approval page signed them in with, and
+never the judge's, the broker's own (`broker:policy`, `broker:signin-off`) or a session's.
+It prints the waits and the person decisions in total, by repeat class in a fixed order and by
+secret name in name order (a wait of several names under each), the number of waits whose
+`request.created` line records no target or GitHub narrowing, and each wait it could put in no
+class, with the request it lacks expiry evidence for.
+The package documentation of `internal/cipher/approvalload` defines the eight repeat classes and
+the key a wait is classed by: its enrollment, its names, its target and its GitHub narrowing, which
+every `request.created` line names (`target`, `""` for none, and `github_narrowing`, `null` for
+none, with `pending_expires_at` on a pending one); a line written before them is keyed by
+enrollment and names alone, and its class is labelled scope-unverified.
+A day that is not a date or a `--to` before `--from` exits 2 with the usage line; a file that cannot
+be read, or that is not a JSON array of log entries, exits 1 naming why.
+`approvals count` reads no configuration, opens no database and binds nothing.
 
 For a local stack (Postgres in Docker, or one you run named by `DEV_BROKER_POSTGRES_URL`, the
 memory store over a file the script writes, and the clients), run
