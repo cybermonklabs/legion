@@ -1,3 +1,4 @@
+/** @stack real pastes into the live editor, read back after a reload */
 import { getArtifactText } from "./api";
 import { documentEditor, openIssue, openWithCaret, paste } from "./editor";
 import { engineTables, goReadBack } from "./read-back";

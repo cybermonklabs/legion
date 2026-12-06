@@ -1216,6 +1216,46 @@ func TestCensusExemptsTheDropOfTheSentDeliveriesIndexAtAnyTableSize(t *testing.T
 	}
 }
 
+// 20261204071104 and 20261204071105 build embeddings_vector_model and embeddings_dead_model, the
+// two indexes the coverage pass's check for rows of another identity reads (embedqueue's
+// foreignRows). Each is one marked, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS, which the
+// census admits over embeddings at any size: over a database at 20261203101734, the version before
+// them, with the limit at one byte, both are pending, each touches embeddings alone, which is over
+// the limit, and neither refuses, each carrying the concurrent index exemption. Only their entries
+// are read, never the verdict of the whole set, for the reason
+// TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
+func TestCensusAdmitsTheForeignIdentityIndexesAtAnyTableSize(t *testing.T) {
+	t.Parallel()
+	const vectorModel, deadModel = 20261204071104, 20261204071105
+	_, entries := indexCensus(t, "embeddings", 20261203101734, deadModel, vectorModel, deadModel)
+	for _, version := range []int{vectorModel, deadModel} {
+		if entry := entries[version]; len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
+			t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
+				entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
+		}
+	}
+}
+
+// 20261206023335, 20261206023336 and 20261206023337 build embeddings_cosine_issue,
+// embeddings_cosine_ask_part and embeddings_cosine_message_block, the HNSW indexes search's issue,
+// ask and message arms order by (dispatch://INFRA-6601). Each is one marked, non-unique CREATE
+// INDEX CONCURRENTLY IF NOT EXISTS, which the census admits over embeddings at any size: over a
+// database at 20261205103102, a version before them, with the limit at one byte, all three are
+// pending, each touches embeddings alone, which is over the limit, and none refuses, each carrying
+// the concurrent index exemption. Only their entries are read, never the verdict of the whole set,
+// for the reason TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
+func TestCensusAdmitsTheMeaningArmIndexesAtAnyTableSize(t *testing.T) {
+	t.Parallel()
+	const issue, ask, message = 20261206023335, 20261206023336, 20261206023337
+	_, entries := indexCensus(t, "embeddings", 20261205103102, message, issue, ask, message)
+	for _, version := range []int{issue, ask, message} {
+		if entry := entries[version]; len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
+			t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
+				entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
+		}
+	}
+}
+
 // btreeGinVersion is one create extension that names no table, so the census admits it at any size
 // of every table: with the limit at one byte, its entry holds no table and no refusal, and its census
 // counts 0. The database is at 20261121060636, so every migration from 20261121130000 to
@@ -1249,14 +1289,24 @@ const answersDestinationsIndexVersion = 20261125131000
 // into backlog or icebox through.
 const backlogMovesIndexVersion = 20261125131100
 
-// eventsIndexCensus is the census of the embedded migrations through `through` over a database at
-// `at`, with the limit at one byte, and the entry of each version of versions (pendingCensus takes
-// the census, and fails the test when the first of them is not pending). It fails the test when
-// another of them is not pending, or when one touches another table than events, or events at one
-// byte or less, which leaves the limit nothing to refuse or exempt. Only those entries are read,
-// never the verdict of the whole set, for the reason
+// askTurnsIndexVersion builds events_issue_ask_turns, the partial index of
+// (issue_key, created_at, id) that metrics.Population.readAskTurns reads an issue's ask-turn
+// events through.
+const askTurnsIndexVersion = 20261204124953
+
+// statusMarksIndexVersion builds events_issue_status_marks, the partial index of
+// (issue_key, created_at, id) that metrics.Population.readStatusMarks reads an issue's
+// status-bearing issue events through.
+const statusMarksIndexVersion = 20261204124954
+
+// indexCensus is the census of the embedded migrations through `through` over a database at `at`,
+// with the limit at one byte, and the entry of each version of versions (pendingCensus takes the
+// census, and fails the test when the first of them is not pending). It fails the test when
+// another of them is not pending, or when one touches another table than `table`, or `table` at
+// one byte or less, which leaves the limit nothing to refuse or exempt. Only those entries are
+// read, never the verdict of the whole set, for the reason
 // TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
-func eventsIndexCensus(t *testing.T, at, through int, versions ...int) (*pgmigrate.Report, map[int]*pgmigrate.MigrationCensus) {
+func indexCensus(t *testing.T, table string, at, through int, versions ...int) (*pgmigrate.Report, map[int]*pgmigrate.MigrationCensus) {
 	t.Helper()
 	report, _, _ := pendingCensus(t, at, through, versions[0], pgmigrate.CensusOptions{TableLimit: 1})
 	entries := make(map[int]*pgmigrate.MigrationCensus, len(versions))
@@ -1265,11 +1315,11 @@ func eventsIndexCensus(t *testing.T, at, through int, versions ...int) (*pgmigra
 		if !slices.Contains(versions, entry.Migration.Version) {
 			continue
 		}
-		if len(entry.Tables) != 1 || entry.Tables[0].Name != "events" {
-			t.Fatalf("%s touches %+v, want events alone; report:\n%s", entry.Migration.Name, entry.Tables, reportText(report))
+		if len(entry.Tables) != 1 || entry.Tables[0].Name != table {
+			t.Fatalf("%s touches %+v, want %s alone; report:\n%s", entry.Migration.Name, entry.Tables, table, reportText(report))
 		}
-		if table := entry.Tables[0]; !table.Exists || table.Bytes <= 1 {
-			t.Fatalf("%s: events is %d bytes, which leaves the limit nothing to refuse or exempt", entry.Migration.Name, table.Bytes)
+		if touched := entry.Tables[0]; !touched.Exists || touched.Bytes <= 1 {
+			t.Fatalf("%s: %s is %d bytes, which leaves the limit nothing to refuse or exempt", entry.Migration.Name, table, touched.Bytes)
 		}
 		entries[entry.Migration.Version] = entry
 	}
@@ -1288,8 +1338,23 @@ func eventsIndexCensus(t *testing.T, at, through int, versions ...int) (*pgmigra
 // two are the only pending migrations.
 func TestCensusAdmitsTheAnswersAndBacklogIndexesOnceBtreeGinIsApplied(t *testing.T) {
 	t.Parallel()
-	_, entries := eventsIndexCensus(t, btreeGinVersion, backlogMovesIndexVersion, answersDestinationsIndexVersion, backlogMovesIndexVersion)
+	_, entries := indexCensus(t, "events", btreeGinVersion, backlogMovesIndexVersion, answersDestinationsIndexVersion, backlogMovesIndexVersion)
 	for _, version := range []int{answersDestinationsIndexVersion, backlogMovesIndexVersion} {
+		if entry := entries[version]; len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
+			t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
+				entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
+		}
+	}
+}
+
+// The census admits both partial index migrations of events for the facts reads at any size of
+// the table. Each is one marked, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS, and none of
+// the pending issue_sessions migrations before them takes the concurrent index exemption away, so
+// with the limit at one byte each has no refusal and carries the exemption.
+func TestCensusAdmitsTheAskTurnsAndStatusMarksIndexesAtAnyTableSize(t *testing.T) {
+	t.Parallel()
+	_, entries := indexCensus(t, "events", migrationBefore(t, issueSessionsTable), statusMarksIndexVersion, askTurnsIndexVersion, statusMarksIndexVersion)
+	for _, version := range []int{askTurnsIndexVersion, statusMarksIndexVersion} {
 		if entry := entries[version]; len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
 			t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
 				entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
@@ -1306,7 +1371,7 @@ func TestCensusAdmitsTheAnswersAndBacklogIndexesOnceBtreeGinIsApplied(t *testing
 // extension and the index are the only migrations pending through the index.
 func TestCensusRefusesTheAnswersIndexBesideItsPendingExtension(t *testing.T) {
 	t.Parallel()
-	report, entries := eventsIndexCensus(t, 20261125005337, answersDestinationsIndexVersion, answersDestinationsIndexVersion)
+	report, entries := indexCensus(t, "events", 20261125005337, answersDestinationsIndexVersion, answersDestinationsIndexVersion)
 	extension := ""
 	for _, entry := range report.Pending {
 		if entry.Migration.Version == btreeGinVersion {
