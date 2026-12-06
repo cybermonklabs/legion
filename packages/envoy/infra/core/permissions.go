@@ -27,14 +27,25 @@ func rules(grant natsgrant.Permissions) Permissions {
 // ListenerPermissions is the grant envoy-listener needs as machine machineID (natsgrant.Listener),
 // the session consumers' calls and the task bucket's reads included.
 func ListenerPermissions(machineID string) Permissions {
-	return rules(natsgrant.Listener(machineID))
+	return withoutSessionConsumerCreate(rules(natsgrant.Listener(machineID)))
+}
+
+func withoutSessionConsumerCreate(p Permissions) Permissions {
+	var kept []string
+	for _, s := range p.Publish.Allow {
+		if s != "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*" && s != "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>" {
+			kept = append(kept, s)
+		}
+	}
+	p.Publish.Allow = kept
+	return p
 }
 
 // ListenerHostPermissions is the grant of a listener's own NATS user, one no session shares, as
 // machine machineID (natsgrant.ListenerHost): ListenerPermissions and a subscribe to every
 // notification topic. HostPermissions stays the set of a user a host's sessions share.
 func ListenerHostPermissions(machineID string) Permissions {
-	return rules(natsgrant.ListenerHost(machineID))
+	return withoutSessionConsumerCreate(rules(natsgrant.ListenerHost(machineID)))
 }
 
 // WebhookListenerHostPermissions is the grant of the user of the listener that receives GitHub's
