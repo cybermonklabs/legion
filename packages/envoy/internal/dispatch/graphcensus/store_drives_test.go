@@ -467,7 +467,88 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			{graphstore.KindPerson, graphstore.AttributeVisibility}:  {graphstore.KindPerson},
 			{graphstore.KindPerson, graphstore.AttributeState}:       {graphstore.KindPerson},
 		},
-	}}
+	}, seedShapeDrive(t)}
+}
+
+// seedShapeSites are the sites only a --counts shape of the seed runs: its subject issues'
+// documents through the document service (writeLiveSpec), its copies' files (writeShapeFiles) and
+// its answers to the question blocks of its INFRA-1196-shaped spec (answerQuestion).
+var seedShapeSites = []string{
+	"cmd/dispatch-seed/write_docs.go#writeLiveSpec",
+	"cmd/dispatch-seed/write_shape_parts.go#writeShapeFiles",
+	"cmd/dispatch-seed/write_shape_parts.go#answerQuestion",
+}
+
+// seedShapeDrive is one run of the seed over the counts of the `ci` shape
+// (cmd/dispatch-seed/testdata/counts-ci.json), on an empty database of its own, with --no-migrate,
+// storetest's database being migrated already: the drive of the three sites seedShapeSites names,
+// which no run at a scale reaches. The run writes the rest of its shape through the default data
+// set's writers too - its issues, its other documents, its asks, comments and messages - and the
+// document service settles what it wrote, so its Counts hold every kind of tuple the whole run
+// appends, each counted by the term that counts it where those writers are driven on their own.
+func seedShapeDrive(t *testing.T) StoreDrive {
+	t.Helper()
+	database := storetest.Open(t)
+	var binary string
+	return StoreDrive{
+		Name: "cmd/dispatch-seed --counts, over the ci shape", Sites: seedShapeSites, Database: database,
+		Ready: func(t *testing.T) {
+			t.Helper()
+			binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed"})
+		},
+		Drive: func(t *testing.T) {
+			t.Helper()
+			process := cmdtest.Start(t, "dispatch-seed", exec.Command(binary,
+				"--database-url", database.Pool.Config().ConnString(),
+				"--counts", "../../../cmd/dispatch-seed/testdata/counts-ci.json", "--no-migrate"))
+			process.WaitExit(t, "the seed of the ci shape")
+			if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
+				t.Fatalf("the seed of the ci shape exited %d; it wrote:\n%s", code, process.Output.String())
+			}
+		},
+		// The issues', documents' (its files' among them), asks', comments' and messages' nodes, in
+		// their project; their authors' person nodes; the blocks the block index states of every
+		// document, with the requirements the Verification document's checks serve; the block asks
+		// the settlement opens, part of and anchored to their spec, with who wrote them; the answers
+		// to the question blocks (answerQuestion's settle); and the comments' authors and the
+		// anchors of the text comments.
+		Counts: map[StoredKind][]string{
+			{graphstore.KindIssue, graphstore.AttributeVisibility}:    {graphstore.KindIssue},
+			{graphstore.KindIssue, graphstore.AttributeState}:         {graphstore.KindIssue},
+			{graphstore.KindIssue, graphstore.AttributeProject}:       {graphstore.KindIssue},
+			{graphstore.KindArtifact, graphstore.AttributeVisibility}: {graphstore.KindArtifact},
+			{graphstore.KindArtifact, graphstore.AttributeState}:      {graphstore.KindArtifact},
+			{graphstore.KindArtifact, graphstore.AttributeProject}:    {graphstore.KindArtifact},
+			{refs.BlockNodeKind, graphstore.AttributeVisibility}:      {"block"},
+			{refs.BlockNodeKind, graphstore.AttributeState}:           {"block"},
+			{refs.BlockNodeKind, graphstore.AttributeProject}:         {"block"},
+			{refs.BlockNodeKind, refs.TupleInDocument}:                {"block"},
+			{refs.BlockNodeKind, graphstore.TuplePartOf}:              {"block"},
+			{refs.BlockNodeKind, "serves"}:                            {"block_ref"},
+			{graphstore.KindAsk, graphstore.AttributeVisibility}:      {graphstore.KindAsk},
+			{graphstore.KindAsk, graphstore.AttributeState}:           {graphstore.KindAsk},
+			{graphstore.KindAsk, graphstore.AttributeProject}:         {graphstore.KindAsk},
+			{graphstore.KindAsk, graphstore.TupleAuthoredBy}:          {"ask_opened"},
+			{graphstore.KindAsk, graphstore.TupleAnchoredTo}:          {"ask_opened"},
+			{graphstore.KindAsk, graphstore.TuplePartOf}:              {"ask_opened"},
+			{graphstore.KindAsk, graphstore.TupleAnswerState}:         {"answer"},
+			{graphstore.KindAsk, graphstore.TupleAnswer}:              {"answer"},
+			{graphstore.KindAsk, graphstore.TupleSelected}:            {"answer"},
+			{graphstore.KindAsk, graphstore.TupleAnsweredAt}:          {"answer"},
+			{graphstore.KindAsk, graphstore.TupleAnsweredBy}:          {"answer"},
+			{graphstore.KindAsk, graphstore.TupleDecidedBy}:           {"answer"},
+			{graphstore.KindComment, graphstore.AttributeVisibility}:  {"comment"},
+			{graphstore.KindComment, graphstore.AttributeState}:       {"comment"},
+			{graphstore.KindComment, graphstore.AttributeProject}:     {"comment"},
+			{graphstore.KindComment, graphstore.TupleAuthoredBy}:      {graphstore.TupleAuthoredBy},
+			{graphstore.KindComment, graphstore.TupleAnchoredTo}:      {graphstore.TupleAnchoredTo},
+			{graphstore.KindMessage, graphstore.AttributeVisibility}:  {graphstore.KindMessage},
+			{graphstore.KindMessage, graphstore.AttributeState}:       {graphstore.KindMessage},
+			{graphstore.KindMessage, graphstore.AttributeProject}:     {graphstore.KindMessage},
+			{graphstore.KindPerson, graphstore.AttributeVisibility}:   {graphstore.KindPerson},
+			{graphstore.KindPerson, graphstore.AttributeState}:        {graphstore.KindPerson},
+		},
+	}
 }
 
 // seedQueue is one read of the wait for the seed to queue behind a hold (seedRunDrives' queuedAt):
