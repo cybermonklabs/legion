@@ -149,6 +149,8 @@ interface RingEntry extends OrderedHistoryEntry {
   /** The Dispatch message a user message delivered, when the caller says it is one: a person's
    *  direct message the session took as its own user turn. */
   readonly dispatchMessageId: string | undefined;
+  /** False for a message the host never writes to its transcript (`record`'s `written`). */
+  readonly written: boolean;
 }
 
 export interface AgentStreamPublisherDeps {
@@ -556,6 +558,15 @@ export class AgentStreamPublisher {
    *  walk of the transcript included. It outlives the ring's eviction, so a message the host
    *  writes late is placed after turns the ring no longer holds. */
   readonly #order = new ConversationOrder();
+  /**
+   * The whole transcript a restore of only part of it was handed (`restore`'s `whole`), read when
+   * a viewer first arms the ring (`#prepareOrder`); undefined once read, and for a restore that
+   * read the whole transcript itself.
+   */
+  #pendingOrder: (() => Iterable<unknown> | undefined) | undefined;
+  /** The newest `seq` a viewer can have read: every entry the ring held while one watched. Only
+   *  entries above it are placed again when the whole transcript is read. */
+  #observedThrough = 0;
   #conversation: AgentStreamConversationFrame | undefined;
   /** Keys the host has settled. A settled message is final; see the class note. */
   readonly #settled = new Set<string>();
@@ -598,9 +609,14 @@ export class AgentStreamPublisher {
     this.#seq = Math.trunc(deps.now()) * SEQ_PER_MS;
   }
 
-  /** A viewer asked for this session: publish for the next `AGENT_STREAM_WATCH_TTL_MS`. */
+  /** A viewer asked for this session: publish for the next `AGENT_STREAM_WATCH_TTL_MS`. A ring a
+   *  restore filled from part of the transcript is armed only once the whole of it has been read
+   *  and every entry no viewer has read stands where that read places it (`#prepareOrder`), so no
+   *  frame, replay or cursor ever carries a place that read would change. */
   noteViewer(): void {
+    if (this.#pendingOrder !== undefined && !this.#prepareOrder()) return;
     this.#watchedUntil = this.#deps.now() + AGENT_STREAM_WATCH_TTL_MS;
+    this.#observedThrough = this.#seq;
   }
 
   /**
@@ -707,6 +723,7 @@ export class AgentStreamPublisher {
     this.#historyEvicted = false;
     this.#conversation = undefined;
     this.#order.reset();
+    this.#pendingOrder = undefined;
   }
 
   /**
@@ -948,6 +965,7 @@ export class AgentStreamPublisher {
       if (history !== undefined) history.unwatchedThrough = entry.seq;
       return true;
     }
+    this.#observedThrough = entry.seq;
     const now = this.#deps.now();
     const published = this.#publishedAt.get(entry.key);
     const tooSoon =
@@ -982,17 +1000,21 @@ export class AgentStreamPublisher {
    * names the Dispatch message a user message delivered, which only the caller can know
    * (`record`'s `dispatchMessageId`).
    *
-   * Each message takes the place the conversation order gives it over the messages passed, which
-   * are read in the order the session wrote them, a message the ring holds counted at the ring's
-   * place (`ConversationOrder`). The live order then goes on from the newest turn they hold, so a
-   * message the host writes late after a restart is placed after the restored turns. Nothing
-   * before the messages passed is read: where those start after a compaction's cut, a message
-   * whose newest earlier turn stands behind the cut is placed against the messages passed alone,
-   * and every page of this conversation gives it that same place.
+   * Each message takes the place the conversation order gives it over the messages passed, read in
+   * the order the session wrote them, a message the ring holds counted at the ring's place
+   * (`ConversationOrder`), and the live order goes on from the newest turn they hold. Where the
+   * messages passed are only the end of the transcript, as Oh My Pi's live context after a
+   * compaction is, a message written after the cut can sort before turns behind it, so those
+   * places are not yet final. `whole` then reads the transcript from its first message, as a page
+   * does, taking of each message only what its place takes: when the first viewer arms the ring
+   * (`noteViewer`), or at once if one already watches, and never at a restore no viewer watches,
+   * such as a session's start. That read places every message no viewer has read where a page
+   * places it (`#prepareOrder`).
    */
   restore<M>(
     messages: Iterable<M>,
-    dispatchMessageIdOf?: (message: M) => string | undefined
+    dispatchMessageIdOf?: (message: M) => string | undefined,
+    whole?: () => Iterable<M> | undefined
   ): void {
     const walk = new ConversationOrder();
     const placed = this.#placed(messages, walk);
@@ -1012,6 +1034,15 @@ export class AgentStreamPublisher {
     }
     this.#order.adopt(walk);
     this.#restoreSlots(slots, dispatchMessageIdOf);
+    if (whole !== undefined && this.#attachedHistory() !== undefined) this.#pendingOrder = whole;
+    if (!this.watched) return;
+    // No frame has shown these places yet. Order them now, or publish nothing until a later watch
+    // can.
+    if (this.#pendingOrder !== undefined && !this.#prepareOrder()) {
+      this.#watchedUntil = 0;
+      return;
+    }
+    this.#observedThrough = this.#seq;
   }
 
   /** Restore an indexed native tail without reading message bodies outside the retained slots. */
@@ -1040,11 +1071,72 @@ export class AgentStreamPublisher {
   }
 
   /**
+   * Reads the whole transcript a partial restore left (`#pendingOrder`) in the order the session
+   * wrote it, from no turn counted, as a page reads it, and gives each entry no viewer has read
+   * (`#observedThrough`) the place that walk gives it; an entry a viewer has read stands, and is
+   * counted where it stands. An entry the transcript does not hold (a message the host has not
+   * written yet, a report it never writes) is placed after the walk, as live would place it now.
+   * The ring stays the newest end of the conversation: an entry the transcript holds that sorts no
+   * higher than a message only a page holds leaves the ring, as an eviction drops one, since the
+   * replay's cursor would stand at it and no page would reach that message. Returns false, and
+   * changes nothing, while the transcript cannot be read.
+   */
+  #prepareOrder(): boolean {
+    const messages = this.#pendingOrder?.();
+    if (messages === undefined) return false;
+    const order = new ConversationOrder();
+    const placed = new Map<string, number>();
+    const inTranscript = new Set<string>();
+    let pagesOnly: OrderedHistoryEntry | undefined;
+    for (const raw of messages) {
+      const message = readMessage(raw);
+      const key = message === null ? null : keyFor(message);
+      if (message === null || key === null) continue;
+      inTranscript.add(key);
+      const held = this.#history.get(key);
+      if (held !== undefined && held.seq <= this.#observedThrough) {
+        order.count(held, orderRole(message));
+        continue;
+      }
+      const entry = order.place({ at: message.timestamp, key }, orderRole(message));
+      if (held !== undefined) placed.set(key, entry.at);
+      else if (pagesOnly === undefined || compareHistory(entry, pagesOnly) > 0) pagesOnly = entry;
+    }
+    for (const entry of this.#history.values()) {
+      if (inTranscript.has(entry.key)) continue;
+      const role = entry.written ? orderRole(entry.message) : "none";
+      if (entry.seq <= this.#observedThrough) {
+        order.count(entry, role);
+        continue;
+      }
+      const { at } = order.place({ at: entry.message.timestamp, key: entry.key }, role);
+      placed.set(entry.key, at);
+    }
+    this.#pendingOrder = undefined;
+    for (const [key, at] of placed) {
+      const entry = this.#history.get(key);
+      if (entry !== undefined) this.#history.set(key, { ...entry, at });
+    }
+    for (const entry of [...this.#history.values()]) {
+      if (pagesOnly === undefined || !inTranscript.has(entry.key)) continue;
+      if (compareHistory(entry, pagesOnly) > 0) continue;
+      this.#history.delete(entry.key);
+      this.#settled.delete(entry.key);
+      this.#publishedAt.delete(entry.key);
+      this.#historyEvicted = true;
+    }
+    this.#order.reset();
+    this.#order.adopt(order);
+    return true;
+  }
+
+  /**
    * The messages of a transcript the stream carries, in the order the session wrote them, each at
    * the place `order` gives it (`ConversationOrder`). A message the ring holds stands at the ring's
    * place and is counted there, since the ring's copy wins. One stamped at or after `priorTo` is
    * passed over: the live stream records it. `restartAt` is the turn this publisher's own order
-   * began at, where a page that reads behind it starts `order` again.
+   * began at, where a page starts `order` again: claude-envoy records live messages before its
+   * restore has walked the transcript, and places them against nothing before them.
    */
   *#placed<M>(
     messages: Iterable<M>,
@@ -1114,6 +1206,7 @@ export class AgentStreamPublisher {
       message,
       seq: this.#seq,
       streaming: stillStreaming,
+      written,
     };
     this.#history.set(key, entry);
     if (!stillStreaming) this.#settled.add(key);
@@ -1220,8 +1313,8 @@ export class AgentStreamPublisher {
   }
 
   /** The ring's messages, then the transcript's others, each at the place live or a restore gave
-   *  it: the transcript is read in the order the session wrote it, and its order starts again at
-   *  the turn this publisher's own order began at (`ConversationOrder`). */
+   *  it: the transcript is read in the order the session wrote it, its order started again at the
+   *  turn this publisher's own order began at (`#placed`'s `restartAt`). */
   *#historyCandidates<M>(messages: Iterable<M>): Iterable<RingEntry | TranscriptEntry<M>> {
     // The ring wins even when the source contains a pruned copy of the same entry.
     yield* this.#history.values();
@@ -1254,6 +1347,7 @@ export class AgentStreamPublisher {
               message,
               seq: AGENT_STREAM_TRANSCRIPT_SEQ,
               streaming: false,
+              written: true,
             },
             true
           );

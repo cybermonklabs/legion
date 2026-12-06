@@ -462,6 +462,25 @@ describe("envoy OMP extension", () => {
       expect(placed(beforeRestored.frames)).toEqual([{ at: 150, id: "a150" }]);
       await fixture.handlers.get("session_shutdown")?.({}, context);
 
+      // A restart whose live context starts at the follow-up itself, the first message the
+      // restore reads, places it as live did once a viewer arrives, and pages read every turn.
+      branch = [...written, compaction(followUp.id)];
+      await start();
+      const atCut = await replayAnswer(session, "inbox-follow-up-at-cut");
+      expect(placed(atCut.frames)).toEqual([
+        { at: 151, id: "u65" },
+        { at: 200, id: "a200" },
+      ]);
+      const beforeCut = await page(atCut.earlier, "inbox-follow-up-at-cut-page");
+      expect(placed(beforeCut.frames)).toEqual([{ at: 150, id: "a150" }]);
+      const firstTurns = await page(beforeCut.earlier, "inbox-follow-up-at-cut-first");
+      expect(placed(firstTurns.frames)).toEqual([
+        { at: 60, id: "u60" },
+        { at: 100, id: "a100" },
+      ]);
+      expect(firstTurns.earlier).toBeUndefined();
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+
       // A restart whose live context starts after it leaves the follow-up to pages alone.
       branch = [...written, compaction(answer.id)];
       await start();

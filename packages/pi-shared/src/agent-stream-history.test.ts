@@ -523,42 +523,183 @@ test("a restore seeds the newest turn, which outlives the ring, and a page from 
   expect(all.find(({ id }) => id === "u65")?.at).toBe(151);
 });
 
-test("a restore that starts after a compaction places what it reads against that part alone, and pages read the same positions", async () => {
-  const { published, stream } = recordingPublisher();
-  // Oh My Pi restores the live context, after the compaction's cut, and pages read behind it too.
-  const behindCut = [
+/** Every message and tool result a viewer reads, replay and pages, oldest first, by place. */
+async function everyRecord(stream: AgentStreamPublisher): Promise<{ at: number; id: string }[]> {
+  const replay = stream.replay(SESSION);
+  return [...(await pagedBefore(stream, replay.earlier)), ...replay.frames].flatMap((frame) => {
+    if (frame.kind === "message") return [{ at: frame.message.at, id: frame.message.id }];
+    if (frame.kind === "tool-result") {
+      return [{ at: frame.result.at, id: `t:${frame.result.toolCallId}` }];
+    }
+    return [];
+  });
+}
+
+/** A compacted transcript: three turns behind the cut, then the follow-up the compaction kept
+ *  from, which the run wrote after a150 and stamped when it was queued. */
+function compacted(): { cut: number; transcript: unknown[] } {
+  const transcript: unknown[] = [
     user(60, "the request"),
     assistant(100, "working on it"),
     assistant(150, "done"),
   ];
-  // The first message after the cut was written after a150 and stamped before it. The restore
-  // reads nothing behind the cut, so it places that message at its stamp, and every read of this
-  // process must give it the same place, or a cursor issued at it finds nothing.
-  const first = user(120, "the first message after the cut");
-  const transcript: unknown[] = [...behindCut, first];
-  stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
-  stream.restore([first]);
-  stream.noteViewer();
-  const write = (message: unknown) => {
-    transcript.push(message);
-    stream.record(SUBJECT, message, false);
-  };
-  write(user(65, "a follow-up queued during the run"));
-  const later = Array.from({ length: historyMessages }, (_, index) =>
-    assistant(200 + index, "a later turn")
-  );
-  for (const turn of later) write(turn);
+  const cut = transcript.length;
+  transcript.push(user(120, "a follow-up queued during the run"));
+  return { cut, transcript };
+}
 
-  expect(messagesOf(published).find(({ id }) => id === "u65")?.at).toBe(121);
-  const replay = stream.replay(SESSION);
-  expect(ids(replay.frames)).not.toContain("u120");
-  const all = messagesOf([...(await pagedBefore(stream, replay.earlier)), ...replay.frames]);
-  expect(all.map(({ at, id }) => ({ at, id }))).toEqual([
+/** A publisher that restores the part of `transcript` after `cut`, as Oh My Pi restores its live
+ *  context, and is handed the whole transcript to order it by once a viewer arrives. */
+function restoredAfterCut(
+  transcript: unknown[],
+  cut: number,
+  whole: () => Iterable<unknown> | undefined = () => transcript
+): { published: AgentStreamFrame[]; stream: AgentStreamPublisher } {
+  const { published, stream } = recordingPublisher();
+  stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
+  stream.restore(transcript.slice(cut), undefined, whole);
+  return { published, stream };
+}
+
+test.each([
+  ["a ring with room", 0],
+  ["a full ring", historyMessages],
+])(
+  "a restore after a compaction's cut shows every written turn once, in the order the session wrote it, as a restart does (%s)",
+  async (_ring, laterTurns) => {
+    const { cut, transcript } = compacted();
+    const { published, stream } = restoredAfterCut(transcript, cut);
+    stream.noteViewer();
+    const write = (message: unknown) => {
+      transcript.push(message);
+      stream.record(SUBJECT, message, false);
+    };
+    write(user(65, "a second follow-up queued during the run"));
+    const later = Array.from({ length: laterTurns }, (_, index) =>
+      assistant(200 + index, "a later turn")
+    );
+    for (const turn of later) write(turn);
+
+    const expected = [
+      { at: 60, id: "u60" },
+      { at: 100, id: "a100" },
+      { at: 150, id: "a150" },
+      { at: 151, id: "u120" },
+      { at: 152, id: "u65" },
+      ...later.map(({ timestamp }) => ({ at: timestamp, id: `a${timestamp}` })),
+    ];
+    expect(await everyRecord(stream)).toEqual(expected);
+    expect(messagesOf(published).map(({ at, id }) => ({ at, id }))).toEqual(expected.slice(4));
+    // A process that takes the session up again restores from the same cut, to the same places.
+    const restarted = restoredAfterCut(transcript, cut).stream;
+    restarted.noteViewer();
+    expect(await everyRecord(restarted)).toEqual(expected);
+  }
+);
+
+test("a tool result behind the cut that sorts after the turn a restore moved stays readable", async () => {
+  const { cut, transcript } = compacted();
+  // A tool result written before the cut, stamped after the place the follow-up after it takes.
+  transcript.splice(cut, 0, {
+    content: [{ text: "output", type: "text" }],
+    role: "toolResult",
+    timestamp: 170,
+    toolCallId: "call-1",
+    toolName: "read",
+  });
+  const { stream } = restoredAfterCut(transcript, cut + 1);
+  stream.noteViewer();
+  const answer = assistant(200, "the answer");
+  transcript.push(answer);
+  stream.record(SUBJECT, answer, false);
+
+  expect(await everyRecord(stream)).toEqual([
     { at: 60, id: "u60" },
     { at: 100, id: "a100" },
-    { at: 120, id: "u120" },
-    { at: 121, id: "u65" },
     { at: 150, id: "a150" },
-    ...later.map(({ timestamp }) => ({ at: timestamp, id: `a${timestamp}` })),
+    { at: 151, id: "u120" },
+    { at: 170, id: "t:call-1" },
+    { at: 200, id: "a200" },
+  ]);
+});
+
+test("a restore after a compaction's cut while a viewer watches places the turns before anything shows them", async () => {
+  const { cut, transcript } = compacted();
+  const { published, stream } = recordingPublisher();
+  stream.noteViewer();
+  stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
+  stream.restore(transcript.slice(cut), undefined, () => transcript);
+  expect(stream.watched).toBe(true);
+  const followUp = user(65, "a second follow-up queued during the run");
+  transcript.push(followUp);
+  stream.record(SUBJECT, followUp, false);
+
+  expect(messagesOf(published).map(({ at, id }) => ({ at, id }))).toEqual([{ at: 152, id: "u65" }]);
+  expect(await everyRecord(stream)).toEqual([
+    { at: 60, id: "u60" },
+    { at: 100, id: "a100" },
+    { at: 150, id: "a150" },
+    { at: 151, id: "u120" },
+    { at: 152, id: "u65" },
+  ]);
+});
+
+test("a viewer is armed only once the whole transcript can be read, and is never shown a place it would change", async () => {
+  const { cut, transcript } = compacted();
+  let readable = false;
+  const { published, stream } = restoredAfterCut(transcript, cut, () =>
+    readable ? transcript : undefined
+  );
+  stream.noteViewer();
+  expect(stream.watched).toBe(false);
+  expect(stream.replay(SESSION)).toEqual({ frames: [], session_id: SESSION, v: 1 });
+  const followUp = user(65, "a second follow-up queued during the run");
+  transcript.push(followUp);
+  stream.record(SUBJECT, followUp, false);
+  // The report of a person's `!command`, which the host never writes, keeps its own stamp and is
+  // no turn a later message is placed after.
+  stream.record(
+    SUBJECT,
+    { content: "ls\n\nThe command printed nothing.", role: "user", tag: "send", timestamp: 300 },
+    false,
+    "send",
+    false
+  );
+  expect(published).toEqual([]);
+
+  readable = true;
+  stream.noteViewer();
+  expect(stream.watched).toBe(true);
+  const late = user(70, "a third follow-up queued during the run");
+  transcript.push(late);
+  stream.record(SUBJECT, late, false);
+  expect(messagesOf(published).map(({ at, id }) => ({ at, id }))).toEqual([{ at: 153, id: "u70" }]);
+  expect(await everyRecord(stream)).toEqual([
+    { at: 60, id: "u60" },
+    { at: 100, id: "a100" },
+    { at: 150, id: "a150" },
+    { at: 151, id: "u120" },
+    { at: 152, id: "u65" },
+    { at: 153, id: "u70" },
+    { at: 300, id: "u300:send" },
+  ]);
+
+  // A branch move while the viewer watches, whose transcript cannot be read now, stops the stream
+  // until a later watch can order it.
+  readable = false;
+  stream.resetConversation();
+  stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
+  stream.restore(transcript.slice(cut), undefined, () => (readable ? transcript : undefined));
+  expect(stream.watched).toBe(false);
+  expect(stream.replay(SESSION)).toEqual({ frames: [], session_id: SESSION, v: 1 });
+  readable = true;
+  stream.noteViewer();
+  expect(await everyRecord(stream)).toEqual([
+    { at: 60, id: "u60" },
+    { at: 100, id: "a100" },
+    { at: 150, id: "a150" },
+    { at: 151, id: "u120" },
+    { at: 152, id: "u65" },
+    { at: 153, id: "u70" },
   ]);
 });

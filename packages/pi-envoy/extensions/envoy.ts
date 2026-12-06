@@ -3828,7 +3828,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // Send the session took as its typed turn carries its Dispatch message as it did then: the
   // turn's tag, where the transcript records that the session handled that message
   // (`handledMessages`), which is the turn `matchInjectedUserTurn` finds live. A session whose
-  // ring is held already keeps it until the branch is replaced.
+  // ring is held already keeps it until the branch is replaced. Where the live context starts
+  // after a compaction's cut, a message in it can belong after turns behind the cut, so the ring
+  // is also handed the whole branch, which it reads only when a viewer first arms it (`restore`'s
+  // `whole`): a session's start reads no message behind the cut.
   const restoreAgentStream = (
     session: string,
     context: SessionContext,
@@ -3842,6 +3845,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (replace) ring.resetConversation();
     const live = known?.live ?? liveContext(branch);
     const liveStart = Math.max(historyStart, branch.length - live.length);
+    let whole: (() => Iterable<unknown> | undefined) | undefined;
     if (manager.getBranch !== undefined) {
       let conversationId: string;
       if (kind === "navigation") {
@@ -3860,13 +3864,26 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       ring.setConversation(agentStreamFramesSubject(session), conversationId, replace);
       const hasEarlier = transcriptMayHaveHistory(branch, historyStart, liveStart);
+      // The branch the session is on now, from its last `/clear`, which pages read.
+      const activeBranch = (): readonly unknown[] | undefined => {
+        const current = activeSessionContext?.sessionManager;
+        if (!sessionOpen(session) || current?.getBranch === undefined) return undefined;
+        return current.getBranch();
+      };
+      if (hasEarlier) {
+        whole = () => {
+          const active = activeBranch();
+          return active === undefined
+            ? undefined
+            : transcriptMessages(active, transcriptHistoryStart(active));
+        };
+      }
       ring.attachHistory(
         session,
         {
           read: () => {
-            const current = activeSessionContext?.sessionManager;
-            if (!sessionOpen(session) || current?.getBranch === undefined) return undefined;
-            const active = current.getBranch();
+            const active = activeBranch();
+            if (active === undefined) return undefined;
             let handledOnBranch: ReadonlySet<string> | undefined;
             return {
               messages: transcriptMessages(active, transcriptHistoryStart(active)),
@@ -3885,10 +3902,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     restoredAgentStreams.set(session, position);
     const handled = handledMessages(known?.entries ?? manager.getEntries());
-    ring.restore(transcriptMessages(branch, liveStart), (message) => {
-      const tag = messageTag(message);
-      return tag !== undefined && handled.has(tag) ? tag : undefined;
-    });
+    ring.restore(
+      transcriptMessages(branch, liveStart),
+      (message) => {
+        const tag = messageTag(message);
+        return tag !== undefined && handled.has(tag) ? tag : undefined;
+      },
+      whole
+    );
   };
 
   const refreshAgentStreamBranch = (

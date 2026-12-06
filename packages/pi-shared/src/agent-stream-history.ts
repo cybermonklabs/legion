@@ -96,10 +96,11 @@ export type OrderRole = "user" | "turn" | "none";
  * batch, stamped after every turn already published and before some of the batch's results, keeps
  * its own stamp.
  *
- * `first` is the first turn the order counted. A restore can read only part of a transcript
- * (Oh My Pi's reads what follows its last compaction's cut), so its positions, and every live
- * position after them, rest on that part alone; a page that reads behind that part starts its own
- * order again at that turn (the publisher's `restartAt`).
+ * `first` is the first turn the order counted. claude-envoy records live messages before its
+ * restore has walked the transcript, so until then the live order rests on those messages alone,
+ * and a page that reads the transcript starts its own order again at that turn (the publisher's
+ * `restartAt`). Once a walk from the transcript's first message has been taken up (`adopt`),
+ * `first` is the transcript's first turn, and starting again there changes nothing.
  */
 export class ConversationOrder {
   #newest: OrderedHistoryEntry | undefined;
