@@ -20,7 +20,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Dispatch's `merge-window` check holds a pull request while its merge would add a conflict to a ready pull request of higher delivery rank.
   A pull request outside the merge queue is also held by a conflict with a queue entry that lands on `main`, whatever that entry's rank.
   The check's title, `Held by #<n>`, names each holder: wait for that pull request to merge, then merge `main` and resolve the conflict.
-  `packages/envoy/cmd/dispatch/README.md` ("The `merge-window` check run") says when a pull request is ready, how its delivery rank is read, and every verdict.
+  `packages/envoy/cmd/dispatch/README.md` ("The `merge-window` check run") describes the window and its verdicts.
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.
