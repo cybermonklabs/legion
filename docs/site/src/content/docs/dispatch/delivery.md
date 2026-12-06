@@ -156,6 +156,7 @@ An event-feed view is `{"kind":"events"}` and resumes with `{"since":"<event id>
 An agent view is `{"kind":"agent","session_id":"<uuid>"}` and never has a resume.
 A resume of the wrong shape, or a resume that carries a member its view does not take, is an `INVALID_FRAME` error, except a list view's, which is answered with a new snapshot.
 Any other member a frame does not declare is ignored, so a page of a newer build can reach this build.
+A list view is the exception: one that names a member its kind does not read, whatever the member's value, is an `INVALID_FRAME` error naming it.
 
 Dispatch answers a delivery view with:
 

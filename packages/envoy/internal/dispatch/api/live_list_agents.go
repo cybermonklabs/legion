@@ -109,13 +109,14 @@ func (s *server) agentStatesDecoder() *v2Decoder {
 }
 
 // parseAgentsView reads an agents view's scope into the key its views are held under
-// (agentsScopeOf reads it back), or refuses it: a view that names both query and all, or neither,
-// is refused INVALID_FRAME, and a query the states read refuses is refused as that read refuses it
-// (readAgentStatesQuery). The key holds a scoped view's ids and roles sorted and each once, so two
-// pages that draw one set in another order share a view.
+// (agentsScopeOf reads it back), or refuses it: a view that names both query and all, whatever
+// either holds (LiveView.names), or holds neither a query nor all true, is refused INVALID_FRAME,
+// and a query the states read refuses is refused as that read refuses it (readAgentStatesQuery).
+// The key holds a scoped view's ids and roles sorted and each once, so two pages that draw one set
+// in another order share a view.
 func parseAgentsView(states *v2Decoder, view LiveView) (string, *LiveError) {
 	switch {
-	case view.All && view.Query != nil:
+	case view.names("query") && view.names("all"):
 		return "", invalidLiveView("INVALID_FRAME",
 			"an agents view names query, the sessions and roles a page draws, or all, every session, and not both")
 	case !view.All && view.Query == nil:

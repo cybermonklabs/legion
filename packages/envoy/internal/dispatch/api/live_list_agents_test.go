@@ -946,6 +946,59 @@ func TestAnAgentsViewNamesAQueryOrAllAndNothingElse(t *testing.T) {
 	}
 }
 
+// An agents view is held to every member its frame names, whatever the member's value: one that
+// names both query and all is refused though one of them is false or null, and so is one naming a
+// member the kind does not read, by its name, and one with no usable scope, as before. A member is
+// matched as the frame's decode matches it, ignoring case, and seen is read by its value: a view
+// naming seen false is served and holds no seen entry.
+func TestAnAgentsViewFrameIsHeldToEveryMemberItNames(t *testing.T) {
+	t.Parallel()
+	listenerURL, _ := newFakeListener(t, nil, []map[string]any{statesSession("ses-frame-a", statesSeen)})
+	rig := newLiveSocketRig(t, testServerOptions{envoyURL: listenerURL}, nil)
+	for _, test := range []struct {
+		name, view string
+		naming     []string
+	}{
+		{"a login", `{"kind":"agents","all":true,"login":"other"}`, []string{"login"}},
+		{"a query and all false", `{"kind":"agents","query":"id=ses-frame-a","all":false}`, []string{"query", "all"}},
+		{"all and a null query", `{"kind":"agents","all":true,"query":null}`, []string{"query", "all"}},
+		{"a Query and ALL false", `{"kind":"agents","Query":"id=ses-frame-a","ALL":false}`, []string{"query", "all"}},
+		{"a null window", `{"kind":"agents","all":true,"window":null}`, []string{"window"}},
+		{"all false alone", `{"kind":"agents","all":false}`, nil},
+		{"a null query alone", `{"kind":"agents","query":null}`, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := rig.dial(t, asUser("alice"))
+			client.sendText(t, []byte(`{"type":"subscribe","sub":"v","view":`+test.view+`}`))
+			refusal := client.refusal(t, "v", "INVALID_FRAME")
+			for _, words := range test.naming {
+				if !strings.Contains(refusal.Message, words) {
+					t.Errorf("the refusal of %s says %q, which does not say %q", test.view, refusal.Message, words)
+				}
+			}
+		})
+	}
+	for _, test := range []struct {
+		name, view string
+		seen       bool
+	}{
+		{"all with seen false", `{"kind":"agents","all":true,"seen":false}`, false},
+		{"a Query with SEEN true", `{"kind":"agents","Query":"id=ses-frame-a","SEEN":true}`, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := rig.dial(t, asUser("alice"))
+			client.sendText(t, []byte(`{"type":"subscribe","sub":"v","view":`+test.view+`}`))
+			body := rosterBodyOf(t, client.snapshot(t, "v").Body)
+			if !slices.Equal(body.ids(), []string{"ses-frame-a"}) {
+				t.Errorf("the view of %s holds %v, want ses-frame-a", test.view, body.ids())
+			}
+			if held := len(body.LastSeen) > 0; held != test.seen {
+				t.Errorf("the view of %s holds the last_seen entries %v, want them held %t", test.view, body.LastSeen, test.seen)
+			}
+		})
+	}
+}
+
 // The agents kind serves a credential without the person scope, as the agents reads do: the
 // deployment's shared token and a personal token minted with no scope each get a snapshot.
 func TestAnAgentsViewIsServedWithoutThePersonScope(t *testing.T) {

@@ -895,6 +895,46 @@ func TestAListViewThatNamesAnotherMemberIsRefused(t *testing.T) {
 	}
 }
 
+// A list view is held to every member its frame names, whatever the member's value: a member no
+// view declares (a login, as if the view could name a reader other than the socket's) and a member
+// of another kind sent as false or null are refused INVALID_FRAME, naming the member as the page
+// spelled it, and start nothing. A member is matched as the frame's decode matches it, ignoring
+// case. The rule is the list views' alone: a frame of an older kind naming the same members is
+// answered, as a page of a newer build is while a release rolls out.
+func TestAListViewFrameIsRefusedForAMemberItsKindDoesNotReadWhateverItsValue(t *testing.T) {
+	t.Parallel()
+	kind := newTestListKind(rows(testListRow{ID: "a"}))
+	rig := newLiveSocketRig(t, testServerOptions{listKinds: map[string]listKind{testListView: kind.kind()}}, nil)
+	seedHubSettings(t, rig.database)
+	for _, test := range []struct{ name, view, member string }{
+		{"a credential_requests view naming a login", `{"kind":"credential_requests","login":"other"}`, "login"},
+		{"an inbox view naming a login", `{"kind":"inbox","login":"other"}`, "login"},
+		{"an inbox view naming seen false", `{"kind":"inbox","seen":false}`, "seen"},
+		{"an inbox view naming all false", `{"kind":"inbox","all":false}`, "all"},
+		{"a credential_requests view naming seen false", `{"kind":"credential_requests","seen":false}`, "seen"},
+		{"a credential_requests view naming Seen false", `{"kind":"credential_requests","Seen":false}`, "Seen"},
+		{"a view naming a null window", `{"kind":"` + testListView + `","window":null}`, "window"},
+		{"a view naming a null query", `{"kind":"` + testListView + `","query":null}`, "query"},
+		{"a view naming a null session_id", `{"kind":"` + testListView + `","session_id":null}`, "session_id"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := rig.dial(t, asUser("alice"))
+			client.sendText(t, []byte(`{"type":"subscribe","sub":"l","view":`+test.view+`}`))
+			if refusal := client.refusal(t, "l", "INVALID_FRAME"); !strings.Contains(refusal.Message, test.member) {
+				t.Errorf("the refusal of %s says %q, which does not name %s", test.view, refusal.Message, test.member)
+			}
+		})
+	}
+	client := rig.dial(t, asUser("alice"))
+	client.sendText(t, []byte(`{"type":"subscribe","sub":"l","view":{"kind":"`+testListView+`"}}`))
+	client.snapshot(t, "l")
+	if got := kind.count.Load(); got != 1 {
+		t.Errorf("%d reads, want the one view's: a refused view starts nothing", got)
+	}
+	client.sendText(t, []byte(`{"type":"subscribe","sub":"p","view":{"kind":"timeline","window":{"preset":7},"query":"","login":"other","seen":false}}`))
+	client.snapshot(t, "p")
+}
+
 // A view and its kind's source stop with the view's last subscription: one tab's unsubscribe
 // leaves them running for the other tab, and the other tab's socket's end stops the source, ends
 // the view's context and leaves the hub no view to mark.

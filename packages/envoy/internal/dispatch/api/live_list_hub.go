@@ -72,9 +72,9 @@ type listKind struct {
 	// classes is how a delta sends the kind's body (its listLiveKinds entry), which
 	// encodeDeliveryBody and diffDeliveryBody read.
 	classes deliveryLiveClasses
-	// members are the members of a view, beside its kind, that the kind reads, by their JSON names
-	// (listViewMembers); a view that names any other is refused INVALID_FRAME, naming it. Nil is a
-	// kind whose view names its kind and nothing else.
+	// members are the members of a view, beside its kind, that the kind reads, by their JSON names;
+	// a view that names any other (listViewMembers), whatever it holds, is refused INVALID_FRAME,
+	// naming it (unreadListMembers). Nil is a kind whose view names its kind and nothing else.
 	members []string
 	// floor is the least time from one read of a view to its next, past viewQuiet and viewMaxWait
 	// (listView.dueAt): 0 for a kind whose source decides how often it moves, 2 s for the Inbox.
@@ -267,16 +267,17 @@ func (h *listHub) serves(kind string) bool {
 // Subscribe answers one subscribe frame for a list view on conn, for actor, the caller conn's
 // upgrade resolved, and reports whether conn's sub now follows the view. The socket has refused a
 // frame with no sub and one past its cap (subscribeLive). A view that names a member its kind
-// does not read is INVALID_FRAME naming it, and one its kind refuses for actor is the frame its
-// kind answers (listKind.parse); each starts nothing. Otherwise conn's sub follows the view, held
-// under its key (listViewKey) with every other subscription of that key: it is answered a
-// snapshot with seq 1, or, on a resume it can read (readListResume), exactly one delta against
-// the revisions the page holds, at the resume's seq plus 1, which is empty when nothing differs;
-// a resume it cannot read is answered a snapshot with seq 1, so the page reads that view again
-// and every other view of its socket goes on. A view with an answer and nothing marked answers at
-// once; any other answers with its next read, at once for a view just made. ctx is the socket's,
-// which the read of what actor may see runs on (listViewer). A resolution that an access change's
-// pass of the views (moveViewers) began after, which that pass could not move, is made again.
+// does not read, whatever the member holds, is INVALID_FRAME naming it, and one its kind refuses
+// for actor is the frame its kind answers (listKind.parse); each starts nothing. Otherwise conn's
+// sub follows the view, held under its key (listViewKey) with every other subscription of that
+// key: it is answered a snapshot with seq 1, or, on a resume it can read (readListResume), exactly
+// one delta against the revisions the page holds, at the resume's seq plus 1, which is empty when
+// nothing differs; a resume it cannot read is answered a snapshot with seq 1, so the page reads
+// that view again and every other view of its socket goes on. A view with an answer and nothing
+// marked answers at once; any other answers with its next read, at once for a view just made. ctx
+// is the socket's, which the read of what actor may see runs on (listViewer). A resolution that an
+// access change's pass of the views (moveViewers) began after, which that pass could not move, is
+// made again.
 func (h *listHub) Subscribe(ctx context.Context, conn deliveryLiveConn, actor model.Actor, frame LiveSubscribe) bool {
 	kind := h.kinds[frame.View.Kind]
 	if unread := unreadListMembers(frame.View, kind.members); len(unread) > 0 {
@@ -587,28 +588,24 @@ func liveRevisionReadable(rev string) bool {
 	return true
 }
 
-// unreadListMembers is every member view names, beside its kind, that read does not hold, by its
-// JSON name and in LiveView's order.
+// unreadListMembers is every member view names beside its kind (LiveView.named) that read does not
+// hold, as the page spelled it. A member is named whatever it holds, false and null among them,
+// and one no view declares, such as a login, is never read.
 func unreadListMembers(view LiveView, read []string) []string {
 	var unread []string
-	for _, member := range []struct {
-		name  string
-		named bool
-	}{
-		{"window", view.Window != nil},
-		{"query", view.Query != nil},
-		{"at", view.At != nil},
-		{"project", view.Project != nil},
-		{"issue", len(view.Issue) > 0},
-		{"session_id", view.SessionID != nil},
-		{"all", view.All},
-		{"seen", view.Seen},
-	} {
-		if member.named && !slices.Contains(read, member.name) {
-			unread = append(unread, member.name)
+	for _, member := range view.named {
+		if !strings.EqualFold(member, "kind") && !slices.ContainsFunc(read, func(name string) bool { return strings.EqualFold(name, member) }) {
+			unread = append(unread, member)
 		}
 	}
 	return unread
+}
+
+// names reports whether the view's frame names member (LiveView.named), whatever it holds. A
+// member is matched as encoding/json matches it to a field, ignoring case, as unreadListMembers
+// matches it. Only a list view's frame is read for its members, so it is false on any other view.
+func (view LiveView) names(member string) bool {
+	return slices.ContainsFunc(view.named, func(name string) bool { return strings.EqualFold(name, member) })
 }
 
 // listReader is the reader a list view is read for, one string whose prefix names its form, so

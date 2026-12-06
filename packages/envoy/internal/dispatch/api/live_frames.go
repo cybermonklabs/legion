@@ -98,6 +98,11 @@ type LiveView struct {
 	SessionID *string `json:"session_id,omitempty"`
 	All       bool    `json:"all,omitempty"`
 	Seen      bool    `json:"seen,omitempty"`
+	// named is every member a list view's frame names, its kind among them, as the socket read it
+	// (listViewMembers): a list view is held to the members it names, whatever each holds
+	// (unreadListMembers, LiveView.names), where its fields above say only which are not zero. It
+	// is nil on every other view, which ignores a member it does not read.
+	named []string
 }
 
 // LiveSubscribe starts the subscription Sub names, following View, in place of any the socket

@@ -125,10 +125,20 @@ func (f *fakeLiveSubscription) ended(t *testing.T) error {
 }
 
 // liveSubscribe is a page's subscribe frame for view, with resume as its raw JSON when not empty.
+// Its view carries the members the frame's encoding names, as the socket reads them of a list
+// view's frame (listViewMembers), so a frame a test hands the list hub itself is held to what the
+// page sending it would be.
 func liveSubscribe(sub string, view LiveView, resume string) LiveSubscribe {
 	frame := LiveSubscribe{Type: "subscribe", Sub: sub, View: view}
 	if resume != "" {
 		frame.Resume = json.RawMessage(resume)
+	}
+	encoded, err := json.Marshal(LiveSubscribe{View: view})
+	if err == nil {
+		frame.View.named, err = listViewMembers(encoded)
+	}
+	if err != nil {
+		panic("read the members of a subscribe frame's view: " + err.Error())
 	}
 	return frame
 }

@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -521,7 +523,8 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 // or answers the error frame refusing it, which names the frame's sub when it has one Dispatch can
 // send back. Every frame passes the input layer's checks first: a U+0000 anywhere in its JSON
 // (unstorableJSON), and a delivery view's query as the GET routes' wrapper checks theirs
-// (unstorableQuery).
+// (unstorableQuery). A list view's frame is read for every member its view names as well
+// (listViewMembers), which the list hub holds it to.
 func (s *server) liveSocketFrame(socket *liveSocket, data []byte) {
 	var head struct {
 		Type string `json:"type"`
@@ -542,7 +545,11 @@ func (s *server) liveSocketFrame(socket *liveSocket, data []byte) {
 	switch head.Type {
 	case "subscribe":
 		var frame LiveSubscribe
-		if err := decodeSocketClientFrame(data, &frame); err != nil {
+		err := decodeSocketClientFrame(data, &frame)
+		if err == nil && s.listHub.serves(frame.View.Kind) {
+			frame.View.named, err = listViewMembers(data)
+		}
+		if err != nil {
 			socket.Send(liveRefusal(sub, "INVALID_FRAME", "a subscribe frame: "+err.Error()))
 			return
 		}
@@ -573,9 +580,25 @@ func (s *server) liveSocketFrame(socket *liveSocket, data []byte) {
 // does not declare is ignored, as decodeJSON ignores one in a body, since a page of a newer build
 // can reach this build while a release rolls out. A frame type or a view kind this build cannot
 // serve is still refused (liveSocketFrame, the hub's view check), so that page reconnects until it
-// reaches a process that serves it.
+// reaches a process that serves it. A list view is the one exception: its view names its kind and
+// the members that kind reads, and nothing else (listViewMembers, unreadListMembers).
 func decodeSocketClientFrame(data []byte, frame any) error {
 	return json.Unmarshal(data, frame)
+}
+
+// listViewMembers is every member the view of the subscribe frame data names, its kind among them,
+// each as the page spelled it, sorted (LiveView.named): what a list view is held to whatever each
+// member holds, where the decoded view says only which of its fields are not zero. The view is
+// found as decodeSocketClientFrame finds it, its name matched ignoring case, and no member's value
+// is copied (jsonMember).
+func listViewMembers(data []byte) ([]string, error) {
+	var frame struct {
+		View map[string]jsonMember `json:"view"`
+	}
+	if err := json.Unmarshal(data, &frame); err != nil {
+		return nil, err
+	}
+	return slices.Sorted(maps.Keys(frame.View)), nil
 }
 
 // disconnectLiveSockets closes every open GET /ws/live socket on every process with 1012, as a
