@@ -49,20 +49,22 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // and no IssueSuspend, since the change's own roles work in that pod; the reasons are marked as
 // carried by the new generation, so the merge of this change ends them and no later reason starts
 // a second change for them; the record takes its next generation in place, at admitted with the
-// status todo, the merge snapshot, the merge the change follows by its repository and its number
-// (Issue.NextChangeFollowsRepo and NextChangeFollows, the snapshot's), the mark of the close on
-// checks and the count of changes carried; the generation's facts are cleared with the gate kept
+// status todo, the merge snapshot, the mark of the close on checks and the count of changes
+// carried; the generation's facts are cleared with the gate kept
 // (record.Store.ClearChangeGeneration), so the change asks no person to approve the design again,
-// and that clear keeps the newest merge of the set as the snapshot, the one the change follows
-// (D6); the read of each link of the issue is
-// queued, as after any clear of a generation (rereadLinks, dispatch://INFRA-5910 D3): the clear
-// deleted each pull request of the generation that is not open, a linked one's included, and the
-// marks of the links' reads; and the owning architect is told. An open retro of no phase of the
-// run before, the retro beside the merge that goes on while the issue verifies, ends stopped
-// there, by the next change's start (EndOpenRetro, with the cause record.RetroEndNextChange), as a
-// todo that takes the issue into a new run ends it (with the cause record.RetroEndTodo), before
-// the clear: the change is new work of a new generation, whose issue takes no task of that retro
-// (record.RetroTaskHolds), so it does not stay open beside the change until its bound.
+// and that clear keeps the newest merge of the set as the snapshot (D6), by its own rule at one
+// merge time; the merge the change follows, by its repository and its number
+// (Issue.NextChangeFollowsRepo and NextChangeFollows), is the snapshot that clear kept, read back
+// after it and written in the same transaction (followKeptMerge); the read of each link of the
+// issue is queued, as after any clear of a generation (rereadLinks, dispatch://INFRA-5910 D3): the
+// clear deleted each pull request of the generation that is not open, a linked one's included,
+// and the marks of the links' reads; and the owning architect is told. An open retro of no phase
+// of the run before, the retro beside the merge that goes on while the issue verifies, ends
+// stopped there, by the next change's start (EndOpenRetro, with the cause
+// record.RetroEndNextChange), as a todo that takes the issue into a new run ends it (with the
+// cause record.RetroEndTodo), before the clear: the change is new work of a new generation, whose
+// issue takes no task of that retro (record.RetroTaskHolds), so it does not stay open beside the
+// change until its bound.
 //
 // It raises the issue's own generation and never its tree's, so a root's next change keeps each
 // member's queued idle release, its suspension and its design-news credits, and leaves the tree's
@@ -103,7 +105,6 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	started := issue
 	started.Generation, started.NextChange = next, next
-	started.NextChangeFollows, started.NextChangeFollowsRepo = issue.Merge.Number, issue.Merge.Repo
 	started.NextChanges++
 	started.Phase, started.Hold, started.Awaiting, started.ChildrenWait = phase.Admitted, nil, nil, nil
 	started.Status = "todo"
@@ -142,6 +143,9 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.store.ClearChangeGeneration(ctx, tx, started.Key, issue.Generation); err != nil {
 		return err
 	}
+	if err := e.followKeptMerge(ctx, tx, started.Key); err != nil {
+		return err
+	}
 	if err := e.rereadLinks(ctx, tx, started.Key); err != nil {
 		return err
 	}
@@ -155,6 +159,33 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	return e.tellChangeCount(ctx, tx, started, reasons)
+}
+
+// followKeptMerge records, on the record of key as the start of its next change left it, the
+// merge that change follows (Issue.NextChangeFollows and NextChangeFollowsRepo): the merge
+// snapshot the start's clear kept (record.Store.ClearChangeGeneration, clearPullRequests), read
+// back after that clear, so the change follows the merge its branch starts at (nextChangeStartAt).
+// The issue the start was handed names the merge it entered verifying at, which at one merge time
+// can be another: the move into verifying breaks that tie by the merge the daemon applied last,
+// the clear by the task's own pull request (record.CompareMergeTimes). The start's first write
+// leaves the two fields as the record held them, so the record is written a second time only
+// where they name another merge than the kept snapshot, and it is written as read here, the two
+// fields alone set: PutIssue names none of the issue's columns the clear writes (the snapshot's
+// and the never-merged confirmation), and every column it names, the stored wait among them,
+// carries what the start's first write and the end of its open retro left.
+func (e *Engine) followKeptMerge(ctx context.Context, tx pgx.Tx, key string) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	if issue == nil {
+		return fmt.Errorf("record the merge the next change of %s follows: the issue has no record after its clear", key)
+	}
+	if issue.NextChangeFollows == issue.Merge.Number && issue.NextChangeFollowsRepo == issue.Merge.Repo {
+		return nil
+	}
+	issue.NextChangeFollows, issue.NextChangeFollowsRepo = issue.Merge.Number, issue.Merge.Repo
+	return e.WriteIssue(ctx, tx, *issue)
 }
 
 // nextChangeReason is the next-change notice: the change's generation, each reason it carries and
