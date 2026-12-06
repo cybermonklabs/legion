@@ -1014,10 +1014,13 @@ function familyRead(url: URL): FamilyKey | undefined {
     const part = pattern.exec(path)?.[1];
     return part === undefined ? undefined : decodeURIComponent(part);
   };
+  // The recorded summary URL is immutable, so this read needs no settled page.
   const summary = named(/^\/api\/v1\/issues\/([^/]+)\/summary$/);
   if (summary !== undefined) return summaryRead(summary);
+  // The recorded ask URL is immutable, so this read needs no settled page.
   const ask = named(/^\/api\/v1\/asks\/([^/]+)$/);
   if (ask !== undefined) return askRead(ask);
+  // The recorded comment URL is immutable, so this read needs no settled page.
   const comment = named(/^\/api\/v1\/comments\/([^/]+)$/);
   if (comment !== undefined) return commentRead(comment);
   if (path !== "/api/v1/references") return undefined;
@@ -1175,6 +1178,9 @@ async function framesDelivered(
     );
   while (!delivered()) {
     if (Date.now() >= deadline) return false;
+    // This pause only paces rereads of frames already held by the socket recorder.
+    // FRAME_WAIT_MS sets the missing-frame deadline above; expiry returns false,
+    // ending the window UNKNOWN rather than failing an assertion.
     await delay(50);
   }
   return true;
@@ -1219,10 +1225,14 @@ async function settleReads(
   for (let turn = 0, quiet = 0; turn < SETTLE_TURNS; turn += 1) {
     await everyReadAnswered(reads, maps, what);
     const before = reads.length + maps.length;
+    // This snapshot samples the shared budget's Web Lock at the turn's start. A claim here
+    // keeps this turn from counting as quiet; only two whole quiet turns in a row end the wait.
     const claimed = await admissionClaims(page);
     await page.clock.runFor(ADMISSION_TURN_MS);
     await everyReadAnswered(reads, maps, what);
     const started = reads.length + maps.length - before;
+    // This second snapshot samples the lock at the turn's end. A claim at either edge, or
+    // any start during the turn, resets the count; one instant's answer cannot end the wait.
     quiet = claimed === 0 && started === 0 && (await admissionClaims(page)) === 0 ? quiet + 1 : 0;
     if (quiet === 2) return true;
   }
