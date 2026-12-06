@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/bazelci/configurations"
@@ -36,8 +37,14 @@ var slowSuites = map[string]string{
 // held back; overlaps occur once; and the flags of every retained group stay unchanged.
 func TestPlanRunPolicy(t *testing.T) {
 	root, _ := gitRepo(t, "base", "head")
+	writePreviousPin(t, root, strings.Repeat("a", 40))
 	file := configurations.File{HeldBackSuites: slowSuites}
 	answers := map[string][]target{}
+	d := func() deps {
+		return deps{query: (&fakeQuery{answers: answers}).query, inputs: func([]string) ([]string, error) {
+			return []string{"file.txt"}, nil
+		}}
+	}
 	wantFull, wantPR := map[[2]string]bool{}, map[[2]string]bool{}
 	for job, lane := range slowSuites {
 		c := configurations.Configuration{Name: "suite-" + job, Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=600"},
@@ -96,7 +103,7 @@ func TestPlanRunPolicy(t *testing.T) {
 			})
 			out := filepath.Join(t.TempDir(), "plan.json")
 			var stdout, stderr bytes.Buffer
-			status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--event-name", tc.event, "--event-path", event, "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query})
+			status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--event-name", tc.event, "--event-path", event, "--out", out}, &stdout, &stderr, d())
 			if status != 0 {
 				t.Fatalf("exit %d: %s", status, &stderr)
 			}
@@ -134,7 +141,7 @@ func TestPlanRunPolicy(t *testing.T) {
 	// Every lane adds only its suite, including a mixed configuration's additional labels.
 	for job, lane := range slowSuites {
 		t.Run("lane "+lane, func(t *testing.T) {
-			p, err := plan(&file, planOptions{root: root, shards: map[string]int{"x86-64": 6, "arm64": 4}, base: "HEAD^", registryMode: "head", policy: runPolicy{pullRequest: true, lanes: map[string]bool{lane: true}}}, deps{query: (&fakeQuery{answers: answers}).query}, &bytes.Buffer{})
+			p, err := plan(&file, planOptions{root: root, shards: map[string]int{"x86-64": 6, "arm64": 4}, base: "HEAD^", registryMode: "head", policy: runPolicy{pullRequest: true, lanes: map[string]bool{lane: true}}}, d(), &bytes.Buffer{})
 			if err != nil {
 				t.Fatal(err)
 			}

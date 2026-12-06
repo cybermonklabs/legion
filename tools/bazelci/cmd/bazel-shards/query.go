@@ -115,3 +115,41 @@ func lastLines(text string, n int) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// bazelInputFiles uses the same graph as Bazel's build, not a second path filter. buildfiles()
+// includes the BUILD and Starlark definitions of the closure. The root module definition and
+// lock define its external repositories and are not edges of deps().
+func bazelInputFiles(bazel, root string, labels []string) ([]string, error) {
+	closure := "deps(set(" + strings.Join(labels, " ") + "))"
+	expr := `kind("source file", ` + closure + ") union buildfiles(" + closure + ") union //:MODULE.bazel union //:MODULE.bazel.lock"
+	cmd := exec.Command(bazel, "query", "--output=label", "--order_output=no", expr)
+	cmd.Dir = root
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	raw, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%s query %s: %v: %s", bazel, expr, err, lastLines(stderr.String(), 5))
+	}
+	var files []string
+	for _, label := range strings.Fields(string(raw)) {
+		label = strings.TrimPrefix(strings.TrimPrefix(label, "@@//"), "@//")
+		// Canonical main-repository labels start @@// or @//, ordinary ones //.
+		if !strings.HasPrefix(label, "//") {
+			if strings.HasPrefix(label, "@") {
+				continue
+			}
+			label = "//" + label
+		}
+		pkg, name, ok := strings.Cut(label[2:], ":")
+		if !ok || name == "" {
+			return nil, fmt.Errorf("Bazel input query returned invalid file label %q", label)
+		}
+		file := name
+		if pkg != "" {
+			file = pkg + "/" + name
+		}
+		files = append(files, file)
+	}
+	slices.Sort(files)
+	return slices.Compact(files), nil
+}

@@ -96,15 +96,24 @@
 //	  "head": "<the checked-out commit>",
 //	  "ci_base_sha": "<the base commit of a base-reading check>",
 //	  "registry_mode": "<head or merged-range>",
-//	  "two_builds_previous": {"named": "<as the dispatch named it>", "commit": "<40 hex>", "sha256": "<64 hex>"},
+//	  "two_builds_previous": {"named": "<dispatch input or checkout pin>", "commit": "<40 hex>", "sha256": "<64 hex>"},
+//	  "dispatch_admission": {"schema_version": 1, "inputs": ["<repository path>", ...],
+//	    "configurations": [{"configuration": "<name>", "architecture": "<architecture>",
+//	      "startup_flags": [...], "flags": [...], "run_under": "<optional wrapper>",
+//	      "labels": ["<compatibility test label>", ...]}, ...]},
 //	  "query_seconds": <the time the queries took>,
 //	  "shard": [<entry>, ...],
 //	  "browser": [<entry>, ...],
 //	  "lint": [<entry>, ...]
 //	}
 //
-// two_builds_previous is absent unless --two-builds-previous was given. Each entry is one job of a
-// matrix:
+// dispatch_admission is present when the configuration sources include the Dispatch compatibility
+// suite. It records the full suite even when a pull request holds it back. Its inputs are Bazel's
+// source-file and build-file dependency closure, including the module definition and lock that
+// define external repositories. It selects no CI work and proves no test passed. In these plans,
+// two_builds_previous records the effective previous build, from the dispatch input or the
+// checkout's pin. Older plans omit it unless --two-builds-previous was given. Each entry is one
+// job of a matrix:
 //
 //	{
 //	  "entry": "x86-64-1",         x86-64-<n> or arm64-<n> for a shard, the browser job's name, or lint
@@ -189,6 +198,8 @@ type deps struct {
 	// query runs one query expression and returns the targets it gives; nil runs `bazel query`
 	// in the root of the checkout with the command --bazel names.
 	query func(expr string) ([]target, error)
+	// inputs returns repository inputs from Bazel's dependency and build-file graph.
+	inputs func(labels []string) ([]string, error)
 	// archiveURL is where GitHub serves the archive of a commit; nil is github.com's address.
 	archiveURL func(commit string) string
 	// retryWait is the wait before the first retry of a download, doubled at each; zero is a

@@ -502,3 +502,110 @@ func TestPlanRefusesABadConfiguration(t *testing.T) {
 		t.Errorf("a configuration of no target: exit %d, want 1", status)
 	}
 }
+
+func writePreviousPin(t *testing.T, root, previous string) {
+	t.Helper()
+	file := filepath.Join(root, previousBuildPin)
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(previous+"\n"+strings.Repeat("b", 64)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The real planner and query decoders consume the two native query envelopes. The suite metadata
+// remains complete on a held-back pull request without adding any suite target to its jobs.
+func TestPlanRecordsDispatchAdmissionWithoutSelectingWork(t *testing.T) {
+	root, commits := gitRepo(t, "previous", "head")
+	writePreviousPin(t, root, commits[0])
+	file := configurations.File{
+		HeldBackSuites: map[string]string{"dispatch-two-builds": "dispatch_two_builds"},
+		Configurations: []configurations.Configuration{
+			{Name: "pair", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=1800"},
+				PatternSets: []configurations.PatternSet{
+					{From: "fast/unit", Patterns: []string{"//fast:unit"}},
+					{From: "dispatch-two-builds/previous", Patterns: []string{"//pair:go_test"}},
+				}},
+			{Name: "pair-same", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--config=twobuild-same"},
+				PatternSets: []configurations.PatternSet{{From: "dispatch-two-builds/same", Patterns: []string{"//pair:go_test"}}}},
+		},
+	}
+	configs := filepath.Join(root, "configurations.json")
+	writeJSON(t, configs, file)
+	bazel := filepath.Join(root, "bazel-fixture")
+	// Fixed query replies, not labels echoed from the command line.
+	script := `#!/usr/bin/env bash
+set -euo pipefail
+if [[ " $* " == *" --output=label "* ]]; then
+  [[ "$*" == *'kind("source file", deps(set(//pair:go_test))) union buildfiles(deps(set(//pair:go_test))) union //:MODULE.bazel union //:MODULE.bazel.lock'* ]]
+  printf '%s\n' '//pair:input.go' '//pair:data.txt' '//pair:BUILD.bazel' '//bazel:rules.bzl' '//:MODULE.bazel' '//:MODULE.bazel.lock' '@@external+//:source.go'
+  exit 0
+fi
+query=''
+for arg; do case "$arg" in --query_file=*) query=$(cat "${arg#*=}");; esac; done
+if [[ "$query" == *'//fast:unit'* ]]; then
+  printf '%s\n' '{"type":"RULE","rule":{"name":"//fast:unit"}}'
+fi
+if [[ "$query" == *'//pair:go_test'* ]]; then
+  printf '%s\n' '{"type":"RULE","rule":{"name":"//pair:go_test"}}'
+fi
+`
+	if err := os.WriteFile(bazel, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []string{"merge_group", "pull_request"} {
+		t.Run(event, func(t *testing.T) {
+			payload := filepath.Join(t.TempDir(), "event.json")
+			writeJSON(t, payload, map[string]any{"pull_request": map[string]any{"labels": []string{}}})
+			out := filepath.Join(t.TempDir(), "shard-plan.json")
+			var stdout, stderr bytes.Buffer
+			status := runWith([]string{"plan", "--root", root, "--configurations", configs,
+				"--shards-x64", "2", "--shards-arm64", "1", "--base", commits[0], "--registry-mode", "head",
+				"--event-name", event, "--event-path", payload, "--bazel", bazel, "--out", out}, &stdout, &stderr, deps{})
+			if status != 0 {
+				t.Fatalf("exit %d: %s", status, &stderr)
+			}
+			p, err := readPlan(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := p.DispatchAdmission
+			if a == nil || a.SchemaVersion != 1 || len(a.Configurations) != 2 ||
+				!slices.Equal(a.Inputs, []string{"MODULE.bazel", "MODULE.bazel.lock", "bazel/rules.bzl", "pair/BUILD.bazel", "pair/data.txt", "pair/input.go"}) {
+				t.Fatalf("input graph or full configured suite lost: %+v", a)
+			}
+			if p.TwoBuildsPrevious == nil || p.TwoBuildsPrevious.Commit != commits[0] || p.TwoBuildsPrevious.SHA256 != strings.Repeat("b", 64) {
+				t.Fatalf("effective previous build lost: %+v", p.TwoBuildsPrevious)
+			}
+			for i, want := range []string{"pair", "pair-same"} {
+				c := a.Configurations[i]
+				if c.Configuration != want || c.Architecture != "x86-64" || !slices.Equal(c.Labels, []string{"//pair:go_test"}) ||
+					!slices.Equal(c.Flags, file.Configurations[i].Flags) {
+					t.Fatalf("configured compatibility labels or flags lost: %+v", c)
+				}
+			}
+			placed := everyPlaced(p)
+			if event == "pull_request" {
+				if len(placed) != 1 || placed[0].label != "//fast:unit" {
+					t.Fatalf("admission metadata selected work: %+v", placed)
+				}
+			} else if len(placed) != 3 {
+				t.Fatalf("full run lost configured work: %+v", placed)
+			}
+		})
+	}
+	if err := os.Remove(filepath.Join(root, previousBuildPin)); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	out := filepath.Join(t.TempDir(), "shard-plan.json")
+	if status := runWith([]string{"plan", "--root", root, "--configurations", configs,
+		"--shards-x64", "2", "--shards-arm64", "1", "--base", commits[0], "--registry-mode", "head",
+		"--bazel", bazel, "--out", out}, &stdout, &stderr, deps{}); status != 1 {
+		t.Fatalf("missing effective previous pin: exit %d, %s", status, &stderr)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("a missing previous pin still wrote the plan: %v", err)
+	}
+}

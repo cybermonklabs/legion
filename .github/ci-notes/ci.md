@@ -42,6 +42,30 @@ The capture workspaces under tools/bazelci/testdata stay fixtures, excluded from
 traversal by `.bazelignore` and from Gazelle by the root BUILD file.
 
 `changes` uploads the plan and its label files as the artifact `shard-plan`, kept 30 days, which every job of the plan downloads, and writes each matrix's entries (`entry`, `architecture`, `runs_on`) as its outputs `shard`, `browser` and `lint`.
+
+The same JSON envelope includes versioned `dispatch_admission` metadata for release readers.
+It records the full configured compatibility suite from the existing `dispatch-two-builds/` source metadata, including labels held back from a pull request.
+It does not add a target to the run or select work from changed paths.
+
+The planner queries Bazel's source-file dependency closure and `buildfiles()` for those labels.
+The root module definition and lock join that query because they define the closure's external repositories, rather than appearing as `deps()` edges.
+The resulting repository paths are the input reach for a release reader's unchanged-input rule, not a maintained path list.
+
+These plans always record the effective `two_builds_previous`, either the dispatch override or the checkout's previous-build pin.
+The existing plan artifact transports all this metadata without a new job, step or artifact.
+The strict plan readers in `bazel-shards` and `bazel-replay` accept it.
+Older plans remain readable.
+
+A plan records which tests need proof, not a passing verdict.
+A release reader must match each required configuration and label to the plan's actual groups and their label files.
+It then reads those invocations' native BEP and manifests from `bazel-results-<job>-<attempt>`.
+The manifest binds the run, head, attempt, job and invocation.
+The native command options bind the configured flags and tagged filter.
+
+Completed targets, test results and summaries must agree on Bazel's configuration id and show a complete pass.
+Bazel's cached `PASSED` results count.
+Whole-run success or a requested label alone does not prove that the compatibility suite passed.
+
 The plan prints the time each query took and their sum.
 The earlier 49-configuration plan took 156 s on two shared CPUs, 2 to 5 s per query; the current file holds 52 configurations, with the registry's varying inputs confined to its own query.
 The step keeps its 15-minute bound.
@@ -346,7 +370,9 @@ and its shard plan as `shard-plan`, which say what each job ran.
 release-envoy-listener.yaml's release_publish dispatches this workflow at each legion-envoy-v* tag it pushes, with `two-builds-previous` naming the release before that one.
 The run is a full run of every job at the tag.
 Its `changes` checkout takes main's history and the release tags (`fetch-depth: 0`), which `bazel-shards plan --two-builds-previous` reads: the plan refuses a name that is no commit of the checkout, a commit outside the history of the checked-out commit and one older than legion-envoy-v30.11.0, the oldest either two-build test can run as the earlier side, then downloads GitHub's archive of the commit once and writes the commit and the archive's SHA-256 into the plan.
-Each job of the plan writes the two lines into its checkout's `packages/envoy/scripts/dispatch-previous-build-commit.txt` before Bazel runs, so the previous build's key follows the commit and every other target keeps the tag's own key.
+Without an override, a plan with `dispatch_admission` records the commit and digest of the checkout's previous-build pin instead.
+Each job writes the effective pin into its checkout's `packages/envoy/scripts/dispatch-previous-build-commit.txt` before Bazel runs.
+The previous build's key follows that pin, and every other target keeps the tag's own key.
 A dispatch on any ref may name it; its concurrency group adds the input (#what-a-newer-push-cancels-and-what-is-never-cancelled).
 
 ## The commit a change is measured against

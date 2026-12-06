@@ -17,22 +17,41 @@ import (
 
 // shardPlan is the file plan writes: the package doc says what each field is.
 type shardPlan struct {
-	Head              string         `json:"head"`
-	CIBaseSHA         string         `json:"ci_base_sha"`
-	RegistryMode      string         `json:"registry_mode"`
-	TwoBuildsPrevious *previousBuild `json:"two_builds_previous,omitempty"`
-	QuerySeconds      float64        `json:"query_seconds"`
-	Shard             []entry        `json:"shard"`
-	Browser           []entry        `json:"browser"`
-	Lint              []entry        `json:"lint"`
+	Head              string             `json:"head"`
+	CIBaseSHA         string             `json:"ci_base_sha"`
+	RegistryMode      string             `json:"registry_mode"`
+	TwoBuildsPrevious *previousBuild     `json:"two_builds_previous,omitempty"`
+	DispatchAdmission *dispatchAdmission `json:"dispatch_admission,omitempty"`
+	QuerySeconds      float64            `json:"query_seconds"`
+	Shard             []entry            `json:"shard"`
+	Browser           []entry            `json:"browser"`
+	Lint              []entry            `json:"lint"`
 }
 
-// previousBuild is the previous build a dispatch names for the two-build tests: the two lines of
-// packages/envoy/scripts/dispatch-previous-build-commit.txt.
+// previousBuild is the effective previous build of the two-build tests, from a dispatch override
+// or the two lines of packages/envoy/scripts/dispatch-previous-build-commit.txt.
 type previousBuild struct {
 	Named  string `json:"named"`
 	Commit string `json:"commit"`
 	SHA256 string `json:"sha256"`
+}
+
+// dispatchAdmission records evidence to read, not a verdict or a rule for selecting CI work.
+// Inputs comes from Bazel's dependency and build-file queries. Configurations holds the complete
+// compatibility suite, including targets a pull-request plan holds back.
+type dispatchAdmission struct {
+	SchemaVersion  int                      `json:"schema_version"`
+	Inputs         []string                 `json:"inputs"`
+	Configurations []admissionConfiguration `json:"configurations"`
+}
+
+type admissionConfiguration struct {
+	Configuration string   `json:"configuration"`
+	Architecture  string   `json:"architecture"`
+	StartupFlags  []string `json:"startup_flags"`
+	Flags         []string `json:"flags"`
+	RunUnder      string   `json:"run_under,omitempty"`
+	Labels        []string `json:"labels"`
 }
 
 // entry is one job of a matrix: a shard, a browser job or lint.
@@ -104,6 +123,9 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 		defer os.RemoveAll(scratch)
 		d.query = func(expr string) ([]target, error) { return bazelQuery(*bazel, *root, scratch, expr) }
 	}
+	if d.inputs == nil {
+		d.inputs = func(labels []string) ([]string, error) { return bazelInputFiles(*bazel, *root, labels) }
+	}
 	p, err := plan(file, planOptions{
 		root:         *root,
 		shards:       map[string]int{"x86-64": *shardsX64, "arm64": *shardsArm64},
@@ -157,6 +179,18 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 			return nil, err
 		}
 	}
+	// The suite's full and selected expressions can coincide. Keep one query result for each.
+	queried := map[string][]target{}
+	query := func(expr string) ([]target, error) {
+		if targets, ok := queried[expr]; ok {
+			return targets, nil
+		}
+		targets, err := d.query(expr)
+		if err == nil {
+			queried[expr] = targets
+		}
+		return targets, err
+	}
 
 	// Each configuration's labels, and its flags with a tag's filter.
 	labelsOf := map[string][]string{}
@@ -182,7 +216,7 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 			continue
 		}
 		start := time.Now()
-		targets, err := d.query(selected.Expression())
+		targets, err := query(selected.Expression())
 		took := time.Since(start)
 		total += took
 		if err != nil {
@@ -286,6 +320,27 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 		} else {
 			p.Browser = append(p.Browser, *e)
 		}
+	}
+	admissionStart := time.Now()
+	p.DispatchAdmission, err = admissionOf(file, opts.root, query, d.inputs)
+	if err != nil {
+		return nil, err
+	}
+	admissionSeconds := time.Since(admissionStart).Seconds()
+	p.QuerySeconds += admissionSeconds
+	if p.DispatchAdmission != nil {
+		fmt.Fprintf(log, "bazel-shards: Dispatch compatibility evidence queries took %.1fs; all queries %.1fs\n", admissionSeconds, p.QuerySeconds)
+	}
+	if p.DispatchAdmission != nil && p.TwoBuildsPrevious == nil {
+		raw, err := os.ReadFile(filepath.Join(opts.root, previousBuildPin))
+		if err != nil {
+			return nil, err
+		}
+		pin := strings.Fields(string(raw))
+		if len(pin) != 2 || !fullCommit.MatchString(pin[0]) || len(pin[1]) != 64 || strings.Trim(pin[1], "0123456789abcdef") != "" {
+			return nil, fmt.Errorf("%s must hold a commit and an archive SHA-256", previousBuildPin)
+		}
+		p.TwoBuildsPrevious = &previousBuild{Named: previousBuildPin, Commit: pin[0], SHA256: pin[1]}
 	}
 	return p, nil
 }
@@ -393,4 +448,72 @@ func readPlan(path string) (*shardPlan, error) {
 		}
 	}
 	return &p, nil
+}
+
+func admissionOf(file *configurations.File, root string, query func(string) ([]target, error), inputs func([]string) ([]string, error)) (*dispatchAdmission, error) {
+	var proof *dispatchAdmission
+	var roots []string
+	for _, c := range file.Configurations {
+		suite := c
+		suite.PatternSets = nil
+		for _, set := range c.PatternSets {
+			job, _, _ := strings.Cut(set.From, "/")
+			if job == "dispatch-two-builds" {
+				suite.PatternSets = append(suite.PatternSets, set)
+			}
+		}
+		if len(suite.PatternSets) == 0 {
+			continue
+		}
+		if c.Command != "test" {
+			return nil, fmt.Errorf("Dispatch compatibility configuration %s must test its targets", c.Name)
+		}
+		targets, err := query(suite.Expression())
+		if err != nil {
+			return nil, fmt.Errorf("Dispatch compatibility configuration %s: %v", c.Name, err)
+		}
+		named := suite.NamedLabels()
+		var labels []string
+		for _, t := range targets {
+			if !t.Manual || named[t.Label] {
+				labels = append(labels, t.Label)
+			}
+		}
+		slices.Sort(labels)
+		labels = slices.Compact(labels)
+		if len(labels) == 0 {
+			return nil, fmt.Errorf("Dispatch compatibility configuration %s has no tests", c.Name)
+		}
+		flags := slices.Clone(nonNil(c.Flags))
+		if c.Tag != "" {
+			filter, err := taggedFilter(root, c.Tag, c.Patterns())
+			if err != nil {
+				return nil, err
+			}
+			flags = append(flags, "--test_filter="+filter)
+		}
+		if proof == nil {
+			proof = &dispatchAdmission{SchemaVersion: 1}
+		}
+		proof.Configurations = append(proof.Configurations, admissionConfiguration{
+			Configuration: c.Name, Architecture: c.Architecture,
+			StartupFlags: slices.Clone(nonNil(c.StartupFlags)), Flags: flags, RunUnder: c.RunUnder,
+			Labels: labels,
+		})
+		roots = append(roots, labels...)
+	}
+	if proof == nil {
+		return nil, nil
+	}
+	slices.Sort(roots)
+	roots = slices.Compact(roots)
+	var err error
+	proof.Inputs, err = inputs(roots)
+	if err != nil {
+		return nil, fmt.Errorf("Dispatch compatibility input graph: %v", err)
+	}
+	if len(proof.Inputs) == 0 {
+		return nil, fmt.Errorf("Dispatch compatibility input graph has no repository files")
+	}
+	return proof, nil
 }
