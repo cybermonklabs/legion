@@ -81,6 +81,8 @@ With no visible block below them, the block stays where it is.
 A list item folds the blocks after its first paragraph.
 Folds affect only your view, not the shared document or undo history.
 Browser Find can reveal folded text.
+Margin placements for blocks and marks inside a fold use the position of their outermost hidden block.
+The block-placement pass reads each hidden block's box once, without laying out its hidden descendants.
 
 Select editable text and press Mod+K to enter a link address.
 The address box shows the existing link's address.
