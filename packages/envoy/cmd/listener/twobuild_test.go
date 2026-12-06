@@ -212,9 +212,9 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 // a session of its own, which the old pod registered: each session takes each of its messages
 // exactly once (tbRequireEachOnce).
 //
-// ENVOY_LISTENER_OLD_BINARY names the old build: a listener binary of a pre-lease build, such as
-// 819dc283. Without it the row skips, naming the variable, so CI's listener-multiprocess
-// job, which sets none, skips it, and a run that skips proves nothing.
+// ENVOY_LISTENER_OLD_BINARY names a listener built from the commit production's
+// dispatch-listener image was built from. Without it the row skips, naming the variable, so CI's
+// listener-multiprocess job, which sets none, skips it, and a run that skips proves nothing.
 //
 // The row waits for this build's pod to wait on the binding or to be active. The !waiting check
 // after tbRequireEachOnce is what fails a build that did not wait out the old build's binding:
