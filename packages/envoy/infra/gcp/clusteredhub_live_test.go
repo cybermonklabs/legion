@@ -4,7 +4,6 @@ package gcp_test
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -35,6 +34,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/gcp/internal/liveprogram"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -44,62 +44,37 @@ import (
 )
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
-// natslive tag. They need no container runtime: each installs the tools it runs with go install,
-// at the versions chart 2.15.1 runs by default, into its own temporary directory, and a tool that
-// does not install fails the test. The chart is the vendored archive, so no test reaches the chart
-// repository.
+// natslive tag. They need no container runtime and fetch nothing: each runs the programs Bazel
+// puts into //packages/envoy/infra/gcp:gcp_test's runfiles (liveprogram), at the versions chart
+// 2.15.1 runs by default, so they run under bazel test --config=natslive, and a program missing
+// from the runfiles, as under a plain go test, fails the test, naming it. The chart is the
+// vendored archive, so no test reaches the chart repository.
 //
-// The tools are the helm pulumi-kubernetes v4.34.2's provider renders charts with (its
-// provider/go.mod), and the nats-server, config reloader and exporter chart 2.15.1 runs by default
-// (values.yaml: container.image.tag 2.15.1-alpine, reloader.image.tag 0.24.0,
-// promExporter.image.tag 0.20.2). So these tests run nats-server 2.15.1, the chart's default and
-// the release packages/envoy/go.mod links; a deployment's natsImage may pin a later 2.15 release in
-// its place, and the clustered hub's 2.15.3 (testnats.HubImage) is run by the core natslive tests
-// of the rendered authorization, not by these.
-const (
-	helmTool       = "helm.sh/helm/v3/cmd/helm@v3.20.2"
-	natsServerTool = "github.com/nats-io/nats-server/v2@v2.15.1"
-	reloaderTool   = "github.com/nats-io/nack/cmd/nats-server-config-reloader@v0.24.0"
-	exporterTool   = "github.com/nats-io/prometheus-nats-exporter@v0.20.2"
-
-	// clusteredHubChartSHA256 is the SHA-256 the chart index
-	// (https://nats-io.github.io/k8s/helm/charts/index.yaml) publishes for nats 2.15.1.
-	clusteredHubChartSHA256 = "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"
+// The programs are the helm pulumi-kubernetes v4.34.2's provider renders charts with (its
+// provider/go.mod), v3.20.2 from MODULE.bazel's release archive, and the nats-server, config
+// reloader and exporter chart 2.15.1 runs by default (values.yaml: container.image.tag
+// 2.15.1-alpine, reloader.image.tag 0.24.0, promExporter.image.tag 0.20.2), built from the
+// modules packages/envoy/infra/go.mod's tool block pins. So these tests run nats-server 2.15.1,
+// the chart's default and the release packages/envoy/go.mod links; a deployment's natsImage may
+// pin a later 2.15 release in its place, and the clustered hub's 2.15.3 (testnats.HubImage) is run
+// by the core natslive tests of the rendered authorization, not by these.
+var (
+	helmTool       = liveprogram.Program{Name: "helm", Env: "GCP_TEST_HELM"}
+	natsServerTool = liveprogram.Program{Name: "nats-server", Env: "GCP_TEST_NATS_SERVER"}
+	reloaderTool   = liveprogram.Program{Name: "nats-server-config-reloader", Env: "GCP_TEST_RELOADER"}
+	exporterTool   = liveprogram.Program{Name: "prometheus-nats-exporter", Env: "GCP_TEST_EXPORTER"}
 )
 
-// installTool installs module, a main package at a pinned version, with go install into dir, and
-// returns the path of its binary, named binary, or why it did not install. ctx bounds the install:
-// untilTheTestDeadline, since an install on an empty build cache takes minutes.
-func installTool(ctx context.Context, dir, module, binary string) (string, error) {
-	cmd := exec.CommandContext(ctx, "go", "install", module)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOBIN="+dir, "GOWORK=off")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("go install %s: %v\n%s", module, err, out)
-	}
-	path := filepath.Join(dir, binary)
-	if _, err := os.Stat(path); err != nil {
-		return "", fmt.Errorf("go install %s wrote no %s: %w", module, binary, err)
-	}
-	return path, nil
-}
+// clusteredHubChartSHA256 is the SHA-256 the chart index
+// (https://nats-io.github.io/k8s/helm/charts/index.yaml) publishes for nats 2.15.1.
+const clusteredHubChartSHA256 = "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"
 
-// liveTool is a main package at a pinned version and the name of the binary it installs.
-type liveTool struct{ module, binary string }
-
-// installTools installs each of tools with installTool into dir, all at once, and returns their
-// binaries' paths in tools' order, failing the test with each tool that did not install.
-func installTools(t *testing.T, dir string, tools ...liveTool) []string {
+// liveTools returns the path of each of tools in the test's runfiles, in tools' order, failing
+// the test with each program that is not there (liveprogram.Paths).
+func liveTools(t *testing.T, tools ...liveprogram.Program) []string {
 	t.Helper()
-	paths := make([]string, len(tools))
-	errs := make([]error, len(tools))
-	var wg sync.WaitGroup
-	ctx := gcp.UntilTheTestDeadline(t)
-	for i, tool := range tools {
-		wg.Go(func() { paths[i], errs[i] = installTool(ctx, dir, tool.module, tool.binary) })
-	}
-	wg.Wait()
-	require.NoError(t, errors.Join(errs...))
+	paths, err := liveprogram.Paths(tools...)
+	require.NoError(t, err)
 	return paths
 }
 
@@ -202,12 +177,12 @@ func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredN
 	data := r.one(t, "ConfigMap", release+"-config")["data"].(map[string]any)
 	r.natsConf, r.authConf = data["nats.conf"].(string), data[clusteredHubAuthConfKey].(string)
 	t.Logf("%s rendered release %s in namespace %s from %s (sha256 %s) with the values of the hub's chart registration: %d manifests",
-		helmTool, release, namespace, archive, clusteredHubChartSHA256, len(r.manifests))
+		helmTool.Name, release, namespace, archive, clusteredHubChartSHA256, len(r.manifests))
 	return r
 }
 
 // helmTemplate is helm template's manifests of the chart archive under release name release in
-// namespace, from values, with helm at helmTool's version installed into a directory of its own.
+// namespace, from values, with the helm of the test's runfiles (helmTool).
 func helmTemplate(t *testing.T, archive, release, namespace string, values any) []map[string]any {
 	t.Helper()
 	dir := t.TempDir()
@@ -215,8 +190,7 @@ func helmTemplate(t *testing.T, archive, release, namespace string, values any) 
 	require.NoError(t, err)
 	valuesFile := filepath.Join(dir, "values.json")
 	require.NoError(t, os.WriteFile(valuesFile, encoded, 0o600))
-	helm, err := installTool(gcp.UntilTheTestDeadline(t), dir, helmTool, "helm")
-	require.NoError(t, err)
+	helm := liveTools(t, helmTool)[0]
 	home := filepath.Join(dir, "helm-home")
 	cmd := exec.CommandContext(gcp.ScriptContext(t), helm, "template", release, archive, "-n", namespace, "-f", valuesFile)
 	cmd.Env = append(os.Environ(), "HELM_CACHE_HOME="+home, "HELM_CONFIG_HOME="+home, "HELM_DATA_HOME="+home)
@@ -1121,11 +1095,7 @@ func awaitLastSeqs(t *testing.T, ports []int, stream string, want int, value flo
 // only on a restart, which is why the hub rolls its pods for one.
 func TestClusteredNatsHubCluster(t *testing.T) {
 	r := renderClusteredHub(t)
-	bin := t.TempDir()
-	tools := installTools(t, bin,
-		liveTool{natsServerTool, "nats-server"},
-		liveTool{reloaderTool, "nats-server-config-reloader"},
-		liveTool{exporterTool, "prometheus-nats-exporter"})
+	tools := liveTools(t, natsServerTool, reloaderTool, exporterTool)
 	natsServer, reloader, exporter := tools[0], tools[1], tools[2]
 
 	// The three servers listen at one loopback address of the test's own, and their nine ports are

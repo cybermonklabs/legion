@@ -142,10 +142,23 @@ go_test(
         "tailnet_service_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        ":helm",  # keep
         "//packages/envoy:listener_go_srcs",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
+        "@com_github_nats_io_nack//cmd/nats-server-config-reloader",  # keep
+        "@com_github_nats_io_nats_server_v2//:v2",  # keep
+        "@com_github_nats_io_prometheus_nats_exporter//:prometheus-nats-exporter",  # keep
     ],
     embed = [":gcp"],
+    # The programs the natslive tests run as processes (clusteredhub_live_test.go, liveprogram),
+    # each by its runfiles path: nats-server, the config reloader and the exporter that go.mod's
+    # tool block pins, built from go_deps, and helm from MODULE.bazel's release archive.
+    env = {
+        "GCP_TEST_EXPORTER": "$(rlocationpath @com_github_nats_io_prometheus_nats_exporter//:prometheus-nats-exporter)",
+        "GCP_TEST_HELM": "$(rlocationpath :helm)",
+        "GCP_TEST_NATS_SERVER": "$(rlocationpath @com_github_nats_io_nats_server_v2//:v2)",
+        "GCP_TEST_RELOADER": "$(rlocationpath @com_github_nats_io_nack//cmd/nats-server-config-reloader)",
+    },
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -153,6 +166,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/gcp/internal/liveprogram",
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",
@@ -192,6 +206,15 @@ go_test(
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//types/known/structpb",
     ],
+)
+
+# The helm of the host's CPU type, which gcp_test's natslive tests run (MODULE.bazel's archives).
+alias(
+    name = "helm",
+    actual = select({
+        "@platforms//cpu:aarch64": "@helm_linux_arm64//:helm",
+        "@platforms//cpu:x86_64": "@helm_linux_amd64//:helm",
+    }),
 )
 
 # Files the tests of other packages read, each named in the data of that test.

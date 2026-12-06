@@ -2638,9 +2638,11 @@ runs every untagged test of core, seed and gcp, so the `envoy-infra-go` unit der
 filter at run time with `.github/scripts/go-tagged-tests.sh` (reading the tests' own build tags,
 not changed paths). Each `bazel test` target gets `--test_timeout=1500` (25 m), which
 fires before the runner cancels this job at its 32-minute ceiling, so a hung test prints the dump
-that names it. The gcp natslive tests pull no image: they install helm, nats-server, the config
-reloader and the exporter with `go install`, at the versions the clustered hub runs, and render
-the bundled chart from the path in the hub's registration. The per-target compile runs in the lint
+that names it. The gcp natslive tests pull no image and fetch nothing: they run helm, nats-server,
+the config reloader and the exporter, at the versions the clustered hub runs, from gcp_test's
+runfiles (built from the modules packages/envoy/infra/go.mod's `tool` block pins, and helm from
+MODULE.bazel's release archive), and render the bundled chart from the path in the hub's
+registration. The per-target compile runs in the lint
 job's notices step.
 
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch

@@ -45,7 +45,7 @@ const (
 // consumer with a description, and applies the PodMonitoring's metricRelabeling, as the hub
 // registers it, to every series one scrape serves.
 func TestTheHubsScrapeKeepsNoConsumerSeriesOnEveryRender(t *testing.T) {
-	exporter := installTools(t, t.TempDir(), liveTool{exporterTool, "prometheus-nats-exporter"})[0]
+	exporter := liveTools(t, exporterTool)[0]
 	for _, row := range []struct {
 		name string
 		args func() *gcp.ClusteredNatsHubArgs

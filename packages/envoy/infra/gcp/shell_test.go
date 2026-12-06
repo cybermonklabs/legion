@@ -30,8 +30,9 @@ func scriptContext(t testing.TB) context.Context {
 const deadlineMargin = 30 * time.Second
 
 // untilTheTestDeadline is t's own context (t.Context()) with a deadline deadlineMargin before t's
-// own, when it has one: the bound of a command that may rightly take minutes, such as a go install
-// on an empty build cache, which scriptTimeout would cut short.
+// own, when it has one: the bound of a command that may rightly take minutes, such as a script
+// that ends on an event of its own (shellCommandUntilTheTestDeadline), which scriptTimeout would
+// cut short.
 func untilTheTestDeadline(t testing.TB) context.Context {
 	t.Helper()
 	deadline, ok := t.(interface{ Deadline() (time.Time, bool) })

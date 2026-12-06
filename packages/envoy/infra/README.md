@@ -5702,7 +5702,8 @@ gofmt -l .
 go vet -tags pulumilive,natslive ./...
 go test ./...                                   # unit tests
 go test -count=1 -run '<name>' ./gcp/           # one test
-go test -count=1 -timeout 30m -tags natslive ./core/ ./seed/ ./gcp/
+go test -count=1 -timeout 30m -tags natslive ./core/ ./seed/
+bazel test --config=natslive //packages/envoy/infra/gcp:gcp_test   # from the repository root
 go test -count=1 -tags pulumilive -v -timeout 15m ./host/
 ```
 
@@ -5711,8 +5712,11 @@ under `/bin/sh` (`ENVOY_TEST_SHELL=bash` runs them under bash) and need `curl`, 
 `blkid`, `mkfs.ext4` and GNU `cmp` on the machine; without one they fail, they do not skip.
 
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
-images, on Docker, and those of `gcp` from helm and the NATS tools they `go install` first, which
-takes minutes on a cold cache.
+images, on Docker, and those of `gcp` from the programs Bazel builds or fetches into `gcp_test`'s
+runfiles: nats-server, the config reloader and the exporter from the modules `go.mod`'s `tool`
+block pins, and helm from the release archive `MODULE.bazel` checks by its sha256. So they run
+under `bazel test` and fetch nothing; under a plain `go test` each one that runs a program fails,
+naming it.
 
 The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
