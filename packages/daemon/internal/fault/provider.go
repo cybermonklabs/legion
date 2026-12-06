@@ -50,8 +50,7 @@ const (
 // instead retries on the same model. A cost cap can clear when raised. A turn
 // that no model the session may use can serve (NoRoute) sent no request, and
 // clears when the usage that held its models back resets or a person raises
-// the effort cap; it is named by its class, so the notice at a run of six says
-// that no model may serve the session.
+// the effort cap.
 // Claude Code reports a status only on a result marked api_error; its
 // statusless turns also retry.
 func ProviderTurn(status int, code string, err error) *Error {
