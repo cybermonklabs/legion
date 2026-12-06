@@ -156,7 +156,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
 		defer cancel()
 		relays.stop(ctx)
 	})
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	roleLane, _, err := bus.ConnectRoleLane([]string{listenerURL}, cfg.machineID, coreNATSDeliveryHandler(*cfg))
 	if err != nil {
 		t.Fatalf("open the role lane: %v", err)

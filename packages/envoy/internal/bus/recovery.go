@@ -38,9 +38,10 @@ func (c *Client) callbacks() connectCallbacks {
 // connection's dispatcher goroutine, the one goroutine every callback of that connection runs
 // on: restoring the subscriptions and running the hooks there would hold the next disconnect
 // behind them, and the connected flag, which the callbacks keep, would read up for as long as the
-// hooks took. The flag is still moved on that goroutine alone (noteConnection), so a set and the
-// clear of a later disconnect keep nats.go's own order, and this callback returns before the
-// event's work begins.
+// hooks took - 12 s of a failing hook's requests, where cmd/listener's delivery lease releases
+// the machine's record after 3 s of its receive signal reading down. The flag is still moved on
+// that goroutine alone (noteConnection), so a set and the clear of a later disconnect keep
+// nats.go's own order, and this callback returns before the event's work begins.
 //
 // The event is reported here, on the callback goroutine and before the work is queued, so a
 // publish waiting for the reconnect goes on without waiting for the re-subscribe and the hooks,
@@ -655,10 +656,15 @@ func (c *Client) subscriptionsHealthy() bool {
 	return connOK
 }
 
-// restoreSubscriptions binds again every registered subscription the connection lost, and reports
-// apart from its error whether it left one pending: a registration whose bind is in flight is that
-// bind's, which installs it when it ends. Nothing failed there, so it is logged at INFO, and the
-// caller's recovery binds the registration should that bind fail.
+// restoreSubscriptions binds again, on the client's current connection, each registration of the
+// client that holds no valid subscription, as one on a replaced connection does. A client holds at
+// most two: its JetStream one (Subscribe), which Dispatch's delivery intake makes
+// (internal/dispatch/delivery), and its core one (SubscribeCore), which a listener's role lane
+// (ConnectRoleLane), its session relays' reply subscription (SessionConsumers.SubscribeReplies)
+// and cmd/natstail each make on a client of their own. It reports apart from its error whether it
+// left one pending: a registration whose bind is in flight is that bind's, which installs it when
+// it ends. Nothing failed there, so it is logged at INFO, and the caller's recovery binds the
+// registration should that bind fail.
 func (c *Client) restoreSubscriptions() (pending bool, err error) {
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
@@ -670,9 +676,11 @@ func (c *Client) restoreSubscriptions() (pending bool, err error) {
 		c.subscriptionsMu.Unlock()
 		return false, errStopped
 	}
-	// Every subscription is attempted, so one that cannot be restored leaves the others delivering: a
-	// listener waiting out the task that holds its durable has an unbound JetStream subscription
-	// beside a core role lane that is already a member of its machine's queue group.
+	// Each registration is attempted, so one that cannot be restored leaves the other delivering. No
+	// client of a listener holds a JetStream registration: the listener's subscription to its
+	// durable is its receive loop's own, made on the client's connection and never registered here,
+	// and the receive loop moves it onto a replaced connection itself (cmd/listener's
+	// durableReceiver.resubscribe).
 	var errs []error
 	var restoring []*recoverableSubscription
 	var pendingSubjects []string

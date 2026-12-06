@@ -13,16 +13,21 @@ import (
 // and a group set at its zero values still writes each of its keys. The issuer fields are on every
 // answer, the starting one too, null when not set.
 func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
-	completedAt, age, read, unread := "2026-11-19T00:00:00Z", 0.5, true, false
+	failing, completedAt, age, read, unread := int64(0), "2026-11-19T00:00:00Z", 0.5, true, false
 	full := listenerwire.Health{
-		CICache:         "not_applicable",
-		Error:           "durable consumer unavailable: refused",
-		Google:          &unread,
-		DurableLag:      &listenerwire.DurableLag{},
-		OIDC:            &read,
-		RoleClaimRepair: &listenerwire.RoleClaimRepair{CompletedAt: &completedAt, AgeSeconds: &age, BoundSeconds: 120},
-		SessionCache:    &listenerwire.SessionCache{SessionGoneHorizon: "1h0m0s", SessionMaxAge: "2h0m0s"},
-		Status:          listenerwire.HealthDegraded,
+		ActiveInstance:   "pod-a",
+		CICache:          "not_applicable",
+		Error:            "durable consumer unavailable: refused",
+		Google:           &unread,
+		Lease:            "unavailable: missing NATS grant for KV bucket envoy_listener",
+		DurableLag:       &listenerwire.DurableLag{},
+		OIDC:             &read,
+		Receive:          "preparing the durable",
+		ReceiveFailingMS: &failing,
+		Role:             listenerwire.RoleStandby,
+		RoleClaimRepair:  &listenerwire.RoleClaimRepair{CompletedAt: &completedAt, AgeSeconds: &age, BoundSeconds: 120},
+		SessionCache:     &listenerwire.SessionCache{SessionGoneHorizon: "1h0m0s", SessionMaxAge: "2h0m0s"},
+		Status:           listenerwire.HealthDegraded,
 	}
 	got, err := json.Marshal(full)
 	if err != nil {
@@ -40,12 +45,17 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 		t.Fatalf("encode the role claim repair: %v", err)
 	}
 	contract := map[string]string{
+		"active_instance":      `"pod-a"`,
 		"ci_cache":             `"not_applicable"`,
 		"error":                `"durable consumer unavailable: refused"`,
 		"google":               `false`,
+		"lease":                `"unavailable: missing NATS grant for KV bucket envoy_listener"`,
 		"num_ack_pending":      `0`,
 		"num_pending":          `0`,
 		"oidc":                 `true`,
+		"receive":              `"preparing the durable"`,
+		"receive_failing_ms":   `0`,
+		"role":                 `"standby"`,
 		"role_claim_repair":    string(repair),
 		"session_cache_ready":  `false`,
 		"session_cache_size":   `0`,

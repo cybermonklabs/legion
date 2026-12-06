@@ -824,6 +824,11 @@ SOAK_STEP = "Server-change soak of the listener"
 SOAK_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} serverchange ./cmd/listener)
 {gotestsum_prefix('listener-server-change', verbose=True)} -tags serverchange -count=1 -timeout 15m -v -run "$pattern" ./cmd/listener"""
+# The two-process and two-build listener rows run by name rather than off a tag's test list: the
+# whole cmd/listener package compiles under the multiprocess tag, whichever tests the run
+# selects, and the quoted -run is outside the simple form, so this step too is pinned whole.
+LISTENER_MP_STEP = "Two-process and two-build tests of the listener"
+LISTENER_MP_SCRIPT = f"{gotestsum_prefix('listener-multiprocess', verbose=True)} -tags multiprocess -count=1 -timeout 20m -v -run '^Test(TwoPods|TwoBuilds)' ./cmd/listener"
 # The airlock-lean job's two runs of the model comparison. `-run`, `-fuzz` and `-fuzztime` are no
 # flags the simple form reduces, so each step is pinned whole; they move no closure, since both
 # runs compile the proxyrules package's tests, whichever cases they then drive.
@@ -2991,7 +2996,7 @@ def browser_gate(filter, job):
         # timed browser steps.
         *[pinned_step(job, step, ENVOY, BROWSER_CONNECTIONS_SCRIPT, [
             (ENVOY, ["./internal/dispatch/store/cmd/connections"],
-             "go run ./internal/dispatch/store/cmd/connections, which prints testlimits.ServerConnections",
+             "go run ./internal/dispatch/store/cmd/connections, which prints testlimits.FullSizeServerConnections",
              {"mode": "build"}),
         ], workflow=BROWSER_SITE)
           for job, step in ((BROWSER_BINARIES, BROWSER_CONNECTIONS_STEP),

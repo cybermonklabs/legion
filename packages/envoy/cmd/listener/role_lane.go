@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -29,13 +30,18 @@ const roleForwardWaitLimit = 4096
 const roleLaneSlowConsumerInterval = 5 * time.Second
 
 // roleForward is one role message the role lane resolved to its holder, every guard passed: item is
-// the message as it arrived and sessionID its holder. resolvedAt is when the resolution that chose
-// that holder started, on the listener's clock, which the forward is judged by when its publish
-// starts (roleForwarder.publish, roles.ForwardFenceAge); the kept lane's walk, which reads the
-// role's claim before each copy, leaves it zero.
+// the message as it arrived, sessionID its holder, and attempt the pair's delivery-ledger attempt
+// the lane claimed for it (settled by finishRoleForward). Every forward it makes waits for the
+// stream's acknowledgement that it stored the message, at most roleForwardTimeout: a role message
+// is forwarded only to a holder that reads live (sendToRole, roleTopicDelivery), and the holder's
+// own receipt is no longer waited for, since nothing answers one. resolvedAt is when the resolution
+// that chose that holder started, on the listener's clock, which the forward is judged by when its
+// publish starts (roleForwarder.publish, roles.ForwardFenceAge); the kept lane's walk, which reads
+// the role's claim before each copy, leaves it zero.
 type roleForward struct {
 	item       contracts.Envelope
 	sessionID  string
+	attempt    dedupe.Attempt
 	resolvedAt time.Time
 }
 
@@ -178,18 +184,21 @@ func lateForwardFailure(cfg listenerDeliveryHandlerConfig, forward roleForward, 
 // refreshStaleRoleForward resolves the holder of forward's role again, for a forward whose
 // resolution was roles.ForwardFenceAge old when its publish started, by the rules the lane's own
 // delivery resolves and judges by (resolveRoleForward), and reports the forward to make and
-// whether to make one. A role with no live holder now has the message kept as the lane keeps it,
-// and a holder beforeForward refuses has it refused as the lane refuses it, each with the lane's
-// own outcome, and no forward is made.
+// whether to make one. The forward's own ledger attempt is given up first (clearLedgerAttempt), so
+// the fresh resolution's ask for the pair is not skipped as this process's own attempt in flight;
+// the ask is a core lane's, since the role lane's message was settled when it was handed over. A
+// role with no live holder now has the message kept as the lane keeps it, and a holder
+// beforeForward refuses has it refused as the lane refuses it, each with the lane's own outcome,
+// and no forward is made.
 func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForward) (roleForward, bool) {
 	item := forward.item
-	cfg.attemptCache.Clear(item.DedupeKey, forward.sessionID)
+	clearLedgerAttempt(cfg, item, forward.attempt)
 	cfg.logger.LogEvent(slog.LevelInfo, "listener role forward resolves its role's holder again: its resolution is too old to forward on",
 		slog.String("event_id", item.EventID),
 		slog.String("session_id", forward.sessionID),
 		slog.String("topic", item.Topic),
 		slog.Duration("age", cfg.now().Sub(forward.resolvedAt)))
-	return resolveRoleForward(cfg, item)
+	return resolveRoleForward(cfg, deliveryMessage{mode: coreDelivery}, item)
 }
 
 // release frees the slot of a forward that ends with no publish and no outcome of its own to
@@ -275,38 +284,45 @@ type roleLane struct {
 // startRoleLane opens the listener's role lane: a core-NATS queue subscription on a connection of
 // its own with finite pending limits (bus.RoleLanePendingMsgs, bus.RoleLanePendingBytes;
 // bus.ConnectRoleLane), in the queue group every listener shares, or this machine's group on a hub
-// whose grant predates it, whose messages handler takes. During a rolling deploy the task being
-// replaced is a member too, and NATS hands each role message to one member of a group, so opening
-// the lane before the durable binds forwards no message twice. It counts the lane's slow-consumer
-// errors on met and watches them (watchRoleLaneSlowConsumers) until the lane's drain.
+// whose grant predates it, whose messages handler takes. Every pod of this machine id, the lease
+// holder and each standby, is a member, and during a rolling deploy the task being replaced is one
+// too; NATS hands each role message to one member of a group, so no message is forwarded twice
+// whichever pods run, and opening the lane before the durable binds forwards none twice either.
+// Its connection opens by the start rule (openStartConnection), so the start waits here until it
+// does. It counts the lane's slow-consumer errors on met and watches them
+// (watchRoleLaneSlowConsumers) until the lane's drain.
 //
 // It is a connect of the listener's start (natsStart): behind a hub whose servers reload a new
 // nkey one at a time, the main client can get in through the one server that has reloaded while
-// the lane's connect meets one that has not, so it waits out a refusal of the credential under
-// the start's bound (natsStart.options), which /healthz reports while it lasts and forgets once the
-// lane's connect gets in (natsStart.admitted), before its subscribe and flush. A failure still ends
-// the start, as main ends it, and names the credential only when the connect did not get in.
+// the lane's connect meets one that has not, so each try's connect waits out a refusal of the
+// credential under the start's bound (natsStart.options), which /healthz reports while it lasts and
+// forgets once the lane's connect gets in (natsStart.admitted), before its subscribe and flush. A
+// refusal of the credential that outlasts the bound ends the start, naming the credential; every
+// other failure, a subscribe or flush after the connect got in among them, is tried again by the
+// start rule (openStartConnection).
 //
 // An edge listener (edge) opens none: its grant subscribes no role lane (natsgrant.Edge), so it
 // takes no share of any project's role messages. A shared listener resolves a role's holder, an
 // edge session's among them, and forwards the message to the holder's agent subject, which the
 // holder's session consumer delivers. Its lane holds the forwards alone.
-func startRoleLane(cfg config.Service, edge *edgeGrant, handler nats.MsgHandler, forwards *roleForwarder, met *metrics.Registry, logger *logging.Logger, start *natsStart) (roleLane, error) {
+func startRoleLane(cfg config.Service, edge *edgeGrant, handler nats.MsgHandler, forwards *roleForwarder, met *metrics.Registry, logger *logging.Logger, start *natsStart) roleLane {
 	if edge != nil {
 		logger.Info("role lane not subscribed: an edge listener takes no role message; a shared listener forwards each to its holder's agent subject")
-		return roleLane{forwards: forwards}, nil
+		return roleLane{forwards: forwards}
 	}
-	client, queue, err := bus.ConnectRoleLane(cfg.NATSURLs, cfg.MachineID, handler, start.options()...)
-	if err != nil {
-		return roleLane{}, err
-	}
+	var queue string
+	client := openStartConnection(logger, start, "role lane connection failed; retrying", "core role subscription failed", roleLaneRefusedLine, func() (*bus.Client, error) {
+		laneClient, laneQueue, err := bus.ConnectRoleLane(cfg.NATSURLs, cfg.MachineID, handler, start.options()...)
+		queue = laneQueue
+		return laneClient, err
+	})
 	logger.Info("role lane subscribed", slog.String("subject", contracts.RoleTopicPrefix+">"), slog.String("queue", queue))
 	met.NewGaugeFunc("envoy_role_lane_slow_consumers", "Slow-consumer errors the role lane's connection has reported", func() int64 {
 		return int64(client.SlowConsumers())
 	})
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	go watchRoleLaneSlowConsumers(watchCtx, client, logger, roleLaneSlowConsumerInterval)
-	return roleLane{client: client, forwards: forwards, stopWatch: stopWatch}, nil
+	return roleLane{client: client, forwards: forwards, stopWatch: stopWatch}
 }
 
 // drain ends the role lane at shutdown: it drains the lane's client within timeout, so the handler

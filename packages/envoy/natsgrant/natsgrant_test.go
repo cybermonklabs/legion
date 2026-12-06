@@ -643,10 +643,11 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 // create or update of the stream or of any bucket's stream, no direct get of any bucket, none of
 // the calls of the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen),
 // and none of the task bucket's reads (listenerTaskBucketReads), all of which Listener holds and
-// the edge's grant never does. In subscribe: its own machine's inbox prefix in
-// place of every reply inbox, every session's relay subject and its own machine's relay receipts,
-// and neither role-lane queue group. Its publish deny is Listener's. So a change to Listener
-// reaches Edge, and the golden above says that it did.
+// the edge's grant never does, since an edge listener opens no delivery lease and no last-seen
+// bucket. In subscribe: its own machine's inbox prefix in place of every reply inbox, every
+// session's relay subject and its own machine's relay receipts, and neither role-lane queue group.
+// Its publish deny is Listener's. So a change to Listener reaches Edge, and the golden above says
+// that it did.
 func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 	for _, id := range []string{"m", "example-hub"} {
 		require.Equal(t, "_INBOX_envoy_edge_"+id, natsgrant.EdgeInboxPrefix(id), "EdgeInboxPrefix(%q)", id)
@@ -802,9 +803,9 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 }
 
 // Every session's last-seen record is in a bucket of its own, and every set built on
-// listenerGrant holds the same rights on it: its stream's info, create and update, and a direct
-// get and a write of `seen.*`, every session's whichever machine registered it (LastSeen). It
-// holds no other call of that bucket, and no `seen.` key of the listener state bucket, whose calls
+// listenerGrant holds these rights on it: its stream's info, create and update, and a direct get
+// and a write of `seen.*`, every session's whichever machine registered it (LastSeen). It holds no
+// other call of that bucket, and no `seen.` key of the listener state bucket, whose calls
 // (ListenerState) are the machine's own lease, hand-back marks and ledger alone.
 func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 	require.Len(t, natsgrant.LastSeen(), 5)

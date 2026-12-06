@@ -262,12 +262,20 @@ func encodeRecord(st *State) ([]byte, error) {
 }
 
 // handoverGrace is how long past its debounce a record without a schema can still settle, so every
-// such record admitted is at most debounce+handoverGrace old. Five minutes is the smallest round
-// figure above the startup floor in the table in
-// docs/solutions/architecture-patterns/envoy-ci-summary.md, the time a stop-then-start compose
-// deploy of a listener with the GitHub webhook route takes from the old listener's SIGTERM to the
-// new one's first pass, so a head that finished during a degraded handover still settles; a wider
-// grace would only make admitted settlements later. That doc holds the derivation, its constants and the dated measurements.
+// such record admitted is at most debounce+handoverGrace old. Five minutes is above the startup
+// floor of a stop-then-start compose deploy of a listener with the GitHub webhook route, the time
+// from the old listener's SIGTERM to the new one's first pass, so a head that finished during a
+// degraded handover still settles; a wider grace would only make admitted settlements later. That
+// floor, before the container start and the image pull, is 140 s, the sum of these bounds: the old
+// listener's stop grace (stop_grace_period in deploy/compose/listener.compose.yml, 30 s);
+// bus.ConnectOwningStream (a first 5 s dial, then the stream's info and update, each bounded by the
+// 10 s JetStream MaxWait: 25 s); the durable check (listenerDurable, one JetStream call: 10 s); the
+// listener state bucket (openDeliveryLease: a first 5 s dial, then the bucket's lookup and create,
+// each bounded by its 2 s request wait: 9 s); the interest and session cache gates
+// (WaitForCacheReady of the registry and of the sessions: 60 s); and the delivery lease, whose
+// record the old listener, killed at the end of its grace, left unreleased, taken after the lease's
+// TTL and one standby poll (6 s). Where a standby runs beside the stopping listener, the gap is a
+// take-over of a few seconds instead.
 const handoverGrace = 5 * time.Minute
 
 // legacyBacklog reports whether r is a head-gated listener's leftover: it has no schema and its

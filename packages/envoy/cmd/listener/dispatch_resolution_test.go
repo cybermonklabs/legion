@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dedupe"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -225,18 +224,16 @@ func listenerRigLog(t *testing.T, name string) (*logging.Logger, *cmdtest.Locked
 	return logging.NewWithWriter("test", lines), lines
 }
 
-// startListenerDelivery runs the listener's own delivery loop over d: the durable JetStream
-// subscription main binds, and the relay of the session consumers main starts beside it. A frame
-// Dispatch publishes through /v1/messages/send is then relayed to the session's own consumer
-// exactly as the listener relays it, so a delivery is observed where the agent would receive it
-// rather than in a log line. It answers the delivery log, for a test that reads its lines, and
-// names the durable in d.consumer, as main does, for a test that reads what it acknowledged.
+// startListenerDelivery runs the listener's own delivery loop over d: the durable's receive loop
+// main starts, holding the lease, and the relay of the session consumers main starts beside it.
+// A frame Dispatch publishes through /v1/messages/send is then relayed to the session's own
+// consumer exactly as the listener relays it, so a delivery is observed where the agent would
+// receive it rather than in a log line. It answers the delivery log, for a test that reads its
+// lines, and sets d.receiver to that receive loop, as main does, whose consumer names the durable
+// for a test that reads what it acknowledged.
 func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer {
 	t.Helper()
-	dedupeCache := dedupe.New(10 * time.Minute)
-	attemptCache := dedupe.New(5 * time.Minute)
-	t.Cleanup(dedupeCache.Stop)
-	t.Cleanup(attemptCache.Stop)
+	machineID := "dispatch-" + id.New()
 	met := metrics.New()
 	logger, logs := listenerRigLog(t, "delivery listener")
 	config := listenerDeliveryHandlerConfig{
@@ -247,8 +244,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 		machineID:   rigMachineID,
 		// The delivery config resolves the entry from its own sessions field and hands it to
 		// session.Resolve, which holds no registry of its own (INFRA-141).
-		dedupeCache:       dedupeCache,
-		attemptCache:      attemptCache,
+		ledger:            testDeliveryLedger(t, d.client.Conn, machineID, "boot-pod-a"),
 		logger:            logger,
 		messagesReceived:  met.NewCounter("rig_messages_received", "test"),
 		messagesDelivered: met.NewCounter("rig_messages_delivered", "test"),
@@ -304,17 +300,13 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 	// The relays stop within the shared wait's bound: a relay still running there is warned of
 	// in the delivery log, which a failed test prints.
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
-	// This listener holds the machine's durable binding, which is what makes it relay the
-	// sessions it registered (sessionRelays.setOwned).
-	relays.setOwned(true)
+	// This listener serves the machine's receive term, which is what makes it relay the sessions
+	// it registered (sessionRelays.setOwned).
+	relays.setOwned(endlessTerm())
 	d.consumers = delivery
-	durable := "listener-dispatch-" + id.New()
-	subscription, err := startListenerSubscription(d.client, durable, jetStreamDeliveryHandler(config))
-	if err != nil {
-		t.Fatalf("bind the listener's durable consumer: %v", err)
-	}
-	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	d.consumer = durable
+	rig := startReceiverRig(t, d.client.Conn.ConnectedUrl(), machineID, "pod-a", jetStreamDeliveryHandler(config), testReceiveTiming(), testLeaseTiming())
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	d.receiver = rig.receiver
 	return logs
 }
 
@@ -1009,7 +1001,7 @@ func (rig *dispatchRig) agentWakesStored(t *testing.T, sessionID string) []bus.S
 // wall-clock wait. The agent wait is the NATS server's (NakWithDelay), which no clock of this
 // process drives: it is judged by the stream's own record of when it stored the copy and the wake.
 func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its test lease (testLeaseTiming) lapses if one renewal is 300 ms late.
 	rig := newDispatchRigOn(t, rigClock{fake: clocktest.New(time.Now())})
 
 	// Both cases run in the rig's own test, not in subtests: a subtest's connections get a NATS
@@ -1068,7 +1060,7 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 		// and the wake reports read below are all there will be of it.
 		ctx := testwait.Context(t)
 		testwait.Until(t, "the listener's durable to acknowledge the copy queued for "+tc.session, func() (string, bool) {
-			info, err := rig.warm.client.JS().ConsumerInfo(bus.Stream, rig.warm.consumer, natsgo.Context(ctx))
+			info, err := rig.warm.client.JS().ConsumerInfo(bus.Stream, rig.warm.receiver.consumer, natsgo.Context(ctx))
 			if err != nil {
 				return "consumer info: " + err.Error(), false
 			}

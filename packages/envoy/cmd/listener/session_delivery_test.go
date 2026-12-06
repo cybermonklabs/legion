@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // sessionConsumerRig is a listener's /v1 routes and durable handler over the in-process server,
@@ -1228,7 +1229,8 @@ func TestSessionConsumerMessageRaisesNoExceptionOnTheDurablePath(t *testing.T) {
 }
 
 // listenerGrantBeforeSessionConsumers is the listener's grant as a hub carries it before session
-// consumers (infra/core ListenerPermissions without their entries) for machine test-machine.
+// consumers, for machine test-machine: natsgrant.listenerGrant, the part of natsgrant.Listener
+// without the session consumers' calls, over the buckets a hub carried then (bucketGrant).
 func listenerGrantBeforeSessionConsumers() []string {
 	durable := bus.ListenerDurable("test-machine")
 	allow := []string{
@@ -1245,6 +1247,11 @@ func listenerGrantBeforeSessionConsumers() []string {
 	for _, bucket := range []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.CIStateBucket} {
 		allow = append(allow, bucketGrant(bucket)...)
 	}
+	// The listener state bucket and the last-seen bucket are part of every listener's grant,
+	// before session consumers as after, as the nine subjects natsgrant.ListenerState builds and
+	// the five natsgrant.LastSeen builds, so this grant is no wider there than a rendered one.
+	allow = append(allow, natsgrant.ListenerState("test-machine")...)
+	allow = append(allow, natsgrant.LastSeen()...)
 	return append(allow, "$JS.API.STREAM.PURGE.KV_"+bus.InterestBucket)
 }
 
@@ -1278,7 +1285,7 @@ func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
 	// the deregistration's and the sweep's, writes no line of its own while the backoff stands
 	// (sessionDelivery.deleteConsumer), where one per delete is what a hub whose user may not
 	// manage session consumers at all would otherwise carry.
-	if rig.deps.consumers.deleteConsumer(context.Background(), rig.deps, "ses_ungranted_gone", nil) {
+	if rig.deps.consumers.deleteConsumer(context.Background(), rig.deps, "ses_ungranted_gone", nil, nil) {
 		t.Fatal("the delete of ses_ungranted_gone's consumer reported the consumer gone; this user may make no session consumer call at all")
 	}
 	if lines := strings.Count(rig.harness.logs.String(), "every registration is refused until the grant carries them"); lines != 1 {

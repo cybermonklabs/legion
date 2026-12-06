@@ -21,7 +21,7 @@ import (
 // (RefreshFromLeader, a STREAM.MSG.GET), so its read answers that no record stands.
 func sessionDirectGetDenied(deny ...string) string {
 	bucket := "KV_" + bus.SessionBucket
-	return listenerGrant(append([]string{"$JS.API.DIRECT.GET." + bucket, "$JS.API.DIRECT.GET." + bucket + ".>"}, deny...)...)
+	return listenerGrantConfig(append([]string{"$JS.API.DIRECT.GET." + bucket, "$JS.API.DIRECT.GET." + bucket + ".>"}, deny...)...)
 }
 
 // unreadHandoffRig is a delivery harness on a NATS server of its own whose session bucket holds no
@@ -32,7 +32,7 @@ func sessionDirectGetDenied(deny ...string) string {
 // bucket.
 func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string) (*bus.Client, listenerDeliveryHarness) {
 	t.Helper()
-	server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
+	server, uri := testnats.StartConfig(t, listenerGrantConfig(), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {

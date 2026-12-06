@@ -630,7 +630,9 @@ func TestOnlyAHandBackStatingNoProcessMarksAClaimItCannotFree(t *testing.T) {
 				if claim.Revision == stood.Revision {
 					t.Fatalf("the claim still stands at revision %d: the mark never reached the bucket", claim.Revision)
 				}
-				want.HandedBack, want.Revision = true, claim.Revision
+				// Revision and Created belong to the entry rather than to the record, and the
+				// mark's own write moves both.
+				want.HandedBack, want.Revision, want.Created = true, claim.Revision, claim.Created
 			}
 			if !reflect.DeepEqual(claim, want) {
 				t.Fatalf("the claim after the release is %+v, want %+v: a hand-back writes the mark alone, and every other release writes nothing", claim, want)

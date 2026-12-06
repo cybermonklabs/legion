@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -60,7 +61,7 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 		server.Start(t)
 		testwait.Until(t, "restart "+strconv.Itoa(restart)+": the listener to reconnect", func() (string, bool) {
 			output := listener.Output.String()
-			return output, strings.Count(output, "envoy nats reconnected") >= restart
+			return output, mainClientReconnects(output) >= restart
 		})
 
 		// Every watcher a watch installs reads the whole bucket again, and nothing empties the
@@ -121,6 +122,17 @@ func interestWarmUp(t *testing.T, p *listenerProcess, n int, while func()) map[s
 		return output, false
 	})
 	return warmUp
+}
+
+// mainClientReconnectLine matches the reconnect line of the listener's main NATS client alone:
+// named `envoy` in a pre-lease build and `envoy-listener <instance>` in this one, while the
+// lease's own connection (`envoy-listener-lease <instance>`), the role lane's (`envoy-role-lane`)
+// and the session consumers' (`envoy-session-consumers`) log the same message.
+var mainClientReconnectLine = regexp.MustCompile(`envoy nats reconnected name=(envoy |"envoy-listener )`)
+
+// mainClientReconnects counts the main client's reconnect lines in a listener's output.
+func mainClientReconnects(output string) int {
+	return len(mainClientReconnectLine.FindAllStringIndex(output, -1))
 }
 
 // listsInterest reports whether the listener's GET /v1/interests/, which answers from its cache,

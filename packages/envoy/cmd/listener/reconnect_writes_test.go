@@ -93,8 +93,9 @@ func postReconnectRoute(t *testing.T, listener *listenerProcess, path, body stri
 // childDisconnect and childReconnect are the main client's connection lines (bus.Client's
 // connection callbacks, in Go's text format). That client is named `envoy-listener <instance>`
 // (connectListenerBus), which slog quotes for its space; the listener's other connections log the
-// same lines under names of their own, the role lane's `envoy-role-lane` and the session
-// consumers' `envoy-session-consumers`.
+// same lines under names of their own: the lease's `envoy-listener-lease <instance>` has a hyphen
+// where the main client's name has the space, and the role lane's `envoy-role-lane` and the
+// session consumers' `envoy-session-consumers` differ sooner.
 const childDisconnect = `envoy nats disconnected name="envoy-listener `
 const childReconnect = `envoy nats reconnected name="envoy-listener `
 
@@ -401,10 +402,10 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 //
 // In the first outage the listener's connections are cut while the server runs on, as a network
 // that drops them does, so the relay still holds its two frames. The session answers one of them
-// done, so the relay acks that message, and the listener loses its machine's durable binding, so
-// the relay hands the other back with a nak. The rows above cannot reach either send through the
-// routes. nats.go refuses both, since the client keeps no reconnect buffer, and each line names
-// the reconnect.
+// done, so the relay acks that message, and the listener's receive term ends, so the relay settles
+// the other for its grace and then hands it back with a nak (settleStoppedFrames). The rows above
+// cannot reach either send through the routes. nats.go refuses both, since the client keeps no
+// reconnect buffer, and each line names the reconnect.
 //
 // The second outage stops the server and starts it again. A stopping server ends each pull
 // request it holds with "409 Server Shutdown" (nats-server v2.15.1 signalPullConsumers), so a
@@ -417,7 +418,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		pullEnded      = "session relay pull ended; restarting at the ack floor"
 		serverShutdown = "409 Server Shutdown"
 	)
-	_, handOverFailed := relayHandOverLines(relayCancelBindingLost)
+	_, handOverFailed := relayHandOverLines(relayCancelTermEnded)
 	server, uri := testnats.Start(t)
 	// The listener reaches the server through a proxy the row can cut, its main connection and
 	// its session-consumer connection alike. The session's stand-in reaches it directly, so it
@@ -437,7 +438,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 	t.Cleanup(func() { relays.stop(ctx) })
 	// This row takes the frames away by withdrawing ownership, not by a receipt timeout.
 	relays.receiptWait = math.MaxInt64
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	sessionID := "ses_relay_reconnect_" + id.New()
 	standIn := startSessionStandIn(t, uri, sessionID, nil)
 	registerReconnectSession(t, rig, consumerRegistration(sessionID, "epoch-1"))
@@ -486,14 +487,14 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		// The session's done for the first frame, handed to the relay as its reply subscription
 		// hands one on: with the listener's connections cut, no reply reaches it any other way.
 		relays.onReply(&natsgo.Msg{Subject: frames[0].msg.Reply, Data: []byte(relayReplyDone)})
-		relays.setOwned(false)
+		relays.setOwned(nil)
 		testwait.Until(t, "the relay to log "+handOverFailed, func() (string, bool) {
 			logs := rig.harness.logs.String()[from:]
 			return logs, strings.Contains(logs, handOverFailed)
 		})
 		proxy.Restore()
 		reconnected(t, from)
-		relays.setOwned(true)
+		relays.setOwned(endlessTerm())
 		// The refused ack did not reach the server: the ack floor is still below the first
 		// message, so the relay that takes the session again, which restarts at that floor,
 		// delivers both. The second comes back at the floor whether or not its nak reached the
@@ -510,12 +511,12 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		waitConsumerConnectionEvent(t, rig, pulledBefore, "envoy nats disconnected")
 		// The relay stops until the session's stand-in is back on the server, so no frame goes
 		// out before something reads it.
-		relays.setOwned(false)
+		relays.setOwned(nil)
 		server.Start(t)
 		reconnected(t, pulledBefore)
 		// The stand-in's own connection ended with the server, so the session is back on another.
 		again := startSessionStandIn(t, uri, sessionID, nil)
-		relays.setOwned(true)
+		relays.setOwned(endlessTerm())
 		requireFrames(t, collect(t, again), first, second)
 	}) {
 		return

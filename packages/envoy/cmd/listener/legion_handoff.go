@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -399,10 +400,9 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 
 // legionHandoffGiveUpWindow is the bound main.go gives one hand-off the agent-subject delivery's
 // decision makes (listenerDeliveryHandlerConfig.handoffGiveUpWindow): its registry reads and its
-// publish, retries of an id still in process included. A publish takes milliseconds and each send
-// is bounded by the bus's own publish bound, so a window well inside the consumer's ack wait
-// (consumerAckWait) leaves the NAK room to ask for the redelivery before the server would send the
-// message again by itself.
+// publish, retries of an id still in process included. While a hand-off runs, the receiver keeps
+// its message from coming due again by sending InProgress for it every inProgressEvery
+// (receiveTerm.keepAlive).
 const legionHandoffGiveUpWindow = 10 * time.Second
 
 // legionHandedOffDeliveryStatus is the delivery_status of a message handed to a stopped Legion
@@ -420,17 +420,20 @@ const legionHandedOffDeliveryStatus = "handed_off"
 // beside, which is the shape every Legion agent that ran here leaves behind, reaches it the same
 // way: session.HandleAgentMessage answers its gone record AgentNoRecord, as it answers a session
 // no interest names. It records the outcome and finalizes the message itself for the two answers
-// it owns, so one line, one counter and one disposal serve the decision:
+// it owns, so one line, one counter and one disposal serve the decision. attempt is the pair's
+// delivery-ledger attempt (agentSubjectDelivery), which those two answers settle:
 //
-//   - a hand-off that was published is the whole answer: handed_off, the dedupe key recorded and
-//     the message ACKed, with no exception - the daemon answers it from the agent's own
-//     conversation. Its line says whether the stream already held that hand-off (duplicate),
-//     as another listener's durable that handed off the same message first leaves it;
+//   - a hand-off that was published is the whole answer: handed_off, the pair recorded delivered
+//     in the ledger (settleRecord) and the message ACKed, with no exception - the daemon answers
+//     it from the agent's own conversation. Its line says whether the stream already held that
+//     hand-off (duplicate), as another listener's durable that handed off the same message first
+//     leaves it;
 //   - a hand-off whose publish failed is logged at ERROR, counted failed and NAKed, with its
-//     attempt-cache entry cleared, and reports no wake: the decision's own answer would report the
-//     very wake the hand-off replaces. Below the stream's last delivery (consumerMaxDeliver) the
-//     NAK brings the message back to be decided again, and the cleared entry keeps that redelivery
-//     from being swallowed as an attempt-dedupe skip before the handler runs again. At the stream's
+//     ledger attempt given up (settleClear), and reports no wake: the decision's own answer would
+//     report the very wake the hand-off replaces. Below the stream's last delivery
+//     (consumerMaxDeliver) the NAK brings the message back to be decided again, and the attempt
+//     given up keeps that redelivery from being swallowed as an attempt-dedupe skip
+//     (dedupe.InFlight) before the handler runs again. At the stream's
 //     last delivery the NAK gets no redelivery, and a core delivery is never sent again
 //     (deliveryMessage.finalize does nothing to one), so there the message ends with the ERROR
 //     line alone. A hand-off the bus refused because the deployed stream does not capture its
@@ -446,7 +449,7 @@ const legionHandedOffDeliveryStatus = "handed_off"
 // cfg.handoffWindow(), rather than none: its publish is made again for as long as a clustered
 // stream refuses it as still in process under an earlier attempt (publishPastInProcess), and a
 // refusal that outlives the window is a hand-off that failed, answered as any other is.
-func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) bool {
+func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) bool {
 	ctx, cancel := clock.WithShownTimeout(cfg.handoffClock(), context.Background(), cfg.handoffWindow())
 	defer cancel()
 	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{envelope: item, session: sessionID})
@@ -454,23 +457,25 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 	case err != nil:
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
+			attempt:      attempt,
 			metricStatus: "failed",
 			log: func(logger *logging.Logger) {
 				logger.DeliveryLog(slog.LevelError, "listener legion hand-off failed", sessionID, item.Topic, item.EventID, "failed", slog.String("error", err.Error()))
 			},
-			clearAttempt: true,
+			settle: settleClear,
 		})
 		cfg.messagesNAKed.Inc()
 		message.finalize(true)
 	case handed != nil:
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
+			attempt:      attempt,
 			metricStatus: legionHandedOffDeliveryStatus,
 			log: func(logger *logging.Logger) {
 				logger.DeliveryLog(slog.LevelInfo, "listener agent handed off to its legion daemon", sessionID, item.Topic, item.EventID, legionHandedOffDeliveryStatus,
 					slog.String("project", handed.Project), slog.Bool("duplicate", handed.ack.Duplicate))
 			},
-			recordDedupe: true,
+			settle: settleRecord,
 		})
 		message.finalize(false)
 	default:

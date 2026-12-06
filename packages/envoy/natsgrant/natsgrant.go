@@ -74,20 +74,22 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 //     the calls nats.go's KV makes and the raise a start sends (KVWrite): the bucket's stream
 //     info, create and update, direct and stream message gets, writes to its keys, its watchers'
 //     consumer create and delete, and their flow-control replies;
-//   - for the listener state bucket (bus.ListenerStateBucket), the calls a listener that opens it
-//     makes and no wider one (ListenerState): the bucket's stream info, create and update, and a
-//     direct get and a write of each of its key families, which are the machine's own keys alone -
+//   - for the listener state bucket (bus.ListenerStateBucket), the calls the listener makes on it
+//     and no wider one (ListenerState): the bucket's stream info, create and update, and a direct
+//     get and a write of each key family it uses, which are the machine's own keys alone -
 //     its delivery lease (bus.ListenerLeaseKey), the clean-hand-back marks of its stopping pods
 //     (bus.ListenerHandBackPrefix) and its delivery ledger (bus.ListenerLedgerPrefix), so one
 //     machine's user cannot write another machine's lease, marks or ledger by a key write,
 //     nor request a read of one by a direct get. What every listener user of the fleet can
-//     still do to the whole bucket is ListenerState's to say;
-//   - for the last-seen bucket (bus.LastSeenBucket), the calls a listener that opens it makes and
-//     no wider one (LastSeen): the bucket's stream info, create and update, and a direct get and a
-//     write of every session's last-seen record (bus.LastSeenPrefix), fleet-wide because a record
-//     will be read across machines. No listener of this build opens either bucket yet; the
-//     listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will open both and make these
-//     calls;
+//     still do to the whole bucket is ListenerState's to say. A listener whose grant lacks this
+//     bucket does not exit: it logs an ERROR naming the bucket and delivers without a lease,
+//     receiving from its durable only while no other subscriber holds it;
+//   - for the last-seen bucket (bus.LastSeenBucket), the calls the listener makes on it and no
+//     wider one (LastSeen): the bucket's stream info, create and update, and a direct get and a
+//     write of every session's last-seen record (bus.LastSeenPrefix), which is read across
+//     machines and so is fleet-wide. A listener whose grant lacks this bucket does not exit
+//     either: it logs an ERROR naming the bucket at each try of it and keeps last-seen times in
+//     its own process until a grant lets it open the bucket;
 //   - the purge of the interest bucket, which its delete-marker collection sends, and of the
 //     known-session bucket, which the purge of its replaced chunks' markers sends. NATS grants a
 //     purge by stream alone (the subject a purge filters to is in its request), so each reaches
@@ -312,19 +314,25 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     publishes; that answer, a stream info answer and a stored publish's acknowledgement, aimed the
 //     same way, take no action there in the same row.
 //
-// Its start reads the stream and refuses when it is missing, and finds each bucket it opens
-// (bus.EnsureKeyValue): the interest, role, session and spent-proof buckets end the start, naming
-// the create or raise the server refused, when the server lacks one or holds it at fewer copies
-// than the deployment's count; the Legion agent bucket's open logs one error and is retried in the
-// background, and so is the known-session bucket's, which raises no bucket it finds. Every other
-// listener of this build creates the spent-proof bucket at its start (cmd/listener's
-// ensureSpentProofBucket), so a full listener starts before an edge listener. It holds no call of
-// the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen), so a listener
-// under this grant cannot open either bucket. The rest of Listener's publish list stays as it is:
-// the stream's info and stored-message get, its durable's calls, JetStream's account info, the KV
-// calls of every bucket of bus.ListenerBuckets but its stream's create, its update and its direct
-// get, the purges of the interest bucket and of the known-session bucket (the edge's known-session
-// store runs the chunk-marker pass too), and the session consumers' calls.
+// Its start reads the stream and, when the server holds none, waits for it: the start tries the
+// read again by the listener's start rule (cmd/listener/README.md, "Start"), logging at each try
+// an error that names the stream (cmd/listener's edgeStreamMissingLine), until a shared listener
+// or Dispatch creates it. It finds each bucket it opens (bus.EnsureKeyValue): when the server
+// lacks the interest, role, session or spent-proof bucket, or holds it at fewer copies than the
+// deployment's count, the start tries the open again by that rule, logging at each try
+// an error that names the create or raise the server refused, and so waits for the bucket; the
+// Legion agent bucket's open logs one error and is retried in the background, and so is the
+// known-session bucket's, which raises no bucket it finds. Every other listener of this build
+// creates the spent-proof bucket at its start (cmd/listener's ensureSpentProofBucket), so an edge
+// listener started before any full listener waits for one. Since it holds no call of the listener
+// state bucket, an edge listener opens no delivery lease and delivers as a listener whose grant
+// lacks that bucket does (cmd/listener, edge mode): one edge pod runs per machine id. Since it
+// holds no call of the last-seen bucket either, it opens none and keeps last-seen times in its
+// own process. The rest of Listener's publish list stays as it is: the stream's info and
+// stored-message get, its durable's calls, JetStream's account info, the KV calls of every bucket
+// of bus.ListenerBuckets but its stream's create, its update and its direct get, the purges of the
+// interest bucket and of the known-session bucket (the edge's known-session store runs the
+// chunk-marker pass too), and the session consumers' calls.
 //
 // It holds none of the reads of the Legion daemons' task bucket (KVRead of legiontasks.Bucket) that
 // Listener adds after the session consumers' calls, and the edge listener runs no task relay
@@ -474,51 +482,59 @@ func KVWrite(bucket string) []string {
 }
 
 // ListenerState is the listener state bucket's part of listenerGrant for machine machineID: the
-// nine subjects that the calls of a listener that opens bus.ListenerStateBucket send, each no
-// wider than its call. No listener of this build opens the bucket yet; the listener of
-// dispatch://INFRA-557 and dispatch://INFRA-6344 will make these calls. Below, <u> is the
-// machine's durable (bus.ListenerDurable) as the bucket's keys spell it (bus.ListenerLeaseKey):
-// each byte other than '-', '/', '_', '=', a letter or a digit, each '.' and the '%' of each of
-// the durable's escapes among them, is written as '/' and two upper-case hex digits, so <u> holds
-// no '.' and is one subject token: a dotted id's durable listener-host%2Eexample is
-// listener-host/252Eexample there. Each call is named by its function: paths are packages/envoy's,
-// and nats.go's at v1.55.0 where the text says nats.go. Such a listener opens the bucket with
-// bus.EnsureKeyValue, and reads and writes its keys with nats.go's KeyValue calls through the
-// handle that open returns. The sessions' last-seen records have a bucket of their own, whose
-// calls LastSeen holds.
+// nine subjects the listener's own calls on bus.ListenerStateBucket send, each no wider than its
+// call. Below, <u> is the machine's durable (bus.ListenerDurable) as the bucket's keys spell it
+// (bus.ListenerLeaseKey): each byte other than '-', '/', '_', '=', a letter or a digit, each '.'
+// and the '%' of each of the durable's escapes among them, is written as '/' and two upper-case
+// hex digits, so <u> holds no '.' and is one subject token: a dotted id's durable
+// listener-host%2Eexample is listener-host/252Eexample there. Each call is named by its function:
+// paths are packages/envoy's, and nats.go's at v1.55.0 where the text says nats.go. The listener
+// opens the bucket once a process, on its lease's connection (cmd/listener/lease_bucket.go,
+// openListenerState): at main's start, or, for a pod whose grant refused the bucket then, at the
+// try of cmd/listener/main.go's joinDeliveryLease that opens it. The lease (main.go,
+// openDeliveryLease, or joinDeliveryLease's own) and the delivery ledger (main.go,
+// newDeliveryLedger, or leaseLedger at the join) share that handle. The bus client's keeper takes
+// only the bucket's name (main.go's main, bus.Client.KeepBucket) and raises it through the
+// client's own connection (internal/bus/keeper.go, keepPass). The sessions' last-seen records are
+// in a bucket of their own, whose calls LastSeen holds.
 //
 //   - $JS.API.STREAM.INFO.KV_envoy_listener: the open's lookups and its read of a found bucket
 //     (internal/bus/kv_ensure.go, ensureKeyValue: its lookUpBucket, which awaitBucketApplied
 //     takes again, and its js.StreamInfo), the copy and leader waits (internal/bus/start_wait.go,
 //     awaitStream, from ensureKeyValue's awaitReplicasCurrent and awaitStreamLeader), the handle's
-//     open (internal/bus/kv.go, wrapKeyValue), the read of an age raise, an update's read-back
-//     (internal/bus/stream.go, updateStream) and the keeper's raise (kv_ensure.go, raiseReplicas,
-//     from internal/bus/keeper.go, bus.Client.keepPass): nats.go's (*js).StreamInfo in jsm.go and
-//     jetstream's (*jetStream).Stream in jetstream/jetstream.go.
+//     open (internal/bus/kv.go, wrapKeyValue), the age raise's read (bus.RaiseMaxAge, from
+//     openListenerState), an update's read-back (internal/bus/stream.go, updateStream) and the
+//     keeper's raise (kv_ensure.go, raiseReplicas, from internal/bus/keeper.go,
+//     bus.Client.keepPass): nats.go's (*js).StreamInfo in jsm.go and jetstream's
+//     (*jetStream).Stream in jetstream/jetstream.go.
 //   - $JS.API.STREAM.CREATE.KV_envoy_listener: the create of an absent bucket (internal/bus/
-//     kv_create.go, createBucketStream, from ensureKeyValue's createBucket): nats.go's AddStream in
-//     jsm.go, from (*js).CreateKeyValue in nats.go's kv.go.
+//     kv_create.go, createBucketStream, from ensureKeyValue's createBucket, from
+//     openListenerState's bus.EnsureKeyValue): nats.go's AddStream in jsm.go.
 //   - $JS.API.STREAM.UPDATE.KV_envoy_listener: the copy raise (ensureKeyValue to raiseStream to
-//     updateStream), the age raise, the keeper's raise (raiseReplicas to raiseStream) and nats.go's
-//     update of a bucket another pod created first (nats.go's CreateKeyValue): UpdateStream in
-//     nats.go's jsm.go.
+//     updateStream), the age raise (openListenerState to bus.RaiseMaxAge to updateStream), the
+//     keeper's raise (raiseReplicas to raiseStream) and the create's update of a bucket another
+//     pod created first (createBucketStream): UpdateStream in nats.go's jsm.go.
 //   - $JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.<key>, one subject for each key family
 //     below: every Get, a direct get of the key's last message with no body, since every bucket
-//     nats.go creates allows direct gets (nats.go's CreateKeyValue sets AllowDirect, (*kvs).get
-//     reads by it, and (*js).getMsg in jsm.go sends the get), and the read nats.go's (*kvs).Create
-//     makes of its key after a write that failed.
+//     bus.EnsureKeyValue creates allows direct gets (kv_create.go's bucketStreamConfig sets
+//     AllowDirect, (*kvs).get reads by it, and (*js).getMsg in jsm.go sends the get), and the read
+//     nats.go's (*kvs).Create makes of its key after a write that failed.
 //   - $KV.envoy_listener.<key>, one subject for each key family below: every write, a publish to
 //     the key's subject - nats.go's (*kvs).Put, Create and Update (both through (*kvs).update) and
 //     Delete, in nats.go's kv.go.
 //
-// The three key families, each the machine's own, and the calls that listener will make on each:
-//   - lease.<u> (bus.ListenerLeaseKey), the machine's delivery lease: read by Get, and after a
-//     failed Create; written by Create, to take the lease, and by Update, to renew and release it.
+// The three key families, each the machine's own, and the calls made on each:
+//   - lease.<u> (bus.ListenerLeaseKey), the machine's delivery lease: read by Get in
+//     cmd/listener/lease.go's lease.Successor, lease.ownRevision, lease.poll and lease.acquire
+//     (its read-back), and after a failed Create; written by Create in lease.acquire and by Update
+//     in lease.writeRelease, lease.renew and lease.acquire.
 //   - handback.<u>.* (bus.ListenerHandBackPrefix), one token after the prefix, the revision a mark
-//     vouches for: written by Put, read by Get.
+//     vouches for (cmd/listener/lease_handback.go, lease.handBackKey): written by Put in
+//     lease.MarkHandBack, read by Get in lease.HandBackMarked.
 //   - delivery.<u>.*.* (bus.ListenerLedgerPrefix), two tokens after the prefix, the digest and the
-//     session token: written by Create and Update (an attempt), Put (a record) and Delete (a
-//     clear), read by Get and after a failed Create.
+//     session token (internal/dedupe/kv.go, dedupe.KV.Key): written by Create and Update in
+//     dedupe.KV.attempt, Put in dedupe.KV.Record and Delete in dedupe.KV.Clear, read by Get in
+//     dedupe.KV.attempt and after a failed Create.
 //
 // This set holds no other call on the bucket. A listener that keeps to the calls above needs no
 // other: bus.KeyValue offers no Watch, WatchAll, History, Keys or ListKeys (its doc,
@@ -528,17 +544,17 @@ func KVWrite(bucket string) []string {
 // stream message get, consumer create and delete or flow-control replies KVWrite grants for every
 // bucket of bus.ListenerBuckets, and no direct get of a key outside the three families: every
 // read it allows is of a key this machine's user may write. The two other calls the open needs
-// are listenerGrant's own: JetStream's account info, which a create sends first (nats.go's
-// CreateKeyValue), and the reply inboxes every answer arrives on.
+// are listenerGrant's own: JetStream's account info, which a create sends first
+// (createBucketStream), and the reply inboxes every answer arrives on.
 //
 // What this set holds is a subject's reach, and a NATS grant acts on subjects alone, not on a
 // message's headers or on what a stream update changes. So a machine's user cannot write another
 // machine's keys by a key write, nor request a read of one by a direct get, and the bucket is
 // still no machine's own: every listener user of the fleet can purge it, change its configuration
 // and read every answer it sends another machine. A write to the user's own key may carry the
-// header Nats-Rollup: all, which the bucket's stream takes, since nats.go creates every bucket
-// with AllowRollup set and DenyPurge unset (nats.go's CreateKeyValue), and answers by purging
-// every key of every machine (nats-server v2.15.1 server/stream.go,
+// header Nats-Rollup: all, which the bucket's stream takes, since bus.EnsureKeyValue creates
+// every bucket with AllowRollup set and DenyPurge unset (bucketStreamConfig), and answers by
+// purging every key of every machine (nats-server v2.15.1 server/stream.go,
 // processJetStreamMsgWithRollup). The STREAM.UPDATE the raises need carries a whole
 // configuration, and no subject narrows it to the field a raise changes, so it can change the
 // bucket's limits or any other setting. And the _INBOX.> subscription of listenerGrant receives
@@ -575,32 +591,38 @@ func keyedBucketCalls(bucket string, keys ...string) []string {
 }
 
 // LastSeen is the last-seen bucket's part of listenerGrant, the same for every machine: the five
-// subjects that the calls of a listener that opens bus.LastSeenBucket send, each no wider than its
-// call. No listener of this build opens the bucket yet; the listener of dispatch://INFRA-557 and
-// dispatch://INFRA-6344 will make these calls. Each call is named by its function, as
-// ListenerState's are. Such a listener opens the bucket with bus.EnsureKeyValue on its bus
-// client's connection, and reads and writes its records with nats.go's KeyValue calls through the
-// handle that open returns.
+// subjects the listener's own calls on bus.LastSeenBucket send, each no wider than its call, which
+// are the rights every machine's grant held on the `seen.` records when they were in the listener
+// state bucket. Each call is named by its function, as ListenerState's are. The listener opens
+// the bucket on its bus client's connection (cmd/listener/last_seen_bucket.go, openLastSeen): at
+// main's start, at each later try of startLastSeenBucket until one opens it, for a pod whose
+// grant refused the bucket or whose cluster or account could not take it, and again, with the
+// same calls, on each connection the client dials to replace a closed one. The session registry's
+// last-seen records use the handle on the client's connection of the moment
+// (session.SessionRegistry.SetLastSeenBucket); the bus client's keeper takes only the bucket's
+// name (bus.Client.KeepBucket) and raises it through the client's own connection, as it raises
+// the listener state bucket.
 //
 //   - $JS.API.STREAM.INFO.KV_envoy_last_seen: the open's lookups and its read of a found bucket,
-//     the copy and leader waits, the handle's open, the read of an age raise, an update's
-//     read-back and the keeper's raise, as for the listener state bucket.
-//   - $JS.API.STREAM.CREATE.KV_envoy_last_seen: the create of an absent bucket.
+//     the copy and leader waits, the handle's open, the age raise's read (bus.RaiseMaxAge, from
+//     openLastSeen), an update's read-back and the keeper's raise, as for the listener state
+//     bucket.
+//   - $JS.API.STREAM.CREATE.KV_envoy_last_seen: the create of an absent bucket (openLastSeen's
+//     bus.EnsureKeyValue).
 //   - $JS.API.STREAM.UPDATE.KV_envoy_last_seen: the copy raise, the age raise, the keeper's raise
 //     and nats.go's update of a bucket another pod created first.
 //   - $JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.* (bus.LastSeenPrefix), one
-//     token after the prefix, the session token: read by Get, for every session whichever machine
+//     token after the prefix, the session token (internal/session/lastseen.go, lastSeenKey): read
+//     by Get in internal/session/lastseen.go's readSeen, for every session whichever machine
 //     registered it.
-//   - $KV.envoy_last_seen.seen.*: written by Put, for every session whichever machine registered
-//     it.
+//   - $KV.envoy_last_seen.seen.*: written by Put in session.SessionRegistry.recordSeen, for every
+//     session whichever machine registered it.
 //
-// This set holds no other call on the bucket: none of the stream message get, consumer create
-// and delete or flow-control replies KVWrite grants, and no direct get of a key outside seen.*.
-// Its keys are every session's, not one machine's, because that listener will read a session's
-// record on machines other than the one the session registered through (bus.LastSeenPrefix). So
-// every listener user of the fleet may write and read all of it, and can purge it or change its
-// configuration through the update the raises need, as ListenerState says of the listener state
-// bucket.
+// The listener makes no other call on this bucket, so this set holds none of the stream message
+// get, consumer create and delete or flow-control replies KVWrite grants, and no direct get of a
+// key outside seen.*. The bucket holds no machine's own state, so every listener user of the
+// fleet writes and reads all of it, and can purge it or change its configuration through the
+// update the raises need, as ListenerState says of the listener state bucket.
 func LastSeen() []string {
 	return keyedBucketCalls(bus.LastSeenBucket, bus.LastSeenPrefix+"*")
 }

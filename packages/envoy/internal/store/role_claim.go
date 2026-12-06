@@ -407,7 +407,9 @@ const claimCleanupWindow = time.Second
 // the claim write. A claimant with no interest record costs a sixth, the delete-marker read its
 // interest record's read makes on a miss (getLatest). On a role another session's claim holds, the
 // claim read finds that claim and the claim's marker read is not made; the claim route's
-// BeforeTry writes that holder's takeover record in its place.
+// BeforeTry writes that holder's takeover record in its place. The claim route counts these with
+// its own reads before them, and names the latency a round trip may take for all of them to fit
+// (cmd/listener's roleSetHandler).
 func claimTriesContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	deadline, ok := ctx.Deadline()
 	if !ok {

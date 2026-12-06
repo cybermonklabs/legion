@@ -54,14 +54,14 @@ func newTaskRig(t *testing.T) *taskRig {
 func newTaskRigReading(t *testing.T, readInterval time.Duration) *taskRig {
 	t.Helper()
 	rig := newTaskRigOn(t, testnats.URL(t), "test-machine", readInterval)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	return rig
 }
 
 // newTaskRigOn is a task rig on url whose session relays and task relay run as machine machineID,
 // its task relay's watcher reading the bucket whole again readInterval after each read that
 // completed, not holding its machine's durable binding until the test calls
-// rig.relays.setOwned(true). Its /v1 routes write every registration as test-machine's
+// rig.relays.setOwned(endlessTerm()). Its /v1 routes write every registration as test-machine's
 // (newSessionConsumerRigOn), so a session registered through a rig of another machine id is not
 // that rig's to relay.
 func newTaskRigOn(t *testing.T, url, machineID string, readInterval time.Duration) *taskRig {
@@ -393,7 +393,7 @@ func TestTaskRelayDoesNotRunAtTheEdge(t *testing.T) {
 		t.Helper()
 		url := testnats.URL(t)
 		rig := newTaskRigAs(t, url, "test-machine", taskRelayReadInterval, edge)
-		rig.relays.setOwned(true)
+		rig.relays.setOwned(endlessTerm())
 		js, kv := createTaskBucket(t, url)
 		revision := putTask(t, kv, claim, 3)
 		session := startTaskStandIn(t, url, sessionID)
@@ -681,9 +681,9 @@ func TestTaskRelayOnlyTheOwningListenerPublishes(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	owner := newTaskRigOn(t, url, "test-machine", taskRelayReadInterval)
-	owner.relays.setOwned(true)
+	owner.relays.setOwned(endlessTerm())
 	elsewhere := newTaskRigOn(t, url, "other-machine", taskRelayReadInterval)
-	elsewhere.relays.setOwned(true)
+	elsewhere.relays.setOwned(endlessTerm())
 	// A rolling deploy's second task of the owner's machine, which does not hold the binding yet.
 	successor := newTaskRigOn(t, url, "test-machine", taskRelayReadInterval)
 	_, kv := createTaskBucket(t, url)
@@ -703,8 +703,8 @@ func TestTaskRelayOnlyTheOwningListenerPublishes(t *testing.T) {
 			owned, other, waiting, first)
 	}
 
-	owner.relays.setOwned(false)
-	successor.relays.setOwned(true)
+	owner.relays.setOwned(nil)
+	successor.relays.setOwned(endlessTerm())
 	awaitTaskRead(t, successor, 1)
 	revision := putTask(t, kv, claim, 2)
 	// The successor relays from here: the value written now, and the one it read at its open,
@@ -854,7 +854,7 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 			relays.stop(ctx)
 		})
 		startTestTaskRelay(t, relays, interval, taskRelayReadInterval, 200*time.Millisecond)
-		relays.setOwned(true)
+		relays.setOwned(endlessTerm())
 		refusals := func() int { return logRecords(rig.harness.logs.String(), taskRelayRefusedLine, refusedRecord) }
 		waitFor(t, "the task relay's first ERROR naming "+refused, func() bool { return refusals() > 0 })
 		first := time.Now()
@@ -963,7 +963,7 @@ func TestTaskRelayRelaysUnderTheListenersOwnGrant(t *testing.T) {
 	})
 	rig := newTaskRigAs(t, url, machineID, 200*time.Millisecond, nil,
 		bus.WithEnvironment(testnats.SeedOnly(listenerSeed)), bus.WithLogger(slog.New(slog.NewJSONHandler(busLogs, nil))))
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startTaskStandInOn(t, connect("session", sessionSeed), sessionID)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	claimTaskRole(t, rig.sessionConsumerRig, sessionID, claim)

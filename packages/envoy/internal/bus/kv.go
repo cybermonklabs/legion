@@ -409,16 +409,17 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 // A read the stream's leader answers exists, and Get makes none outside an edge listener:
 // js.GetLastMsg(stream, subject) without nats.DirectGet is a STREAM.MSG.GET, which the leader
 // answers, and the listener's grant holds $JS.API.STREAM.MSG.GET.KV_<bucket> for every bucket it
-// opens (infra/core's bucketPermissions), so it is this build's choice and not its permissions.
-// What that read answers is a raw stream message rather than a KV entry, so each caller would decode
-// the KV operation markers nats.go's KV decodes for it today -- the KV-Operation header's DEL and
-// PURGE, which the legacy kvs.get and the jetstream package's own kvs.get both answer
-// ErrKeyDeleted for -- to tell a deleted record from a live one, in each of the two reads the
-// repair makes (session.SessionRegistry.Refresh, store.Registry.RefreshAt). The window the direct
-// get leaves is one write wide and is closed without that decoding: a delete and a registration
-// each repair the session's consumer from the bucket's newest record and row (cmd/listener's
-// registeredTarget, which states what a copy behind costs that repair), and the session's next
-// heartbeat registers again.
+// opens but the listener state bucket (natsgrant.KVWrite; natsgrant.ListenerState grants that
+// bucket the direct get of each key family it reads and no other read), so for those it is this
+// build's choice and not its permissions. What that read answers is a raw stream message rather
+// than a KV entry, so each caller would decode the KV operation markers nats.go's KV decodes for
+// it today -- the KV-Operation header's DEL and PURGE, which the legacy kvs.get and the jetstream
+// package's own kvs.get both answer ErrKeyDeleted for -- to tell a deleted record from a live
+// one, in each of the two reads the repair makes (session.SessionRegistry.Refresh,
+// store.Registry.RefreshAt). The window the direct get leaves is one write wide and is closed
+// without that decoding: a delete and a registration each repair the session's consumer from the
+// bucket's newest record and row (cmd/listener's registeredTarget, which states what a copy behind
+// costs that repair), and the session's next heartbeat registers again.
 func (kv KeyValue) Get(key string) (nats.KeyValueEntry, error) {
 	if err := kv.check(key, getOverhead(kv.Bucket())); err != nil {
 		return nil, err
@@ -458,7 +459,8 @@ type LatestEntry struct {
 // GetLastMsg with nats.DirectGet on the AllowDirect stream behind every bucket this package opens
 // (Get states why each carries it), read here with its KV-Operation header (kvOperationHeader).
 // So the grant that lets a process Get a key lets it read this (natsgrant.KVWrite holds
-// $JS.API.DIRECT.GET.KV_<bucket>.> beside the bucket's writes). A
+// $JS.API.DIRECT.GET.KV_<bucket>.> beside the bucket's writes, and natsgrant.ListenerState the
+// direct get of each key family of the listener state bucket beside that family's write). A
 // handle whose client reads by stream message gets (WithStreamMessageReads, an edge listener's,
 // whose grant holds no direct get) reads the marker as its Get reads the key, with a stream
 // message get, `$JS.API.STREAM.MSG.GET.KV_<bucket>`, which carries the same header. Either goes
@@ -808,8 +810,9 @@ func (kv KeyValue) PutString(key string, value string) (uint64, error) {
 // Create writes value under key when the bucket holds no value for it. A key whose newest entry is
 // a delete or purge marker holds none: nats.go's Create, refused over the marker, reads the key
 // again and updates at the marker's revision (nats.go@v1.55.0 kv.go:729-739). So it is the write
-// of a caller to which a deleted key is a key never written - a spent DPoP proof - and not of one
-// whose write must land only over the entry a read of its own found: such a caller reads with
+// of a caller to which a deleted key is a key never written - a delivery attempt on a pair no
+// attempt holds (dedupe.KV.Attempt), a lease record no pod holds, a spent DPoP proof - and not of
+// one whose write must land only over the entry a read of its own found: such a caller reads with
 // GetLatest and writes with Update at the revision that read answered, 0 for no entry at all.
 func (kv KeyValue) Create(key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {

@@ -70,7 +70,7 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 	for range 3 {
 		taken = append(taken, rig.store(t, agent))
 	}
-	pull, err := rig.consumers.Pull(ctx, sessionID)
+	pull, err := rig.consumers.Pull(ctx, sessionID, nil)
 	if err != nil {
 		t.Fatalf("pull the session's consumer: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 		"stream_id":       streamID,
 		"consumer_start":  first,
 	})
-	again, err := rig.consumers.Pull(ctx, sessionID)
+	again, err := rig.consumers.Pull(ctx, sessionID, nil)
 	if err != nil {
 		t.Fatalf("pull the session's consumer after the loss: %v", err)
 	}

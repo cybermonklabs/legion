@@ -22,11 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -34,8 +33,8 @@ import (
 )
 
 // relayRig is a listener's /v1 routes over the in-process server, its session consumers relayed as
-// main relays them, by a listener holding its machine's durable binding (relays, which a test that
-// orders the paths itself hands the binding to when it chooses).
+// main relays them, by a listener serving its machine's receive term (relays, which a test that
+// orders the paths itself gives the term to when it chooses).
 type relayRig struct {
 	*sessionConsumerRig
 	relays *sessionRelays
@@ -45,7 +44,7 @@ type relayRig struct {
 func newRelayRig(t *testing.T) *relayRig {
 	t.Helper()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	return rig
 }
 
@@ -57,8 +56,16 @@ func newRelayRigReceipt(t *testing.T, first, max, receipt time.Duration) *relayR
 	t.Helper()
 	rig := newRelayRigUnowned(t, first, max)
 	rig.relays.receiptWait = receipt
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	return rig
+}
+
+// endlessTerm is a receive term that never ends and that no lease bounds: the term a rig with no
+// receive loop of its own gives its relays, whether it elects them with it (sessionRelays.setOwned)
+// or only holds it so that the restarts and pulls a row drives itself act under a live term
+// (newRelayRigUnownedOn).
+func endlessTerm() *relayTerm {
+	return &relayTerm{ctx: context.Background()}
 }
 
 // newRelayRigOnFakeClock keeps the relay's production durations without waiting
@@ -68,14 +75,15 @@ func newRelayRigOnFakeClock(t *testing.T) (*relayRig, *clocktest.Fake) {
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	fake := clocktest.New(time.Unix(0, 0))
 	rig.relays.clock = fake
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	return rig, fake
 }
 
-// newRelayRigUnowned bounds the same backoff, for a task that does not hold its machine's durable
-// binding yet: it relays nothing, and no relay starts, until the test calls
-// rig.relays.setOwned(true). A test can set the relay's clock and first nak delay before that call.
-// A test that must run the durable path before any relay orders them this way rather than by timing.
+// newRelayRigUnowned bounds the same backoff, for a task that does not serve its machine's receive
+// term yet: it relays nothing, and no relay starts, until the test calls
+// rig.relays.setOwned(endlessTerm()). A test can set the relay's clock and first nak delay before
+// that call. A test that must run the durable path before any relay orders them this way rather
+// than by timing.
 func newRelayRigUnowned(t *testing.T, first, max time.Duration, sessionOptions ...session.SessionRegistryOption) *relayRig {
 	t.Helper()
 	return newRelayRigUnownedAs(t, first, max, nil, sessionOptions...)
@@ -99,6 +107,13 @@ func newRelayRigUnownedAs(t *testing.T, first, max time.Duration, edge *edgeGran
 // the test opened to the server at url, or to a proxy of it, while the session-consumer
 // connection goes to url itself: a test that takes the main connection off NATS while the
 // session-consumer connection stays opens client through a testnats.Proxy.
+//
+// No relay of the rig's own starts, but a restart a row drives itself (sessionRelays.restart), and
+// the pull it starts, act only under a live receive term (sessionRelays.termContext,
+// sessionRelays.pullBound). So the rig's relays hold an endless term without serving it: a row
+// that drives a restart reaches the consumer as the relay of a live term would, and a row may set
+// a term of its own in its place before it drives one. The term a row elects the rig with, and
+// its end, replace it (sessionRelays.setOwned).
 func newRelayRigUnownedOn(t *testing.T, client *bus.Client, url string, first, max time.Duration) *relayRig {
 	t.Helper()
 	return newRelayRigUnownedOnAs(t, client, url, first, max, nil)
@@ -117,12 +132,12 @@ func newRelayRigUnownedOnAs(t *testing.T, client *bus.Client, url string, first,
 func relayRigOver(t *testing.T, rig *sessionConsumerRig, url string, first, max time.Duration, edge *edgeGrant) *relayRig {
 	t.Helper()
 	relay := startUnownedRelayRig(t, rig, url, edge)
-	// Set before gaining the binding, which starts the first relay.
+	// Set before the term's start, which starts the first relay.
 	relay.relays.pauseFirst, relay.relays.pauseMax = first, max
 	return relay
 }
 
-// startUnownedRelayRig starts the relay manager for a rig without giving it the durable binding.
+// startUnownedRelayRig starts the relay manager for a rig without giving it the receive term.
 func startUnownedRelayRig(t *testing.T, rig *sessionConsumerRig, url string, edge *edgeGrant) *relayRig {
 	t.Helper()
 	config := rig.harness.config
@@ -132,6 +147,9 @@ func startUnownedRelayRig(t *testing.T, rig *sessionConsumerRig, url string, edg
 		t.Fatalf("start the session relays: %v", err)
 	}
 	t.Cleanup(func() { testwait.Returns(t, "the session relays to stop", func() { relays.stop(testwait.Context(t)) }) })
+	// The rig's relays hold an endless term without serving it (newRelayRigUnownedOn), so the
+	// restarts and pulls a row drives itself act under a live term.
+	relays.term = endlessTerm()
 	return &relayRig{sessionConsumerRig: rig, relays: relays, url: url}
 }
 
@@ -161,11 +179,14 @@ func (rig *relayRig) storeEvent(t *testing.T, subject string) (contracts.Envelop
 	return item, ack.Sequence
 }
 
-// relayedFrame is a frame a session stand-in received on its relay subject.
+// relayedFrame is a frame a session stand-in received on its relay subject, with arrived, the time
+// the stand-in's NATS callback took it, before the stand-in decoded, answered or queued it: where
+// the round trip TestAFramesRoundTripIsFarInsideTheRelaysSettleGrace measures starts.
 type relayedFrame struct {
-	msg  *natsgo.Msg
-	item contracts.Envelope
-	seq  uint64
+	msg     *natsgo.Msg
+	item    contracts.Envelope
+	seq     uint64
+	arrived time.Time
 }
 
 // listener is the reply inbox the frame is to be answered on, which names the listener that relayed
@@ -220,7 +241,7 @@ func startSessionStandInOn(t *testing.T, conn *natsgo.Conn, sessionID string, an
 			}
 			return
 		}
-		frame := relayedFrame{msg: msg}
+		frame := relayedFrame{msg: msg, arrived: time.Now()}
 		if err := json.Unmarshal(msg.Data, &frame.item); err != nil {
 			t.Errorf("decode a frame for %s: %v", sessionID, err)
 			return
@@ -458,7 +479,7 @@ func TestASessionRelayRestartsAtTheAckFloorWhenItsConsumerConnectionReconnects(t
 	rig := startUnownedRelayRig(t, consumerRig, url, nil)
 	fake := clocktest.New(time.Unix(0, 0))
 	rig.relays.clock = fake
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 
 	before, floor := rig.storeEvent(t, agent)
 	first := standIn.receive(t, 1)
@@ -808,9 +829,9 @@ func TestRelayRunRetryWaitEndsOnAWake(t *testing.T) {
 	}
 }
 
-// newRestartableRun registers a session in consumer mode on a relay rig that does not hold its
-// machine's durable binding, so no relay of the rig's own pulls the session's consumer, and
-// returns a run of that session's relay for the test to drive itself.
+// newRestartableRun registers a session in consumer mode on a relay rig that does not serve its
+// machine's receive term, so no relay of the rig's own pulls the session's consumer, and returns
+// a run of that session's relay for the test to drive itself.
 func newRestartableRun(t *testing.T, prefix string) (*relayRig, *relayRun) {
 	t.Helper()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
@@ -837,7 +858,8 @@ func (rig *relayRig) restartRun(t *testing.T, run *relayRun) {
 // costs the run no step of its retry backoff: that restart read the session's stored topics after
 // the registration, so the retry wait of a failure after it runs in full (relayRun.dropWake).
 // Kept, the wake ended that wait at once, the restart after it met the same failure, and the
-// session waited the doubled backoff.
+// session waited the doubled backoff: after a 2 s cut of a pod's links its sessions had their
+// messages 4 s after the cut rather than at the reconnect (TestTwoPodsShortDropKeepsTheActivePod).
 func TestRelayRunWakeFromBeforeARestartCostsNoRetryStep(t *testing.T) {
 	t.Parallel()
 	rig, run := newRestartableRun(t, "ses_wake_before_restart_")
@@ -1130,17 +1152,17 @@ func TestSessionConsumerRelayLosingItsSessionReturnsTheMessageItHolds(t *testing
 	delays := recordRelayNaks(t, rig, frames)
 	awaitAckState(t, rig.consumers, sessionID, 1, 0)
 
-	// Losing the machine's durable binding cancels the run that holds the message
+	// The machine's receive term ending cancels the run that holds the message
 	// (sessionRelays.stopAll). A session moving to another listener cancels it through
 	// sessionRelays.apply instead; both end in the run's one deferred release, which is what this
 	// row exercises. The cancelled run returns the frame it holds, so the session's next owner --
 	// this pull, which stands in for the listener the session moved to -- is delivered that
 	// message again at once.
-	rig.relays.setOwned(false)
+	rig.relays.setOwned(nil)
 	requireWholeRelayHandOver(t, rig, sessionID, 1)
 	requireImmediateRelayNaks(t, delays, len(frames))
 	ctx := testwait.Context(t)
-	pull, err := rig.consumers.Pull(ctx, sessionID)
+	pull, err := rig.consumers.Pull(ctx, sessionID, nil)
 	if err != nil {
 		t.Fatalf("pull the session's consumer as its next owner: %v", err)
 	}
@@ -1176,7 +1198,7 @@ func TestSessionConsumerRelayHandOverThatReachesNoServerSaysSo(t *testing.T) {
 	// has: the nak of the frame the run holds and the drain of its pull both fail on it. The
 	// test reads the consumers through a connection of its own, which this leaves open.
 	rig.deps.consumers.close()
-	rig.relays.setOwned(false)
+	rig.relays.setOwned(nil)
 
 	const failed = "session relay stopped; it could not give the server back every message it held, and each one it did not is delivered again only after the consumer's ack wait"
 	const whole = "session relay stopped; it gave the server back the messages it held, so they are delivered again at once rather than after the consumer's ack wait"
@@ -1247,7 +1269,7 @@ func TestARelayWhosePullTheCloseEndedBeforeItLostTheSessionStillSaysItsHandOverF
 	testwait.Eventually(t, "the relay of session "+sessionID+" to log "+pullLost, func() bool {
 		return len(linesIn(rig.harness.logs.String(), pullLost, map[string]any{"session_id": sessionID})) > 0
 	})
-	rig.relays.setOwned(false)
+	rig.relays.setOwned(nil)
 
 	const failed = "session relay stopped; it could not give the server back every message it held, and each one it did not is delivered again only after the consumer's ack wait"
 	const whole = "session relay stopped; it gave the server back the messages it held, so they are delivered again at once rather than after the consumer's ack wait"
@@ -1344,7 +1366,7 @@ func TestARelayWhosePullFailedBeforeItLostTheSessionStillSaysItsHandOverFailed(t
 			return refused
 		},
 	})
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	select {
 	case <-reached:
 	case <-time.After(time.Minute):
@@ -1367,7 +1389,7 @@ func TestARelayWhosePullFailedBeforeItLostTheSessionStillSaysItsHandOverFailed(t
 	if failure, _ := ended[0]["error"].(string); !strings.Contains(failure, natsgo.ErrConnectionClosed.Error()) {
 		t.Fatalf("the pull of session %s ended with error %q, want the publish of its next pull request failing on the closed connection (%q):\n%v", sessionID, failure, natsgo.ErrConnectionClosed, ended[0])
 	}
-	rig.relays.setOwned(false)
+	rig.relays.setOwned(nil)
 
 	const failed = "session relay stopped; it could not give the server back every message it held, and each one it did not is delivered again only after the consumer's ack wait"
 	const whole = "session relay stopped; it gave the server back the messages it held, so they are delivered again at once rather than after the consumer's ack wait"
@@ -1427,7 +1449,7 @@ func TestARelayWhosePullFailedBeforeItFoundItsSessionGoneStillSaysItsHandOver(t 
 	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the frame
 	// it holds, before the row takes the session away. It is set before the relay starts.
 	rig.relays.receiptWait = 30 * time.Second
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	sessionID := "ses_relay_failed_pull_gone_" + id.New()
 	// A nil answer leaves the stand-in silent, so the frame stays outstanding and its message
 	// stays delivered and unacked.
@@ -1513,9 +1535,9 @@ func TestARelayWhosePullEndedThenRestartedHandsOverOnlyWhatTheNewPullHeld(t *tes
 	requireFrames(t, standIn.collect(t, 1, 30*time.Second), stored)
 	awaitAckState(t, rig.consumers, sessionID, 1, 0)
 
-	// The machine's durable binding being lost cancels the run, which hands over the pull it
-	// holds, the new one.
-	rig.relays.setOwned(false)
+	// The machine's receive term ending cancels the run, which hands over the pull it holds, the
+	// new one.
+	rig.relays.setOwned(nil)
 
 	const whole = "session relay stopped; it gave the server back the messages it held, so they are delivered again at once rather than after the consumer's ack wait"
 	awaitLogLine(t, rig, whole)
@@ -1614,7 +1636,7 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 			return refused
 		},
 	})
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	// Every frame is collected, since the stand-in answers a frame only once the one before it has
 	// a place in its queue.
 	frames := standIn.collect(t, bus.SessionConsumerMaxAckPending-1, time.Minute)
@@ -1670,9 +1692,10 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 	if client.Connected() {
 		t.Fatal("the main connection is back while its proxy is cut, so a restart could have started the next pull")
 	}
-	// The machine's durable binding being lost cancels the run, which hands over the pull it kept
-	// and the frame it holds.
-	rig.relays.setOwned(false)
+	// The machine's receive term ending cancels the run, which hands over the pull it kept and the
+	// frame it holds, once the settle a term's end gives its frames (endFrames) has left that frame
+	// unanswered.
+	rig.relays.setOwned(nil)
 
 	const whole = "session relay stopped; it gave the server back the messages it held, so they are delivered again at once rather than after the consumer's ack wait"
 	const failed = "session relay stopped; it could not give the server back every message it held, and each one it did not is delivered again only after the consumer's ack wait"
@@ -1767,7 +1790,7 @@ func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait
 	if err != nil {
 		t.Fatalf("open JetStream on the row's connection: %v", err)
 	}
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	sessionID := "ses_relay_pull_lost_down_" + id.New()
 	agent := contracts.LegacyAgentSubject(sessionID)
 	standIn := startSessionStandIn(t, url, sessionID, answerDone)
@@ -1889,6 +1912,485 @@ func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait
 	}
 }
 
+// A relay whose frame publish failed on its connection (bus.ErrReconnecting or
+// nats.ErrConnectionClosed) before it lost its session still keeps its pull and its frames
+// (relayRun.lost) and hands them over once the session goes: one hand-over line naming every frame
+// given back, the unanswered frame sent before the failure and the failed frame itself, which
+// publishFrame put in run.outstanding before it published. The row holds the relay on the second
+// message's publish through sessionRelays.publish while it takes the listener's main connection
+// off NATS, so the restart after the failed publish waits on the main connection and cannot start
+// a next pull before the row takes the session away, then fails that publish with
+// bus.ErrReconnecting. Once that restart holds its turn, the row takes the session away, and the
+// hand-over gives both frames back on the live session-consumer connection, each naked once. A run
+// that forgot its frames at the failed publish held nothing once the session went: it wrote no
+// hand-over line, and both messages waited out bus.SessionConsumerAckWait (60 s).
+func TestARelayWhoseFramePublishFailedOnItsConnectionBeforeItLostTheSessionStillSaysItsHandOver(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	// The main connection goes through a proxy so the row can cut it and hold the restart after
+	// the failed publish before any next pull starts; the session-consumer connection reaches the
+	// server directly so the hand-over's naks reach it whole.
+	hub := testnats.StartProxy(t, url)
+	client, err := bus.ConnectOwningStream([]string{hub.URL()}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the listener's main connection through its proxy: %v", err)
+	}
+	t.Cleanup(client.Close)
+	rig := newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax)
+	t.Cleanup(hub.Restore)
+	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the frames
+	// it holds, before the row takes the session away. It is set before the relay starts.
+	rig.relays.receiptWait = 10 * time.Minute
+	sessionID := "ses_relay_fp_conn_handover_" + id.New()
+	agent := contracts.LegacyAgentSubject(sessionID)
+	// A nil answer leaves the stand-in silent, so the first frame stays outstanding and its
+	// message stays delivered and unacked.
+	standIn := startSessionStandIn(t, url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	first, firstSeq := rig.storeEvent(t, agent)
+	_, secondSeq := rig.storeEvent(t, agent)
+
+	// The first frame publishes normally; the second is held in sessionRelays.publish so the row
+	// can cut the main connection first, then fails with bus.ErrReconnecting, making the frame
+	// publish itself the end of the pull.
+	reached := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var released sync.Once
+	letGo := func() { released.Do(func() { close(release) }) }
+	t.Cleanup(letGo)
+	realPublish := rig.relays.delivery.consumers.Publish
+	var published atomic.Int32
+	rig.relays.publish = func(ctx context.Context, msg *natsgo.Msg) error {
+		if msg.Subject == bus.DeliverSubject(sessionID) && published.Add(1) == 2 {
+			select {
+			case reached <- struct{}{}:
+			default:
+			}
+			<-release
+			return fmt.Errorf("bus: %w", bus.ErrReconnecting)
+		}
+		return realPublish(ctx, msg)
+	}
+
+	rig.relays.setOwned(endlessTerm())
+	requireFrames(t, standIn.collect(t, 1, 10*time.Second), first)
+	testwait.Receive(t, "the relay of session "+sessionID+" to reach its second frame's publish", reached)
+	// Both messages are delivered and awaiting an ack at the server: the first frame went out
+	// unanswered, and the second was pulled and is held at its publish.
+	awaitAckState(t, rig.consumers, sessionID, 2, 0)
+
+	// Cut the main connection before letting the publish fail, so the restart after the retry wait
+	// blocks reading the session's stored topics and never starts a next pull.
+	hub.Cut()
+	waitFor(t, "the listener's main connection to be down", func() bool { return !client.Connected() })
+	letGo()
+
+	const publishFailed = "session relay could not publish a frame; restarting at the ack floor"
+	var failedLogs []map[string]any
+	testwait.Eventually(t, "the relay of session "+sessionID+" to log "+publishFailed, func() bool {
+		failedLogs = linesIn(rig.harness.logs.String(), publishFailed, map[string]any{"session_id": sessionID})
+		return len(failedLogs) > 0
+	})
+	if failure, _ := failedLogs[0]["error"].(string); !strings.Contains(failure, bus.ErrReconnecting.Error()) {
+		t.Fatalf("the frame publish of session %s failed with error %q, want %q:\n%v", sessionID, failure, bus.ErrReconnecting, failedLogs[0])
+	}
+	// The restart holds its turn (relayRestartLimit) while it waits for the main connection, and
+	// takes it only once relayNATS has returned: the run has dealt with the ended pull and kept
+	// its frames across the retry wait.
+	waitFor(t, "the relay's restart to be under way", func() bool { return len(rig.relays.restarts) == 1 })
+	if client.Connected() {
+		t.Fatal("the main connection is back while its proxy is cut, so a restart could have started the next pull")
+	}
+
+	// Taking the receive term away cancels the run, which hands over the kept pull and both frames
+	// once the settle a term's end gives them (endFrames) leaves them unanswered.
+	rig.relays.setOwned(nil)
+
+	whole, failed := relayHandOverLines(relayCancelTermEnded)
+	awaitLogLine(t, rig, whole)
+	logs := rig.harness.logs.String()
+	for _, record := range warnLinesNaming(logs, sessionID) {
+		if record["msg"] == failed {
+			t.Fatalf("the run of session %s wrote the failed hand-over line, want the whole one:\n%v", sessionID, record)
+		}
+	}
+	reports := linesIn(logs, whole, map[string]any{"session_id": sessionID})
+	if len(reports) != 1 {
+		t.Fatalf("%d records report a whole hand-over of session %s, want exactly 1:\n%s", len(reports), sessionID, logs)
+	}
+	// A number of a log record decodes from JSON as a float64, so the count reads as one here.
+	// Both the unanswered first frame and the second frame whose publish failed are given back.
+	if returned, ok := reports[0]["returned"].(float64); !ok || returned != 2 {
+		t.Fatalf("the hand-over line of session %s counts returned %#v, want the number 2 (the unanswered frame and the frame whose publish failed):\n%v", sessionID, reports[0]["returned"], reports[0])
+	}
+	// Confirm the second frame was not forgotten unseen: pulling the consumer directly hands back
+	// both messages, each on its second delivery. Their order is the server's, not the hand-over's:
+	// no pull of the session waits while the run naks them, so the server's delivery loop can pop
+	// the first from its redelivery queue, find no waiting request, and queue it again behind the
+	// second nak (nats-server v2.15.1 consumer.go:5475, 5533-5544).
+	// TestSessionConsumerRelayLosingItsSessionReturnsEveryMessageItHoldsInStreamOrder holds the
+	// order where the session's next owner pulls.
+	nextPull, err := rig.consumers.Pull(context.Background(), sessionID, nil)
+	if err != nil {
+		t.Fatalf("pull the consumer of %s after hand-over: %v", sessionID, err)
+	}
+	defer nextPull.Stop()
+	gotSeqs := make([]uint64, 0, 2)
+	for range 2 {
+		pullCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		msg, err := nextPull.Next(pullCtx)
+		cancel()
+		if err != nil {
+			t.Fatalf("read returned message %d of %s: %v", len(gotSeqs)+1, sessionID, err)
+		}
+		if msg.Delivered != 2 {
+			t.Fatalf("returned message seq %d of %s has delivery count %d, want 2 (naked once by hand-over)", msg.StreamSeq, sessionID, msg.Delivered)
+		}
+		gotSeqs = append(gotSeqs, msg.StreamSeq)
+	}
+	slices.Sort(gotSeqs)
+	if wantSeqs := []uint64{firstSeq, secondSeq}; !slices.Equal(gotSeqs, wantSeqs) {
+		t.Fatalf("returned messages of %s carry seqs %v, want %v", sessionID, gotSeqs, wantSeqs)
+	}
+}
+
+// A relay whose pull ends at its term's bound while its session-consumer connection is down, and
+// which loses its session once that connection is back, says its hand-over was whole. When the
+// term's bound ends a pull whose connection is down, the relay does not detach it: it keeps it
+// subscribed for the restart's or the hand-over's detach (relayNATS), here the hand-over's, on the
+// connection that came back. A run that detached it while the connection was down would wait out
+// the drain (bus.SessionPull.Detach), keep the drain's failure, and write the failed hand-over line
+// although it gave its frame back.
+//
+// The row forces that order. The term's context stays live, and its bound is a deadline 20 s after
+// the row hands the term over (untilLoss), so once the frame is out the pull's own wait ends the
+// pull at that deadline with bus.ErrSessionPullBound, with nothing else waking it. The row cuts the
+// session-consumer link before the deadline, holding the connection's disconnect callback so that
+// nothing ends the pull with bus.ErrSessionPullReconnected first, and keeps the link cut until the
+// deadline has passed and the run waits in its term poll, which it reaches only once a detach
+// where the bound ended the pull has returned. Only then does the link come back, and once the
+// connection has reconnected the row ends the term.
+func TestARelayWhosePullEndedAtItsBoundWhileItsConnectionWasDownHandsOverWholeAfterTheReconnect(t *testing.T) {
+	// Not parallel: it reads every goroutine's trace to see the run wait in its term poll
+	// (relayInTermPoll), and the relay of a row beside it could be waiting there too.
+	url := testnats.URL(t)
+	link := testnats.StartProxy(t, url)
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the listener's main connection: %v", err)
+	}
+	t.Cleanup(client.Close)
+	var consumersClient *bus.Client
+	dial := []bus.ConnectOption{bus.WithStartCheck(func(c *bus.Client) error {
+		consumersClient = c
+		return nil
+	})}
+	rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, client, link.URL(), link.URL(), nil, dial), link.URL(), relayPauseFirst, relayPauseMax, nil)
+	t.Cleanup(link.Restore)
+	// The row's own view of the session consumers reaches the server directly, so it works while
+	// the session-consumer proxy is cut.
+	observer, err := bus.ConnectSessionConsumers([]string{url}, 0, nil)
+	if err != nil {
+		t.Fatalf("connect the row's view of the session consumers: %v", err)
+	}
+	t.Cleanup(observer.Close)
+	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the frame
+	// it holds, before the row ends the term. It is set before the relay starts.
+	rig.relays.receiptWait = 10 * time.Minute
+	sessionID := "ses_relay_bound_down_handover_" + id.New()
+	agent := contracts.LegacyAgentSubject(sessionID)
+	// A nil answer leaves the stand-in silent, so the frame stays outstanding and its message
+	// stays delivered and unacked.
+	standIn := startSessionStandIn(t, url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	stored, _ := rig.storeEvent(t, agent)
+
+	// The term's context stays live while the pull ends, so the bound alone ends it; the row ends
+	// the term itself (setOwned(nil) below) and cancels the context at cleanup. Every wait of the
+	// pull after the first frame is bounded by the deadline (bus.PullBound), so the pull's own timer
+	// ends it with bus.ErrSessionPullBound once the deadline passes.
+	termCtx, cancelTerm := context.WithCancel(context.Background())
+	t.Cleanup(cancelTerm)
+	// The bound is 20 s away: that covers the row's setup up to the cut, whose frame wait alone
+	// allows 10 s, and stays under the pull's 30 s stall (twice bus's sessionPullHeartbeat with
+	// nothing heard from the server) and its request's 30 s expiry (bus's sessionPullExpires), so
+	// the term's bound, not either of those, ends the pull.
+	deadline := time.Now().Add(20 * time.Second)
+	rig.relays.setOwned(&relayTerm{
+		ctx:       termCtx,
+		untilLoss: func() time.Duration { return time.Until(deadline) },
+	})
+	requireFrames(t, standIn.collect(t, 1, 10*time.Second), stored)
+	awaitAckState(t, observer, sessionID, 1, 0)
+
+	// Hold the disconnect callback so that cutting the link cannot end the pull with
+	// bus.ErrSessionPullReconnected before its bound does.
+	conn := consumersClient.Connection()
+	onDisconnect := conn.DisconnectErrHandler()
+	held := make(chan struct{})
+	var heldOnce sync.Once
+	letDisconnectGo := func() { heldOnce.Do(func() { close(held) }) }
+	t.Cleanup(letDisconnectGo)
+	conn.SetDisconnectErrHandler(func(nc *natsgo.Conn, err error) {
+		<-held
+		onDisconnect(nc, err)
+	})
+	link.Cut()
+	waitFor(t, "the listener's session-consumer connection to be disconnected", func() bool {
+		return !conn.IsConnected()
+	})
+	if !time.Now().Before(deadline) {
+		t.Fatalf("the row cut the session-consumer link of session %s, and saw its connection down, only after the term's bound had passed: the pull could have ended at its bound with its connection up, so this run cannot show the order the row is about", sessionID)
+	}
+	// The pull ends at the deadline with its connection down. The link stays cut until the run
+	// waits in its term poll, which it reaches only once the branch where the bound ended the pull
+	// is done: the relay makes no detach there while the connection is down, and a detach made
+	// there would have waited out its drain and kept the drain's failure by then.
+	testwait.Until(t, "the term's bound to pass and the relay of session "+sessionID+" to wait in its term poll", func() (string, bool) {
+		if time.Now().Before(deadline) {
+			return "the term's bound has not passed", false
+		}
+		if !relayInTermPoll() {
+			return "the term's bound has passed, and no relay waits in its term poll", false
+		}
+		return "the relay waits in its term poll", true
+	})
+
+	letDisconnectGo()
+	link.Restore()
+	consumerCall := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		_, err := rig.deps.consumers.consumers.Info(ctx, sessionID)
+		return err
+	}
+	waitFor(t, "the listener's session-consumer connection to reconnect", func() bool { return consumerCall() == nil })
+	// Ending the receive term cancels the run, which leaves its term poll and hands over the pull
+	// and its frame on the connection that came back.
+	rig.relays.setOwned(nil)
+
+	whole, failed := relayHandOverLines(relayCancelTermEnded)
+	var logs string
+	testwait.Eventually(t, "the relay of session "+sessionID+" to write its hand-over line", func() bool {
+		logs = rig.harness.logs.String()
+		return len(linesIn(logs, whole, map[string]any{"session_id": sessionID}))+len(linesIn(logs, failed, map[string]any{"session_id": sessionID})) > 0
+	})
+	for _, record := range warnLinesNaming(logs, sessionID) {
+		if record["msg"] == failed {
+			t.Fatalf("the run of session %s wrote the failed hand-over line, want the whole one: it gave its frame back on the connection that came back:\n%v", sessionID, record)
+		}
+	}
+	reports := linesIn(logs, whole, map[string]any{"session_id": sessionID})
+	if len(reports) != 1 {
+		t.Fatalf("%d records report a whole hand-over of session %s, want exactly 1:\n%s", len(reports), sessionID, logs)
+	}
+	if returned, ok := reports[0]["returned"].(float64); !ok || returned != 1 {
+		t.Fatalf("the hand-over line of session %s counts returned %#v, want the number 1, the frame the stand-in left unanswered:\n%v", sessionID, reports[0]["returned"], reports[0])
+	}
+}
+
+// A relay whose own lookup finds the term ended before the loop cancels it settles its frames
+// before it hands them over, as a run the term's end cancelled does (endFrames,
+// settleStoppedFrames): a frame the session answers done inside relaySettleGrace is acked and not
+// naked, and no in-doubt line names it. The run holds a pull the reconnect of its connection ended,
+// with the frame that pull published (relayRun.lost). The row holds the relay loop in its lookup of
+// another session (relayLoopGate), so the loop cancels no run, and holds the run's restart after
+// the lost pull in its read of the session's row; it ends the term there (setOwned(nil)), with the
+// run's context still live. The restart then finds no current term (termContext), the run waits
+// out its retry, and its own lookup reads the term ended (sessionRelays.wanted) and hands the kept
+// pull over (sessionRelays.relay). The session answers done once the run is settling, which only
+// the goroutines' stacks show (relaySettling), or once a run that settles nothing has written its
+// hand-over line, so the done always comes after the hand-over began. A run that settled only once
+// its context was cancelled forgot the frame at its own lookup and naked it at once: its hand-over
+// line counted 1 returned, the done found no frame to ack, and the session's next holder was sent
+// the message again.
+func TestARelayThatFindsTheTermEndedByItsOwnLookupSettlesItsFramesBeforeItHandsThemOver(t *testing.T) {
+	// Not parallel: it reads every goroutine's stack to see the run settle (relaySettling), and the
+	// relay of a row beside it could be settling too.
+	gate := &relayLoopGate{held: make(chan struct{}, 1)}
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax, session.WithSessionClock(gate.now))
+	// Registered after the rig, so it runs before the rig's cleanup stops the relays, a stop that
+	// waits for the loop.
+	t.Cleanup(gate.open)
+	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the frame
+	// it holds, before the row ends the term. It is set before the relay starts.
+	rig.relays.receiptWait = 30 * time.Second
+	// The hook is set before the relay starts, and holds a restart only once the row arms it.
+	var armed atomic.Bool
+	reached := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var released sync.Once
+	letGo := func() { released.Do(func() { close(release) }) }
+	// A row that fails while it holds the restart lets it go, so the relays' stop at cleanup does
+	// not wait on the row.
+	t.Cleanup(letGo)
+	rig.deps.consumers.afterStoredRowRead = func() {
+		if armed.CompareAndSwap(true, false) {
+			reached <- struct{}{}
+			<-release
+		}
+	}
+	rig.relays.setOwned(endlessTerm())
+	sessionID := "ses_relay_lookup_term_ended_" + id.New()
+	// A nil answer leaves the stand-in silent, so the frame stays outstanding, and its message
+	// delivered and unacked, until the row answers it.
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	stored, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	frames := standIn.collect(t, 1, 5*time.Second)
+	requireFrames(t, frames, stored)
+	awaitAckState(t, rig.consumers, sessionID, 1, 0)
+
+	// The loop is held in its lookup of a session nobody registered, so it applies nothing more
+	// until the row lets it go: neither the term's end below nor a cancellation of the run.
+	gate.shut()
+	rig.relays.enqueue("ses_relay_lookup_term_ended_held_loop_"+id.New(), relayCheck, 0)
+	testwait.Receive(t, "the relay loop to read the session cache's clock in its lookup of a session", gate.held)
+
+	// Reconnecting the session-consumer connection in place ends the relay's pull, which the run
+	// keeps with its frame; the run's lookup still finds the session its own, so it restarts at
+	// the ack floor, and the row holds that restart in its read of the session's row.
+	armed.Store(true)
+	if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect the session-consumer connection in place: %v", err)
+	}
+	testwait.Receive(t, "the relay's restart after its lost pull to read the session's row", reached)
+	// The term ends while the loop is held, so the run's context stays live: the restart finds no
+	// current term and the run waits out its retry, and its lookup after that wait reads the term
+	// ended.
+	rig.relays.setOwned(nil)
+	letGo()
+
+	whole, failed := relayHandOverLines(relayCancelTermEnded)
+	handOvers := func() []map[string]any {
+		logs := rig.harness.logs.String()
+		return append(linesIn(logs, whole, map[string]any{"session_id": sessionID}), linesIn(logs, failed, map[string]any{"session_id": sessionID})...)
+	}
+	testwait.Until(t, "the relay of session "+sessionID+" to settle its frame or hand it over", func() (string, bool) {
+		if len(handOvers()) > 0 {
+			return "the run wrote its hand-over line", true
+		}
+		if relaySettling() {
+			return "the run settles its frame", true
+		}
+		return "the run neither settles nor wrote its hand-over line", false
+	})
+	standIn.reply(frames[0], relayReplyDone)
+	testwait.Eventually(t, "the relay of session "+sessionID+" to write its hand-over line", func() bool {
+		return len(handOvers()) > 0
+	})
+	gate.open()
+
+	logs := rig.harness.logs.String()
+	reports := handOvers()
+	if len(reports) != 1 || reports[0]["msg"] != whole {
+		t.Fatalf("%d records report a hand-over of session %s, want exactly 1, the whole one:\n%s", len(reports), sessionID, logs)
+	}
+	report := reports[0]
+	// The line names the reason the run's own lookup gave: the loop, held, cancelled nothing.
+	if report["reason"] != relayCancelTermEnded.String() {
+		t.Fatalf("the hand-over line of session %s names reason %#v, want %s:\n%v", sessionID, report["reason"], relayCancelTermEnded, report)
+	}
+	// A number of a log record decodes from JSON as a float64, so the count reads as one here.
+	if returned, ok := report["returned"].(float64); !ok || returned != 0 {
+		t.Fatalf("the hand-over line of session %s counts returned %#v, want the number 0: the session answered the frame done inside the settle grace, so the run acks it and naks nothing, where a run that forgot the frame at its own lookup naked it at once:\n%v", sessionID, report["returned"], report)
+	}
+	if inDoubt := linesIn(logs, relayFrameInDoubtLine, map[string]any{"session_id": sessionID, "event_id": stored.EventID}); len(inDoubt) != 0 {
+		t.Fatalf("the relay of session %s logged the frame the session answered done inside the settle grace in doubt:\n%v", sessionID, inDoubt)
+	}
+	awaitAcked(t, rig.consumers, sessionID, seq)
+}
+
+// relayLoopGate is a session cache's clock (session.WithSessionClock) that can hold the relay loop
+// (sessionRelays.loop) in its lookup of a session (sessionRelays.wanted): while the gate is shut,
+// that lookup's read of the clock, which session.SessionRegistry.Get makes before it takes the
+// cache's lock, waits until the gate opens, and held receives once the loop waits there. Every
+// other read passes, the loop's own outside a lookup among them. A loop held there applies no
+// event, so it cancels no run, and it holds no lock a run takes, so a row can end the term
+// (sessionRelays.setOwned) and leave every run's context live.
+type relayLoopGate struct {
+	mu     sync.Mutex
+	closed chan struct{}
+	held   chan struct{}
+}
+
+func (g *relayLoopGate) now() time.Time {
+	g.mu.Lock()
+	closed := g.closed
+	g.mu.Unlock()
+	if closed != nil {
+		// The calling goroutine's own trace, the one that opens with its header.
+		header := fmt.Sprintf("goroutine %d [", goroutinetest.ID())
+		var own string
+		for _, trace := range goroutinetest.Traces() {
+			if strings.HasPrefix(trace, header) {
+				own = trace
+				break
+			}
+		}
+		if strings.Contains(own, relayMethodFrame("wanted")) && strings.Contains(own, relayMethodFrame("loop")) {
+			select {
+			case g.held <- struct{}{}:
+			default:
+			}
+			<-closed
+		}
+	}
+	return time.Now()
+}
+
+// shut holds the loop at its next lookup of a session.
+func (g *relayLoopGate) shut() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed == nil {
+		g.closed = make(chan struct{})
+	}
+}
+
+// open lets a held loop go on, and passes every read after it.
+func (g *relayLoopGate) open() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed != nil {
+		close(g.closed)
+		g.closed = nil
+	}
+}
+
+// relaySettling reports whether a goroutine of the process is in a stopped relay's settle of the
+// frames it has unanswered (settleStoppedFrames), which writes nothing until it ends.
+func relaySettling() bool {
+	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
+		return strings.Contains(trace, relayMethodFrame("settleStoppedFrames"))
+	})
+}
+
+// relayInTermPoll reports whether a goroutine of the process is in a relay's term poll: the wait of
+// a run whose pull is past its bound for the bound to come back or the term's end to cancel it
+// (relayNATS), which writes nothing while it waits. It is the one waitUnlessDone call relayNATS
+// makes itself. A trace names each call on one line and the call's file on the next, so the
+// caller's line is two below the callee's; both are matched without the package, as
+// relayMethodFrame matches.
+func relayInTermPoll() bool {
+	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
+		lines := strings.Split(trace, "\n")
+		for i := 0; i+2 < len(lines); i++ {
+			if strings.Contains(lines[i], ".waitUnlessDone(") && strings.Contains(lines[i+2], relayMethodFrame("relayNATS")) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// relayMethodFrame is how a stack names a call of the relay set's method: by its receiver and
+// name, without the package, which a test binary names by its import path and the listener by
+// main.
+func relayMethodFrame(method string) string {
+	return "(*sessionRelays)." + method + "("
+}
+
 // A relay that loses its session while it holds many messages gives every one of them back: the
 // listener the session moves to is delivered all 200, each exactly once, each as a second
 // delivery, and in stream order, rather than waiting out bus.SessionConsumerAckWait (60 s) for
@@ -1930,16 +2432,16 @@ func TestSessionConsumerRelayLosingItsSessionReturnsEveryMessageItHoldsInStreamO
 	// messages into, and what the cancelled run's own pull request, left subscribed, used to
 	// take some of them away from.
 	ctx := testwait.Context(t)
-	pull, err := rig.consumers.Pull(ctx, sessionID)
+	pull, err := rig.consumers.Pull(ctx, sessionID, nil)
 	if err != nil {
 		t.Fatalf("pull the session's consumer as its next owner: %v", err)
 	}
 	defer pull.Stop()
-	// Losing the machine's durable binding cancels the run that holds the frames
+	// The machine's receive term ending cancels the run that holds the frames
 	// (sessionRelays.stopAll), as a session moving to another listener does through
 	// sessionRelays.apply; both end in the run's one deferred hand-over, which is what this row
 	// exercises.
-	rig.relays.setOwned(false)
+	rig.relays.setOwned(nil)
 
 	requireWholeRelayHandOver(t, rig, sessionID, held)
 	requireImmediateRelayNaks(t, delays, len(frames))
@@ -2013,12 +2515,12 @@ func TestAHandOverReturnsFramesSentAtTheSameInstantInStreamOrder(t *testing.T) {
 	fake.AwaitArmedAt(t, "the pull's receipt deadline", now.Add(relayReceiptWait))
 
 	ctx := testwait.Context(t)
-	pull, err := rig.consumers.Pull(ctx, sessionID)
+	pull, err := rig.consumers.Pull(ctx, sessionID, nil)
 	if err != nil {
 		t.Fatalf("pull the session's consumer as its next owner: %v", err)
 	}
 	defer pull.Stop()
-	rig.relays.setOwned(false)
+	rig.relays.setOwned(nil)
 	for i, want := range stored {
 		msg, err := pull.Next(ctx)
 		if err != nil {
@@ -2135,7 +2637,7 @@ func bindTestDurable(t *testing.T, rig *relayRig, name, subject string) {
 	if _, err := rig.harness.client.JS().AddConsumer(bus.Stream, &config); err != nil {
 		t.Fatalf("create the listener's durable: %v", err)
 	}
-	subscription, err := rig.harness.client.Subscribe(subject, jetStreamDeliveryHandler(rig.harness.config), natsgo.Bind(bus.Stream, name), natsgo.ManualAck())
+	subscription, err := rig.harness.client.Subscribe(subject, uncancelled(jetStreamDeliveryHandler(rig.harness.config)), natsgo.Bind(bus.Stream, name), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the listener's durable: %v", err)
 	}
@@ -2279,84 +2781,64 @@ func TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes(t *testing.T) {
 	}
 }
 
-// The main client and role lane fill the account's two connection slots. On the held
-// clock, the session-consumer step logs the failure, closes the main connection,
-// and calls the exit callback once with status 1 after ten waits.
-func TestAListenerThatCannotOpenItsSessionConsumersEndsItsStart(t *testing.T) {
+// Every session takes its messages from a session consumer this listener manages on a connection
+// of its own, so a listener that cannot open that connection waits for it by the start rule
+// (openStartConnection) and serves nothing meanwhile. The connection is refused here by the
+// account's connection limit, four: the test's two connections and the listener's main client
+// and lease connection (openDeliveryLease) take them all, and the session consumers' is the
+// fifth. The server refuses each of its dials, a refusal of the server's and not of the
+// listener's settings, so the listener stays up and not ready, /livez 204 and /healthz 503
+// "starting", and logs the failure at ERROR at each try, after a wait of 1 s and then 2 s
+// (nextRefusedWait). Once the test closes its two connections, a later try connects, the role
+// lane after it, and the listener is ready. It catches a start that exits 1 at the refusal.
+func TestAListenerWhoseAccountRefusesItsSessionConsumersConnectionWaitsForASlotThenServes(t *testing.T) {
 	t.Parallel()
 	serverConfig := `jetstream {}
 accounts {
   LISTENER: {
     jetstream: enabled
     users: [ { user: listener, password: listener } ]
-    limits: { max_connections: 2 }
+    limits: { max_connections: 4 }
   }
 }
 `
 	_, uri := testnats.StartConfig(t, serverConfig, []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
+	var held []*natsgo.Conn
+	for range 2 {
+		conn, err := natsgo.Connect(uri)
+		if err != nil {
+			t.Fatalf("hold a connection of the account: %v", err)
+		}
+		t.Cleanup(conn.Close)
+		held = append(held, conn)
+	}
 
-	start, clock := heldStart(t, "")
-	cfg := config.Service{MachineID: "session-consumers-refused", NATSURLs: []string{uri}, NATSReplicas: 1}
-	logs := &cmdtest.LockedBuffer{}
-	logger := logging.NewWithWriter("test", logs)
-	type outcome struct {
-		err          error
-		exitCodes    []int
-		closedAtExit bool
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "session-consumers-refused")
+	const (
+		while = "its account refused the session consumers' connection"
+		line  = "session consumer connection failed; retrying"
+	)
+	failures := func() []map[string]any {
+		return linesIn(listener.Output.String(), line, map[string]any{"level": "ERROR"})
 	}
-	returned := make(chan outcome, 1)
-	clock.goStart(func() {
-		client, err := connectListenerBus(cfg, nil, listenerTryInstance, start)
-		if err != nil {
-			returned <- outcome{err: fmt.Errorf("open the main client: %w", err)}
-			return
-		}
-		defer client.Close()
-		lane, err := startRoleLane(cfg, nil, func(*natsgo.Msg) {}, nil, metrics.New(), logger, start)
-		if err != nil {
-			returned <- outcome{err: fmt.Errorf("open the role lane: %w", err)}
-			return
-		}
-		defer lane.client.Close()
-		defer lane.stopWatch()
-		mainConn := client.Connection()
-		var got outcome
-		exit := func(code int) {
-			got.exitCodes = append(got.exitCodes, code)
-			got.closedAtExit = mainConn.IsClosed()
-		}
-		delivery, err := openSessionDelivery(cfg, bus.SessionConsumerInactiveThreshold, client, logger, nil, start, testnats.SeedOnly(""), exit)
-		if err == nil {
-			delivery.close()
-		}
-		got.err = err
-		returned <- got
-	})
-	got, waits := heldFinish(t, clock, returned, "the session-consumer start step", 10*time.Second)
-	err := got.err
-	if err == nil {
-		t.Fatal("the session-consumer start step succeeded, want an error at the account's connection limit")
-	}
-	wantWaits := slices.Repeat([]time.Duration{time.Second}, 10)
-	if !slices.Equal(waits, wantWaits) {
-		t.Fatalf("the session-consumer start step waited %v, want ten waits of 1s: %v", waits, err)
-	}
-	if !slices.Equal(got.exitCodes, []int{1}) {
-		t.Fatalf("the session-consumer start step called exit with %v, want exactly one call with 1", got.exitCodes)
-	}
-	if !got.closedAtExit {
-		t.Fatal("the session-consumer start step left the main client connection open at exit")
-	}
-	const message = "session consumer connection failed: every session is delivered through a consumer of its own"
-	for line := range strings.SplitSeq(logs.String(), "\n") {
-		var record map[string]any
-		if json.Unmarshal([]byte(line), &record) == nil &&
-			record["level"] == "ERROR" && record["msg"] == message && record["error"] == err.Error() {
-			return
+	for deadline := time.Now().Add(60 * time.Second); len(failures()) < 2; time.Sleep(200 * time.Millisecond) {
+		requireLiveAndStarting(t, listener, while)
+		if time.Now().After(deadline) {
+			t.Fatalf("the listener named the refused connection %d times at ERROR within 60 s, want it named at each try:\n%s",
+				len(failures()), listener.Output.String())
 		}
 	}
-	t.Fatalf("no ERROR record with message %q and error %q:\n%s", message, err.Error(), logs.String())
+	for index, wait := range []string{"1s", "2s"} {
+		if record := failures()[index]; record["retry_in"] != wait || !strings.Contains(fmt.Sprint(record["error"]), "maximum account active connections exceeded") {
+			t.Fatalf("failure %d = %v, want retry_in %s and the server's refusal", index+1, record, wait)
+		}
+	}
+	requireLiveAndStarting(t, listener, while)
+	for _, conn := range held {
+		conn.Close()
+	}
+	listener.waitHealthy(t)
 }
 
 // nakLadderAcker is the acker of a frame whose naks are read rather than sent: it records the
@@ -2555,7 +3037,7 @@ func TestARefusedFrameComesBackOnTheLadderRatherThanEverySecond(t *testing.T) {
 		t.Fatalf("the started relay set must carry production's first rung: nakDelay = %s, want relayNakDelay = %s", rig.relays.nakDelay, relayNakDelay)
 	}
 	rig.relays.nakDelay = firstDelay
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_nak_relay_ladder"
 	name, ok := bus.SessionConsumerName(sessionID)
 	if !ok {
