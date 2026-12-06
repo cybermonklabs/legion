@@ -142,7 +142,14 @@ func (s *Store) spend(ctx context.Context, call Spending, n int) (held bool, err
 // where the budget holds either. The caller holds s.refreshing.
 func (s *Store) list(ctx context.Context, call Spending, want func(o Overview, kept Item, held bool) bool) (held bool, err error) {
 	started := s.now()
-	if started.Before(s.retryListAt) {
+	retryAt := s.retryListAt
+	if call == SpendList && s.listBackoff == 5*time.Minute {
+		// A reload's entry time varies with scheduling and policy work. At
+		// the cap, let it retry within 30 seconds of due; value reads keep
+		// the full delay so they cannot add attempts between reload ticks.
+		retryAt = retryAt.Add(-30 * time.Second)
+	}
+	if started.Before(retryAt) {
 		return false, s.listErr
 	}
 	// Only a failed service call starts the backoff, never a Postgres count failure

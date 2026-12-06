@@ -155,3 +155,39 @@ func TestBudgetAndListLatencyDoNotSkipTheNextReloadTick(t *testing.T) {
 		})
 	}
 }
+
+func TestReloadJitterDoesNotSkipTheNextRetry(t *testing.T) {
+	clock := clocktest.New(time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC))
+	fake := &onepasswordtest.Fake{Now: clock.Now}
+	fake.Hold(onepassword.Item{ID: "a-key", Title: testPrefix + "a-key", Credential: "v", Cipher: owned()})
+	client := &listRefusals{Client: fake, clock: clock, delay: time.Second}
+	s := onepassword.New(client, testVault, delayedBudget{clock: clock, delay: 5 * time.Millisecond}, clock.Now)
+	ctx := context.Background()
+	list(t, s, secretstore.ReadOptions{})
+	client.calls, client.left = 0, 100
+	start := clock.Now().Add(5 * time.Minute)
+	offsets := []int{3, 1, 4, 1, 5, 9, 2, 6, 5, 3}
+	var calls []int
+	for tick, offset := range offsets {
+		at := start.Add(time.Duration(tick)*5*time.Minute + time.Duration(offset)*time.Millisecond)
+		clock.Set(at)
+		if _, err := s.List(ctx, testPrefix, secretstore.ReadOptions{}); err == nil {
+			t.Fatal("a refused List answered success")
+		}
+		calls = append(calls, client.calls)
+		if client.calls != tick+1 {
+			t.Errorf("tick %d made %d calls, want %d", tick+1, client.calls, tick+1)
+		}
+	}
+	// Only a reload may use the timing margin. An expired value read just
+	// before the next tick must keep the full five-minute backoff.
+	clock.Set(start.Add(time.Duration(len(offsets))*5*time.Minute - time.Second))
+	before := client.calls
+	if _, err := s.Read(ctx, onepassword.Source(testVault, "a-key"), secretstore.ReadOptions{}); err == nil {
+		t.Fatal("a backed-off value read answered success")
+	}
+	if client.calls != before {
+		t.Error("the value read bypassed the backoff")
+	}
+	t.Logf("offsets (ms)=%v; calls after each five-minute tick=%v; earlier value read added %d calls", offsets, calls, client.calls-before)
+}
