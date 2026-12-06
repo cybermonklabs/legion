@@ -229,7 +229,7 @@ func DecisionFacts(ctx context.Context, q Queryer, artifactID string, record Ind
 	var readingAsks []string
 	seen := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != decisionType && !pmdoc.TypeWaitsOnPerson(node.Type) {
+		if node.Type != decisionType && node.Type != askType {
 			return true
 		}
 		id := TypedBlockID(node)
@@ -254,13 +254,13 @@ func DecisionFacts(ctx context.Context, q Queryer, artifactID string, record Ind
 			readings = append(readings, heldReading{id: reading, holder: id, holderType: node.Type})
 			holds = true
 		}
-		if holds && pmdoc.TypeWaitsOnPerson(node.Type) {
+		if holds && node.Type == askType {
 			readingAsks = append(readingAsks, id)
 		}
 		return true
 	})
 	for _, pointer := range pointers {
-		if pointer.Kind != TupleShaped || (pointer.BlockType != decisionType && !pmdoc.TypeWaitsOnPerson(pointer.BlockType)) {
+		if pointer.Kind != TupleShaped || (pointer.BlockType != decisionType && pointer.BlockType != askType) {
 			continue
 		}
 		facts.shaped = append(facts.shaped, pointer)
@@ -280,7 +280,7 @@ func DecisionFacts(ctx context.Context, q Queryer, artifactID string, record Ind
 		facts.supertags[decision.id] = decisionType
 	}
 	for _, reading := range readings {
-		if pmdoc.TypeWaitsOnPerson(reading.holderType) {
+		if reading.holderType == askType {
 			ask, shows := shown[reading.holder]
 			if !shows || !ask.Answered {
 				continue

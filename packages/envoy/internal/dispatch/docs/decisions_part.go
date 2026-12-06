@@ -142,24 +142,13 @@ func withoutAddedShapedPointers(tree *pmdoc.Node, added map[string][]string, dec
 // kept for one release: decisions-step
 const shapedAttribute = "shaped"
 
-// shapedPointersOf is the pointers node's `shaped` attribute holds, in their order, as a parse
-// leaves them (a list of strings) or as a write sets them (a []string).
+// shapedPointersOf is the pointers node's `shaped` attribute holds, in their order, a list of its
+// own (pmdoc.AskView.Shaped).
 //
 // kept for one release: decisions-step
 func shapedPointersOf(node *pmdoc.Node) []string {
-	switch held := node.Attrs.Block[shapedAttribute].(type) {
-	case []string:
-		return slices.Clone(held)
-	case []any:
-		pointers := make([]string, 0, len(held))
-		for _, value := range held {
-			if pointer, isString := value.(string); isString {
-				pointers = append(pointers, pointer)
-			}
-		}
-		return pointers
-	}
-	return nil
+	held, _ := pmdoc.AskOf(node).Shaped()
+	return slices.Clone(held)
 }
 
 // withShapedPointers is a copy of node, an ask block, holding pointers as its `shaped` value, and
@@ -169,13 +158,11 @@ func shapedPointersOf(node *pmdoc.Node) []string {
 func withShapedPointers(node *pmdoc.Node, pointers []string) *pmdoc.Node {
 	shown := *node
 	shown.Attrs.Block = maps.Clone(node.Attrs.Block)
+	view := pmdoc.AskOf(&shown)
 	if len(pointers) == 0 {
-		delete(shown.Attrs.Block, shapedAttribute)
+		view.ClearShaped()
 	} else {
-		if shown.Attrs.Block == nil {
-			shown.Attrs.Block = pmdoc.BlockValues{}
-		}
-		shown.Attrs.Block[shapedAttribute] = pointers
+		view.SetShaped(pointers)
 	}
 	return &shown
 }

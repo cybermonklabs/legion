@@ -868,7 +868,7 @@ func blockWords(tree *pmdoc.Node, typ, blockID string) (string, *pmdoc.Node, boo
 // markdown carries none of its server attributes (decided_by, kept_by and kept_text_sum are
 // `markdown: false`), so they are the words a Keep sums.
 func ownWords(block *pmdoc.Node) (string, error) {
-	if pmdoc.TypeWaitsOnPerson(block.Type) {
+	if block.Type == askType {
 		content, _ := pmdoc.TypedContent(block)
 		return pmdoc.Render(&pmdoc.Node{Type: "doc", Children: content})
 	}

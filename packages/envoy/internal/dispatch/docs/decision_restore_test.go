@@ -934,7 +934,7 @@ func TestTheRestoreWritesAClosedIssuesSpec(t *testing.T) {
 }
 
 // A block that has no ask row and is no copy of an ask holds none of the eight server-owned
-// attributes (askServerAttributeNames) in any version the restore writes, whatever its live tree
+// attributes (pmdoc.ServerAttributes) in any version the restore writes, whatever its live tree
 // gives it (R10). No release's API makes such a block: alice's browser, connected to the document's
 // room while DOC-1 is open, writes it there, and the block opens no ask and copies none. In each
 // case the restore runs on a fleet of one build and writes a version of the document holding the

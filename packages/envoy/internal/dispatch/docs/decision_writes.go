@@ -281,10 +281,7 @@ func (r *issueRestore) writePresent(document string, live *pmdoc.Node, edits *pr
 					}
 				}
 				if len(given) > 0 {
-					if node.Attrs.Block == nil {
-						node.Attrs.Block = pmdoc.BlockValues{}
-					}
-					node.Attrs.Block[shapedAttribute] = append(held, given...)
+					pmdoc.AskOf(node).SetShaped(append(held, given...))
 					added[id] = given
 					changed = true
 				}
@@ -468,14 +465,17 @@ func withDecisionsPartBlocks(children, blocks []*pmdoc.Node, pointer func(*pmdoc
 // kept for one release: decisions-step
 func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBlock, nodes map[string]askNodeAnswer) (*pmdoc.Node, error) {
 	decided := model.NewAskEditPrevious(restore.row)
-	attrs := pmdoc.Attrs{BlockID: pmdoc.Some(restore.id), Block: pmdoc.BlockValues{"urgency": decided.Urgency, "multiple": decided.Multiple}}
+	attrs := pmdoc.Attrs{BlockID: pmdoc.Some(restore.id)}
+	values := pmdoc.AskOfValues(&attrs.Block)
+	values.SetUrgency(pmdoc.AskUrgency(decided.Urgency))
+	values.SetMultiple(decided.Multiple)
 	shaped, shape, err := r.restoredPointers(ctx, restore)
 	if err != nil {
 		return nil, err
 	}
 	restore.shape = shape
 	if len(shaped) > 0 {
-		attrs.Block[shapedAttribute] = shaped
+		values.SetShaped(shaped)
 	}
 	var readings []*pmdoc.Node
 	if restore.moved != nil {
@@ -708,12 +708,10 @@ func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock)
 		if err != nil {
 			return nil, err
 		}
-		delete(node.Attrs.Block, shapedAttribute)
+		view := pmdoc.AskOf(node)
+		view.ClearShaped()
 		if len(pointers) > 0 {
-			if node.Attrs.Block == nil {
-				node.Attrs.Block = pmdoc.BlockValues{}
-			}
-			node.Attrs.Block[shapedAttribute] = pointers
+			view.SetShaped(pointers)
 		}
 		// The spec held no block of it: every pointer it carries in is the pass's own.
 		restore.shape = restoredShape{added: pointers}
