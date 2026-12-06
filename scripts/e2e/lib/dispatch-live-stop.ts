@@ -1959,7 +1959,6 @@ async function claudeUnsupported(
   );
   try {
     if (comparison === "base-plugin") {
-      const native = host.rows().length;
       const events = host.events.length;
       const sent = await claudeSend(proof, host, CLAUDE_BASE_PLUGIN_PROMPT);
       const started = await until("the base-plugin plain Send's native turn-start", CLAUDE_MS, () =>
@@ -1982,19 +1981,28 @@ async function claudeUnsupported(
           .find(({ event }) => event.kind === "turn-complete" && event.turnId === turn)?.event;
         return event?.kind === "turn-complete" ? event : undefined;
       });
-      const rows = host.rows().slice(native);
-      const userAt = rows.findIndex(
-        (row) =>
-          row.type === "user" &&
-          row.sessionId === host.id &&
-          contentText(row.message?.content) === CLAUDE_BASE_PLUGIN_PROMPT
+      // The mod's events, not the transcript: interactive Claude Code writes its transcript
+      // rows after the turn ends, so a reply read from it at turn-complete can be missing.
+      const turnEvents = host.events.slice(events).map(({ event }) => event);
+      expect(
+        turnEvents.some(
+          (event) =>
+            event.kind === "append" &&
+            event.message.type === "user" &&
+            contentText(event.message.content) === CLAUDE_BASE_PLUGIN_PROMPT
+        ),
+        "The base-plugin session did not take the plain Send"
       );
-      expect(userAt >= 0, "The base-plugin session did not take the plain Send");
-      const assistant = rows
-        .slice(userAt + 1)
+      const answer = turnEvents
+        .slice(0, turnEvents.indexOf(completed))
         .reverse()
-        .find((row) => row.type === "assistant" && row.sessionId === host.id);
-      const reply = contentText(assistant?.message?.content);
+        .find(
+          (event) =>
+            event.kind === "append" &&
+            event.door === "response" &&
+            event.message.type === "assistant"
+        );
+      const reply = answer?.kind === "append" ? contentText(answer.message.content) : "";
       await sawNoStop(proof.page);
       recordClaude(host, "compatibility-pass", {
         comparison,

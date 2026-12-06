@@ -1323,7 +1323,7 @@ The assistant row must precede a normal completion of its own native turn.
 The live page must show the token in a visible assistant answer that is no longer running.
 The native PID, process start time and session ID must still match the launch.
 Compatibility and delayed-Stop checks use the same native-answer and page-token proof, except the two base-plugin checks.
-Those match the exact native user row of their plain Send and record its reply and stop reason, with no token.
+Those match their plain Send in the mod's events and record the turn's reply and stop reason from those events, with no token, because interactive Claude Code writes its transcript rows after the turn ends.
 Ordinary Sends do not create stored Dispatch replies.
 Only slash-command reply assertions wait for those records.
 
