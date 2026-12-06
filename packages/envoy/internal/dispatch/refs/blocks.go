@@ -258,11 +258,11 @@ type VersionBlocks struct {
 	Located    []text.Located
 	Pointers   []Pointer
 	Origins    text.Origins
-	Typed      TypedFacts
-	Beside     graphstore.Uncaused
 	// DeferredLinkStamp dates new links' feed position to the settlement event, not the
 	// version event or a document mention they inherit their time from.
 	DeferredLinkStamp bool
+	Typed             TypedFacts
+	Beside            graphstore.Uncaused
 }
 
 // BlockIndexing is one version's block index, planned against what the index holds
@@ -554,7 +554,8 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, version VersionBlocks, 
 			nodeless = append(nodeless, nodelessBlock{id: block.ID, typ: block.Type, joined: previous.joined, fits: fits[position]})
 		}
 		blockTextSum(&sum, body)
-		if kept && previous.sum == string(sum[:]) {
+		same := kept && previous.sum == string(sum[:])
+		if same {
 			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, node: namedNode(refKey, block.ID, fits[position])}
 			continue
 		}

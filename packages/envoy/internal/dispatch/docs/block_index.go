@@ -52,7 +52,7 @@ const BlockIndexLease = "block-index"
 // BlockIndexOwedChannel wakes the reconciliation when an issue create leaves its spec owed.
 const BlockIndexOwedChannel = "dispatch_block_index_owed"
 
-// ReferencesIndexedEvent reports that a deferred version's references have been indexed.
+// ReferencesIndexedEvent reports that a created spec's index debt has been settled.
 const ReferencesIndexedEvent = "artifact.references_indexed"
 
 // BlockIndexCursors is where a tick's keyset reads start, as the tick before it left them
@@ -1099,8 +1099,10 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // A document the server cannot read (ErrDocumentUnloadable, ErrDocOutsideSchema) or that has no
 // stored state has no block to show, so its latest version's markdown is indexed with no blocks.
 //
-// New mentions take the settlement event's source_seq, while the graph retains the version's
-// event as its cause. A re-index alone leaves the stamps as before and appends no event.
+// Settling a created spec's first index stamps its mentions with the settlement event, even
+// where an older build indexed them first. Other passes append no event and fill only missing
+// stamps from the event that recorded the version. Graph facts always retain that event as
+// their cause.
 //
 // The transaction reads, extracts and plans the whole index before its first write (queueWrites),
 // so it holds a transaction id only for the index's statements and the commit. Its re-read of the
@@ -1169,15 +1171,12 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	var markedAt *time.Time
 	var createOwedAt *time.Time
 	var alreadyIndexed bool
-	var newVersion bool
 	err = tx.QueryRow(queued, `
 		select v.number, v.markdown, v.created_at,
 		       b.version is null or `+refs.OwedMarkListed("b", "$2::integer")+`,
 		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id),
 		       case when v.number = 1 and b.store_owed_rule <= $2 then b.create_owed_at end,
-		       b.store_version is not null,
-		       b.version is null and (v.number <> 1 or b.create_owed_at is null) and not exists (
-		           select from document_indexed_versions i where i.artifact_id = b.artifact_id and i.version = v.number)
+		       b.store_version is not null
 		from document_block_versions b
 		join lateral (
 			select number, markdown, created_at from artifact_versions
@@ -1185,7 +1184,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			order by number desc limit 1
 		) v on true
 		where b.artifact_id = $1
-	`, document.id, s.markingRule).Scan(&version, &stored, &versionAt, &owed, &markedAt, &createOwedAt, &alreadyIndexed, &newVersion)
+	`, document.id, s.markingRule).Scan(&version, &stored, &versionAt, &owed, &markedAt, &createOwedAt, &alreadyIndexed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
@@ -1218,8 +1217,10 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if err != nil {
 		return false, false, err
 	}
+	// Only an unpaid create index announces newly indexed references. Other deferred versions
+	// and re-indexes keep the event that recorded their version for their stamps.
 	// A conversation's artifact has no project and no version event stream.
-	reportSettlement := owner.Project != "" && (newVersion || createOwedAt != nil)
+	reportSettlement := owner.Project != "" && createOwedAt != nil
 	changes, stated, err := s.indexRenderedVersion(queued, tx, document.id, version, versionAt, markdown, blocks, renderedTree{}, nil, reportSettlement)
 	if err != nil {
 		return false, false, err
@@ -1229,9 +1230,10 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		if owner.IssueKey == nil || eventID == graphstore.NoEvent {
 			return false, false, fmt.Errorf("created spec %s has no issue.created event", document.id)
 		}
-		if alreadyIndexed {
-			// A lower-rule pass can install the same edges without reporting them. They
-			// still belong in the first settlement's change set.
+		if alreadyIndexed || refs.HoldsTypedBlocks(blocks) {
+			// The create's typed pass may already hold ties, as a lower-rule pass can
+			// already hold the whole index. issue.created named neither set of targets,
+			// so the first settlement still reports them.
 			prior, err := createdSpecIndexedTargets(queued, tx, document.id)
 			if err != nil {
 				return false, false, err
@@ -1285,8 +1287,9 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	return true, false, nil
 }
 
-// createdSpecIndexedTargets recovers the first change set if an older build indexed the
-// create's version before us. The index's writes are still queued, so this reads its work.
+// createdSpecIndexedTargets reads the targets already held before this settlement: the
+// create's typed ties, or the full index a lower-rule pass installed first. Its own index
+// writes are still queued, so this reads only the earlier committed work.
 func createdSpecIndexedTargets(ctx context.Context, tx pgx.Tx, artifactID string) (model.ReferenceChanges, error) {
 	rows, err := tx.Query(ctx, `
 		select to_kind, to_id from refs where from_kind = 'artifact' and from_id = $1
@@ -1314,7 +1317,8 @@ func createdSpecIndexedTargets(ctx context.Context, tx pgx.Tx, artifactID string
 //
 // It is read before the index pass rather than after it, because what that pass states in the
 // node and tuple store carries this event as its cause and no tuple may be updated once it is
-// appended. A re-index uses it for the row stamps too; a new index uses its settlement event.
+// appended. It also supplies missing row stamps unless the pass settles a created spec's debt.
+// That settlement stamps its mentions with its own event instead.
 func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int) (int64, error) {
 	var eventID int64
 	err := tx.QueryRow(ctx, `

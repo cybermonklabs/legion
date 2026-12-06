@@ -457,8 +457,8 @@ async function writeCopy(shape: CopyShape): Promise<WrittenCopy> {
     name: "plan.md",
   });
   const roles = [issue.primary_artifact_id ?? "", verification.artifact.id, plan.artifact.id];
-  // Each role document is far under the 2,000 blocks a write indexes in its own request
-  // (`deferBlockIndexBlocks`, `docs/reference_excerpts.go`), so its blocks are read here at once.
+  // The blocks endpoint reads each live document, so these counts do not wait for the new
+  // spec's deferred block index.
   const roleBlocks = (await Promise.all(roles.map((id) => getArtifactBlocks(id)))).reduce(
     (sum, blocks) => sum + blocks.length,
     0

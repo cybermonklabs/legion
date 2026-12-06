@@ -178,12 +178,14 @@ func (b *Broker) QueueAppend(batch *store.WriteBatch, e model.Event, appended fu
 }
 
 // QueueAppendForNewIssue appends to an issue inserted in this transaction. Its project is
-// already known, and no other transaction can write the issue before this one commits.
-func (b *Broker) QueueAppendForNewIssue(batch *store.WriteBatch, e model.Event, project string, appended func(model.Event)) error {
+// already known, and no other transaction can write the issue before this one commits, so the
+// append takes no owner lock: the create's issue.created and the ask.opened of each ask its spec
+// opens. logins is QueueAppendWithLogins', nil for an event whose payload names none.
+func (b *Broker) QueueAppendForNewIssue(batch *store.WriteBatch, e model.Event, project string, logins *Logins, appended func(model.Event)) error {
 	if e.IssueKey == nil {
 		return fmt.Errorf("event on a new issue requires an issue owner")
 	}
-	return b.queueAppend(batch, e, nil, project, appended)
+	return b.queueAppend(batch, e, logins, project, appended)
 }
 
 // QueueAppendWithLogins is QueueAppend for an event whose payload names thread_logins: the insert

@@ -102,8 +102,8 @@ const envoyDir = fileURLToPath(new URL("../../envoy", import.meta.url));
 const buildB = binaryB === undefined ? undefined : dirname(binaryB);
 
 // Without a B binary Dispatch B runs this tree's server, so a page of another build served beside
-// it is a page this file has no numbers for: `pageWritable` reads B's schema manifest only from
-// the build beside `DISPATCH_E2E_BINARY_B`, and would hold B's page to this tree's.
+// it is a page this file has no numbers for: `pageWritable` reads B's page only from the build
+// beside `DISPATCH_E2E_BINARY_B`, and would hold it to this tree's.
 if (binaryB === undefined && webDistOf("b") !== webDistOf("a")) {
   throw new Error(
     `DISPATCH_E2E_WEB_DIST_B names ${webDistOf("b")}, a web dist other than this tree's ` +
@@ -244,7 +244,7 @@ async function liveSocketsProxied(): Promise<ProxiedSocket[]> {
 /** Why no tab of B can be retired while A serves with the B this run was given, read from the two
  *  web dists' bytes, or undefined where one can: B's dist must differ from A's, and B's page must
  *  name its build on its live socket (`LIVE_SOCKET_WEB_BUILD_PARAM`), which Dispatch retires a page
- *  by and an older page never sends. */
+ *  by and an older page, as the first-rollout build's is, never sends. */
 function noRetiredTabOfB(): string | undefined {
   const distA = webDistOf("a");
   const dist = webDistOf("b");

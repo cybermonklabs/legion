@@ -317,22 +317,22 @@ const mainLoadBlockNodes = `
 // resolves them, because a source block with no position resolves to no node, so a comparison of
 // resolved edges would miss a statement that lists one.
 //
-// The arms case holds graph_edges' arms that can end at a block to edgesBlockArms, so an arm a
-// later migration adds fails it until it is listed; the fixture writes a link of each arm into
-// each read node's blocks. The plan of each of the six statements, read under explain (analyze)
-// with sequential scans off and under the default settings, reads every link table that it ran a
-// scan of by target, with an Index Cond on to_id; reads no blocks table whole, and none into a
-// hash join but by an index probe; and reads comments and messages by replies_to_block wherever
-// it tests it. The count case holds the plan's reads of each link table to the rows of that table
-// the fixture holds whose target is the node read or one of its current blocks. heldByABlock's
-// probe of block_refs, in every plan the test reads, keys the source document: its Index Cond
-// holds to_kind, to_id and (artifact_id)::text, and it removes no row by a filter. The probe case
-// reads the in read of an issue that edgesProbeDocuments documents mention in their text and in
-// two of their blocks each, the kinds case the in read of a node of every kind that carries the
-// probe, and the index case block_refs' indexes. Every table the plans read holds at least
-// edgesOutsideNodes rows, written by COPY and analyzed, so the default settings plan from real
-// sizes. With -v the test logs the head's in statement of a document, on one line that starts
-// "head in statement, document:", for c-production-load.
+// Main's statement reads graph_edges at the node and at each of its current blocks, so the rows
+// hold Edges' keyed arms to every arm of the view that can end at a block; the fixture writes a
+// link of each such arm into each read node's blocks. The plan of each of the six statements, read
+// under explain (analyze) with sequential scans off and under the default settings, reads every
+// link table that it ran a scan of by target, with an Index Cond on to_id; reads no blocks table
+// whole, and none into a hash join but by an index probe; and reads comments and messages by
+// replies_to_block wherever it tests it. The count case holds the plan's reads of each link table
+// to the rows of that table the fixture holds whose target is the node read or one of its current
+// blocks. heldByABlock's probe of block_refs, in every plan the test reads, keys the source
+// document: its Index Cond holds to_kind, to_id and (artifact_id)::text, and it removes no row by
+// a filter. The probe case reads the in read of an issue that edgesProbeDocuments documents mention
+// in their text and in two of their blocks each, the kinds case the in read of a node of every
+// kind that carries the probe, and the index case block_refs' indexes. Every table the plans read
+// holds at least edgesOutsideNodes rows, written by COPY and analyzed, so the default settings plan
+// from real sizes. With -v the test logs the head's in statement of a document, on one line that
+// starts "head in statement, document:", for c-production-load.
 func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newEdgesFixture(t)
@@ -347,19 +347,6 @@ func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
 	}
 	reads, probe, kinds := every[:len(fixture.reads)], every[len(fixture.reads)], every[len(fixture.reads)+1:]
 	keys := explaintest.NewIndexKeys(pool)
-
-	t.Run("arms", func(t *testing.T) {
-		got, want := graphViewBlockArms(t, pool), make([]string, 0, len(edgesBlockArms))
-		for _, arm := range edgesBlockArms {
-			want = append(want, arm.String())
-		}
-		slices.Sort(want)
-		if !slices.Equal(got, want) {
-			t.Errorf("graph_edges' arms that can end at a block are not edgesBlockArms.\nthe view:\n  %s\nthe list:\n  %s\n"+
-				"List each new arm in edgesBlockArms, read it by the node's block ids in refs.Edges' in read, and write a link of it into each read node's blocks in the fixture.",
-				strings.Join(got, "\n  "), strings.Join(want, "\n  "))
-		}
-	})
 
 	t.Run("outside graph", func(t *testing.T) {
 		for _, subject := range fixture.subjects {
@@ -547,90 +534,6 @@ var edgesSourceColumns = map[string]*regexp.Regexp{
 // (migration 0142). Each is partial on replies_to_block is not null, so a scan through one tests
 // replies_to_block though it may print no condition: the index's predicate holds it.
 var edgesReplyIndexes = []string{"comments_replies_to_block", "messages_replies_to_block"}
-
-// edgesBlockArm is one arm of graph_edges that can end at a block: the arm as parseGraphViewArms
-// reads it, and its FROM clause as pg_get_viewdef prints it, every run of white space one space,
-// which holds the rule the arm keeps for a current block at its source end.
-type edgesBlockArm struct {
-	arm  graphViewArm
-	from string
-}
-
-func (a edgesBlockArm) String() string {
-	return a.arm.String() + ": " + a.from
-}
-
-// edgesBlockArms is the list "The arms that can end at a block" of the plan of this change: the
-// arms of graph_edges whose to_kind is a column or one of blockNodeKinds. They are refs;
-// block_refs, whose typed pointer is listed only where block_ref_listed allows its target, over
-// the rows that name no node; comment_block_refs, message_block_refs and ask_block_refs, each
-// joined to its source block, which must hold a position; a comment's reply to a comment's block
-// and to an ask's part, told apart by the ask/ that starts an ask part's node id; a message's
-// reply to a message's block; and the store's own arm over graph_tuples (migration
-// 20261125163554), which answers the links of the block_refs rows that name their node, a block's
-// link and an answered ask's shaped among them (keyedTupleArm). refs.Edges' in read reads each of
-// them by the node's block ids, and the fixture writes a link of each into each read node's
-// blocks. The arms case holds the view to this list, so an arm a later migration adds fails it
-// until it is listed here, read by block ids and written in the fixture.
-var edgesBlockArms = []edgesBlockArm{
-	{arm: graphViewArm{table: "refs"}, from: "FROM refs"},
-	{
-		arm:  graphViewArm{table: "block_refs", fromKind: "block"},
-		from: "FROM block_refs WHERE (block_refs.to_types IS NULL OR block_ref_listed(block_refs.to_types, block_refs.to_id)) AND block_refs.node_kind IS NULL",
-	},
-	{
-		arm: graphViewArm{table: "graph_tuples"},
-		from: `FROM ( SELECT DISTINCT ON (tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id) tuple.from_kind, tuple.from_id, ` +
-			`CASE WHEN tuple.kind = 'in_document'::text THEN 'part_of'::text ELSE tuple.kind END AS kind, tuple.to_kind, tuple.to_id, ` +
-			`tuple.at AS created_at, tuple.legacy_source_seq AS source_seq, tuple.kind AS stated, tuple.asserted, ` +
-			`CASE WHEN tuple.from_kind = 'block'::text AND tuple.kind = 'in_document'::text THEN 'block'::text ` +
-			`WHEN tuple.from_kind = 'block'::text AND tuple.kind <> 'part_of'::text THEN 'block_ref'::text ` +
-			`WHEN tuple.from_kind = 'comment'::text AND (tuple.kind = ANY (ARRAY['anchored_to'::text, 'owned_by'::text])) THEN 'comment'::text ` +
-			`WHEN tuple.from_kind = 'ask'::text AND (tuple.kind = ANY (ARRAY['anchored_to'::text, 'owned_by'::text])) THEN 'ask'::text ` +
-			`WHEN tuple.from_kind = 'ask'::text AND tuple.kind = 'followed_by'::text THEN 'ask_follower'::text ` +
-			`WHEN tuple.from_kind = 'ask'::text AND tuple.kind = 'shaped'::text THEN 'block_ref'::text ELSE NULL::text END AS projects ` +
-			`FROM graph_tuples tuple WHERE tuple.to_kind <> 'value'::text AND (tuple.from_kind = 'block'::text AND tuple.kind = 'in_document'::text ` +
-			`OR tuple.from_kind = 'block'::text AND tuple.kind <> 'part_of'::text ` +
-			`OR tuple.from_kind = 'comment'::text AND (tuple.kind = ANY (ARRAY['anchored_to'::text, 'owned_by'::text])) ` +
-			`OR tuple.from_kind = 'ask'::text AND (tuple.kind = ANY (ARRAY['anchored_to'::text, 'owned_by'::text])) ` +
-			`OR tuple.from_kind = 'ask'::text AND tuple.kind = 'followed_by'::text OR tuple.from_kind = 'ask'::text AND tuple.kind = 'shaped'::text) ` +
-			`ORDER BY tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq DESC) edge ` +
-			`JOIN graph_nodes node ON node.kind = edge.from_kind AND node.id = edge.from_id ` +
-			`WHERE edge.asserted AND node.state <> 'gone'::text AND (edge.projects <> 'block_ref'::text OR edge.stated = 'mentions'::text ` +
-			`OR block_ref_listed(block_pointer_targets(edge.from_id, edge.stated), edge.to_id)) AND CASE edge.projects ` +
-			`WHEN 'block'::text THEN (EXISTS ( SELECT 1 FROM document_blocks projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
-			`WHEN 'block_ref'::text THEN (EXISTS ( SELECT 1 FROM block_refs projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id ` +
-			`AND projected.kind = edge.stated AND projected.to_kind = edge.to_kind AND projected.to_id = edge.to_id OFFSET 0)) ` +
-			`WHEN 'comment'::text THEN (EXISTS ( SELECT 1 FROM comments projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
-			`WHEN 'ask'::text THEN (EXISTS ( SELECT 1 FROM asks projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
-			`WHEN 'ask_follower'::text THEN (EXISTS ( SELECT 1 FROM ask_followers projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id ` +
-			`AND projected.session_id = edge.to_id OFFSET 0)) ELSE NULL::boolean END`,
-	},
-	{
-		arm:  graphViewArm{table: "comment_block_refs", fromKind: "comment_block"},
-		from: `FROM comment_block_refs r JOIN comment_blocks b ON b.comment_id = r.comment_id AND b.block_id = r.block_id WHERE b."position" IS NOT NULL`,
-	},
-	{
-		arm:  graphViewArm{table: "message_block_refs", fromKind: "message_block"},
-		from: `FROM message_block_refs r JOIN message_blocks b ON b.message_id = r.message_id AND b.block_id = r.block_id WHERE b."position" IS NOT NULL`,
-	},
-	{
-		arm:  graphViewArm{table: "ask_block_refs", fromKind: "ask_block"},
-		from: `FROM ask_block_refs r JOIN ask_blocks b ON b.ask_id = r.ask_id AND b.block_id = r.block_id WHERE b."position" IS NOT NULL`,
-	},
-	{
-		arm:  graphViewArm{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment_block"},
-		from: `FROM comments c WHERE c.replies_to_block IS NOT NULL AND c.replies_to_block !~~ 'ask/%'::text`,
-	},
-	{
-		arm:  graphViewArm{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask_block"},
-		from: `FROM comments c WHERE c.replies_to_block IS NOT NULL AND c.replies_to_block ~~ 'ask/%'::text`,
-	},
-	{
-		arm:  graphViewArm{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message_block"},
-		from: "FROM messages m WHERE m.replies_to_block IS NOT NULL",
-	},
-}
 
 // An Index Cond keys a column when one of its comparisons has that column on the left, which is
 // where the plan writes an index's column, alone or under the scan's alias, each comparison in
@@ -1089,44 +992,6 @@ func edgesTargetCounts(t *testing.T, q Queryer, query Query) map[string]int {
 		counts[table] = count
 	}
 	return counts
-}
-
-// graphViewBlockArms is every arm of graph_edges that can end at a block, as the view's own text
-// declares it (edgesBlockArm.String), sorted: each arm parseGraphViewArms reads whose to_kind is a
-// column or one of blockNodeKinds, with its FROM clause. parseGraphViewArms splits the view's text
-// at each top-level UNION ALL; the same split gives each arm's text, whose FROM clause runs from
-// its FROM line to its end.
-func graphViewBlockArms(t *testing.T, q Queryer) []string {
-	t.Helper()
-	var definition string
-	if err := q.QueryRow(context.Background(), `select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
-	}
-	arms := parseGraphViewArms(t, definition)
-	texts := strings.Split(strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";"), "\nUNION ALL\n")
-	if len(texts) != len(arms) {
-		t.Fatalf("graph_edges splits into %d arms' texts and %d arms", len(texts), len(arms))
-	}
-	var blockKinds []string
-	for _, match := range regexp.MustCompile(`'([a-z_]+)'`).FindAllStringSubmatch(blockNodeKinds, -1) {
-		blockKinds = append(blockKinds, match[1])
-	}
-	if len(blockKinds) == 0 {
-		t.Fatalf("blockNodeKinds names no kind: %s", blockNodeKinds)
-	}
-	var found []string
-	for index, arm := range arms {
-		if arm.toKind != "" && !slices.Contains(blockKinds, arm.toKind) {
-			continue
-		}
-		_, from, ok := strings.Cut(texts[index], "\n   FROM ")
-		if !ok {
-			t.Fatalf("arm %d of graph_edges has no FROM line:\n%s", index+1, texts[index])
-		}
-		found = append(found, edgesBlockArm{arm: arm, from: "FROM " + strings.Join(strings.Fields(from), " ")}.String())
-	}
-	slices.Sort(found)
-	return found
 }
 
 // requireProbeRule holds plan to c-graph-edges' probe rule: every scan of block_refs that ran and

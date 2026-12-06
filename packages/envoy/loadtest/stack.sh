@@ -430,6 +430,17 @@ wait_for() {
   done
 }
 
+# pid_alive PID: true while PID names a process that has not exited. spawn's setsid -f leaves each
+# stack process a child of the PID namespace's init, and an init that reaps nothing (a container
+# whose first process is a script, as a build Job's is) leaves it a zombie, whose /proc entry stays
+# until something reaps it. A zombie has exited and holds no socket, so it counts as gone.
+pid_alive() {
+  local stat
+  { read -r stat <"/proc/$1/stat"; } 2>/dev/null || return 1
+  stat=${stat##*) }
+  [ "${stat%% *}" != Z ]
+}
+
 stop_one() {
   local name=$1 pid
   if ! pid=$(pid_of "$name"); then
@@ -442,13 +453,15 @@ stop_one() {
   [ "$name" = postgres ] && sig=INT
   kill -s "$sig" "$pid" 2>/dev/null || true
   local deadline=$((SECONDS + 60))
-  while [ -d "/proc/$pid" ] && ((SECONDS < deadline)); do
+  while pid_alive "$pid" && ((SECONDS < deadline)); do
     sleep 0.2
   done
-  if [ -d "/proc/$pid" ]; then
+  if pid_alive "$pid"; then
     note "$name (pid $pid) still running after 60 s; sending SIGKILL"
     kill -s KILL "$pid" 2>/dev/null || true
-    while [ -d "/proc/$pid" ]; do sleep 0.2; done
+    deadline=$((SECONDS + 10))
+    while pid_alive "$pid" && ((SECONDS < deadline)); do sleep 0.2; done
+    pid_alive "$pid" && die "$name (pid $pid) still running 10 s after SIGKILL"
   fi
   note "stopped $name (pid $pid)"
   rm -f -- "$(pidfile "$name")"
@@ -625,24 +638,30 @@ start_envoy_proxy() {
 # start_dispatch LOG [BINARY [DB [SECONDS]]]: BINARY (default $BIN/envoy-dispatch) on database DB
 # (default dispatch), through the latency proxy unless LOADTEST_PG_DIRECT=1, and with ENVOY_URL
 # through envoy_proxy when LOADTEST_ENVOY_RTT is set; waits up to SECONDS (default 120) for
-# /healthz to report ok and NATS.
+# /healthz to report ok and NATS. Preserve an absolute LOADTEST_DISPATCH_ENV path, and prefix a
+# relative one with this shell's directory so loadgen's restart-dispatch can read it from the root.
 start_dispatch() {
   local log=$1 binary=${2:-$BIN/envoy-dispatch} db=${3:-dispatch} healthz_seconds=${4:-120}
   [ -x "$binary" ] || die "no Dispatch binary at $binary; run stack.sh setup first"
   running dispatch && die "Dispatch is already running (pid $(pid_of dispatch)); stack.sh stop dispatch first"
-  local direct=false rtt=${LOADTEST_ENVOY_RTT:-}
+  local direct=false rtt=${LOADTEST_ENVOY_RTT:-} env_file=${LOADTEST_DISPATCH_ENV:-}
   [ "${LOADTEST_PG_DIRECT:-}" = 1 ] && direct=true
+  case $env_file in
+    '' | /*) ;;
+    *) env_file=$(pwd -P)/$env_file ;;
+  esac
   stop_one envoy_proxy
   [ -z "$rtt" ] || start_envoy_proxy "$rtt"
-  launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz_seconds"
+  launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz_seconds" "$env_file"
 }
 
-# launch_dispatch LOG PG_DIRECT ENVOY_RTT BINARY DB SECONDS [--append]: start BINARY on database DB
-# with the given Postgres path and listener path, record them, its log and its pid in stack.json
-# (restart-dispatch starts it again from that record), and wait up to SECONDS for /healthz.
+# launch_dispatch LOG PG_DIRECT ENVOY_RTT BINARY DB SECONDS ENV_FILE [--append]: start BINARY on
+# database DB with the given Postgres path and listener path and the lines of ENV_FILE (none when it
+# is ""), record them, its log and its pid in stack.json (restart-dispatch starts it again from that
+# record), and wait up to SECONDS for /healthz.
 launch_dispatch() {
-  local log=$1 direct=$2 rtt=$3 binary=$4 db=$5 healthz_seconds=$6 append=()
-  [ "${7:-}" = --append ] && append=(--append)
+  local log=$1 direct=$2 rtt=$3 binary=$4 db=$5 healthz_seconds=$6 env_file=$7 append=()
+  [ "${8:-}" = --append ] && append=(--append)
   local procs
   procs=$(gomaxprocs) || exit 1
   check_port dispatch dispatch
@@ -688,23 +707,25 @@ launch_dispatch() {
     "ENVOY_URL=http://127.0.0.1:$envoy_port"
     "ENVOY_TOKEN=$(jq -r .listener_token "$STACK")"
     "ENVOY_ACCOUNT_TOKEN_FILE=$ISSUER_TOKEN_FILE")
-  # LOADTEST_DISPATCH_ENV names a file of NAME=value lines appended to that environment, which is
-  # how the spec-loop stack points Dispatch at `loadgen stub-embed` (DISPATCH_EMBEDDER=azure, the
-  # DISPATCH_AZURE_* settings and SSL_CERT_FILE for the stub's own certificate). It is a file
-  # rather than a variable so a key never reaches another process's argv or environment listing.
-  if [ -n "${LOADTEST_DISPATCH_ENV:-}" ]; then
-    [ -r "$LOADTEST_DISPATCH_ENV" ] || die "LOADTEST_DISPATCH_ENV=$LOADTEST_DISPATCH_ENV is not readable"
+  # ENV_FILE, the file LOADTEST_DISPATCH_ENV names, holds NAME=value lines appended to that
+  # environment, which is how the spec-loop stack points Dispatch at `loadgen stub-embed`
+  # (DISPATCH_EMBEDDER=azure, the DISPATCH_AZURE_* settings and SSL_CERT_FILE for the stub's own
+  # certificate). It is a file rather than a variable so a key never reaches another process's argv
+  # or environment listing. stack.json records its path (dispatch_env_file), never its lines, so
+  # restart-dispatch, which loadgen runs under `env -i`, reads the same file again.
+  if [ -n "$env_file" ]; then
+    [ -r "$env_file" ] || die "LOADTEST_DISPATCH_ENV=$env_file is not readable"
     local line
     while IFS= read -r line; do
       case $line in '' | '#'*) continue ;; esac
-      [ "${line%%=*}" != "$line" ] || die "LOADTEST_DISPATCH_ENV=$LOADTEST_DISPATCH_ENV holds a line that is not NAME=value: $line"
+      [ "${line%%=*}" != "$line" ] || die "LOADTEST_DISPATCH_ENV=$env_file holds a line that is not NAME=value: $line"
       dispatch_env+=("$line")
-    done <"$LOADTEST_DISPATCH_ENV"
+    done <"$env_file"
   fi
   spawn "${append[@]}" dispatch "$log" dispatch_env "$binary"
   set_pid dispatch "$(pid_of dispatch)"
-  stack_set '.pg_direct = $d | .envoy_rtt = $r | .dispatch_log = $l | .dispatch_binary = $b | .dispatch_db = $db | .dispatch_healthz_seconds = $s' \
-    --argjson d "$direct" --arg r "$rtt" --arg l "$log" --arg b "$binary" --arg db "$db" --argjson s "$healthz_seconds"
+  stack_set '.pg_direct = $d | .envoy_rtt = $r | .dispatch_log = $l | .dispatch_binary = $b | .dispatch_db = $db | .dispatch_healthz_seconds = $s | .dispatch_env_file = $e' \
+    --argjson d "$direct" --arg r "$rtt" --arg l "$log" --arg b "$binary" --arg db "$db" --argjson s "$healthz_seconds" --arg e "$env_file"
   wait_for "Dispatch /healthz to report ok and NATS" "$healthz_seconds" dispatch "$log" dispatch_healthy
   note "dispatch pid $(pid_of dispatch) ($binary, database $db, GOMAXPROCS $procs) on 127.0.0.1:$(port dispatch), pprof $(port pprof), postgres via port $pg_port, listener via port $envoy_port; log $log"
 }
@@ -1113,12 +1134,13 @@ cmd_reset() {
 }
 
 # cmd_restart_dispatch stops the running Dispatch by its pid and starts it again the way the last
-# reset (or seed) started it: the binary, the database, the Postgres path, the listener path and
-# the log that stack.json recorded, the log appended. The listener's latency proxy, when there is
-# one, keeps running.
+# reset (or seed) started it: the binary, the database, the Postgres path, the listener path, the
+# env file and the log that stack.json recorded, the log appended. A stack.json from before
+# dispatch_env_file records no env file, and Dispatch starts again without one. The listener's
+# latency proxy, when there is one, keeps running.
 cmd_restart_dispatch() {
   need_stack
-  local old log direct rtt binary db healthz started=$SECONDS
+  local old log direct rtt binary db healthz env_file started=$SECONDS
   old=$(pid_of dispatch) || die "Dispatch is not running; stack.sh reset starts it"
   log=$(jq -r '.dispatch_log // empty' "$STACK")
   [ -n "$log" ] || die "$STACK records no dispatch_log; stack.sh reset starts Dispatch with one"
@@ -1127,9 +1149,10 @@ cmd_restart_dispatch() {
   binary=$(jq -r --arg d "$BIN/envoy-dispatch" '.dispatch_binary // $d' "$STACK")
   db=$(jq -r '.dispatch_db // "dispatch"' "$STACK")
   healthz=$(jq -r '.dispatch_healthz_seconds // 120' "$STACK")
+  env_file=$(jq -r '.dispatch_env_file // ""' "$STACK")
   stop_one dispatch
   printf '\nstack.sh: restart-dispatch: pid %s stopped at %s; starting again\n\n' "$old" "$(date -u +%FT%T.%3NZ)" >>"$log"
-  launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz" --append
+  launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz" "$env_file" --append
   note "restart-dispatch: pid $old -> $(pid_of dispatch) in $((SECONDS - started)) s"
 }
 

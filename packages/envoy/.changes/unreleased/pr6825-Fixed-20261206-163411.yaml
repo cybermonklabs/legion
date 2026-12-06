@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  `stack.sh restart-dispatch` starts Dispatch again with the lines of the `LOADTEST_DISPATCH_ENV`
+  file that the last reset or seed started it with. `stack.sh` records that file's absolute path
+  in `stack.json` as `dispatch_env_file`, never its lines, and the restart reads the file again
+  from that path. Before, a restart that `loadgen run -restart-at` made ran under `env -i` and
+  started Dispatch without those lines. A `stack.json` written before this change records no path,
+  and a restart on it starts Dispatch without an env file, as before. `stack.sh` also counts a
+  stack process that has exited but that nothing reaped (a zombie, where the container's first
+  process reaps no orphan, as a build Job's does) as stopped, as the step sampler already does,
+  and gives up 10 s after its SIGKILL. Before, a stop or reset there waited for ever.
+time: 2026-12-06T16:34:11Z
+custom:
+    Issue: pr6825

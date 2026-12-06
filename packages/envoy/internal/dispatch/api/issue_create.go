@@ -498,16 +498,34 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		PendingParent: parentKey,
 		Project:       input.Project,
 	})
+	// Record the spec's create debt before opening its asks or inserting version 1, so neither
+	// trigger enqueues the same work in the separate reference queues.
+	if err := ledger.OweCreatedSpecIndex(artifactID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// The spec's typed nodes are the one part of its index this transaction writes, under the
+	// project's owner lock, from the prepared seed; its ordinary blocks, references and block
+	// graph stay owed to the settlement after the commit. A spec with no decision, reading or
+	// ask block has no pass and costs no statement for it. Its asks open first, through
+	// settlement's own opening, so the seed stored below holds their blocks as that opening
+	// writes them.
+	specNodes := ledger.CreatedSpecNodes(artifactID, prepared)
+	defer specNodes.Report("aborted")
+	if specNodes != nil {
+		if prepared, err = specNodes.OpenAsks(documentCtx, actor); err != nil {
+			specNodes.Report("failed")
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	markdown, err = s.deps.Docs.SeedText(documentCtx, artifactID, prepared, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := ledger.OweCreatedSpecIndex(artifactID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if _, err := ledger.QueueVersion(r.Context(), artifactID, markdown, []model.Actor{actor}, nil); err != nil {
+	specVersion, err := ledger.QueueVersion(r.Context(), artifactID, markdown, []model.Actor{actor}, nil)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -516,6 +534,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	ledger.WroteVersionText(artifactID, markdown)
 	// The count is queued after the version's insert, so it names that version (LEGION-542).
 	if err := docs.RecordPreparedTaskProgress(documentCtx, tx, artifactID, prepared.TaskProgress()); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := specNodes.IndexTypedNodes(documentCtx, specVersion); err != nil {
+		specNodes.Report("failed")
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -681,18 +704,27 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	payload.Forced = outcome.Forced
 	payload.P0Role = p0Role
 	created := issueOwner(key).event("issue.created", actor, payload)
-	var event model.Event
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return s.deps.Events.QueueAppendForNewIssue(b, created, input.Project, func(written model.Event) { event = written })
+		return s.deps.Events.QueueAppendForNewIssue(b, created, input.Project, nil, ledger.RecordEvent)
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The issue's and spec's own nodes carry the cause of issue.created.
+	// The issue/spec nodes and the spec's decision/reading facts carry issue.created.
+	// Each ask's own facts instead carry its native ask.opened queued below.
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, issueNodes, graphstore.LatestEvent)
+		if specNodes != nil {
+			specNodes.QueueCausedStart(b)
+			graphstore.QueueCaused(b, specNodes.Stated, graphstore.LatestEvent)
+		}
 		return nil
 	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := specNodes.QueueAskEvents(documentCtx); err != nil {
+		specNodes.Report("failed")
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -713,14 +745,16 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
+		specNodes.Report("failed")
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A seeded spec never passed through a live edit, so nothing has queued the document
-	// closer that indexes its ask blocks and repairs block ids; queue it now that the
-	// transaction is durable.
+	specNodes.Report("committed")
+	issue.LastSeq += specNodes.EventCount()
+	// The document closer still repairs block ids and settles the spec's room; it finds each ask
+	// the create opened open and its block written. The ordinary spec index stays owed to the
+	// block-index settlement the commit woke.
 	s.deps.Docs.ScheduleSettlement(artifactID)
-	s.publish(r.Context(), event)
 	if !recordInTx {
 		s.recordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)
 	}

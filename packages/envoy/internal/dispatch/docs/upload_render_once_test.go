@@ -117,7 +117,9 @@ func TestUploadRenderOnceCountsTheRendersOfAnUpload(t *testing.T) {
 }
 
 func TestOwedVersionReadsRecordTheirWholeDocumentRender(t *testing.T) {
-	// Serial: countRenders records process-wide document renders.
+	// Not parallel: it records every document render the process makes in the package variable
+	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
+	// the tests beside it.
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The owed version's text.\n")

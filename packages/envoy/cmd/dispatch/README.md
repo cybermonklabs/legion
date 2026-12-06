@@ -1884,7 +1884,7 @@ What the two processes share, and what each keeps to itself:
 - No leased background loop runs a pass beside another process's pass of the same loop.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
   Twelve timer loops record each pass in `duty_passes` (migration `0115`), in a row per lease and period.
-  They are the delivery reconcile, the architecture import, the webhook redelivery sweep, the CI reconcile pass (lease `ci-reconcile`, beside the redelivery sweep in what it recovers), the hourly document compaction sweep (lease `document-compaction`, first tick at start, with or without NATS), the reference forms drain (lease `refs-forms-decisions`, every 30 s or every 2 s while a batch of any queue is full, with one pass of each active queue per tick), the term-statistics refresh, the repair of closed and reopened issues' asks, the keyed writes' maintenance sweep (lease `suggestion-outcomes`), the document settlement resumption, the prune of the registry of live server processes and the display tree fill (`texttreefill`, lease `text-tree-fill`).
+  They are the delivery reconcile, the architecture import, the webhook redelivery sweep, the CI reconcile pass (lease `ci-reconcile`, beside the redelivery sweep in what it recovers), the hourly document compaction sweep (lease `document-compaction`, first tick at start, with or without NATS), the reference forms drain (lease `refs-forms-decisions`, every 30 s or every 2 s while a batch of one of its queues is full, with one pass of each active queue per tick), the term-statistics refresh, the repair of closed and reopened issues' asks, the keyed writes' maintenance sweep (lease `suggestion-outcomes`), the document settlement resumption, the prune of the registry of live server processes and the display tree fill (`texttreefill`, lease `text-tree-fill`).
   A process whose tick falls between another's passes finds the period already served and logs the same skip.
   This is the ordinary case: each ticker draws its phase at boot, and a rolling update starts the second process minutes after the first.
   A row per lease and period is what keeps two builds whose interval for one loop differs from each running on every tick after the other's pass: the processes at one period make one pass per period between them, whatever the processes at another period do.
@@ -2192,15 +2192,26 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A member is removed only once no page or command still serving reads it.
 
 - **A new issue's spec index.**
-  This build's create writes no block index, spec references or block graph rows before commit.
+  This build's create defers the block index, spec references and block graph, with one exception: its typed nodes and their tuples and projections are written in the create transaction.
+  Decisions and readings use the prepared seed's tree under the project's owner lock.
+  New asks open through settlement's own ask opening, including their own references, parts, follows, shaped ties and the write of their blocks' server attributes, with `ask.opened` as their cause; document settlement finds them open and opens none again.
+  The ordinary spec index stays owed, and `issue.created` names none of its edges.
   It records the debt in `document_block_versions` and sends `dispatch_block_index_owed` on commit; if the process stops before settling it, another process can read and settle that row.
   The previous build can index the null version, but its rule-1 fence keeps the rule-2 mark, so this build still finishes the debt and appends `artifact.references_indexed`.
   References this build writes in settlement, including rows the previous build indexed first while create debt remained, take the `artifact.references_indexed` id as their `source_seq`.
   The shared `graph_edges` view reads document-block link stamps from their current `block_refs` rows, so both builds' paged mention readers see that settlement; immutable graph tuples keep `issue.created` as their cause.
   A spec that the previous build indexed in its own create has no create-debt mark and gets no settlement event.
-  If an edit supersedes the initial spec before its index is written, only the later version is indexed; its new mentions take the version's event if indexed inline or the settlement's event if deferred.
+  If an edit supersedes the initial spec before its index is written, only the later version is indexed.
+  Its new mentions use the version's event whether indexing runs inline or after commit.
   `/metrics` reports `envoy_dispatch_created_spec_index_lag_seconds` from the create's debt mark to the index commit.
   Compute its p99 over a window with `histogram_quantile(0.99, sum by (le) (increase(envoy_dispatch_created_spec_index_lag_seconds_bucket[5m])))`.
+  The Info record `dispatch: created spec typed-node pass` identifies the `issue`, `artifact`, `version` and `status`.
+  `planning_ms` is client read/plan time.
+  `typed_write_ms` sums up to three Postgres clock intervals in the same pipelined batch: the asks' opening (only for a spec that holds an ask), before the seed's append; the typed projections, after the version's insert; and the typed caused appends, ask ties and native ask events after `issue.created` and the issue/spec node facts.
+  `duration_ms` sums only planning and those typed write segments, excluding the earlier issue/artifact batch, the seed's append, the version's insert, `issue.created`, its node facts and COMMIT.
+  The diagnostic `queued_write_envelope_ms` runs from the first segment's start to the last one's end, gaps included; neither duration is pure server execution time.
+  `timing_complete` states whether every marker returned in order.
+  Failed or aborted creates and incomplete markers report no duration; they are not zero-cost observations.
 
 - **Stored documents.**
   Reader-first, by the schema manifest (`internal/dispatch/pmdoc/schema/blocks.json`).
@@ -5552,7 +5563,7 @@ The arm also answers no row for a node whose current `state` is `gone`, the test
 `refs.BacklinkCounts` moves the same four arms the same way, each reading its own table for the rows that name no node and the tuples, through the same join, for the rest, so a count and the list behind it cannot disagree.
 A pointer's allowed targets come from the attribute node once the store answers it (`block_pointer_targets`), read as `pmdoc/schemanodes.Read` installs the schema: through the current `attribute_of` tuple and from a live attribute node, so a change to an attribute's `targets` reaches every link of that attribute with no pass over documents nobody edits.
 The reads of the `block_refs` rows themselves, a document's links out (`refs.Edges`) and `refs.BlockLinks`, make the same test of a row that names its node (`refs.blockRefListed`), so no reader lists a link another hides; a row that names no node keeps the `to_types` its index copied.
-`TestGraphEdgesLosesEveryArmOverAMovedKind` reads the arm list back out of the catalogue and reads the whole view, the previous release's view over the same rows and each arm on its own before the backfill, after it, beside rows a previous release wrote and after a rollback that deletes and rewrites rows, with every backlink count and the store census beside them.
+`TestGraphEdgesLosesEveryArmOverAMovedKind` reads the whole view, the previous release's view over the same rows and the whole view again with every store tuple taken away in a rolled-back transaction, which splits the old arms' rows from the store's, before the backfill, after it, beside rows a previous release wrote and after a rollback that deletes and rewrites rows, with every backlink count and the store census beside them.
 
 ## Stored-order check
 
@@ -7758,7 +7769,10 @@ Each item below names a path with its method and identity, then its purpose.
   - A `since` read stops at the event log's safe horizon, and first waits up to 1 s for the horizon to pass every event committed before the read, so it answers every mention committed before it, the caller's own included;
     when an open transaction holds the horizon back past that wait, it answers the mentions at or below the horizon and a later read the rest.
     A caller with no cursor starts from `since=0`, which lists every mention committed before the read that carries a `source_seq`, and after that reads again from the highest `source_seq` an answer showed it.
-    When the block index of a new version of an issue or project document is deferred, the settlement stamps the mentions it adds with its own `artifact.references_indexed` event, so a cursor past the save event still reaches them.
+    Settling an issue's unpaid spec-index create debt stamps its mentions with `artifact.references_indexed`, including mentions an older build indexed first.
+    Thus a cursor past `issue.created` can still reach those mentions after settlement.
+    Other deferred versions and re-indexes append no settlement event.
+    They preserve existing provenance and fill missing stamps on newly indexed mentions from the original version event, or leave them empty without one.
     This also applies to `/api/v2/references?after=`.
     A conversation document has no version event stream, so its settlement adds no event or feed position.
     A mention written with no event (a rebuild, a backfill, an older build) carries no `source_seq` until a later write of its source stamps it with that write's event, and until then only a read without `since` lists it.

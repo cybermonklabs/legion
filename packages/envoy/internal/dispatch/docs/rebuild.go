@@ -228,10 +228,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			return RebuildReport{}, VersionResult{}, err
 		}
 		pointers := pmdoc.IntroducedBlockPointers(tree, prior)
-		if err := s.refuseBlockPointers(ctx, tx, artifactID, pointers, introducedBlockTypes(pointers, offsets)); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
-		if err := refuseIssueTies(ctx, tx, artifactID, tree, prior); err != nil {
+		if err := s.refuseBlockPointers(ctx, tx, artifactID, tree, prior, pointers, introducedBlockTypes(pointers, offsets)); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 		if err := refuseCICheckBlocks(ctx, tx, artifactID, introduced); err != nil {

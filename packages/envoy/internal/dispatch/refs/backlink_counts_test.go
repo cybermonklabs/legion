@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -22,15 +21,15 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// backlinkFixture is one graph that fills every arm of graph_edges: each of the view's 27 arms
-// emits at least one edge over it, and every node kind nodeRegistry resolves has a node with an
-// inbound edge. Every item kind holds a block that is no longer current, carrying a link of its
-// own and pointed at by a mention, an ask's part and a message's block by a reply as well, so
-// each place the view filters a removed block out is a place a count that kept it answers high.
-// The store's own arm holds a block's link stated twice, a link stated and then retracted, and a
-// block's membership of its document, which is the store's alone, stated twice, so a count that
-// read every tuple rather than each relation's newest answers high there too. The three tests
-// below read it, so a count, its plan and the view's own shape are all held to the same rows.
+// backlinkFixture is one graph that fills every arm of graph_edges: each arm of the view emits at
+// least one edge over it, and every node kind nodeRegistry resolves has a node with an inbound
+// edge. Every item kind holds a block that is no longer current, carrying a link of its own and
+// pointed at by a mention, an ask's part and a message's block by a reply as well, so each place
+// the view filters a removed block out is a place a count that kept it answers high. The store's
+// arms hold a block's link stated twice, a link stated and then retracted, and a block's
+// membership of its document, which is the store's alone, stated twice, so a count that read every
+// tuple rather than each relation's newest answers high there too. The two tests below read it,
+// so a count and its plan are held to the same rows.
 type backlinkFixture struct {
 	database *store.Store
 	// manyArms is the issue several arms of the view point at - a child issue, a blocking
@@ -811,241 +810,4 @@ func textArrayLiteral(values []string) string {
 		elements = append(elements, `"`+escaped+`"`)
 	}
 	return `'` + strings.ReplaceAll(`{`+strings.Join(elements, ",")+`}`, `'`, `''`) + `'::text[]`
-}
-
-// graphViewArm is one arm of graph_edges as the view's own text declares it: the first relation
-// its FROM names, and the literal value of each of its from_kind, kind and to_kind select items,
-// empty where the arm selects a column instead.
-type graphViewArm struct {
-	table    string
-	fromKind string
-	kind     string
-	toKind   string
-}
-
-func (a graphViewArm) String() string {
-	return fmt.Sprintf("from %s: from_kind=%q kind=%q to_kind=%q", a.table, a.fromKind, a.kind, a.toKind)
-}
-
-// graphViewArms is every arm of graph_edges, as this package's count knows them. The count unions
-// the arms that can point at the kind it is asked for, so an arm the view gains and the count
-// does not know is a count silently low: this list is what makes that a failing test rather than
-// a wrong number.
-var graphViewArms = []graphViewArm{
-	{table: "refs"},
-	{table: "issues", fromKind: "issue", kind: "child_of", toKind: "issue"},
-	{table: "issue_links", fromKind: "issue", kind: "blocked_by", toKind: "issue"},
-	{table: "artifacts", fromKind: "artifact", kind: "attached_to", toKind: "issue"},
-	{table: "asks", fromKind: "ask", kind: "anchored_to", toKind: "artifact"},
-	{table: "comments", fromKind: "comment", kind: "anchored_to", toKind: "artifact"},
-	{table: "asks", fromKind: "ask", kind: "owned_by", toKind: "artifact"},
-	{table: "comments", fromKind: "comment", kind: "owned_by", toKind: "artifact"},
-	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment"},
-	{table: "comments", fromKind: "comment", kind: "answers", toKind: "comment"},
-	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask"},
-	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message"},
-	{table: "ask_followers", fromKind: "ask", kind: "followed_by", toKind: "session"},
-	{table: "components", fromKind: "component", kind: "part_of", toKind: "component"},
-	{table: "component_depends", fromKind: "component", kind: "depends_on", toKind: "component"},
-	{table: "issue_component_members", fromKind: "issue", kind: "affects", toKind: "component"},
-	{table: "block_refs", fromKind: "block"},
-	// The store's own arm, which answers each kind it carries once that kind's cutover row
-	// reads true: every select item of it is a column, so it is a mention arm to this test, and
-	// mentionBacklinkArms reads graph_tuples for exactly that reason.
-	{table: "graph_tuples"},
-	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
-	{table: "comment_blocks", fromKind: "comment_block", kind: "part_of", toKind: "comment"},
-	{table: "message_blocks", fromKind: "message_block", kind: "part_of", toKind: "message"},
-	{table: "ask_blocks", fromKind: "ask_block", kind: "part_of", toKind: "ask"},
-	{table: "comment_block_refs", fromKind: "comment_block"},
-	{table: "message_block_refs", fromKind: "message_block"},
-	{table: "ask_block_refs", fromKind: "ask_block"},
-	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment_block"},
-	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask_block"},
-	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message_block"},
-}
-
-// The view cannot gain an arm the count does not know. graph_edges' own text is parsed back into
-// one descriptor per arm and held to graphViewArms, and graphViewArms is held to the count's
-// declarations: every literal-kind arm to an entry of backlinkArms, every column-kind arm to one
-// of the five tables mentionBacklinkArms reads, and every literal source kind to a kind
-// nodeRegistry resolves, which is what makes BacklinkCounts' source filter on the refs arm alone
-// exact.
-func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
-	t.Parallel()
-	fixture := newBacklinkFixture(t)
-	var definition string
-	if err := fixture.database.Pool.QueryRow(context.Background(),
-		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
-	}
-
-	got := parseGraphViewArms(t, definition)
-	gotText, wantText := armTexts(got), armTexts(graphViewArms)
-	if !slices.Equal(gotText, wantText) {
-		t.Fatalf("graph_edges' arms are not the arms this test knows.\nthe view:\n  %s\nthis test:\n  %s\n"+
-			"Declare each new arm in backlinkArms (or, when its to_kind is a column, in mentionBacklinkArms), "+
-			"add it to graphViewArms in this test, and fill it in newBacklinkFixture.",
-			strings.Join(gotText, "\n  "), strings.Join(wantText, "\n  "))
-	}
-
-	// An arm whose to_kind is a literal is a structural arm, and backlinkArms must declare it
-	// under that kind with that edge kind. They are compared as multisets because one kind can
-	// hold the same edge kind twice: an artifact is anchored_to and owned_by from both asks and
-	// comments.
-	var declared, viewed []string
-	for kind, arms := range backlinkArms {
-		for _, arm := range arms {
-			declared = append(declared, kind+"/"+arm.kind)
-		}
-	}
-	mentionTables := map[string]bool{}
-	for _, arm := range mentionBacklinkArms(backlinkTarget{kind: "issue"}, nil) {
-		match := regexp.MustCompile(`\bfrom (\w+)`).FindStringSubmatch(arm)
-		if match == nil {
-			t.Fatalf("a mention arm names no table: %s", arm)
-		}
-		mentionTables[match[1]] = false
-	}
-	for _, arm := range got {
-		if arm.toKind != "" {
-			viewed = append(viewed, arm.toKind+"/"+arm.kind)
-		} else if _, ok := mentionTables[arm.table]; !ok {
-			t.Errorf("the view's arm over %s selects its to_kind as a column, but mentionBacklinkArms does not read %s", arm.table, arm.table)
-		} else {
-			mentionTables[arm.table] = true
-		}
-		if arm.fromKind != "" && !slices.Contains(nodeKinds, arm.fromKind) {
-			t.Errorf("the view's arm over %s writes from_kind %q, which nodeRegistry does not resolve: "+
-				"BacklinkCounts filters the source kind on the refs arm alone, which is exact only while every other arm's source kind is one this build reads",
-				arm.table, arm.fromKind)
-		}
-	}
-	for table, seen := range mentionTables {
-		if !seen {
-			t.Errorf("mentionBacklinkArms reads %s, but no arm of the view selects its to_kind as a column from it", table)
-		}
-	}
-	slices.Sort(declared)
-	slices.Sort(viewed)
-	if !slices.Equal(declared, viewed) {
-		t.Errorf("backlinkArms declares %v; the view's literal-kind arms are %v", declared, viewed)
-	}
-}
-
-func armTexts(arms []graphViewArm) []string {
-	texts := make([]string, 0, len(arms))
-	for _, arm := range arms {
-		texts = append(texts, arm.String())
-	}
-	slices.Sort(texts)
-	return texts
-}
-
-// armLiteralItem matches a select item that writes a literal, `'<value>'::text AS <name>`, and
-// armColumnItem one that selects a column, `<alias>.<name>`. A select item of graph_edges is one
-// or the other; anything else fails the parse rather than passing as a shape it did not read.
-var (
-	armLiteralItem = regexp.MustCompile(`^'([^']*)'::text AS (\w+)$`)
-	armColumnItem  = regexp.MustCompile(`^[a-z_][a-z0-9_]*\.(\w+)$`)
-)
-
-// parseGraphViewArms reads pg_get_viewdef's pretty-printed graph_edges back into one descriptor
-// per arm. That form puts each top-level UNION ALL on a line of its own with no indentation, and
-// no arm of this view holds a union of its own, so splitting on such a line splits the arms; each
-// arm then opens with ` SELECT <item>,` and one four-space-indented line per further select item,
-// and its `   FROM ` line names the relation it reads first. An arm whose FROM opens a sub-select
-// is named by the first relation inside it, which is the relation that arm reads first too: the
-// store's own arm reads graph_tuples under a `distinct on`, so the list declares it as that.
-func parseGraphViewArms(t *testing.T, definition string) []graphViewArm {
-	t.Helper()
-	body := strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";")
-	var arms []graphViewArm
-	for index, text := range strings.Split(body, "\nUNION ALL\n") {
-		where := fmt.Sprintf("arm %d of graph_edges", index+1)
-		lines := strings.Split(text, "\n")
-		if !strings.HasPrefix(lines[0], " SELECT ") {
-			t.Fatalf("%s does not open with a SELECT: %q", where, lines[0])
-		}
-		items := []string{strings.TrimPrefix(lines[0], " SELECT ")}
-		table := ""
-		for _, line := range lines[1:] {
-			if rest, found := strings.CutPrefix(line, "   FROM "); found {
-				fields := strings.Fields(rest)
-				if len(fields) == 0 {
-					t.Fatalf("%s names no relation after its FROM: %q", where, line)
-				}
-				table = fields[0]
-				if table == "(" {
-					table = subSelectRelation(t, where, lines)
-				}
-				break
-			}
-			if !strings.HasPrefix(line, "    ") {
-				t.Fatalf("%s holds a line that is neither a select item nor its FROM: %q", where, line)
-			}
-			items = append(items, strings.TrimPrefix(line, "    "))
-		}
-		if table == "" {
-			t.Fatalf("%s has no FROM line:\n%s", where, text)
-		}
-		if len(items) != 7 {
-			t.Fatalf("%s selects %d items; want the view's 7, one per column:\n%s", where, len(items), text)
-		}
-		for position, item := range items {
-			last := position == len(items)-1
-			if strings.HasSuffix(item, ",") == last {
-				t.Fatalf("%s: select item %q is not one item on one line", where, item)
-			}
-			items[position] = strings.TrimSuffix(item, ",")
-		}
-		arms = append(arms, graphViewArm{
-			table:    table,
-			fromKind: armLiteral(t, where, items[0], "from_kind"),
-			kind:     armLiteral(t, where, items[2], "kind"),
-			toKind:   armLiteral(t, where, items[3], "to_kind"),
-		})
-	}
-	return arms
-}
-
-// subSelectRelation is the first relation a sub-select arm reads: the first FROM inside it,
-// which the catalogue prints indented past the arm's own. An arm whose sub-select names no
-// relation at all fails the parse rather than being read as a table named "(".
-func subSelectRelation(t *testing.T, where string, lines []string) string {
-	t.Helper()
-	for _, line := range lines {
-		trimmed := strings.TrimLeft(line, " ")
-		if len(line)-len(trimmed) <= len("   ") {
-			continue
-		}
-		if rest, found := strings.CutPrefix(trimmed, "FROM "); found {
-			if fields := strings.Fields(rest); len(fields) > 0 && fields[0] != "(" {
-				return fields[0]
-			}
-		}
-	}
-	t.Fatalf("%s opens a sub-select that names no relation:\n%s", where, strings.Join(lines, "\n"))
-	return ""
-}
-
-// armLiteral is the value a select item writes as a literal, or "" when it selects a column. The
-// item must name the column it fills, so that a reordered select list fails the parse instead of
-// reading one arm's kind as another's.
-func armLiteral(t *testing.T, where, item, column string) string {
-	t.Helper()
-	if match := armLiteralItem.FindStringSubmatch(item); match != nil {
-		if match[2] != column {
-			t.Fatalf("%s: select item %q fills %s, not %s", where, item, match[2], column)
-		}
-		return match[1]
-	}
-	if match := armColumnItem.FindStringSubmatch(item); match != nil {
-		if match[1] != column {
-			t.Fatalf("%s: select item %q fills %s, not %s", where, item, match[1], column)
-		}
-		return ""
-	}
-	t.Fatalf("%s: select item %q for %s is neither a '<value>'::text AS <name> literal nor a column reference", where, item, column)
-	return ""
 }

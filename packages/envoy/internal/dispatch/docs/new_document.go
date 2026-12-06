@@ -347,12 +347,11 @@ func isVersionedSeed(ctx context.Context) bool {
 // or flags (reconcileAskBlocks); and any check block carrying `ci_check`, which it holds to the
 // four rules (reconcileCICheckBlocks), though the seed's own refusal has held it to them already
 // (refuseCICheckBlocks). A check block carrying `ci_repo` carries `ci_check` too, or the seed
-// refuses it (refuseCICheckText), so the seed's introduced check blocks (introducedCIChecks) are
-// each check block a settlement holds to the rules of `ci_check` and `ci_repo`. The rest of a
-// settlement writes nothing for such a seed: the version is the caller's, at the seed's head, so
-// no content follows it (contentChangedSinceVersion); the parse took out every anchor mark
-// (asUploaded), so the sweep finds none (sweepUnrecordedMarks); and a new document has no ask row,
-// pending author or check result to reconcile.
+// refuses it (refuseCICheckText), so this counts each check block a settlement holds to the rules
+// of `ci_repo`. The rest of a settlement writes nothing for such a seed: the version is the
+// caller's, at the seed's head, so no content follows it (contentChangedSinceVersion); the parse
+// took out every anchor mark (asUploaded), so the sweep finds none (sweepUnrecordedMarks); and a
+// new document has no ask row, pending author or check result to reconcile.
 func seedOwesSettlement(seed PreparedSeed) bool {
 	return len(seed.checks) > 0 || pmdoc.BlockIDRepairCount(seed.rendered.tree) > 0 || pmdoc.HoldsAskBlock(seed.rendered.tree)
 }

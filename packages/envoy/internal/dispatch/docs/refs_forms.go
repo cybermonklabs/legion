@@ -76,8 +76,8 @@ type RefsFormsTick struct {
 // older release relays while the first pass runs is listed by the second. Each queue keeps the
 // block index's two pieces of state across its passes: the keyset cursor each pass starts from,
 // and the documents its passes found live ahead (formsLiveAhead), apart from the others', since a
-// cursor is a row of one queue's order. The passes run on the one connection of the lease pool
-// the loop reserves ("refs forms", cmd/dispatch's main), whichever of them was full or failed.
+// cursor is a row of one queue's order. The passes run on the one connection of the lease pool the
+// loop reserves ("refs forms", cmd/dispatch's main), whichever of them was full or failed.
 func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases) {
 	ctx = store.WithTransactionTracking(ctx)
 	drains := newFormsDrains()

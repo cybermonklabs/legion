@@ -98,11 +98,11 @@ type asset struct {
 // collision, logged at ERROR naming its path, and the stored bytes are kept. Two files named for
 // an asset rather than their own bytes are exceptions when that asset is stored with this build's
 // bytes (storeAssets): a compressed copy (routes.CompressedCopyOf), whose bytes differ by
-// compressor, and a source map (sourceMapOf), whose line mappings can differ even when the chunk's
-// code does not; both keep the stored bytes with no log. A file over routes.MaxRetainedAssetSize
-// refuses the whole publish, naming it, since that is the most memory the router reserves for one
-// store read. Every time is the database's clock. A dist with no index.html is ErrNoBuild and
-// stores nothing.
+// compressor, and a source map (sourceMapOf), whose line mappings can differ even when the
+// chunk's code does not; both keep the stored bytes with no log. A file over
+// routes.MaxRetainedAssetSize refuses the whole publish, naming it, since that is the most memory
+// the router reserves for one store read. Every time is the database's clock. A dist with no
+// index.html is ErrNoBuild and stores nothing.
 func Publish(ctx context.Context, pool *store.Pool, distDir, commit string) (Published, error) {
 	build, entry, err := BuildID(distDir)
 	if err != nil {

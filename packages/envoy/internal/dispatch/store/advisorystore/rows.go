@@ -161,6 +161,9 @@ const (
 	decisionStepExclusive    = `select pg_advisory_lock($1)`
 	decisionStepTry          = `select pg_try_advisory_lock($1)`
 	decisionStepUnlock       = `select pg_advisory_unlock($1)`
+	decisionRestoreExclusive = `select pg_advisory_lock($1)`
+	decisionRestoreTry       = `select pg_try_advisory_lock($1)`
+	decisionRestoreUnlock    = `select pg_advisory_unlock($1)`
 	projectArtifactsSQL      = `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`
 	documentRoomTransaction  = `select pg_advisory_xact_lock(hashtext($1))`
 	documentRoomSession      = `select pg_advisory_lock(hashtext($1))`
@@ -316,10 +319,10 @@ var (
 	}
 	DecisionRestore = Row{
 		Name: "decision-restore", Key: single(literal(DecisionRestoreKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
-		Guards:        "Phase three of the decisions data migration: the restore and the conversion.",
-		Why:           "Only one process runs a pass of phase three at a time, and it holds this key instead of the step's own, so no booting process waits behind it.",
+		Guards:        "Phase three of the decisions data migration: the restore of answered asks into their specs and the conversion of decisions documents.",
+		Why:           "Only one process runs a pass of that phase at a time, on its tick or by hand, and the pass holds this key rather than decision-step, which a booting process waits for.",
 		KeyCapturedAt: "e8ab7618",
-		Statements:    []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
+		Statements:    []Statement{{Exclusive, Session, decisionRestoreExclusive}, {Tried, Session, decisionRestoreTry}}, unlockSQL: decisionRestoreUnlock,
 	}
 	ProjectArtifacts = Row{
 		Name: "project-artifacts", Key: single(hashInput("project-artifacts:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -429,9 +432,9 @@ var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies,
 	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &DashboardAssets,
-	&DeployRepository, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep, &DecisionRestore,
-	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
-	&ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,
+	&DeployRepository, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep,
+	&DecisionRestore, &ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill,
+	&PriorityRank, &ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 }
 

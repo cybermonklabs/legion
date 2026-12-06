@@ -370,4 +370,16 @@ select pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtext('dispatch-pri
 \echo '# captured at dd5508d2 (internal/dispatch/store/migrations/20261206010100_priority_members_fields.up.sql:72)'
 select 'priority-members', 'shared', 'transaction', '', * from fixture_advisory_locks;
 rollback;
+
+-- e8ab7618 internal/dispatch/docs/decision_step.go:242,276
+select pg_advisory_lock(0x44524553544F5245) \g /dev/null
+\echo '# captured at e8ab7618 (internal/dispatch/docs/decision_step.go:276)'
+select 'decision-restore', 'exclusive', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- e8ab7618 internal/dispatch/docs/decision_step.go:242,282
+select pg_try_advisory_lock(0x44524553544F5245) \g /dev/null
+\echo '# captured at e8ab7618 (internal/dispatch/docs/decision_step.go:282)'
+select 'decision-restore', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
 \endif

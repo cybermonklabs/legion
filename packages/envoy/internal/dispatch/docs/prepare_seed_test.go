@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -61,11 +62,11 @@ func TestPrepareSeedCarriesItsTreesRenderStampAndBlockPointers(t *testing.T) {
 			if len(pointers) != row.pointers || !reflect.DeepEqual(pointers, pmdoc.BlockPointers(seed.readBack.Tree)) {
 				t.Fatalf("prepared pointers = %+v, want %d pointers matching the read-back", pointers, row.pointers)
 			}
-			// With no pointer in the tree or markdown passed to the index, it can only use the
-			// prepared pointer list.
+			// With no pointer in the tree passed to the index, it can only use the prepared
+			// pointer list.
 			rendered := seed.rendered
 			rendered.tree = &pmdoc.Node{Type: "doc"}
-			got := blockPointers(offsetBlocks(rendered.offsets), rendered.seed, rendered.tree)
+			got := blockPointers(offsetBlocks(rendered.offsets), rendered)
 			if len(got) != row.pointers || len(got) > 0 && got[0].Target != pointers[0].Target {
 				t.Fatalf("index pointers = %+v, want the prepared pointers %+v", got, pointers)
 			}
@@ -99,5 +100,95 @@ func TestPrepareSeedRefusesAnUpdatePastTheItemCap(t *testing.T) {
 	_, err := prepareSeed(markdown, cap)
 	if want := "seed live document: " + itemCapRefusal(items, cap).Error(); !errors.Is(err, ErrDocumentTooLarge) || err.Error() != want {
 		t.Fatalf("prepare a seed above the item cap = %v, want %q", err, want)
+	}
+}
+
+func TestPrepareSeedRetainsItsTypedNodesAndAskInputs(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, markdown string
+		typed          bool
+		asks           int
+	}{
+		{"empty", "", false, 0},
+		{"ordinary typed block", ":::requirement{#r1}\nOne.\n:::\n", false, 0},
+		{"decision", ":::decision{#d1}\nChoose one.\n:::\n", true, 0},
+		{"reading", "::::decision{#d1}\nChoose one.\n\n:::reading{#g1}\nRead as one.\n:::\n::::\n", true, 0},
+		{"ask", ":::ask{#a1}\nWho owns it?\n\n- One: The first owner\n- Two: The second owner\n:::\n", true, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seed := mustPrepareSeed(t, row.markdown)
+			if got := seed.holdsTypedNodes(); got != row.typed || len(seed.asks) != row.asks {
+				t.Fatalf("prepared typed=%t asks=%d, want typed=%t asks=%d", got, len(seed.asks), row.typed, row.asks)
+			}
+			if len(seed.asks) > 0 {
+				ask := seed.asks[0]
+				if ask.id != "a1" || ask.question != "Who owns it?" || len(ask.options) != 2 || ask.node == nil {
+					t.Fatalf("prepared ask input = %+v, want a1's question and both options from its tree", ask)
+				}
+			}
+			if !row.typed {
+				// No writer or service exists here: touching the database before the Go
+				// guard would fail, and even a queued statement violates the fast path.
+				ledger := &Ledger{}
+				if nodes := ledger.CreatedSpecNodes("not-read", seed); nodes != nil || len(ledger.queue) != 0 {
+					t.Fatalf("untyped pass = %+v, queued %d steps; want no pass or statements", nodes, len(ledger.queue))
+				}
+			}
+		})
+	}
+}
+
+// A create opens its spec's asks before it stores the seed, so the block-side write of an ask's
+// opening (askReadableWrite) is in the seed it stores. While a build that reads ask attributes
+// from the block serves, that write gives a new ask its state, and the seed is rendered, read
+// back and encoded again with it; on a fleet of one build it writes nothing and the seed stands
+// as prepared.
+func TestStoreRepairsWritesAnOpenedAsksBlockIntoTheSeed(t *testing.T) {
+	t.Parallel()
+	const markdown = ":::ask{#a1}\nWho owns it?\n\n- One: The first owner\n- Two: The second owner\n:::\n"
+	open := model.Ask{ID: "00000000-0000-4000-8000-000000000001", State: "open"}
+	for _, row := range []struct {
+		name      string
+		twoBuilds bool
+	}{{"one build", false}, {"two builds", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			seed := mustPrepareSeed(t, markdown)
+			before := seed
+			var opened settlementReconciliation
+			opened.repairAsk(seed.asks[0].node, seed.asks[0].id, askReadableWrite(row.twoBuilds, open, ""), nil)
+			if err := seed.storeRepairs(&opened); err != nil {
+				t.Fatalf("store the repairs: %v", err)
+			}
+			if !row.twoBuilds {
+				if opened.changedTree() || seed.rendered.markdown != before.rendered.markdown || !reflect.DeepEqual(seed.update, before.update) {
+					t.Fatalf("one build changed the seed: %q", seed.rendered.markdown)
+				}
+				return
+			}
+			if !strings.Contains(seed.rendered.markdown, `state="open"`) || seed.readBack.Markdown != seed.rendered.markdown ||
+				reflect.DeepEqual(seed.update, before.update) {
+				t.Fatalf("two builds stored %q (read back %q), want the open state rendered, read back and encoded",
+					seed.rendered.markdown, seed.readBack.Markdown)
+			}
+			var readBack *pmdoc.Node
+			pmdoc.Walk(seed.readBack.Tree, func(node *pmdoc.Node) bool {
+				if node.Type == "ask" {
+					readBack = node
+				}
+				return readBack == nil
+			})
+			if readBack == nil || readBack.Attrs["state"] != "open" {
+				t.Fatalf("the read-back's ask is %+v, want its state open", readBack)
+			}
+			// Server-owned ask state is outside the edit token (TokenJSON). Rebuild the
+			// stamp from the repaired tree, but preserve the caller's content token.
+			wantStamp, err := stampTree(seed.readBack.Tree)
+			if err != nil || seed.rendered.seed == before.rendered.seed ||
+				!reflect.DeepEqual(seed.rendered.seed.stamp, wantStamp) || wantStamp.Token == nil ||
+				before.rendered.seed.stamp.Token == nil || *wantStamp.Token != *before.rendered.seed.stamp.Token {
+				t.Fatalf("repaired seed stamp = %+v (%v), want the repaired tree's stamp and unchanged content token", seed.rendered.seed.stamp, err)
+			}
+		})
 	}
 }

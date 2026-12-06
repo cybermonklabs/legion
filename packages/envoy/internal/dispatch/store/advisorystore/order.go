@@ -457,10 +457,12 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // takes the approval lock of the person it removes, a group's name and then that group's owner
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
 // owners' lock last (store.RecordReachedProjects); a pull request's head write takes its link-read
-// lock before any owner lock (delivery.UpsertPullRequestHead); and the priority members' lock
-// comes after every lock a transaction takes, since the deferred triggers that take it, those of
-// priority_members and issue_resolved and events_session_title, take it at the commit in either
-// mode, and each boot fill's batch takes no other.
+// lock before any owner lock (delivery.UpsertPullRequestHead); the decisions step's restore lock
+// comes right after the step's own, which a pass gives back before it takes the restore lock on the
+// same connection (docs' takeRestoreLock); and the priority members' lock comes after every lock a
+// transaction takes, since the deferred triggers that take it, those of priority_members and
+// issue_resolved and events_session_title, take it at the commit in either mode, and each boot
+// fill's batch takes no other.
 // dispatch-store.md states it between its order markers (TestTheStoreNoteStatesThePublishedOrder).
 var Order = []string{
 	ProjectIssueDependencies.Name,

@@ -224,7 +224,7 @@ func shapedHistory(t *testing.T, database *store.Store, address string) []graphs
 // that carries none fails the test, and no time a writer passed, nor the clock, orders two of them.
 func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, settleCreatedSpecs: true})
 	documents := deps.Docs.(*docs.Service)
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")

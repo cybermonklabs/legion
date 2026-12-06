@@ -19,7 +19,9 @@ import (
 // alice, who wrote the decision, by its decided_by.
 func TestTheIssueReferencesRouteListsNoDecidedBy(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	// The decision's mention is an ordinary reference, which the create leaves to the block
+	// index's settlement (settleCreatedSpecs); its decided_by is a typed tie the create writes.
+	handler, database, _ := newTestServer(t, testServerOptions{settleCreatedSpecs: true})
 	createReferenceAPIProject(t, handler, "CORE")
 	cited := createReferenceAPIIssue(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE",

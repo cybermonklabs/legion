@@ -980,6 +980,10 @@ const rules: Record<string, Rule> = {
       "unrelatedDetail",
       "unrelatedPanel",
       "referencesTab",
+      "specBlock",
+      "specBlockPinned",
+      "otherSpecBlock",
+      "decisions",
       "issueCoverage",
       "issueResults",
     ],
@@ -996,9 +1000,10 @@ const rules: Record<string, Rule> = {
       "unrelatedPanel",
       "referencesTab",
       "issueCoverage",
+      "decisions",
       "issueResults",
     ],
-    spares: ["specPanel", "specPanelBySlug", "documentPanel"],
+    spares: ["specPanel", "specPanelBySlug", "documentPanel", "specBlock", "specBlockPinned"],
   },
   "a project document's index refreshes its own panel and the cited issue's backlinks": {
     event: event(
@@ -1007,7 +1012,14 @@ const rules: Record<string, Rule> = {
       documentOwner
     ),
     refreshes: ["documentPanel", "unrelatedDetail", "unrelatedPanel"],
-    spares: ["specPanel", "issuePlanPanel", "issueCoverage", "issueResults"],
+    spares: [
+      "specPanel",
+      "issuePlanPanel",
+      "issueCoverage",
+      "issueResults",
+      "decisions",
+      "specBlock",
+    ],
   },
   "a citation of an ask refreshes its reads, its Inbox row and its panel": {
     event: event("message.created", {

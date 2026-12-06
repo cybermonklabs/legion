@@ -56,6 +56,7 @@ merge-window-post-budget|exclusive|transaction|installation=4711|advisory|129756
 priority-members|exclusive|transaction||advisory|263301502|0|2|ExclusiveLock
 # captured at dd5508d2 (internal/dispatch/store/migrations/20261206010100_priority_members_fields.up.sql:72)
 priority-members|shared|transaction||advisory|263301502|0|2|ShareLock
-# captured at e8ab7618 (internal/dispatch/docs/decision_step.go)
+# captured at e8ab7618 (internal/dispatch/docs/decision_step.go:276)
 decision-restore|exclusive|session||advisory|1146242387|1414484549|1|ExclusiveLock
+# captured at e8ab7618 (internal/dispatch/docs/decision_step.go:282)
 decision-restore|tried|session||advisory|1146242387|1414484549|1|ExclusiveLock

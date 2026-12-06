@@ -148,7 +148,6 @@ func checkIssueComponents(ctx context.Context, tx pgx.Tx, project string, input 
 	return nil
 }
 
-// queueIssueComponents queues the attachment write writeIssueComponents describes on b.
 func queueIssueComponents(b *store.WriteBatch, key, project string, input componentsInput) {
 	if input.Mode == "inherit" {
 		b.Queue("", `delete from issue_components where issue_key = $1`, key)

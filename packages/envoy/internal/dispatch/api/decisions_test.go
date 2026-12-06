@@ -512,7 +512,7 @@ const firstIndexingSpec = ":::requirement{#r1}\nOne.\n:::\n\n:::requirement{#r2}
 // false and stale false.
 func TestAFirstIndexingMarksNothingOutOfDate(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, settleCreatedSpecs: true})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -545,8 +545,9 @@ func TestAFirstIndexingMarksNothingOutOfDate(t *testing.T) {
 		}
 	}
 
-	// The document's first version, written while it had no block rows: the create's own write
-	// indexes it.
+	// The document's first version, written while it had no block rows: the create leaves its
+	// index owed, and the block-index reconciliation indexes it once the create commits
+	// (settleCreatedSpecs).
 	requireIndexedAt(t, database, spec.id, 1)
 	judge("at the first version,")
 	editSpec(t, handler, issue.Key, []map[string]any{{"op": "insert", "after": "end", "markdown": "A paragraph no decision shapes."}})
@@ -579,7 +580,7 @@ func TestAFirstIndexingMarksNothingOutOfDate(t *testing.T) {
 // reopen restores such a row with no block to write, which a later settlement retracts.
 func TestIssueDecisionsListTheSpecsOpenQuestions(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond, settleCreatedSpecs: true})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", ":::ask{#decide_first}\nWhich store?\n:::\n\nA paragraph.\n")
 	view, _ := waitForOpenQuestions(t, handler, issue.Key, 1)
@@ -616,7 +617,7 @@ func TestIssueDecisionsListTheSpecsOpenQuestions(t *testing.T) {
 // whose node is as the server wrote it.
 func TestAnAskWhoseNodeHoldsAValueThatDoesNotParseIsLeftOutOfTheDecisionsRead(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond, settleCreatedSpecs: true})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE",
@@ -661,7 +662,7 @@ func TestAnAskWhoseNodeHoldsAValueThatDoesNotParseIsLeftOutOfTheDecisionsRead(t 
 // find the row. Of two open asks, one row holds an author written by hand that is no actor.
 func TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
-	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond, settleCreatedSpecs: true})
 	logs := captureLogs(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", ":::ask{#fine}\nWhich store?\n:::\n\n:::ask{#broken}\nWhich name?\n:::\n")

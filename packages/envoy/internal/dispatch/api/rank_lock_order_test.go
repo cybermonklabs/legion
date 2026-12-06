@@ -87,6 +87,13 @@ func rankOrderRows() []rankOrderRow {
 			body["external"] = "owner/repo#777"
 			return nil
 		}),
+		// A spec whose decision and ask the create writes in its own transaction: the ask's
+		// ask.opened is appended after the rank lock, and takes no lock of the new issue.
+		create("issue_create_typed_spec", "v1", testServerOptions{}, func(_ *testing.T, _ http.Handler, body map[string]any) []string {
+			body["spec"] = ":::decision{#d1}\nOne owner holds it.\n:::\n\n" +
+				":::ask{#a1}\nWho owns it?\n\n- One: The first owner\n- Two: The second owner\n:::\n"
+			return nil
+		}),
 	}
 	for _, version := range []string{"v1", "v2"} {
 		alias := "/api/" + version + "/issues/"

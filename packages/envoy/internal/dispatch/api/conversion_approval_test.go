@@ -72,6 +72,10 @@ func seedDecisionsDocument(t *testing.T, database *store.Store, service *docs.Se
 		t.Fatalf("store the decisions document of %s: %v", issueKey, err)
 	}
 	session := model.Actor{Kind: "session", ID: decidingSession}
+	prepared, err := docs.PrepareSeed(markdown)
+	if err != nil {
+		t.Fatalf("prepare the decisions document: %v", err)
+	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -79,10 +83,6 @@ func seedDecisionsDocument(t *testing.T, database *store.Store, service *docs.Se
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	prepared, err := docs.PrepareSeed(markdown)
-	if err != nil {
-		t.Fatalf("prepare the decisions document's text: %v", err)
-	}
 	written, err := service.SeedText(joined, id, prepared, session)
 	if err != nil {
 		t.Fatalf("seed the decisions document: %v", err)

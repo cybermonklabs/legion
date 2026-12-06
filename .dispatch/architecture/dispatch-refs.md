@@ -19,8 +19,14 @@ When the index version is null or below the latest version, it resolves any rema
 
 After the create commits, `indexOwedDocument` reads the spec's blocks before opening its transaction and resolves its references under the document owner's lock. A self-reference can see the issue and spec rows because the create has committed.
 It writes the block index, the links and their excerpts, and the blocks' graph facts together.
-For each deferred version of an issue or project document indexed for the first time, `artifact.references_indexed` supplies the `source_seq` for new rows in `refs` and `block_refs` and the `legacy_source_seq` for the block-link tuples.
-The block tuples keep the version's original event as their cause (`issue.created` for a new spec).
+
+On settlement of unpaid create debt, the spec's rows in `refs` and `block_refs` take the `artifact.references_indexed` event's id as their `source_seq`.
+New block-link tuples take the same id as their `legacy_source_seq`.
+Mentions an older build indexed while create debt remained are restamped too.
+The graph facts keep `issue.created` as their cause.
+
+Other deferred versions and re-indexes append no settlement event.
+They preserve existing provenance and fill missing stamps on newly indexed mentions from the original version event, or leave them empty without one.
 
 A comment's scope is one recursive statement at any reply depth (`commentScope`, `scope.go`): from the comment it walks the chain of `reply_to` up, each hop under the reader's visibility predicate and a cycle check over the path it walked, to the first comment that names a document itself (`commentOwnScope`: the document its anchor names, read through `store.CastableUUID`, else the one that owns it, else the scope of the ask it replies to) or to the thread's root, whose issue's spec it then is, in `scopeStep`'s order. A document the reader may not see ends the walk as none, never at a visible ancestor, and a comment the reader may not see ends it as a comment no row holds does. The same statement answers the source's owner (the comment's `issue_key`, else its `artifact_id`), that owner's revision in `question_owner_revisions`, and whether any comment or ask the walk read has another owner than the source's (`ScopeMeta.CrossedOwner`), which leaves the question map with no `ETag` (`dispatch-api`). `ScopeOf` (`scopeOf`) returns `ScopeMeta`; its statements for an ask and an issue message answer the same owner and revision in the statement that reads their scope (`ownerRevisionSQL`), and the index-time resolver (`Reader.scope`) reads `Document` alone from `scopeOf`.
 

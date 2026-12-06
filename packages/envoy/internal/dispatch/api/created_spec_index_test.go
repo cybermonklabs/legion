@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -367,4 +368,265 @@ func TestCreateNotifyPaysSpecIndexWithinTwoSeconds(t *testing.T) {
 		body := scrape(t, registry)
 		return strings.Contains(body, "envoy_dispatch_created_spec_index_lag_seconds_bucket{le=\"2\"} "+strconv.FormatInt(int64(before+1), 10)+"\n")
 	})
+}
+
+// A create's typed nodes are durable before either settlement runs: its decision and reading
+// with their tuples and typed-tie projections, and its ask opened as settlement opens one - node,
+// row, author's follow, references, parts, shaped tie and its projection, each caused by the ask's
+// own ask.opened - with the ask's block reading that ask. The ordinary spec index stays owed. No
+// settlement runs before those reads (settle is an hour, and no block-index loop runs), so a create
+// that left the ask's opening to the settlement fails them. The document settlement and the full
+// index then leave every one of those rows as it was, and open no second ask.
+func TestACreatedSpecWritesItsTypedNodesBeforeSettlement(t *testing.T) {
+	t.Parallel()
+	var lines logtest.Buffer
+	handler, database, deps := newTestServer(t, testServerOptions{
+		settle: time.Hour, documentLogger: slog.New(slog.NewTextHandler(&lines, nil)),
+	})
+	createReferenceAPIProject(t, handler, "DEBT")
+	target := createReferenceAPIIssue(t, handler, "DEBT")
+	published, unsubscribe := deps.Events.Subscribe()
+	defer unsubscribe()
+	markdown := ":::requirement{#r1}\nKeep the accepted write durable.\n:::\n\n" +
+		"::::decision{#d1 shaped=\"dispatch://DEBT-2/spec#b-r1\" uncertainty=\"low\"}\nUse Postgres; see dispatch://" + target.Key + ".\n\n" +
+		":::reading{#g1}\nThe agent reads this as one durable transaction.\n:::\n::::\n\n" +
+		":::ask{#a1 shaped=\"dispatch://DEBT-2/spec#b-r1\"}\nWho owns dispatch://" + target.Key + "?\n\n" +
+		"- Primary: dispatch://" + target.Key + "\n- Secondary: The next owner\n:::\n"
+	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "DEBT", "title": "Typed nodes before settlement", "spec": markdown,
+		"force": true, "actor": sessionActor(),
+	})
+	requireAgentWrite(t, "create with typed spec", response, http.StatusCreated)
+	issue := decodeBody[model.Issue](t, response)
+	if issue.Key != "DEBT-2" {
+		t.Fatalf("created %s, want DEBT-2, whose spec the shaped ties name", issue.Key)
+	}
+	spec := readDecisionDocument(t, database, issue.Key, "spec")
+	var askID string
+	var opened int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		select q.id::text, e.id from asks q join events e
+		  on e.issue_key = q.issue_key and e.type = 'ask.opened' and e.payload->>'id' = q.id::text
+		where q.block_artifact_id = $1 and q.block_id = 'a1'
+	`, spec.id).Scan(&askID, &opened); err != nil {
+		t.Fatalf("read the ask opened by the create: %v", err)
+	}
+	created := versionWrittenBy(t, database, spec.id, 1).event
+	for index, want := range []string{"issue.created", "ask.opened"} {
+		event := testwait.Receive(t, want+" published by the create", published)
+		if event.Type != want || event.IssueKey == nil || *event.IssueKey != issue.Key || event.Seq != index+1 {
+			t.Fatalf("publication %d = %+v, want %s on %s at seq %d", index, event, want, issue.Key, index+1)
+		}
+	}
+	if issue.LastSeq != 2 {
+		t.Fatalf("create answers last_seq %d, want both committed events", issue.LastSeq)
+	}
+	if changed := createdIssueReferences(t, database, issue.Key); len(changed) != 0 {
+		t.Fatalf("issue.created names spec edges %v, want none", changed)
+	}
+	entries := readEntries(t, handler, issue.Key)
+	requireEntry(t, entries, "the new decision before settlement", refs.BlockNodeKind+":"+spec.address("d1"))
+	requireEntry(t, entries, "the new ask before settlement", graphstore.KindAsk+":"+askID)
+	requireSupertag(t, database, spec.address("d1"), refs.DecisionSupertag)
+	requireSupertag(t, database, spec.address("g1"), refs.ReadingSupertag)
+	decider := requireDecidedByNode(t, database, "the create's decision", spec.address("d1"), graphstore.KindSession, decidingSession)
+	if decider.SourceEvent != created {
+		t.Fatalf("decision's author is caused by %d, want issue.created %d", decider.SourceEvent, created)
+	}
+	requireValue(t, database, spec.address("d1"), refs.ValueUncertainty, "low")
+	for _, relation := range []struct{ address, kind, toKind, toID string }{
+		{spec.address("d1"), graphstore.TuplePartOf, graphstore.KindArtifact, spec.refKey},
+		{spec.address("g1"), graphstore.TuplePartOf, refs.BlockNodeKind, spec.address("d1")},
+		{spec.address("g1"), graphstore.TupleAuthoredBy, graphstore.KindSession, decidingSession},
+	} {
+		held := currentTies(t, database, relation.address, relation.kind)
+		if len(held) != 1 || held[0].ToKind != relation.toKind || held[0].ToID != relation.toID || held[0].SourceEvent != created {
+			t.Fatalf("%s %s = %+v, want one to %s:%s caused by issue.created %d",
+				relation.address, relation.kind, held, relation.toKind, relation.toID, created)
+		}
+	}
+	var blocks, texts, indexed, mentions, references, grammar, forms, typedRows int
+	var owed bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from document_blocks where artifact_id = $1::text::uuid),
+		       (select count(*) from document_block_texts where artifact_id = $1::text::uuid),
+		       (select count(*) from document_indexed_versions where artifact_id = $1::text::uuid),
+		       (select count(*) from block_refs where artifact_id = $1::text::uuid
+		         and kind not in ('decided_by', 'shaped', 'from_ask')),
+		       (select count(*) from refs where from_kind = 'artifact' and from_id = $1::text),
+		       (select count(*) from refs_grammar_owed where id = $1::text::uuid),
+		       (select count(*) from refs_forms_owed where id = $1::text::uuid),
+		       (select count(*) from block_refs where artifact_id = $1::text::uuid
+		         and kind in ('decided_by', 'shaped', 'from_ask')),
+		       exists (select from document_block_versions where artifact_id = $1::text::uuid
+		         and version is null and store_owed_at is not null and store_owed_rule = $2 and create_owed_at is not null)
+	`, spec.id, refs.BlockIndexMarkingRule).Scan(&blocks, &texts, &indexed, &mentions, &references, &grammar, &forms, &typedRows, &owed); err != nil {
+		t.Fatal(err)
+	}
+	if blocks+texts+indexed+mentions+references+grammar+forms != 0 || typedRows != 3 || !owed {
+		t.Fatalf("before settlement: blocks=%d texts=%d indexed=%d ordinary block_refs=%d refs=%d grammar=%d forms=%d typed ties=%d owed=%t; want only three typed ties and debt",
+			blocks, texts, indexed, mentions, references, grammar, forms, typedRows, owed)
+	}
+	// Every typed block node is one of the decision and reading; even the ask block's
+	// ordinary node and child paragraphs wait for the block index.
+	if n := countRows(t, database, `select count(*) from graph_nodes where kind = 'block' and starts_with(id, $1 || '#')`, spec.refKey); n != 2 {
+		t.Fatalf("create wrote %d spec block nodes, want only the decision and reading", n)
+	}
+	places, err := graphstore.CurrentOut(t.Context(), database.Pool, graphstore.KindAsk, askID,
+		[]string{graphstore.TupleAnchoredTo, graphstore.TuplePartOf})
+	if err != nil || len(places) != 2 {
+		t.Fatalf("ask places = %+v, %v; want its anchor and document", places, err)
+	}
+	for _, place := range places {
+		if place.ToKind != graphstore.KindArtifact || place.ToID != spec.refKey || place.SourceEvent != opened {
+			t.Fatalf("ask place = %+v, want the stored spec address %s and ask.opened %d", place, spec.refKey, opened)
+		}
+	}
+	var initialized bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select q.node_kind = 'ask' and q.node_address = q.id::text and q.state = 'open'
+		       and exists (select from graph_nodes n where n.kind = 'ask' and n.id = q.id::text and n.source_event = $2)
+		       and (select count(*) from ask_followers f where f.ask_id = q.id and f.session_id = $3) = 1
+		       and (select count(*) from graph_tuples t where t.from_kind = 'ask' and t.from_id = q.id::text
+		              and t.kind = 'followed_by' and t.to_kind = 'session' and t.to_id = $3
+		              and t.source_event = $2 and t.asserted) = 1
+		       and (select count(*) from ask_blocks b where b.ask_id = q.id and b.position is not null) = 3
+		       and exists (select from ask_block_state s where s.ask_id = q.id and s.revision = 1 and s.owed_at is null)
+		       and exists (select from ask_block_refs r where r.ask_id = q.id and r.source_seq = $2)
+		       and exists (select from refs r where r.from_kind = 'ask' and r.from_id = q.id::text and r.source_seq = $2)
+		       and not exists (select from graph_tuples t where t.from_kind = 'ask' and t.from_id = q.id::text
+		                       and t.source_event <> $2)
+		from asks q where q.id = $1::uuid
+	`, askID, opened, decidingSession).Scan(&initialized); err != nil || !initialized {
+		t.Fatalf("native ask node, follow, parts, references or cause missing before settlement: initialized=%t err=%v", initialized, err)
+	}
+	// The opened ask's own tie: its shaped tuple to r1, caused by its ask.opened, and that tie's
+	// projection, a block_refs row of a1 naming the ask's node.
+	if held, err := graphstore.CurrentOut(t.Context(), database.Pool, graphstore.KindAsk, askID, []string{refs.TupleShaped}); err != nil ||
+		len(held) != 1 || held[0].ToKind != refs.BlockNodeKind || held[0].ToID != spec.address("r1") || held[0].SourceEvent != opened {
+		t.Fatalf("the opened ask's shaped = %+v (%v), want one to %s caused by ask.opened %d", held, err, spec.address("r1"), opened)
+	}
+	if n := countRows(t, database, `
+		select count(*) from block_refs where artifact_id = $1::text::uuid and block_id = 'a1' and kind = $2
+		  and node_kind = $3 and node_address = $4 and to_kind = $5 and to_id = $6
+	`, spec.id, refs.TupleShaped, graphstore.KindAsk, askID, refs.BlockNodeKind, spec.address("r1")); n != 1 {
+		t.Fatalf("the opened ask's shaped tie has %d block_refs projections on its node, want one", n)
+	}
+	// Read the live block before any settlement: its state must already come from the ask
+	// opened by the create, not from a later repair or from caller-supplied attributes.
+	text := textRead(t, handler, "/api/v1/artifacts/"+spec.id+"/text", true)
+	if text.Code != http.StatusOK {
+		t.Fatalf("read the created spec's ask block: status=%d body=%s", text.Code, text.Body.String())
+	}
+	live := decodeBody[struct {
+		Markdown string          `json:"markdown"`
+		Asks     []model.TextAsk `json:"asks"`
+	}](t, text)
+	if len(live.Asks) != 1 || live.Asks[0].BlockID != "a1" || live.Asks[0].State != "open" ||
+		strings.Contains(live.Markdown, ` invalid="`) {
+		t.Fatalf("the live spec's ask blocks = %+v, text:\n%s\nwant the opened ask at a1 with no invalid marker", live.Asks, live.Markdown)
+	}
+	// Capture row identity as well as the entire immutable tuple history: a second assertion
+	// or any retraction during either settlement changes this snapshot.
+	snapshot := func() string {
+		t.Helper()
+		var result string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select jsonb_build_object(
+			 'nodes', (select jsonb_agg(jsonb_build_array(to_jsonb(n), n.xmin::text) order by n.kind, n.id)
+			           from graph_nodes n where n.kind = 'block' and n.id = any($1::text[]) or n.kind = 'ask' and n.id = $2),
+			 'tuples', (select jsonb_agg(to_jsonb(t) order by t.seq) from graph_tuples t
+			            where t.from_kind = 'block' and t.from_id = any($1::text[]) or t.from_kind = 'ask' and t.from_id = $2),
+			 'ask', (select to_jsonb(q) from asks q where q.id = $2::uuid),
+			 'followers', (select jsonb_agg(to_jsonb(f) order by f.session_id) from ask_followers f where f.ask_id = $2::uuid),
+			 'parts', (select jsonb_agg(to_jsonb(b) order by b.block_id) from ask_blocks b where b.ask_id = $2::uuid),
+			 'texts', (select jsonb_agg(to_jsonb(x) order by x.block_id, x.revision) from ask_block_texts x where x.ask_id = $2::uuid),
+			 'ties', (select jsonb_agg(jsonb_build_array(r.block_id, r.kind, r.to_kind, r.to_id, r.node_kind, r.node_address,
+			                  r.created_version, r.created_at) order by r.block_id, r.kind, r.to_id)
+			          from block_refs r where r.artifact_id = $3::text::uuid and r.kind in ('decided_by', 'shaped', 'from_ask'))
+			)::text
+		`, []string{spec.address("d1"), spec.address("g1")}, askID, spec.id).Scan(&result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	before := snapshot()
+	if n := countRows(t, database, `
+		select count(*) from (
+			select from_kind, from_id, kind, to_kind, to_id from graph_tuples
+			where from_kind = 'block' and from_id = any($1::text[]) or from_kind = 'ask' and from_id = $2
+			group by from_kind, from_id, kind, to_kind, to_id
+			having count(*) <> 1 or not bool_and(asserted)
+		) repeated_or_retracted
+	`, []string{spec.address("d1"), spec.address("g1")}, askID); n != 0 {
+		t.Fatalf("create left %d repeated or retracted typed relations, want none", n)
+	}
+	documents := deps.Docs.(*docs.Service)
+	settleIssue(t, documents, issue.Key)
+	settleCreatedSpecIndex(t, database, documents, spec.id)
+	runCreatedSpecIndexPass(t, documents)
+	requireIndexedAt(t, database, spec.id, 1)
+	if after := snapshot(); after != before {
+		t.Fatalf("settlement changed typed nodes, tuples or native ask initialization:\nbefore %s\nafter  %s", before, after)
+	}
+	if n := countRows(t, database, `select count(*) from asks where block_artifact_id = $1 and block_id = 'a1'`, spec.id); n != 1 {
+		t.Fatalf("settlement left %d asks of a1, want the original one", n)
+	}
+	if n := countRows(t, database, `select count(*) from events where issue_key = $1 and type = 'ask.opened'`, issue.Key); n != 1 {
+		t.Fatalf("settlement appended %d ask.opened events, want the create's one", n)
+	}
+	if n := countRows(t, database, `select count(*) from events where issue_key = $1 and type = $2`, issue.Key, docs.ReferencesIndexedEvent); n != 1 {
+		t.Fatalf("settlement appended %d index events, want one", n)
+	}
+	for {
+		select {
+		case event := <-published:
+			if event.Type == "issue.created" || event.Type == "ask.opened" {
+				t.Fatalf("create or settlement published %s twice: %+v", event.Type, event)
+			}
+		default:
+			goto drained
+		}
+	}
+drained:
+	if logged := lines.String(); strings.Count(logged, `msg="dispatch: created spec typed-node pass"`) != 1 ||
+		!strings.Contains(logged, "status=committed") || !strings.Contains(logged, "timing_complete=true") ||
+		!strings.Contains(logged, "planning_ms=") || !strings.Contains(logged, "typed_write_ms=") ||
+		!strings.Contains(logged, "queued_write_envelope_ms=") || !strings.Contains(logged, "duration_ms=") {
+		t.Fatalf("missing the typed create's committed timing record: %s", logged)
+	}
+	// A deferred constraint fails COMMIT after the event callbacks have run. Neither
+	// issue.created nor the new ask's own event may escape that rolled-back transaction.
+	if _, err := database.Pool.Exec(t.Context(), `
+		create function refuse_typed_create_commit() returns trigger language plpgsql as $$
+		begin raise exception 'refuse this create at commit'; end; $$;
+		create constraint trigger refuse_typed_create_commit after insert on asks
+		deferrable initially deferred for each row execute function refuse_typed_create_commit()
+	`); err != nil {
+		t.Fatal(err)
+	}
+	refused := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "DEBT", "title": "Roll back the typed create", "force": true, "actor": sessionActor(),
+		"spec": ":::ask{#rolledback}\nDoes this transaction commit?\n:::\n",
+	})
+	if refused.Code != http.StatusInternalServerError {
+		t.Fatalf("deferred commit refusal: status=%d body=%s", refused.Code, refused.Body.String())
+	}
+	if n := countRows(t, database, `select count(*) from issues where title = 'Roll back the typed create'`); n != 0 {
+		t.Fatalf("failed commit kept %d issues", n)
+	}
+	select {
+	case event := <-published:
+		t.Fatalf("failed create published %+v", event)
+	default:
+	}
+	for _, line := range strings.Split(lines.String(), "\n") {
+		if strings.Contains(line, `msg="dispatch: created spec typed-node pass"`) && strings.Contains(line, "status=failed") {
+			if strings.Contains(line, "duration_ms=") || strings.Contains(line, "typed_write_ms=") {
+				t.Fatalf("failed create reported a usable duration: %s", line)
+			}
+			return
+		}
+	}
+	t.Fatal("failed create logged no failed timing record")
 }

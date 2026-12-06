@@ -193,7 +193,7 @@ func decisionNode(id, text string, attributes pmdoc.Attrs) *pmdoc.Node {
 // An answered ask holds no uncertainty: a write giving it one is refused, naming the attribute.
 func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true, settleCreatedSpecs: true})
 	documents := deps.Docs.(*docs.Service)
 	ctx := context.Background()
 
