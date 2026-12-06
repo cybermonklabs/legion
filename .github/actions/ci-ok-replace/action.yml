@@ -5,7 +5,7 @@ description: >-
   was cancelled from outside its run, or whose runner was lost, has no result:
   .github/scripts/ci-ok-replace.sh classes each job, dispatches one replacement run of each such
   job's work on the group's branch, and waits for it
-  (.github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run).
+  (.github/ci-notes/ci-job-ci-ok.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run).
   Its first step is that script's `wait`. When it asks for the group's record to be uploaded
   (the output `upload`, the record's directory), the second step uploads that directory as the
   artifact `merge-group-work`, with `continue-on-error: true`, so a failed upload never skips the

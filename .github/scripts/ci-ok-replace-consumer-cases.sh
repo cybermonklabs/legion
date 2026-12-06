@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The `work:` cases of a producer and its consumers (WK12, WK12b, WK17, WK20 and WK22 of
-# .github/ci-notes/ci.md#the-work-and-its-states): a consumer is owed by its producer's work,
-# whatever it ended in the run before; a lost producer and its lost consumers make one work; a
-# consumer's work dispatched before its producer is found lost is folded into the producer's: it
-# makes no further attempt, and a failure of its own replacement still fails the group.
+# .github/ci-notes/ci-job-ci-ok.md#the-work-and-its-states): a consumer is owed by its producer's
+# work, whatever it ended in the run before; a lost producer and its lost consumers make one
+# work; a consumer's work dispatched before its producer is found lost is folded into the
+# producer's: it makes no further attempt, and a failure of its own replacement still fails the
+# group.
 #
 # Sourced, never run, by ci-ok-replace-work.test.sh after its common setup
 # (ci-ok-replace-work-test-lib.sh), whose fixtures, stand-in GitHub and helpers every case here
@@ -25,7 +26,7 @@ wkc_fallback_arm=144773564189
 # the exit-code line, 293 the next step's start, 12 ms later).
 wkc_fs=145045733165
 # The wait step a waiting job begins with, and the marker it writes when the producer it waits
-# for was cancelled from outside (.github/ci-notes/ci.md#the-classification-rule).
+# for was cancelled from outside (.github/ci-notes/ci-job-ci-ok.md#the-classification-rule).
 wkc_wait_step='Wait for the output of the job this one waits for'
 wkc_marker='cancelled from outside, upstream: ci-images / ci-images'
 # The jobs of the work ci-images in these cases: the producer and both fallbacks, sorted.

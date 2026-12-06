@@ -820,10 +820,10 @@ check "a release comparison on a branch: the merge base the base step finds" \
   "$(is "$(generate_step_of "$ci" --event workflow_dispatch --ref refs/heads/feature --input two-builds-previous="$old" --base "$merge_base")" "filters-base=$merge_base")"
 echo "case: changes-base: the step after the base step keeps its commit on a merge group and a dispatch that found one, and on no pull request or review"
 # A merge group's verdict takes the record's base_sha from that artifact where changes did not
-# succeed (.github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run), so
-# the step runs on a merge group and on a dispatch whose base step wrote a sha, right after that
-# step and so before every step that selects on it; a merge group or a dispatch whose base step
-# wrote none, a pull request and an approval's run (pull_request_review) upload nothing.
+# succeed (.github/ci-notes/ci-job-changes.md#keep-the-base-this-run-measures-against), so the
+# step runs on a merge group and on a dispatch whose base step wrote a sha, right after that step
+# and so before every step that selects on it; a merge group or a dispatch whose base step wrote
+# none, a pull request and an approval's run (pull_request_review) upload nothing.
 keep_base="Keep the base this run measures against"
 printf 'sha=%s\n' "$merge_base" > "$work/base.out"
 printf 'sha=\n' > "$work/no-base.out"
@@ -4347,12 +4347,12 @@ print(next(i for i, s in enumerate(steps) if s.get("name") == sys.argv[2]) == 1
       and steps[0]["uses"].startswith("actions/checkout@"))
 PY
 )" True)"
-echo "case: probe: the step gives the script the token and the merge group's base and head"
+echo "case: probe: the step gives the script the merge group's base and head and no token"
 probe_env=$("$script_dir/ci_router_outputs.py" "$ci" --filters "$filters" --event merge_group --sha "$old" --base "$new" \
   --caller test --step-env "$probe")
-check "exactly the token, base and head; never PROBE_PROC" \
+check "exactly the base and head; no token or PROBE_PROC" \
   "$(is "$(jq -Sc . <<<"$probe_env")" "$(jq -Scn --arg old "$old" --arg new "$new" \
-    '{GH_TOKEN:"<github.token>", PROBE_BASE:$new, PROBE_HEAD:$old}')")"
+    '{PROBE_BASE:$new, PROBE_HEAD:$old}')")"
 echo "case: probe: a merge group runs the step"
 check "merge_group" "$(is "$(step_if_of "$ci" "$probe" --caller test --event merge_group)" true)"
 probe_skip_rows "$ci" "$declared"

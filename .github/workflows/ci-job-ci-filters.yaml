@@ -265,7 +265,7 @@ jobs:
       filter_verdicts: ${{ steps.scope.outputs.every_job && '{}' || toJSON(steps.filter.outputs) }}
       # why: ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       ref_is_main: ${{ steps.ref.outputs.is_main }}
-      # why: ci.md#the-commit-a-change-is-measured-against
+      # why: ci-job-changes.md#the-changes-jobs-output-base
       base: ${{ steps.scope.outputs.merge_group_base || steps.base.outputs.sha }}
       # The closure of an accepted request, a JSON list of job ids, or [] on a refused one; empty on
       # every run that is no request. The scope step's value alone.
@@ -303,7 +303,7 @@ jobs:
       # why: ci.md#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table
       # why: ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
       # why: ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-      # why: ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top
+      # why: ci-job-changes.md#cancel-replaced-runs
       - name: Cancel replaced runs
         if: ${{ startsWith(github.ref, 'refs/heads/gh-readonly-queue/') && (github.event_name != 'workflow_dispatch' || inputs.attempt != '' && inputs.replaces-run != '') }}
         timeout-minutes: 2
@@ -348,7 +348,7 @@ jobs:
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "$sha" > "$RUNNER_TEMP/changes-base.txt"
-      # why: ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run
+      # why: ci-job-changes.md#keep-the-base-this-run-measures-against
       - name: Keep the base this run measures against
         if: steps.base.outputs.sha && github.event_name != 'pull_request' && github.event_name != 'pull_request_review'
         continue-on-error: true
@@ -407,7 +407,7 @@ jobs:
           FILTER: ${{ toJSON(steps.filter.outputs) }}
           FILTERS_FILE: ${{ runner.temp }}/ci-filters.yaml
         run: .github/scripts/lane-verdicts.py
-      # why: ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run
+      # why: ci-job-changes.md#the-changes-jobs-step-that-uses-githubactionschanges-outputs
       - uses: ./.github/actions/changes-outputs
         if: github.event_name != 'pull_request'
         continue-on-error: true

@@ -1,5 +1,5 @@
 name: CI
-# why: ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run
+# why: ci-job-ci-ok.md#the-run-name-of-a-replacement-run
 run-name: "${{ inputs.replaces-run && format('CI replacement: run {0}, work {1}, attempt {2}, head {3}', inputs.replaces-run, inputs.job, inputs.attempt, github.sha) || github.event_name == 'workflow_dispatch' && inputs.job && format('CI request job={0} pull-request={1} head-sha={2} issue={3} check={4}', inputs.job, inputs.pull-request, inputs.head-sha, inputs.issue, inputs.check) || '' }}"
 
 # why: ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs
@@ -29,6 +29,7 @@ on:
         description: The merge-group run whose lost work a replacement run reruns.
         type: string
         required: false
+      # why: ci-job-ci-ok.md#the-attempt-input
       attempt:
         description: Which replacement run of its work this is, 1 or 2, as the verdict's dispatch names it.
         type: string
@@ -73,7 +74,7 @@ on:
 
 # why: ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
 # why: ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-# why: ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run
+# why: ci-job-ci-ok.md#the-concurrency-key-of-a-replacement-run
 concurrency:
   group: ${{ github.event_name == 'workflow_dispatch' && inputs.job && format('ci-request-{0}', github.run_id) || format('ci-{0}{1}{2}', github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha, inputs.two-builds-previous && '-' || '', inputs.two-builds-previous) }}
   cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && inputs.job == '' && github.ref != 'refs/heads/main' }}
@@ -1085,7 +1086,7 @@ jobs:
       actions: write
       checks: write
     steps:
-      # why: ci.md#what-the-ci-ok-job-checks-out
+      # why: ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-okjq-ci-ok-classessh-and
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -1113,7 +1114,7 @@ jobs:
         timeout-minutes: 1
         run: .github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml --outputs >> "$GITHUB_OUTPUT"
 
-      # why: ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run
+      # why: ci-job-ci-ok.md#the-ci-ok-jobs-step-that-uses-githubactionsci-ok-replace
       - if: github.event_name == 'merge_group' && github.run_attempt == '1'
         id: replace
         uses: ./.github/actions/ci-ok-replace

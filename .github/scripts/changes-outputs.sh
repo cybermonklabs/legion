@@ -4,7 +4,7 @@
 # `changes-outputs`. A verdict that dispatches a replacement run of a merge group's work reads it
 # into the record of that group (.github/scripts/ci-ok-replace.sh), and a replacement run's own
 # copy is what the verdict judges a replaced `changes` by
-# (.github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run).
+# (.github/ci-notes/ci-job-changes.md#the-changes-jobs-step-that-uses-githubactionschanges-outputs).
 #
 # What it reads. The names: each key of the `outputs:` map of the changes job of ci.yaml, read
 # from the checkout's file. The values: the environment, one variable of the same name for each.

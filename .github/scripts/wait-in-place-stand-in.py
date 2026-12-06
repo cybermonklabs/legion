@@ -176,6 +176,15 @@ def stat_fields(stat):
     return stat[stat.rindex(")") + 2:].split()
 
 
+def read_stat(path):
+    """Read proc stat as text, replacing invalid UTF-8 with U+FFFD.
+
+    A command's name is any 16 bytes. The fields after it are ASCII.
+    """
+    with open(path, "rb") as handle:
+        return handle.read().decode(errors="replace")
+
+
 def snapshot_requests(case):
     """Freeze the cleanup verdict on return, before session cleanup or a server's EOF observer.
 
@@ -191,9 +200,7 @@ def snapshot_requests(case):
             pid, _, command = line.partition(" ")
             state, sockets = None, []
             try:
-                with open(f"/proc/{pid}/stat") as handle:
-                    stat = handle.read()
-                state = stat_fields(stat)[0]
+                state = stat_fields(read_stat(f"/proc/{pid}/stat"))[0]
                 for fd in os.listdir(f"/proc/{pid}/fd"):
                     try:
                         target = os.readlink(f"/proc/{pid}/fd/{fd}")
@@ -243,8 +250,7 @@ def launch_case(case, command):
             if not pid.isdigit() or int(pid) in (os.getpid(), os.getppid()):
                 continue
             try:
-                with open(f"/proc/{pid}/stat") as record:
-                    stat = record.read()
+                stat = read_stat(f"/proc/{pid}/stat")
             except OSError:  # an exited process: FileNotFoundError, or gVisor's ProcessLookupError
                 continue
             fields = stat_fields(stat)
@@ -409,8 +415,7 @@ class Clock:
             sid = self.sid_cache.get(pid)
             if sid is None:
                 try:
-                    with open(f"/proc/{pid}/stat") as handle:
-                        stat = handle.read()
+                    stat = read_stat(f"/proc/{pid}/stat")
                 except (FileNotFoundError, ProcessLookupError):
                     # Listed and gone before its record was read: a process started and ended
                     # within this scan, while every thread the scans see may sleep in a wait for
@@ -424,9 +429,7 @@ class Clock:
                 continue
             try:
                 for tid in os.listdir(f"/proc/{pid}/task"):
-                    with open(f"/proc/{pid}/task/{tid}/stat") as handle:
-                        stat = handle.read()
-                    state = stat_fields(stat)[0]
+                    state = stat_fields(read_stat(f"/proc/{pid}/task/{tid}/stat"))[0]
                     if state not in IDLE_STATES:
                         return None
                     states[(pid, int(tid))] = state

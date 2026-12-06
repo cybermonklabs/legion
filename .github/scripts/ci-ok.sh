@@ -97,7 +97,7 @@
 # is the job or starts with `<job> / ` (a called workflow's jobs reach ci-ok under their caller's
 # name) decide its result in place of NEEDS:
 #   - a `no-replacement` line makes it a failure whose error names the cause
-#     (.github/ci-notes/ci.md#the-work-and-its-states);
+#     (.github/ci-notes/ci-job-ci-ok.md#the-work-and-its-states);
 #   - a `replacing` or `upload` line leaves it unfinished, a failure whose error names the
 #     replacement that had not completed (WK21): a job that did not complete never counts as a
 #     pass;

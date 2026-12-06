@@ -7,7 +7,7 @@ description: >-
   GitHub evaluates the job's outputs. A verdict that dispatches a replacement run of a merge group's
   work reads the artifact into the group's record, and the verdict of a replaced `changes` reads the
   replacement run's own copy
-  (.github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run).
+  (.github/ci-notes/ci-job-changes.md#the-changes-jobs-step-that-uses-githubactionschanges-outputs).
   The calling step sets `continue-on-error: true`: a write or an upload that fails leaves the run
   with no such artifact, which the verdict reads as a replacement it cannot make, and never fails
   the changes job.
