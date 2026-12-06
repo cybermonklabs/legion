@@ -144,6 +144,22 @@ describe("data census reachability and file boundaries", () => {
     ]);
   });
 
+  test("isTestOrFixturePath follows Playwright and bun test names, not production words", () => {
+    expect(isTestOrFixturePath("e2e/tools/row-map_test.ts")).toBe(true);
+    expect(isTestOrFixturePath("e2e/tools/row-map_spec.tsx")).toBe(true);
+    expect(isTestOrFixturePath("e2e/tools/row-map.spec.cts")).toBe(true);
+    expect(isTestOrFixturePath("e2e/tools/row-map.spec.mtsx")).toBe(true);
+    expect(isTestOrFixturePath("e2e/tools/row-map_test.mjs")).toBe(true);
+    expect(isTestOrFixturePath("e2e/tools/row-map_SPEC.ts")).toBe(true);
+    expect(isTestOrFixturePath("e2e/tools/list.e2e.ts-helper.ts")).toBe(true);
+
+    expect(isTestOrFixturePath("e2e/spec.ts")).toBe(false);
+    expect(isTestOrFixturePath("e2e/tools/respec.ts")).toBe(false);
+    expect(isTestOrFixturePath("e2e/stub-spec.ts")).toBe(false);
+    expect(isTestOrFixturePath("e2e/testing.ts")).toBe(false);
+    expect(isTestOrFixturePath("web/src/features/issue/SpecRequirements.tsx")).toBe(false);
+  });
+
   test("an import the program cannot resolve makes the census UNKNOWN", () => {
     const tree = createVirtualTree({
       files: {

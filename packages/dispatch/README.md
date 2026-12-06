@@ -73,6 +73,19 @@ A person runs these tools by hand:
 ## Data layer census
 
 `bun run census:data` counts breaches of the web app's data layer with the TypeScript compiler API over the production files reached from `web/src/main.tsx` and the non-test files of `e2e/` (`fetch-to-dispatch` reads every `.ts` and `.tsx` file of `packages/dispatch`, tests and e2e specs included, outside `node_modules`, dot-directories, the build output `web/dist`, and Playwright's `e2e/test-results`, `e2e/__recordings__` and `e2e/__screenshots__`).
+`isTestOrFixturePath` in `web/scripts/data-census/program.ts` defines test and fixture paths.
+The runner names it excludes include:
+
+- `e2e/playwright.config.ts` and the project patterns in `e2e/configurations.ts`: `.e2e.ts` anywhere in the path.
+
+- The Playwright fixture configs in `e2e/__tests__/fixtures/`: `.fixture.ts` and `.e2e.ts` names.
+
+- Playwright's defaults: `.spec` and `.test` names.
+
+- `bun test` defaults: `.test`, `_test`, `.spec` and `_spec` names.
+
+It also excludes test-support directories, fixture names and `.d.ts` declarations, as the function's comment specifies.
+
 Where `tsconfig.json` is a solution of programs, as it is here, the census reads `web/src/main.tsx` under the program that lists it (`web/tsconfig.app.json`) and takes the non-test files of `e2e/` from the browser tests' program (`e2e/tsconfig.json`).
 It reads both under one checker, so it is UNKNOWN where the two programs check under different options, or where either program is missing; options that only say whether and where `tsc -b` writes, such as `composite` and `outDir`, do not count.
 

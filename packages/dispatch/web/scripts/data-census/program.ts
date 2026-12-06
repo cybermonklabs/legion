@@ -64,13 +64,20 @@ function toPosixPath(path: string): string {
 /**
  * Exact boundary between production files and test/spec/fixture files (relative to
  * `packages/dispatch`, POSIX slashes):
- * - unit tests: `*.test.ts`, `*.test.tsx`
- * - Playwright specs (including `.stub.e2e.ts`, `.bus.e2e.ts`, `.multiprocess.e2e.ts`):
- *   `*.e2e.ts`, `*.e2e.tsx`
+ * - Playwright's default `.spec`/`.test` names with optional `c`/`m` before `js`/`ts` and
+ *   optional `x`, in any case: Playwright 1.64.1, `lib/common/index.js` (`testMatch` and
+ *   `createFileMatcher` with `nocase: true`).
+ * - bun test's `.test`, `_test`, `.spec`, `_spec` names with `ts`, `tsx`, `js`, `jsx`, `mjs`,
+ *   `cjs`, `mts`, or `cts` extensions, in any case: `e2e/row-limits.ts` (`collectedTestFile`).
+ * - Playwright's unanchored `.e2e.ts` match (also taking `.e2e.tsx`):
+ *   `e2e/playwright.config.ts`; its project matchers and those in `e2e/configurations.ts` narrow
+ *   this pattern, including plain-HTTP, visual, stub, bus, clock and multiprocess specs.
+ * - fixture names: `e2e/__tests__/fixtures/{row-keys,shard-groups,worker-exit}.config.ts` take
+ *   `.fixture.ts`; `e2e/__tests__/fixtures/doubled-project.config.ts` adds `activity.e2e.ts`.
  * - test-support and fixture directories: any path segment named `__tests__`, `fixtures`, or
- *   `__fixtures__`
- * - fixture files by name: basename ending in `fixture(s).ts(x)` or `.fixture(s).ts(x)`
- *   (e.g. `inbox-fixture.ts`, `issue-fixtures.tsx`, `row.fixture.ts`)
+ *   `__fixtures__`.
+ * - other fixture files by name: basename ending in `fixture(s).ts(x)` or `.fixture(s).ts(x)`
+ *   (e.g. `inbox-fixture.ts`, `issue-fixtures.tsx`, `row.fixture.ts`).
  * - declaration-only files: `*.d.ts`
  *
  * Files matched here are excluded from production files (counted only by `fetch-to-dispatch`).
@@ -78,8 +85,9 @@ function toPosixPath(path: string): string {
 export function isTestOrFixturePath(rel: string): boolean {
   const normalized = toPosixPath(rel);
   return (
-    /\.test\.tsx?$/.test(normalized) ||
-    /\.e2e\.tsx?$/.test(normalized) ||
+    /\.(spec|test)\.[cm]?[jt]sx?$/i.test(normalized) ||
+    /[._](test|spec)\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/i.test(normalized) ||
+    /\.e2e\.ts/.test(normalized) ||
     /(^|\/)(__tests__|__fixtures__|fixtures)\//.test(normalized) ||
     /(^|[/.-])fixtures?(\.[^./]+)*\.tsx?$/i.test(normalized) ||
     normalized.endsWith(".d.ts")
