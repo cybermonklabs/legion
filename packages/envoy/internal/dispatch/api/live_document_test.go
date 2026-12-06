@@ -79,7 +79,7 @@ func newDocumentViewRig(t *testing.T, rereads *clocktest.Fake) *documentViewRig 
 	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		documents = docs.New(docs.Deps{
 			Store: database, Identity: headerIdentity(database), Origins: testOrigins,
-			Settle: time.Hour, MarkWait: 50 * time.Millisecond, TestHooks: true,
+			Settle: xidFixtureSettlesNothing, MarkWait: 50 * time.Millisecond, TestHooks: true,
 		})
 		shutDownAtEnd(t, documents)
 		return documents

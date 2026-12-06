@@ -300,7 +300,7 @@ func TestAColdTextReadsTreeMarksACommentOnACacheHit(t *testing.T) {
 	anchor := sourceComment(t, handler, issue.Key, id, "the sandbar")
 	settledSourceWork(t, documents)
 	persistence := &currentReadFoldCounter{VersionedStore: docs.NewPgVersioned(database)}
-	cold := docs.New(docs.Deps{Store: database, Persistence: persistence, Identity: headerIdentity(database), Settle: time.Hour})
+	cold := docs.New(docs.Deps{Store: database, Persistence: persistence, Identity: headerIdentity(database), Settle: xidFixtureSettlesNothing})
 	shutDownAtEnd(t, cold)
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: headerIdentity(database), Docs: cold, ServerURL: "https://dispatch.example",
@@ -563,7 +563,7 @@ func TestTheTextReadsTreeCarriesEachMarksState(t *testing.T) {
 		}
 		expected[row.id] = attrs
 	}
-	coldHandler, cold := newerBuildDocuments(t, database, time.Hour)
+	coldHandler, cold := newerBuildDocuments(t, database, xidFixtureSettlesNothing)
 	readSourceText(t, coldHandler, id, true, false) // Fill the cold read cache before checking it.
 	for _, reader := range []struct {
 		name    string

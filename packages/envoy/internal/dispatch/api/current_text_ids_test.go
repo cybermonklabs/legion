@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -44,7 +43,7 @@ func TestTheTextReadsTreeNamesEachTopLevelBlocksLiveID(t *testing.T) {
 	id := issue.PrimaryArtifactID
 	peer := connectBrowserPeer(t, documents, id)
 	before := sourceLiveIDs(t, peer)
-	coldHandler, cold := newerBuildDocuments(t, database, time.Hour)
+	coldHandler, cold := newerBuildDocuments(t, database, xidFixtureSettlesNothing)
 	t.Run("cold", func(t *testing.T) {
 		requireSourceIDs(t, readSourceText(t, coldHandler, id, true, false).Tree, before)
 		if rooms := cold.ResidentRooms(); len(rooms) != 0 {
@@ -295,7 +294,7 @@ func TestTwinsThatShareAnIDTakeNoCommentOnTheFirst(t *testing.T) {
 		}
 	}
 	requireSourceMarks(t, before.Tree, nil)
-	// Run settlement's repair without waiting the room's one-hour quiet period.
+	// Run settlement's repair without waiting out the room's settle delay.
 	settleDocumentNow(t, r.documents, r.database, r.artifact)
 	repaired := r.read(t)
 	secondID, twin := repaired.block(t, 1)
