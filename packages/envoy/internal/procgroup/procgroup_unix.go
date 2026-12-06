@@ -34,6 +34,14 @@ func Kill(pid int) {
 	_ = signalGroup(pid, syscall.SIGKILL)
 }
 
+// SysProcAttr is the attribute Prepare starts a child with (procAttr), for a caller that starts
+// it with exec.Command and signals its group itself, such as the load test's process
+// supervisor: a process group of its own, and SIGKILL as its parent-death signal where the
+// platform has one (Linux), with the same thread rule as Prepare's.
+func SysProcAttr() *syscall.SysProcAttr {
+	return procAttr()
+}
+
 // KillLeft kills what is left of the child's group once the child, pid, has been waited for: a
 // child that exits by itself can leave one of its own holding its output, which a wait delay stops
 // the wait for and does not kill. The group is the child's own, so nothing else is in it, and while

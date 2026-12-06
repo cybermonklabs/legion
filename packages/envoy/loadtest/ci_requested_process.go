@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/procgroup"
 )
 
 const (
@@ -29,7 +31,8 @@ const (
 
 // Children are never rediscovered by name. Wait reaps only processes started here; signals use
 // their *os.Process while Wait is pending. Each process gets a private environment and a group
-// of its own. Pdeathsig also stops it if the driver is killed before its cleanup can run.
+// of its own (procgroup.SysProcAttr). On Linux its parent-death signal also stops it if the
+// driver is killed before its cleanup can run; other platforms have none.
 type crChild struct {
 	cmd      *exec.Cmd
 	done     chan struct{}
@@ -85,7 +88,7 @@ func (s *crSupervisor) start(name, binary string, env []string, expected bool, a
 	cmd.Dir = filepath.Join(s.out, "runtime")
 	cmd.Env = append(slices.Clone(s.env), env...)
 	cmd.Stdout, cmd.Stderr = logfile, logfile
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	cmd.SysProcAttr = procgroup.SysProcAttr()
 	child := &crChild{cmd: cmd, done: make(chan struct{})}
 	child.expected.Store(expected)
 	child.record = crProcessRecord{Name: name, Binary: binary, Started: time.Now().UTC()}
