@@ -35,7 +35,7 @@ func TestTheOperatorGuidesAgreeOnEachPairAsTheCodeDoes(t *testing.T) {
 		troubleshooting = "docs/site/src/content/docs/legion/troubleshooting.md"
 		deployment      = "docs/deployment.md"
 		kubernetes      = "docs/kubernetes.md"
-		testingGuide    = "docs/testing.md"
+		testingGuide    = "docs/testing/bun-tests.md"
 	)
 	type text struct {
 		path       string
