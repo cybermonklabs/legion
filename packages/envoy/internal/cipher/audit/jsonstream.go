@@ -2,8 +2,11 @@ package audit
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
+	"strconv"
+	"time"
 	"unicode/utf8"
 )
 
@@ -25,8 +28,54 @@ func (e *JSONStreamError) Error() string {
 // Escaped unpaired surrogates, which encoding/json accepts, are accepted;
 // raw invalid UTF-8 is not. A source error is never successful end of input.
 func ValidateProjectionJSON(input io.Reader) error {
+	return scanProjectionJSON(input, nil)
+}
+
+// ProjectionRoot is the identity a projection states in its own root object: what an archive
+// verifier compares with an index's or a manifest's claims and reports as a row's witness.
+type ProjectionRoot struct {
+	SourceGeneration SourceGeneration
+	AuditID          int64
+	At               time.Time
+	// Legacy reports a NULL xact_id, and XactID is then zero.
+	Legacy bool
+	XactID uint64
+}
+
+// Cursor is the row's full export position.
+func (r ProjectionRoot) Cursor() Cursor {
+	c := Cursor{Generation: r.SourceGeneration, Phase: CursorXact, XactID: r.XactID, AuditID: r.AuditID}
+	if r.Legacy {
+		c.Phase = CursorLegacy
+	}
+	return c
+}
+
+// InspectProjectionJSON validates one complete projection of the recorded version as
+// ValidateProjectionJSON does and reads its root identity on the way. It refuses an unknown
+// version before reading. v1's root object holds exactly Projection's fields, in its order,
+// with keys written unescaped, so a missing, repeated, reordered, escaped or extra field fails;
+// a duplicate identity field cannot pass. v1 writes no insignificant whitespace and neither may
+// the input. The four identity values must be in the exact form Projection writes: a canonical
+// lowercase UUID, a canonical decimal int64, RFC3339Nano UTC with the shortest fraction, and a
+// canonical decimal xid8 string or null. Only those four values and the root keys pass through
+// a 64-byte token buffer, bounded by that schema; a longer one fails. Every other key and value
+// is validated with ValidateProjectionJSON's buffers and stack, its size unbounded and nothing
+// of it retained. Errors are a ProjectionError for the version, else a JSONStreamError.
+func InspectProjectionJSON(version uint32, input io.Reader) (ProjectionRoot, error) {
+	if version != ProjectionVersion1 {
+		return ProjectionRoot{}, &ProjectionError{Code: "version"}
+	}
+	var root rootInspector
+	if err := scanProjectionJSON(input, &root); err != nil {
+		return ProjectionRoot{}, err
+	}
+	return root.root, nil
+}
+
+func scanProjectionJSON(input io.Reader, root *rootInspector) error {
 	var initialStates [64]uint8
-	s := jsonStreamScanner{input: bufio.NewReaderSize(input, 4096), stack: initialStates[:1]}
+	s := jsonStreamScanner{input: bufio.NewReaderSize(input, 4096), stack: initialStates[:1], strict: root != nil}
 	if err := s.space(); err != nil {
 		return err
 	}
@@ -46,10 +95,14 @@ func ValidateProjectionJSON(input io.Reader) error {
 		if err != nil {
 			return s.readError(err)
 		}
+		atRoot := root != nil && len(s.stack) == 1
 		state := s.stack[len(s.stack)-1]
 		switch state {
 		case jsonObjectFirst, jsonObjectKey:
 			if b == '}' && state == jsonObjectFirst {
+				if atRoot && root.fields != len(projectionV1Fields) {
+					return s.fail("field")
+				}
 				_, _ = s.take()
 				s.stack = s.stack[:len(s.stack)-1]
 				continue
@@ -57,8 +110,16 @@ func ValidateProjectionJSON(input io.Reader) error {
 			if b != '"' {
 				return s.fail("key")
 			}
+			if atRoot {
+				s.startCapture(root.token[:0])
+			}
 			if err := s.string(); err != nil {
 				return err
+			}
+			if atRoot {
+				if err := root.key(&s); err != nil {
+					return err
+				}
 			}
 			s.stack[len(s.stack)-1] = jsonObjectColon
 		case jsonObjectColon:
@@ -78,8 +139,18 @@ func ValidateProjectionJSON(input io.Reader) error {
 			} else {
 				s.stack[len(s.stack)-1] = jsonArrayAfter
 			}
+			if atRoot {
+				if err := root.value(&s, b); err != nil {
+					return err
+				}
+			}
 			if err := s.value(b); err != nil {
 				return err
+			}
+			if atRoot {
+				if err := root.valueDone(&s); err != nil {
+					return err
+				}
 			}
 		case jsonObjectAfter:
 			switch b {
@@ -87,6 +158,9 @@ func ValidateProjectionJSON(input io.Reader) error {
 				_, _ = s.take()
 				s.stack[len(s.stack)-1] = jsonObjectKey
 			case '}':
+				if atRoot && root.fields != len(projectionV1Fields) {
+					return s.fail("field")
+				}
 				_, _ = s.take()
 				s.stack = s.stack[:len(s.stack)-1]
 			default:
@@ -118,6 +192,132 @@ func ValidateProjectionJSON(input io.Reader) error {
 	return s.fail("trailing")
 }
 
+// projectionV1Fields is v1's root key order: Projection's fixed header, then
+// projectionPrefixes. projectionV1Values is the JSON type each may hold, as Projection's
+// beforeValue admits them: kind and actor are strings, the other columns before detail are
+// strings or null, and detail and facts are any JSON value.
+var (
+	projectionV1Fields = [...]string{
+		"source_generation", "audit_id", "at", "xact_id", "kind", "enrollment_id",
+		"request_id", "grant_id", "actor", "detail", "facts",
+	}
+	projectionV1Values = [len(projectionV1Fields)]uint8{
+		rootString, rootNumber, rootString, rootString | rootNull, rootString, rootString | rootNull,
+		rootString | rootNull, rootString | rootNull, rootString, rootAny, rootAny,
+	}
+)
+
+const (
+	rootString uint8 = 1 << iota
+	rootNumber
+	rootNull
+	rootAny
+)
+
+// identityFields is how many leading v1 fields are the row identity the inspector reads.
+const identityFields = 4
+
+// rootInspector holds a fixed-size token and the identity read so far, never a key or value
+// of any field after the identity.
+type rootInspector struct {
+	fields int
+	token  [64]byte
+	kind   byte
+	root   ProjectionRoot
+}
+
+func (r *rootInspector) key(s *jsonStreamScanner) error {
+	token, overflow := s.endCapture()
+	if r.fields == len(projectionV1Fields) || overflow || len(token) != len(projectionV1Fields[r.fields])+2 ||
+		string(token[1:len(token)-1]) != projectionV1Fields[r.fields] {
+		return s.fail("field")
+	}
+	r.fields++
+	return nil
+}
+
+func (r *rootInspector) value(s *jsonStreamScanner, b byte) error {
+	field := r.fields - 1
+	allowed := projectionV1Values[field]
+	var kind uint8
+	switch {
+	case b == '"':
+		kind = rootString
+	case b == 'n':
+		kind = rootNull
+	case b == '-' || b >= '0' && b <= '9':
+		kind = rootNumber
+	}
+	if allowed&rootAny == 0 && allowed&kind == 0 {
+		return s.fail("header")
+	}
+	if field < identityFields {
+		r.kind = b
+		s.startCapture(r.token[:0])
+	}
+	return nil
+}
+
+func (r *rootInspector) valueDone(s *jsonStreamScanner) error {
+	field := r.fields - 1
+	if field >= identityFields {
+		return nil
+	}
+	token, overflow := s.endCapture()
+	if overflow {
+		return s.fail("header")
+	}
+	var ok bool
+	switch field {
+	case 0:
+		var err error
+		r.root.SourceGeneration, err = ParseSourceGeneration(string(unquoted(token)))
+		ok = err == nil && r.kind == '"'
+	case 1:
+		r.root.AuditID, ok = canonicalInt64(token)
+	case 2:
+		r.root.At, ok = canonicalUTC(unquoted(token))
+		ok = ok && r.kind == '"'
+	case 3:
+		if r.kind == 'n' {
+			r.root.Legacy, ok = true, true
+		} else {
+			r.root.XactID, ok = canonicalUint64(unquoted(token))
+		}
+	}
+	if !ok {
+		return s.fail("header")
+	}
+	return nil
+}
+
+// unquoted is a captured string token without its quotes. Escapes stay as written, so an
+// identity value in any form but Projection's unescaped one fails its parse.
+func unquoted(token []byte) []byte {
+	if len(token) < 2 {
+		return nil
+	}
+	return token[1 : len(token)-1]
+}
+
+func canonicalInt64(text []byte) (int64, bool) {
+	value, err := strconv.ParseInt(string(text), 10, 64)
+	var again [20]byte
+	return value, err == nil && bytes.Equal(strconv.AppendInt(again[:0], value, 10), text)
+}
+
+func canonicalUint64(text []byte) (uint64, bool) {
+	value, err := strconv.ParseUint(string(text), 10, 64)
+	var again [20]byte
+	return value, err == nil && bytes.Equal(strconv.AppendUint(again[:0], value, 10), text)
+}
+
+func canonicalUTC(text []byte) (time.Time, bool) {
+	at, err := time.Parse(time.RFC3339Nano, string(text))
+	var again [64]byte
+	return at, err == nil && bytes.Equal(at.UTC().AppendFormat(again[:0], time.RFC3339Nano), text)
+}
+
 const (
 	jsonObjectFirst uint8 = iota
 	jsonObjectKey
@@ -133,6 +333,22 @@ type jsonStreamScanner struct {
 	input  *bufio.Reader
 	offset int64
 	stack  []uint8
+	// capture, while non-nil, receives each byte take reads, up to its fixed capacity;
+	// overflow records that a byte did not fit. Only the root inspector sets it.
+	capture  []byte
+	overflow bool
+	// strict refuses insignificant whitespace, which no projection writes.
+	strict bool
+}
+
+func (s *jsonStreamScanner) startCapture(into []byte) {
+	s.capture, s.overflow = into, false
+}
+
+func (s *jsonStreamScanner) endCapture() ([]byte, bool) {
+	token := s.capture
+	s.capture = nil
+	return token, s.overflow
 }
 
 func (s *jsonStreamScanner) fail(code string) error { return &JSONStreamError{code, s.offset} }
@@ -155,6 +371,13 @@ func (s *jsonStreamScanner) take() (byte, error) {
 		return 0, s.readError(err)
 	}
 	s.offset++
+	if s.capture != nil {
+		if len(s.capture) < cap(s.capture) {
+			s.capture = append(s.capture, b)
+		} else {
+			s.overflow = true
+		}
+	}
 	return b, nil
 }
 func (s *jsonStreamScanner) space() error {
@@ -168,6 +391,9 @@ func (s *jsonStreamScanner) space() error {
 		}
 		if b != ' ' && b != '\t' && b != '\r' && b != '\n' {
 			return nil
+		}
+		if s.strict {
+			return s.fail("space")
 		}
 		_, _ = s.take()
 	}

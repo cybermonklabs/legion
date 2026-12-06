@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -155,5 +156,79 @@ func TestTheStreamingVerifierHasNoInputDepthCap(t *testing.T) {
 	mismatched := `{"x":` + strings.Repeat("[", depth) + `0}` + strings.Repeat("]", depth) + `}`
 	if err := ValidateProjectionJSON(shortJSONReader{strings.NewReader(mismatched), 3}); err == nil {
 		t.Fatal("a mismatched closing delimiter at depth 12,000 was accepted")
+	}
+}
+
+// TestTheRootInspectorReadsTheFrozenIdentityOnce inspects the codec's own v1 output, then
+// variants that differ only in their root fields. encoding/json accepts several of them; the
+// inspector holds v1's exact root and identity forms.
+func TestTheRootInspectorReadsTheFrozenIdentityOnce(t *testing.T) {
+	deep := strings.Repeat("[", 200) + `{"x":"\u003c"}` + strings.Repeat("]", 200)
+	detail := json.RawMessage(`{"z":-0,"aa":"<&雪","deep":` + deep + `}`)
+	var row []byte
+	for _, xact := range []json.RawMessage{json.RawMessage(`"18446744073709551615"`), nil} {
+		fields := projectionFixture(detail, json.RawMessage(`{"session":"kept"}`))
+		fields[SegmentXactID] = xact
+		got := streamFixture(t, memoryFixture(t, fields, 3, 2), Redactor{}, 4096, 0)
+		root, err := InspectProjectionJSON(ProjectionVersion1, shortJSONReader{bytes.NewReader(got), 7})
+		identity := fixtureIdentity()
+		want := Cursor{Generation: identity.SourceGeneration, Phase: CursorXact, XactID: 18446744073709551615, AuditID: identity.AuditID}
+		if xact == nil {
+			want.Phase, want.XactID = CursorLegacy, 0
+		}
+		if err != nil || root.Cursor() != want || root.Legacy != (xact == nil) || !root.At.Equal(identity.At) || root.At.Location() != time.UTC {
+			t.Fatalf("root = %+v, error=%v", root, err)
+		}
+		for cut := range len(got) {
+			if _, err := InspectProjectionJSON(ProjectionVersion1, bytes.NewReader(got[:cut])); err == nil || json.Valid(got[:cut]) {
+				t.Fatalf("a %d-byte prefix of a %d-byte row passed", cut, len(got))
+			}
+		}
+		row = got
+	}
+	if _, err := InspectProjectionJSON(ProjectionVersion1+1, bytes.NewReader(row)); err == nil {
+		t.Fatal("an unknown version was inspected")
+	}
+	if _, err := InspectProjectionJSON(ProjectionVersion1, &failedJSONReader{data: row}); err == nil {
+		t.Fatal("a source error after a complete row was its end")
+	}
+	text := string(row)
+	const id = `"audit_id":9007199254740993`
+	variants := map[string]string{
+		"repeated identity field":    strings.Replace(text, id+",", id+","+id+",", 1),
+		"identity field after facts": text[:len(text)-1] + "," + id + "}",
+		"reordered fields":           strings.Replace(text, `"enrollment_id":null,"request_id":null`, `"request_id":null,"enrollment_id":null`, 1),
+		"missing field":              strings.Replace(text, `,"grant_id":null`, "", 1),
+		"extra field":                text[:len(text)-1] + `,"extra":1}`,
+		"escaped key":                strings.Replace(text, `"audit_id"`, `"audit\u005fid"`, 1),
+		"leading whitespace":         " " + text,
+		"trailing whitespace":        text + "\n",
+		"inner whitespace":           strings.Replace(text, `,"kind"`, `, "kind"`, 1),
+		"audit_id out of range":      strings.Replace(text, id, `"audit_id":`+strings.Repeat("1", 40), 1),
+		"audit_id beyond the token":  strings.Replace(text, id, `"audit_id":`+strings.Repeat("1", 100), 1),
+		"audit_id not canonical":     strings.Replace(text, id, id+".0", 1),
+		"audit_id as a string":       strings.Replace(text, id, `"audit_id":"9007199254740993"`, 1),
+		"at not in UTC":              strings.Replace(text, `05.000006Z"`, `05.000006+00:00"`, 1),
+		"at with a trailing zero":    strings.Replace(text, `05.000006Z"`, `05.0000060Z"`, 1),
+		"uppercase generation":       strings.Replace(text, `"00000000-0000-0000-0000-000000000000"`, `"00000000-0000-0000-0000-00000000000A"`, 1),
+		"xact_id as a number":        strings.Replace(text, `"xact_id":null`, `"xact_id":7`, 1),
+		"xact_id out of range":       strings.Replace(text, `"xact_id":null`, `"xact_id":"18446744073709551616"`, 1),
+		"xact_id not canonical":      strings.Replace(text, `"xact_id":null`, `"xact_id":"07"`, 1),
+		"kind null":                  strings.Replace(text, `"kind":"legacy.kind"`, `"kind":null`, 1),
+		"actor a number":             strings.Replace(text, `"actor":"broker:test"`, `"actor":1`, 1),
+	}
+	for name, variant := range variants {
+		if variant == text {
+			t.Fatalf("%s: the variant changed nothing", name)
+		}
+		_, err := InspectProjectionJSON(ProjectionVersion1, shortJSONReader{strings.NewReader(variant), 5})
+		var safe *JSONStreamError
+		if !errors.As(err, &safe) || safe.Offset < 0 || safe.Offset > int64(len(variant)) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	valid := strings.Replace(text, `"xact_id":null`, `"xact_id":"7"`, 1)
+	if root, err := InspectProjectionJSON(ProjectionVersion1, strings.NewReader(valid)); err != nil || root.Legacy || root.XactID != 7 {
+		t.Fatalf("a canonical xact_id: %+v, %v", root, err)
 	}
 }
