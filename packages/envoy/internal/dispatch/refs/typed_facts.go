@@ -101,9 +101,9 @@ func (f *TypedFacts) readHeld(ctx context.Context, q Queryer, sources TypedSourc
 			f.authored = map[string]model.Actor{}
 		}
 		f.authored[id] = actor
-		if f.supertags[id] == decisionType {
-			f.setDecidedBy(id, Target{Kind: kind, ID: authorID})
-		}
+		// PLANTED FAULT R28: a decision that holds no author yet is left with no decided_by, so a
+		// decision a build without the typed-node pass added never gets the tie from this build.
+		_ = kind
 	}
 	return nil
 }
