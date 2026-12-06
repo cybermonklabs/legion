@@ -1065,8 +1065,9 @@ func TestRenderWritesAnEmptyTaskItemAsAnEmptyItem(t *testing.T) {
 // item, checked or not: the same list with the emptied item's box removed, its empty paragraph
 // written as nothing and the next block on its marker's line, since no markdown reads a box before
 // anything but words as a task. Its blocks and its sibling keep their text and their own boxes
-// when the markdown is read back, and every nearby shape keeps the bytes the renderer writes for
-// it.
+// when the markdown is read back. The rule changes no other shape: a task with words keeps its box
+// over any block, an empty task with nothing after it is written as an empty item, and a plain or
+// a mixed list writes no box on an item that has none.
 func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 	t.Parallel()
 	sublist := func() *Node {
@@ -1116,7 +1117,8 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 			})
 		}
 	}
-	// Every other shape near it, at the bytes the renderer writes for each.
+	// A task with words keeps its box over any block, an empty task with nothing after it is written
+	// as an empty item, and a plain or a mixed list writes no box on an item that has none.
 	for _, test := range []struct {
 		name string
 		doc  *Node
