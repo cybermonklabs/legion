@@ -173,3 +173,57 @@ for (const [name, early, terminal] of [
     }
   });
 }
+
+// Synthetic lines of one POST /markdown: its record lines, an early head and a terminal row.
+function cancelLines(t, answered = 1) {
+  const x = rig(t);
+  for (let n = 0; n < answered; n++) {
+    const seq = x.recorder.start({ method: 'POST', url: 'https://api.github.com/markdown', client: 'gh' });
+    x.recorder.response(seq, { status: 200, headers: {
+      'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': '4998', 'x-ratelimit-used': '2',
+      'x-ratelimit-reset': '1800000000', 'x-ratelimit-resource': 'core',
+    }, ...x.recorder.instant() });
+  }
+  const start = ['2026-12-06T10:00:00.000000Z', '', 'api', 'api.github.com', 'POST', '/markdown', '', '', '', '', '', '', 'request_start'];
+  const answer = [start[0], '2026-12-06T10:00:01.000000Z', ...start.slice(2, 6), '200', '5000', '4998', '2', '1800000000', 'core', ''];
+  return { x,
+    records: x.recorder.rows().map(row => `api-record: ${JSON.stringify(row)}`),
+    head: `api-trace-start: ${start.join('\t')}`, terminal: answer.join('\t'),
+    write(name, lines) {
+      const file = path.join(x.temp, name);
+      fs.writeFileSync(file, lines.map(line => `2026-12-06T10:00:02.1234567Z ${line}\n`).join(''));
+      return file;
+    },
+    check: (...files) => spawnSync(process.execPath, [helper, 'cancel-trace', ...files], { env: x.env, encoding: 'utf8' }) };
+}
+
+// One record start, and an early head and a terminal row of equal start, method and path in two
+// command streams: two step files, or two steps of one file. Paired across the streams they would
+// pass for the one recorded request; each stream instead holds one unpaired request of its own,
+// and one of the two has no record start.
+test('cancel comparison: cross-stream witness pairs cannot hide a missing request', t => {
+  const c = cancelLines(t);
+  const held = ['##[group]Run held', ...c.records, c.head], other = ['##[group]Run other', c.terminal];
+  // Control: within one stream the same head and terminal row are the recorded request's pair.
+  let run = c.check(c.write('one-stream.log', [...held, c.terminal]));
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /1 record starts match 1 independent requests; 1 start\+terminal/);
+  for (const files of [[c.write('held-step.log', held), c.write('other-step.log', other)], [c.write('job.log', [...held, ...other])]]) {
+    run = c.check(...files);
+    assert.equal(run.status, 1, run.stdout + run.stderr);
+    assert.match(run.stderr, /1 independent request\(s\) of POST api\.github\.com \/markdown have no record start/);
+    assert.doesNotMatch(run.stdout, /record starts match/);
+    t.diagnostic(`expected failure: ${run.stderr.trim()}`);
+  }
+});
+
+// Two heads and two terminal rows of equal start, method and path in one stream: which head goes
+// with which row, and whether they are two requests or four, the lines cannot tell.
+test('cancel comparison: equal heads and terminal rows within one stream are UNKNOWN, never a match', t => {
+  const c = cancelLines(t, 2);
+  const run = c.check(c.write('cancel-step.log', ['##[group]Run held', ...c.records, c.head, c.head, c.terminal, c.terminal]));
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.stdout, /UNKNOWN pairing at cancel-step\.log:\d+: 2 head\(s\) and 2 terminal row\(s\)/);
+  assert.match(run.stderr, /no unique head and terminal row pair/);
+  assert.doesNotMatch(run.stdout, /record starts match/);
+});

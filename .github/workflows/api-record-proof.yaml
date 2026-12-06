@@ -4,6 +4,7 @@ name: API record proof
 # Delete this file, api-record-proof* helpers, composite and Go caller at the cleaned head.
 # Only the final force-cancel job may cancel this run, after all other proof jobs finish.
 # Independent traces are read from the trace step's own file in the run's log archive.
+# Only a push that changes this file starts a run; the run executes the helpers at that push's head.
 on:
   push:
     branches: [legion/INFRA-8193]

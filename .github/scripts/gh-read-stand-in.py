@@ -41,6 +41,12 @@ the files a case writes to <state dir>, read at each request:
                release view and edit send that lookup and the REST read together and take the
                REST answer when the lookup finds no draft, so the REST answer closes second,
                after both requests opened.
+  draft        present: POST /repos/o/r/releases keeps the release it creates, id 2, in
+               draft-release and answers it 201. As GitHub answers for a draft, which has no
+               tag, GET .../releases/tags/<its tag> answers 404 and POST /graphql answers gh's
+               RepositoryReleaseByTag lookup of that tag with its databaseId and isDraft. GET and
+               PATCH .../releases/2 answer it, a PATCH's fields replacing its own, and POST
+               .../releases/2/assets keeps the uploaded asset in it and answers that asset 201.
   rate-limit-delay  seconds the rate_limit route holds its answer, read when it was asked.
   route-delay  seconds every other route holds its answer, read when it was asked.
   raw          present: GET /repos/o/r/raw answers this file's bytes as text/plain, a body gh's
@@ -59,7 +65,8 @@ the files a case writes to <state dir>, read at each request:
                path switch: an owner/name first page, then numeric-repository Links. The
                fixture's o/r, repository 42 and run 123 are synthetic, not captured identifiers.
 It appends `<epoch> <method> <path>` to `log` for every request it answers, and each request's
-body (gh sends one read from stdin chunked), a line of its own, to `bodies`.
+body (gh sends one read from stdin chunked), a line of its own, to `bodies`. A chunked body whose
+client goes before its last chunk is no complete request: it is neither logged nor answered.
 
 Its clock is the real one plus clock-offset, in whole seconds (0 while the file is absent). A case
 driven on the stand-in clock (gh-read.test.sh's drive_on_clock) runs the helper with a `sleep`
@@ -172,15 +179,60 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def answer_draft(self, path, data):
+        """The `draft` knob: the one release POST /repos/o/r/releases created, kept in draft-release."""
+        kept = read("draft-release")
+        release = json.loads(kept) if kept else None
+        own = f"/repos/o/r/releases/{release['id']}" if release else None
+        if path == "/graphql":
+            tag = json.loads(data or b"{}").get("variables", {}).get("tagName")
+            found = release if release and release["draft"] and tag == release["tag_name"] else None
+            self.answer(200, {"data": {"repository": {"release": found and {"databaseId": found["id"], "isDraft": True}}}})
+        elif self.command == "POST" and path == "/repos/o/r/releases":
+            asked = json.loads(data)
+            recorder = os.path.exists(os.path.join(state, "recorder"))
+            scheme, host = ("https", "github.com") if recorder else ("http", "github.localhost")
+            release = dict(RELEASE, id=2, tag_name=asked["tag_name"], name=asked.get("name", ""),
+                           body=asked.get("body", ""), draft=asked.get("draft", False),
+                           target_commitish=asked.get("target_commitish", "main"),
+                           url=f"{scheme}://api.{host}/repos/o/r/releases/2",
+                           html_url=f"{scheme}://{host}/o/r/releases/tag/{asked['tag_name']}",
+                           upload_url=f"{scheme}://uploads.{host}/repos/o/r/releases/2/assets{{?name,label}}")
+            write("draft-release", json.dumps(release))
+            self.answer(201, release)
+        elif release and self.command == "POST" and path == own + "/assets":
+            name = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("name", [""])[0]
+            asset = {"id": 3, "name": name, "label": "", "state": "uploaded", "size": len(data),
+                     "content_type": self.headers.get("Content-Type", ""),
+                     "url": f"{release['url']}/assets/3", "browser_download_url": f"{release['html_url']}/{name}"}
+            release["assets"] = release["assets"] + [asset]
+            write("draft-release", json.dumps(release))
+            self.answer(201, asset)
+        elif release and path == own and self.command in ("GET", "PATCH"):
+            if self.command == "PATCH":
+                release.update(json.loads(data))
+                write("draft-release", json.dumps(release))
+            self.answer(200, release)
+        else:
+            self.answer(404, {"message": "Not Found", "documentation_url": "https://docs.github.com/rest", "status": "404"})
+
     def handle_any(self):
         if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
             data = b""
             while True:
-                size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                line = self.rfile.readline()
+                if not line:
+                    self.close_connection = True
+                    return
+                size = int(line.split(b";")[0].strip() or b"0", 16)
                 if size == 0:
                     self.rfile.readline()
                     break
-                data += self.rfile.read(size)
+                chunk = self.rfile.read(size)
+                if len(chunk) < size:
+                    self.close_connection = True
+                    return
+                data += chunk
                 self.rfile.readline()
         else:
             length = int(self.headers.get("Content-Length") or 0)
@@ -276,6 +328,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         [("x-ratelimit-limit", "15000"), ("x-ratelimit-remaining", "0"),
                          ("x-ratelimit-used", "15000"), ("x-ratelimit-reset", str(spent_until)),
                          ("x-ratelimit-resource", "core")])
+        elif os.path.exists(os.path.join(state, "draft")) and (path == "/graphql" or path.startswith("/repos/o/r/releases")):
+            self.answer_draft(path, data)
         elif os.path.exists(os.path.join(state, "release")) and path == "/graphql":
             self.answer(200, {"data": {"repository": {"release": None}}})
         elif os.path.exists(os.path.join(state, "release")) and path.startswith("/repos/o/r/releases"):

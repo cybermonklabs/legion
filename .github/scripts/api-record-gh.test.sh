@@ -104,23 +104,142 @@ GITHUB_ACTION=pagination GITHUB_REPOSITORY=o/r node "$script_dir/api-record-proo
 check 'exactly three tap witnesses agree with recognized starts and responses' "$(is "$pagination_status" 0)"
 finish
 
+echo 'case: events echo passes through recorder gh before an answer'
+# A real POST whose input the case holds open. The tap writes its api-trace-start head on bin/gh's
+# stderr before forwarding the head, while the stand-in, which reads the whole chunked body
+# first, can neither answer nor close. The query must reach neither trace line.
+fresh events-held
+: > "$RUNNER_TEMP/api-record/trace-on"
+mkfifo "$RUNNER_TEMP/input"
+exec 3<>"$RUNNER_TEMP/input"
+API_TRACE_ECHO=events setsid "$RUNNER_TEMP/api-record/bin/gh" api --method POST 'markdown?api-trace-sentinel=1' --input - \
+  < "$RUNNER_TEMP/input" > "$RUNNER_TEMP/out" 2> "$RUNNER_TEMP/err" 3>&- &
+killed=$!
+for _ in $(seq 200); do
+  ! grep -q '^api-trace-start: ' "$RUNNER_TEMP/err" || break
+  kill -0 "$killed" 2>/dev/null || break
+  sleep 0.05
+done
+check 'the early head witness is on stderr while the POST input is still open' \
+  "$(is "$(grep -c '^api-trace-start: ' "$RUNNER_TEMP/err")" 1)"
+check 'before any answer or close: gh runs and printed nothing, the stand-in answered nothing, the recorder has no response' \
+  "$(kill -0 "$killed" 2>/dev/null && [ ! -s "$RUNNER_TEMP/out" ] && [ ! -s "$work/state/log" ] && [ ! -e "$RUNNER_TEMP/api-trace.tsv" ] &&
+    ! grep -q '"kind":"response"' "$RUNNER_TEMP/api-record/journal.jsonl" && echo true || echo false)"
+printf '{"text":"api-record-body-sentinel"}' >&3
+exec 3>&-
+held_status=0
+wait "$killed" || held_status=$?
+killed=''
+check "gh's own output and status pass through unchanged" "$(is "$held_status|$(<"$RUNNER_TEMP/out")" '0|{}')"
+check 'one matching terminal echo follows the early head, with the actual status and rate headers' \
+  "$(python3 - "$RUNNER_TEMP/err" "$RUNNER_TEMP/api-trace.tsv" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+trace = open(sys.argv[2]).read().splitlines()
+assert len(lines) == 2 and len(trace) == 1 and lines[1] == trace[0], (lines, trace)
+assert lines[0].startswith('api-trace-start: '), lines
+head, terminal = lines[0][len('api-trace-start: '):].split('\t'), lines[1].split('\t')
+assert head[1:] == ['', 'api', 'api.github.com', 'POST', '/markdown', '', '', '', '', '', '', 'request_start'], head
+assert terminal[0] == head[0], (head, terminal)
+assert terminal[2:12] == ['api', 'api.github.com', 'POST', '/markdown', '200', '15000', '14999', '1', '1800000000', 'core'], terminal
+print('true')
+PY
+)"
+check 'no credential, query or body in the trace evidence' \
+  "$(! grep -F -e "$GH_TOKEN" -e 'api-trace-sentinel' -e 'api-record-body-sentinel' "$RUNNER_TEMP/err" "$RUNNER_TEMP/api-trace.tsv" && echo true || echo false)"
+check 'the recorder kept the one start and its response' "$(trace_matches)"
+finish
+
+echo 'case: events mode survives self-cancel helper child spawns'
+# Temporary: removed with api-record-proof.cjs. After one known answer, its cancel helper starts
+# a held POST and the own-run force-cancel through bin/gh, both with the events echo the helper
+# sets over its caller's mode 1. The stand-in's 200 stands in for GitHub's force-cancel answer;
+# the helper then waits to be cancelled, so the case ends the helper's own process group.
+fresh cancel-helper
+: > "$RUNNER_TEMP/api-record/trace-on"
+API_TRACE_ECHO=events recorded api repos/o/r > /dev/null 2> "$RUNNER_TEMP/known.log"
+cancelled=$'\tPOST\t/repos/o/r/actions/runs/123/force-cancel\t200\t'
+API_TRACE_ECHO=1 GITHUB_REPOSITORY=o/r setsid node "$script_dir/api-record-proof.cjs" cancel > "$RUNNER_TEMP/cancel.log" 2>&1 &
+killed=$!
+for _ in $(seq 200); do
+  ! grep -qF "$cancelled" "$RUNNER_TEMP/cancel.log" || break
+  kill -0 "$killed" 2>/dev/null || break
+  sleep 0.05
+done
+check 'the helper stays alive after the local force-cancel answer' "$(kill -0 "$killed" 2>/dev/null && echo true || echo false)"
+check 'the held POST child wrote its early head before the cancel, the force-cancel child its head and then its terminal echo' \
+  "$(python3 - "$RUNNER_TEMP/cancel.log" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+def at(test):
+    found = [index for index, line in enumerate(lines) if test(line)]
+    assert len(found) == 1, (found, lines)
+    return found[0]
+cancel = '\tPOST\t/repos/o/r/actions/runs/123/force-cancel\t'
+held = at(lambda line: line.startswith('api-trace-start: ') and '\tPOST\t/markdown\t' in line)
+saved = at(lambda line: line == 'proof-cancel: known response saved; held start saved; cancelling only proof run 123')
+early = at(lambda line: line.startswith('api-trace-start: ') and cancel in line)
+terminal = at(lambda line: not line.startswith('api-trace-start: ') and cancel + '200\t' in line)
+assert held < saved < early < terminal, (held, saved, early, terminal)
+assert not any('\tPOST\t/markdown\t' in line and not line.startswith('api-trace-start: ') for line in lines), lines
+print('true')
+PY
+)"
+check 'the held POST is still unanswered' "$(! grep -q ' POST /markdown$' "$work/state/log" && echo true || echo false)"
+kill -TERM -- "-$killed" 2>/dev/null || true
+for _ in $(seq 100); do kill -0 -- "-$killed" 2>/dev/null || break; sleep 0.05; done
+kill -KILL -- "-$killed" 2>/dev/null || true
+wait "$killed" 2>/dev/null || true
+killed=''
+finish
+check 'no credential in either step log' "$(! grep -F -e "$GH_TOKEN" "$RUNNER_TEMP/known.log" "$RUNNER_TEMP/cancel.log" && echo true || echo false)"
+trace_status=0
+trace_out=$(node "$script_dir/api-record-proof.cjs" cancel-trace "$RUNNER_TEMP/known.log" "$RUNNER_TEMP/cancel.log" "$RUNNER_TEMP/printed.log" 2>&1) ||
+  trace_status=$?
+printf '%s\n' "$trace_out"
+check "cancel-trace matches the three record starts to the steps' own independent requests" \
+  "$(is "$trace_status|$(grep -c '3 record starts match 3 independent requests' <<<"$trace_out")" '0|1')"
+
 echo 'case: real gh draft creation sends the authorized main target and stays unpublished'
+# The proof's own draft case, run as its job runs it, through gh-read.sh's recorded gh. The
+# stand-in keeps the draft as GitHub does: no tag, so gh release view finds it through the
+# GraphQL lookup and reads it by id. A stand-in leak engine passes the section write.
 fresh draft-payload
-: > "$work/state/release"
+: > "$work/state/draft"
 main_commit=1111111111111111111111111111111111111111
-printf 'synthetic draft notes\n' > "$RUNNER_TEMP/notes"
-recorded release create api-record-proof-123 --repo o/r --draft --title api-record-proof-123 \
-  --target "$main_commit" --notes-file "$RUNNER_TEMP/notes" > "$RUNNER_TEMP/out" 2> "$RUNNER_TEMP/err"
-check 'the independent peer received one unpublished draft payload and no tag request' "$(python3 - "$work/state" "$main_commit" <<'PY'
+mkdir -m 700 "$RUNNER_TEMP/api-record-proof"
+echo "$main_commit" > "$RUNNER_TEMP/api-record-proof/draft-target"
+printf '#!/bin/sh\ncat > /dev/null\n' > "$work/leak-engine"
+chmod +x "$work/leak-engine"
+draft_status=0
+GITHUB_WORKSPACE=${script_dir%/.github/scripts} GITHUB_REPOSITORY=o/r GITHUB_SHA=2222222222222222222222222222222222222222 \
+  RELEASE_PUSH_LEAK_ENGINE="$work/leak-engine" bash "$script_dir/api-record-proof.sh" draft \
+  > "$RUNNER_TEMP/out" 2> "$RUNNER_TEMP/err" || draft_status=$?
+check 'the draft case reads its draft through gh release view and completes' "$(is "$draft_status" 0)"
+check 'it prints the release id that view read and the main target' \
+  "$(is "$(grep '^proof-draft-created: ' "$RUNNER_TEMP/out")" "proof-draft-created: name=api-record-proof-123 release_id=2 target=$main_commit unpublished=true")"
+check 'the independent peer received one unpublished draft payload, a lookup by GraphQL and id, and no tag request' \
+  "$(python3 - "$work/state" "$RUNNER_TEMP/api-record/journal.jsonl" "$main_commit" <<'PY'
 import json, pathlib, sys
-state = pathlib.Path(sys.argv[1])
-bodies = [json.loads(line) for line in (state / 'bodies').read_text().splitlines()]
-assert len(bodies) == 1
-body = bodies[0]
-assert body['draft'] is True and body['target_commitish'] == sys.argv[2]
-assert body['tag_name'] == body['name'] == 'api-record-proof-123'
-assert body['body'] == 'synthetic draft notes\n'
-assert [line.split()[1:] for line in (state / 'log').read_text().splitlines()] == [['POST', '/repos/o/r/releases']]
+state, journal, main = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+log = [line.split()[1:] for line in (state / 'log').read_text().splitlines()]
+# The create, then gh release view's lookup: the tags route and the GraphQL lookup sent together,
+# then the release by the id the lookup found.
+assert log[0] == ['POST', '/repos/o/r/releases'], log
+assert sorted(map(tuple, log[1:3])) == [('GET', '/repos/o/r/releases/tags/api-record-proof-123'), ('POST', '/graphql')], log
+assert log[3] == ['GET', '/repos/o/r/releases/2'], log
+assert not any('/git/' in path for _, path in log), log
+created = json.loads((state / 'bodies').read_text().splitlines()[0])
+assert created['draft'] is True and created['target_commitish'] == main
+assert created['tag_name'] == created['name'] == 'api-record-proof-123'
+assert created['body'].startswith('API_RECORD_PROOF_BODY_ZEBRACLOUD\n')
+release = json.loads((state / 'draft-release').read_text())
+assert release['draft'] is True and release['target_commitish'] == main
+rows = [json.loads(line) for line in open(journal)]
+status = {row['request_seq']: row['status'] for row in rows if row['kind'] == 'response'}
+tags = [status[row['request_seq']] for row in rows
+        if row['kind'] == 'request_start' and row['route'] == '/repos/{owner}/{repo}/releases/tags/{tag}']
+assert tags and set(tags) == {'404'}, tags
 print('true')
 PY
 )"

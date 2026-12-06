@@ -206,11 +206,16 @@ async function cancel() {
 }
 
 // After the cancelled run: the force-cancel job's own step files from the run's log archive, each
-// line optionally behind GitHub's timestamp. An `api-trace-start:` head and the terminal tap row
-// (its bare echo, or an `api-trace: ` line) of the same start, kind, host, method and path are one
-// request; either alone is one request too. A head alone keeps its answer and charge unknown. A
-// record start with neither, or an independent request with no record start, fails: missing
-// evidence never matches. A tap row printed twice counts twice and fails, never passes.
+// line optionally behind GitHub's timestamp. Each file, and each `##[group]Run` step of a file, is
+// one source stream, and a witness keeps its file and line. Within one stream, an
+// `api-trace-start:` head and the terminal tap row (its bare echo, or an `api-trace: ` line) of
+// the same start, kind, host, method and path are one request; either alone is one request too.
+// A head alone keeps its answer and charge unknown. A head is never joined to a row of another
+// stream. Where one stream holds more than one head or row of one start and request with lines of
+// the other kind, no pair is unique: the comparison prints UNKNOWN, counts each line as a request
+// of its own and fails. A record start with no independent request, or an independent request
+// with no record start, fails: missing evidence never matches. A tap row printed twice counts
+// twice and fails, never passes.
 function cancelTrace() {
   const files = process.argv.slice(3);
   assert(files.length, 'name the force-cancel job\'s step files');
@@ -220,11 +225,15 @@ function cancelTrace() {
     assert(row.length === 13 && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(row[0]), `an unreadable ${what} line`);
     return row;
   };
-  const records = new Map(), heads = [], terminals = [];
+  const records = new Map(), streams = [];
   for (const file of files) {
-    for (const raw of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    let stream = { heads: [], terminals: [] };
+    streams.push(stream);
+    fs.readFileSync(file, 'utf8').split(/\r?\n/).forEach((raw, index) => {
       const line = raw.replace(/^\uFEFF?(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?/, '');
-      if (line.startsWith('api-record: ')) {
+      const source = `${path.basename(file)}:${index + 1}`;
+      if (line.startsWith('##[group]Run ')) streams.push(stream = { heads: [], terminals: [] });
+      else if (line.startsWith('api-record: ')) {
         let row = null;
         try { row = JSON.parse(line.slice('api-record: '.length)); } catch { /* Refused below. */ }
         assert(row?.observation_id, 'an unreadable api-record line');
@@ -233,23 +242,41 @@ function cancelTrace() {
         const row = columns(line.slice('api-trace-start: '.length), 'api-trace-start');
         assert(row[1] === '' && row.slice(6, 12).every(value => value === '') &&
           row[12].split(',')[0] === 'request_start', 'an early head witness carries response data or lacks request_start');
-        heads.push(row);
-      } else if (line.startsWith('api-trace: ')) terminals.push(columns(line.slice('api-trace: '.length), 'api-trace'));
-      else if (/^\d{4}-\d\d-\d\dT[^\t ]*\t/.test(line)) terminals.push(columns(line, 'echoed tap'));
+        stream.heads.push({ row, source });
+      } else if (line.startsWith('api-trace: ')) stream.terminals.push({ row: columns(line.slice('api-trace: '.length), 'api-trace'), source });
+      else if (/^\d{4}-\d\d-\d\dT[^\t ]*\t/.test(line)) stream.terminals.push({ row: columns(line, 'echoed tap'), source });
+    });
+  }
+  const requests = [], problems = [];
+  for (const { heads, terminals } of streams) {
+    const groups = new Map();
+    const group = (kind, witness) => {
+      const id = [witness.row[0], ...witness.row.slice(2, 6)].join('\t');
+      if (!groups.has(id)) groups.set(id, { heads: [], terminals: [] });
+      groups.get(id)[kind].push(witness);
+    };
+    heads.forEach(witness => group('heads', witness));
+    for (const witness of terminals) {
+      assert(witness.row[2] !== 'unparsed', 'the independent tap has an unparsed request, which it cannot count');
+      group('terminals', witness);
+    }
+    for (const { heads: early, terminals: late } of groups.values()) {
+      if (early.length === 1 && late.length === 1) { requests.push({ head: early[0], terminal: late[0] }); continue; }
+      if (early.length && late.length) {
+        const [first] = early, row = first.row;
+        console.log(`proof-cancel-trace: UNKNOWN pairing at ${first.source}: ${early.length} head(s) and ${late.length} terminal row(s) ` +
+          `of ${row[4]} ${row[3]} ${row[5]} started ${row[0]} in one stream; each counts as a request of its own`);
+        problems.push(`no unique head and terminal row pair for ${row[4]} ${row[3]} ${row[5]} at ${first.source}`);
+      }
+      early.forEach(head => requests.push({ head, terminal: null }));
+      late.forEach(terminal => requests.push({ head: null, terminal }));
     }
   }
-  const requests = [], open = [...heads];
-  for (const terminal of terminals) {
-    assert(terminal[2] !== 'unparsed', 'the independent tap has an unparsed request, which it cannot count');
-    const at = open.findIndex(head => head[0] === terminal[0] && head.slice(2, 6).join('\t') === terminal.slice(2, 6).join('\t'));
-    requests.push({ head: at < 0 ? null : open.splice(at, 1)[0], terminal });
-  }
-  for (const head of open) requests.push({ head, terminal: null });
   const key = (method, host, route) => `${method} ${host} ${route}`;
   const add = (map, name, value) => map.set(name, [...(map.get(name) || []), value]);
   const witnessed = new Map(), recorded = new Map();
   for (const item of requests) {
-    const row = item.terminal || item.head;
+    const { row } = item.terminal || item.head;
     if (row[2] === 'api') add(witnessed, key(row[4], row[3].toLowerCase().replace(/:\d+$/, ''), normalizeRoute(row[5])), item);
   }
   const rows = [...records.values()];
@@ -260,21 +287,34 @@ function cancelTrace() {
   const kinds = { 'start+terminal': 0, start: 0, terminal: 0 };
   for (const name of new Set([...recorded.keys(), ...witnessed.keys()])) {
     const made = recorded.get(name) || [];
-    const seen = (witnessed.get(name) || []).sort((a, b) => (a.terminal || a.head)[0].localeCompare((b.terminal || b.head)[0]));
-    assert(made.length <= seen.length, `${made.length - seen.length} record start(s) of ${name} have neither an independent head witness nor a terminal tap row`);
-    assert(seen.length <= made.length, `${seen.length - made.length} independent request(s) of ${name} have no record start`);
+    const seen = (witnessed.get(name) || []).sort((a, b) => (a.terminal || a.head).row[0].localeCompare((b.terminal || b.head).row[0]));
+    if (made.length > seen.length) {
+      problems.push(`${made.length - seen.length} record start(s) of ${name} have neither an independent head witness nor a terminal tap row`);
+      continue;
+    }
+    if (seen.length > made.length) {
+      problems.push(`${seen.length - made.length} independent request(s) of ${name} have no record start`);
+      continue;
+    }
     made.forEach((start, index) => {
-      const { head, terminal } = seen[index], response = responses.get(start.request_seq);
-      if (terminal?.[6]) {
-        assert(response?.status === terminal[6] && ['limit', 'remaining', 'used', 'reset', 'resource']
-          .every((rate, column) => (response[`rate_${rate}`] ?? '') === terminal[7 + column]),
-        `record ${start.request_seq} differs from its independent answer`);
-      } else if (terminal) assert(response?.status == null, `record ${start.request_seq} has an answer the tap never saw`);
+      const { head, terminal } = seen[index], answer = terminal?.row, response = responses.get(start.request_seq);
+      if (answer?.[6]) {
+        if (response?.status !== answer[6] || !['limit', 'remaining', 'used', 'reset', 'resource']
+          .every((rate, column) => (response[`rate_${rate}`] ?? '') === answer[7 + column])) {
+          problems.push(`record ${start.request_seq} differs from its independent answer`);
+          return;
+        }
+      } else if (answer && response?.status != null) {
+        problems.push(`record ${start.request_seq} has an answer the tap never saw`);
+        return;
+      }
       const witness = head && terminal ? 'start+terminal' : head ? 'start' : 'terminal';
       kinds[witness]++;
-      console.log(`proof-cancel-trace: seq=${start.request_seq} ${name} witness=${witness} answer=${terminal ? terminal[6] || 'none' : 'unknown'}`);
+      console.log(`proof-cancel-trace: seq=${start.request_seq} ${name} witness=${witness} answer=${answer ? answer[6] || 'none' : 'unknown'} ` +
+        `source=${[head, terminal].filter(Boolean).map(item => item.source).join('+')}`);
     });
   }
+  assert(!problems.length, problems.join('; '));
   console.log(`proof-cancel-trace: ${starts.length} record starts match ${starts.length} independent requests; ` +
     `${kinds['start+terminal']} start+terminal, ${kinds.start} start only (answer and charge unknown), ${kinds.terminal} terminal only`);
 }

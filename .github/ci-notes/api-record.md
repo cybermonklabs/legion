@@ -378,6 +378,11 @@ They retain the gh, pagination, GraphQL, curl, native Go, anonymous, synthetic-c
 At the start of the safe-forms job, after its recorder and trace open, `draft-target` snapshots the full SHA returned for `commits/main`.
 The owned scratch draft uses that already-main commit, never the implementation branch's head; it stays unpublished and creates no tag.
 Create, upload, view, section edit and delete still use their real gh/release-push client paths, with no new scope, secret or credential.
+A draft has no tag, so GitHub answers 404 on the tags route for it.
+After the create, one `gh release view --json databaseId,isDraft,targetCommitish,body` reads the draft: gh finds it through its GraphQL `RepositoryReleaseByTag` lookup and reads it by id, as `gh release delete` does.
+The proof takes the release id from `databaseId` and requires `isDraft` and the snapshotted main commit as `targetCommitish`.
+Host run 47700877337 read the id from the tags route instead, which answered 404 four times; its draft step failed, and `gh release delete` still deleted the draft by id with 204.
+`bash .github/scripts/api-record-gh.test.sh` runs the draft case with the runner's plain gh against a stand-in that keeps the draft as GitHub does.
 The proof prints the non-secret release id and requires the independent tap's unique HTTP 204 deletion answer for that id.
 The superseded host run's draft creation answered 403 despite effective Contents/Actions/Checks write grants; the cause is not proven, and that run is not a pass.
 The concurrency case sends 200 calls beside an unfinished plain-output writer; the size case sends a near-PIPE_BUF record and refuses an oversized one.
@@ -408,16 +413,23 @@ It prints the candidate's SHA-256 and leaves inventory, run-attempt archive read
 Independent head-only traces are read from the trace step's own archive member, not from a combined job log that a previous caller could forge.
 For the host force-cancel job, collect its own known-response and held-request step files from that same archive instead, since cancellation can skip terminal trace printing.
 Run `node .github/scripts/api-record-proof.cjs cancel-trace <known-response-step-file> <held-request-step-file>` to compare those files' independent tap evidence with their recorder rows.
-The comparison joins an `api-trace-start:` witness and its terminal row by request time, kind, host, method and path, counting one request.
+Each file, and each `##[group]Run` step of a file, is one source stream, and each matched witness prints its file and line.
+Within one stream, the comparison joins an `api-trace-start:` witness and its terminal row by request time, kind, host, method and path, counting one request.
+It never joins lines of two streams, so equal times and paths in two streams stay two requests.
+Where one stream holds more than one head or terminal row of one such request beside a line of the other kind, no pair is unique: it prints UNKNOWN, counts each line as a request of its own and fails.
 It accepts the tap's unchanged bare terminal stderr echo and trusted `api-trace: ` terminal lines.
 An early witness without a terminal row still counts one client attempt, with response and charge unknown.
 A terminal row without an early witness still counts one request.
 A recorder start with neither kind of independent evidence fails the comparison; an independent request without a recorder start fails too.
 The comparison does not create a response or a close, and it does not replace the final reader's required incomplete verdict for the cancelled job.
 `bash .github/scripts/api-trace-tap.test.sh` checks a real unfinished-body head whose early witness is captured before SIGKILL and whose terminal row is never written.
-The recorder's gh integration test also holds a request through `bin/gh`, requires its early witness before any answer or close, then releases the body and requires exactly one matching terminal echo.
+`bash .github/scripts/api-record-gh.test.sh` holds a real plain-gh POST's input open through `bin/gh` with `API_TRACE_ECHO=events`, and requires its early witness on stderr before any answer or close.
+It then sends the body and requires exactly one matching terminal echo with the stand-in's status and rate headers, gh's own output and status, and no credential, query or body in the trace.
+Its temporary case, removed with the helper, runs `api-record-proof.cjs cancel` after one known answer, under a caller in mode 1.
+The held POST and the force-cancel child keep events mode: the held head precedes the cancel, the force-cancel head precedes its terminal echo, and the helper stays alive until the case ends its process group.
+`cancel-trace` then matches that case's three record starts to its own step logs' independent requests.
 The tap tests retain the mode-0/1 cases and reject forged start-prefix lines in request and response bodies.
-`node --test .github/scripts/api-record-proof.test.cjs` checks joined, early-only, terminal-only and missing-evidence comparisons.
+`node --test .github/scripts/api-record-proof.test.cjs` checks joined, early-only, terminal-only, missing-evidence, cross-stream and same-stream ambiguous comparisons.
 A named diagnostic reading kept under 20% of that identity's primary limit can satisfy this child's `c-reading` under Verification v10.
 The parent's final budget check requires the separate reader App; a diagnostic does not satisfy that check.
 The existing PR workflows supply CodeQL and ordinary container observations; no duplicate security workflow is added.

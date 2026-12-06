@@ -329,59 +329,6 @@ test('trace-on relays an actual gh request through the independent tap and recor
   }
 });
 
-test('trace-on events mode shows a held gh request\'s start line on stderr before any answer or close, then one matching terminal line after release', async t => {
-  const x = rig(t, { API_TRACE_ECHO: 'events' });
-  fs.writeFileSync(x.r.file('trace-on'), '');
-  const body = JSON.stringify({ text: SENTINEL });
-  x.env.API_RECORD_TEST_UPSTREAM = await upstream(t, (req, res) => {
-    let received = '';
-    req.on('data', chunk => { received += chunk; });
-    req.on('end', () => {
-      assert.equal(received, body);
-      res.writeHead(200, { 'X-RateLimit-Limit': '5000', 'X-RateLimit-Remaining': '4998', 'X-RateLimit-Used': '2',
-        'X-RateLimit-Reset': '1800000000', 'X-RateLimit-Resource': 'core', 'Content-Length': '6' });
-      res.end('answer');
-    });
-  });
-  // The fake gh sends its head at once and its body only when the test writes it to stdin.
-  fakeGh(x, `const fs=require('node:fs'),net=require('node:net');if(process.env.API_TRACE_ECHO!==undefined)process.exit(92);const socket=JSON.parse(fs.readFileSync(process.env.GH_CONFIG_DIR+'/config.yml','utf8').trim().slice(18));if(!socket.endsWith('/trace'))process.exit(93);const s=net.connect(socket);let answer='';s.on('data',b=>answer+=b);s.on('close',()=>{process.stdout.write(answer);process.exitCode=29;});s.write(${JSON.stringify(`POST /markdown?secret=never-trace HTTP/1.1\r\nHost: api.github.com\r\nAuthorization: Bearer ${TOKEN}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n`)});process.stdin.on('data',b=>s.write(b));`);
-  const held = spawn(x.r.file('bin/gh'), ['api', '--method', 'POST', 'markdown', '--input', '-'], { env: x.env, stdio: ['pipe', 'pipe', 'pipe'] });
-  t.after(async () => { held.kill('SIGTERM'); await closed; });
-  let stdout = '', stderr = '';
-  held.stdout.on('data', bytes => { stdout += bytes; });
-  held.stderr.on('data', bytes => { stderr += bytes; });
-  const closed = once(held, 'close');
-  const until = async (check, reason) => {
-    for (const end = Date.now() + 10000; !check();) {
-      assert.ok(Date.now() < end && held.exitCode === null, reason);
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-  };
-  // The recorder's start follows the tap's forwarding of the head, which follows its start line.
-  await until(() => requests(x, 'request_start').length === 1, 'the held request reached no recorder start');
-  await until(() => stderr.endsWith('\n'), 'no api-trace-start line reached bin/gh\'s stderr before any answer or close');
-  const early = stderr;
-  assert.equal(held.exitCode, null);
-  assert.equal(stdout, '');
-  assert.equal(requests(x, 'response').length, 0);
-  assert.equal(fs.existsSync(path.join(x.env.RUNNER_TEMP, 'api-trace.tsv')), false);
-  held.stdin.end(body);
-  const [code] = await closed;
-  assert.equal(code, 29, stderr);
-  assert.ok(stdout.endsWith('answer'));
-  const trace = fs.readFileSync(path.join(x.env.RUNNER_TEMP, 'api-trace.tsv'), 'utf8');
-  const rows = trace.trimEnd().split('\n').map(line => line.split('\t'));
-  assert.equal(rows.length, 1);
-  assert.deepEqual(rows[0].slice(2, 12), ['api', 'api.github.com', 'POST', '/markdown', '200', '5000', '4998', '2', '1800000000', 'core']);
-  assert.equal(early, `api-trace-start: ${[rows[0][0], '', 'api', 'api.github.com', 'POST', '/markdown', '', '', '', '', '', '', 'request_start'].join('\t')}\n`);
-  assert.equal(stderr, early + trace);
-  for (const value of [TOKEN, SENTINEL, 'never-trace']) assert.equal(stderr.includes(value), false, value);
-  assert.equal(requests(x, 'request_start').length, 1);
-  assert.equal(requests(x, 'response').length, 1);
-  assert.equal(fs.readdirSync(x.r.dir).some(name => name.startsWith('gh-')), false);
-  clean(x);
-});
-
 test('trace startup failure leaves gh on the recorder forwarder with unchanged status and explicit missing independent evidence', async t => {
   const x = rig(t);
   fs.writeFileSync(x.r.file('trace-on'), '');

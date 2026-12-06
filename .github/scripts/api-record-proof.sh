@@ -230,14 +230,16 @@ case ${1:-} in
     target=$(<"$work/draft-target")
     [[ $target =~ ^[0-9a-f]{40}$ && $target != "$GITHUB_SHA" ]]
     gh_wait_reset gh release create "$tag" --repo "$repo" --draft --title "$tag" --target "$target" --notes-file "$work/release.md"
-    gh_read gh api "repos/$repo/releases/tags/$tag" --jq .id > "$work/draft-release-id"
+    # A draft has no tag, so the tags route answers 404 for it. gh release view finds the draft
+    # through its GraphQL lookup and reads it by id, as gh release delete does. One view.
+    gh_wait_reset gh release view "$tag" --repo "$repo" --json databaseId,isDraft,targetCommitish,body > "$work/draft.json"
+    jq -e --arg target "$target" '.isDraft == true and .targetCommitish == $target' "$work/draft.json" > /dev/null
+    jq -r .databaseId "$work/draft.json" > "$work/draft-release-id"
     id=$(<"$work/draft-release-id")
     [[ $id =~ ^[0-9]+$ ]]
     printf 'proof-draft-created: name=%s release_id=%s target=%s unpublished=true\n' "$tag" "$id" "$target"
     printf 'api-record-proof asset %s\n' "$run" > "$work/api-record-proof-asset.txt"
     gh_wait_reset gh release upload "$tag" "$work/api-record-proof-asset.txt" --repo "$repo"
-    gh_wait_reset gh release view "$tag" --repo "$repo" --json id,isDraft,body > "$work/draft.json"
-    jq -e '.isDraft == true' "$work/draft.json" > /dev/null
     printf 'Temporary API recorder section.\n' > "$work/section.md"
     "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$tag" '## API record proof' "$work/section.md"
     ;;
