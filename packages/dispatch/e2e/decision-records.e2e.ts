@@ -1,3 +1,4 @@
+/** @stack real Keep and Change are writes, and "out of date" is the server's judgement */
 import { REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { STOP_TRYING_LABEL } from "../web/src/features/writes/write-words";

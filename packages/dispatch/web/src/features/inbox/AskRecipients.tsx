@@ -13,6 +13,7 @@ import { unsettledLine, useListReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { textMutedOnSurface } from "../../theme/shell-classes";
@@ -27,14 +28,11 @@ const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds
 
 const EMPTY_SUBSCRIBERS: readonly Subscriber[] = [];
 
-/** What the card says when the read of the ask's thread after an Unfollow has not settled, before
- *  why it has not (`useListReadBound`). */
-export const FOLLOWERS_NOT_LOADED = "Could not load the followers.";
-
-/** What the card says when the read of the owner's subscribers after an Unsubscribe has not
- *  settled, before why it has not (`useListReadBound`): the words that open the line of a failed
- *  subscribers read, which goes on to name the Envoy listener as why. */
-export const SUBSCRIBERS_NOT_LOADED = "Subscribers unavailable.";
+/** What the card says where the read of its recipients after an Unfollow or an Unsubscribe has
+ *  not settled once its hold ran out, before the reason (`useListReadBound`): the read of the
+ *  ask's thread after an Unfollow, and the read of the owner's subscribers after an Unsubscribe,
+ *  each in a line of its own with the Retry that reads it again. */
+export const RECIPIENTS_NOT_LOADED = "Could not load the recipients.";
 
 /** The ask's owner, whose topic subscribers also hear every event on the ask. An ask on an
  *  issue (including one in an issue-linked document) routes through the issue's topics; an
@@ -232,13 +230,21 @@ type Confirming =
  * a subscriber's Unsubscribe each confirm first, name what still reaches the session (a
  * subscription, the claim or the route, or that a role route nobody is known to hold may, while
  * its reach is unknown), and then cut the route that actually delivers; the claim and route rows
- * have no control, since both change on the issue. Each is held until the card has read again
- * what it cut, or until the read bound ends that wait, when the card says why that read has not
- * settled, with a Retry that reads it again. A subscriber whose only matching topic is wider than
- * this owner (e.g. `notifications.dispatch.>`) names that topic and has no control, as the
- * header's Subscribed agents panel does. When the subscribers fetch fails, the card says so with
- * a retry - the shared refilling notice while Envoy's agent list refills - and counts nobody,
- * instead of passing the follower count off as the whole set.
+ * have no control, since both change on the issue. Every Unfollow is held from the press that
+ * confirms one until the commit after its write's answer, and every Unsubscribe the same way
+ * (`useHeldThroughAnswer`), never disabled: the dialog hands the focus back to the one that
+ * opened it, which keeps it, and a press of a held one opens nothing. A write stays pending
+ * until the read its landing starts has answered, which is the read that takes the session's
+ * chip away, so the pressed control stays held until it goes with its chip. That wait has a
+ * bound of its own, the request deadline (`useListReadBound`): a read the network does not
+ * answer, as offline, lets the controls go then, and the card says why its recipients are not
+ * read, with a Retry that reads them again and never cuts again. A subscriber whose only
+ * matching topic is wider than this owner (e.g. `notifications.dispatch.>`) names that topic and
+ * has no control, as the header's Subscribed agents panel does. While the subscribers fetch is
+ * out, the toggle reads `Recipients` and counts nobody, since the subscribers it would add are
+ * not read yet. When the fetch fails, the card says so with a retry - the shared refilling notice
+ * while Envoy's agent list refills - and counts nobody, instead of passing the follower count off
+ * as the whole set.
  */
 export function AskRecipients({
   askId,
@@ -256,13 +262,14 @@ export function AskRecipients({
   // only asks once the sign-in read says the principal is a user, so nothing without the scope
   // cycles on a 403.
   const human = useIsHuman();
+  const readsSubscribers = subscription !== undefined && human;
   // Same key as the issue header (`IssueHeader`) and the project document page
   // (`DocumentPage`), so an Inbox of cards on one issue shares one fetch with its header. Each
   // fetch is two Envoy listener round trips (interests + sessions), so it is held fresh for a
   // while rather than refetched on every mount and focus; the event feed's invalidation still
   // refreshes it.
   const subscribersQuery = useQuery({
-    enabled: subscription !== undefined && human,
+    enabled: readsSubscribers,
     queryKey: ["subscribers", subscription?.id],
     queryFn: () => {
       if (subscription === undefined) {
@@ -282,9 +289,14 @@ export function AskRecipients({
     routeStatus,
     subscribers: subscriberRows,
   });
-  // `Reaches N` counts nobody from a subscriber read that failed: it says nothing of how many
-  // there are, and the card says why instead.
-  const counted = !subscribersQuery.isError;
+  // `Reaches N` waits on the subscriber read when one runs: until it answers, the count would be
+  // of the followers, the claimant and the route alone, short of the subscribers it then adds.
+  // It holds back on a read that failed too, which says nothing of how many there are, and the
+  // card says why instead. With no read to run, it counts at once every recipient the card has:
+  // an ask on neither an issue nor a document has no subscribers to read. The sign-in check
+  // (`human`) holds back no read in the app, since `AuthGate` (`app.tsx`) draws the dashboard
+  // only for a signed-in person.
+  const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   const [open, setOpen] = useState(false);
   // An Unfollow reads the ask's thread again, and an Unsubscribe the owner's subscribers, which
@@ -310,8 +322,9 @@ export function AskRecipients({
   // settled by the request deadline (`REQUEST_DEADLINE_MS`) - one paused while the browser is
   // offline - lets it go then, and the card says why that read has not settled, with a Retry that
   // reads it again and never cuts again (`useListReadBound`), until that read settles or another
-  // press makes the next one. The read waits on a fetch the network had already paused, which
-  // that deadline ends too. The hold is the press's the write began under (`pressOfWrite`).
+  // press makes the next one. The read waits on a fetch the network had already paused
+  // (`invalidateWaitingForPaused`), which that deadline ends too. The hold is the press's the
+  // write began under (`pressOfWrite`), never a later press of the reader's on the card.
   const unfollow = useKeyedWrite({
     method: "DELETE",
     write: (press: { askId: string; sessionId: string }, bounds) =>
@@ -349,6 +362,8 @@ export function AskRecipients({
         press
       ),
   });
+  const unfollowHeld = useHeldThroughAnswer(unfollow.isPending);
+  const unsubscribeHeld = useHeldThroughAnswer(unsubscribe.isPending);
 
   if (
     followers.length === 0 &&
@@ -384,8 +399,8 @@ export function AskRecipients({
     }
     return issueReach(sessionId) ?? "Its answer and replies will no longer reach them.";
   };
-  const followersUnsettled = unsettledLine(FOLLOWERS_NOT_LOADED, followersRead);
-  const subscribersUnsettled = unsettledLine(SUBSCRIBERS_NOT_LOADED, subscribersRead);
+  const followersUnsettled = unsettledLine(RECIPIENTS_NOT_LOADED, followersRead);
+  const subscribersUnsettled = unsettledLine(RECIPIENTS_NOT_LOADED, subscribersRead);
 
   return (
     <section aria-label="Recipients" className="mt-2">
@@ -406,10 +421,9 @@ export function AskRecipients({
                   </span>
                   <button
                     className={sessionRemoveButtonClassName}
-                    disabled={unfollow.isPending}
-                    onClick={() =>
+                    {...heldPress(unfollowHeld, () =>
                       setConfirming({ kind: "follower", sessionId: follower.session_id })
-                    }
+                    )}
                     type="button"
                   >
                     Unfollow
@@ -461,10 +475,9 @@ export function AskRecipients({
                     {subscriber.removable ? (
                       <button
                         className={sessionRemoveButtonClassName}
-                        disabled={unsubscribe.isPending}
-                        onClick={() =>
+                        {...heldPress(unsubscribeHeld, () =>
                           setConfirming({ kind: "subscriber", sessionId: subscriber.session_id })
-                        }
+                        )}
                         type="button"
                       >
                         Unsubscribe

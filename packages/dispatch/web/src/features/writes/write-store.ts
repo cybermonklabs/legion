@@ -170,6 +170,9 @@ export interface WriteKind<D, K = D> {
    *  refusal saying a reload interrupted it would name a request it never sent. Left out, one
    *  pressed longer ago comes back refused (`SendInterruptedError`), for a Retry or Discard. */
   readonly resumesAtAnyAge?: boolean;
+  /** This write's composer cannot be remounted after a reload. The shell then owns its Retry
+   *  and offers its draft to copy on any refusal. */
+  readonly recoverInIndicator?: (detail: D) => boolean;
   /** The write to make in place of one of this kind Dispatch refused `refusal`, from its record
    *  (`detail`): its record and the request it makes, the same change put the way a build of
    *  Dispatch that cannot read the refused request takes it. The store asks before it reads the
@@ -211,8 +214,7 @@ export interface WriteKind<D, K = D> {
    *  Discard, and no Retry of it is offered or made (`writeRetries`). Left out, every refused
    *  write but a conflict can be retried. */
   readonly retries?: (write: Write<D>) => boolean;
-  /** The reader's own text the write carried, which the shell's line offers to copy while its
-   *  refusal is a conflict; left out, or `undefined`, it carried none. */
+  /** The reader's own text, if any, to offer to copy on a conflict or in the shell's recovery. */
   readonly draft?: (write: Write<D>) => string | undefined;
   /** Whether `refused`, a write of this kind that went out and a conflict refused, carries what
    *  `unsent` does: a write of this kind claimed with none of it sent (`Writes.claimUnsent`). The
@@ -270,9 +272,14 @@ export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | un
   return write.kind === kind.name ? (write as Write<D>) : undefined;
 }
 
-/** The reader's own text `write` carried, as its kind reads it (`WriteKind.draft`). */
+/** The reader's own text to copy from a refused write in the pending indicator. */
 export function writeDraft(write: Write): string | undefined {
-  return kinds.get(write.kind)?.draft?.(write);
+  if (write.status !== "refused") return undefined;
+  const kind = kinds.get(write.kind);
+  if (!isConflict(write.refusal) && kind?.recoverInIndicator?.(write.detail) !== true) {
+    return undefined;
+  }
+  return kind?.draft?.(write);
 }
 
 /** Whether a Retry of the refused `write` can do anything: not for a conflict (`isConflict`),
@@ -906,6 +913,17 @@ export class Writes {
     this.#supersedeUnsent("unclaimed");
   }
 
+  /** Releases a composer's write to its recovery surface without changing its request or turn. */
+  releaseComposer<D, K>(id: number, kind: WriteKind<D, K>, detail: D): void {
+    const entry = this.#entries.get(id);
+    const write = entry === undefined ? undefined : ofKind(entry.write, kind);
+    if (entry === undefined || write?.presentation !== "composer" || write.status === "made")
+      return;
+    const presentation = kind.recoverInIndicator?.(detail) === true ? "indicator" : "composer";
+    const released: Write<D> = { ...write, detail, presentation };
+    this.#update(entry, released.status === "refused" ? { ...released, claimed: false } : released);
+  }
+
   /** Lets the claimed write `id` go when the surface that showed it no longer needs to report
    *  it. No outcome is told: its refusal was told already. Says whether there was one. */
   settle(id: number): boolean {
@@ -1174,7 +1192,7 @@ export class Writes {
         kind: kept.kind,
         label: kept.label,
         login: kept.login,
-        presentation: kept.presentation,
+        presentation: kind.recoverInIndicator?.(detail) === true ? "indicator" : kept.presentation,
         pressedAt: kept.pressedAt,
         pressedKey: kept.key,
         retried: false,
@@ -1331,7 +1349,9 @@ export class Writes {
           if (uploaded !== entry.write.uploaded) this.#show(entry, { ...entry.write, uploaded });
         },
         failed: () => {
-          if (current()) this.#show(entry, { ...entry.write, retried: true, uploaded: undefined });
+          if (current() && (!entry.write.retried || entry.write.uploaded !== undefined)) {
+            this.#show(entry, { ...entry.write, retried: true, uploaded: undefined });
+          }
         },
         signal: stop.signal,
         // The person's session may have lapsed under the write: the page reads who is signed in

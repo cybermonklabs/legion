@@ -1,6 +1,10 @@
 /** Every question these rows open is the server's own dry run of a status change, which it
  *  answers as the rule is on whatever the setting, and every choice they confirm is a change the
- *  server writes over the issues it names, held at the route until the row lets it through. */
+ *  server writes over the issues it names, held at the route until the row lets it through.
+ *
+ *  @stack real each question is the server's dry run of a status change, each confirmed choice is
+ *  a change the server writes over the issues it names, and one row's board reads its list again
+ *  on the live socket's word of that change before the change's answer lands */
 
 import type { Issue, StatusChangeInput } from "../web/src/api/types";
 import { WAY_OUT_LABELS } from "../web/src/features/issue/parent-status/ParentStatusDialog";

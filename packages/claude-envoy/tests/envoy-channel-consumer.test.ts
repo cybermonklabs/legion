@@ -63,10 +63,6 @@ function peerMessage(
   }
 }
 
-/**
- * The listener, as the session's registrations reach it: `answer` decides what each one is
- * answered, or throws the refusal it is refused with.
- */
 function listener(answer: (input: SubscribeInput) => SubscribeResult) {
   const registrations: SubscribeInput[] = []
   const client = recordingClient([], {
@@ -97,7 +93,6 @@ test("a terminal session answers a relay frame received at once and done only on
     const message = peerMessage("one")
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 7, raw: message.raw, reply: "_INBOX.one" })
     await waitFor(async () => held.written.length === 1, "the notification write")
-    // `received` went out before the write began, and nothing more while it is unresolved.
     expect(nats.repliesOn("_INBOX.one")).toEqual(["received"])
     expect(held.written[0]?.eventId).toBe(message.id)
     await settled()
@@ -177,7 +172,6 @@ test("bridge mode answers done once the inbox says Claude Code took the message,
     await waitFor(async () => nats.repliesOn("_INBOX.refused").length === 2, "nak")
     expect(nats.repliesOn("_INBOX.refused")).toEqual(["received", "nak"])
 
-    // The listener sends it again, and this time the bridge takes it: it is shown, not dropped.
     nats.emitRelay(SESSION, {
       subject: DIRECT,
       seq: 2,
@@ -229,9 +223,7 @@ test("a frame written before a restart is answered done unshown after it, and th
     }),
   )
   try {
-    // The resume point persisted with the state file seeds the listener's consumer.
     expect(delivery(second.registrations[0])?.resume).toEqual({ stream_id: STREAM, seq: 5 })
-    // The listener lost the `done` and sends the frame again: the ledger knows it was shown.
     secondNats.emitRelay(SESSION, {
       subject: DIRECT,
       seq: 5,
@@ -294,17 +286,13 @@ for (const refusal of [
       expect(notices()[0]?.content).toContain(refusal.reason)
       expect(notices()[0]?.content).toContain("Envoy inbound unavailable")
 
-      // Every heartbeat asks again, and the session is told once, not once per tick.
       const asked = registrations.length
       await waitFor(async () => registrations.length >= asked + 2, "two more registrations")
       expect(notices()).toHaveLength(1)
 
-      // Accepted at last: the session is told once that it receives again, and what the stream
-      // kept for the session arrives on its relay.
       refusing = false
       const accepted = registrations.length
       await waitFor(async () => registrations.length > accepted, "the accepted registration")
-      // Every write is let through as it comes: the notice, then the one behind it.
       await waitFor(async () => {
         for (const write of notifier.pending) write.resolve()
         return notices().length === 2
@@ -321,12 +309,10 @@ for (const refusal of [
         for (const write of notifier.pending) write.resolve()
         return notifier.written.some((written) => written.eventId === message.id)
       }, "the frame after the refusal")
-      // The heartbeats after the accepted one tell nothing more.
       const after = registrations.length
       await waitFor(async () => registrations.length >= after + 2, "two more registrations")
       expect(notices()).toHaveLength(2)
 
-      // The accepted registration ends the outage, and the session is told so once.
       const restored = () =>
         notices().filter((written) => written.content.includes("Envoy inbound restored"))
       await waitFor(async () => {
@@ -337,7 +323,6 @@ for (const refusal of [
         notices().filter((written) => written.content.includes("Envoy inbound unavailable"))
       expect(told()).toHaveLength(1)
 
-      // A second outage is told again, and its end too.
       refusing = true
       await waitFor(async () => {
         for (const write of notifier.pending) write.resolve()
@@ -392,7 +377,6 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
   // A notice this server writes for itself is the one write that names no Envoy event.
   const notices = () => notifier.written.filter((write) => write.eventId === undefined)
   try {
-    // Inside the bound every refusal is held: nothing is said.
     const asked = registrations.length
     await waitFor(async () => registrations.length >= asked + 2, "two more registrations")
     expect(notices()).toEqual([])
@@ -507,8 +491,6 @@ test("a first relay open that fails at the start is told only past the bound, an
   const first = new FakeNats()
   const second = new FakeNats()
   const notifier = new FakeNotifier()
-  // The hub closes the start's connection for good before the start's flush reaches it, so the
-  // relay subject cannot be opened until a new connection is dialed.
   await first.closeForGood(
     Object.assign(new Error("'Authorization Violation'"), {
       name: "NatsError",
@@ -541,14 +523,11 @@ test("a first relay open that fails at the start is told only past the bound, an
       },
     }),
   )
-  /** The notices this server wrote for itself under `heading`: the one write that names no event. */
   const notices = (heading: string) =>
     notifier.notifications
       .filter((written) => written.eventId === undefined && written.content.includes(heading))
       .map((written) => written.content)
   try {
-    // Inside the bound every registration is refused before it reaches the listener, for want of
-    // a relay subject, and nothing is said.
     await waitFor(async () => tried >= 5, "five registrations with no relay subject")
     expect(written).toContainEqual(
       expect.stringContaining(
@@ -686,7 +665,6 @@ test("holds exactly its relay subject after registration, and no other subscript
   )
   try {
     await session.follow(["notifications.team.deploy", "notifications.dispatch.issue.DSP-7.>"])
-    // Heartbeats ran meanwhile, each registering what the session follows.
     const ticks = registrations.length
     await waitFor(async () => registrations.length >= ticks + 2, "two more heartbeats")
     await settled()
@@ -733,7 +711,6 @@ test("a connection probe on the relay subject is answered, follows a session-id 
     expect(nats.emitProbe(SESSION, "_INBOX.probe.1")).toBe(true)
     await waitFor(async () => nats.repliesOn("_INBOX.probe.1").length > 0, "the probe's answer")
     expect(nats.repliesOn("_INBOX.probe.1")).toEqual(["done"])
-    // A registration after the probe still resumes from nothing: the probe moved no point.
     const before = registrations.length
     await waitFor(async () => registrations.length > before, "a heartbeat after the probe")
     expect(delivery(registrations.at(-1))?.resume).toBeUndefined()
@@ -750,7 +727,6 @@ test("a connection probe on the relay subject is answered, follows a session-id 
     await waitFor(async () => nats.repliesOn("_INBOX.probe.3").length > 0, "the new id's answer")
     expect(nats.repliesOn("_INBOX.probe.3")).toEqual(["done"])
 
-    // The session shuts down: its relay subject closes before its connection does.
     await session.shutdown()
     expect(nats.emitProbe(next, "_INBOX.probe.4")).toBe(false)
     expect(notifier.written).toEqual([])
@@ -852,7 +828,6 @@ test("a gap the registration reports is told once, through the notice path", asy
     }),
   )
   try {
-    // The first frame after the restart carries the same gap.
     const message = peerMessage("after-gap")
     nats.emitRelay(SESSION, {
       subject: DIRECT,
@@ -861,7 +836,6 @@ test("a gap the registration reports is told once, through the notice path", asy
       reply: "_INBOX.gap",
       gap: true,
     })
-    // Every write is let through as it comes: the notice, then the frame behind it.
     await waitFor(async () => {
       for (const write of notifier.pending) write.resolve()
       return nats.repliesOn("_INBOX.gap").includes("done")

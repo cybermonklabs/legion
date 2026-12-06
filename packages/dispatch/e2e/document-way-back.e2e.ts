@@ -1,3 +1,6 @@
+/** @stack real a correction and two removals written and then re-read on the open page, the issue's
+ *  list and its Activity; the refused removal is the server's judgement that the document holds
+ *  writing, which only a settled version makes true */
 import { expect, type Page, test } from "@playwright/test";
 
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../web/src/api/client";
@@ -10,6 +13,7 @@ import {
   listIssueArtifacts,
 } from "./api";
 import { documentEditor } from "./editor";
+import { barAction } from "./filters";
 import { pendingWrites } from "./keyed-writes";
 import { landOffline, retryOffline } from "./offline-writes";
 import { runPast } from "./page-clock";
@@ -24,7 +28,7 @@ test.beforeEach(async ({ context }) => {
 
 /** The whole press a person makes on the Documents tab: `New document`, the title, `Create`. */
 async function createDocument(page: Page, title: string): Promise<void> {
-  await page.getByRole("button", { name: "New document" }).click();
+  await (await barAction(page, "New document")).click();
   const form = page.getByRole("form", { name: "New document" });
   await form.getByRole("textbox", { name: "Title" }).fill(title);
   await form.getByRole("button", { name: "Create" }).click();

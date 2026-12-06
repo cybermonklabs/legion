@@ -698,7 +698,7 @@ func rewordAsAnEarlierRelease(t *testing.T, service *Service, document string, a
 		t.Fatalf("index the reworded question: %v", err)
 	}
 	if _, err := service.events.Append(ctx, tx, documentAskEvent(owner, document, "ask.edited", SettlementActor,
-		model.NewAskEditEventPayload(ask, previous, SettlementActor, changes))); err != nil {
+		model.NewAskEditEventPayload(ask, previous, SettlementActor, changes, document))); err != nil {
 		t.Fatalf("append the rewording's ask.edited: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1232,16 +1232,24 @@ func settlementBarrier(t *testing.T, service *Service, n int) func(string) {
 }
 
 // roomGeneration is document's room generation once its live updates are durable, the generation a
-// settlement of it runs at (settleCurrentGeneration).
+// settlement of it runs at (settleCurrentGeneration). Its two waits are on the room's idle signal
+// (waitForPendingUpdates, waitForDurableAppends) and go through the shared wait, whose one bound is
+// the test binary's deadline (testwait.Returns, testwait.Context).
 func roomGeneration(t *testing.T, service *Service, document string) uint64 {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := service.waitForPendingUpdates(ctx, document); err != nil {
-		t.Fatalf("wait for live updates to reach persistence: %v", err)
-	}
-	if err := service.waitForDurableAppends(ctx, document); err != nil {
-		t.Fatalf("wait for live updates to become durable: %v", err)
+	ctx := testwait.Context(t)
+	for _, wait := range []struct {
+		what  string
+		until func(context.Context, string) error
+	}{
+		{"live updates to reach persistence", service.waitForPendingUpdates},
+		{"live updates to become durable", service.waitForDurableAppends},
+	} {
+		var err error
+		testwait.Returns(t, wait.what, func() { err = wait.until(ctx, document) })
+		if err != nil {
+			t.Fatalf("wait for %s: %v", wait.what, err)
+		}
 	}
 	state := service.room(document)
 	state.mu.Lock()
@@ -1464,7 +1472,7 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		if err := service.events.QueueAppend(b, documentAskEvent(
-			owner, original, eventType, alice, model.NewAskEventPayload(source, model.ReferenceChanges{}),
+			owner, original, eventType, alice, model.NewAskEventPayload(source, model.ReferenceChanges{}, original),
 		), func(model.Event) {}); err != nil {
 			return err
 		}

@@ -1,3 +1,4 @@
+/** @stack real reading writes the read mark and the row is re-read */
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import { setLiveSessions } from "./agents";
 import { createIssue, createProject, listMyReplies } from "./api";

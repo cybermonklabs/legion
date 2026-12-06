@@ -1,3 +1,6 @@
+/** @stack real the rows draw what the server stored and indexed - a document's blocks, the
+ *  decisions read, a result, the one batched read of names - on the new page the reader's stored
+ *  preference turns on */
 import type { Locator, Page } from "@playwright/test";
 
 import type { Actor, IssueDecisions } from "../web/src/api/types";
@@ -49,6 +52,7 @@ import {
   unfoldEveryBranch,
   WIDE_NOTE_COLUMNS,
 } from "./issue-page-g";
+import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -231,13 +235,19 @@ test("a node draws its kind at the right of its row and every node starts at one
     ).toHaveCount(0);
     await expect(child.locator("[data-node-margin] [data-node-author]")).toHaveCount(0);
 
-    // `r-cites`: the document it cites by the page's word, the child it cites by its key, among
-    // its bold words and its two paragraphs (R4, F14).
+    // `r-cites`: the document it cites by the page's word, the child it cites by its status mark
+    // and its key, its title in its accessible name, among its bold words and its two paragraphs
+    // (R4, F14).
     const cites = nodeRow(page, `${seeded.slugs.spec}#b-r-cites`).first();
     await expect(cites.locator("a[data-row-chip]").first()).toHaveText(NODE_TYPE_NAMES.document);
     await expect(rowWords(cites)).not.toContainText("notes.md");
-    await expect(cites.locator(`a[data-row-reference="dispatch://${seeded.child}"]`)).toHaveText(
-      new RegExp(`^${seeded.child}\\b`, "u")
+    await expectIssueReference(
+      cites.locator(`a[data-row-reference="dispatch://${seeded.child}"]`),
+      {
+        key: seeded.child,
+        status: "triage",
+        title: seeded.childTitle,
+      }
     );
     await expect(rowWords(cites).locator("strong")).toHaveCount(1);
     await expect(rowWords(cites).locator("p")).toHaveCount(2);

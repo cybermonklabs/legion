@@ -1,3 +1,4 @@
+/** @stack real idempotency keys and one delivery proved against the server */
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { STOP_TRYING_LABEL, STOPPING_LABEL } from "../web/src/features/writes/write-words";
 import {

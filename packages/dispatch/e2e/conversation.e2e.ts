@@ -1,3 +1,5 @@
+/** @stack real names resolve from the live registry; an edit after load arrives live; the prefilled
+ *  mention is sent and checked */
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { KEYED_SEND_LATE_TEXT, STOP_TRYING_LABEL } from "../web/src/features/writes/write-words";

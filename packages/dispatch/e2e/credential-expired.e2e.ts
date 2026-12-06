@@ -1,3 +1,8 @@
+/** @stack real a Dismiss is a write the server relays to the broker, and the reload after it reads
+ *  the list the broker kept; an expired machine login's record is the one the broker answers for
+ *  its typed code */
+import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../web/src/api/client";
+import { CREDENTIAL_REQUESTS_NOT_LOADED } from "../web/src/features/credentials/CredentialRequestsSection";
 import type { FakePendingRequest } from "./fake-broker";
 import {
   expiredCredentialRequest,
@@ -6,6 +11,9 @@ import {
   setPendingCredentialRequests,
 } from "./fake-broker-helpers";
 import { expectInboxCount } from "./inbox-threads";
+import { pendingWrites } from "./keyed-writes";
+import { offlineBeforeAnswer, retryOffline } from "./offline-writes";
+import { runPast } from "./page-clock";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
 
@@ -163,6 +171,75 @@ test("an expired secret request is marked with its deadline, leads to no decisio
     await expect(pending.getByRole("link")).toContainText("Secret request");
     await expect(pending.getByText("Expired", { exact: true })).toHaveCount(0);
     await expectInboxCount(page, 1);
+  });
+});
+
+// SLOW(>=2s): runs the page's clock past the 30 s read bound twice.
+// Dismiss on an expired row is held through the read of the list that takes the row away. The
+// dismissal reaches Dispatch, which relays it to the broker, and the browser is offline before
+// the page has its answer, so that read is one TanStack pauses and never answers
+// (`offlineBeforeAnswer`). Dismiss is let go at the read bound (`REQUEST_DEADLINE_MS`), and the
+// row says why the list is not read yet, in the line whose Retry reads the list again under the
+// same bound and never dismisses again; back online, the read lands and the row goes, because
+// the broker kept the dismissal, and a reload reads the list without it. The pending row beside
+// it is the control: the list was read. A line that offers no Retry fails `retryOffline` at its
+// Retry.
+test("credential requests: Retry after an expired request dismissal reads the list again without dismissing twice", async ({
+  browser,
+}) => {
+  await withAlice(browser, async (page) => {
+    await setPendingCredentialRequests([pendingSecret, expiredSecret]);
+    // The dismissal's route, as the client sends it (`dismissCredentialRequest`).
+    const dismissal = await offlineBeforeAnswer(
+      page,
+      `**/api/v1/credential-requests/${expiredSecret.record_id}/dismiss`,
+      "POST"
+    );
+    await page.clock.install();
+    await page.goto("/");
+
+    const requests = page.getByRole("region", { name: "Credential requests" });
+    const pending = requests.getByRole("listitem").filter({ hasText: "LEDGER_API_KEY" });
+    const expired = requests.getByRole("listitem").filter({ hasText: "RETIRED_API_KEY" });
+    const dismiss = expired.getByRole("button", {
+      name: "Dismiss expired secret request RETIRED_API_KEY",
+    });
+    const line = expired.getByRole("alert").filter({ hasText: CREDENTIAL_REQUESTS_NOT_LOADED });
+    const reason = `${CREDENTIAL_REQUESTS_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`;
+    await expect(expired).toHaveCount(1);
+    await expect(dismiss).toBeVisible();
+    await expect(dismiss).not.toHaveAttribute("aria-disabled");
+    try {
+      await dismiss.click();
+      // The dismissal is out, Dismiss held while it is.
+      await expect(pendingWrites(page)).toBeVisible();
+      await expect(dismiss).toHaveAttribute("aria-disabled", "true");
+      dismissal.land();
+      // The dismissal landed: the shell's account of it goes as it lands, and the hold through
+      // the list's read (`onSuccess`) begins in that same task, so the bound is running.
+      await expect(pendingWrites(page)).toHaveCount(0);
+      await expect(dismiss).toHaveAttribute("aria-disabled", "true");
+
+      await runPast(page, REQUEST_DEADLINE_MS);
+      await expect(dismiss, "Dismiss is still held past the read bound").not.toHaveAttribute(
+        "aria-disabled"
+      );
+      await expect(expired.getByText(reason, { exact: true })).toBeVisible();
+      await retryOffline(page, line, reason, "aria-disabled");
+    } finally {
+      await page.context().setOffline(false);
+    }
+
+    // Back online, the read lands and the row goes: the broker kept the dismissal. The line's
+    // Retry read the list again and dismissed nothing again.
+    await expect(expired).toHaveCount(0);
+    await expect(pending.getByRole("link")).toHaveAttribute("href", ledgerSecretPage);
+    expect(dismissal.sent()).toBe(1);
+
+    await page.reload();
+    await expect(pending.getByRole("link")).toHaveAttribute("href", ledgerSecretPage);
+    await expect(expired).toHaveCount(0);
+    await expect(requests.getByRole("listitem")).toHaveCount(1);
   });
 });
 

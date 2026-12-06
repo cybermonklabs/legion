@@ -40,5 +40,7 @@ GATE = gate("envoy_go_race", "envoy-go-race", workflow=CI,
      + setup_go(ENVOY_RACE_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_RACE_FILE)
      + install_gotestsum(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE) + go_test_events(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE))
 GATE = with_reads(GATE, [
-    Read('packages/envoy/**', "filter envoy_go_race held packages/envoy/** by hand before the filters were computed: it selected 1609 file(s) no other read of this gate declares", but=('**/*_test.go',)),
+    Read('packages/envoy/**', "envoy_go_race held packages/envoy/** by hand before the filters were computed. "
+         "Leave out .md files: the job's tests read only the Markdown their //ci:reads lines name, "
+         "including the Dispatch store's search corpus.", but=('**/*_test.go', '**/*.md')),
 ])

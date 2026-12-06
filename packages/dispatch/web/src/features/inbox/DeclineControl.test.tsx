@@ -9,6 +9,7 @@ import type { ReactNode } from "react";
 import { expectKeptInPendingChanges, renderBesideShell } from "../../__tests__/beside-shell";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type DeclineAskInput, NetworkError } from "../../api/client";
@@ -19,6 +20,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
 import { issueAsk } from "./inbox-fixture";
+import { AskDeclineWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -151,18 +153,29 @@ function thread(ask: Ask): AskRead {
   };
 }
 
+/** The Inbox owns its per-ask writes rather than the card that made a press. */
+function InboxDeclines({ children }: { readonly children: ReactNode }): ReactNode {
+  const writes = useOutstandingAnswerWrites();
+  return <AskDeclineWritesContext value={writes}>{children}</AskDeclineWritesContext>;
+}
+
 /** The card under the application's key registry, since Escape reaches an open dialog through
  *  it (`KeymapProvider`, `useDialog`) and nothing else. With `shell`, the shell's Pending changes
  *  is drawn beside it, and `leave` takes the card away, as leaving its page does, with the shell
- *  still drawn (`renderBesideShell`). */
+ *  still drawn (`renderBesideShell`). With `inbox`, the card uses the Inbox's per-ask decline. */
 function renderCard(
   node: ReactNode,
   queryClient: QueryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   }),
-  { shell = false }: { readonly shell?: boolean } = {}
+  { inbox = false, shell = false }: { readonly inbox?: boolean; readonly shell?: boolean } = {}
 ) {
-  return { ...renderBesideShell(node, queryClient, { shell }), queryClient };
+  return {
+    ...renderBesideShell(inbox ? <InboxDeclines>{node}</InboxDeclines> : node, queryClient, {
+      shell,
+    }),
+    queryClient,
+  };
 }
 
 /** The sheet under the dialog, which a click anywhere on closes it. It is the dialog's own, not
@@ -479,44 +492,109 @@ test("a decline stopped after its dialog closed shows that it may have been made
 // left to show the decline's refusal: the shell's Pending changes shows it, in Dispatch's words,
 // with Retry and Discard. A decline inline whether or not its card is drawn (`inline: true`)
 // leaves that refusal for the store to let go of, with nothing left to say what became of the
-// decline.
-test("a decline refused once its dialog closed and its card has gone stays in the shell's Pending changes", async () => {
+// decline. Both the control's own write and an Inbox's per-ask write keep it there.
+for (const inbox of [false, true]) {
+  test(`${inbox ? "an Inbox decline" : "a decline"} refused once its dialog closed and its card has gone stays in the shell's Pending changes`, async () => {
+    const user = userEvent.setup();
+    const open = openAsk();
+    // The decline the server has not answered yet, refused by hand once its card has gone.
+    const out = Promise.withResolvers<Ask>();
+    const { leave, view } = renderCard(
+      <AskCard
+        ask={open}
+        declineAsk={() => out.promise}
+        getAskThread={async () => thread(open)}
+        initialThread={thread(open)}
+      />,
+      undefined,
+      { inbox, shell: true }
+    );
+    const page = within(view.container);
+    try {
+      await user.click(await page.findByRole("button", { name: "Decline to answer" }));
+      const dialog = page.getByRole("dialog", { name: "Decline to answer" });
+      await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
+      await waitFor(() => expect(within(dialog).getByRole("button", { name: "Declining…" })));
+      await user.keyboard("{Escape}");
+      expect(page.queryByRole("dialog")).toBeNull();
+      leave();
+      expect(page.queryByRole("button", { name: "Declining…" })).toBeNull();
+
+      await act(async () => {
+        out.reject(
+          new ApiError(409, {
+            code: "ASK_NOT_DECLINABLE",
+            error: "This question is already closed.",
+          })
+        );
+        await settle();
+      });
+      await waitFor(() =>
+        expectKeptInPendingChanges(
+          "Not saved: Decline of “Which release path?” — This question is already closed."
+        )
+      );
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+// While the decline is out, the dialog's note and Decline to answer are held, never disabled: the
+// browser takes the focus off a control that turns disabled, which would drop the keyboard reader
+// who pressed Decline to answer onto the page behind the open dialog, where a Tab reaches the
+// card. Held, the pressed control keeps the focus, a second press sends nothing, and the dialog's
+// Tab cycle still holds all three controls, so a Tab and a Shift+Tab stay inside it. Cancel, which
+// reads Close while the decline is out, is neither held nor disabled: it closes the dialog, and
+// the decline goes on (the rows above).
+test("Decline to answer keeps the focus inside its dialog while the decline is out, and a press then sends nothing", async () => {
   const user = userEvent.setup();
   const open = openAsk();
-  // The decline the server has not answered yet, refused by hand once its card has gone.
+  // The decline the server has not answered yet.
   const out = Promise.withResolvers<Ask>();
-  const { leave, view } = renderCard(
+  const sent: DeclineAskInput[] = [];
+  const { view } = renderCard(
     <AskCard
       ask={open}
-      declineAsk={() => out.promise}
+      declineAsk={(_id, input) => {
+        sent.push(input);
+        return out.promise;
+      }}
       getAskThread={async () => thread(open)}
       initialThread={thread(open)}
-    />,
-    undefined,
-    { shell: true }
+    />
   );
-  const page = within(view.container);
+  const card = within(view.container);
   try {
-    await user.click(await page.findByRole("button", { name: "Decline to answer" }));
-    const dialog = page.getByRole("dialog", { name: "Decline to answer" });
-    await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
-    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Declining…" })));
-    await user.keyboard("{Escape}");
-    expect(page.queryByRole("dialog")).toBeNull();
-    leave();
-    expect(page.queryByRole("button", { name: "Declining…" })).toBeNull();
+    await user.click(await card.findByRole("button", { name: "Decline to answer" }));
+    const dialog = card.getByRole("dialog", { name: "Decline to answer" });
+    const note = within(dialog).getByLabelText("Note (optional)") as HTMLTextAreaElement;
+    await user.click(note);
+    await user.paste("Not ours to decide.");
+    const decline = within(dialog).getByRole("button", {
+      name: "Decline to answer",
+    }) as HTMLButtonElement;
+    await pressHeld(user, decline, { name: "Decline to answer", sent: () => sent.length });
+    expect(sent).toEqual([{ note: "Not ours to decide." }]);
+    const close = within(dialog).getByRole("button", { name: "Close" }) as HTMLButtonElement;
+    expect(heldNotDisabled(note, "the note")).toBe(true);
+    expect(heldNotDisabled(close, "Close")).toBe(false);
 
-    await act(async () => {
-      out.reject(
-        new ApiError(409, { code: "ASK_NOT_DECLINABLE", error: "This question is already closed." })
-      );
-      await settle();
-    });
-    await waitFor(() =>
-      expectKeptInPendingChanges(
-        "Not saved: Decline of “Which release path?” — This question is already closed."
-      )
-    );
+    // Where the focus is, named, as a failed check prints it.
+    const where = () => {
+      const active = document.activeElement;
+      if (active === note) return "the note";
+      if (active === decline) return "Decline to answer";
+      if (active === close) return "Close";
+      return `${active?.tagName ?? "nothing"}, outside the dialog`;
+    };
+    await user.tab();
+    expect(where()).toBe("the note");
+    await user.tab({ shift: true });
+    expect(where()).toBe("Decline to answer");
+    await user.tab({ shift: true });
+    expect(where()).toBe("Close");
+    expect(card.getByRole("dialog", { name: "Decline to answer" })).toBe(dialog);
   } finally {
     view.unmount();
   }

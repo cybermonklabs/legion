@@ -14,10 +14,10 @@ import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   borderStrong,
-  dangerText,
   dismissButtonText,
   inputClasses,
   secondaryButtonCompact,
+  secondaryButtonCompactDanger,
   surfaceBg,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
@@ -316,7 +316,7 @@ function GroupCard({
           Add selected
         </button>
         <button
-          className={`${secondaryButtonCompact} ${dangerText}`}
+          className={secondaryButtonCompactDanger}
           {...heldPress(held, () =>
             send({
               group,

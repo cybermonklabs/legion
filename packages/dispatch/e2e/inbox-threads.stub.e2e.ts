@@ -1,9 +1,10 @@
-/** The Inbox's thread rows (INFRA-450): the Reply and Agent rows that stand in the one list
+/** @stack stub
+ *  The Inbox's thread rows (INFRA-450): the Reply and Agent rows that stand in the one list
  *  beside the reader's open asks and approvals, and what the Type filter makes of them.
  *
  *  Each row reads what the page draws over one fixed list, so each runs against a recording
- *  rather than against a harness (packages/dispatch/README.md, "The stubbed layer"). Two rows
- *  of this family stayed in `inbox-threads.e2e.ts`, each with its reason written there.
+ *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+ *  Two rows of this family stayed in `inbox-threads.e2e.ts`, each with its reason written there.
  *
  *  Three seeds, because the first row counts a whole Inbox of its own and the last reads one
  *  thread whose root its author deleted.
@@ -13,9 +14,12 @@
  */
 import { expect } from "@playwright/test";
 
+import { CONTROL } from "../web/src/components/control-names";
+
 import { setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject, deleteComment } from "./api";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
+import { control } from "./filters";
 import {
   agentRowId,
   asSession,
@@ -87,10 +91,11 @@ repliesList(
     await expect(page).toHaveURL(
       (url) => url.pathname === "/" && url.searchParams.get("type") === "reply"
     );
-    await expect(page.locator('[data-inbox-filter-token="type:reply"]')).toHaveAttribute(
-      "aria-label",
-      "Remove filter Type: Reply"
-    );
+    await expect(
+      control(page, CONTROL.chip).and(
+        page.getByRole("button", { name: "Remove Type: Reply filter" })
+      )
+    ).toHaveCount(1);
     const rows = page.locator("[data-inbox-row]");
     await expect(rows).toHaveCount(2);
     await expect(page.locator(`[data-inbox-row="${replyRowId(scene.comment)}"]`)).toBeVisible();
@@ -178,8 +183,8 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   await expect(page).toHaveURL(/type=approval%2Creply/);
   await page.reload();
   await expect(rows).toHaveCount(6);
-  await expect(page.locator('[data-inbox-filter-token="type:approval"]')).toHaveCount(1);
-  await expect(page.locator('[data-inbox-filter-token="type:reply"]')).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Remove Type: Approval filter" })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Remove Type: Reply filter" })).toHaveCount(1);
 });
 
 // ---------------------------------------------------------------------------

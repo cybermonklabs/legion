@@ -1,9 +1,7 @@
+/** @stack real follower and subscriber writes change what the server delivers */
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import {
-  FOLLOWERS_NOT_LOADED,
-  SUBSCRIBERS_NOT_LOADED,
-} from "../web/src/features/inbox/AskRecipients";
+import { RECIPIENTS_NOT_LOADED } from "../web/src/features/inbox/AskRecipients";
 
 import { getUnsubscribeCalls, setInterests, setLiveSessions } from "./agents";
 import {
@@ -229,7 +227,7 @@ test("Unfollow is released within the read bound while the page is offline, says
       .getByRole("listitem")
       .filter({ has: page.locator(`[title='${replier.id}']`) })
       .getByRole("button", { name: "Unfollow" });
-    const line = recipients.getByRole("alert").filter({ hasText: FOLLOWERS_NOT_LOADED });
+    const line = recipients.getByRole("alert").filter({ hasText: RECIPIENTS_NOT_LOADED });
     try {
       await unfollowReplier.click();
       await page
@@ -250,7 +248,7 @@ test("Unfollow is released within the read bound while the page is offline, says
       await retryOffline(
         page,
         line,
-        `${FOLLOWERS_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`,
+        `${RECIPIENTS_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`,
         "aria-disabled"
       );
     } finally {
@@ -316,7 +314,7 @@ test("Unsubscribe is released within the read bound while the page is offline, s
       .getByRole("listitem")
       .filter({ has: page.locator(`[title='${watcher}']`) })
       .getByRole("button", { name: "Unsubscribe" });
-    const line = recipients.getByRole("alert").filter({ hasText: SUBSCRIBERS_NOT_LOADED });
+    const line = recipients.getByRole("alert").filter({ hasText: RECIPIENTS_NOT_LOADED });
     try {
       await unsubscribeWatcher.click();
       await page
@@ -340,7 +338,7 @@ test("Unsubscribe is released within the read bound while the page is offline, s
       await retryOffline(
         page,
         line,
-        `${SUBSCRIBERS_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`,
+        `${RECIPIENTS_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`,
         "aria-disabled"
       );
     } finally {

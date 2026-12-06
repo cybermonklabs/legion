@@ -12,13 +12,14 @@ import {
 } from "../conversation/composer-model";
 import { useHeldSend } from "../conversation/held-sends";
 import {
+  keepFocusOnPress,
   MentionComposer,
   type OutlineAnswers,
   type OutlineKind,
   type OutlineLook,
   type OutlineNames,
-  OutlineTargetLine,
 } from "../conversation/MentionComposer";
+import { OutlineTargetLine } from "../conversation/OutlineTargetLine";
 import { type StatementAnchor, sameStatement } from "../conversation/send-request";
 import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
@@ -635,7 +636,12 @@ function EditLine({
     const unsettled = unsettledLine(STATE_LINES.comments_unreadable, commentsRead);
     return unsettled === undefined ? null : (
       <div className={pageComposer.box}>
-        <OutlineTargetLine clearLabel={look.cancelReply} mark={look.endMark} onClear={back}>
+        <OutlineTargetLine
+          clearLabel={look.cancelReply}
+          keepFocusOnPress={keepFocusOnPress}
+          mark={look.endMark}
+          onClear={back}
+        >
           {look.target}
         </OutlineTargetLine>
         <DetailsErrorLine {...unsettled} />

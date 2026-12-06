@@ -1,3 +1,4 @@
+/** @stack real grouping and the window's counts are the server's aggregation */
 import { NETWORK_ERROR_MESSAGE } from "../web/src/api/client";
 import { SESSION_GROUPS_NOT_LOADED } from "../web/src/features/delivery/SessionGroupsEditor";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";

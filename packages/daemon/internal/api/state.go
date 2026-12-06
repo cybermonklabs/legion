@@ -693,22 +693,21 @@ type Admission struct {
 	// it and when (P0BoundView, P0BoundStateTx). Every body the daemon's state route serves at
 	// p0BoundContract carries it; a body served a caller below that contract leaves it out.
 	P0Bound *P0BoundView `json:"p0Bound,omitempty"`
-	// Active is every issue holding an admission slot, a child as much as a root: the cap counts
-	// the issues the daemon has started rather than the trees (dispatch://INFRA-980), and an
-	// issue holds one of the cap's slots while it stands in a phase that keeps one, from the moment
-	// the daemon starts it until it is done or Dispatch takes it out of the workflow — accepting,
-	// retro and merging hold none, and a step after accepting whose phase keeps one waits for one
-	// again — except while it waits on another issue (record.KeepsSlot, blockers.waitsOf). So one tree with three started children holds
-	// three of these, and an issue at work, one held and one waiting on a person are each here,
-	// while one in accepting, retro or merging — a merger at work in merging, one in merging whose start a
-	// closed design gate holds (the outbox's mergerWaitsForTheDesignGate) and a merged root
-	// standing in merging while the rest of its tree runs — and one whose phase has left the
-	// workflow, done or a status Dispatch took it out of the workflow with, are in neither list.
-	// An issue the daemon has started that waits on another issue in a phase that keeps a slot is
-	// missing from here too, other than the three roots that keep their slot through such a wait
-	// (blockers.waitsOf): it holds no slot while it waits (record.Issue.ReleasedForWaitAt,
-	// admit.releaseSlotsForWaits) and stands in `waiting` and in `blocked`, which is how a reader
-	// tells it from an issue a person parked, which stands in none of the three.
+	// Active is every issue holding an admission slot, a child as much as a root. The cap counts
+	// the issues the daemon has started rather than the trees (dispatch://INFRA-980), so one tree
+	// with three slot holders has three entries here. A slot holder can be at work, held or
+	// waiting on a person. In accepting, retro and merging an issue keeps a slot only with a live
+	// approval binding (record.SlotRule.KeepsSlotAt). An issue at work in those phases without
+	// that binding is in neither `active` nor `waiting`. Neither is an issue in verifying, whose
+	// merge out of merging ended its binding and which keeps no slot, nor one that is done or out
+	// of the workflow.
+	// A step after accepting that requires a slot waits for one if the issue does not already hold
+	// one.
+	// An issue released to wait on another issue holds no slot while it waits
+	// (record.Issue.ReleasedForWaitAt, admit.releaseSlotsForWaits). It stands in `waiting` and
+	// `blocked`, unlike a parked issue, which stands in none of the three lists. Not every wait
+	// releases a slot. In particular, under the daemon's rule a wait in accepting, retro or
+	// merging gives no slot back (blockers.waitsOf).
 	Active []string `json:"active"`
 	// Waiting is the admission line, in the line's own order: by priority first (the priority
 	// Dispatch resolves for each issue, or with an older Dispatch release its own priority else
@@ -743,6 +742,13 @@ type Admission struct {
 	// under `at_work`, which no other issue holds (record.HeldAtWork says which issues read it).
 	// Never null; empty when every issue of the workflow runs or waits in the line.
 	Held []HeldIssue `json:"held,omitzero"`
+	// Slots is what the slots in use are spent on (SlotsReading): the holders counted by what
+	// each is doing (record.HolderState), the two readings of started work that waits without a
+	// slot, the holders that rank below the first issue that waits for one, and the sentence
+	// `legion state` prints for it as the first line after its admission count. The controller's
+	// tick notice carries the same reading (record.Notice.Slots). Absent where the daemon read
+	// none.
+	Slots *SlotsReading `json:"slots,omitempty"`
 	// treesHidden is set on the copy the state route serves a caller whose plugin is older than
 	// the contract that added Trees (api's withoutTrees, below shaping.go's treeContract): that
 	// reader knows no `trees` and refuses the key as surely when it is empty as when it names a
@@ -765,6 +771,11 @@ type BlockedIssue = record.BlockedIssue
 // record.BlockedIssue: the state's `admission.held` and the controller tick's notice are the
 // same list read two ways, and the row is declared once, under both.
 type HeldIssue = record.HeldIssue
+
+// SlotsReading is the state's reading of the slots in use. It is record.SlotsReading, as
+// BlockedIssue is record.BlockedIssue: the state's `admission.slots` and a tick controller
+// notice's `slots` are one reading read two ways, and it is declared once, under both.
+type SlotsReading = record.SlotsReading
 
 // MarshalJSON keeps `active`, `waiting`, `trees`, `blocked` and `held` arrays on the wire, empty
 // rather than `null` — except on an admission whose trees are hidden, which carries no `trees`
@@ -836,6 +847,14 @@ type Issue struct {
 	// find the members of a tree that lingers. Absent on an issue the workflow does not record
 	// (an operator's claim, Unrecorded), which stands in no tree.
 	Tree string `json:"tree,omitempty"`
+	// Rank is the issue's Dispatch board rank (record.Issue.Rank) and RootRank its tree root's,
+	// the two keys the line orders its starting part by and a holder is placed against the first
+	// issue that waits for a slot by (record.RankLess over the root's record and then the
+	// issue's), so a reader can check `admission.slots`' count of holders below that issue from
+	// the body alone. Absent where the record holds no rank, and on an issue the workflow does
+	// not record.
+	Rank     string `json:"rank,omitempty"`
+	RootRank string `json:"rootRank,omitempty"`
 	// TreeRuns is whether the tree this root roots is running under the workflow, as the daemon's
 	// own rule answers it (record.TreeRuns): its lifecycle stands open under the workflow, the
 	// root does not linger, and the root does not wait in the line for that tree to be opened
@@ -1037,12 +1056,13 @@ type Issue struct {
 	// TreeMovedAt is when the daemon last saw anything of this issue's tree move and QuietHours
 	// is how long that tree has been still at this read, in hours (contract 111). The two are one
 	// measure read at one instant (record.TreeQuiet, through projection's quietTrees), so every
-	// issue of one tree carries the same pair: an issue in accepting, retro or merging, which holds no slot, and
-	// a done child recorded under a live tree each answer their tree's quiet time, because what
-	// has stopped is the tree and not the issue a reader happens to hold. Both are absent
-	// together for an issue whose tree is not live — one whose tree has left the workflow, and
-	// one the workflow does not record — since there is no tree of the deployment's to measure,
-	// and both are absent from the body the route serves a caller below quietTimeContract
+	// issue of one tree carries the same pair, including an issue in accepting, retro or merging
+	// with no slot bound by the effective review approval of its head, and a done child recorded
+	// under a live tree. What has stopped is the tree, not the issue a reader happens to hold.
+	// Both are absent together for an issue whose tree is not live — one whose tree has left
+	// the workflow, and one the workflow does not record — since there is no tree of the
+	// deployment's to measure, and both are absent from the body the route serves a caller
+	// below quietTimeContract
 	// (shaping.go's stateFor, withoutQuietTime). A tree the record shows no movement for at
 	// all is measured from the zero time, as the measure defines it, and a Go duration saturates
 	// there, so such a tree reads as quiet for 2562047.788 hours — the largest span a duration
@@ -1070,9 +1090,9 @@ type Issue struct {
 	PodHold *PodHoldView `json:"podHold,omitempty"`
 	// CloseWait is what the issue's close waits for (CloseWaitView): present for an issue in
 	// verifying, and for one in retro or merging, or held from either, that holds a reported
-	// defect. It is the issue's stored wait, which close-wait.md renders (record.StoredWait), read
-	// in this state's own snapshot. Absent from every issue of the body served a caller below the
-	// verifying entry (withoutCloseWait).
+	// defect (report_defect). It is the issue's stored wait, which close-wait.md renders
+	// (record.StoredWait), read in this state's own snapshot. Absent from every issue of the body
+	// served a caller below the verifying entry (withoutCloseWait).
 	CloseWait *CloseWaitView `json:"closeWait,omitempty"`
 	// BranchRefused is the refusal for good of the issue's branch row at the generation it stands
 	// in now (BranchRefusedView): the create or the move of its branch was refused in a way a retry
@@ -1087,6 +1107,14 @@ type Issue struct {
 	// every issue of the body the route serves a caller below claimLeftContract (shapeIssue,
 	// withoutClaimLeft).
 	ClaimLeft *ClaimLeftView `json:"claimLeft,omitempty"`
+	// StartWaitsForPod are the roles whose start waits for the issue's pod, built before the
+	// deployment defined them or, for a start on a task's own branch, by a daemon whose shim cannot
+	// adopt that branch (record.Store.StartsWaitingForPod), each once in the order their starts
+	// were queued: the pod runs no process of that start yet, and only the pod's update round or
+	// its release lets them start. A role whose claim exists already, a resume's or a retry's,
+	// is under `workers` too. Absent where none waits, and absent from every issue of the body the
+	// route serves a caller below startWaitsForPodContract (shapeIssue, withoutStartWaitsForPod).
+	StartWaitsForPod []string `json:"startWaitsForPod,omitempty"`
 }
 
 // BranchRefusedView is a branch row refused for good, as the state shows it (record.BranchRefusal):
@@ -1659,8 +1687,9 @@ type HandoffRecordView struct {
 // stays through implementing and testing, and an approval through retro and every phase after
 // it; absent until a review in a round decides.
 // State is whether the pull request is open, merged, or closed unmerged, always one of the three:
-// a merged root waits in merging for the rest of its tree, so an operator reads the merge
-// here rather than guessing at it.
+// a merged issue waits in verifying for the checks of its goal and for the issues beneath it, a
+// root for the rest of its tree (workflow's closeMerged), so an operator reads the merge here
+// rather than guessing at it.
 // MergeState is GitHub's own merge state for the head, in GitHub's lowercase spelling, as the
 // daemon's last read of the pull request found it (record.PullRequest.MergeState); absent until
 // that read has run. It is what says whether GitHub would merge the head now ("clean") or holds
@@ -1863,10 +1892,14 @@ func GatedStepViewsOf(steps []record.DesignStep, gates map[record.DesignStep]rec
 	return views
 }
 
-// SlotView is the admission slot the issue occupies and when it took it.
+// SlotView is the admission slot the issue occupies and when it took it, and what the issue is
+// doing with it: its holder state (record.HolderState, the word `admission.slots` counts it
+// under) and when it entered that state, absent where the record holds no such time.
 type SlotView struct {
-	Index      int       `json:"index"`
-	AdmittedAt time.Time `json:"admittedAt"`
+	Index      int        `json:"index"`
+	AdmittedAt time.Time  `json:"admittedAt"`
+	State      string     `json:"state,omitempty"`
+	Since      *time.Time `json:"since,omitempty"`
 }
 
 // WaitingLineField is the name `waitingLine` carries on the wire, read from here by a test that
@@ -1939,9 +1972,11 @@ type WhyView struct {
 // covers (version.go), since a reader before it parses the four with a strict enum.
 type WhyState string
 
-// The four states WhyView.State carries: the issue's claim has stopped (WhyClaimStopped), it
-// waits in the admission line (WhyWaiting), something holds it where it stands (WhyBlocked), or
-// it stands in neither the line nor the work at all (WhyUnlisted).
+// The four states WhyView.State carries: the issue's claim has stopped (WhyClaimStopped); it waits
+// (WhyWaiting): in the admission line, as a merged issue in verifying whose close waits, or as an
+// issue of `admission.active` whose next change's start waits for the head its last pull request
+// merged; something holds it where it stands (WhyBlocked); or it stands in neither the line nor
+// the work at all (WhyUnlisted).
 const (
 	WhyClaimStopped WhyState = "claim_stopped"
 	WhyWaiting      WhyState = "waiting"
@@ -2305,9 +2340,11 @@ func WakesWaitingOf(held []supervise.WaitingWake, queued []WakeWaiting) []WakeWa
 // `GET /legion/v1/state?view=observed` (stateSeqContract's entry): what Dispatch reads of a daemon
 // and nothing more. Daemon, Settings and Admission are the full state's own blocks, read in the
 // same kind of repeatable-read snapshot: the same DaemonInfo, stateSeq, stateId and stateRun
-// included, the same settings, and the same admission block, unfiltered and in the same order.
-// Issues lists every issue the full state lists, and each carries only the members Dispatch
-// observes (ObservedIssue). The route serves it at the caller's contract (shaping.go's
+// included, the same settings, and the same admission block, unfiltered and in the same order, but
+// for one key: `slots`, the slots reading (Admission.Slots), which only the full state serves,
+// since it is for `legion state` alone and reading it costs the holders' claims and the stranded
+// judgement. Issues lists every issue the full state lists, and each carries only the members
+// Dispatch observes (ObservedIssue). The route serves it at the caller's contract (shaping.go's
 // observedFor).
 type ObservedState struct {
 	Daemon    DaemonInfo               `json:"daemon"`
@@ -2361,12 +2398,15 @@ type ObservedWorker struct {
 }
 
 // observedOf is state's observed view, issue for issue: each member Dispatch observes, as the full
-// view serves it, and the full view's daemon block, settings and admission block. It is the one
-// reading of which members of the full view the observed view carries: the route serves the
-// observed view through it (shaping.go's observedFor), and the observed view's golden is written
-// through it (TestObservedStateGolden).
+// view serves it, and the full view's daemon block, settings and admission block, the last but for
+// its slots reading (Admission.Slots), which only the full view serves. It is the one reading of
+// which members of the full view the observed view carries: the route serves the observed view
+// through it (shaping.go's observedFor), and the observed view's golden is written through it
+// (TestObservedStateGolden).
 func observedOf(state State) ObservedState {
-	observed := ObservedState{Daemon: state.Daemon, Settings: state.Settings, Admission: state.Admission,
+	admission := state.Admission
+	admission.Slots = nil
+	observed := ObservedState{Daemon: state.Daemon, Settings: state.Settings, Admission: admission,
 		Issues: make(map[string]ObservedIssue, len(state.Issues))}
 	for key, issue := range state.Issues {
 		view := ObservedIssue{Key: issue.Key, Phase: issue.Phase, StepRole: issue.StepRole, Tree: issue.Tree, WaitingOn: issue.WaitingOn}

@@ -1,3 +1,6 @@
+/** @stack real each question is the server's dry run of a status change, which the row holds
+ *  against its own call of that dry run, and each choice is read back from the issues the server
+ *  wrote */
 import type { StatusChangeInput } from "../web/src/api/types";
 import { WAY_OUT_LABELS } from "../web/src/features/issue/parent-status/ParentStatusDialog";
 import { statusText } from "../web/src/features/project/board-model";
@@ -108,7 +111,9 @@ test("parent-status-choice: a parent's move asks which way its open issues go", 
     await page.goto(`/issues/${p1}`);
     await expect(page.getByRole("heading", { level: 1, name: first.parent.title })).toBeVisible();
     const closeButton = page.getByRole("button", { name: "Close issue", exact: true });
-    const statusSelect = page.getByRole("combobox", { name: "Status", exact: true });
+    // The issue page's Status is the shared single pick (INFRA-3135's R3), whose trigger carries
+    // the status it shows in `data-issue-status`; its options are named as `statusText` names them.
+    const statusPick = page.locator("[data-issue-status]");
     const openChildren = [
       { key: first.working.key, relation: "child" },
       { key: first.waiting.key, relation: "child" },
@@ -158,7 +163,7 @@ test("parent-status-choice: a parent's move asks which way its open issues go", 
 
     // To the backlog, the child in work stops P1; Move them with it takes every open issue under
     // P1 to the backlog.
-    await statusSelect.selectOption("backlog");
+    await pickFromList(statusPick, statusText("backlog"));
     const shelving = question(page, p1, "backlog");
     await expectQuestion(
       shelving,
@@ -179,7 +184,7 @@ test("parent-status-choice: a parent's move asks which way its open issues go", 
       });
 
     // Then to done, Unlink them leaves P1's open children roots and P1 done.
-    await expect(statusSelect).toHaveValue("backlog");
+    await expect(statusPick).toHaveAttribute("data-issue-status", "backlog");
     await closeButton.click();
     await expectQuestion(closing, p1, "done", openChildren, [
       "include_children",
@@ -257,7 +262,7 @@ test("parent-status-choice: a parent's move asks which way its open issues go", 
     // `shelved` moves into work too, and lists `shelved`.
     await page.goto(`/issues/${child.key}`);
     await expect(page.getByRole("heading", { level: 1, name: child.title })).toBeVisible();
-    await statusSelect.selectOption("in_progress");
+    await pickFromList(statusPick, statusText("in_progress"));
     const starting = question(page, child.key, "in_progress");
     const upward = await expectQuestion(
       starting,
@@ -1258,12 +1263,13 @@ test("parent-status-choice: a drop whose question closed while its chosen change
 // held at the route as well; then it lands. The Pending changes line assertion fails where the
 // resumed change lands with nothing said: where only the board's landing callback makes the
 // notice, an open question's move would have placed the card at the drop (`placeAfterChange`),
-// and no move of the board outlives the reload. It carries `@webkit` for the clause above the
-// `webkit` project in playwright.config.ts on whether the engine fires `pagehide` on a reload,
-// which the mark is made on: WebKit on iOS may not fire `beforeunload`. Every engine this suite
-// runs fires `beforeunload` on a reload, so the row makes the page behave as one that does not,
-// from its first load on (`withoutBeforeUnload`): a mark hung on `beforeunload` alone is then
-// never made, and the Pending changes line assertion fails in each engine.
+// and no move of the board outlives the reload. It carries `@webkit` for the clause of the
+// `webkit` project on whether the engine fires `pagehide` on a reload (e2e/README.md, "The
+// Playwright configuration"), which the mark is made on: WebKit on iOS may not fire
+// `beforeunload`. Every engine this suite runs fires `beforeunload` on a reload, so the row
+// makes the page behave as one that does not, from its first load on (`withoutBeforeUnload`): a
+// mark hung on `beforeunload` alone is then never made, and the Pending changes line assertion
+// fails in each engine.
 // SLOW(>=2s): a seeded tree of four issues, two loads of the board, a whole-card drag, the
 // question's dry runs, a reload with the chosen change held at the route, and its landing.
 test("parent-status-choice: a drop whose question was still open when the page reloaded is said in the shell's Pending changes as not kept once its chosen change, taken up again after the reload, lands @webkit", async ({

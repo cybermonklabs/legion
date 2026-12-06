@@ -1,9 +1,12 @@
+/** @stack real every decline is a write the server takes and the surfaces re-read; the kind it
+ *  refuses to decline is the server's; the note's bound is the route's */
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { ASK_DECLINE_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import { stoppedWriteNote } from "../web/src/features/writes/keyed-write";
 
+import { openAgents } from "./agents";
 import {
   answerAsk,
   createAsk,
@@ -190,8 +193,7 @@ test("an approval request beside a question in one Inbox draws no Decline to ans
   // The drawer draws every row as its own card, so the question and the approval request stand
   // as two cards in one list, which is what this row compares. The page itself reads an
   // approval as the document under review, at every width (INFRA-575, INFRA-5200).
-  await page.goto("/agents");
-  await page.locator("body").focus();
+  await openAgents(page);
   await page.keyboard.press("i");
   const drawer = page.getByRole("dialog", { name: "Inbox" });
   await expect(drawer.locator("[data-inbox-row]")).toHaveCount(2);

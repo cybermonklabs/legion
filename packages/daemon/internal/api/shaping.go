@@ -1212,11 +1212,12 @@ const repositoriesLiveContract = 202
 // and the strip reads it from there.
 //
 // It is a literal of its own and never DaemonAPIVersion: the number a later contract takes moves
-// that constant, and the contract the word arrived at stays where it is. It moves only with
-// dispatch://INFRA-4036's own number, which is why answers.go's SupportedContracts names it
-// rather than its number: TestSupportedContractsAreTheNumberedEntriesFromTheFloorUp holds that
-// list to version.go's entry headers, so a renumber that moves dispatch://INFRA-4036's entry and
-// leaves this constant behind names a contract no entry declares and fails there.
+// that constant, and the contract the word arrived at stays where it is. It moves only with the
+// number of the entry that added the word (version.go's 213), which is why answers.go's
+// frozenContracts names it rather than its number:
+// TestSupportedContractsAreTheNumberedEntriesFromTheFloorUp holds that list to version.go's entry
+// headers, so a renumber that moves that entry and leaves this constant behind names a contract
+// no entry declares and fails there.
 const cachesSourceContract = 213
 
 // assignmentPlanContract is the daemon contract that added each assignment's `plan`, the group an
@@ -1309,6 +1310,31 @@ func withoutPriority(issue Issue) (Issue, bool) {
 // that constant, and the contract the keys arrived at stays where it is. It is a number of
 // answers.go's frozenContracts.
 const causeTimesContract = 256
+
+// withoutSlotsReading is state with no `admission.slots`, the one key of the state's own that
+// slotsReadingContract added. The admission block is the state's own value, so clearing the
+// pointer leaves the source's reading as it was.
+func withoutSlotsReading(state State) (State, bool) {
+	moved := state.Admission.Slots != nil
+	state.Admission.Slots = nil
+	return state, moved
+}
+
+// withoutRanksAndSlotStates is the issue with no `rank`, no `rootRank`, and a slot with no
+// `state` and no `since`, the four fields slotsReadingContract added to an issue. The slot is the
+// source's, so it is copied before its two fields are cleared, and only for a slot that carries
+// one of them.
+func withoutRanksAndSlotStates(issue Issue) (Issue, bool) {
+	moved := issue.Rank != "" || issue.RootRank != ""
+	issue.Rank, issue.RootRank = "", ""
+	if slot := issue.Slot; slot != nil && (slot.State != "" || slot.Since != nil) {
+		cleared := *slot
+		cleared.State, cleared.Since = "", nil
+		issue.Slot = &cleared
+		moved = true
+	}
+	return issue, moved
+}
 
 // withoutDeploymentRoles is the issue as a caller below deploymentRolesContract reads it: an issue
 // at step is at work, so it is served as implementing — its Dispatch status is in_progress, as
@@ -1544,13 +1570,19 @@ func phaseStandIn(at phase.Phase) phase.Phase {
 // heldReasonStandIn is the word a held row of reason is served as to a reader that does not admit
 // reason, and false where no older word stands in for it. `awaiting_children` is served as
 // `children_first`: a started parent waiting on its open children is the wait that word named
-// before gateBasisContract gave it its own (dispatch://INFRA-3320 R13). `children_first` arrived
-// with the field at heldContract, so no reader that knows `admission.held` refuses it
-// (fieldArrivals.heldBack). Every other word the table holds back has no older word of its own
-// and is served as `unclassified` (withoutUnadmittedHeldWords).
+// before gateBasisContract gave it its own (dispatch://INFRA-3320 R13). `close_waits` is served as
+// `at_work`: the word a merged issue whose close waits read before defectCallsContract gave the
+// wait its own word, in `merging`, the phase a reader below verifyingContract is served for it
+// (phaseStandIn), and in `verifying` from that entry on. Both `children_first` and `at_work`
+// arrived with the field at heldContract, so no reader that knows `admission.held` refuses either
+// (fieldArrivals.heldBack). Every other word the table holds back has no older word of its own and
+// is served as `unclassified` (withoutUnadmittedHeldWords).
 func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
-	if reason == record.HeldAwaitingChildren {
+	switch reason {
+	case record.HeldAwaitingChildren:
 		return record.HeldChildrenFirst, true
+	case record.HeldCloseWaits:
+		return record.HeldAtWork, true
 	}
 	return "", false
 }
@@ -2077,21 +2109,22 @@ func withoutUnadmittedHoldReason(issue Issue, restore int) (Issue, bool) {
 // withoutUnadmittedHeldWords is state whose `admission.held` names no row by a word restore's
 // reader does not admit. It follows the declared table (answers.go's heldReasons) and takes any
 // word the table holds back from restore (fieldArrivals.heldBack says which words and why): today
-// the `children_before_retro` and `task_stopped` of OwnerPlanContract and the
-// `awaiting_children` of gateBasisContract, and tomorrow any word the table gives a later
-// arrival. A reader from heldContract up to such a contract reads `reason` with a `z.enum` of the
-// words before it and refuses the whole body for another.
+// the `children_before_retro` and `task_stopped` of OwnerPlanContract, the `awaiting_children` of
+// gateBasisContract and the `close_waits` of defectCallsContract, and tomorrow any word the table
+// gives a later arrival. A reader from heldContract up to such a contract reads `reason` with a
+// `z.enum` of the words before it and refuses the whole body for another.
 //
 // The row is rewritten rather than dropped, which is where this parts company with
 // withoutUnadmittedStrandedStates: an older word does stand for it. A word an older word of the
 // field stands in for is served as that word, with its `heldBy`, which names what that word names
 // (heldReasonStandIn): `awaiting_children` as `children_first`, the wait that word named before
-// gateBasisContract gave it its own. Every other such word is served as `unclassified` with no
-// `heldBy`: each issue of the two holds OwnerPlanContract added read `unclassified` at every
-// daemon before that contract, and a word no row of the table declares is no word any older
-// reader is known to admit. `unclassified` and `children_first` both arrived with the field, so
-// every reader that knows the field admits them. So the row is served as that reader read it
-// before, and every other row as it stands.
+// gateBasisContract gave it its own, and `close_waits` as `at_work`, the word a merged issue whose
+// close waits read before defectCallsContract gave the wait its own. Every other such word is
+// served as `unclassified` with no `heldBy`: each issue of the two holds OwnerPlanContract added
+// read `unclassified` at every daemon before that contract, and a word no row of the table
+// declares is no word any older reader is known to admit. `unclassified`, `children_first` and
+// `at_work` all arrived with the field, so every reader that knows the field admits them. So the
+// row is served as that reader read it before, and every other row as it stands.
 //
 // A state whose rows name no such word is returned as it is, with no copy made. Otherwise the
 // rows are copied before one is written, so the state the source answered is left as it was. It
@@ -2369,6 +2402,16 @@ func withoutResolvedPriority(issue Issue) (Issue, bool) {
 func withoutClaimLeft(issue Issue) (Issue, bool) {
 	moved := issue.ClaimLeft != nil
 	issue.ClaimLeft = nil
+	return issue, moved
+}
+
+// withoutStartWaitsForPod is the issue with no `startWaitsForPod`, the one key
+// startWaitsForPodContract added to each issue. It is a list with `omitempty`, so nil takes the
+// key off, and the band reports a move only for an issue whose list holds a role. Issue is a
+// value, so the state the source answered is left as it was.
+func withoutStartWaitsForPod(issue Issue) (Issue, bool) {
+	moved := len(issue.StartWaitsForPod) > 0
+	issue.StartWaitsForPod = nil
 	return issue, moved
 }
 

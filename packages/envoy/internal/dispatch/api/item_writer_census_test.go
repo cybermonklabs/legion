@@ -64,7 +64,7 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Eighteen entries take no owner lock - seven exceptions, since cmd/dispatch-seed's three loaders
+// Nineteen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
 // share one, the boot rename pass's three statement builders share another, the migration
 // runners' four writers of their version tables share a third and the broker's hold store's five
 // writers share a fourth - and each says why. Everything else on the list holds the item's owner,
@@ -217,8 +217,11 @@ var itemRowWriters = map[string]map[string]string{
 		"queueStamp": "the source's owner lock, which every caller holds before its write phase; " +
 			"its tables are refs and the item block-ref tables, no item row",
 	},
+	"internal/dispatch/store/cursor_fill.go": {
+		"batch": cursorFillException,
+	},
 	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisionsIn": repoRenamePassException,
+		"collisionsOn": repoRenamePassException,
 		"nameWrite":    repoRenamePassException,
 		"urlWrite":     repoRenamePassException,
 	},
@@ -257,6 +260,24 @@ const repoRenamePassException = "none, and none to take: these build the stateme
 	"repository fields repoRenameLines lists, no item row. It runs once at boot, before " +
 	"the process serves (cmd/dispatch's renameRepositories boot task)"
 
+// cursorFillException is why a boot fill's batch (store's CursorFill.batch) is on the census with
+// no lock. It advances the fill's cursor and done flag in the fill's progress row, whose table
+// the fill names at run time (CursorFill.table), which is the shape this scan cannot read
+// (unspelledTableWrites), and that table is priority_members_fill, priority_members_fields_fill or
+// issue_resolved_fill, no item row. The batch's other writes are the fill's own statements over its
+// issues: the recompute (priority_members_recompute, issue_resolved_recompute), or the fields
+// fill's update of priority_members' rows and, in its last batch, its delete of the rows whose
+// issue is gone, which write priority_members or issue_resolved, no item row either, so there is
+// no owner lock for the batch to take. The locks it takes are priority_members_lock held
+// exclusive, the advisory lock the projections' triggers take shared or exclusive, and its
+// progress row's, for the length of the batch.
+const cursorFillException = "none, and none to take: its table is a boot fill's progress row " +
+	"(priority_members_fill, priority_members_fields_fill or issue_resolved_fill), no item row, and " +
+	"the batch's other writes are the fill's own statements (priority_members_recompute, " +
+	"issue_resolved_recompute, or the fields fill's update of priority_members' rows and its last " +
+	"batch's delete of the rows whose issue is gone), which write priority_members or " +
+	"issue_resolved, no item row either"
+
 // versionTableException is why the migration runners' writers of their version tables are on the
 // census with no lock. The table is the one each store's runner names at run time, Dispatch's
 // schema_migrations or the broker's broker_schema_migrations, which this scan cannot read
@@ -291,7 +312,7 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 // without taking its owner. No writer a server runs is one: the lock table holds those that open
 // their own transaction behind a held owner lock (item_row_owner_lock_test.go), those that write
 // inside a transaction their caller opened rest on the lock that caller took, which that table
-// does not drive (itemRowLockNoRow names each with why), and the eighteen entries here that take
+// does not drive (itemRowLockNoRow names each with why), and the nineteen entries here that take
 // no owner lock each say why they take none. What this test keeps out is a writer arriving unnamed:
 // a `delete from comments` added tomorrow (dispatch://INFRA-1523) reds here until its function is
 // on the census with the lock it takes.
@@ -476,8 +497,9 @@ var itemRowLockNoRow = map[string]map[string]string{
 		// The drain's settle runs under the owner lock the drain took for the row it settles.
 		"settleOwedStatement": itemRowCallersTransaction,
 	},
+	"internal/dispatch/store/cursor_fill.go": {"batch": itemRowNoOwnerLock},
 	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisionsIn": itemRowNoOwnerLock,
+		"collisionsOn": itemRowNoOwnerLock,
 		"nameWrite":    itemRowNoOwnerLock,
 		"urlWrite":     itemRowNoOwnerLock,
 	},
