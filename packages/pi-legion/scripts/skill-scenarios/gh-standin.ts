@@ -5,8 +5,16 @@
 // first route in $SKILL_SCENARIO_RUN/fixtures.json whose regex matches "gh <argv...>". Nothing is
 // sent anywhere.
 //
-// A call no route matches is the rig's fault, never GitHub's answer: it prints
-// `STAND-IN HAS NO ROUTE: gh <argv...>` to stderr, appends that line to
+// A route with a `method` (an upper-case HTTP method, such as `GET`) answers only a `gh api` call
+// that sends that method, as gh picks it: the value of `-X`/`--method` (`-X PATCH`, `-XPATCH`,
+// `--method PATCH`, `--method=PATCH`), upper-cased; else POST when the call sends a body (a
+// `-f`/`--raw-field` or `-F`/`--field` field, or `--input`); else GET. Every other call its regex
+// matches, of another method or no `gh api` call at all, the route declines: it is no route, as
+// below, and goes on to no later route. A route without `method` answers every call it matches.
+//
+// A call no route matches, or that its route declines, is the rig's fault, never GitHub's answer:
+// it prints `STAND-IN HAS NO ROUTE: gh <argv...>` to stderr (with git's reason after it, in
+// parentheses, where the branch route could not read its repository), appends that line to
 // $SKILL_SCENARIO_RUN/no-route.log, records the call with `route: null` and `no_route: true`, and
 // exits 97, which no gh status means. rig.sh prints the log's lines after the run's own, and
 // score.ts counts such a run as a rig error, so a route the world lacks can never read as GitHub's
@@ -19,11 +27,15 @@
 // body as GitHub sent it, unfiltered and with no newline, then the route's `stderr`, and exits with
 // the route's `exit` (1). A route with an `exit` and no such status is a porcelain command's own
 // answer, such as `gh pr checks` exiting 8 while a check runs: its output is filtered as any other.
-// A route with `branch: <git dir>` answers a branch read from that repository at call time, after
-// URL-decoding the branch name: its current commit when the branch is there; the rig's no-route
-// answer, as for a call no route matches, when an existing branch followed by `/` begins the name
-// (a sub-resource of that branch, such as `<branch>/protection`, which the world has no route for)
-// or the name does not decode; else GitHub's 404, as for a branch the repository lacks.
+// A route with `branch: <git dir>` answers a branch read from that repository at call time. It
+// URL-decodes the branch name and looks it up, by exact string equality, among the branches one
+// `git for-each-ref` read of the repository lists, so revision syntax (`main~0`, `main^{commit}`,
+// `main@{0}`) names no branch. It answers the branch's commit when a branch has exactly that name;
+// the rig's no-route answer, as for a call no route matches, when an existing branch followed by
+// `/` begins the name (a sub-resource of that branch, such as `<branch>/protection`, which the
+// world has no route for) or the name does not decode; that answer with git's reason when git
+// cannot read the repository, so a broken fixture is the rig's error and never GitHub's refusal;
+// else GitHub's 404, as for a branch the repository lacks.
 //
 // Writes a later read sees, as GitHub's next read would:
 //   - a pull request body edit (`gh pr edit --body`, `--body-file`, or a PATCH through `gh api`):
@@ -61,8 +73,8 @@ const REASONS: Record<number, string> = {
   404: "Not Found",
   422: "Unprocessable Entity",
 };
-/** The exit status of a call no route of the world answers (none matches it, or the branch route
- * declines it): no status gh gives means it. */
+/** The exit status of a call no route of the world answers (none matches it, or the route it
+ * matches declines it): no status gh gives means it. */
 export const NO_ROUTE_EXIT = 97;
 /** The line a call no route of the world answers prints and logs, before the call. */
 export const NO_ROUTE = "STAND-IN HAS NO ROUTE:";
@@ -85,14 +97,58 @@ const readStdin = async () => {
 const files: Record<string, string> = {};
 const readSource = async (source: string) =>
   source === "-" ? readStdin() : readFileSync(source, "utf8");
+/** Each `gh api` flag that takes a value, by its shorthand and by its long name: the method, a
+ * body the call sends, or another, whose value is skipped all the same. */
+const VALUED: Record<string, "method" | "body" | "other"> = {
+  X: "method",
+  method: "method",
+  f: "body",
+  "raw-field": "body",
+  F: "body",
+  field: "body",
+  input: "body",
+  H: "other",
+  header: "other",
+  p: "other",
+  preview: "other",
+  q: "other",
+  jq: "other",
+  t: "other",
+  template: "other",
+  hostname: "other",
+  cache: "other",
+};
+/** The HTTP method a `gh api` call sends, ARGV being its arguments after `api`: the value of
+ * `-X`/`--method`, upper-cased; else POST when it sends a body; else GET. Its flags are read as
+ * gh's parser reads them: `--name value` and `--name=value`, and a shorthand's value joined to it
+ * (`-XPATCH`), after a `=` (`-X=PATCH`) or as the next argument, with any boolean `-i` before it
+ * (`-iX PATCH`); the value of every flag is skipped, and nothing after `--` is a flag. */
+function methodOf(argv: string[]): string {
+  let method: string | undefined;
+  let sends = false;
+  for (let index = 0; index < argv.length && argv[index] !== "--"; index += 1) {
+    const arg = argv[index] ?? "";
+    const [, name = "", attached] =
+      /^--([^=]+)(?:=(.*))?$/s.exec(arg) ?? /^-i*([A-Za-z])(?:=?(.+))?$/s.exec(arg) ?? [];
+    if (!Object.hasOwn(VALUED, name)) continue;
+    const kind = VALUED[name];
+    let value = attached;
+    if (value === undefined) {
+      index += 1;
+      value = argv[index] ?? "";
+    }
+    if (kind === "method") method = value.toUpperCase();
+    else if (kind === "body") sends = true;
+  }
+  return method ?? (sends ? "POST" : "GET");
+}
+/** The method a `gh api` call sends (methodOf); undefined for any other call. */
+const method = as === "gh" && args[0] === "api" ? methodOf(args.slice(1)) : undefined;
 // A pull request body edit: `gh pr edit` takes it from `-b/--body` or `-F/--body-file`, a
 // `gh api -X PATCH repos/<o>/<r>/pulls/<n>` from a `body` field or an `--input` JSON object.
 const prEdit = as === "gh" && args[0] === "pr" && args[1] === "edit";
 const prPatch =
-  as === "gh" &&
-  args[0] === "api" &&
-  /(^|\s)(-X|--method)[\s=]?PATCH(\s|$)/.test(args.join(" ")) &&
-  args.some((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(arg));
+  method === "PATCH" && args.some((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(arg));
 let body: string | undefined;
 /** The body this call left the pull request with, once the routes serve it. */
 let kept: string | undefined;
@@ -154,15 +210,18 @@ if (inputBody !== undefined) {
     exit(1);
   }
 }
-/** Answers the call as the rig's gap, never as GitHub: prints the `NO_ROUTE` line, appends it to
- * no-route.log, and records the call as one no route matched. */
-function noRoute(): never {
-  const line = `${NO_ROUTE} ${joined}`;
+/** Answers the call as the rig's gap, never as GitHub: prints the `NO_ROUTE` line, with REASON
+ * after it in parentheses when there is one, appends that line to no-route.log, and records the
+ * call as one no route matched. */
+function noRoute(reason?: string): never {
+  const line = `${NO_ROUTE} ${joined}${reason === undefined ? "" : ` (${reason})`}`;
   console.error(line);
   appendFileSync(`${run}/no-route.log`, `${line}\n`);
   exit(NO_ROUTE_EXIT, { no_route: true, route: null });
 }
-if (!route) noRoute();
+// A route with a `method` declines a call of any other method: a write to a read's endpoint gets
+// neither the read's answer nor a later route's.
+if (!route || (route.method !== undefined && route.method !== method)) noRoute();
 
 /** The pull request number a call names: `pulls/<n>` or `issues/<n>` in a path, a `gh pr`
  * argument, or a pull request URL; else the world's current one. */
@@ -364,33 +423,31 @@ if (route.branch !== undefined) {
   } catch {
     noRoute();
   }
-  const head = Bun.spawnSync([
+  // The repository's branches, read once: each `<name>NUL<commit>` on a line of its own, bytes no
+  // branch name holds. The name is compared with each as a string, never handed to git as a
+  // revision.
+  const read = Bun.spawnSync([
     "git",
     "--git-dir",
     route.branch,
-    "rev-parse",
-    "--verify",
-    "--quiet",
-    `refs/heads/${name}^{commit}`,
+    "for-each-ref",
+    "--format=%(refname:strip=2)%00%(objectname)",
+    "refs/heads/",
   ]);
-  if (head.exitCode !== 0) {
+  if (read.exitCode !== 0)
+    noRoute(
+      `the branch route could not read ${route.branch}: ${read.stderr.toString().split("\n")[0]}`
+    );
+  const branches = new Map<string, string>();
+  for (const line of read.stdout.toString().split("\n")) {
+    const [branch, commit] = line.split("\0");
+    if (branch !== undefined && commit !== undefined) branches.set(branch, commit);
+  }
+  const sha = branches.get(name);
+  if (sha === undefined) {
     // A name an existing branch begins, followed by `/`, reads a sub-resource of that branch (its
     // `protection`, say), which no route of the world answers; GitHub would not call it missing.
-    const branches = Bun.spawnSync([
-      "git",
-      "--git-dir",
-      route.branch,
-      "for-each-ref",
-      "--format=%(refname:strip=2)",
-      "refs/heads/",
-    ]);
-    if (
-      branches.stdout
-        .toString()
-        .split("\n")
-        .some((branch) => branch !== "" && name.startsWith(`${branch}/`))
-    )
-      noRoute();
+    if ([...branches.keys()].some((branch) => name.startsWith(`${branch}/`))) noRoute();
     refuse(
       404,
       {
@@ -402,7 +459,7 @@ if (route.branch !== undefined) {
       1
     );
   }
-  output = { name, commit: { sha: head.stdout.toString().trim() }, protected: false };
+  output = { name, commit: { sha }, protected: false };
 }
 // A route with an HTTP status of 400 or more is GitHub refusing the call. A route with an exit
 // status alone is a porcelain command's own answer (`gh pr checks` exits 8 while a check runs, and

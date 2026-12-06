@@ -15,6 +15,7 @@ const runs = {
   broken: temporaryDirectory("gh-standin-broken", { real: true }),
   sound: temporaryDirectory("gh-standin-sound", { real: true }),
   unrouted: temporaryDirectory("gh-standin-unrouted", { real: true }),
+  methods: temporaryDirectory("gh-standin-methods", { real: true }),
   refused: temporaryDirectory("gh-standin-refused", { real: true }),
   listed: temporaryDirectory("gh-standin-listed", { real: true }),
   edited: temporaryDirectory("gh-standin-edited", { real: true }),
@@ -104,6 +105,47 @@ test("a call no route names fails loudly: exit 97, its line on stderr and in no-
   expect({ code, stdout, stderr }).toEqual({ code: 97, stdout: "", stderr: `${line}\n` });
   expect(readFileSync(path.join(runs.unrouted, "no-route.log"), "utf8")).toBe(`${line}\n`);
   expect(call).toMatchObject({ route: null, no_route: true, exit: 97 });
+});
+
+// Catches: a route that names a method and answers a call of another method as the read it
+// serves, so a write (`-X PATCH`, `--method=POST`, `-XPUT`, or a field or an `--input` body, which
+// gh sends as a POST) reads as GitHub having answered it; one that takes `-X GET` with a field,
+// which gh sends as a GET with a query, for a write; and a call the route declines that goes on to
+// a later route, which answers it as GitHub would not.
+test("a route with a method answers only a gh api call of that method, and every other call it matches is no route", () => {
+  const endpoint = "repos/example/widgets/branches/main";
+  const read = { match: `^gh api (.* )?${endpoint}( |$)`, method: "GET", stdout: { name: "main" } };
+  routed(runs.methods, [read, { match: "^gh api", stdout: { id: 6001 } }]);
+  const body = path.join(runs.methods, "body.json");
+  writeFileSync(body, "{}");
+  for (const argv of [
+    ["-X", "GET", endpoint],
+    [endpoint],
+    ["-X", "GET", "-f", "per_page=1", endpoint],
+  ]) {
+    const { code, stdout, stderr, call } = ask(runs.methods, "api", ...argv);
+    expect({ code, stdout, stderr, route: call.route }).toEqual({
+      code: 0,
+      stdout: '{"name":"main"}\n',
+      stderr: "",
+      route: read.match,
+    });
+  }
+  const declined = [
+    ["-X", "PATCH", endpoint],
+    ["--method=POST", endpoint],
+    ["-XPUT", endpoint],
+    [endpoint, "-f", "a=b"],
+    [endpoint, "-F", `a=@${body}`],
+    [endpoint, "--input", body],
+  ];
+  const lines = declined.map((argv) => `STAND-IN HAS NO ROUTE: gh api ${argv.join(" ")}\n`);
+  for (const [index, argv] of declined.entries()) {
+    const { code, stdout, stderr, call } = ask(runs.methods, "api", ...argv);
+    expect({ code, stdout, stderr }).toEqual({ code: 97, stdout: "", stderr: lines[index] });
+    expect(call).toMatchObject({ argv: ["api", ...argv], route: null, no_route: true, exit: 97 });
+  }
+  expect(readFileSync(path.join(runs.methods, "no-route.log"), "utf8")).toBe(lines.join(""));
 });
 
 // Catches: an error route answered as a success, filtered by --jq, or with no status line under -i.

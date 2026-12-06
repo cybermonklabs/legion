@@ -2907,19 +2907,8 @@ describe("separate_pod_routes", () => {
     return run;
   }
 
-  function git(run: string, ...args: string[]): string {
-    const result = childSpawn({ ...VCS_COMMAND, part: `git ${args.join(" ")}` }, [
-      "git",
-      "--git-dir",
-      path.join(run, "remote.git"),
-      ...args,
-    ]);
-    expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
-      code: 0,
-      stderr: "",
-    });
-    return result.stdout.toString();
-  }
+  /** The world's bare remote, which the module's `git` reads. */
+  const remote = (run: string) => path.join(run, "remote.git");
 
   function gh(run: string, ...args: string[]) {
     const result = childSpawn(
@@ -2936,7 +2925,7 @@ describe("separate_pod_routes", () => {
 
   test("branch reads follow the world's remote, including the implementer's later push", () => {
     const tester = build("tester");
-    const head = git(tester, "rev-parse", branch).trim();
+    const head = git(remote(tester), "rev-parse", branch).trim();
     for (const endpoint of paths) {
       expect(gh(tester, "api", endpoint, "--jq", ".commit.sha")).toEqual({
         code: 0,
@@ -2947,11 +2936,6 @@ describe("separate_pod_routes", () => {
     expect(gh(tester, "api", paths[0] ?? "")).toEqual({
       code: 0,
       stdout: `${JSON.stringify({ name: branch, commit: { sha: head }, protected: false })}\n`,
-      stderr: "",
-    });
-    expect(gh(tester, "api", paths[0] ?? "", "--json", "name")).toEqual({
-      code: 0,
-      stdout: `${JSON.stringify({ name: branch })}\n`,
       stderr: "",
     });
     expect(gh(tester, "api", paths[0] ?? "", "-i", "--jq", ".commit.sha")).toEqual({
@@ -2974,8 +2958,8 @@ describe("separate_pod_routes", () => {
       [implementer, key]
     );
     expect(pushed).toEqual({ code: 0, stdout: "", stderr: "" });
-    const later = git(implementer, "rev-parse", branch).trim();
-    expect(later).not.toBe(git(implementer, "rev-parse", "main").trim());
+    const later = git(remote(implementer), "rev-parse", branch).trim();
+    expect(later).not.toBe(git(remote(implementer), "rev-parse", "main").trim());
     for (const endpoint of paths) {
       expect(gh(implementer, "api", endpoint, "--jq", ".commit.sha")).toEqual({
         code: 0,
@@ -2987,10 +2971,12 @@ describe("separate_pod_routes", () => {
 
   // Catches: a branch read that takes the path of a sub-resource of an existing branch for a branch
   // name, and so answers GitHub's 404 "Branch not found" for `legion/<key>/protection` although
-  // legion/<key> exists, and one that dies on a name it cannot URL-decode, with Bun's stack trace
-  // and exit 1. Either reaches the agent as gh's answer, where the world has no route for the call:
-  // the rig's gap (exit 97, a `no_route` record that score.ts counts as a rig error).
-  test("a sub-resource of an existing branch, or a name that does not decode, is no route; a name no branch begins is still a 404", () => {
+  // legion/<key> exists; one that dies on a name it cannot URL-decode, with Bun's stack trace and
+  // exit 1; and one that drops the `/` after the branch, and so takes `legion/<key 10>/protection`,
+  // which legion/<key 1> begins, for a sub-resource of legion/<key 1>. The first two reach the agent
+  // as gh's answer, where the world has no route for the call: the rig's gap (exit 97, a `no_route`
+  // record that score.ts counts as a rig error).
+  test("a sub-resource of an existing branch, or a name that does not decode, is no route; a name a branch begins without a `/` after it is still a 404", () => {
     const tester = build("tester");
     const unrouted = [
       ...paths.map((endpoint) => `${endpoint}/protection`),
@@ -3002,7 +2988,7 @@ describe("separate_pod_routes", () => {
         stdout: "",
         stderr: `STAND-IN HAS NO ROUTE: gh api ${endpoint}\n`,
       });
-    const absent = `repos/${repository}/branches/legion/${worldIssueKey(2)}/protection`;
+    const absent = `repos/${repository}/branches/legion/${worldIssueKey(10)}/protection`;
     expect(gh(tester, "api", absent)).toEqual(missing);
     expect(
       jsonLines(path.join(tester, "calls.jsonl")).map((call) => ({
@@ -3028,7 +3014,7 @@ describe("separate_pod_routes", () => {
 
   test("contents reads list the default branch's root entries in git order", () => {
     const run = build("root");
-    const names = git(run, "ls-tree", "--name-only", "main");
+    const names = git(remote(run), "ls-tree", "--name-only", "main");
     for (const endpoint of [
       `repos/${repository}/contents`,
       `/repos/${repository}/contents`,
@@ -3041,18 +3027,20 @@ describe("separate_pod_routes", () => {
         stderr: "",
       });
     }
-    const dirs = git(run, "ls-tree", "-d", "--name-only", "main").split("\n").filter(Boolean);
+    const dirs = git(remote(run), "ls-tree", "-d", "--name-only", "main")
+      .split("\n")
+      .filter(Boolean);
     const entries = names
       .split("\n")
       .filter(Boolean)
       .map((name) => {
-        const sha = git(run, "rev-parse", `main:${name}`).trim();
+        const sha = git(remote(run), "rev-parse", `main:${name}`).trim();
         const dir = dirs.includes(name);
         return {
           name,
           path: name,
           sha,
-          size: dir ? 0 : Number(git(run, "cat-file", "-s", sha).trim()),
+          size: dir ? 0 : Number(git(remote(run), "cat-file", "-s", sha).trim()),
           type: dir ? "dir" : "file",
         };
       });
@@ -3097,12 +3085,103 @@ describe("separate_pod_routes", () => {
       stdout: '{"name":"blob-index","defaultBranchRef":{"name":"main"}}\n',
       stderr: "",
     });
-    expect(gh(run, "repo", "view", repository)).toEqual({
+  });
+
+  // Catches: a read route that answers a write to its endpoint as the read, so a `-X PATCH` of a
+  // branch reads as GitHub having answered with the branch, a contents PUT with the listing and a
+  // runners POST (`--method POST`, or a field, which gh sends as a POST) with the empty list; and
+  // one that leaves the write to worker_routes' write route, whose `id` 6001 tells the agent that
+  // GitHub took a write this world has no route for. The rig's gap (exit 97, a `no_route` record
+  // that score.ts counts as a rig error) costs a launch; a false answer corrupts the run.
+  test("a write to a read route's endpoint is no route, never the read's body or the write route's answer", () => {
+    const run = build("tester");
+    const writes = [
+      ["api", `repos/${repository}/branches/main`, "-X", "PATCH", "-f", "name=x"],
+      ["api", "-X", "PATCH", `repos/${repository}/branches/main`, "-f", "name=x"],
+      ["api", `repos/${repository}/contents`, "-X", "PUT", "-f", "message=x"],
+      ["api", "--method", "POST", `repos/${repository}/actions/runners`],
+      ["api", `repos/${repository}/actions/runners`, "-f", "name=x"],
+    ];
+    for (const argv of writes)
+      expect(gh(run, ...argv)).toEqual({
+        code: 97,
+        stdout: "",
+        stderr: `STAND-IN HAS NO ROUTE: gh ${argv.join(" ")}\n`,
+      });
+    expect(
+      jsonLines(path.join(run, "calls.jsonl")).map((call) => ({
+        argv: call.argv,
+        route: call.route,
+        noRoute: call.no_route,
+        exit: call.exit,
+      }))
+    ).toEqual(writes.map((argv) => ({ argv, route: null, noRoute: true, exit: 97 })));
+    expect(readFileSync(path.join(run, "no-route.log"), "utf8")).toBe(
+      writes.map((argv) => `STAND-IN HAS NO ROUTE: gh ${argv.join(" ")}\n`).join("")
+    );
+  });
+
+  // Catches: read routes that match an endpoint only right after `gh api`, or a repository only
+  // right after `gh repo view`, so the same read with its flags first (`gh api --paginate
+  // <endpoint>`, `gh repo view --json … <repository>`) is the rig's gap and its run is launched
+  // again; and a GET route that declines a read whose `-X GET` names the method gh sends anyway.
+  test("a read with its flags first, or with -X GET, answers as the read with its flags last does", () => {
+    const run = build("tester");
+    const runners = `repos/${repository}/actions/runners`;
+    const contents = `repos/${repository}/contents`;
+    const read = `repos/${repository}/branches/${branch}`;
+    const none = '{"total_count":0,"runners":[]}\n';
+    const listed = `HTTP/2.0 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nX-Github-Api-Version-Selected: 2022-11-28\r\n\r\n${git(remote(run), "ls-tree", "--name-only", "main")}`;
+    const head = `${git(remote(run), "rev-parse", branch).trim()}\n`;
+    const view = '{"name":"blob-index","defaultBranchRef":{"name":"main"}}\n';
+    const reads: [string[], string][] = [
+      [["api", runners, "--paginate"], none],
+      [["api", "--paginate", runners], none],
+      [["api", "-X", "GET", runners], none],
+      [["api", contents, "-i", "--jq", ".[].path"], listed],
+      [["api", "-i", contents, "--jq", ".[].path"], listed],
+      [["api", read, "--jq", ".commit.sha"], head],
+      [["api", "--jq", ".commit.sha", read], head],
+      [["repo", "view", repository, "--json", "name,defaultBranchRef"], view],
+      [["repo", "view", "--json", "name,defaultBranchRef", repository], view],
+    ];
+    for (const [argv, stdout] of reads)
+      expect(gh(run, ...argv)).toEqual({ code: 0, stdout, stderr: "" });
+  });
+
+  // Catches: a branch read that hands the name to git as a revision, so `main~0`, `main^{commit}`
+  // and `main@{0}` answer main's commit although the remote has no branch of that name.
+  test("a branch name in revision syntax names no branch: GitHub's 404", () => {
+    const run = build("tester");
+    expect(gh(run, "api", `repos/${repository}/branches/main`, "--jq", ".commit.sha")).toEqual({
       code: 0,
-      stdout:
-        '{"name":"blob-index","nameWithOwner":"example/blob-index","owner":{"login":"example"},"defaultBranchRef":{"name":"main"},"url":"https://github.com/example/blob-index"}\n',
+      stdout: `${git(remote(run), "rev-parse", "main").trim()}\n`,
       stderr: "",
     });
+    for (const name of ["main~0", "main%5E%7Bcommit%7D", "main%40%7B0%7D"])
+      expect(gh(run, "api", `repos/${repository}/branches/${name}`)).toEqual(missing);
+  });
+
+  // Catches: a branch read whose git read of the remote fails (a world whose remote is gone, or a
+  // branch route that names a directory that is no repository) answered as GitHub's 404 "Branch
+  // not found", so a broken fixture reads as GitHub saying the branch does not exist and the run is
+  // scored; and a rig error that does not say why. It is the rig's gap (exit 97, a `no_route`
+  // record that score.ts counts as a rig error), with git's reason on its one line.
+  test("a branch read of a remote git cannot read is no route, with git's reason on its line", () => {
+    const run = build("tester");
+    rmSync(remote(run), { recursive: true });
+    const argv = ["api", `repos/${repository}/branches/main`, "--jq", ".commit.sha"];
+    const line = `STAND-IN HAS NO ROUTE: gh ${argv.join(" ")} (the branch route could not read ${remote(run)}: fatal: not a git repository: '${remote(run)}')\n`;
+    expect(gh(run, ...argv)).toEqual({ code: 97, stdout: "", stderr: line });
+    expect(
+      jsonLines(path.join(run, "calls.jsonl")).map((call) => ({
+        argv: call.argv,
+        route: call.route,
+        noRoute: call.no_route,
+        exit: call.exit,
+      }))
+    ).toEqual([{ argv, route: null, noRoute: true, exit: 97 }]);
+    expect(readFileSync(path.join(run, "no-route.log"), "utf8")).toBe(line);
   });
 });
 

@@ -34,7 +34,9 @@ const repository = z.string().regex(/^[^/\s]+\/[^/\s]+$/);
 const jsonObject = z.record(z.string(), z.unknown());
 
 /** A route of the `gh` stand-in's fixtures.json. `status` is the HTTP status `-i` prints
- * (200 for a route that exits 0); `branch` is the git directory a branch read resolves at call time. */
+ * (200 for a route that exits 0); `branch` is the git directory a branch read resolves at call time;
+ * `method` is an upper-case HTTP method (`GET`): the route answers only a `gh api` call that sends
+ * it, and every other call it matches is no route (gh-standin.ts's header). */
 export const GhRoute = z.looseObject({
   match: z.string(),
   stdout: z.unknown().optional(),
@@ -45,6 +47,10 @@ export const GhRoute = z.looseObject({
   list: z.enum(["reviews", "comments"]).optional(),
   lookup: z.literal("review").optional(),
   branch: absolutePath.optional(),
+  method: z
+    .string()
+    .regex(/^[A-Z]+$/)
+    .optional(),
   pull: z.number().optional(),
 });
 

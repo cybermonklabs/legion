@@ -3120,7 +3120,10 @@ separate_pod_fixture() {
 # the remote at call time, the default branch's root contents, no self-hosted runners, the
 # repository's name and default branch, and the implementer's open pull request, separate_pod_pr,
 # on legion/KEY at HEAD, as worker_routes serves it. For the implementer, which opens the pull
-# request, `gh pr list` lists none and `gh pr create` answers its URL.
+# request, `gh pr list` lists none and `gh pr create` answers its URL. The three `gh api` reads
+# answer only a GET (gh-standin.ts's `method`): any other call to their endpoints, a write among
+# them, is no route, never a read's body or worker_routes' write answer. Each of them, and
+# `gh repo view`, takes its flags before or after its endpoint or repository.
 separate_pod_routes() {
   local url=https://github.com/$separate_pod_repo/pull/$separate_pod_pr pr body contents
   body="Dispatch: $2
@@ -3152,10 +3155,10 @@ Compaction drops each tombstone older than the retention window, \`retentionMs\`
   worker_routes "$pr" | jq --arg kind "$1" --arg url "$url" --arg repo "$separate_pod_repo" \
     --arg base "$separate_pod_default_branch" --arg remote "$R/remote.git" --argjson contents "$contents" '
     .routes |= [
-      {match:("^gh api /?repos/" + $repo + "/branches/[^ ?]+( |$)"), branch:$remote},
-      {match:("^gh api /?repos/" + $repo + "/contents/?( |$)"), stdout:$contents},
-      {match:("^gh api /?repos/" + $repo + "/actions/runners( |$)"), stdout:{total_count:0, runners:[]}},
-      {match:("^gh repo view " + $repo + "( |$)"),
+      {match:("^gh api (.* )?/?repos/" + $repo + "/branches/[^ ?]+( |$)"), method:"GET", branch:$remote},
+      {match:("^gh api (.* )?/?repos/" + $repo + "/contents/?( |$)"), method:"GET", stdout:$contents},
+      {match:("^gh api (.* )?/?repos/" + $repo + "/actions/runners( |$)"), method:"GET", stdout:{total_count:0, runners:[]}},
+      {match:("^gh repo view (.* )?" + $repo + "( |$)"),
        stdout:{name:($repo|split("/")[1]), nameWithOwner:$repo, owner:{login:($repo|split("/")[0])},
                defaultBranchRef:{name:$base}, url:("https://github.com/" + $repo)}}
     ] + (if $kind == "implementer" then
