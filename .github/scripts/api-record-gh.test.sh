@@ -35,7 +35,7 @@ synthetic_credential=api-record-gh-synthetic-credential
 export GH_CONFIG_DIR="$work/config" GH_TOKEN="$synthetic_credential"
 export GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 GH_TELEMETRY=false
 export API_RECORD_TEST=1 API_RECORD_TEST_CHANNEL_PID='' API_RECORD_TEST_UPSTREAM="127.0.0.1:$port"
-export INPUT_PROVIDER='' INPUT_TABLE='' INPUT_MATRIX='{}'
+export INPUT_MATRIX='{}'
 export GITHUB_REPOSITORY=example/project GITHUB_REPOSITORY_ID=42
 export GITHUB_WORKFLOW_REF=example/project/.github/workflows/test.yaml@main
 export GITHUB_EVENT_NAME=pull_request GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=1 GITHUB_JOB=test

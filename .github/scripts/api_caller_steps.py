@@ -40,10 +40,17 @@ WRITE_SCOPES = {'contents', 'id-token', 'attestations', 'actions', 'packages'}
 DEPLOY_KEY = re.compile(r"secrets\s*(?:\.\s*DEPLOY_KEY|\[\s*['\"]DEPLOY_KEY['\"]\s*\])", re.I)
 RELEASE_PUSH = '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh"'
 MATRIX = '${{ toJSON(matrix) }}'
-SETTINGS = {'provider', 'service-account', 'table'}
+# The recorder action's whole input set: the job log is its only transport, so it takes no
+# settings, secret or identity of a store.
+RECORDER_INPUTS = {'matrix', 'job-workflow', 'github-token'}
 CLIENTS = {'gh', 'curl', 'node', 'go', 'mise', 'none'}
 # A named, temporary exception, not a directory-wide exception for proof workflows.
-CHANNEL_PROBE = '.github/workflows/api-record-proof.yaml'
+PROOF_EXCLUSION = {
+    'name': 'temporary-api-record-proofs',
+    'workflows': ['.github/workflows/api-record-proof.yaml', '.github/workflows/api-record-container-probe.yaml'],
+    'scripts': ['.github/scripts/api-record-proof*', '.github/actions/api-record-proof-composite/action.yml',
+                'tools/quality/cmd/apirecord-proof/main.go'],
+}
 COMMAND = re.compile(
     r'(?:^|[;&|!]|\$\(|\(\s|\b(?:then|do|else|if|while|until|exec|time)\s)'
     r'\s*(?:(?:[A-Za-z_]\w*=[^\s();&|]+|env|command|exec)\s+)*[\"\x27]?gh[\"\x27]?(?=\s|$)'
@@ -210,20 +217,17 @@ class ApiCallerCheck:
             if not isinstance(doc, dict) or doc.get('version') != 1 or not isinstance(doc.get('callers'), list):
                 raise ValueError('expected version: 1 and a callers list')
             for exclusion in doc.get('exclusions', []):
-                if exclusion != {
-                    'name': 'temporary-log-channel-probe', 'workflow': CHANNEL_PROBE,
-                    'scripts': ['.github/scripts/api-record-channel-*.cjs', '.github/scripts/api-record-channel-*.py'],
-                }:
-                    raise ValueError('only the named temporary-log-channel-probe exclusion is allowed')
-                self.exclusions.add(CHANNEL_PROBE)
+                if exclusion != PROOF_EXCLUSION:
+                    raise ValueError(f'only the named {PROOF_EXCLUSION["name"]} exclusion is allowed')
+                self.exclusions.update(PROOF_EXCLUSION['workflows'])
             self.existing_oidc = set(doc.get('existing_id_token_write', []))
             required = {'workflow', 'job', 'step', 'client', 'recorder', 'route', 'events',
-                        'budget_owner_kind', 'writer_context', 'proof_route', 'evidence'}
+                        'budget_owner_kind', 'proof_route', 'evidence'}
             for row in doc['callers']:
                 if not isinstance(row, dict) or required - row.keys():
                     raise ValueError('every caller needs ' + ', '.join(sorted(required)))
-                if row['client'] not in CLIENTS or row['writer_context'] != 'log':
-                    raise ValueError('Stage A callers use a known client and writer_context: log')
+                if row['client'] not in CLIENTS:
+                    raise ValueError('a caller uses a known client')
                 if row['budget_owner_kind'] not in {'actions_repository', 'unknown'}:
                     raise ValueError('budget_owner_kind must be actions_repository or unknown')
                 if row['budget_owner_kind'] == 'unknown' and row.get('budget_owner_label') != 'anonymous':
@@ -294,12 +298,11 @@ class ApiCallerCheck:
             permissions = job.get('permissions', document.get('permissions', {}))
             oidc = permissions == 'write-all' or isinstance(permissions, dict) and permissions.get('id-token') == 'write'
             if oidc and f'{path}:{job_id}' not in self.existing_oidc:
-                refuse(first, 'a log-context job must not gain id-token: write.', 'd')
+                refuse(first, 'the recorder gives no job id-token: write; only a grant the census lists as existing stays.', 'd')
             for index, step in enumerate(steps):
-                settings = SETTINGS & (step.get('with', {}) or {}).keys() if self.is_recorder(step) else set()
-                env = str(step.get('env', {})) + inherited
-                if settings or re.search(r'API_RECORD_(?:PROVIDER|SERVICE_ACCOUNT|TABLE)', env):
-                    refuse(index, 'a log-context job must not receive provider, service-account or table settings.', 'd')
+                inputs = set((step.get('with') or {}).keys()) if self.is_recorder(step) else set()
+                if inputs - RECORDER_INPUTS:
+                    refuse(index, 'the recorder takes only matrix, job-workflow and github-token; its job log is its only transport.', 'd')
             if not active:
                 continue
             expected_route = ('inline' if path.name == 'image-candidate.yaml' and job_id == 'listener'

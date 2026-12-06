@@ -2912,25 +2912,27 @@ record_env=(env -u NODE_OPTIONS
   GITHUB_EVENT_NAME=push GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=1 GITHUB_JOB=publish
   API_RECORD_MATRIX='{"arch":"arm64"}' API_RECORD_JOB_WORKFLOW=.github/workflows/release.yaml
   GH_TOKEN="$release_credential" INPUT_GITHUB-TOKEN=wrong-action-token
-  INPUT_MATRIX=wrong-action-matrix INPUT_PROVIDER=wrong-provider INPUT_SERVICE-ACCOUNT=wrong-account
-  INPUT_TABLE=wrong-table ACTIONS_ID_TOKEN_REQUEST_URL=https://oidc.invalid)
+  INPUT_MATRIX=wrong-action-matrix)
+# The open runs as a step does, its standard output a pipe: the recorder's channel, named here
+# by the step process's pid, which the exec keeps through env and the stand-in Runner.Worker.
 set +e
-"${record_env[@]}" "$runner/bin/Runner.Worker" -c '"$@"; exit $?' worker \
-  "$release_push" api-record-open > "$record_work/open" 2> "$record_work/open.err"
-rc=$?
+( exec "${record_env[@]}" API_RECORD_TEST_CHANNEL_PID="$BASHPID" "$runner/bin/Runner.Worker" -c '"$@"; exit $?' worker \
+  "$release_push" api-record-open 2> "$record_work/open.err" ) | cat > "$record_work/open"
+rc=${PIPESTATUS[0]}
 set -e
 check "api-record-open succeeds under the runner stand-in" "$(is "$rc" 0)"
-check "api-record-open runs no PATH node and prints nothing" "$(is "$(<"$record_work/open")|$(<"$record_work/open.err")" '|')"
+check "api-record-open runs no PATH node and prints only its job_open line, to the step's output pipe" \
+  "$(is "$(sed -n 's/^api-record: //p' "$record_work/open" | jq -r .kind)|$(grep -vc '^api-record: ' "$record_work/open" || true)|$(<"$record_work/open.err")" 'job_open|0|')"
 check "the recorder is ready and the independent trace is enabled" \
   "$([ -f "$record_work/runtime/api-record/ready" ] && [ -f "$record_work/runtime/api-record/trace-on" ] && echo true || echo false)"
 check "the node link names the executable that the runner-owned path runs" \
   "$(is "$(readlink "$record_work/runtime/api-record/node")" "$real_node")"
-check "the step token is hashed, action inputs cannot override it, and log mode and API_RECORD context win" \
+check "the step token is hashed, action inputs cannot override it, and the API_RECORD context wins" \
   "$("$real_node" - "$record_work/runtime/api-record" <<'JS'
 const fs=require('node:fs'),crypto=require('node:crypto'),assert=require('node:assert/strict');
 const d=process.argv[2],context=JSON.parse(fs.readFileSync(d+'/context.json','utf8'));
 assert.equal(fs.readFileSync(d+'/credential.sha256','utf8'),crypto.createHash('sha256').update('release-recorder-synthetic-token').digest('hex'));
-assert.equal(context.mode,'log');
+assert.deepEqual(Object.keys(context).sort(),['anchor','context']);
 assert.deepEqual(context.context.matrix,{arch:'arm64'});
 assert.equal(context.context.job_key,'.github/workflows/release.yaml:publish');
 for(const name of fs.readdirSync(d)) if(fs.statSync(d+'/'+name).isFile() && !['node','recorder.cjs','api-trace-tap.cjs'].includes(name))

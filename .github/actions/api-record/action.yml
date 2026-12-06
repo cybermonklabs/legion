@@ -11,15 +11,6 @@ inputs:
   github-token:
     description: The job credential, used only for a local SHA-256 comparison.
     default: ${{ github.token }}
-  provider:
-    description: The writer identity provider; empty in log mode.
-    default: ''
-  service-account:
-    description: The writer service account; empty in log mode.
-    default: ''
-  table:
-    description: The observation table; empty in log mode.
-    default: ''
 runs:
   using: node24
   main: main.cjs

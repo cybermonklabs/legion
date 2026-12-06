@@ -129,9 +129,10 @@
 #  12. a GitHub token grant or default-token action absent from .github/api-callers.yaml, a
 #      census row naming no step, or an API caller without its recorder route: the action once
 #      after its own-commit checkout with literal job-workflow and matrix inputs; a Node caller
-#      without its step-local preload; a bare gh outside gh-read's bridge; a log-context job
-#      gaining a writer grant or settings; a credentialed release job without release-push.sh's
-#      open/close pair; or image-candidate's isolated listener without its inline observations.
+#      without its step-local preload; a bare gh outside gh-read's bridge; a job gaining
+#      id-token: write or a recorder input beyond matrix, job-workflow and github-token; a
+#      credentialed release job without release-push.sh's open/close pair; or image-candidate's
+#      isolated listener without its inline observations.
 #      .github/scripts/api_caller_steps.py reuses rule 6's shell reachability. Each refusal names
 #      the workflow file, job, step and line; .github/ci-notes/api-record.md describes the routes.
 #

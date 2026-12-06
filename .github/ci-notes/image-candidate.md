@@ -61,15 +61,25 @@ Its step "Fetch the run's archives" makes the job's GitHub requests in its own `
 
 - for the newest artifact of each name the row's pattern `<artifact>-*` matches, its archive's API address with `curl -D <file> --max-redirs 0`, the token's header read from a file in a mode-0700 directory and never on a command line, which answers a 302 carrying the rate headers; then the blob at the 302's address with no token, which is no API request; the blob's SHA-256 against the digest the list gives it; and `unzip` into `$RUNNER_TEMP/oci/<name>`, where the push step reads.
 
-Each request goes through the step's one function `call`, which takes the request's number and prints `api-inline: ` and the request's start before it is sent, and its response once its headers are in.
+Each request goes through the step's one function `call`, which takes the request's number and prints `api-inline: ` and the request's start before it is sent, and its response once its body has ended, with the time its headers came.
 A request that ends with no answer or a 5xx is sent again, three tries at most with sleeps of 1 and 2 seconds, each try a request of its own.
-Each line holds one logical observation of the recorder's schema, every column of `.github/actions/api-record/recorder.cjs#COLUMNS` but `written_at` (.github/ci-notes/api-record.md#what-a-record-contains): the job's context as the recorder reads it, the job's start among it, read off the nearest Runner.Worker in /proc; INT64 columns as decimal strings and times in UTC with six fractional digits; the status and the five `x-ratelimit-*` headers, null where absent.
+Each line holds one logical observation of the recorder's schema, every column of `.github/actions/api-record/recorder.cjs#COLUMNS` but `written_at` (.github/ci-notes/api-record.md#what-a-record-contains): the job's context as the recorder reads it; INT64 columns as decimal strings and times in UTC with six fractional digits; the status and the five `x-ratelimit-*` headers, null where absent.
+The job has no clock anchor (.github/ci-notes/api-record.md#the-shared-clock), so its `job_open` holds no summary, every offset is null and so is the job's start, which the reading fills from its inventory; the step reads nothing of /proc.
 No line holds another header, a body or the token, and nothing of the list is printed but the names of the artifacts the leg reads.
 The step writes `job_open` first, and from its EXIT trap, so on a failure too, `job_close`, whose summary holds the number of requests, of responses, the last number, the digest of the lines it printed and the ids of those it did not.
 
+A response's `response_at` is the UTC time its header block arrived, floored to the microsecond, not the end of its body, and the step reads it with no second request.
+For a list page, gh writes the status line and the headers to its standard output before it copies the body, so the step reads gh's output through a pipe and takes bash's `$EPOCHREALTIME` (microseconds, with no fork) when it has read the blank line that ends the header block; the body then goes on, unread, into the file in the mode-0700 directory.
+That time is later than the headers' arrival by gh's write and the pipe's delivery.
+For an archive read, the step reads `$EPOCHREALTIME` just before curl starts and adds curl's `%{time_starttransfer}`, its time in microseconds from its own start to the first byte of the answer, which begins the header block.
+That time is earlier than the arrival by curl's start-up before its timer runs, a few milliseconds.
+Neither bias is measured or bounded here, and neither time is accurate beyond the runner's own wall clock.
+The request's start is the step's `$EPOCHREALTIME` just before the call.
+.github/scripts/image-candidate-listener.test.sh holds each answer's body 2 s behind its headers, through gh and through curl, and requires each `response_at` less than 1 s after its start and each response line after its body; a variant of the step that takes `response_at` when the call returns fails it.
+
 Each line is written whole, by one printf, to a descriptor the step opens on its standard output at its start, so a `$(…)` around a call never captures one.
 Each line is below 4,096 bytes, the pipe's PIPE_BUF, so no other write splits it.
-An observation whose line would be longer is not printed: a `collection_error` (`record_too_long`, the id it stands for and that line's length) takes its place and the close lists the id, so the reading reads the job incomplete, as it does for the recorder's own records (.github/ci-notes/api-record.md#modes-and-the-output-channel).
+An observation whose line would be longer is not printed: a `collection_error` (`record_too_long`, the id it stands for and that line's length) takes its place and the close lists the id, so the reading reads the job incomplete, as it does for the recorder's own records (.github/ci-notes/api-record.md#the-job-log-the-only-transport).
 
 jq writes each line (`jq -cnS`) and the digest's input (`jq -sjcS` over the printed lines, each id once and in order, then `sha256sum`).
 For what the lines hold, strings of printable ASCII but DEL, null, booleans and the matrix's small integers, jq's compact output with sorted keys is RFC 8785's: keys sort by code point, which is RFC 8785's order for ASCII; a string of printable ASCII is escaped at its `"` and `\` alone in both; an integer below 2^53 is its decimal digits in both.

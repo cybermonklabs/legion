@@ -1,0 +1,90 @@
+// Temporary proof-helper checks. Local records only: no HTTP client or external request.
+// Run: node --test .github/scripts/api-record-proof.test.cjs
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { test } = require('node:test');
+const api = require('../actions/api-record/recorder.cjs');
+const { drainedChannel } = require('../actions/api-record/test/channel.cjs');
+const helper = path.join(__dirname, 'api-record-proof.cjs');
+const clock = path.join(__dirname, 'api-record-proof-clock.py');
+
+function rig(t, anchored = true) {
+  const temp = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'api-proof-test-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const env = { ...process.env, NODE_OPTIONS: '', RUNNER_TEMP: temp, API_RECORD_TEST: '1',
+    API_RECORD_TEST_CHANNEL_PID: drainedChannel(t),
+    GITHUB_REPOSITORY: 'example/project', GITHUB_REPOSITORY_ID: '42',
+    GITHUB_WORKFLOW_REF: 'example/project/.github/workflows/api-record-proof.yaml@main',
+    GITHUB_WORKFLOW_SHA: '0123456789abcdef0123456789abcdef01234567',
+    GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '1', GITHUB_JOB: 'unit-fixture',
+    GITHUB_ACTION: 'unit-step', INPUT_MATRIX: '{}',
+    'INPUT_JOB-WORKFLOW': '.github/workflows/api-record-proof.yaml', 'INPUT_GITHUB-TOKEN': 'unit-fixture-token' };
+  const recorder = api.openJob({ env, runner: { worker_start_ns: anchored ? (process.hrtime.bigint() - 5000000000n).toString() : null } });
+  const rowsFile = path.join(temp, 'rows.jsonl');
+  return { temp, env, recorder,
+    check(rows = recorder.rows(), args = []) {
+      fs.writeFileSync(rowsFile, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+      return spawnSync('python3', [clock, ...args, rowsFile], { env, encoding: 'utf8', timeout: 20000 });
+    } };
+}
+
+test('a body-forged start clears the copied anchor summary and retains this job identity', t => {
+  const x = rig(t);
+  const run = spawnSync(process.execPath, [helper, 'payloads', x.temp], { env: x.env, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout, '');
+  const line = fs.readFileSync(path.join(x.temp, 'forged-line'), 'utf8').trimEnd();
+  const forged = JSON.parse(line.slice('api-record: '.length));
+  assert.equal(forged.summary, null);
+  assert.equal(forged.kind, 'request_start');
+  assert.equal(forged.job_instance_id, x.recorder.context.job_instance_id);
+  assert.equal(forged.observation_id, `${forged.job_instance_id}/1000000/start`);
+  assert.ok(JSON.parse(fs.readFileSync(path.join(x.temp, 'markdown.json'))).text.includes(`\n${line}\n`));
+});
+
+test('the clock checker accepts exact raw mappings and rejects all three faulty copies', t => {
+  const x = rig(t);
+  const base = BigInt(x.recorder.anchor.mono_ns);
+  for (let n = 1n; n <= 12n; n++) {
+    const seq = x.recorder.start({ method: 'GET', url: 'https://api.github.com/rate_limit', client: 'node',
+      monoNs: base + n * 1000003n + 123n });
+    x.recorder.response(seq, { status: 200, monoNs: base + n * 1000003n + 987654n });
+  }
+  const run = x.check(x.recorder.rows(), ['--controls']);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal((run.stdout.match(/failed, as required/g) || []).length, 3, run.stdout);
+  assert.match(run.stdout, /each event UTC field replaced by a fresh Date.now\(\) reading/);
+  assert.match(run.stdout, /a second job_open anchor that differs/);
+  assert.match(run.stdout, /each response offset recomputed from its response_at/);
+  const rows = x.recorder.rows();
+  const response = rows.find(row => row.kind === 'response');
+  response.request_started_at = '2020-01-01T00:00:00.000000Z';
+  const wrong = x.check(rows);
+  assert.equal(wrong.status, 1, wrong.stdout + wrong.stderr);
+  assert.match(wrong.stdout, /request_started_at .*the mapping gives/);
+});
+
+test('the clock checker requires both offsets and every job start to stay null without an anchor', t => {
+  const x = rig(t, false);
+  const seq = x.recorder.start({ method: 'GET', url: 'https://api.github.com/rate_limit',
+    wallAt: '2026-12-06T01:02:03.123456Z' });
+  x.recorder.response(seq, { status: 200, monoNs: process.hrtime.bigint(), wallAt: '2026-12-06T01:02:04.654321Z' });
+  const good = x.check();
+  assert.equal(good.status, 0, good.stdout + good.stderr);
+  const rows = x.recorder.rows();
+  const response = rows.find(row => row.kind === 'response');
+  response.request_offset_ns = '123';
+  let wrong = x.check(rows);
+  assert.equal(wrong.status, 1, wrong.stdout + wrong.stderr);
+  assert.match(wrong.stdout, /request_offset_ns 123 in a job with no anchor/);
+  response.request_offset_ns = null;
+  response.job_started_at = response.response_at;
+  wrong = x.check(rows);
+  assert.equal(wrong.status, 1, wrong.stdout + wrong.stderr);
+  assert.match(wrong.stdout, /non-null job_started_at in a job with no anchor/);
+});

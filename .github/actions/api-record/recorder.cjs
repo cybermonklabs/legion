@@ -1,21 +1,19 @@
-// Contract-v4 API observations. No API body or credential is persisted. Client hooks call
-// start synchronously before sending, then response at body end with the header-arrival time,
-// or error on a transport failure. All job processes share the sequence lock and journal.
+// Contract-v8 API observations, written to the job log as they are made. No API body or
+// credential is persisted. Client hooks call start synchronously before sending, then response
+// at body end with their own header-arrival observation, or error on a transport failure. All job
+// processes share the sequence lock, the journal and the job's one clock anchor.
 //
-// The command line reads descriptors on stdin, never argv: start; response --seq N; error
-// --seq N; flush; upload; gh -- <args>, the real gh with every request through the unix-socket
-// forwarder below (forwardSocket, which each client that can send to a socket reuses); forward
-// --listen-env NAME -- <cmd>, or forward --curl --header-file FILE -- <curl args> <URL>.
-// Table authentication belongs to writer-connection.cjs; the insertAll transport below is
-// independent of it. Stage A has no writer settings and uses only the output-pipe channel.
+// The command line reads descriptors on stdin, never argv: start [--mono-ns E]; response --seq N
+// [--mono-ns E]; error --seq N; gh -- <args>, the real gh with every request through the
+// unix-socket forwarder below (forwardSocket, which each client that can send to a socket
+// reuses); forward --listen-env NAME -- <cmd>, or forward --curl --header-file FILE -- <curl args>
+// <URL>. E is the client's own CLOCK_MONOTONIC reading of the event, in integer nanoseconds.
 'use strict';
 
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
-const http = require('node:http');
-const https = require('node:https');
 const net = require('node:net');
 const tls = require('node:tls');
 const os = require('node:os');
@@ -24,16 +22,17 @@ const readline = require('node:readline');
 const local = require('node:module').createRequire(__filename);
 
 const PREFIX = 'api-record: ';
-const COLUMNS = `schema_version observation_id kind repository repository_id workflow_path workflow_revision event_name run_id run_attempt run_attempt_started_at job_instance_id job_key job_name matrix runner_name job_started_at step_key client request_seq method api_host route request_started_at request_offset_ns response_at response_offset_ns status budget_owner_kind budget_owner_id rate_resource rate_limit rate_remaining rate_used rate_reset graphql_cost charge_class charged_units charge_upper_bound charge_basis content_creation summary written_at`.split(' ');
+// Contract v8's record fields. A record line carries no written_at: the job log is the only
+// transport, and GitHub's own log-line timestamp is transport metadata, never logical content.
+const COLUMNS = `schema_version observation_id kind repository repository_id workflow_path workflow_revision event_name run_id run_attempt run_attempt_started_at job_instance_id job_key job_name matrix runner_name job_started_at step_key client request_seq method api_host route request_started_at request_offset_ns response_at response_offset_ns status budget_owner_kind budget_owner_id rate_resource rate_limit rate_remaining rate_used rate_reset graphql_cost charge_class charged_units charge_upper_bound charge_basis content_creation summary`.split(' ');
 const INT64 = new Set('schema_version run_attempt request_seq request_offset_ns response_offset_ns status rate_limit rate_remaining rate_used rate_reset graphql_cost charged_units charge_upper_bound'.split(' '));
-const TIMESTAMPS = new Set('run_attempt_started_at job_started_at request_started_at response_at written_at'.split(' '));
+const TIMESTAMPS = new Set('run_attempt_started_at job_started_at request_started_at response_at'.split(' '));
 const REQUIRED = 'schema_version observation_id kind repository workflow_path event_name run_id run_attempt job_instance_id job_key matrix'.split(' ');
 const RATE = { resource: 'rate_resource', limit: 'rate_limit', remaining: 'rate_remaining', used: 'rate_used', reset: 'rate_reset' };
 const REST_BASIS = 'https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#primary-rate-limit-for-authenticated-users (one primary unit per REST request; endpoint charge unproven)';
 const GRAPHQL_BASIS = 'https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api#primary-rate-limit (minimum one point; no connection arguments)';
 const FREE_BASIS = 'https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests-when-appropriate';
 const sleepWord = new Int32Array(new SharedArrayBuffer(4));
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const byteOrder = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 
@@ -60,13 +59,41 @@ function decimal(value) {
   return number.toString();
 }
 
-function timestamp(value = new Date().toISOString()) {
+function timestamp(value) {
   const text = value instanceof Date ? value.toISOString() : String(value);
   const match = /^(\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)$/.exec(text);
   if (!match) throw new Error('invalid timestamp');
   const ms = Date.parse(`${match[1]}${match[3]}`);
   if (!Number.isFinite(ms)) throw new Error('invalid timestamp');
   return `${new Date(ms).toISOString().slice(0, 19)}.${(match[2] || '').padEnd(6, '0').slice(0, 6)}Z`;
+}
+
+// The job's one shared source-clock mapping (contract v8, "One shared source-clock mapping").
+const UTC_SOURCE = 'Date.now() integer milliseconds, times 1000000 to integer nanoseconds';
+// BigInt division rounds toward zero; an epoch instant before 1970 must floor to the earlier
+// microsecond and second.
+function floorDiv(a, b) { const q = a / b; return a % b !== 0n && (a < 0n) !== (b < 0n) ? q - 1n : q; }
+// Epoch nanoseconds floored to a UTC timestamp with six fractional digits.
+function utcFromNs(ns) {
+  const micros = floorDiv(BigInt(ns), 1000n), seconds = floorDiv(micros, 1000000n);
+  return `${new Date(Number(seconds) * 1000).toISOString().slice(0, 19)}.${(micros - seconds * 1000000n).toString().padStart(6, '0')}Z`;
+}
+// Once, at the job's open: the monotonic sample M, then the UTC sample W, then a closing
+// monotonic sample. origin is O, the common monotonic zero of every offset. sample_gap_ns is the
+// sampling separation, not an accuracy or a tolerance.
+function sampleAnchor(origin, { monotonic = () => process.hrtime.bigint(), wallMs = () => Date.now() } = {}) {
+  const mono = monotonic();
+  const wall = BigInt(wallMs());
+  const after = monotonic();
+  return { mono_clock: 'CLOCK_MONOTONIC', offset_origin_mono_ns: decimal(origin), mono_ns: mono.toString(),
+    utc_ns: (wall * 1000000n).toString(), utc_source: UTC_SOURCE, utc_resolution_ns: '1000000', sample_gap_ns: (after - mono).toString() };
+}
+// A directly observed event with monotonic reading E: its raw offset m = E - O, and its UTC field
+// floor_us(W + (O - M) + m), in integer arithmetic. No offset is ever made from a UTC time.
+function anchoredEvent(anchor, monoNs) {
+  const origin = BigInt(anchor.offset_origin_mono_ns);
+  const m = BigInt(decimal(monoNs)) - origin;
+  return { offset: m.toString(), utc: utcFromNs(BigInt(anchor.utc_ns) + (origin - BigInt(anchor.mono_ns)) + m) };
 }
 
 function logical(input) {
@@ -77,8 +104,9 @@ function logical(input) {
       if (input[key] === undefined || input[key] === null) throw new Error(`required request column: ${key}`);
     }
   }
+  // Only the contract's fields are logical content: a legacy written_at, GitHub's log-line
+  // timestamp and prefix, or any other transport metadata never reaches the object.
   for (const key of COLUMNS) {
-    if (key === 'written_at') continue;
     let value = input[key] ?? null;
     if (value !== null && INT64.has(key)) value = decimal(value);
     if (value !== null && TIMESTAMPS.has(key)) value = timestamp(value);
@@ -117,6 +145,12 @@ function readStat(text) {
   if (open < 0 || after < open) throw new Error('invalid process stat');
   return { comm: first.slice(open + 1, after), fields: first.slice(after + 2).trim().split(/\s+/) };
 }
+// The step's top-level process, whose fd 1 carries the step's output to the job log, and the
+// nearest Runner.Worker where one is a parent. On a runner host the step's process is the child of
+// the nearest Runner.Worker, walked as .github/scripts/gh-read.sh#_gh_read_deadline walks. A
+// container job's steps cannot see Runner.Worker: the runner starts each step's process from
+// outside the container's PID namespace, so its parent pid reads 0 there. PID 1, the container's
+// own init, is never a step. Only /proc/<pid>/stat is read, never an argv or an environment.
 function processParents(pid, read) {
   let child = null;
   const visited = new Set();
@@ -124,35 +158,38 @@ function processParents(pid, read) {
     visited.add(pid);
     let stat;
     try { stat = readStat(read(`/proc/${pid}/stat`)); } catch { break; }
-    if (stat.comm === 'Runner.Worker') return { worker: stat, workerPid: pid, stepPid: child };
+    if (stat.comm === 'Runner.Worker') return { worker: stat, stepPid: child };
+    const parent = Number(stat.fields[1]);
+    if (parent === 0) return { worker: null, stepPid: pid };
     child = pid;
-    pid = Number(stat.fields[1]);
+    pid = parent;
   }
   return null;
 }
+// worker_start_ns is O: the nearest Runner.Worker's start on CLOCK_MONOTONIC, from its /proc start
+// ticks (USER_HZ on the boot clock, so accurate to one tick). It is null where no Runner.Worker is
+// a parent, as in a container job, whose step process the channel's walk may still find.
 function runnerContext({ pid = process.pid, read = p => fs.readFileSync(p, 'latin1'), ticks, monotonic = process.hrtime.bigint(), env = process.env } = {}) {
-  const empty = { job_started_at: null, worker_start_ns: null, stepPid: null };
+  const empty = { worker_start_ns: null, stepPid: null };
   // A test never walks up to the real runner, even when it runs in Actions.
   if (env.API_RECORD_TEST === '1' && ticks === undefined) return empty;
   const parents = processParents(pid, read);
   if (!parents?.stepPid) return empty;
+  const noWorker = { worker_start_ns: null, stepPid: parents.stepPid };
+  if (!parents.worker) return noWorker;
   try {
     if (ticks === undefined) {
       const result = spawnSync('getconf', ['CLK_TCK'], { encoding: 'utf8', timeout: 1000 });
-      if (result.status !== 0) return empty;
+      if (result.status !== 0) return noWorker;
       ticks = Number(result.stdout.trim());
     }
-    if (!Number.isSafeInteger(ticks) || ticks <= 0) return empty;
-    const boot = /^btime (\d+)$/m.exec(read('/proc/stat'));
-    if (!boot) return empty;
+    if (!Number.isSafeInteger(ticks) || ticks <= 0) return noWorker;
     const start = BigInt(parents.worker.fields[19]) * 1000000000n / BigInt(ticks);
     const uptime = read('/proc/uptime').split(/\s+/, 1)[0];
     const [seconds, fraction = ''] = uptime.split('.');
     const uptimeNs = BigInt(seconds) * 1000000000n + BigInt(fraction.padEnd(9, '0').slice(0, 9));
-    const wallUs = BigInt(boot[1]) * 1000000n + start / 1000n;
-    const iso = new Date(Number(wallUs / 1000n)).toISOString().slice(0, 19);
-    return { job_started_at: `${iso}.${(wallUs % 1000000n).toString().padStart(6, '0')}Z`, worker_start_ns: (monotonic - uptimeNs + start).toString(), stepPid: parents.stepPid };
-  } catch { return empty; }
+    return { worker_start_ns: (monotonic - uptimeNs + start).toString(), stepPid: parents.stepPid };
+  } catch { return noWorker; }
 }
 
 function isApiHost(host) { return host === 'api.github.com' || host === 'uploads.github.com'; }
@@ -262,22 +299,35 @@ function writeStdout(text) {
   if (bytes.length >= 4096 || fs.writeSync(1, bytes, 0, bytes.length) !== bytes.length) throw new Error('log write failed');
 }
 
+// One job's recorder. A record is acknowledged only when the channel took its whole line as the
+// record was made (printed.txt); the journal is local state, not a transport, and an append to it
+// acknowledges nothing. The reading counts a record as stored only when it reads the line back.
 class Recorder {
   constructor({ env = process.env, dir = path.join(env.RUNNER_TEMP || '', 'api-record') } = {}) {
     this.env = env;
     this.dir = dir;
     const saved = JSON.parse(fs.readFileSync(path.join(dir, 'context.json'), 'utf8'));
     this.context = saved.context;
-    this.mode = saved.mode;
-    this.workerStart = saved.worker_start_ns === null ? null : BigInt(saved.worker_start_ns);
+    // The job's one clock_anchor, loaded unchanged in every process; null in a job whose offset
+    // zero is no Runner.Worker start, as in a container job.
+    this.anchor = saved.anchor;
     this.credential = readText(path.join(dir, 'credential.sha256')).trim();
     this.locking = false;
   }
   file(name) { return path.join(this.dir, name); }
   rows() { return readText(this.file('journal.jsonl')).split('\n').filter(Boolean).map(text => JSON.parse(text)); }
-  acknowledged() { return new Set(readText(this.file(this.mode === 'table' ? 'acked.txt' : 'printed.txt')).split('\n').filter(Boolean)); }
-  pending() { const acked = this.acknowledged(); return this.rows().filter(row => !acked.has(row.observation_id)); }
-  offset(now = process.hrtime.bigint()) { return this.workerStart === null ? null : (now - this.workerStart).toString(); }
+  acknowledged() { return new Set(readText(this.file('printed.txt')).split('\n').filter(Boolean)); }
+  // A client hook's observation of an event, such as the arrival of an answer's headers: its
+  // monotonic reading E and, only in a job with no anchor, its own wall time, since an anchored
+  // event's UTC field never comes from a separate Date read.
+  instant() { return { monoNs: process.hrtime.bigint(), wallAt: this.anchor ? null : new Date() }; }
+  // The UTC field and raw offset of an event: from the anchor and E where the job has an anchor and
+  // the client observed E, else the event's own wall time with a null offset.
+  eventTime(monoNs, wallAt) {
+    if (this.anchor && monoNs != null) return anchoredEvent(this.anchor, monoNs);
+    if (wallAt == null) throw new Error('event has no observed time');
+    return { utc: timestamp(wallAt), offset: null };
+  }
   safe(work, fallback = null) {
     try { return work(); } catch { this.collectionError('local_write_failed'); return fallback; }
   }
@@ -319,7 +369,7 @@ class Recorder {
     }
   }
   row(kind, suffix, fields = {}) {
-    return { ...logical({ ...this.context, ...fields, kind, observation_id: `${this.context.job_instance_id}/${suffix}` }), written_at: timestamp() };
+    return logical({ ...this.context, ...fields, kind, observation_id: `${this.context.job_instance_id}/${suffix}` });
   }
   channel(bytes) {
     if (bytes.length >= 4096) return false;
@@ -341,27 +391,37 @@ class Recorder {
   }
   appendLocked(row, emitChannel = true) {
     const bytes = Buffer.from(line(row));
-    const fits = bytes.length < 4096;
-    // A table row of any length goes to the table; only its log line is refused.
-    if (fits || this.mode === 'table') fs.appendFileSync(this.file('journal.jsonl'), bytes.subarray(PREFIX.length), { mode: 0o600 });
-    if (fits) {
-      if (emitChannel && this.mode === 'log' && this.channel(bytes)) fs.appendFileSync(this.file('printed.txt'), `${row.observation_id}\n`, { mode: 0o600 });
+    if (bytes.length < 4096) {
+      fs.appendFileSync(this.file('journal.jsonl'), bytes.subarray(PREFIX.length), { mode: 0o600 });
+      if (emitChannel) {
+        if (this.channel(bytes)) fs.appendFileSync(this.file('printed.txt'), `${row.observation_id}\n`, { mode: 0o600 });
+        else this.channelFailedLocked(row);
+      }
       return row;
     }
-    if (this.mode === 'log') {
-      fs.appendFileSync(this.file('refused.jsonl'), `${canonical({ observation_id: row.observation_id })}\n`, { mode: 0o600 });
-    }
+    fs.appendFileSync(this.file('refused.jsonl'), `${canonical({ observation_id: row.observation_id })}\n`, { mode: 0o600 });
     if (row.kind === 'collection_error') {
       // Even a replacement cannot keep an arbitrarily large context under PIPE_BUF.
-      // Never truncate attribution: in log mode, with no usable error row, leave no close either.
-      if (this.mode === 'log') writeFile(this.file('unclosable'), '1\n');
+      // Never truncate attribution: with no usable error row, leave no close either.
+      writeFile(this.file('unclosable'), '1\n');
       warning('collection_error_too_long');
     } else {
       this.errorLocked(row.kind === 'job_close' ? 'close_too_long' : 'record_too_long', row.kind === 'job_close'
         ? { bytes: String(bytes.length) }
         : { observation_id: row.observation_id, bytes: String(bytes.length) });
     }
-    return this.mode === 'table' ? row : null;
+    return null;
+  }
+  // A channel write that fails or finds no pipe leaves its record unacknowledged, and the close
+  // lists its id. The job's first such failure also writes one collection_error naming it, so the
+  // failure is visible even before a close; later failures add no row, which bounds them.
+  channelFailedLocked(row) {
+    try { fs.writeFileSync(this.file('channel-failed'), `${row.observation_id}\n`, { flag: 'wx', mode: 0o600 }); } catch (err) {
+      if (err.code === 'EEXIST') return;
+      throw err;
+    }
+    warning('channel_write_failed');
+    this.errorLocked('channel_write_failed', { observation_id: row.observation_id });
   }
   errorLocked(reason, metadata = {}) {
     const n = BigInt(readText(this.file('error-counter'), '0').trim() || '0') + 1n;
@@ -370,13 +430,16 @@ class Recorder {
   }
   collectionError(reason) {
     // Only recorder-owned reason codes cross this boundary; callers cannot print an exception.
-    const allowed = new Set(['local_write_failed', 'stale_lock_taken_over', 'upload_failed', 'writer_unavailable', 'test_failure', 'client_observation_failed',
+    const allowed = new Set(['local_write_failed', 'stale_lock_taken_over', 'test_failure', 'client_observation_failed',
       'forward_listen_failed', 'forward_tls_refused', 'forward_head_refused',
       'independent_trace_start_failed', 'independent_trace_stop_failed']);
     const code = allowed.has(reason) ? reason : 'client_observation_failed';
     warning(code);
     try { return this.locking ? this.errorLocked(code) : this.withLock(() => this.errorLocked(code)); } catch { return null; }
   }
+  // descriptor.monoNs is the client's own reading E of the request's start, where it takes one;
+  // else E is read here, as the start is written, before the request's first byte leaves.
+  // descriptor.wallAt is the client's wall time of that start, used only in a job with no anchor.
   start(descriptor) {
     return this.safe(() => {
       const url = new URL(descriptor.url);
@@ -389,10 +452,11 @@ class Recorder {
       // Nothing from either body survives: just the connection-free query decision.
       const boundedQuery = url.pathname === '/graphql' && noConnections(descriptor.body);
       return this.withLock(() => {
+        const at = this.eventTime(descriptor.monoNs ?? process.hrtime.bigint(), descriptor.wallAt ?? (this.anchor ? null : new Date()));
         const seq = (BigInt(readText(this.file('counter'), '0').trim() || '0') + 1n).toString();
         const row = this.row('request_start', `${seq}/start`, { request_seq: seq, method, api_host: url.hostname,
           route: normalizeRoute(url.href), step_key: descriptor.step ?? this.env.GITHUB_ACTION ?? null,
-          client: descriptor.client ?? null, request_started_at: timestamp(), request_offset_ns: this.offset(),
+          client: descriptor.client ?? null, request_started_at: at.utc, request_offset_ns: at.offset,
           budget_owner_kind: budget[0], budget_owner_id: budget[1], content_creation: ['GET', 'HEAD'].includes(method) ? false : null });
         writeFile(this.file('counter'), seq);
         writeFile(this.file(`requests/${seq}.json`), canonical({ row, authorized, boundedQuery }));
@@ -401,6 +465,9 @@ class Recorder {
       });
     });
   }
+  // The response row, written when the answer ends. Its time is the client's header-arrival
+  // observation (descriptor.monoNs, and descriptor.wallAt for a job with no anchor), never a reading
+  // taken now, at the body's end.
   response(seq, descriptor = {}) {
     if (seq === null || seq === undefined || seq === '') return null;
     return this.safe(() => this.withLock(() => {
@@ -408,8 +475,8 @@ class Recorder {
       const saved = JSON.parse(fs.readFileSync(this.file(`requests/${seq}.json`), 'utf8'));
       const headers = headersObject(descriptor.headers);
       const status = descriptor.status == null ? null : decimal(descriptor.status);
-      const fields = { ...saved.row, status, response_at: status === null ? null : timestamp(descriptor.responseAt ?? descriptor.response_at),
-        response_offset_ns: status === null ? null : descriptor.responseOffsetNs != null ? decimal(descriptor.responseOffsetNs) : this.offsetAt(descriptor.responseAt ?? descriptor.response_at),
+      const at = status === null ? { utc: null, offset: null } : this.eventTime(descriptor.monoNs, descriptor.wallAt);
+      const fields = { ...saved.row, status, response_at: at.utc, response_offset_ns: at.offset,
         graphql_cost: null, charge_class: 'unknown', charged_units: null, charge_upper_bound: null, charge_basis: null };
       for (const [suffix, column] of Object.entries(RATE)) fields[column] = headers[`x-ratelimit-${suffix}`] ?? null;
       if (status !== null) {
@@ -425,25 +492,7 @@ class Recorder {
       return this.appendLocked(this.row('response', `${seq}/response`, fields));
     }));
   }
-  offsetAt(at) {
-    if (this.workerStart === null) return null;
-    if (!at) return this.offset();
-    const normalized = timestamp(at);
-    const seconds = BigInt(Date.parse(`${normalized.slice(0, 19)}Z`)) * 1000000n;
-    const wallNs = seconds + BigInt(normalized.slice(20, 26)) * 1000n;
-    return this.offset(process.hrtime.bigint() + wallNs - BigInt(Date.now()) * 1000000n);
-  }
   error(seq) { return this.response(seq, { status: null }); }
-  flushLog() {
-    return this.safe(() => this.withLock(() => {
-      for (const row of this.pending()) {
-        if (this.channel(Buffer.from(line(row)))) fs.appendFileSync(this.file('printed.txt'), `${row.observation_id}\n`, { mode: 0o600 });
-      }
-    }));
-  }
-  acknowledge(ids) {
-    if (ids.length) this.withLock(() => fs.appendFileSync(this.file('acked.txt'), `${ids.join('\n')}\n`, { mode: 0o600 }));
-  }
   summary(prior, acknowledged) {
     const accepted = prior.filter(row => acknowledged.has(row.observation_id));
     const last = decimal(readText(this.file('counter'), '0').trim() || '0');
@@ -453,53 +502,33 @@ class Recorder {
         ...readText(this.file('refused.jsonl')).split('\n').filter(Boolean).map(text => JSON.parse(text).observation_id),
       ])].sort(byteOrder) };
   }
+  // The post part's close, printed by the post step as it is made. Each prior record the channel
+  // did not take is printed before it as raw evidence, never as an acknowledgement: the close lists
+  // those ids in unacknowledged_ids and its digest covers the acknowledged records alone, so a late
+  // print never excuses an earlier failed write and the reading reads the job incomplete.
   closeLog(print = writeStdout) {
     return this.safe(() => this.withLock(() => {
       const prior = this.rows();
       const existing = prior.find(row => row.kind === 'job_close');
       if (existing) return existing;
-      const printed = this.acknowledged();
-      for (const row of prior) if (!printed.has(row.observation_id)) {
-        try { print(line(row)); fs.appendFileSync(this.file('printed.txt'), `${row.observation_id}\n`, { mode: 0o600 }); printed.add(row.observation_id); }
-        catch { warning('log_write_failed'); }
-      }
-      if (fs.existsSync(this.file('unclosable'))) return null;
-      const close = this.appendLocked(this.row('job_close', 'close', { summary: this.summary(prior, printed) }), false);
-      if (!close) {
-        for (const row of this.rows()) if (!printed.has(row.observation_id)) {
-          try { print(line(row)); fs.appendFileSync(this.file('printed.txt'), `${row.observation_id}\n`, { mode: 0o600 }); }
-          catch { warning('log_write_failed'); }
+      const acknowledged = this.acknowledged();
+      const shown = new Set(acknowledged);
+      const show = rows => {
+        for (const row of rows) if (!shown.has(row.observation_id)) {
+          shown.add(row.observation_id);
+          try { print(line(row)); } catch { warning('log_write_failed'); }
         }
-        return null;
-      }
+      };
+      show(prior);
+      if (fs.existsSync(this.file('unclosable'))) return null;
+      const close = this.appendLocked(this.row('job_close', 'close', { summary: this.summary(prior, acknowledged) }), false);
+      if (!close) { show(this.rows()); return null; }
       try { print(line(close)); fs.appendFileSync(this.file('printed.txt'), `${close.observation_id}\n`, { mode: 0o600 }); } catch { warning('log_write_failed'); }
       return close;
     }));
   }
-  async closeTable(transport, { print = writeStdout, ...options } = {}) {
-    // The uploader has been stopped before this call. Only this final writer may acknowledge.
-    const writer = new InsertAllWriter(this, transport, options);
-    await writer.flush();
-    const close = this.safe(() => this.withLock(() => {
-      const prior = this.rows();
-      if (fs.existsSync(this.file('unclosable'))) return null;
-      return prior.find(row => row.kind === 'job_close') || this.appendLocked(this.row('job_close', 'close', { summary: this.summary(prior, this.acknowledged()) }), false);
-    }));
-    await writer.flush();
-    const copy = this.rows();
-    for (const row of [...copy.filter(row => row.kind !== 'job_close'), ...copy.filter(row => row.kind === 'job_close')]) {
-      const text = line(row);
-      // A row too long for one pipe write is in the table; its collection_error stands in the copy.
-      if (Buffer.byteLength(text) >= 4096) continue;
-      try { print(text); } catch { warning('log_copy_failed'); }
-    }
-    return close;
-  }
 }
 
-function modeFor(env) {
-  return env.INPUT_PROVIDER && env['INPUT_SERVICE-ACCOUNT'] && env.INPUT_TABLE && env.ACTIONS_ID_TOKEN_REQUEST_URL ? 'table' : 'log';
-}
 function executable(name, env) {
   for (const directory of (env.PATH || '').split(path.delimiter)) {
     if (!directory) continue;
@@ -508,7 +537,9 @@ function executable(name, env) {
   }
   return '';
 }
-function openJob({ env = process.env, sourceDir = __dirname, startUploader = true } = {}) {
+// The job's open: its files, its context and its job_open. runner is the runner context of
+// runnerContext, read from /proc unless a test names its own origin.
+function openJob({ env = process.env, sourceDir = __dirname, runner } = {}) {
   const dir = path.join(env.RUNNER_TEMP, 'api-record');
   if (fs.existsSync(path.join(dir, 'ready'))) return new Recorder({ env, dir });
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); fs.chmodSync(dir, 0o700);
@@ -518,7 +549,7 @@ function openJob({ env = process.env, sourceDir = __dirname, startUploader = tru
   delete env['INPUT_GITHUB-TOKEN'];
   // GH_TOKEN is owned by the calling release script; do not mutate its parent environment.
   if (!fs.existsSync(path.join(dir, 'node'))) fs.symlinkSync(process.execPath, path.join(dir, 'node'));
-  for (const filename of ['recorder.cjs', 'preload.cjs', 'forward.cjs', 'writer-connection.cjs']) {
+  for (const filename of ['recorder.cjs', 'preload.cjs', 'forward.cjs']) {
     if (fs.existsSync(path.join(sourceDir, filename))) fs.copyFileSync(path.join(sourceDir, filename), path.join(dir, filename));
   }
   // The independent tap shares no parser or module with this recorder.
@@ -527,7 +558,11 @@ function openJob({ env = process.env, sourceDir = __dirname, startUploader = tru
   // The gh every client runs by this path; it runs the real gh as it is until `ready` exists.
   fs.mkdirSync(path.join(dir, 'bin'), { mode: 0o700 }); fs.copyFileSync(path.join(sourceDir, 'bin', 'gh'), path.join(dir, 'bin', 'gh')); fs.chmodSync(path.join(dir, 'bin', 'gh'), 0o700);
   writeFile(path.join(dir, 'real-gh'), executable('gh', env));
-  const runner = runnerContext({ env });
+  runner ??= runnerContext({ env });
+  // One anchor for the job, sampled here only, and only where O is the nearest Runner.Worker's
+  // start: a job with no such origin, a container job among them, has no anchor, null offsets
+  // and a null job start.
+  const anchor = runner.worker_start_ns === null ? null : sampleAnchor(runner.worker_start_ns);
   let matrix = JSON.parse(env.INPUT_MATRIX ?? env.API_RECORD_MATRIX ?? 'null') ?? {};
   if (typeof matrix !== 'object' || Array.isArray(matrix)) throw new Error('matrix must be an object');
   matrix = JSON.parse(canonical(matrix));
@@ -538,19 +573,12 @@ function openJob({ env = process.env, sourceDir = __dirname, startUploader = tru
     workflow_path: workflowPath, workflow_revision: env.GITHUB_WORKFLOW_SHA || null, event_name: env.GITHUB_EVENT_NAME,
     run_id: env.GITHUB_RUN_ID, run_attempt: decimal(env.GITHUB_RUN_ATTEMPT || '1'), run_attempt_started_at: null,
     job_instance_id: crypto.randomUUID(), job_key: `${env['INPUT_JOB-WORKFLOW'] ?? env.API_RECORD_JOB_WORKFLOW}:${env.GITHUB_JOB}`,
-    job_name: null, matrix, runner_name: env.RUNNER_NAME || null, job_started_at: runner.job_started_at };
-  const mode = modeFor(env);
-  writeFile(path.join(dir, 'context.json'), canonical({ context, mode, worker_start_ns: runner.worker_start_ns }));
+    job_name: null, matrix, runner_name: env.RUNNER_NAME || null,
+    job_started_at: anchor ? anchoredEvent(anchor, anchor.offset_origin_mono_ns).utc : null };
+  writeFile(path.join(dir, 'context.json'), canonical({ context, anchor }));
   writeFile(path.join(dir, 'counter'), '0');
   const recorder = new Recorder({ env, dir });
-  recorder.withLock(() => recorder.appendLocked(recorder.row('job_open', 'open')));
-  if (mode === 'table' && startUploader) {
-    const childEnv = { ...env }; delete childEnv.GH_TOKEN; delete childEnv.GITHUB_TOKEN; delete childEnv['INPUT_GITHUB-TOKEN'];
-    const child = spawn(process.execPath, [path.join(dir, 'recorder.cjs'), 'upload'], { env: childEnv, detached: true, stdio: 'ignore' });
-    child.on('error', () => recorder.collectionError('writer_unavailable'));
-    if (child.pid) writeFile(path.join(dir, 'uploader.pid'), String(child.pid));
-    child.unref();
-  }
+  recorder.withLock(() => recorder.appendLocked(recorder.row('job_open', 'open', { summary: anchor ? { clock_anchor: anchor } : null })));
   if (env.API_RECORD_TRACE === '1') {
     writeFile(path.join(dir, 'trace-on'), '1\n');
     writeFile(path.join(dir, 'trace-post'), '1\n');
@@ -559,96 +587,11 @@ function openJob({ env = process.env, sourceDir = __dirname, startUploader = tru
   return recorder;
 }
 
-// The transport sees only rows, never a request body captured from a GitHub client. Its access
-// token supplier is called for each attempt; writer-connection keeps that token in memory.
-function insertAllTransport({ endpoint, accessToken = async () => null, timeoutMs = 1000 }) {
-  return async body => {
-    const token = await accessToken();
-    return new Promise((resolve, reject) => {
-      const url = new URL(endpoint);
-      const transport = url.protocol === 'https:' ? https : http;
-      const bytes = Buffer.from(canonical(body));
-      const request = transport.request(url, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': bytes.length,
-        ...(token ? { authorization: `Bearer ${token}` } : {}) } }, response => {
-        const chunks = []; let length = 0;
-        response.on('data', chunk => { length += chunk.length; if (length > 1024 * 1024) request.destroy(new Error('insert response too large')); else chunks.push(chunk); });
-        response.on('error', reject);
-        response.on('end', () => {
-          try { resolve({ status: response.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }); } catch { reject(new Error('invalid insert response')); }
-        });
-      });
-      const timer = setTimeout(() => request.destroy(new Error('insert timeout')), timeoutMs);
-      request.once('close', () => clearTimeout(timer)); request.once('error', reject); request.end(bytes);
-    });
-  };
-}
-class InsertAllWriter {
-  constructor(recorder, transport, { retryMs = 1000, maxAttempts = 3 } = {}) { this.recorder = recorder; this.transport = transport; this.retryMs = retryMs; this.maxAttempts = maxAttempts; }
-  async flush({ reportFailure = true } = {}) {
-    for (let attempt = 0; attempt < this.maxAttempts; attempt++) {
-      const pending = this.recorder.withLock(() => this.recorder.pending());
-      if (!pending.length) return true;
-      const body = { skipInvalidRows: false, ignoreUnknownValues: false,
-        rows: pending.map(row => ({ insertId: row.observation_id, json: { ...logical(row), written_at: timestamp() } })) };
-      try {
-        const result = await this.transport(body);
-        if (result.status === 200 && result.body && typeof result.body === 'object' && !Array.isArray(result.body)) {
-          const errors = result.body.insertErrors ?? [];
-          if (!Array.isArray(errors) || errors.some(error => !Number.isInteger(Number(error.index)) || Number(error.index) < 0 || Number(error.index) >= pending.length)) throw new Error('invalid insert acknowledgement');
-          const refused = new Set(errors.map(error => Number(error.index)));
-          this.recorder.acknowledge(pending.filter((_, index) => !refused.has(index)).map(row => row.observation_id));
-          if (this.recorder.withLock(() => this.recorder.pending().length) === 0) return true;
-        }
-      } catch { /* Transport exceptions and upstream messages never reach a log. */ }
-      if (attempt + 1 < this.maxAttempts) await sleep(this.retryMs);
-    }
-    if (reportFailure && !fs.existsSync(this.recorder.file('upload-failed'))) {
-      writeFile(this.recorder.file('upload-failed'), '1\n'); this.recorder.collectionError('upload_failed');
-    }
-    return false;
-  }
-}
-function configuredTransport(recorder) {
-  if (recorder.env.API_RECORD_TEST === '1' && recorder.env.API_RECORD_TEST_INSERT_URL) return insertAllTransport({ endpoint: recorder.env.API_RECORD_TEST_INSERT_URL });
-  const filename = recorder.file('writer-connection.cjs');
-  if (fs.existsSync(filename)) return local(filename).transport(recorder.env);
-  // The live connection is deliberately a separate task. Missing authentication never silently
-  // switches a table job to log acknowledgement or claims that its rows were accepted.
-  return async () => { throw new Error('writer connection unavailable'); };
-}
-async function upload(recorder) {
-  const writer = new InsertAllWriter(recorder, configuredTransport(recorder), { maxAttempts: 1 });
-  if (recorder.env.API_RECORD_TEST === '1') writeStdout('uploader-ready\n');
-  let failureSince = null;
-  while (!fs.existsSync(recorder.file('uploader.stop'))) {
-    if (await writer.flush({ reportFailure: false })) failureSince = null;
-    else {
-      failureSince ??= process.hrtime.bigint();
-      if (process.hrtime.bigint() - failureSince >= 10000000000n && !fs.existsSync(recorder.file('upload-failed'))) {
-        writeFile(recorder.file('upload-failed'), '1\n'); recorder.collectionError('upload_failed');
-      }
-    }
-    await sleep(250);
-  }
-  writeFile(recorder.file('uploader.done'), '1\n');
-}
 async function postJob({ env = process.env, print = writeStdout } = {}) {
   const dir = path.join(env.RUNNER_TEMP || '', 'api-record');
   if (!fs.existsSync(path.join(dir, 'ready'))) return;
   const recorder = new Recorder({ env, dir });
-  let closed;
-  if (recorder.mode === 'log') {
-    closed = recorder.closeLog(print);
-  } else {
-    writeFile(recorder.file('uploader.stop'), '1\n');
-    const pid = Number(readText(recorder.file('uploader.pid')));
-    const until = process.hrtime.bigint() + 20000000000n;
-    while (alive(pid) && !fs.existsSync(recorder.file('uploader.done')) && process.hrtime.bigint() < until) await sleep(50);
-    if (alive(pid) && !fs.existsSync(recorder.file('uploader.done'))) {
-      try { process.kill(pid, 'SIGTERM'); } catch { /* Already gone. */ }
-    }
-    closed = await recorder.closeTable(configuredTransport(recorder), { print });
-  }
+  const closed = recorder.closeLog(print);
   const trace = path.join(env.RUNNER_TEMP, 'api-trace.tsv');
   if (fs.existsSync(recorder.file('trace-post')) && fs.existsSync(trace)) {
     const input = fs.createReadStream(trace, { encoding: 'utf8' });
@@ -663,13 +606,15 @@ async function postJob({ env = process.env, print = writeStdout } = {}) {
 // Host on port 443 (or the Host's own port) with that server name, or in plain TCP to
 // API_RECORD_TEST_UPSTREAM, honored only where API_RECORD_TEST=1, with the Host kept; the connect
 // has connectTimeoutMs. Bytes are relayed both ways until either side closes. The answer's status
-// and five rate headers are read off the first bytes upstream, past any 1xx head, before its body.
+// and five rate headers are read off the first bytes upstream, past any 1xx head, before its body,
+// and the forwarder takes its own process.hrtime.bigint() reading of their arrival then.
 // A /graphql answer's body (4 MiB at most) and its request's (1 MiB at most) are kept in memory
 // for the cost and the bound, then dropped; no other header and no other body is kept. The
-// response is written when the answer ends, and an error row where no answer head came (a refused
-// or timed-out connect, a failed handshake, a reset, a client gone first). Any other host is
-// relayed and never recorded. A first byte 0x16 (a TLS hello sent to the socket) and a head that
-// is no request close the connection with a collection_error and no start.
+// response is written when the answer ends, with that header-arrival reading, and an error row
+// where no answer head came (a refused or timed-out connect, a failed handshake, a reset, a client
+// gone first). Any other host is relayed and never recorded. A first byte 0x16 (a TLS hello sent
+// to the socket) and a head that is no request close the connection with a collection_error and no
+// start.
 const HEAD_LIMIT = 64 * 1024;
 const REQUEST_BODY_LIMIT = 1024 * 1024;
 const ANSWER_BODY_LIMIT = 4 * 1024 * 1024;
@@ -726,7 +671,7 @@ function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000, ap
   let idle = null;
   const relay = (socket, done) => {
     let head = Buffer.alloc(0), answer = Buffer.alloc(0), upstream = null, seq = null, graphql = false, finished = false;
-    let status = null, headers = null, responseAt = null, responseOffsetNs = null, requestChunked = false, answerChunked = false;
+    let status = null, headers = null, observed = null, requestChunked = false, answerChunked = false;
     let sent = { chunks: [], bytes: 0 }, kept = { chunks: [], bytes: 0 }, fromClient = null, fromUpstream = null;
     const keep = (store, chunk, limit) => { store.bytes += chunk.length; if (store.bytes <= limit + HEAD_LIMIT) store.chunks.push(chunk); };
     const body = (store, limit, chunked) => {
@@ -742,7 +687,7 @@ function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000, ap
       if (fromUpstream) upstream.off('data', fromUpstream);
       if (seq !== null) {
         if (status === null) recorder.error(seq);
-        else recorder.response(seq, { status, headers, responseAt, responseOffsetNs, ...(graphql
+        else recorder.response(seq, { status, headers, ...observed, ...(graphql
           ? { body: body(kept, ANSWER_BODY_LIMIT, answerChunked), requestBody: body(sent, REQUEST_BODY_LIMIT, requestChunked) } : {}) });
       }
       head = answer = null; sent = kept = null;
@@ -759,8 +704,9 @@ function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000, ap
         if (!parsed) { answer = null; return; }
         const rest = answer.subarray(end + 4);
         if (parsed.status >= 100 && parsed.status < 200 && parsed.status !== 101) { answer = rest; continue; }
+        // The final head's arrival: the forwarder's own reading, handed to the response row.
+        observed = recorder.instant();
         ({ status, headers } = parsed); answerChunked = parsed.chunked;
-        responseAt = new Date().toISOString(); responseOffsetNs = recorder.offset();
         answer = null;
         if (graphql && rest.length) keep(kept, rest, ANSWER_BODY_LIMIT);
         return;
@@ -953,37 +899,34 @@ async function runGh(args, env = process.env) {
   process.exitCode = signal ? 128 + os.constants.signals[signal] : code ?? 1;
 }
 
+// start and response read one JSON descriptor on standard input. A start's descriptor names the
+// method, url, client, optional step and the request's Authorization value, which is hashed and
+// dropped. A response's names the status and the five rate headers. --mono-ns is the client's own
+// CLOCK_MONOTONIC reading of the event; started_at and response_at are its own wall readings at
+// that event, which only a job with no anchor uses.
 async function cli(argv = process.argv.slice(2), env = process.env) {
   const [command, ...args] = argv;
   // gh runs its caller's command whatever state the recorder is in, so it opens the recorder itself.
   if (command === 'gh') return runGh(args, env);
   if (command === 'forward') return local(path.join(__dirname, 'forward.cjs')).run(args, env);
+  const flag = name => { const index = args.indexOf(name); return index < 0 ? undefined : args[index + 1]; };
   const recorder = new Recorder({ env });
-  const seq = args[args.indexOf('--seq') + 1];
-  if (command === 'upload') return upload(recorder);
-  if (command === 'flush') return recorder.mode === 'log' ? recorder.flushLog() : new InsertAllWriter(recorder, configuredTransport(recorder)).flush();
+  const seq = flag('--seq'), monoNs = flag('--mono-ns');
   if (command === 'start') {
-    const result = recorder.start(JSON.parse(fs.readFileSync(0, 'utf8')));
+    const descriptor = JSON.parse(fs.readFileSync(0, 'utf8'));
+    const result = recorder.start({ ...descriptor, monoNs, wallAt: descriptor.started_at });
     if (result !== null) writeStdout(`${result}\n`);
     return;
   }
   if (command === 'response') {
-    const text = fs.readFileSync(0, 'utf8');
-    let descriptor;
-    if (text.trimStart().startsWith('{')) descriptor = JSON.parse(text);
-    else {
-      const heads = text.split(/\r?\n\r?\n/).filter(head => /^HTTP\/[\d.]+ [2-5]\d\d\b/.test(head));
-      const headers = heads.at(-1);
-      if (!headers) throw new Error('missing response head');
-      descriptor = { status: /^HTTP\/[\d.]+ (\d+)/.exec(headers)[1], headers, responseAt: timestamp() };
-    }
-    recorder.response(seq, descriptor);
+    const descriptor = JSON.parse(fs.readFileSync(0, 'utf8'));
+    recorder.response(seq, { status: descriptor.status, headers: descriptor.headers, monoNs, wallAt: descriptor.response_at });
     return;
   }
   if (command === 'error') { recorder.error(seq); return; }
   throw new Error('unsupported recorder command');
 }
 
-module.exports = { Recorder, InsertAllWriter, openJob, postJob, cli, canonical, logical, digest, timestamp,
-  normalizeRoute, isApiHost, runnerContext, readGraphqlCost, headersObject, insertAllTransport, modeFor, forwardSocket };
+module.exports = { Recorder, openJob, postJob, cli, canonical, logical, digest, timestamp, utcFromNs, sampleAnchor, anchoredEvent,
+  normalizeRoute, isApiHost, processParents, runnerContext, readGraphqlCost, headersObject, forwardSocket };
 if (require.main === module) cli().catch(() => { warning('command_failed'); });

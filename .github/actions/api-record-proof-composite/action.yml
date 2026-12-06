@@ -1,0 +1,14 @@
+# Temporary proof of the final recorder's live channel from a composite run step.
+name: API record proof composite
+description: Send one real GitHub request through gh-read.sh inside a composite action.
+runs:
+  using: composite
+  steps:
+    - name: Composite action live channel
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        source "$GITHUB_WORKSPACE/.github/scripts/gh-read.sh"
+        gh_read gh api "repos/$GITHUB_REPOSITORY" --jq .id > /dev/null
+        echo 'proof-composite: real gh_read request returned'

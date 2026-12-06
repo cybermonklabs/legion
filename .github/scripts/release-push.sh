@@ -9,8 +9,8 @@
 # `tag`, `tagged`, `pair-version`, `handed` and `legion-targets` serve both;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
 #
-# api-record-open: initialize the checkout's API recorder in log mode with the step's
-#            GH_TOKEN and API_RECORD_MATRIX/API_RECORD_JOB_WORKFLOW. Find the nearest
+# api-record-open: initialize the checkout's API recorder, which writes to the job log, with
+#            the step's GH_TOKEN and API_RECORD_MATRIX/API_RECORD_JOB_WORKFLOW. Find the nearest
 #            Runner.Worker's externals/node24/bin/node through /proc, never PATH's node.
 #            If unavailable, warn once and write nothing; the reading stays UNKNOWN.
 # gh:        run the recorder's bin/gh when present, else gh, with unchanged arguments
@@ -1023,7 +1023,7 @@ case "$command" in
       echo "::warning::API recorder: nearest Runner.Worker's externals/node24/bin/node is unavailable; requests are unrecorded" >&2
       exit 0
     fi
-    env -u INPUT_GITHUB-TOKEN INPUT_PROVIDER= INPUT_SERVICE-ACCOUNT= INPUT_TABLE= \
+    env -u INPUT_GITHUB-TOKEN \
       API_RECORD_TRACE=1 \
       INPUT_MATRIX="${API_RECORD_MATRIX:-null}" \
       INPUT_JOB-WORKFLOW="${API_RECORD_JOB_WORKFLOW:-}" \

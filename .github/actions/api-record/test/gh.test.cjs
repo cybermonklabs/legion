@@ -15,20 +15,20 @@ const { once } = require('node:events');
 const { spawn } = require('node:child_process');
 const local = require('node:module').createRequire(__filename);
 const api = local('../recorder.cjs');
+const { drainedChannel } = local('./channel.cjs');
 const root = path.resolve(__dirname, '..');
 const TOKEN = 'gh-wire-placeholder-token';
 const SENTINEL = 'forwarder-body-must-not-escape';
-function rig(t, extra = {}) {
+function rig(t, extra = {}, runner = undefined) {
   const temp = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'gh-test-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-  const env = { ...process.env, RUNNER_TEMP: temp, API_RECORD_TEST: '1', API_RECORD_TEST_CHANNEL_PID: '', API_RECORD_TRACE: '',
+  const env = { ...process.env, RUNNER_TEMP: temp, API_RECORD_TEST: '1', API_RECORD_TEST_CHANNEL_PID: drainedChannel(t), API_RECORD_TRACE: '',
     GH_HOST: '', GH_CONFIG_DIR: path.join(temp, 'config'), GH_TOKEN: TOKEN, GITHUB_TOKEN: '', GH_DEBUG: '',
     HTTP_PROXY: '', HTTPS_PROXY: '', http_proxy: '', https_proxy: '',
     GITHUB_REPOSITORY: 'example/project', GITHUB_REPOSITORY_ID: '42', GITHUB_WORKFLOW_REF: 'example/project/.github/workflows/test.yaml@main',
     GITHUB_EVENT_NAME: 'pull_request', GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '1', GITHUB_JOB: 'test',
-    INPUT_MATRIX: '{}', 'INPUT_JOB-WORKFLOW': '.github/workflows/test.yaml', 'INPUT_GITHUB-TOKEN': TOKEN,
-    INPUT_PROVIDER: '', 'INPUT_SERVICE-ACCOUNT': '', INPUT_TABLE: '', ...extra };
-  const r = api.openJob({ env, sourceDir: root, startUploader: false });
+    INPUT_MATRIX: '{}', 'INPUT_JOB-WORKFLOW': '.github/workflows/test.yaml', 'INPUT_GITHUB-TOKEN': TOKEN, ...extra };
+  const r = api.openJob({ env, sourceDir: root, runner });
   return { temp, env, r, socket: path.join(temp, 's') };
 }
 // Each committed capture holds this placeholder line where gh sent the token scheme and TOKEN, as
@@ -111,6 +111,24 @@ test('1xx heads are relayed but only the final status and rate headers are recor
   assert.ok(answer.includes('100 Continue')); assert.ok(answer.includes('103 Early Hints'));
   assert.equal(requests(x, 'response')[0].status, '200'); assert.equal(requests(x, 'response')[0].rate_remaining, '17');
 });
+test("the forwarder's response carries its own reading of the headers' arrival, not of the answer's end", async t => {
+  // An origin O, as a Runner.Worker's start gives one, so the job has an anchor and offsets.
+  const x = rig(t, {}, { worker_start_ns: String(process.hrtime.bigint() - 5000000000n), stepPid: null });
+  const marks = {};
+  await forward(t, x, (req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(200, { 'x-ratelimit-remaining': '17' }); res.flushHeaders(); marks.headers = process.hrtime.bigint();
+      setTimeout(() => { marks.end = process.hrtime.bigint(); res.end('{}'); }, 1000);
+    });
+  });
+  await exchange(x.socket, wire('rest-get'));
+  const anchor = x.r.rows()[0].summary.clock_anchor, [start] = requests(x, 'request_start'), [row] = requests(x, 'response');
+  const arrived = BigInt(anchor.offset_origin_mono_ns) + BigInt(row.response_offset_ns);
+  assert.ok(arrived >= marks.headers && arrived < marks.end, 'the response time is not the headers\' arrival');
+  assert.ok(BigInt(start.request_offset_ns) < BigInt(row.response_offset_ns));
+  assert.equal(row.response_at, api.anchoredEvent(anchor, arrived).utc); assert.equal(row.rate_remaining, '17');
+});
 test('a chunked gzip GraphQL answer records its cost and discards both bodies', async t => {
   const x = rig(t); const payload = zlib.gzipSync(JSON.stringify({ data: { rateLimit: { cost: 9 } }, secret: SENTINEL }));
   await forward(t, x, (req, res) => { req.resume(); req.on('end', () => { res.writeHead(200, { 'content-encoding': 'gzip' }); res.write(payload.subarray(0, 5)); res.end(payload.subarray(5)); }); });
@@ -176,18 +194,19 @@ test('a non-API host is relayed and never recorded', async t => {
   const x = rig(t); let host;
   await forward(t, x, (req, res) => { host = req.headers.host; res.end('blob'); });
   const answer = await exchange(x.socket, Buffer.from('GET /blob HTTP/1.1\r\nHost: blob.example.com\r\n\r\n'));
-  assert.ok(answer.includes('blob')); assert.equal(host, 'blob.example.com'); assert.equal(x.r.rows().length, 1);
+  assert.ok(answer.includes('blob')); assert.equal(host, 'blob.example.com');
+  assert.equal(requests(x, 'request_start').length, 0); assert.equal(requests(x, 'response').length, 0);
 });
 test('a TLS hello on the socket gives a collection_error and no request start', async t => {
   const x = rig(t); let called = false;
   await forward(t, x, () => { called = true; }, true);
   await exchange(x.socket, Buffer.from([0x16, 0x03, 0x01, 0, 0]));
-  assert.equal(called, false); assert.equal(requests(x, 'request_start').length, 0); assert.equal(requests(x, 'collection_error')[0].summary.reason, 'forward_tls_refused');
+  assert.equal(called, false); assert.equal(requests(x, 'request_start').length, 0); assert.equal(requests(x, 'collection_error').at(-1).summary.reason, 'forward_tls_refused');
 });
 test('a request head over 64 KiB is refused without a start; a split head within the limit works', async t => {
   const x = rig(t); await forward(t, x, (req, res) => res.end('{}'));
   await exchange(x.socket, Buffer.from(`GET /rate_limit HTTP/1.1\r\nHost: api.github.com\r\nX-Long: ${'x'.repeat(65536)}\r\n\r\n`));
-  assert.equal(requests(x, 'request_start').length, 0); assert.equal(requests(x, 'collection_error')[0].summary.reason, 'forward_head_refused');
+  assert.equal(requests(x, 'request_start').length, 0); assert.equal(requests(x, 'collection_error').at(-1).summary.reason, 'forward_head_refused');
   const socket = net.connect(x.socket); socket.resume(); socket.write('GET /rate_limit HTTP/1.1\r\nHo');
   socket.write('st: api.github.com\r\n\r\n'); await once(socket, 'close'); assert.equal(requests(x, 'response').length, 1);
 });
@@ -246,7 +265,7 @@ test('an overlong listen path records collection_error and runs the real gh alon
   const long = path.join(x.temp, 'l'.repeat(80)); fs.mkdirSync(long); fs.renameSync(x.r.dir, path.join(long, 'api-record')); x.env.RUNNER_TEMP = long; x.r = new api.Recorder({ env: x.env });
   fakeGh(x, 'console.log(process.env.GH_CONFIG_DIR);process.exitCode=17;');
   const result = await child(x, ['api']); assert.equal(result.code, 17); assert.equal(result.stdout.trim(), x.env.GH_CONFIG_DIR); assert.match(result.stderr, /forward_listen_failed/);
-  assert.equal(requests(x, 'collection_error')[0].summary.reason, 'forward_listen_failed'); assert.equal(fs.readdirSync(x.r.dir).some(name => name.startsWith('gh-')), false);
+  assert.equal(requests(x, 'collection_error').at(-1).summary.reason, 'forward_listen_failed'); assert.equal(fs.readdirSync(x.r.dir).some(name => name.startsWith('gh-')), false);
 });
 test('TERM, INT and HUP sent to the recorder gh reach its child and return 128 plus the signal', async t => {
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {

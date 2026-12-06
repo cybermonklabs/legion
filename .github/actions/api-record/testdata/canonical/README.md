@@ -145,3 +145,20 @@ func main() {
     fmt.Printf("ascii-prior-array %s", digest)
 }
 ```
+
+## Job-log timestamp and prefix controls
+
+Contract v8 names GitHub's log-line timestamp and prefix as transport metadata, never logical content.
+`equal-log-prefix-a.line` and `equal-log-prefix-b.line` are two job-log lines that carry the two equal vectors above; the repository ignores `*.log`, so they end in `.line`.
+Line a is a GitHub timestamp, then `api-record: ` and the exact bytes of `equal-written-at-a.canonical.json`.
+Line b is another timestamp and a step's unfinished plain output before `api-record: `, then the exact bytes of `equal-written-at-b.canonical.json`.
+Each ends in one newline.
+They are byte concatenations of the frozen canonical files, made once with no JSON tool, so they add no oracle of their own:
+
+```sh
+{ printf '%s' '2026-12-06T10:00:00.1234567Z api-record: '; cat equal-written-at-a.canonical.json; printf '\n'; } > equal-log-prefix-a.line
+{ printf '%s' '2026-12-06T10:00:07.0000001Z proof-plain: unfinished first part api-record: '; cat equal-written-at-b.canonical.json; printf '\n'; } > equal-log-prefix-b.line
+```
+
+A reader takes each record from the first `api-record: ` on its line.
+Both payloads must give the canonical bytes and SHA-256 of `equal-written-at-a`, `36601badd5f2e59ba5a254b5848909e378ca549bc5c7f552026f2a2085492067`, although the two lines differ.

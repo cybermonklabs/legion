@@ -12,6 +12,7 @@ const { once } = require('node:events');
 const { spawn } = require('node:child_process');
 const local = require('node:module').createRequire(__filename);
 const api = local('../recorder.cjs');
+const { drainedChannel } = local('./channel.cjs');
 const root = path.resolve(__dirname, '..');
 const helper = path.resolve(root, '../../scripts/gh-read.sh');
 const TOKEN = 'other-clients-fixture-token';
@@ -20,12 +21,12 @@ const RATE = { 'x-ratelimit-resource': 'core', 'x-ratelimit-limit': '15000', 'x-
 function rig(t) {
   const temp = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'ac-test-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-  const env = { ...process.env, RUNNER_TEMP: temp, API_RECORD_TEST: '1', API_RECORD_TEST_CHANNEL_PID: '', API_RECORD_TEST_UPSTREAM: '', API_RECORD_TEST_UPSTREAM_TLS: '',
+  const env = { ...process.env, RUNNER_TEMP: temp, API_RECORD_TEST: '1', API_RECORD_TEST_CHANNEL_PID: drainedChannel(t), API_RECORD_TEST_UPSTREAM: '', API_RECORD_TEST_UPSTREAM_TLS: '',
     NODE_OPTIONS: '', GH_TOKEN: '', GITHUB_TOKEN: '', GH_HOST: '', HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', http_proxy: '', https_proxy: '', all_proxy: '', NO_PROXY: '*',
     GITHUB_REPOSITORY: 'example/project', GITHUB_REPOSITORY_ID: '42', GITHUB_WORKFLOW_REF: 'example/project/.github/workflows/test.yaml@main',
     GITHUB_EVENT_NAME: 'pull_request', GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '1', GITHUB_JOB: 'test', INPUT_MATRIX: '{}',
-    'INPUT_JOB-WORKFLOW': '.github/workflows/test.yaml', 'INPUT_GITHUB-TOKEN': TOKEN, INPUT_PROVIDER: '', 'INPUT_SERVICE-ACCOUNT': '', INPUT_TABLE: '' };
-  const r = api.openJob({ env, sourceDir: root, startUploader: false });
+    'INPUT_JOB-WORKFLOW': '.github/workflows/test.yaml', 'INPUT_GITHUB-TOKEN': TOKEN };
+  const r = api.openJob({ env, sourceDir: root });
   const header = path.join(temp, 'auth'); fs.writeFileSync(header, `Authorization: Bearer ${TOKEN}\n`, { mode: 0o600 });
   return { temp, env, r, header };
 }

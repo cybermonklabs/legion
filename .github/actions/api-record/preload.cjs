@@ -18,9 +18,10 @@
 //       later, from ClientRequest's _finish, after bytes are handed to a reused keep-alive socket;
 //       it writes a start only for a request no earlier hook started
 //       (.github/ci-notes/api-record.md#the-node-preload).
-//   undici:request:headers, http.client.response.finish: the status, the time the headers came and
-//       the five x-ratelimit-* headers, read from the raw header list; no other header is kept but
-//       content-encoding, for a GraphQL answer's gzip.
+//   undici:request:headers, http.client.response.finish: the status and the five x-ratelimit-*
+//       headers, read from the raw header list, and the preload's own process.hrtime.bigint()
+//       reading of their arrival, which the recorder maps through the job's one clock anchor; no
+//       other header is kept but content-encoding, for a GraphQL answer's gzip.
 //   undici:request:trailers, the IncomingMessage's 'end': the answer's end, where the response row
 //       is written, with the cost of a /graphql answer read from its body in memory (at most
 //       4 MiB, then dropped): undici's bodyChunkReceived chunks, or the chunks node:http pushes into
@@ -103,15 +104,14 @@ function install(env) {
   function begin(url, method, authorization, body) {
     const seq = recorderOf().start({ method: String(method || 'GET'), url, client: 'node', authorization, body });
     if (seq === null) return null;
-    const call = { seq, chunks: new URL(url).pathname === '/graphql' ? [] : null, bytes: 0, status: null, headers: null, responseAt: null, responseOffsetNs: null, done: false };
+    const call = { seq, chunks: new URL(url).pathname === '/graphql' ? [] : null, bytes: 0, status: null, headers: null, observed: null, done: false };
     open.add(call);
     return call;
   }
   function answered(call, status, raw) {
+    call.observed = recorderOf().instant();
     call.status = status;
     call.headers = keptHeaders(raw);
-    call.responseAt = api.timestamp();
-    call.responseOffsetNs = recorderOf().offset();
   }
   function collect(call, chunk) {
     if (call.done || call.chunks === null) return;
@@ -128,7 +128,7 @@ function install(env) {
     const body = whole && call.chunks !== null ? Buffer.concat(call.chunks) : undefined;
     call.chunks = null;
     if (call.status === null) recorderOf().error(call.seq);
-    else recorderOf().response(call.seq, { status: call.status, headers: call.headers, responseAt: call.responseAt, responseOffsetNs: call.responseOffsetNs, body });
+    else recorderOf().response(call.seq, { status: call.status, headers: call.headers, ...call.observed, body });
   }
 
   diagnostics.subscribe('undici:request:create', ({ request }) => guard(() => {

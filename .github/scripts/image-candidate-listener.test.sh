@@ -2,9 +2,9 @@
 # Tests for the `Fetch the run's archives` step of image-candidate.yaml's listener job: its `run:`
 # text, read from the workflow with yq, run as the runner runs a step (`bash -e`), each GitHub
 # request through the step's one request function, which prints an `api-inline: ` line for the
-# request's start before it is sent and one for its response after its headers, each line the
-# RFC 8785 JSON of one of contract v4's logical observations, and the job's close from the EXIT
-# trap.
+# request's start before it is sent and one for its response after its body ends, with the time
+# its headers came, each line the RFC 8785 JSON of one of contract v8's logical observations, and
+# the job's close from the EXIT trap.
 #
 # Every case runs the real gh and curl against a stand-in GitHub, a local HTTP server written
 # below, reached as gh-read.test.sh reaches its one: gh as GitHub's local host
@@ -12,18 +12,19 @@
 # GITHUB_API_URL=http://api.github.localhost, both through HTTP_PROXY. The stand-in serves the
 # run's artifact list a page of 100 at a time, answers each archive's API address with a 302 to a
 # blob address on another host name (blobs.localhost) that serves the archive's zip, and can
-# answer a route's first request with a 500 or no answer at all. It logs each request it answers
-# with the token it was sent (none, gh's `token`, curl's `Bearer`) and how many start and
-# response lines the step's output held when the request came. Each list body, 500 body, blob
-# address and extra header holds a sentinel no line may hold.
+# answer a route's first request with a 500 or no answer at all, or send each API answer's headers
+# and hold its body 2 s. It logs each request it answers with the token it was sent (none, gh's
+# `token`, curl's `Bearer`) and how many start and response lines the step's output held when the
+# request came, and when it held a body, how many response lines the output held as the body
+# went. Each list body, 500 body, blob address and extra header holds a sentinel no line may hold.
 #
 # Most cases run the step under a stand-in Runner.Worker (bash under that name, as
-# gh-read.test.sh makes one), so the step reads the job's start and its offsets; the cases at the
-# line limit run it with none, so every line's length is the same from one run to the next, and
-# send its output through a SOCK_SEQPACKET socket, which keeps each write a message of its own, so
-# a line of 4,095 bytes is seen to reach the output in one write.
+# gh-read.test.sh makes one), which the step must not read: the listener has no clock anchor, so
+# its offsets and its job start stay null wherever it runs. The cases at the line limit run it
+# with none and send its output through a SOCK_SEQPACKET socket, which keeps each write a message
+# of its own, so a line of 4,095 bytes is seen to reach the output in one write.
 #
-# The digest case reads contract v4's fixed vectors from
+# The digest case reads the contract's fixed vectors from
 # .github/actions/api-record/testdata/canonical: each `*.input.json` array whose values lie in
 # the step's range (printable ASCII but DEL, null, booleans and integers; written_at is left out,
 # as logical content leaves it out) must give the vector's `.sha256` through the step's own
@@ -54,7 +55,7 @@ for tool in gh curl jq yq unzip python3; do
 done
 
 TOKEN=ghs_listenertesttoken0123456789
-# Contract v4's columns but written_at, in the contract's order.
+# Contract v8's fields but written_at, in the contract's order.
 COLUMNS='schema_version observation_id kind repository repository_id workflow_path workflow_revision
 event_name run_id run_attempt run_attempt_started_at job_instance_id job_key job_name matrix
 runner_name job_started_at step_key client request_seq method api_host route request_started_at
@@ -72,12 +73,21 @@ if ! grep -q 'api-inline: ' "$work/step.sh"; then
   exit 1
 fi
 
+# A variant of the step that takes each response's time when its call returns, after the body,
+# as a late-sampling recorder would: the held-body case must fail it.
+sed 's|--arg t "$(if \[ -s "$dir/at" \]; then utc "$(<"$dir/at")"; fi)"|--arg t "$(utc "$(us)")"|' "$work/step.sh" > "$work/late-step.sh"
+if cmp -s "$work/step.sh" "$work/late-step.sh"; then
+  echo "the late-sampling variant of the step changed nothing; its header-time source moved" >&2
+  exit 1
+fi
 cat > "$work/stand-in.py" <<'PY'
 # The stand-in GitHub: python3 stand-in.py <state dir> <port file>. Each request reads, from the
 # state dir: token (the step's token), out (the file the step's output goes to), artifacts.json
 # (the run's artifacts, in list order), blobs/<id>.zip, resource (the x-ratelimit-resource value of
-# a list answer, `core` where absent; other answers send `core`) and fail-first-<list|zip> (`500`
-# or `drop`: that route's first request is answered 500, or closed with no answer). It appends one
+# a list answer, `core` where absent; other answers send `core`), fail-first-<list|zip> (`500`
+# or `drop`: that route's first request is answered 500, or closed with no answer) and hold-body
+# (seconds: each list and archive answer's headers go at once, its body that long after, and a
+# line `<kind> responses_before_body=<n>` goes to held as the body goes). It appends one
 # line a request to log:
 # `<epoch> <list|zip|blob|other> <path> auth=<none|token|bearer|other> starts=<n> responses=<n>`.
 import http.server, json, os, re, sys, threading, time, urllib.parse
@@ -97,12 +107,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def answer(self, status, body=b"", headers=()):
+    def printed(self):
+        starts = responses = 0
+        out = read("out")
+        if out and os.path.exists(out):
+            with open(out, errors="replace") as f:
+                for line in f:
+                    if line.startswith("api-inline: "):
+                        starts += '"kind":"request_start"' in line
+                        responses += '"kind":"response"' in line
+        return starts, responses
+
+    def answer(self, status, body=b"", headers=(), kind=None):
+        hold = float(read("hold-body", "0")) if kind in ("list", "zip") else 0
+        if hold and not body:
+            body = b"moved"
         self.send_response(status)
         for name, value in headers:
             self.send_header(name, value)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
+        if hold:
+            self.wfile.flush()
+            time.sleep(hold)
+            with lock:
+                with open(os.path.join(state, "held"), "a") as f:
+                    f.write(f"{kind} responses_before_body={self.printed()[1]}\n")
         self.wfile.write(body)
 
     def do_GET(self):
@@ -121,14 +151,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             kind = "other"
         with lock:
-            starts = responses = 0
-            out = read("out")
-            if out and os.path.exists(out):
-                with open(out, errors="replace") as f:
-                    for line in f:
-                        if line.startswith("api-inline: "):
-                            starts += '"kind":"request_start"' in line
-                            responses += '"kind":"response"' in line
+            starts, responses = self.printed()
             log = os.path.join(state, "log")
             earlier = open(log).read().split("\n") if os.path.exists(log) else []
             seen = sum(1 for line in earlier if line.split(" ")[1:2] == [kind])
@@ -151,10 +174,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             query = urllib.parse.parse_qs(url.query)
             page, per_page = int(query["page"][0]), int(query["per_page"][0])
             body = {"total_count": len(artifacts), "artifacts": artifacts[(page - 1) * per_page:page * per_page]}
-            self.answer(200, json.dumps(body).encode(), rate + [("Content-Type", "application/json")])
+            self.answer(200, json.dumps(body).encode(), rate + [("Content-Type", "application/json")], kind)
         elif kind == "zip":
             artifact = path.split("/")[-2]
-            self.answer(302, b"", rate + [("Location", f"http://blobs.localhost/blob/{artifact}?sig=BLOB-SENTINEL")])
+            self.answer(302, b"", rate + [("Location", f"http://blobs.localhost/blob/{artifact}?sig=BLOB-SENTINEL")], kind)
         elif kind == "blob":
             blob = os.path.join(state, "blobs", path.split("/")[-1] + ".zip")
             if os.path.exists(blob):
@@ -233,19 +256,20 @@ ln -s "$(command -v bash)" "$work/bin/Runner.Worker"
 
 # github <fillers> <bad name|-> <name>...: this case's run and a fresh log.
 github() {
-  rm -rf "$state/blobs" "$state/log" "$state"/fail-first-* "$state/resource"
+  rm -rf "$state/blobs" "$state/log" "$state"/fail-first-* "$state/resource" "$state/hold-body" "$state/held"
   python3 "$work/artifacts.py" "$state" "$@"
 }
 
-# run_step [--no-worker] [--capture] [NAME=value...]: the step, for the envoy row unless the
-# assignments say otherwise, its output in $run/out as it writes it and its errors in $run/err,
+# run_step [--no-worker] [--capture] [--late] [NAME=value...]: the step, for the envoy row unless
+# the assignments say otherwise, its output in $run/out as it writes it and its errors in $run/err,
 # with its status in $status. --capture sends its standard output through capture.py, which
-# writes $run/out and $run/messages.
+# writes $run/out and $run/messages; --late runs the late-sampling variant of the step.
 run_step() {
-  local worker=yes capture='' sink
-  while [ "${1:-}" = --no-worker ] || [ "${1:-}" = --capture ]; do
+  local worker=yes capture='' step="$work/step.sh" sink
+  while [ "${1:-}" = --no-worker ] || [ "${1:-}" = --capture ] || [ "${1:-}" = --late ]; do
     [ "$1" = --no-worker ] && worker=''
     [ "$1" = --capture ] && capture=yes
+    [ "$1" = --late ] && step="$work/late-step.sh"
     shift
   done
   run="$work/run"
@@ -256,7 +280,7 @@ run_step() {
   : > "$run/summary"
   echo "$run/out" > "$state/out"
   sink="$run/out"
-  local -a command=(bash -e "$work/step.sh")
+  local -a command=(bash -e "$step")
   [ -z "$worker" ] || command=("$work/bin/Runner.Worker" -c '"$@"; exit $?' worker "${command[@]}")
   if [ -n "$capture" ]; then
     command=(python3 "$work/capture.py" "$run/messages" "$run/out" -- "${command[@]}")
@@ -302,6 +326,13 @@ text = json.dumps(prior, sort_keys=True, separators=(",", ":"), ensure_ascii=Fal
 print(hashlib.sha256(text.encode()).hexdigest())'
 }
 close_digest() { lines | jq -r 'select(.kind == "job_close") | .summary.observation_digest'; }
+# header_times: true when each response's time is less than 1 s after its start, which a held body
+# of 2 s tells from its body's end; false otherwise, or with no response.
+header_times() {
+  lines | jq -s 'def us: (.[0:19] + "Z" | fromdateiso8601) * 1000000 + (.[20:26] | tonumber);
+    ([.[] | select(.kind == "request_start") | {key: .request_seq, value: (.request_started_at | us)}] | from_entries) as $s
+    | [.[] | select(.kind == "response") | (.response_at | us) - $s[.request_seq]] | length > 0 and all(. >= 0 and . < 1000000)'
+}
 
 echo "case: two list pages and two archive reads print four starts and four responses numbered 1 to 4 and a close of 4"
 github 130 - envoy-image-oci-amd64 envoy-image-oci-arm64
@@ -319,16 +350,20 @@ check "each response holds its request's client, route and status, and the five 
 check "each line is written before the next call: request n reaches the stand-in after n starts and n-1 responses" \
   "$(is "$(awk '$2 == "list" || $2 == "zip" { print $5, $6 }' "$state/log" | tr '\n' ' ')" \
     'starts=1 responses=0 starts=2 responses=1 starts=3 responses=2 starts=4 responses=3 ')"
-check "every observation carries each contract v4 column but written_at, and no other" \
+check "every observation carries each contract v8 field but written_at, and no other" \
   "$(is "$(lines | jq -c 'keys' | sort -u)" "$(tr ' ' '\n' <<<"$COLUMNS" | jq -R . | jq -sc 'sort')")"
 check "its INT64 columns are decimal strings and its timestamps UTC with six fractional digits" \
   "$(is "$(lines | jq --arg int "$INT64" '([.[($int | split("\n") | join(" ") | split(" "))[]]] | all(. == null or (type == "string" and test("^-?[0-9]+$"))))
     and ([.run_attempt_started_at, .job_started_at, .request_started_at, .response_at] | all(. == null or test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$")))' | sort -u)" true)"
-check "the job's context: its key, workflow, matrix and runner, and the job's start read off the stand-in Runner.Worker" \
-  "$(is "$(lines | jq -c '[.job_key, .workflow_path, .workflow_revision, .repository, .repository_id, .run_id, .run_attempt, .event_name, .runner_name, .matrix, (.job_started_at != null)]' | sort -u)" \
-    '[".github/workflows/image-candidate.yaml:listener",".github/workflows/image-candidate.yaml","3d3c42e5aac5ba805825da76410c181273ba90b1","o/r","42","99","1","workflow_run","GitHub Actions 1",{"artifact":"envoy-image-oci","image":"envoy","legs":2},true]')"
-check "each request's offsets from that start are set and never go back" \
-  "$(lines | jq -s '[.[] | select(.kind == "response") | (.request_offset_ns | tonumber), (.response_offset_ns | tonumber)] | . == sort and length == 8')"
+check "the job's context: its key, workflow, matrix and runner, and no job start, under a Runner.Worker too" \
+  "$(is "$(lines | jq -c '[.job_key, .workflow_path, .workflow_revision, .repository, .repository_id, .run_id, .run_attempt, .event_name, .runner_name, .matrix, .job_started_at]' | sort -u)" \
+    '[".github/workflows/image-candidate.yaml:listener",".github/workflows/image-candidate.yaml","3d3c42e5aac5ba805825da76410c181273ba90b1","o/r","42","99","1","workflow_run","GitHub Actions 1",{"artifact":"envoy-image-oci","image":"envoy","legs":2},null]')"
+check "the job has no clock anchor: its job_open holds no summary and every offset is null" \
+  "$(lines | jq -s '([.[] | select(.kind == "job_open") | .summary] == [null]) and ([.[] | .request_offset_ns, .response_offset_ns] | all(. == null))')"
+check "each response's time is its headers', at or after its start" \
+  "$(lines | jq -s 'def us: (.[0:19] + "Z" | fromdateiso8601) * 1000000 + (.[20:26] | tonumber);
+    ([.[] | select(.kind == "request_start") | {key: .request_seq, value: (.request_started_at | us)}] | from_entries) as $s
+    | [.[] | select(.kind == "response") | (.response_at | us) >= $s[.request_seq]] | length == 4 and all')"
 check "each request is the repository's budget, a GET that creates nothing, charged as unknown with its REST bound" \
   "$(is "$(lines | jq -c 'select(.kind == "response") | [.budget_owner_kind, .budget_owner_id, .method, .api_host, .content_creation, .charge_class, .charge_upper_bound, .step_key]' | sort -u)" \
     '["actions_repository","42","GET","api.github.localhost",false,"unknown","1","archives"]')"
@@ -400,7 +435,7 @@ check "unzips nothing" "$(is "$(test -e "$run/temp/oci" && echo there || echo ab
 echo "case: a line of 4,095 bytes, newline included, is one write; one of 4,096 is a collection_error the close lists"
 # The first list response's length, with a resource header of 4 bytes, sets the padding of that
 # header (the stand-in sends it on list answers alone) that makes the line 4,095 bytes, and then
-# one byte more. A run with no Runner.Worker has no offsets, so every run's lines are as long.
+# one byte more. Its lines hold no offsets and fixed-width times, so every run's lines are as long.
 github 3 - envoy-image-oci-amd64
 run_step --no-worker
 first=$(grep -m1 '"kind":"response"' "$run/out")
@@ -428,6 +463,23 @@ check "the close counts both responses and lists the unprinted one" \
   "$(is "$(close_summary)" "{\"expected_request_count\":\"2\",\"last_request_seq\":\"2\",\"response_count\":\"2\",\"unacknowledged_ids\":[\"$id/1/response\"]}")"
 check "the close's digest covers the printed lines alone" "$(is "$(close_digest)" "$(rfc8785_digest)")"
 check "every write of the step is below 4,096 bytes" "$(is "$(jq -s 'map(.bytes) | max < 4096' "$run/messages")" true)"
+
+echo "case: answers whose bodies come 2 s after their headers: each response's time is its headers', its line follows its body"
+github 3 - envoy-image-oci-amd64
+echo 2 > "$state/hold-body"
+run_step
+check "exits 0" "$(is "$status" 0)"
+check "the stand-in held two API answers: the list page through gh and the archive's 302 through curl" \
+  "$(is "$(api_log | tr '\n' ' ')" 'list auth=token zip auth=bearer ')"
+check "each response_at is less than 1 s after its request_started_at: the time its headers came, for both clients" "$(header_times)"
+check "no response line is printed before its body has ended" \
+  "$(is "$(tr '\n' ' ' < "$state/held")" 'list responses_before_body=0 zip responses_before_body=1 ')"
+check "the close counts both requests" "$(is "$(close_summary)" "$(expected_close 2)")"
+github 3 - envoy-image-oci-amd64
+echo 2 > "$state/hold-body"
+run_step --late
+check "the late-sampling variant still exits 0" "$(is "$status" 0)"
+check "and fails the header-time check: its response times fall after the held bodies" "$(is "$(header_times)" false)"
 
 echo "case: the step's digest of each in-range vector of testdata/canonical is the vector's"
 in_range=0

@@ -189,7 +189,6 @@ func TestEachPageReadReadsIsARequest(t *testing.T) {
 		"GITHUB_WORKFLOW_REF": "example/project/.github/workflows/test.yaml@main",
 		"GITHUB_EVENT_NAME":   "pull_request", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
 		"GITHUB_JOB": "test", "INPUT_JOB-WORKFLOW": ".github/workflows/test.yaml", "INPUT_MATRIX": "{}",
-		"INPUT_PROVIDER": "", "INPUT_SERVICE-ACCOUNT": "", "INPUT_TABLE": "",
 		"INPUT_GITHUB-TOKEN": "secret", "GH_TOKEN": "", "GITHUB_TOKEN": "", "NODE_OPTIONS": "",
 	} {
 		t.Setenv(key, value)
@@ -198,7 +197,7 @@ func TestEachPageReadReadsIsARequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("node", "-e", `require(process.argv[1]).openJob({startUploader:false})`, filename)
+	cmd := exec.Command("node", "-e", `require(process.argv[1]).openJob()`, filename)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("open recorder: %v: %s", err, output)
 	}

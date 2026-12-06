@@ -5,6 +5,12 @@
 // ends an observer that waits (for the job's recorder lock, say), so the request is bounded as
 // it is without the recorder. If cancellation prevents a terminal observation, the start stays
 // unanswered for the job's close to count.
+//
+// The transport reads CLOCK_MONOTONIC itself, the clock Node's process.hrtime.bigint() reads,
+// just before each API request and again when the inner transport returns the answer's headers,
+// and hands each reading to the recorder (start --mono-ns, response --mono-ns), which maps it
+// through the job's one clock anchor; it takes no anchor sample of its own. Its wall readings at
+// the same two moments serve only a job with no anchor, whose offsets stay null.
 package apirecord
 
 import (
@@ -18,6 +24,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 type transport struct{ base http.RoundTripper }
@@ -27,6 +35,7 @@ type startDescriptor struct {
 	URL           string `json:"url"`
 	Client        string `json:"client"`
 	Authorization string `json:"authorization"`
+	StartedAt     string `json:"started_at"`
 }
 
 type rateHeaders struct {
@@ -40,7 +49,7 @@ type rateHeaders struct {
 type responseDescriptor struct {
 	Status     int         `json:"status"`
 	Headers    rateHeaders `json:"headers"`
-	ResponseAt string      `json:"responseAt"`
+	ResponseAt string      `json:"response_at"`
 }
 
 // New wraps base, or http.DefaultTransport when base is nil. Before the recorder is ready,
@@ -50,6 +59,29 @@ func New(base http.RoundTripper) http.RoundTripper {
 		base = http.DefaultTransport
 	}
 	return &transport{base: base}
+}
+
+// event is one reading of an event: CLOCK_MONOTONIC in integer nanoseconds, and the wall time.
+type event struct {
+	mono string
+	wall string
+}
+
+func now() event {
+	var ts unix.Timespec
+	mono := ""
+	if unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts) == nil {
+		mono = strconv.FormatInt(ts.Nano(), 10)
+	}
+	return event{mono: mono, wall: time.Now().UTC().Format(time.RFC3339Nano)}
+}
+
+// args is the recorder command with the event's monotonic reading, where the clock answered.
+func (e event) args(command ...string) []string {
+	if e.mono == "" {
+		return command
+	}
+	return append(command, "--mono-ns", e.mono)
 }
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -66,10 +98,11 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return t.base.RoundTrip(req)
 	}
 	ctx := req.Context()
+	started := now()
 	seq := observe(ctx, dir, startDescriptor{
 		Method: req.Method, URL: req.URL.String(), Client: "go",
-		Authorization: req.Header.Get("Authorization"),
-	}, "start")
+		Authorization: req.Header.Get("Authorization"), StartedAt: started.wall,
+	}, started.args("start")...)
 	_, parseErr := strconv.ParseUint(seq, 10, 64)
 	// A failed observation never changes whether the real request is sent.
 	resp, err := t.base.RoundTrip(req)
@@ -78,16 +111,18 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	if err != nil || resp == nil {
 		observe(ctx, dir, nil, "error", "--seq", seq)
-	} else {
-		observe(ctx, dir, responseDescriptor{
-			Status: resp.StatusCode, ResponseAt: time.Now().UTC().Format(time.RFC3339Nano),
-			Headers: rateHeaders{
-				Resource: resp.Header.Get("X-RateLimit-Resource"), Limit: resp.Header.Get("X-RateLimit-Limit"),
-				Remaining: resp.Header.Get("X-RateLimit-Remaining"), Used: resp.Header.Get("X-RateLimit-Used"),
-				Reset: resp.Header.Get("X-RateLimit-Reset"),
-			},
-		}, "response", "--seq", seq)
+		return resp, err
 	}
+	// The base transport returns once the answer's headers have come: this is their arrival.
+	arrived := now()
+	observe(ctx, dir, responseDescriptor{
+		Status: resp.StatusCode, ResponseAt: arrived.wall,
+		Headers: rateHeaders{
+			Resource: resp.Header.Get("X-RateLimit-Resource"), Limit: resp.Header.Get("X-RateLimit-Limit"),
+			Remaining: resp.Header.Get("X-RateLimit-Remaining"), Used: resp.Header.Get("X-RateLimit-Used"),
+			Reset: resp.Header.Get("X-RateLimit-Reset"),
+		},
+	}, arrived.args("response", "--seq", seq)...)
 	return resp, err
 }
 

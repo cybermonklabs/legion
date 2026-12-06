@@ -19,12 +19,16 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const token = "go-recorder-fixture-token"
 const sentinel = "go-recorder-body-must-not-be-kept"
 
-func recorder(t *testing.T) string {
+// openRecorder opens a job's recorder in a temporary RUNNER_TEMP with the node expression open,
+// which names recorder.cjs as process.argv[1].
+func openRecorder(t *testing.T, open string) string {
 	t.Helper()
 	temp := t.TempDir()
 	for key, value := range map[string]string{
@@ -33,7 +37,6 @@ func recorder(t *testing.T) string {
 		"GITHUB_WORKFLOW_REF": "example/project/.github/workflows/test.yaml@main",
 		"GITHUB_EVENT_NAME":   "pull_request", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
 		"GITHUB_JOB": "test", "INPUT_JOB-WORKFLOW": ".github/workflows/test.yaml", "INPUT_MATRIX": "{}",
-		"INPUT_PROVIDER": "", "INPUT_SERVICE-ACCOUNT": "", "INPUT_TABLE": "",
 		"INPUT_GITHUB-TOKEN": token, "GH_TOKEN": "", "GITHUB_TOKEN": "", "NODE_OPTIONS": "",
 	} {
 		t.Setenv(key, value)
@@ -42,11 +45,32 @@ func recorder(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("node", "-e", `require(process.argv[1]).openJob({startUploader:false})`, filename)
+	cmd := exec.Command("node", "-e", open, filename)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("open recorder: %v: %s", err, output)
 	}
 	return filepath.Join(temp, "api-record")
+}
+
+// recorder opens a job with no Runner.Worker origin, as a container job has: no anchor.
+func recorder(t *testing.T) string {
+	return openRecorder(t, `require(process.argv[1]).openJob()`)
+}
+
+// anchoredRecorder opens a job whose offset zero O is 5 s before its open on CLOCK_MONOTONIC, as
+// a Runner.Worker's start is, so its job_open holds the job's clock_anchor.
+func anchoredRecorder(t *testing.T) string {
+	return openRecorder(t, `require(process.argv[1]).openJob({runner:{worker_start_ns:String(process.hrtime.bigint()-5000000000n),stepPid:null}})`)
+}
+
+// monotonic reads CLOCK_MONOTONIC as the transport reads it. It is safe in a handler goroutine.
+func monotonic(t *testing.T) int64 {
+	t.Helper()
+	var ts unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
+		t.Error(err)
+	}
+	return ts.Nano()
 }
 
 func observations(t *testing.T, dir, kind string) []map[string]any {
@@ -186,6 +210,196 @@ func TestTransportFailuresKeepTheirStartAndAnErrorResponse(t *testing.T) {
 	}
 }
 
+// lockProbe loads, in every node process the test starts, a probe that writes the process's pid to
+// the returned FIFO at its first refused exclusive create of lock: the recorder's first EEXIST, so
+// the observer is known to wait for the held lock, not merely to have started.
+func lockProbe(t *testing.T, dir, lock string) string {
+	t.Helper()
+	fifo := filepath.Join(dir, "observer-blocked")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lockJSON, _ := json.Marshal(lock)
+	fifoJSON, _ := json.Marshal(fifo)
+	probe := filepath.Join(dir, "lock-probe.cjs")
+	script := fmt.Sprintf(`const fs = require('node:fs');
+const open = fs.openSync;
+let announced = false;
+fs.openSync = function(file, flags, ...args) {
+  try { return open.call(this, file, flags, ...args); }
+  catch (err) {
+    if (!announced && file === %s && flags === 'wx' && err.code === 'EEXIST') {
+      announced = true;
+      fs.writeFileSync(%s, String(process.pid));
+    }
+    throw err;
+  }
+};
+`, lockJSON, fifoJSON)
+	if err := os.WriteFile(probe, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NODE_OPTIONS", "--require="+strconv.Quote(probe))
+	return fifo
+}
+
+// floorMicros formats epoch nanoseconds as the recorder's floor-to-microsecond UTC timestamp.
+func floorMicros(ns int64) string {
+	return time.Unix(0, ns-ns%1000).UTC().Format("2006-01-02T15:04:05.000000Z")
+}
+
+// heldObservation sends one API request whose start and response observers each find the job's
+// sequence lock held: the test holds it before the send, and the upstream takes it again before
+// it answers. Each lock is released only once its observer has hit it, so a time that an observer
+// read itself, rather than the transport's own reading, falls after that release.
+type heldObservation struct {
+	before, seen, header, releasedStart, releasedResponse int64
+	headerWall, releasedWall                               time.Time
+}
+
+type upstreamMarks struct {
+	seen, header int64
+	headerWall   time.Time
+}
+
+// awaitObserver returns once a recorder process announces on fifo that it waits for the lock.
+func awaitObserver(t *testing.T, fifo string) {
+	t.Helper()
+	read := make(chan error, 1)
+	go func() { _, err := os.ReadFile(fifo); read <- err }()
+	select {
+	case err := <-read:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		// Release the blocked reader before failing.
+		if f, err := os.OpenFile(fifo, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
+			_ = f.Close()
+		}
+		<-read
+		t.Fatal("no recorder observer waited for the held lock within 30 s")
+	}
+}
+
+func sendHeld(t *testing.T, dir string) heldObservation {
+	t.Helper()
+	lock := filepath.Join(dir, "sequence.lock")
+	held := []byte(fmt.Sprintf(`{"pid":%d,"token":"apirecord-test-holder"}`, os.Getpid()))
+	fifo := lockProbe(t, dir, lock)
+	marks := make(chan upstreamMarks, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		seen := monotonic(t)
+		if err := os.WriteFile(lock, held, 0o600); err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("X-RateLimit-Remaining", "14999")
+		headerWall, header := time.Now(), monotonic(t)
+		marks <- upstreamMarks{seen: seen, header: header, headerWall: headerWall}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	base := localTransport(t, server)
+	if err := os.WriteFile(lock, held, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodGet, "http://api.github.com/rate_limit", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var o heldObservation
+	done := make(chan error, 1)
+	o.before = monotonic(t)
+	go func() {
+		resp, err := New(base).RoundTrip(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		done <- err
+	}()
+	awaitObserver(t, fifo)
+	o.releasedStart = monotonic(t)
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	awaitObserver(t, fifo)
+	o.releasedWall, o.releasedResponse = time.Now(), monotonic(t)
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	m := <-marks
+	o.seen, o.header, o.headerWall = m.seen, m.header, m.headerWall
+	return o
+}
+
+func decimalField(t *testing.T, row map[string]any, key string) int64 {
+	t.Helper()
+	text, _ := row[key].(string)
+	value, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		t.Fatalf("%s = %v: %v", key, row[key], err)
+	}
+	return value
+}
+
+// With an anchor, the start and the response carry the transport's own CLOCK_MONOTONIC readings,
+// m = E - O, and each UTC field is floor_us(W + (O - M) + m) of the job_open's one anchor.
+func TestTheTransportsOwnClockReadingsAreMappedThroughTheJobsAnchor(t *testing.T) {
+	dir := anchoredRecorder(t)
+	o := sendHeld(t, dir)
+	open := observations(t, dir, "job_open")[0]
+	anchor, _ := open["summary"].(map[string]any)["clock_anchor"].(map[string]any)
+	origin, mono, utc := decimalField(t, anchor, "offset_origin_mono_ns"), decimalField(t, anchor, "mono_ns"), decimalField(t, anchor, "utc_ns")
+	if anchor["mono_clock"] != "CLOCK_MONOTONIC" || anchor["utc_resolution_ns"] != "1000000" || decimalField(t, anchor, "sample_gap_ns") < 0 || utc%1000000 != 0 {
+		t.Fatalf("clock_anchor = %v", anchor)
+	}
+	if open["job_started_at"] != floorMicros(utc+origin-mono) {
+		t.Fatalf("job_started_at = %v, want the anchor's UTC of the offset zero", open["job_started_at"])
+	}
+	start, answer := observations(t, dir, "request_start")[0], observations(t, dir, "response")[0]
+	started := origin + decimalField(t, start, "request_offset_ns")
+	if started < o.before || started >= o.releasedStart || started >= o.seen {
+		t.Fatalf("start E = %d, want the transport's own reading in [%d, %d) and before the send at %d", started, o.before, o.releasedStart, o.seen)
+	}
+	arrived := origin + decimalField(t, answer, "response_offset_ns")
+	if arrived < o.header || arrived >= o.releasedResponse {
+		t.Fatalf("response E = %d, want the transport's own header-arrival reading in [%d, %d)", arrived, o.header, o.releasedResponse)
+	}
+	for _, row := range []map[string]any{start, answer} {
+		for key, offset := range map[string]string{"request_started_at": "request_offset_ns", "response_at": "response_offset_ns"} {
+			if row["kind"] == "request_start" && key == "response_at" {
+				continue
+			}
+			if want := floorMicros(utc + (origin - mono) + decimalField(t, row, offset)); row[key] != want {
+				t.Fatalf("%s %s = %v, want %s from the anchor", row["kind"], key, row[key], want)
+			}
+		}
+	}
+}
+
+// With no anchor, offsets stay null and the response's time is the transport's own wall reading
+// at the headers' arrival, never one taken when the observer writes the row.
+func TestWithNoAnchorTheResponseTimeIsTheHeadersArrivalAndOffsetsStayNull(t *testing.T) {
+	dir := recorder(t)
+	o := sendHeld(t, dir)
+	open := observations(t, dir, "job_open")[0]
+	if open["summary"] != nil || open["job_started_at"] != nil {
+		t.Fatalf("job_open = %v, want no anchor and no job start", open)
+	}
+	start, answer := observations(t, dir, "request_start")[0], observations(t, dir, "response")[0]
+	if start["request_offset_ns"] != nil || answer["response_offset_ns"] != nil {
+		t.Fatalf("offsets = %v, %v; want null with no anchor", start["request_offset_ns"], answer["response_offset_ns"])
+	}
+	at, _ := answer["response_at"].(string)
+	if at < floorMicros(o.headerWall.UnixNano()) || at > floorMicros(o.releasedWall.UnixNano()) {
+		t.Fatalf("response_at = %q, want the headers' arrival between %s and the observer's release at %s",
+			at, floorMicros(o.headerWall.UnixNano()), floorMicros(o.releasedWall.UnixNano()))
+	}
+}
+
 // recorderLockWait is how long recorder.cjs's withLock waits for a held sequence lock before it
 // gives up: an observer that waits for the lock cannot end on its own sooner than this.
 const recorderLockWait = 11 * time.Second
@@ -226,31 +440,7 @@ func TestACancelledRequestReturnsWithoutWaitingForTheRecorderLock(t *testing.T) 
 			t.Cleanup(server.Close)
 			base := localTransport(t, server)
 
-			fifo := filepath.Join(dir, "observer-blocked")
-			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			lockJSON, _ := json.Marshal(lock)
-			fifoJSON, _ := json.Marshal(fifo)
-			probe := filepath.Join(dir, "lock-probe.cjs")
-			script := fmt.Sprintf(`const fs = require('node:fs');
-const open = fs.openSync;
-let announced = false;
-fs.openSync = function(file, flags, ...args) {
-  try { return open.call(this, file, flags, ...args); }
-  catch (err) {
-    if (!announced && file === %s && flags === 'wx' && err.code === 'EEXIST') {
-      announced = true;
-      fs.writeFileSync(%s, String(process.pid));
-    }
-    throw err;
-  }
-};
-`, lockJSON, fifoJSON)
-			if err := os.WriteFile(probe, []byte(script), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("NODE_OPTIONS", "--require="+strconv.Quote(probe))
+			fifo := lockProbe(t, dir, lock)
 			ctx, cancel := context.WithCancel(context.Background())
 			req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://api.github.com/repos/acme/repo/releases", nil)
 			if err != nil {

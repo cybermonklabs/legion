@@ -23,6 +23,7 @@ const { once } = require('node:events');
 const { setTimeout: sleep } = require('node:timers/promises');
 const local = require('node:module').createRequire(__filename);
 const api = local('../recorder.cjs');
+const { drainedChannel } = local('./channel.cjs');
 const root = path.resolve(__dirname, '..');
 const preload = path.join(root, 'preload.cjs');
 
@@ -46,16 +47,19 @@ before(() => {
 });
 after(() => { if (tls.dir) fs.rmSync(tls.dir, { recursive: true, force: true }); });
 
-// A job opened as the action's main part opens it, in log mode, with TOKEN as its credential.
-function rig(t, extra = {}) {
+// A job opened as the action's main part opens it, with TOKEN as its credential and a drained
+// channel unless extra names another. runner, where given, is the runner context openJob takes in
+// place of /proc: an origin O gives the job an anchor.
+function rig(t, extra = {}, runner = undefined) {
   const temp = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'api-record-preload-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-  const env = { ...process.env, API_RECORD_TEST: '1', API_RECORD_TEST_CHANNEL_PID: '', RUNNER_TEMP: temp,
+  const channel = 'API_RECORD_TEST_CHANNEL_PID' in extra ? {} : { API_RECORD_TEST_CHANNEL_PID: drainedChannel(t) };
+  const env = { ...process.env, API_RECORD_TEST: '1', RUNNER_TEMP: temp, ...channel,
     GITHUB_REPOSITORY: 'example/project', GITHUB_REPOSITORY_ID: '42', GITHUB_WORKFLOW_REF: 'example/project/.github/workflows/caller.yaml@refs/heads/main',
     GITHUB_WORKFLOW_SHA: '0123456789abcdef', GITHUB_EVENT_NAME: 'pull_request', GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '1', GITHUB_JOB: 'build',
     RUNNER_NAME: 'test-runner', GITHUB_ACTION: 'sending-step', INPUT_MATRIX: 'null', 'INPUT_JOB-WORKFLOW': '.github/workflows/caller.yaml',
-    'INPUT_GITHUB-TOKEN': TOKEN, INPUT_PROVIDER: '', 'INPUT_SERVICE-ACCOUNT': '', INPUT_TABLE: '', ACTIONS_ID_TOKEN_REQUEST_URL: '', ...extra };
-  const recorder = api.openJob({ env, sourceDir: root, startUploader: false });
+    'INPUT_GITHUB-TOKEN': TOKEN, ...extra };
+  const recorder = api.openJob({ env, sourceDir: root, runner });
   return { temp, env, recorder, dir: path.join(temp, 'api-record') };
 }
 
@@ -411,6 +415,55 @@ test('an answer the client never reads to its end gets its response row when the
   const rows = requests(x);
   assert.deepEqual(rows.map(row => [row.kind, row.request_seq]), [['request_start', '1'], ['request_start', '2'], ['response', '1'], ['response', '2']]);
   for (const row of rows.filter(row => row.kind === 'response')) assertAnswered(row, '200');
+});
+
+// floor_us(W + (O - M) + m) of a clock_anchor, computed here apart from the recorder.
+function anchoredUtc(anchor, m) {
+  const ns = BigInt(anchor.utc_ns) + BigInt(anchor.offset_origin_mono_ns) - BigInt(anchor.mono_ns) + BigInt(m);
+  const micros = ns / 1000n - (ns % 1000n < 0n ? 1n : 0n);
+  return `${new Date(Number(micros / 1000n)).toISOString().slice(0, 19)}.${String(micros % 1000000n).padStart(6, '0')}Z`;
+}
+// The stand-in sends each answer's headers at once and holds its body 1.5 s. A response row is
+// written at the body's end, but its time is the preload's own reading of the headers' arrival: a
+// recorder that read its clock when it wrote the row would fall after the stand-in's body end.
+test("a response's time is its headers' arrival, not its body's end, with and without an anchor", { timeout: 30000 }, async t => {
+  for (const anchored of [true, false]) {
+    const x = rig(t, {}, anchored ? { worker_start_ns: String(process.hrtime.bigint() - 5000000000n), stepPid: null } : undefined);
+    const marks = [];
+    const port = await standIn(t, (req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json', ...RATE });
+        res.flushHeaders();
+        const mark = { headers: process.hrtime.bigint(), headersWall: Date.now() };
+        marks.push(mark);
+        setTimeout(() => { mark.end = process.hrtime.bigint(); mark.endWall = Date.now(); res.end('{}'); }, 1500);
+      });
+    });
+    const run = await child(x, port, async (base, token) => {
+      const fetched = await fetch(`${base}/rate_limit`, { headers: { authorization: `Bearer ${token}` } }); await fetched.text();
+      const got = await new Promise((resolve, reject) => require('node:https').get(`${base}/rate_limit`, { headers: { authorization: `token ${token}` } }, res => {
+        res.resume(); res.on('end', () => resolve(res.statusCode));
+      }).on('error', reject));
+      process.stdout.write(`${fetched.status} ${got}\n`);
+    });
+    assert.equal(run.code, 0, run.stderr); assert.equal(run.stdout, '200 200\n');
+    const answers = requests(x).filter(row => row.kind === 'response');
+    assert.deepEqual(answers.map(row => row.request_seq), ['1', '2']);
+    const anchor = x.recorder.rows()[0].summary?.clock_anchor;
+    answers.forEach((row, i) => {
+      assertAnswered(row, '200');
+      if (anchored) {
+        const arrived = BigInt(anchor.offset_origin_mono_ns) + BigInt(row.response_offset_ns);
+        assert.ok(arrived >= marks[i].headers && arrived < marks[i].end, `response ${i + 1}'s E is not its headers' arrival`);
+        assert.equal(row.response_at, anchoredUtc(anchor, row.response_offset_ns));
+      } else {
+        assert.equal(anchor, undefined); assert.equal(row.response_offset_ns, null); assert.equal(row.request_offset_ns, null);
+        const at = Date.parse(row.response_at);
+        assert.ok(at >= marks[i].headersWall && at < marks[i].endWall, `response ${i + 1}'s response_at is not its headers' arrival`);
+      }
+    });
+  }
 });
 
 test('where ready is absent the preload records nothing and the client runs as without it', { timeout: 30000 }, async t => {

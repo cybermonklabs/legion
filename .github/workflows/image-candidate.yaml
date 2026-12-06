@@ -71,14 +71,10 @@ jobs:
             exit 0
           fi
           exec 3>&1
-          now() { date -u +%Y-%m-%dT%H:%M:%S.%6NZ; }
-          offset() {
-            if [ -n "$born" ] && read -r up _ < /proc/uptime; then
-              echo "\"$((10#${up/./} * 10000000 - born))\""
-            else
-              echo null
-            fi
-          }
+          # Integer epoch microseconds of bash's own clock, and their UTC timestamp. The job has no
+          # anchor, so every offset and its job start stay null.
+          us() { echo "${EPOCHREALTIME//[^0-9]/}"; }
+          utc() { printf '%s.%06dZ' "$(date -u -d "@$(($1 / 1000000))" +%Y-%m-%dT%H:%M:%S)" "$(($1 % 1000000))"; }
           # One observation: the job's context with the columns of the jq object given first.
           obs() { local columns=$1; shift; emit "$(jq -cnS --argjson c "$ctx" "$@" "\$c + $columns")"; }
           # A line of fewer than 4,096 bytes is written whole by one printf; a longer one is not
@@ -102,30 +98,49 @@ jobs:
           # call <gh|curl> <route> <path>: one GitHub request a try, tried again after no answer or
           # a 5xx, three tries at most.
           call() {
-            local try start
+            local try start first before
             for try in 1 2 3; do
               seq=$((seq + 1))
               start=$(jq -cnS --argjson c "$ctx" --arg n "$seq" --arg l "$1" --arg r "$2" --arg h "$host" \
-                --arg t "$(now)" --argjson o "$(offset)" '$c + {kind: "request_start",
+                --arg t "$(utc "$(us)")" '$c + {kind: "request_start",
                   observation_id: "\($c.job_instance_id)/\($n)/start", step_key: env.GITHUB_ACTION,
                   client: $l, request_seq: $n, method: "GET", api_host: $h, route: $r,
-                  request_started_at: $t, request_offset_ns: $o, budget_owner_kind: "actions_repository",
+                  request_started_at: $t, budget_owner_kind: "actions_repository",
                   budget_owner_id: $c.repository_id, content_creation: false}')
               emit "$start"
               : > "$dir/head"
+              : > "$dir/at"
               if [ "$1" = gh ]; then
-                gh api -i "$3" > "$dir/answer" 2> "$dir/error" || true
-                sed '/^\r\?$/q' "$dir/answer" > "$dir/head"
+                # gh writes the status line and headers before it copies the body: the time the blank
+                # line ending them is read is the header block's arrival. The body goes on into the file.
+                { gh api -i "$3" 2> "$dir/error" || true; } | {
+                  while IFS= read -r line; do
+                    printf '%s\n' "$line" >> "$dir/head"
+                    if [ -z "${line%$'\r'}" ]; then
+                      us > "$dir/at"
+                      break
+                    fi
+                  done
+                  cat
+                } > "$dir/answer"
               else
-                curl -sS -D "$dir/head" -o /dev/null --max-redirs 0 -H @"$dir/auth" "$GITHUB_API_URL/$3" 2> "$dir/error" || true
+                # curl's time from its own start to the first byte of the answer, which begins its
+                # header block, after the wall time read just before curl starts.
+                before=$(us)
+                first=$(curl -sS -D "$dir/head" -o /dev/null --max-redirs 0 -w '%{time_starttransfer}' \
+                  -H @"$dir/auth" "$GITHUB_API_URL/$3" 2> "$dir/error") || true
+                if [[ $first =~ ^([0-9]+)[.,]([0-9]{1,6}) ]]; then
+                  first=${BASH_REMATCH[2]}000000
+                  echo "$((before + 10#${BASH_REMATCH[1]} * 1000000 + 10#${first:0:6}))" > "$dir/at"
+                fi
               fi
               status=$(sed -n '1s/^HTTP\/[^ ]* \([0-9]\{3\}\).*/\1/p' "$dir/head")
-              emit "$(jq -cnSR --argjson s "$start" --arg st "$status" --arg t "$(now)" --argjson o "$(offset)" '
+              # The line is written once the answer's body has ended, with the time of its headers.
+              emit "$(jq -cnSR --argjson s "$start" --arg st "$status" --arg t "$(if [ -s "$dir/at" ]; then utc "$(<"$dir/at")"; fi)" '
                 ([inputs | capture("^(?<k>[^:]+): *(?<v>.*?)\r?$") | {(.k | ascii_downcase): .v}] | add) as $h
                 | ($st != "") as $a
                 | $s + {kind: "response", observation_id: ($s.observation_id | sub("start$"; "response")),
-                  status: (if $a then $st else null end), response_at: (if $a then $t else null end),
-                  response_offset_ns: (if $a then $o else null end),
+                  status: (if $a then $st else null end), response_at: (if $a and $t != "" then $t else null end),
                   rate_resource: $h["x-ratelimit-resource"], rate_limit: $h["x-ratelimit-limit"],
                   rate_remaining: $h["x-ratelimit-remaining"], rate_used: $h["x-ratelimit-used"],
                   rate_reset: $h["x-ratelimit-reset"], charge_class: "unknown",
@@ -152,24 +167,10 @@ jobs:
           (umask 077 && printf 'Authorization: Bearer %s\n' "$GH_TOKEN" > "$dir/auth")
           : > "$dir/printed"
           : > "$dir/refused"
-          seq=0 responses=0 errors=0 status='' born='' started=null host=${GITHUB_API_URL#*://}
+          seq=0 responses=0 errors=0 status='' host=${GITHUB_API_URL#*://}
           host=${host%%/*}
-          # The job's start: the nearest Runner.Worker's, read off /proc as gh-read.sh reads it.
-          pid=$$
-          while [ "$pid" -gt 1 ] && read -r stat 2> /dev/null < "/proc/$pid/stat"; do
-            read -ra fields <<< "${stat##*) }"
-            comm=${stat#*\(}
-            if [ "${comm%)*}" = Runner.Worker ]; then
-              ticks=$(getconf CLK_TCK)
-              born=$((fields[19] * 1000000000 / ticks))
-              boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
-              started="\"$(date -u -d "@$((boot + fields[19] / ticks))" +%Y-%m-%dT%H:%M:%S).$(printf %06d $((fields[19] % ticks * 1000000 / ticks)))Z\""
-              break
-            fi
-            pid=${fields[1]}
-          done
           read -r uuid < /proc/sys/kernel/random/uuid
-          ctx=$(jq -cnS --arg i "$uuid" --argjson s "$started" --argjson m "$MATRIX" '
+          ctx=$(jq -cnS --arg i "$uuid" --argjson m "$MATRIX" '
             ([("step_key client request_seq method api_host route request_started_at request_offset_ns
               response_at response_offset_ns status budget_owner_kind budget_owner_id rate_resource rate_limit
               rate_remaining rate_used rate_reset graphql_cost charge_class charged_units charge_upper_bound
@@ -180,7 +181,7 @@ jobs:
               workflow_revision: env.GITHUB_WORKFLOW_SHA, event_name: env.GITHUB_EVENT_NAME,
               run_id: env.GITHUB_RUN_ID, run_attempt: env.GITHUB_RUN_ATTEMPT, run_attempt_started_at: null,
               job_key: ".github/workflows/image-candidate.yaml:\(env.GITHUB_JOB)", job_name: null,
-              matrix: ($m // {}), runner_name: env.RUNNER_NAME, job_started_at: $s}')
+              matrix: ($m // {}), runner_name: env.RUNNER_NAME, job_started_at: null}')
           obs '{kind: "job_open", observation_id: "\($c.job_instance_id)/open"}'
           trap close EXIT
           page=0
@@ -191,7 +192,7 @@ jobs:
               echo "::error::page $page of the run's artifact list answered HTTP $status"
               exit 1
             fi
-            sed '1,/^\r\?$/d' "$dir/answer" > "$dir/page-$page.json"
+            cp "$dir/answer" "$dir/page-$page.json"
             if [ "$(jq '.artifacts | length' "$dir/page-$page.json")" -lt 100 ]; then
               break
             fi

@@ -4,7 +4,7 @@
 The census starts from `github.token`, `secrets.GITHUB_TOKEN` and the pinned actions whose inputs default to the job token, not from a search for an API hostname.
 Each entry under `callers` is one row after YAML merges expand its workflow and client templates.
 A row identifies the workflow file, job key and outer workflow step, including a caller inside a composite action.
-It also states the client, recorder route, events, budget owner, writer context, proof route and source evidence.
+It also states the client, recorder route, events, budget owner, proof route and source evidence.
 A row is an inventory entry, not evidence that the recorder has already measured that caller.
 
 ## What a record contains
@@ -17,9 +17,10 @@ The job's open and close observations let the reading check counts, missing resp
 The reading joins an independent Actions job inventory, so a missing job, close or final suffix is incomplete coverage, not zero requests.
 
 Records hold the method, normalized route without query values, timestamps and offsets, HTTP status, budget ownership and the five `x-ratelimit-*` fields.
+A record line carries no `written_at`: the job log is the only transport, and GitHub's own log-line timestamp and prefix are transport metadata, never logical content.
 A missing header stays null.
 A GraphQL cost is recorded when available; a documented upper bound or an unknown charge remains separate from an observed cost.
-No token, request body, response body, arbitrary header or private writer setting belongs in a row or a log line.
+No token, request body, response body or arbitrary header belongs in a row or a log line.
 The recorder reads neither the run attempt's creation time nor the job's start time through GitHub.
 The reading can fill unknown times from its independent inventory and states that source.
 
@@ -27,37 +28,55 @@ Authenticated calls spend the repository's shared `actions_repository` budget, n
 The retained anonymous compare reads use `budget_owner_kind: unknown` with `budget_owner_label: anonymous` until shared egress ownership is independently established.
 They are not charged to the repository token.
 
-## Modes and the output channel
+## The job log, the only transport
 
-**Log mode is Stage A.**
-Every census row has `writer_context: log`.
-No job gains `id-token: write` or the `provider`, `service-account` and `table` settings for recording.
-Existing OIDC grants for attestations and Pages deployments are retained in the census's explicit baseline; they are not writer grants.
+The owner declined a table and every other store outside GitHub, so each job writes its records to its own job log, as they are made, and the reading reads them back from GitHub.
+The recorder action takes only `matrix`, `job-workflow` and `github-token`; it has no uploader, settings input, secret or identity grant, and no job gains `id-token: write` for it.
+Existing OIDC grants for attestations and Pages deployments are retained in the census's explicit baseline.
 The two cancel jobs keep their grants and permissions unchanged, as do the credentialed release jobs and the isolated listener.
 
-In log mode each `api-record: <canonical JSON>` line is written as its record is made to the step's output pipe.
+Each `api-record: <canonical JSON>` line is written as its record is made to the step's output pipe.
 The recorder finds the step's top-level process, the child of the nearest `Runner.Worker`, by the parent walk of `.github/scripts/gh-read.sh#_gh_read_deadline`.
-It opens `/proc/<pid>/fd/1` and checks with `fstat` before every write that the descriptor is still a pipe.
+A container job's steps cannot see `Runner.Worker`: the runner starts each step's process from outside the container's PID namespace, so inside it that process's parent pid reads 0.
+Where no `Runner.Worker` is a parent, the walk takes that process as the step's top-level process, never PID 1, the container's own init.
+The walk reads only `/proc/<pid>/stat`, never an argv or an environment.
+The container route waits on its real-run probe, `.github/workflows/api-record-container-probe.yaml`; until that probe holds, a container job's records are not claimed to reach the log as they are made.
+The recorder opens `/proc/<pid>/fd/1` and checks with `fstat` before every write that the descriptor is still a pipe.
 A caller's command substitution, stderr file or `--stderr` option therefore does not capture the record line.
-A container job cannot see that runner process, and a descriptor that is no longer a pipe or a failed write leaves that record in the journal for the post part.
-The post part prints only the log-mode records the channel did not print, then the close.
+
+A record is acknowledged only when the channel took its whole line as the record was made; an append to the job's local journal acknowledges nothing, and the reading counts a record as stored only when it reads the line back.
+A channel write that fails or finds no pipe leaves its record unacknowledged.
+The job's first such failure writes one `collection_error` with reason `channel_write_failed` and the record's `observation_id`, and one `::warning::` line; later failures add no row, which bounds them.
+The post part prints each unacknowledged record before the close, as raw evidence for the reading, but that late print acknowledges nothing: the close lists every such id in `unacknowledged_ids` and its digest covers the acknowledged records alone, so the job reads incomplete.
+A close never excuses an earlier failed write.
+Printing a job's records only at its end is a normal route only where INFRA-8063 has approved that departure for the job.
+
 Each record line, including its newline, must be fewer than 4,096 bytes and is sent in one write; a short write fails.
 A longer record is never written to the pipe or printed: a small `collection_error` with reason `record_too_long`, the refused `observation_id` and its line's `bytes` takes its place.
-In log mode the close lists that refused id in `unacknowledged_ids`, so the job reads incomplete.
-The post part follows the same size and one-write rules; in log mode an oversized close is not written, a `close_too_long` error stands for it, and the job reads incomplete.
-The channel passed its real-run proof on 2026-12-06 (run 47649752299): a call inside `$(…)` with its stderr sent to a file, a force-cancel after a known response, and a forged record line printed from a response body.
-A force-cancel before the job writes its close leaves its coverage incomplete in either mode.
+The close lists that refused id in `unacknowledged_ids`, so the job reads incomplete.
+The post part follows the same size and one-write rules; an oversized close is not written, a `close_too_long` error stands for it, and the job reads incomplete.
+An earlier host-only channel probe passed on 2026-12-06 (run 47649752299): a call inside `$(…)` with its stderr sent to a file, a force-cancel after a known response, and a forged record line printed from a response body.
+That probe is not runtime proof of this producer or of the container route.
+A force-cancel before the job writes its close leaves its coverage incomplete.
 The isolated listener writes its own `api-inline:` observations as each call is made, with a contract close from its EXIT trap.
 
-**Table mode is Stage B.**
-It starts only after the observation table and its scoped writer identity have been deployed and the access decision permits the connection.
-An eligible job then receives `id-token: write` and the three recorder inputs from the `API_RECORD_PROVIDER`, `API_RECORD_SERVICE_ACCOUNT` and `API_RECORD_TABLE` secrets.
-No private setting value is checked into this public repository or read from a repository variable.
-The writer sends observations through `tabledata.insertAll` as they are made and acknowledges each row only after checking the service's per-row result.
-The post part prints a log copy in table mode.
-A row too long for one pipe write still goes to the table and is acknowledged as any row; only its log copy is left out, with its `record_too_long` or `close_too_long` error in the copy.
-Jobs whose rules forbid secrets or writer grants remain in log mode.
-Stage A does not implement or authorize the Stage B grants.
+## The shared clock
+
+Contract v8's `clock_anchor` maps the job's one monotonic clock to UTC.
+The job's open, `.github/actions/api-record/recorder.cjs#openJob`, which `release-push.sh api-record-open` runs too, samples it once: the monotonic sample M (`process.hrtime.bigint()`, `CLOCK_MONOTONIC`), then the UTC sample W (`Date.now()`, integer milliseconds times 1,000,000), then a closing monotonic sample.
+Its common zero O is the nearest `Runner.Worker`'s start on that clock, from its `/proc` start ticks, accurate to one USER_HZ tick of 10 ms.
+The anchor's seven fields go in the `job_open`'s `summary` and the job's shared `context.json`; every later process loads that one anchor and samples none of its own.
+`utc_resolution_ns` is `1000000`, Date.now's resolution; `sample_gap_ns` is the measured separation of M and the closing sample, not an accuracy or a tolerance, and no drift tolerance or UTC accuracy is claimed.
+For an event with monotonic reading E, the raw offset is m = E − O and the UTC field is floor-to-microsecond of W + (O − M) + m, in integer arithmetic, flooring a negative epoch toward the earlier microsecond.
+Offsets 123 ns and 987 ns apart in one microsecond keep their integer separation while sharing that stored microsecond.
+`job_started_at` is that UTC of the offset zero, and only where O is the `Runner.Worker` start.
+A request's E is read as its start is written, before its first byte leaves, or handed over by the client (the Go transport).
+A response's E is read when its headers arrive: the forwarder and the preload take their own `process.hrtime.bigint()` reading then, and the Go transport its own `CLOCK_MONOTONIC` reading, and the row written at the body's end carries it.
+No offset is made from a UTC time.
+An event with no direct monotonic reading keeps a null offset and its own UTC time.
+Where no `Runner.Worker` is a parent, in a container job among them, the job has no anchor, its offsets and `job_started_at` are null, and each event's UTC time is its own wall reading at the event, the headers' arrival for a response, never a reading taken when its row is written.
+A container channel that holds proves the channel only, not one shared clock for every writer of the job.
+The anchored mapping does not detect a later adjustment of the system's wall clock.
 
 ## Coverage categories
 
@@ -67,34 +86,33 @@ Stage A does not implement or authorize the Stage B grants.
   Checkout uses git at the current inputs, but its pinned source also has rare stale-merge telemetry on a pull-request synchronize event, before the recorder can run.
   A missing git or changed non-SHA checkout input can introduce other API paths and requires a census review.
 
-- **Log mode:** observations are available from the job log rather than the table.
-  A container job or a failed output-channel write relies on the post part and can lose its final records on force-cancel.
-  Missing records or a close remain incomplete in either mode.
+- **Unacknowledged:** a record the channel did not take as it was made: a failed or refused write, a container job before its channel probe holds, or a job force-cancelled before its close.
+  The post part prints such records as raw evidence, but the close lists them, so the job reads incomplete, never complete.
 
 - **Not a GitHub request:** `none` rows retain grants that reach only ghcr.io, setup actions that make no API call at the pinned inputs, artifact-runtime reads and the fault-proxy stand-in.
   Git transport, release assets on `github.com`, cache/results services and OIDC exchanges are not requests to the two recorded API hosts.
   A `gh --version` command sends no request.
 
-The named `temporary-log-channel-probe` exclusion applies only to `.github/workflows/api-record-proof.yaml` and its `.github/scripts/api-record-channel-*.cjs` and `.py` helpers.
-Those files are the throwaway log-channel probe, deleted before the implementation completes, and are not production census rows.
+The named `temporary-api-record-proofs` exclusion applies only to the two proof workflows, `.github/workflows/api-record-container-probe.yaml` and `.github/workflows/api-record-proof.yaml`, and to their `.github/scripts/api-record-proof*` helpers, composite action and Go caller.
+Those files are the temporary real-run proofs, deleted before the implementation completes, and are not production census rows.
 No other proof workflow or script is excluded by that name.
 Test files and test helpers are not production callers.
 The e2e reachability walk includes only the `hosted` entries in `.github/e2e-scripts.json`, not its `local` or `elsewhere` entries.
 
 ## Job classes and routes
 
-| Job class | Jobs | Recorder and mode |
+| Job class | Jobs | Recorder |
 | --- | --- | --- |
-| Own commit checked out at `.` first | Covered jobs not named below | The local recorder action immediately after that checkout; log now, eligible for table later |
+| Own commit checked out at `.` first | Covered jobs not named below | The local recorder action immediately after that checkout |
 | Checkout recovery | `.github/workflows/ci-job-dispatch-two-builds.yaml#dispatch-two-builds` and `.github/workflows/ci-job-dispatch-two-builds.yaml#dispatch-two-builds-same` | After their unchanged first checkout, cleanup and conditional retry; both checkouts are unobserved runner setup |
-| CI cancel | `.github/workflows/ci.yaml#cancel-started` and `.github/workflows/merge-group-removed.yaml#cancel-removed-group` | The same action; log, with the cancel grants unchanged under R4 |
-| Container | `.github/workflows/dispatch-browser.yaml#shard` and `.github/workflows/dispatch-browser.yaml#alone` | The same action; job start may be null and log lines may need the post part |
+| CI cancel | `.github/workflows/ci.yaml#cancel-started` and `.github/workflows/merge-group-removed.yaml#cancel-removed-group` | The same action, with the cancel grants unchanged under R4 |
+| Container | `.github/workflows/dispatch-browser.yaml#shard` and `.github/workflows/dispatch-browser.yaml#alone` | The same action; the channel's container route, its real-run probe pending; no anchor, null offsets and a null job start |
 | Pull-request head checked out first | `.github/workflows/browser-image.yaml#build` and `.github/workflows/worker-image.yaml#build` | After the own-commit `.github` checkout, with exactly its condition, before `ci-ok-report` |
 | `pull_request_target` | `.github/workflows/private-names.yaml#private-names` | The recorder from `./trusted/.github/actions/api-record`, never the candidate head's code |
 | No checkout at present, outside release credential rules | `.github/workflows/docs-pages.yaml#deploy`; `.github/workflows/browser-image.yaml#attest` and `.github/workflows/worker-image.yaml#attest` | A sparse own-commit checkout of the recorder, then the action |
-| Credentialed release | Release `publish` and `worker_image_release`; release-envoy-listener `release_publish`, `attest` and `merge_window_attest`; release-envoy-infra `publish` | `release-push.sh api-record-open` after checkout and `api-record-close` last; log |
+| Credentialed release | Release `publish` and `worker_image_release`; release-envoy-listener `release_publish`, `attest` and `merge_window_attest`; release-envoy-infra `publish` | `release-push.sh api-record-open` after checkout and `api-record-close` last |
 | Isolated image candidate | `.github/workflows/image-candidate.yaml#listener` | Inline calls and their own close; no checkout, recorder action or changed permission |
-| Release builds and listener image push/index | Jobs with only `none` rows today | No recorder until they send an API request; build restrictions still forbid writer grants |
+| Release builds and listener image push/index | Jobs with only `none` rows today | No recorder until they send an API request; build restrictions still forbid new grants |
 | Not GitHub | Proof SDK offline's fault-proxy curl | No request reaches GitHub and no recorder is needed for that stand-in |
 
 The action route supplies `matrix: ${{ toJSON(matrix) }}` and a literal `job-workflow` equal to the file defining the job.
@@ -180,7 +198,7 @@ The same test fails when the pre-send hook is removed and recording waits for `h
 Starts and responses share the request's sequence number; pages, retries and API redirect hops get separate numbers.
 Only the two API hosts are recorded; a blob-storage or other non-API host passes through unrecorded.
 Authorization is passed only to the recorder's in-memory credential hash.
-Response status, header-arrival time and the five rate headers come from the raw header list, not a formatted trace.
+Response status and the five rate headers come from the raw header list, not a formatted trace; the preload's own `process.hrtime.bigint()` reading of their arrival is the response's time.
 
 Responses are written at the answer's end so a GraphQL cost can be read in memory, with a 4 MiB limit and gzip support.
 The HTTP response capture does not add a `data` listener or resume the client's stream.
@@ -263,8 +281,10 @@ Each archive attempt reads the API's 302 with the token, then reads its Location
 The blob read keeps `--continue-at -`, the low-speed limits and digest verification; no blob byte enters the recorder.
 The two e2e compare callers use `gh_read_curl '' -- …` and remain anonymous.
 
-The native Go adapter invokes the saved Node and `recorder.cjs start` synchronously before each API send, with its descriptor and Authorization on stdin.
-After the real transport returns it invokes `response` with the status, header-arrival time and five rate fields, or `error` for a transport failure.
+The native Go adapter reads `CLOCK_MONOTONIC` itself with `golang.org/x/sys/unix.ClockGettime` (v0.50.0, the version `packages/daemon/go.mod` pins), the clock `process.hrtime.bigint()` reads, just before each API send and again when the real transport returns the answer's headers.
+It invokes the saved Node and `recorder.cjs start --mono-ns <E>` synchronously before each API send, with its descriptor and Authorization on stdin.
+After the real transport returns it invokes `response --seq <n> --mono-ns <E>` with the status and five rate fields, or `error` for a transport failure.
+Each descriptor also carries the adapter's wall time at that moment (`started_at`, `response_at`), which only a job with no anchor uses.
 It never reads a body, clones a request or response, changes headers or replaces the transport's error.
 Before ready, or for a non-API host, it starts no process.
 The existing module is `tools/go.mod`, the module `github.com/sjawhar/legion/tools`, with its own `tools/go.work`; quality is not a separate module.
@@ -310,8 +330,44 @@ The earlier custom-`api_url` route was rejected: it sent no credential and disab
 Its `-D` file counts answered attempts only; the journal also holds attempts that got no answer.
 `bash .github/scripts/dispatch-browser-fetch-binaries.test.sh` retains its original cases and adds recorder-enabled clean, resumed and 503-then-200 reads against the server's own API/blob trace.
 `node --test .github/actions/api-record/test/*.test.cjs` also drives the loopback command with real HTTP requests, two API paths and a separate unrecorded asset.
-Run `go -C tools test -count=1 -run '^(TestEachRequestThroughTheTransportIsRecorded|TestTransportFailuresKeepTheirStartAndAnErrorResponse|TestNonAPIHostsAndAnUnreadyRecorderPassThrough|TestACancelledRequestReturnsWithoutWaitingForTheRecorderLock)$' ./quality/internal/apirecord` and `go -C tools test -count=1 -run '^TestEachPageReadReadsIsARequest$' ./quality/internal/busy` for the native client and pagination.
+Run `go -C tools test -count=1 -run '^(TestEachRequestThroughTheTransportIsRecorded|TestTransportFailuresKeepTheirStartAndAnErrorResponse|TestNonAPIHostsAndAnUnreadyRecorderPassThrough|TestACancelledRequestReturnsWithoutWaitingForTheRecorderLock|TestTheTransportsOwnClockReadingsAreMappedThroughTheJobsAnchor|TestWithNoAnchorTheResponseTimeIsTheHeadersArrivalAndOffsetsStayNull)$' ./quality/internal/apirecord` and `go -C tools test -count=1 -run '^TestEachPageReadReadsIsARequest$' ./quality/internal/busy` for the native client, its clock readings and pagination.
 The test job's curl gate uses the existing harness pool; text-checks already runs the tools module and now also selects on its runtime recorder files.
+
+## Temporary real-run proofs
+
+`.github/workflows/api-record-proof.yaml` runs only when a push to `legion/INFRA-8193` changes that workflow.
+Its helpers, `.github/scripts/api-record-proof*`, the local proof composite and `tools/quality/cmd/apirecord-proof` use the production recorder.
+They retain the gh, pagination, GraphQL, curl, native Go, anonymous, synthetic-credential, safe event-form, JavaScript, composite, arm64, sparse Pages, mise and release-push cases.
+The concurrency case sends 200 calls beside an unfinished plain-output writer; the size case sends a near-PIPE_BUF record and refuses an oversized one.
+The body-forgery case prints a returned forged record under the job's own identity with its copied open summary cleared.
+The masked-value case masks an invented step-key value: the stored record lines must no longer match the close digest, and the reader must mark that job invalid or incomplete.
+The release-push job is the sole attestation proof job and keeps the scopes actions/attest needs; none serves a record writer.
+The host force-cancel job depends on every other job and runs last, with a known response and an unanswered request before it cancels only its own run.
+
+`.github/workflows/api-record-container-probe.yaml` is a separate push-only, own-path-only run on that branch, so its self-cancel cannot skip the host case.
+It uses dispatch-browser's existing public image and options.
+The image's declared tools include Node and curl, not gh; the probe uses the production `gh_read_curl` helper without installing a client.
+Its two jobs exercise command-substituted curl with redirected stderr, an echoed forged body line, and a known response followed by an own-run-only force-cancel.
+The process diagnostic prints only pid, ppid, comm and fd type.
+The parent reads the real logs with the final reader, reports a failed container case to INFRA-8063 and does not infer permission for end-of-job-only output.
+No live outcome of these new workflows is claimed here.
+
+After each run, `.github/scripts/api-record-proof-read.sh <absolute reader path> <reader options>` invokes that exact reader with `--api-logs --api-inventory all`.
+It prints the candidate's SHA-256 and leaves inventory, run-attempt archive reads, per-job fallback, identity, pacing, log validation and coverage verdicts to the reader.
+Its independent head-only traces are read from the trace step's own archive member, not from a combined job log that a previous caller could forge.
+A diagnostic reading is not a pass of `c-reading`.
+The existing PR workflows supply CodeQL and ordinary container observations; no duplicate security workflow is added.
+Production deployment, publication, the two cancel callers and the seven-day interval remain live acceptance surfaces.
+
+From the proof head, `.github/scripts/api-record-proof-clock.py --controls <raw log lines>` checks the exact integer mapping and null-clock jobs without deciding coverage.
+It prints all seven anchor fields, each step/client path using the anchor and every discrepancy; process ids are not record fields.
+Supply `--recorder-commit <commit> --reader <candidate.py> --reader-version <version>` to print those source identities beside the workflow revisions in the records.
+The proof's `clock-source` step supplies the runner's clocksource and `clock_getres(CLOCK_MONOTONIC)` evidence.
+The clock script must reject its three faulty copies: fresh event `Date.now()` values, conflicting process anchors and response offsets recomputed from UTC.
+Its `--self-test` checks exact readings and negative flooring locally, not runner clock accuracy.
+
+Both workflows and their named helpers are temporary and add no scheduled daily runs.
+Only a push changing the corresponding workflow starts a proof run; the parent starts them one at a time, records actual costs and outcomes, and removes these files before the cleaned implementation head.
 
 ## Research corrections retained in the census
 
@@ -332,7 +388,7 @@ The expanded census also includes each no-call checkout, setup-node, setup-bun, 
 Start with the token grant, action input default and actual pinned source, including a composite action's child steps and any inherited job token.
 Add a `callers` row with the defining workflow path, job key, stable step selector, client and recorder route.
 A selector uses a step id first, otherwise its unpinned uses value with an occurrence number, otherwise its name or first non-comment run line.
-Give the row its effective events, shared budget owner, `writer_context: log`, proof route and `file:line` evidence.
+Give the row its effective events, shared budget owner, proof route and `file:line` evidence.
 Use `proof_push` for the temporary proof workflow of the proof-runs task, `pull_request` for the change's own runs, or `after_merge: <reason>` when only the production route can prove it.
 A `none` row needs evidence for why its current pin and inputs make no API call; a changed pin, input or runner tool cache requires checking that claim again.
 Give an anonymous row the explicit anonymous label rather than inventing a per-runner allowance.

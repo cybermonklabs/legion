@@ -971,7 +971,7 @@ recorded_drive() {
     GH_READ="$script_dir/gh-read.sh" GH_TOKEN="$recorder_credential"
     GH_CONFIG_DIR="$work/gh-config" GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
     RUNNER_TEMP="$runtime" API_RECORD_TEST=1 API_RECORD_TEST_CHANNEL_PID=''
-    API_RECORD_TEST_UPSTREAM="127.0.0.1:$port" INPUT_PROVIDER='' INPUT_TABLE='' INPUT_MATRIX='{}'
+    API_RECORD_TEST_UPSTREAM="127.0.0.1:$port" INPUT_MATRIX='{}'
     GITHUB_REPOSITORY=example/project GITHUB_REPOSITORY_ID=42 GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=1
     GITHUB_WORKFLOW_REF=example/project/.github/workflows/test.yaml@main GITHUB_EVENT_NAME=pull_request
     GITHUB_JOB=test API_RECORD_JOB_WORKFLOW=.github/workflows/test.yaml

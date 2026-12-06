@@ -406,11 +406,11 @@ for mode in clean short retry; do
   start binaries "record-$mode"
   record_temp=$(mktemp -d "$work/record.XXXXXX")
   env RUNNER_TEMP="$record_temp" API_RECORD_TEST=1 API_RECORD_TEST_CHANNEL_PID= NODE_OPTIONS= \
-    INPUT_PROVIDER= INPUT_SERVICE-ACCOUNT= INPUT_TABLE= INPUT_MATRIX='{}' \
+    INPUT_MATRIX='{}' \
     INPUT_GITHUB-TOKEN=test-token GITHUB_REPOSITORY=o/r GITHUB_REPOSITORY_ID=42 \
     GITHUB_WORKFLOW_REF=o/r/.github/workflows/test.yaml@main GITHUB_EVENT_NAME=pull_request \
     GITHUB_RUN_ID=7 GITHUB_RUN_ATTEMPT=1 GITHUB_JOB=test INPUT_JOB-WORKFLOW=.github/workflows/test.yaml \
-    node -e 'require(process.argv[1]).openJob({startUploader:false})' \
+    node -e 'require(process.argv[1]).openJob()' \
     "$script_dir/../actions/api-record/recorder.cjs"
   fetch_as_step 30 GITHUB_API_URL=https://api.github.com RUNNER_TEMP="$record_temp" \
     API_RECORD_TEST=1 API_RECORD_TEST_CHANNEL_PID= API_RECORD_TEST_UPSTREAM="127.0.0.1:$port" NODE_OPTIONS=

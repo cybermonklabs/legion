@@ -4,13 +4,14 @@
 # Step keys: id first, then uses (without its pin) plus occurrence, then name or first run line.
 # Events include inherited events for reusable workflows; a caller's own condition narrows them.
 # Proof workflows are temporary push-only files on the implementation branch, not a new branch.
+# Every recorded job writes its records to its own job log, the only transport.
 version: 1
 exclusions:
-  - name: temporary-log-channel-probe
-    workflow: .github/workflows/api-record-proof.yaml
-    scripts: [.github/scripts/api-record-channel-*.cjs, .github/scripts/api-record-channel-*.py]
-# These existing grants serve attestations/deployments, not the Stage B writer.
-# A log row may retain one; no new job may join this list in Stage A.
+  - name: temporary-api-record-proofs
+    workflows: [.github/workflows/api-record-proof.yaml, .github/workflows/api-record-container-probe.yaml]
+    scripts: [.github/scripts/api-record-proof*, .github/actions/api-record-proof-composite/action.yml, tools/quality/cmd/apirecord-proof/main.go]
+# These existing grants serve attestations and deployments; the recorder adds none.
+# A row may retain one; no new job may join this list.
 existing_id_token_write:
   - .github/workflows/browser-image.yaml:attest
   - .github/workflows/worker-image.yaml:attest
@@ -27,8 +28,6 @@ existing_id_token_write:
 # The local pin check separately refuses changes to setup-go's no-API inputs.
 templates:
   base: &base
-    writer_context: log
-    writer_reason: Stage A; no writer settings or new OIDC grant
     budget_owner_kind: actions_repository
     proof_route: pull_request
   checkout: &checkout
@@ -428,7 +427,7 @@ callers:
   - &w44 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-typecheck.yaml, events: *ci_events, job: typecheck, step: 'uses:actions/checkout#1'}
   - {<<: [*setup_go, *w44], job: typecheck, step: 'id:setup-go'}
   - {<<: [*report, *w44], job: typecheck, step: 'uses:./.github/actions/ci-ok-report#1'}
-  - &w46 {<<: [*checkout, *base], workflow: .github/workflows/ci-results.yaml, events: [push, schedule], job: go-checks, step: 'uses:actions/checkout#1', writer_reason: 'ci-results jobs may not read secrets or gain id-token; check-ci-filters rule 27(q)'}
+  - &w46 {<<: [*checkout, *base], workflow: .github/workflows/ci-results.yaml, events: [push, schedule], job: go-checks, step: 'uses:actions/checkout#1'}
   - {<<: [*setup_go, *w46], job: go-checks, step: 'id:setup-go'}
   - &w47 {<<: [*checkout, *base], workflow: .github/workflows/ci.yaml, events: *ci_events, job: changes, step: 'uses:actions/checkout#1'}
   - {<<: [*setup_bun, *w47], job: changes, step: 'uses:./.github/actions/setup-bun#1'}
@@ -440,8 +439,8 @@ callers:
   - {<<: [*gh, *w47], job: pr-title, step: "name:Check the pull request's title, body, branch name, commits, comments and reviews", evidence: "`.github/workflows/ci.yaml#Check the pull request's title, body, branch name, commits, comments and reviews`", research_rows: [3, 4, 5, 6, 7, 8, 9]}
   - {<<: [*checkout, *w47], job: private-names, step: 'uses:actions/checkout#1'}
   - {<<: [*checkout, *w47], job: changelog-fragments, step: 'uses:actions/checkout#1'}
-  - {<<: [*checkout, *w47], job: cancel-started, step: 'uses:actions/checkout#1', writer_reason: 'R4: cancel permissions and grant must not change'}
-  - {<<: [*gh, *w47], job: cancel-started, step: 'run:.github/scripts/cancel-started-act.sh#1', evidence: "`.github/workflows/ci.yaml#cancel-started`", research_rows: [20, 21], writer_reason: 'R4: cancel permissions and grant must not change', proof_route: 'after_merge: observe the unchanged cancel job'}
+  - {<<: [*checkout, *w47], job: cancel-started, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w47], job: cancel-started, step: 'run:.github/scripts/cancel-started-act.sh#1', evidence: "`.github/workflows/ci.yaml#cancel-started`", research_rows: [20, 21], proof_route: 'after_merge: observe the unchanged cancel job'}
   - {<<: [*checkout, *w47], job: ci-ok, step: 'uses:actions/checkout#1'}
   - {<<: [*gh, *w47], job: ci-ok, step: 'id:verdict', evidence: "`.github/workflows/ci.yaml#Judge every job of this run`", research_rows: [14, 15, 16]}
   - {<<: [*gh, *w47], job: ci-ok, step: 'name:Hold a failing verdict until this group is the front of the queue', evidence: "`.github/workflows/ci.yaml#Hold a failing verdict until this group is the front of the queue`", research_rows: [17]}
@@ -526,19 +525,19 @@ callers:
   - {<<: [*gh, *w57], job: lead, step: 'id:lead', evidence: "`.github/workflows/large-pr-lanes.yaml#Run the suites, or follow the approval-time run already at this head`", research_rows: [30]}
   - &w58 {<<: [*checkout, *base], workflow: .github/workflows/main-bypass-check.yaml, events: [push], job: bypass-check, step: 'uses:actions/checkout#1'}
   - {<<: [*gh, *w58], job: bypass-check, step: "name:Start ci.yaml when this push's head was never tested", evidence: "`.github/workflows/main-bypass-check.yaml#Start ci.yaml when this push's head was never tested`", research_rows: [25, 26, 27], proof_route: 'after_merge: observe the main-push bypass check'}
-  - &w59 {<<: [*checkout, *base], workflow: .github/workflows/merge-group-removed.yaml, events: [delete], job: cancel-removed-group, step: 'uses:actions/checkout#1', writer_reason: 'R4: cancel permissions and grant must not change'}
-  - {<<: [*gh, *w59], job: cancel-removed-group, step: "name:Cancel the removed group's ci.yaml run", evidence: "`.github/workflows/merge-group-removed.yaml#Cancel the removed group's ci.yaml run`", research_rows: [22, 23, 24], writer_reason: 'R4: cancel permissions and grant must not change', proof_route: 'after_merge: observe the unchanged removal cancel job'}
+  - &w59 {<<: [*checkout, *base], workflow: .github/workflows/merge-group-removed.yaml, events: [delete], job: cancel-removed-group, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w59], job: cancel-removed-group, step: "name:Cancel the removed group's ci.yaml run", evidence: "`.github/workflows/merge-group-removed.yaml#Cancel the removed group's ci.yaml run`", research_rows: [22, 23, 24], proof_route: 'after_merge: observe the unchanged removal cancel job'}
   - &w60 {<<: [*checkout, *base], workflow: .github/workflows/pr-title.yaml, events: [pull_request], job: pr-title, step: 'uses:actions/checkout#1'}
   - {<<: [*gh, *w60], job: pr-title, step: 'name:Check the title, body, branch name, commits, comments and reviews', evidence: "`.github/workflows/pr-title.yaml#Check the title, body, branch name, commits, comments and reviews`", research_rows: [3, 4, 5, 6, 7, 8]}
   - &w61 {<<: [*checkout, *base], workflow: .github/workflows/private-names.yaml, events: [pull_request_target], job: private-names, step: 'uses:actions/checkout#1', proof_route: 'after_merge: only trusted main code may read the private term list'}
   - {<<: [*checkout, *w61], job: private-names, step: 'uses:actions/checkout#2', proof_route: 'after_merge: only trusted main code may read the private term list'}
   - {<<: [*gh, *w61], job: private-names, step: 'name:Check the title, body, branch name, commits, comments and reviews', evidence: "`.github/workflows/private-names.yaml#Check the title, body, branch name, commits, comments and reviews`", research_rows: [3, 4, 5, 6, 7, 8], proof_route: 'after_merge: only trusted main code may read the private term list'}
-  - &w62 {<<: [*checkout, *base], workflow: .github/workflows/release-envoy-infra.yaml, events: [push, workflow_dispatch], job: build, step: 'uses:actions/checkout#1', writer_reason: 'release build job may not gain id-token or secrets; check-release-credentials rule 2'}
-  - {<<: [*setup_go, *w62], job: build, step: 'id:setup-go', writer_reason: 'release build job may not gain id-token or secrets; check-release-credentials rule 2'}
+  - &w62 {<<: [*checkout, *base], workflow: .github/workflows/release-envoy-infra.yaml, events: [push, workflow_dispatch], job: build, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w62], job: build, step: 'id:setup-go'}
   - {<<: [*checkout, *w62], job: publish, step: 'uses:actions/checkout#1'}
   - {<<: [*artifact, *w62], job: publish, step: 'uses:actions/download-artifact#1'}
-  - {<<: [*attest, *w62], job: publish, step: 'uses:actions/attest#1', recorder: release-push, writer_reason: release credentialed job uses only release-push.sh}
-  - {<<: [*gh, *w62], job: publish, step: 'name:Create GitHub release', recorder: release-push, route: 'release-push.sh gh through gh-read.sh and the unix-socket forwarder', evidence: "`.github/workflows/release-envoy-infra.yaml#Create GitHub release`", research_rows: [48], writer_reason: release credentialed job uses only release-push.sh, proof_route: 'after_merge: real release publication has an independent body-free client trace'}
+  - {<<: [*attest, *w62], job: publish, step: 'uses:actions/attest#1', recorder: release-push}
+  - {<<: [*gh, *w62], job: publish, step: 'name:Create GitHub release', recorder: release-push, route: 'release-push.sh gh through gh-read.sh and the unix-socket forwarder', evidence: "`.github/workflows/release-envoy-infra.yaml#Create GitHub release`", research_rows: [48], proof_route: 'after_merge: real release publication has an independent body-free client trace'}
   - &w63 {<<: [*checkout, *base], workflow: .github/workflows/release-envoy-listener.yaml, events: [push, workflow_dispatch], job: targets, step: 'uses:actions/checkout#1'}
   - {<<: [*checkout, *w63], job: build, step: 'uses:actions/checkout#1'}
   - {<<: [*setup_bun, *w63], job: build, step: 'uses:./.github/actions/setup-bun#1'}
@@ -563,9 +562,9 @@ callers:
   - {<<: [*artifact, *w63], job: merge_window_index, step: 'uses:actions/download-artifact#1'}
   - {<<: [*registry, *w63], job: merge_window_index, step: 'uses:docker/login-action#1'}
   - {<<: [*checkout, *w63], job: attest, step: 'uses:actions/checkout#1'}
-  - {<<: [*attest, *w63], job: attest, step: 'uses:actions/attest#1', recorder: release-push, writer_reason: release credentialed job uses only release-push.sh}
+  - {<<: [*attest, *w63], job: attest, step: 'uses:actions/attest#1', recorder: release-push}
   - {<<: [*checkout, *w63], job: merge_window_attest, step: 'uses:actions/checkout#1'}
-  - {<<: [*attest, *w63], job: merge_window_attest, step: 'uses:actions/attest#1', recorder: release-push, writer_reason: release credentialed job uses only release-push.sh}
+  - {<<: [*attest, *w63], job: merge_window_attest, step: 'uses:actions/attest#1', recorder: release-push}
   - {<<: [*checkout, *w63], job: release_build, step: 'uses:actions/checkout#1'}
   - {<<: [*setup_go, *w63], job: release_build, step: 'uses:actions/setup-go#1'}
   - {<<: [*checkout, *w63], job: release_names, step: 'uses:actions/checkout#1'}

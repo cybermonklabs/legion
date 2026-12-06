@@ -1408,7 +1408,6 @@ callers:
     route: git at these inputs
     events: [push]
     budget_owner_kind: actions_repository
-    writer_context: log
     proof_route: pull_request
     evidence: fixture.sh${colon}1
   - {<<: *row, step: 'id:caller', client: $client, recorder: $recorder, route: fixture recording route$extra}
@@ -1449,7 +1448,7 @@ api_action_fixture() {
       row_extra=", container_preload: '$preload'"
       ;;
     id-token) permission='{id-token: write}' ;;
-    table-settings) settings='table: ${{ secrets.API_RECORD_TABLE }}' ;;
+    extra-input) settings='endpoint: example' ;;
     trusted)
       path='path: trusted'
       recorder_action='./trusted/.github/actions/api-record'
@@ -1646,7 +1645,7 @@ for kind in gh node; do
   cat > "$root/.github/api-callers.yaml" <<'YAML'
 version: 1
 callers:
-  - {workflow: .github/workflows/api.yaml, job: build, step: 'id:checkout', client: none, recorder: none, route: git, events: [push], budget_owner_kind: actions_repository, writer_context: log, proof_route: pull_request, evidence: fixture}
+  - {workflow: .github/workflows/api.yaml, job: build, step: 'id:checkout', client: none, recorder: none, route: git, events: [push], budget_owner_kind: actions_repository, proof_route: pull_request, evidence: fixture}
 YAML
   run_check "$root"
   check "the uncovered caller is refused" "$(is "$status" 1)"
@@ -1707,8 +1706,8 @@ run_check "$root"
 check "hosted raw gh is refused" "$(contains "$out" 'bare gh at scripts/e2e/hosted.sh')"
 check "elsewhere is not traversed" "$(is "$(contains "$out" 'bare gh at scripts/e2e/elsewhere.sh')" false)"
 
-for fault in id-token table-settings; do
-  echo "case: a log job may not gain $fault (d)"
+for fault in id-token extra-input; do
+  echo "case: the recorder gives no job $fault (d)"
   root=$(fixture "api-d-$fault")
   api_action_fixture "$root" "$fault"
   run_check "$root"
@@ -1865,7 +1864,7 @@ YAML
   cat > "$root/.github/api-callers.yaml" <<'YAML'
 version: 1
 callers:
-  - {workflow: .github/workflows/image-candidate.yaml, job: listener, step: 'id:caller', client: gh, recorder: inline, route: inline request function, events: [workflow_run], budget_owner_kind: actions_repository, writer_context: log, proof_route: proof_push, evidence: fixture}
+  - {workflow: .github/workflows/image-candidate.yaml, job: listener, step: 'id:caller', client: gh, recorder: inline, route: inline request function, events: [workflow_run], budget_owner_kind: actions_repository, proof_route: proof_push, evidence: fixture}
 YAML
 }
 
@@ -1887,9 +1886,10 @@ done
 check "a gh request in a function that prints no line is outside the recording function" \
   "$(contains "$out" 'API census (f): a listener gh request is outside its inline recording function.')"
 
-echo "case: only the named temporary log-channel probe is excluded"
+echo "case: only the named temporary proof workflows are excluded"
 root=$(fixture api-probe-exclusion)
-cat > "$root/.github/workflows/api-record-proof.yaml" <<'YAML'
+for file in api-record-proof api-record-container-probe; do
+  cat > "$root/.github/workflows/$file.yaml" <<'YAML'
 on: push
 jobs:
   probe:
@@ -1899,15 +1899,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh api repos/example/repository
 YAML
+done
 cat > "$root/.github/api-callers.yaml" <<'YAML'
 version: 1
 exclusions:
-  - name: temporary-log-channel-probe
-    workflow: .github/workflows/api-record-proof.yaml
-    scripts: [.github/scripts/api-record-channel-*.cjs, .github/scripts/api-record-channel-*.py]
+  - name: temporary-api-record-proofs
+    workflows: [.github/workflows/api-record-proof.yaml, .github/workflows/api-record-container-probe.yaml]
+    scripts: [.github/scripts/api-record-proof*, .github/actions/api-record-proof-composite/action.yml, tools/quality/cmd/apirecord-proof/main.go]
 callers: []
 YAML
 run_check "$root"
-check "the named probe passes outside the production census" "$(is "$status" 0)"
+check "the named proofs pass outside the production census" "$(is "$status" 0)"
+echo "case: an exclusion that names another workflow is refused"
+cp "$root/.github/workflows/api-record-proof.yaml" "$root/.github/workflows/api-record-other.yaml"
+sed -i 's|api-record-container-probe.yaml]|api-record-other.yaml]|' "$root/.github/api-callers.yaml"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the one allowed exclusion" "$(contains "$out" 'API census (c): only the named temporary-api-record-proofs exclusion is allowed')"
 
 summary "check-workflow-files.sh"
