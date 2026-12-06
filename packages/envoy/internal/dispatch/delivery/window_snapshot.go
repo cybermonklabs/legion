@@ -34,37 +34,47 @@ func windowLinkedFrom(renames refs.Renames) string {
 		order by l.issue_key collate "C" limit 1)`
 }
 
-// LoadWindowSnapshot maps the facts read by ReadWindow into the verdict engine's types, read with
-// a's rename pairs, so that the read also gives each pull request's linking issue
-// (windowLinkedFrom). The issue key (windowIssueKey), its checked time, whether a link's read of it
-// is owed and the selected in-repository stack layer come from that read's one statement of the
-// head rows; this adapter neither rereads a head's issue link nor chooses a different stack branch.
-// A queue stay comes from the same row as the pull request's queue facts. cmd/dispatch's main
-// loads the evaluator's snapshots through the process's own Attributor.
-func (a *Attributor) LoadWindowSnapshot(ctx context.Context, q refs.Queryer, repo string, now time.Time) (mergewindow.Snapshot, error) {
-	read, err := readWindow(ctx, q, a.windowQuery, repo)
+// windowStore is what LoadWindowSnapshot and ReadWindowTail read from: anything that opens
+// transactions, a pool or a connection.
+type windowStore interface {
+	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+}
+
+// windowSnapshotTx is LoadWindowSnapshot's and ReadWindowTail's transaction: read-only, REPEATABLE READ.
+var windowSnapshotTx = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}
+
+// LoadWindowSnapshot maps the facts read by ReadWindow into the verdict engine's types
+// (WindowSnapshotInput), with the rank of each issue the pull requests name, read with a's rename
+// pairs, so that the read also gives each pull request's linking issue (windowLinkedFrom), in the
+// one statement of the head rows. It reads in one read-only REPEATABLE READ transaction, so the
+// facts and the queue record it reads are one snapshot of the database: a queue read writes both
+// in one transaction, and one that commits between two of its statements changes neither, rather
+// than leaving facts older than the record, which BuildSnapshot would take for a record a later
+// queue fact contradicts. cmd/dispatch's main loads the evaluator's snapshots through the
+// process's own Attributor.
+func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time) (mergewindow.Snapshot, error) {
+	tx, err := db.BeginTx(ctx, windowSnapshotTx)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
-	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Issues: map[string]mergewindow.IssueFacts{}}
-	if r := read.Repository; r != nil {
-		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks
+	defer tx.Rollback(ctx)
+	read, err := readWindow(ctx, tx, a.windowQuery, repo)
+	if err != nil {
+		return mergewindow.Snapshot{}, err
 	}
+	in := WindowSnapshotInput(read, repo)
 	var keys []string
-	for _, p := range read.PullRequests {
-		pr := mergewindow.SnapshotPullRequest{PullRequest: windowPullRequest(p), IssueKey: windowIssueKey(p), CheckedAt: p.Head.CheckedAt, LinkReadOwed: p.LinkReadOwed}
-		pr.QueueStay = read.Repository != nil && p.Facts != nil && p.Facts.queueStay
-		if pr.IssueKey != "" {
-			keys = append(keys, pr.IssueKey)
+	for _, p := range in.PullRequests {
+		if p.IssueKey != "" {
+			keys = append(keys, p.IssueKey)
 		}
-		in.PullRequests = append(in.PullRequests, pr)
 	}
 	if len(keys) == 0 {
 		return mergewindow.BuildSnapshot(in, now), nil
 	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
-	rows, err := q.Query(ctx, windowIssuesQuery, keys)
+	rows, err := tx.Query(ctx, windowIssuesQuery, keys)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
@@ -77,6 +87,25 @@ func (a *Attributor) LoadWindowSnapshot(ctx context.Context, q refs.Queryer, rep
 		return mergewindow.Snapshot{}, err
 	}
 	return mergewindow.BuildSnapshot(in, now), nil
+}
+
+// WindowSnapshotInput is read, ReadWindow's answer for repo, as the snapshot's rules take it,
+// with no issue ranked yet (SnapshotInput.Issues empty). The issue key (windowIssueKey), its
+// checked time, whether a link's read of it is owed and the selected in-repository stack layer
+// come from that read; this adapter neither rereads a head's issue link nor chooses a different
+// stack branch. A queue stay comes from the same row as the pull request's queue facts, and the
+// merge queue from the last read of it recorded.
+func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput {
+	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, Issues: map[string]mergewindow.IssueFacts{}}
+	if r := read.Repository; r != nil {
+		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks
+	}
+	for _, p := range read.PullRequests {
+		pr := mergewindow.SnapshotPullRequest{PullRequest: windowPullRequest(p), IssueKey: windowIssueKey(p), CheckedAt: p.Head.CheckedAt, LinkReadOwed: p.LinkReadOwed}
+		pr.QueueStay = read.Repository != nil && p.Facts != nil && p.Facts.queueStay
+		in.PullRequests = append(in.PullRequests, pr)
+	}
+	return in
 }
 
 // windowIssueKey is the issue the window ranks p by: the issue its head row names, else, once a
@@ -97,10 +126,10 @@ func windowIssueKey(p WindowPullRequest) string {
 }
 
 // windowPullRequest is one pull request ReadWindow read, as the window judges it: its standing
-// approvals, its facts at the head they were read at (none, and its state unread, where no facts
-// row is), GitHub's conflict answer at its head and base, and its stack, known where it was read
-// at its head and base. Only the layer selected by ReadWindow keeps a HeadRef, so forks and
-// alternate candidates cannot define a second chain.
+// approvals, each with the time it was given, its facts at the head they were read at (none, and
+// its state unread, where no facts row is), GitHub's conflict answer at its head and base, and its
+// stack, known where it was read at its head and base. Only the layer selected by ReadWindow keeps
+// a HeadRef, so forks and alternate candidates cannot define a second chain.
 func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr := mergewindow.PullRequest{Number: p.Head.Number, Head: p.Head.HeadSHA, HeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef}
 	if !p.SelectedLayer {
@@ -108,7 +137,7 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	}
 	for _, r := range p.Reviews {
 		if r.State == "APPROVED" {
-			pr.Approvals = append(pr.Approvals, mergewindow.Approval{Reviewer: r.Reviewer, Commit: r.CommitSHA, ReviewID: r.ReviewID})
+			pr.Approvals = append(pr.Approvals, mergewindow.Approval{Reviewer: r.Reviewer, Commit: r.CommitSHA, ReviewID: r.ReviewID, At: r.SubmittedAt})
 		}
 	}
 	f := p.Facts

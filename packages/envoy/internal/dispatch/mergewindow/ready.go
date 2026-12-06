@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // queuePlaceUnread is whether pr's queue place was not read at Head. The loader marks UnreadQueue
@@ -24,7 +25,9 @@ func queuedAndRead(pr PullRequest) bool {
 // answers Unread rather than a verdict. A pull request GitHub answered CONFLICTING at its head and
 // base (Conflicting) is then not ready, whatever its reviews say, so it holds nothing; a reviews
 // fact that was not read answers Unread. An approval counts only with a ready Approval.Proof:
-// the evaluator proves independent resolution reads and a clean suffix to Head.
+// the evaluator proves independent resolution reads and a clean suffix to Head. The pull request
+// is ready since the earliest of those standing approvals that a record dates (Approval.At); a
+// historical read alone (ApprovalReads) makes it neither ready nor ready since any time.
 // With one, a checks fact must have been read: a failed check at Head counts only when it is in
 // required and is not CheckRunName, and an older failure or a running check does not hold it.
 // A pull request not ready by its approval, a draft and a conflicting one included, answers
@@ -56,16 +59,22 @@ func approvalReadiness(pr PullRequest, required []string) Readiness {
 		return Readiness{Unread: fmt.Sprintf("the reviews of #%d", pr.Number)}
 	}
 	var approved, reason, unread string
+	var since time.Time
 	for _, a := range pr.Approvals {
-		if a.Proof.Ready {
+		if !a.Proof.Ready {
+			if a.Proof.Unread != "" {
+				unread = a.Proof.Unread
+			}
+			if reason == "" {
+				reason = a.Proof.Reason
+			}
+			continue
+		}
+		if approved == "" {
 			approved = a.Commit
-			break
 		}
-		if a.Proof.Unread != "" {
-			unread = a.Proof.Unread
-		}
-		if reason == "" {
-			reason = a.Proof.Reason
+		if !a.At.IsZero() && (since.IsZero() || a.At.Before(since)) {
+			since = a.At
 		}
 	}
 	if approved == "" {
@@ -84,7 +93,7 @@ func approvalReadiness(pr PullRequest, required []string) Readiness {
 			}
 		}
 	}
-	return Readiness{Ready: true, Basis: "approved at " + approved[:min(7, len(approved))]}
+	return Readiness{Ready: true, Basis: "approved at " + approved[:min(7, len(approved))], Since: since}
 }
 
 // normalizedLogin compares the account spellings GitHub gives reviews and commits.

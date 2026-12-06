@@ -841,7 +841,7 @@ func windowVerdictsBy(t *testing.T, ctx context.Context, pool *store.Pool, a *At
 			Question: q, Verdict: conflicts.VerdictConflict, Files: []string{"s.txt"}, Method: conflicts.MethodVersion}
 	}
 	verdicts := map[string]string{}
-	for _, v := range mergewindow.Evaluate(s, answers) {
+	for _, v := range mergewindow.Evaluate(s, answers).Heads {
 		verdicts[v.Head] = v.Conclusion + " " + v.Title
 	}
 	return verdicts
