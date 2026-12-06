@@ -278,7 +278,7 @@ func startStopRig(t *testing.T, database *store.Store, registry *metrics.Registr
 	final := finalMetricsStep(true, delivery, registry, slog.New(slog.NewJSONHandler(rig.logged, nil)))
 	go func() {
 		_, err := serveUntilStopped(ctx, cancel, &http.Server{Handler: handler}, listener, documentService, database.Pool,
-			func(time.Time) {}, waitBackground, func() {}, func() {}, nil, outboxStopped, httpDrainBeforeDocuments, final)
+			func(time.Time) {}, waitBackground, func() {}, func() {}, nil, outboxStopped, httpDrainBeforeDocuments, shutdownProbes(0), final)
 		rig.served <- err
 	}()
 	t.Cleanup(cancel)
@@ -452,7 +452,7 @@ func TestAnOutboxThatMissesTheExitDeadlineEndsIncomplete(t *testing.T) {
 	final := finalMetricsStep(true, nil, metrics.New(), slog.New(slog.NewJSONHandler(logged, nil)))
 	done := make(chan bool, 1)
 	go func() {
-		complete := shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, make(chan struct{}), httpDrainBeforeDocuments, exitDeadline)
+		complete := shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, make(chan struct{}), httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
 		final(complete)
 		done <- complete
 	}()

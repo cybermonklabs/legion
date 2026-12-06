@@ -2,6 +2,7 @@ package transform
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"go/format"
@@ -39,9 +40,14 @@ type textNeedle struct {
 
 // renameTree moves every tracked path under each source to its destination, rewrites Go imports
 // of a moved package and of the packages below it, renames a moved package's clause and keeps its
-// importers' qualified names with an import name where the directory's last element changes, and
-// rewrites the map's non_go_targets. A path the move would put where the tree already holds
-// different bytes is refused; the same bytes are the move already made.
+// importers' qualified names with an import name where the directory's last element changes,
+// rewrites the relative TypeScript and JavaScript specifiers of the files reads selects and of the
+// moved files (specPass), and rewrites the map's non_go_targets outside those specifiers. A path
+// the move would put where the tree already holds different bytes is refused; the same bytes are
+// the move already made. A tree on which a moved path lands at or under a source is refused
+// (moved-under-source), as are a specifier whose targets the move cannot tell
+// (ambiguous-specifier) and a file the specifier scanner cannot read to its end
+// (unscanned-module).
 func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
 	treeOID, err := r.Tree(ctx, tree)
 	if err != nil {
@@ -69,15 +75,23 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 					moved[e.Path] = p.destination + "/" + rest
 				}
 			}
-			if p.oldImport, p.newImport, err = importPaths(ctx, r, byPath, source, p.destination); err != nil {
-				return "", err
-			}
 		}
 		pairs[i] = p
 	}
+	if err := refuseMovedUnderSource(m, moved); err != nil {
+		return "", err
+	}
+	for i := range pairs {
+		if p := &pairs[i]; !p.file {
+			if p.oldImport, p.newImport, err = importPaths(ctx, r, byPath, p.source, p.destination); err != nil {
+				return "", err
+			}
+		}
+	}
 
 	// The files whose content may change: Go files naming an old import path, the Go files of a
-	// renamed package's directory, and the non_go_targets naming any needle.
+	// renamed package's directory, the non_go_targets naming any needle, and the files of the
+	// specifier pass.
 	var imports, needles []string
 	var text []textNeedle
 	for _, p := range pairs {
@@ -136,13 +150,23 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 	for p := range clauseFiles {
 		changing[p] = true
 	}
+	pass := newSpecPass(m, entries, moved)
+	for _, f := range pass.files {
+		changing[f.Path] = true
+	}
 	var oids []string
+	read := map[string]bool{}
 	for p := range changing {
-		if !slices.Contains(oids, byPath[p].OID) {
-			oids = append(oids, byPath[p].OID)
+		if oid := byPath[p].OID; !read[oid] {
+			read[oid] = true
+			oids = append(oids, oid)
 		}
 	}
 	contents, err := r.Blobs(ctx, oids)
+	if err != nil {
+		return "", err
+	}
+	passed, err := pass.run(contents)
 	if err != nil {
 		return "", err
 	}
@@ -173,8 +197,12 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 			}
 			content = rewriteGo(content, pairs, clause)
 		}
+		var keep []span
+		if f, ok := passed[p]; ok {
+			content, keep = f.content, f.keep
+		}
 		if slices.Contains(textFiles, p) {
-			content = rewriteText(content, text, treePaths)
+			content = rewriteText(content, text, treePaths, keep)
 		}
 		if bytes.Equal(content, original) {
 			continue
@@ -268,6 +296,35 @@ func newPath(moved map[string]string, p string) string {
 		return to
 	}
 	return p
+}
+
+// refuseMovedUnderSource refuses a tree on which a path the move moves lands at or under a
+// source of m, where a second application of m would move it again. It names the first such path
+// by new place, then old path, and the first source in m's order that the new place is at or
+// under, so one tree always names the same path. It fires on the map's own apply, whose author
+// can still split the map, and on a carry, where a branch added the path under a merged map or
+// the merge base holds a path the target branch deleted before the map merged.
+func refuseMovedUnderSource(m manifest.Manifest, moved map[string]string) error {
+	var old, place, source string
+	for o, p := range moved {
+		if source != "" && cmp.Or(strings.Compare(p, place), strings.Compare(o, old)) > 0 {
+			continue
+		}
+		if i := slices.IndexFunc(m.Sources, func(s string) bool { return manifest.Under(p, s) }); i >= 0 {
+			old, place, source = o, p, m.Sources[i]
+		}
+	}
+	if source == "" {
+		return nil
+	}
+	return &refuse.Refusal{
+		Kind:    "moved-under-source",
+		Subject: refuse.Path(place),
+		Reason: fmt.Sprintf("map %s moves %s to %s, which is at or under its source %s, so a second application of the map would move it again",
+			m.ID, refuse.Path(old), refuse.Path(place), refuse.Path(source)),
+		Next: fmt.Sprintf("before map %s merges, make this move as two moves, each map in a commit of its own, so that no path a map moves lands at or under a source of the same map: first a map that takes %s out of the way, then a map that moves %s to %s; once it has merged, move or rename %s in your branch so that the map no longer puts it at or under %s, commit, and run legion-carry again; if %s is already gone on the target branch, first run `legion-carry <commit>` with the target branch's commit just before map %s, which merges that commit into your branch and carries the branch across any map before it, then run legion-carry again",
+			m.ID, refuse.Path(source), refuse.Path(old), refuse.Path(place), refuse.Path(old), refuse.Path(source), refuse.Path(old), m.ID),
+	}
 }
 
 // importPaths is the Go import path of source and of destination, from the module the tree
@@ -415,10 +472,21 @@ func nameByte(b byte) bool {
 // rewriteText replaces each needle in content where it starts and ends at a path boundary: the
 // byte before it continues no name ('/' does not), and the byte after continues no name either,
 // or is '.' that does not begin a sibling file's suffix the tree holds. Text that already reads
-// the new form is left alone, so a second application changes nothing.
-func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool) []byte {
+// the new form is left alone, so a second application changes nothing. The ranges keep, in
+// order, are the relative specifiers of a TypeScript or JavaScript file, which only the specifier
+// pass rewrites: they are copied as they are, and no needle reaches into one.
+func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool, keep []span) []byte {
 	var out bytes.Buffer
 	for i := 0; i < len(content); {
+		if len(keep) > 0 && i == keep[0].start {
+			out.Write(content[i:keep[0].end])
+			i, keep = keep[0].end, keep[1:]
+			continue
+		}
+		limit := len(content)
+		if len(keep) > 0 {
+			limit = keep[0].start
+		}
 		if i > 0 && (nameByte(content[i-1]) || content[i-1] == '.') {
 			out.WriteByte(content[i])
 			i++
@@ -426,7 +494,7 @@ func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool
 		}
 		matched := false
 		for _, n := range needles {
-			if !bytes.HasPrefix(content[i:], []byte(n.old)) {
+			if !bytes.HasPrefix(content[i:limit], []byte(n.old)) {
 				continue
 			}
 			end := i + len(n.old)

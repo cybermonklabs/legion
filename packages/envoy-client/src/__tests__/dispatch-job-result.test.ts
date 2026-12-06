@@ -1594,6 +1594,28 @@ describe("dispatch result --project, as a CI job writes it", () => {
       (written.at(-1)?.body ?? {}) as Record<string, string>;
     const refused = (code: string, error: string) =>
       Response.json({ code, error }, { status: code === "COMMIT_NOT_THE_RUNS" ? 403 : 409 });
+    /** `dispatch results --project` as a session runs it, once as its lines and once with
+     *  --json, with Dispatch answering `answer`: its two outputs as one. */
+    const listing = async (answer: () => Response, extra: readonly string[] = []) => {
+      dispatchAnswer = answer;
+      const session = {
+        PATH: process.env.PATH,
+        HOME: stateDir,
+        DISPATCH_STATE_DIR: stateDir,
+        DISPATCH_URL: dispatchUrl,
+        DISPATCH_HOST: "omp",
+        DISPATCH_SESSION_ID: "ses-results-listing",
+        DISPATCH_TOKEN: fixtureSecret("session"),
+      };
+      const argv = ["results", "--project", "ACME", "--commit", SPEC_COMMIT, ...extra];
+      const text = await runJob(argv, session);
+      const json = await runJob([...argv, "--json"], session);
+      return {
+        code: text.code || json.code,
+        stdout: `${text.stdout}${json.stdout}`,
+        stderr: `${text.stderr}${json.stderr}`,
+      };
+    };
     /** Each place a value reaches a print: whether the output shows the value, and in which
      *  form, and how one call puts `value` there. */
     const places: readonly (readonly [
@@ -1717,27 +1739,35 @@ describe("dispatch result --project, as a CI job writes it", () => {
         // log too: a listed result's leg, in its line and as --json.
         "a listed result's leg, in the listing and as --json",
         "text",
-        async (value) => {
-          dispatchAnswer = () =>
-            Response.json({ results: [storedSpecResult(44, "fail", value, 1)] });
-          const session = {
-            PATH: process.env.PATH,
-            HOME: stateDir,
-            DISPATCH_STATE_DIR: stateDir,
-            DISPATCH_URL: dispatchUrl,
-            DISPATCH_HOST: "omp",
-            DISPATCH_SESSION_ID: "ses-results-listing",
-            DISPATCH_TOKEN: fixtureSecret("session"),
-          };
-          const listing = ["results", "--project", "ACME", "--commit", SPEC_COMMIT];
-          const text = await runJob(listing, session);
-          const json = await runJob([...listing, "--json"], session);
-          return {
-            code: text.code || json.code,
-            stdout: `${text.stdout}${json.stdout}`,
-            stderr: `${text.stderr}${json.stderr}`,
-          };
-        },
+        (value) =>
+          listing(() => Response.json({ results: [storedSpecResult(44, "fail", value, 1)] })),
+      ],
+      [
+        // Each field of a read of a run it lists through --reads, a refusal's code and words among them.
+        "a listed read of a run, in the --reads listing and as --json",
+        "text",
+        (value) =>
+          listing(
+            () =>
+              Response.json({
+                results: [],
+                run_reads: [
+                  {
+                    repository: "example-org/example-repo",
+                    run_id: value,
+                    attempt: 1,
+                    workflow_path: value,
+                    event: value,
+                    outcome: "refused",
+                    reason_code: value,
+                    reason: value,
+                    results: 0,
+                    read_at: value,
+                  },
+                ],
+              }),
+            ["--reads"]
+          ),
       ],
     ];
     const defaults = { dispatchAnswer };
