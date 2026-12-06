@@ -411,12 +411,17 @@ func (l *forwardCountLive) pullOf(r *ownerStepsRig, issue string) int {
 }
 
 // walk gives issue a plan of steps, opens its gate and runs each step to its retro.
+// The run is one of the release before the retro beside the merge because the count reads that
+// release's history: its retro returns tasks, and its merger returns tasks after the retro.
+// walkTodaysLine marks that line after the gate has opened the run, whose start writes its
+// run_retros row.
 func (l *forwardCountLive) walk(r *ownerStepsRig, issue string, steps ...string) {
 	t := l.t
 	t.Helper()
 	r.on(issue)
 	r.givePlan(steps...)
 	r.openGate(stepPhase(t, steps[0]))
+	r.walkTodaysLine()
 	for place, step := range steps {
 		next := phase.Retro
 		if place+1 < len(steps) {
