@@ -149,8 +149,9 @@ func (s rollBackStore) recordID(place string) string {
 // 20261204000400_tree_run, 20261204000300_delivery_branch, 20261204000201_waited_starts,
 // 20261204000200_step_wait, 20261204000100_task_held and 20261203110224_claim_session_agent, are
 // recorded here too, and wayBack leaves their ways back out. The claim launch failure times' takes
-// the key readmission off the queued supervise rows and drops three columns of claims and two of
-// issues, issues.readmitted_generation and issues.readmitted_seq, which no test here reads, and its
+// the key readmission off the queued supervise rows and drops two columns of claims, three of
+// issues (issues.readmitted_generation, issues.readmitted_seq and
+// issues.children_wait_readmission) and two of plan_tasks, none of which a test here reads, and its
 // version row, and the stacked
 // merge snapshots' deletes only its version row. The tree run's writes step_run_witness back as
 // 20261117004117_step_starts

@@ -1662,15 +1662,18 @@ type SuperviseRequest struct {
 	// members writes (admit's startMidPhaseMembers: each phase worker's,
 	// workflow.Engine.StartPromotedWorker, and each other role's that has run), each start of the
 	// re-admitted issue's first phase, a root's or a child's (workflow's gateOpened: a child's own
-	// architect and the first step's worker), and each start a person's todo on a held root writes,
-	// which reopens no generation (workflow's releaseHeldRoot: the held phase's retry among them).
-	// Such a start is a person's retry of its claim, and it starts the hour of the claim's failed
-	// launches over (supervise.Claim.LaunchFailureTimes, dispatch://INFRA-8048 R3): the outbox hands
-	// the re-admission to the decision that brings the claim back (supervise's RequestSpawn,
+	// architect and the first step's worker), and each start a person's todo on a held root
+	// produces, which reopens no generation (workflow's releaseHeldRoot: the held phase's retry among
+	// them). A start such a move leaves to a later fact names it as well, from the wait that kept it
+	// (ChildrenWait.Readmission, HeldStart.Readmission, WaitedStart.Readmission). Such a start is a
+	// person's retry of its claim, and it starts the hour of the claim's failed launches over
+	// (supervise.Claim.LaunchFailureTimes, dispatch://INFRA-8048 R3): the outbox hands the
+	// re-admission to the decision that brings the claim back (supervise's RequestSpawn,
 	// RequestRuleResume and RequestRetry, which reaches a claim held for its failed launches too),
 	// and the claim records it as taken with the reset, so it resets each claim once, however often
-	// the outbox attempts the row and however many of the re-admission's starts reach the claim
-	// (supervise.Claim.Readmission). A start for any other reason carries none and leaves the hour.
+	// the outbox attempts the row, however many of the re-admission's starts reach the claim and
+	// whatever re-admission of another issue the claim took between (supervise.Claim.Readmissions).
+	// A start for any other reason carries none and leaves the hour.
 	// A release before this field refuses a row that carries it (DisallowUnknownFields), so the way
 	// back of 20261205212853_claim_launch_failure_times takes the key off every supervise row.
 	Readmission *Readmission `json:"readmission,omitempty"`

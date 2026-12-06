@@ -475,15 +475,42 @@ func (i Issue) TreeRun() uint64 {
 
 // Readmission names a person's re-admission of an issue, a move of it back to todo: the issue, a
 // tree's root or a child, and the sequence of that move in the issue's Dispatch event log
-// (intake.DispatchIssue.Seq). Dispatch gives each event of an issue a sequence of its own, so each
-// move names a re-admission of its own, the second move back to todo of a held root that opens no
-// generation among them (workflow's releaseHeldRoot), and an event the daemon applies again names
-// the same one. The starts the re-admission produces carry it (SuperviseRequest.Readmission), and
-// each claim they reach takes it once, which starts the hour of the claim's failed launches over
-// once for each re-admission (supervise.Claim.Readmission, dispatch://INFRA-8048 R3).
+// (intake.DispatchIssue.Seq). Dispatch numbers each issue's events from 1 in the order it appends
+// them, so each move names a re-admission of its own, newer than every earlier move of that issue —
+// the second move back to todo of a held root that opens no generation among them (workflow's
+// releaseHeldRoot) — and an event the daemon applies again names the same one. The starts the
+// re-admission produces carry it (SuperviseRequest.Readmission), and each claim they reach takes it
+// once, where it is newer than every re-admission of its issue the claim took, which starts the hour
+// of the claim's failed launches over once for each re-admission (supervise.Claim.Readmissions,
+// dispatch://INFRA-8048 R3). A start the re-admission leaves to a later fact keeps it on the wait
+// that holds it (ChildrenWait.Readmission, HeldStart.Readmission, WaitedStart.Readmission).
 type Readmission struct {
 	Issue string `json:"issue"`
 	Seq   int64  `json:"seq"`
+}
+
+// readmissionColumn is r as a wait's jsonb column holds it (issues.children_wait_readmission,
+// plan_tasks.children_wait_readmission and plan_tasks.start_readmission), SQL null for none. The
+// encoding of a string and an integer does not fail.
+func readmissionColumn(r *Readmission) []byte {
+	if r == nil {
+		return nil
+	}
+	encoded, _ := json.Marshal(r)
+	return encoded
+}
+
+// readmissionFrom is the re-admission a wait's jsonb column holds (readmissionColumn), nil for SQL
+// null.
+func readmissionFrom(raw []byte) (*Readmission, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var r Readmission
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return nil, fmt.Errorf("decode a re-admission %s: %w", raw, err)
+	}
+	return &r, nil
 }
 
 // Readmitted is the re-admission that opened the issue's generation (ReadmittedGeneration,
@@ -1035,28 +1062,37 @@ type ChildrenWait struct {
 	// children the move into the wait named, and each child a later admission pass found open
 	// under the waiting parent (dispatch://INFRA-3320 R12).
 	Children []string
+	// Readmission is the person's re-admission the held start would have named, which the start
+	// the return writes names in its place (workflow's ReturnFromChildren, start), nil for none
+	// (issues.children_wait_readmission): the start of a held root's held phase that a person's todo
+	// released (workflow's releaseHeldRoot, retryPhase), and the start of a member a re-admitted
+	// tree's first run brought back (StartPromotedWorker), each held for the open children. So the
+	// return launches the claim without waiting out the hour of its failed launches, as the held
+	// start would have (dispatch://INFRA-8048 R3).
+	Readmission *Readmission
 }
 
 // HeldStart is the start of one task that the open Dispatch children of its issue hold, where the
 // issue's plan holds several tasks (PlanTask.HeldStart, plan_tasks.children_wait_start,
-// children_wait_task and children_wait_reason): Start, Task and Reason as ChildrenWait names them,
-// of that one task. The task stands running at the place of Start through the wait. The issue keeps
-// its one ChildrenWait beside them, which the move into awaiting_children writes from them in the
-// same transaction (workflow's awaitChildren), and the return out of awaiting_children sends each
-// task's own start to that task's agent and clears it (workflow's ReturnFromChildren). A plan of one
-// task and a run with no plan rows keep their start on the issue alone. The zero HeldStart holds
-// none.
+// children_wait_task, children_wait_reason and children_wait_readmission): Start, Task, Reason and
+// Readmission as ChildrenWait names them, of that one task. The task stands running at the place of
+// Start through the wait. The issue keeps its one ChildrenWait beside them, which the move into
+// awaiting_children writes from them in the same transaction (workflow's awaitChildren), and the
+// return out of awaiting_children sends each task's own start to that task's agent and clears it
+// (workflow's ReturnFromChildren). A plan of one task and a run with no plan rows keep their start
+// on the issue alone. The zero HeldStart holds none.
 type HeldStart struct {
-	Start  phase.Phase
-	Task   string
-	Reason string
+	Start       phase.Phase
+	Task        string
+	Reason      string
+	Readmission *Readmission
 }
 
 // Wait is the wait of the task whose start h is, for a return that sends it (workflow's
-// ReturnFromChildren): h's start, task and reason, with the moment the issue's wait began and the
-// children it was on, which issue, the issue's own wait, keeps for every task of it.
+// ReturnFromChildren): h's start, task, reason and re-admission, with the moment the issue's wait
+// began and the children it was on, which issue, the issue's own wait, keeps for every task of it.
 func (h HeldStart) Wait(issue ChildrenWait) ChildrenWait {
-	return ChildrenWait{Start: h.Start, Task: h.Task, Reason: h.Reason, Since: issue.Since, Children: issue.Children}
+	return ChildrenWait{Start: h.Start, Task: h.Task, Reason: h.Reason, Since: issue.Since, Children: issue.Children, Readmission: h.Readmission}
 }
 
 // ReturnsPastImplementing says whether a held start of held comes back, once no open child is
@@ -4120,6 +4156,9 @@ type Store interface {
 	// KeepWaitedStart writes what the start of the step at a running task's place, which waits for
 	// its agent, kept for the start after the wait.
 	KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error
+	// SetStartReadmission writes the person's re-admission the next start of a task waiting at no
+	// act names, which that start reads from the task's row.
+	SetStartReadmission(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, r *Readmission) error
 	// AgentWaiters is each step of a running task that waits for its agent, the one that has waited
 	// longest first (by the moment its wait began, then by task id).
 	AgentWaiters(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]RunningStep, error)

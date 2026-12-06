@@ -678,13 +678,15 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 // reset of the rounds, no new pod, and no change of place in the admission line.
 //
 // The todo is a person's re-admission of the root all the same, a retry of its own however often
-// the root was held and moved back to todo in its generation: every start this writes of the root
+// the root was held and moved back to todo in its generation: every start of the root it produces
 // names it, by the todo's sequence in the root's Dispatch event log (withReadmission,
 // record.Readmission), so each claim those starts reach starts the hour of its failed launches over
-// once for it and launches without waiting that hour out (dispatch://INFRA-8048 R3). A start the
-// release leaves to a later fact names none: the return out of awaiting_children of a root whose
-// open children hold the retried phase, and the first step of a task stopped before that step went
-// out, which waits at admitted for admission to start it (waitForFirstStep).
+// once for it and launches without waiting that hour out (dispatch://INFRA-8048 R3). That is each
+// start this writes, and each start it leaves to a later fact, whose wait keeps the re-admission:
+// the return out of awaiting_children of a root whose open children hold the retried phase
+// (record.ChildrenWait.Readmission), a step that waits for its agent (record.WaitedStart), and the
+// first step of a stopped task left waiting at no act, which admission or a need's completion
+// starts (waitAtNoAct, startReady).
 //
 // The observation is taken into the value the retry writes (observedIssue), so the one row this
 // transaction writes for the issue carries both: the recorded status kept, which stops
@@ -2997,7 +2999,7 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason 
 			return "", err
 		}
 		return phase.AwaitingChildren, e.awaitChildren(ctx, tx, s, childrenHold{Start: from,
-			Task: task(issue, at, record.PhaseRow{}, pr, reason), Cause: reason, Open: open})
+			Task: task(issue, at, record.PhaseRow{}, pr, reason), Cause: reason, Open: open, Readmission: readmissionIn(ctx, issue.Key)})
 	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return "", err

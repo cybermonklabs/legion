@@ -168,7 +168,7 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // each reader below), never text built again at every call.
 var issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
-	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, coalesce(observed_step_role, ''), tree_generation, readmitted_generation, readmitted_seq, claim_left, ` +
+	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, coalesce(observed_step_role, ''), tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, claim_left, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.RunningColumn("issues.key", "issues.generation")
 
@@ -410,12 +410,12 @@ var putIssueSQL = `insert into issues (key, tree, project, title, parent, phase,
 		children_wait_start, children_wait_task, children_wait_reason, children_wait_since, children_wait_children, children_waited_at, priority,
 		resolved_known, resolved_priority, priority_from,
 		close_wait_since, close_wait, closed_on_checks_at, next_change, next_change_follows, next_changes, merger_completion_owed, standing_told_at, tree_generation,
-		observed_step_role, readmitted_generation, readmitted_seq)
+		observed_step_role, readmitted_generation, readmitted_seq, children_wait_readmission)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, nullif($15::text, ''), $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
 		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
 		$36, $37, $38, $39, nullif($40::text[], '{}'), $41, $42, $43, $44, $45, $46, $47, $48, nullif($49::bigint, 0), nullif($50::integer, 0), $51, $52, $53,
 		coalesce(nullif($55::bigint, 0), $7),
-		case when $54::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end, $56, $57)
+		case when $54::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
 		parent = excluded.parent, phase = excluded.phase, generation = excluded.generation,
 		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
@@ -443,7 +443,8 @@ var putIssueSQL = `insert into issues (key, tree, project, title, parent, phase,
 		tree_generation = case when issues.tree = excluded.tree then issues.tree_generation else excluded.generation end,
 		observed_step_role = excluded.observed_step_role,
 		readmitted_generation = excluded.readmitted_generation,
-		readmitted_seq = excluded.readmitted_seq
+		readmitted_seq = excluded.readmitted_seq,
+		children_wait_readmission = excluded.children_wait_readmission
 		returning ` + observedIssueColumns + `, now()`
 
 func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
@@ -495,6 +496,7 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 	}
 	var childrenWaitStart, childrenWaitTask, childrenWaitReason, childrenWaitSince any
 	var childrenWaitChildren []string
+	var childrenWaitReadmission []byte
 	if issue.ChildrenWait != nil {
 		childrenWaitStart = nullableText(string(issue.ChildrenWait.Start))
 		childrenWaitTask = nullableText(issue.ChildrenWait.Task)
@@ -503,6 +505,7 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 			childrenWaitSince = issue.ChildrenWait.Since
 		}
 		childrenWaitChildren = issue.ChildrenWait.Children
+		childrenWaitReadmission = readmissionColumn(issue.ChildrenWait.Readmission)
 	}
 	// The priority is written as Dispatch's own level, the record's Priority.Level, null for
 	// NoPriority, as issueColumns reads it back, and the resolved priority beside it the same way,
@@ -524,7 +527,7 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 		childrenWaitStart, childrenWaitTask, childrenWaitReason, childrenWaitSince, childrenWaitChildren, issue.ChildrenWaitedAt,
 		issue.Priority.Level(), issue.Resolved.Known, resolvedLevel, issue.Resolved.From,
 		issue.CloseWaitSince, closeWait, issue.ClosedOnChecksAt, int64(issue.NextChange), issue.NextChangeFollows, issue.NextChanges, issue.MergerCompletionOwed, issue.StandingToldAt,
-		StandsAt(issue) == phase.Step, int64(issue.TreeGeneration), int64(issue.ReadmittedGeneration), issue.ReadmittedSeq}
+		StandsAt(issue) == phase.Step, int64(issue.TreeGeneration), int64(issue.ReadmittedGeneration), issue.ReadmittedSeq, childrenWaitReadmission}
 	// With the state events on (PublishState), the write is compared with the row it replaces:
 	// the observed columns are read with the row locked, so nothing moves them before the upsert,
 	// and the upsert returns them as Postgres stores them — its times at microseconds — so the
@@ -911,7 +914,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	var claimLeft, running []byte
 	var observedStepRole string
 	var mergedAt *time.Time
-	var closeWait []byte
+	var closeWait, childrenWaitReadmission []byte
 	var nextChange, branchStarted, treeGeneration, readmittedGeneration int64
 	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &generation, &issue.Status,
 		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &issue.LingerUntil, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
@@ -924,7 +927,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
 		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,
 		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
-		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &claimLeft, &heldSince, &running); err != nil {
+		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &claimLeft, &heldSince, &running); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -1003,6 +1006,11 @@ func scanIssue(row scanner) (*Issue, error) {
 		if childrenWaitSince != nil {
 			wait.Since = childrenWaitSince.UTC()
 		}
+		readmission, err := readmissionFrom(childrenWaitReadmission)
+		if err != nil {
+			return nil, fmt.Errorf("issue %s's wait on its children: %w: %w", issue.Key, err, ErrIssueUnreadable)
+		}
+		wait.Readmission = readmission
 		issue.ChildrenWait = &wait
 	}
 	if childrenWaitedAt != nil {

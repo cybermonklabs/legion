@@ -20,6 +20,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -246,6 +247,13 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 	// whose launch already waits out the hour, which a re-admission meets where it fenced off the
 	// old generation's suspends of its park.
 	readmitted := Readmission{Issue: "LEGION-209", Seq: 12}
+	took := func(rs ...Readmission) Readmissions {
+		taken := Readmissions{}
+		for _, r := range rs {
+			taken[r.Issue] = r.Seq
+		}
+		return taken
+	}
 	t.Run("a re-admission's start the outbox attempts three times within the hour launches the claim once", func(t *testing.T) {
 		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
 		refused := make([]fake.SpawnResult, failureLimit)
@@ -270,9 +278,9 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.wantCalls("Spawn", failureLimit)
 		wantWaitingOutTheHour(h, failureLimit, epoch.Add(time.Hour))
 		for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
-			if c.Readmission != readmitted || len(c.LaunchFailureTimes) != failureLimit {
-				t.Fatalf("%s took the re-admission %+v and counts %d failed launches, want %+v taken and the %d failures since its reset",
-					whose, c.Readmission, len(c.LaunchFailureTimes), readmitted, failureLimit)
+			if !maps.Equal(c.Readmissions, took(readmitted)) || len(c.LaunchFailureTimes) != failureLimit {
+				t.Fatalf("%s took the re-admissions %v and counts %d failed launches, want %+v taken and the %d failures since its reset",
+					whose, c.Readmissions, len(c.LaunchFailureTimes), readmitted, failureLimit)
 			}
 		}
 
@@ -283,12 +291,51 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 
 		h.wantCalls("Spawn", failureLimit+1)
 		h.wantState(StateLaunching)
-		if c := h.claim(); c.Locator == nil || c.Readmission != later || len(c.LaunchFailureTimes) != 0 {
-			t.Fatalf("after the later re-admission the claim runs %+v, took %+v and counts %v, want a process, %+v taken and no failed launch",
-				c.Locator, c.Readmission, c.LaunchFailureTimes, later)
+		if c := h.claim(); c.Locator == nil || !maps.Equal(c.Readmissions, took(later)) || len(c.LaunchFailureTimes) != 0 {
+			t.Fatalf("after the later re-admission the claim runs %+v, took %v and counts %v, want a process, %+v taken and no failed launch",
+				c.Locator, c.Readmissions, c.LaunchFailureTimes, later)
 		}
 		if wake := h.m.View().WakeWaiting; wake != nil && wake.Kind == WakeLaunchHeld {
 			t.Fatalf("the claim's view names the wake %+v, want no launch held", wake)
+		}
+	})
+
+	// A claim takes a re-admission only where it is newer than every one of its issue it took: a
+	// child's architect takes the child's re-admission C, then its root's R, from the return of the
+	// tree's members, and a start that carries C again — the outbox's next attempt of C's start, or
+	// the architect's revival at the child's next phase start (workflow's childArchitectStart) —
+	// resets nothing; nor does a start of an older re-admission of the root. The claim waits out the
+	// hour of the failures counted since R.
+	t.Run("a re-admission the claim took resets nothing after another issue's came between", func(t *testing.T) {
+		child, root, older := readmitted, Readmission{Issue: "LEGION-208", Seq: 30}, Readmission{Issue: "LEGION-208", Seq: 21}
+		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
+		refused := make([]fake.SpawnResult, 2*failureLimit)
+		for i := range refused {
+			refused[i].Err = errBoom
+		}
+		h.rt.ScriptSpawn(refused...)
+
+		for _, r := range []Readmission{child, root} {
+			_ = h.handle(RequestRetry{Claim: h.token, Readmission: r})
+			h.wantState(StateFailed)
+			h.advance(65 * time.Second)
+		}
+		h.wantCalls("Spawn", 2*failureLimit)
+		if c := h.claim(); len(c.LaunchFailureTimes) != failureLimit {
+			t.Fatalf("the claim counts %d failed launches, want the %d since the root's re-admission", len(c.LaunchFailureTimes), failureLimit)
+		}
+
+		for _, r := range []Readmission{child, older} {
+			_ = h.handle(RequestRetry{Claim: h.token, Readmission: r})
+			h.wantCalls("Spawn", 2*failureLimit)
+			h.advance(65 * time.Second)
+		}
+
+		wantWaitingOutTheHour(h, 2*failureLimit, epoch.Add(time.Hour+65*time.Second))
+		for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
+			if !maps.Equal(c.Readmissions, took(child, root)) {
+				t.Fatalf("%s holds the re-admissions %v, want %+v and %+v taken", whose, c.Readmissions, child, root)
+			}
 		}
 	})
 
@@ -304,18 +351,18 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.wantStarts(h.token, 1)
 		h.wantState(StateLaunching)
 		h.wantBudgets(Budgets{})
-		if stored := h.store.load(h.token); len(stored.LaunchFailureTimes) != 0 || stored.Readmission != readmitted {
-			t.Fatalf("the store counts the failed launches %v and took %+v, want none counted and %+v taken", stored.LaunchFailureTimes, stored.Readmission, readmitted)
+		if stored := h.store.load(h.token); len(stored.LaunchFailureTimes) != 0 || !maps.Equal(stored.Readmissions, took(readmitted)) {
+			t.Fatalf("the store counts the failed launches %v and took %v, want none counted and %+v taken", stored.LaunchFailureTimes, stored.Readmissions, readmitted)
 		}
 	})
 
 	// parkedWhileHeld is a claim whose launch waits out the hour of its failed launches, suspended
 	// by its tree's park, as the park's suspend of a held claim decides it at once, and which took
-	// took before the re-admission.
-	parkedWhileHeld := func(t *testing.T, took Readmission) *harness {
+	// taken before the re-admission.
+	parkedWhileHeld := func(t *testing.T, taken Readmissions) *harness {
 		t.Helper()
 		held := failedWithinTheHour(failureLimit)
-		held.Readmission = took
+		held.Readmissions = taken
 		h := windowHarnessOf(t, held, true)
 		h.must(RequestRetry{Claim: h.token})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
@@ -325,19 +372,19 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 	}
 
 	t.Run("a re-admission's resume of a claim its tree's park suspended while it waited out the hour launches it at once", func(t *testing.T) {
-		h := parkedWhileHeld(t, Readmission{})
+		h := parkedWhileHeld(t, nil)
 
 		h.must(RequestRuleResume{Claim: h.token, Reason: "the re-admission's start", Readmission: readmitted})
 
 		h.wantStarts(h.token, 1)
 		h.wantState(StateLaunching)
-		if c := h.claim(); len(c.LaunchFailureTimes) != 0 || c.Readmission != readmitted {
-			t.Fatalf("the re-admitted claim counts the failed launches %v and took %+v, want none and %+v", c.LaunchFailureTimes, c.Readmission, readmitted)
+		if c := h.claim(); len(c.LaunchFailureTimes) != 0 || !maps.Equal(c.Readmissions, took(readmitted)) {
+			t.Fatalf("the re-admitted claim counts the failed launches %v and took %v, want none and %+v", c.LaunchFailureTimes, c.Readmissions, readmitted)
 		}
 	})
 
 	t.Run("a resume by rule of a re-admission the claim took waits out the hour, and a later one launches it", func(t *testing.T) {
-		h := parkedWhileHeld(t, readmitted)
+		h := parkedWhileHeld(t, took(readmitted))
 
 		h.must(RequestRuleResume{Claim: h.token, Reason: "the re-admission's start again", Readmission: readmitted})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
@@ -349,13 +396,13 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 
 		h.wantStarts(h.token, 1)
 		h.wantState(StateLaunching)
-		if c := h.claim(); len(c.LaunchFailureTimes) != 0 || c.Readmission != later {
-			t.Fatalf("the claim counts the failed launches %v and took %+v, want none and %+v", c.LaunchFailureTimes, c.Readmission, later)
+		if c := h.claim(); len(c.LaunchFailureTimes) != 0 || !maps.Equal(c.Readmissions, took(later)) {
+			t.Fatalf("the claim counts the failed launches %v and took %v, want none and %+v", c.LaunchFailureTimes, c.Readmissions, later)
 		}
 	})
 
 	t.Run("a resume by rule no re-admission wrote waits out the hour", func(t *testing.T) {
-		h := parkedWhileHeld(t, Readmission{})
+		h := parkedWhileHeld(t, nil)
 
 		h.must(RequestRuleResume{Claim: h.token, Reason: "a phase start"})
 

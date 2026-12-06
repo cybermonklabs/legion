@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -496,39 +497,66 @@ func (m *Machine) clearLaunchFailures() { m.claim.LaunchFailureTimes = nil }
 
 // Readmission is a person's re-admission of an issue, a move of it back to todo
 // (record.Readmission): the issue, a tree's root or a child, and the sequence of that move in the
-// issue's Dispatch event log, which is each move's own. A start the re-admission produces carries
-// it — the root's promotion and the return of its tree's members, the first phase of the
-// re-admitted issue, and the held phase's retry a person's todo on a held root makes
-// (record.SuperviseRequest.Readmission) — and the claim the start reaches starts the hour of its
-// failed launches over once for it (takeReadmission, dispatch://INFRA-8048 R3). The zero value is
-// none.
+// issue's Dispatch event log, which Dispatch numbers per issue from 1, so a later move of an issue
+// has a higher sequence than every earlier one. A start the re-admission produces carries it — the
+// root's promotion and the return of its tree's members, the first phase of the re-admitted issue,
+// and each start a person's todo on a held root makes, on its fact or on the later fact a wait of
+// its start ends on (record.SuperviseRequest.Readmission) — and the claim the start reaches starts
+// the hour of its failed launches over once for it (takeReadmission, dispatch://INFRA-8048 R3).
+// The zero value is none.
 type Readmission struct {
 	Issue string
 	Seq   int64
 }
 
-// readmissionNew is whether r names a re-admission the claim has not taken (Claim.Readmission).
+// Readmissions is what a claim remembers of the re-admissions it took (Claim.Readmissions): the
+// sequence of the newest one of each issue, by the issue's key. A claim's starts carry the
+// re-admissions of its own issue and of the root of its tree, which a member's return carries, so it
+// holds at most those, and a tree it is carried into adds its root's. nil holds none. A value is
+// never written in place, since the copies of a claim the machine hands out share it (With).
+type Readmissions map[string]int64
+
+// Took says whether the claim took r already, or a newer re-admission of r's issue, which r is
+// older than: each re-admission resets a claim once, and one older than a reset the claim took is
+// past already, whatever other issue's re-admission came between (dispatch://INFRA-8048 R3).
+func (t Readmissions) Took(r Readmission) bool {
+	taken, ok := t[r.Issue]
+	return ok && r.Seq <= taken
+}
+
+// With is t with r taken as its issue's newest, a map of its own.
+func (t Readmissions) With(r Readmission) Readmissions {
+	taken := make(Readmissions, len(t)+1)
+	maps.Copy(taken, t)
+	taken[r.Issue] = r.Seq
+	return taken
+}
+
+// readmissionNew is whether r names a re-admission newer than every one of its issue the claim
+// took (Claim.Readmissions).
 func (m *Machine) readmissionNew(r Readmission) bool {
-	return r.Issue != "" && r != m.claim.Readmission
+	return r.Issue != "" && !m.claim.Readmissions.Took(r)
 }
 
 // takeReadmission starts the hour of the claim's failed launches over for r, a re-admission its
-// start carries, where the claim has not taken r (readmissionNew), and records r as the
-// re-admission it took (Claim.Readmission) in the same change of memory, which the claim's next
-// write carries to the store whole: the window cleared and the record of r, or neither. So each
-// re-admission resets each claim once: the outbox's next attempt of the same start row, another
-// start of the same re-admission and a later phase's start carry r again or carry none, and leave
-// the failures counted since the reset in place. Its callers run it where the admission has bound
-// the claim and before the launch reads the hour (revive's admitted: spawn, resumeByRule, retry), so
-// an admission the lifecycle refuses leaves both as they were.
+// start carries, where r is newer than every re-admission of its issue the claim took
+// (readmissionNew), and records r as the newest it took of that issue (Claim.Readmissions) in the
+// same change of memory, which the claim's next write carries to the store whole: the window
+// cleared and the record of r, or neither. So each re-admission resets each claim once: the
+// outbox's next attempt of the same start row, another start of the same re-admission, a later
+// phase's start and a start of an older re-admission of the same issue carry r or an older one
+// again, or carry none, and leave the failures counted since the reset in place, whatever
+// re-admission of another issue the claim took between. Its callers run it where the admission has
+// bound the claim and before the launch reads the hour (revive's admitted: spawn, resumeByRule,
+// retry), so an admission the lifecycle refuses leaves both as they were.
 func (m *Machine) takeReadmission(r Readmission) {
 	if !m.readmissionNew(r) {
 		return
 	}
 	m.log.Info("supervise: a re-admission starts the hour of the claim's failed launches over",
 		"readmittedIssue", r.Issue, "readmittedSeq", r.Seq, "failedLaunches", len(m.claim.LaunchFailureTimes),
-		"tookBefore", m.claim.Readmission.Issue, "tookSeqBefore", m.claim.Readmission.Seq)
-	m.claim.Readmission = r
+		"tookSeqBefore", m.claim.Readmissions[r.Issue])
+	m.claim.Readmissions = m.claim.Readmissions.With(r)
 	m.clearLaunchFailures()
 }
 

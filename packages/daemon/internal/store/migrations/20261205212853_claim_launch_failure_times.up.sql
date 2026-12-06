@@ -20,25 +20,39 @@
 -- (record.SuperviseRequest's key `readmission`): the root's promotion, the return of its tree's
 -- members and the first phase of the re-admitted issue. A move back to todo that opens no
 -- generation, a person's todo on a held root (workflow's releaseHeldRoot), names its own sequence
--- on the starts it writes and records neither column. claims.readmission_issue and
--- claims.readmission_seq are supervise.Claim.Readmission: the newest re-admission whose reset the
--- claim took, written with the window it emptied, so each re-admission empties each claim's window
--- once, however often the outbox attempts a start and however many of the re-admission's starts
--- reach the claim.
+-- on the starts it writes and records neither column.
+--
+-- A start a re-admission leaves to a later fact keeps it on the wait that holds the start, as a
+-- jsonb object {"issue": <key>, "seq": <sequence>}, null for none: issues.children_wait_readmission
+-- (record.ChildrenWait.Readmission) and plan_tasks.children_wait_readmission
+-- (record.HeldStart.Readmission) on a start the open Dispatch children of its issue hold — a held
+-- root's release, a re-admitted tree's member brought back — which the return out of
+-- awaiting_children names; and plan_tasks.start_readmission (record.WaitedStart.Readmission) on a
+-- step that waits for its agent, which the start after the wait names, and on a stopped task a
+-- held root's release left waiting at no act, which the start of its first step names.
+--
+-- claims.readmissions is supervise.Claim.Readmissions: the sequence of the newest re-admission of
+-- each issue whose reset the claim took, a jsonb object of issue key to sequence, written with the
+-- window it emptied. A claim takes a re-admission only where it is newer than every one of its
+-- issue the claim took, so each re-admission empties each claim's window once, however often the
+-- outbox attempts a start, however many of the re-admission's starts reach the claim, and whatever
+-- re-admission of another issue the claim took between.
 --
 -- Every row the tables already hold takes the defaults: the empty array, which counts no failed
 -- launch, since the release before counted a claim's failed launches only in
 -- claims.launch_failures, which every retry set back to 0, so it kept no moment to fill the column
--- from; no re-admission on an issue, since the release before recorded none, so a start of a
--- re-admission it made names none; and no re-admission taken on a claim. A claim that was failing
--- to launch at the upgrade is held from its next limit of failed launches within an hour.
+-- from; no re-admission on an issue or a wait, since the release before recorded none, so a start of
+-- a re-admission it made names none; and no re-admission taken on a claim, the empty object. A claim
+-- that was failing to launch at the upgrade is held from its next limit of failed launches within an
+-- hour.
 --
 -- The release before this one names each column it reads and writes (the claim store's
--- claimSelect and upsertClaim, the record store's issueColumns and PutIssue), so it neither reads
--- nor writes these, and every row it inserts takes the defaults. A daemon of the release before,
--- of any project on the database, runs on as it did; its writes of a claim or an issue leave the
--- columns as they stand, so a claim it retries keeps the moments this release recorded until this
--- release reads them again.
+-- claimSelect and upsertClaim, the record store's issueColumns and PutIssue, and its plan tasks'
+-- planTaskColumns, PutPlan, CarryPlan and the writes of a task's wait), so it neither reads nor
+-- writes these, and every row it inserts takes the defaults. A daemon of the release before, of any
+-- project on the database, runs on as it did; its writes of a claim or an issue leave the columns
+-- as they stand, so a claim it retries keeps the moments this release recorded until this release
+-- reads them again.
 --
 -- This release also names on each start a re-admission produces that re-admission
 -- (record.SuperviseRequest's key `readmission`). The release before decodes an outbox payload
@@ -51,7 +65,7 @@
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, through
 -- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the ways back of the migrations it
--- goes past newest first, so this one runs first of them. It touches only these five columns, the
+-- goes past newest first, so this one runs first of them. It touches only these seven columns, the
 -- key `readmission` of each queued supervise row and this migration's schema_version row, which no
 -- other way back reads or writes (each that strips a key of the queued supervise rows strips its
 -- own), so it changes nothing any other way back depends on. The update takes the key off each
@@ -63,19 +77,24 @@
 -- claim's failed launches and the re-admissions on record: after the roll forward a claim held for
 -- its failed launches counts none, so a claim that keeps failing to start launches up to
 -- launch_failure_limit more times before the hold meets it again, and the first phase of an issue
--- re-admitted before the rollback names no re-admission. Each statement runs again with no error.
+-- re-admitted before the rollback, or a start a re-admission left waiting then, names no
+-- re-admission. Each statement runs again with no error.
 --
 -- begin;
 -- update outbox set payload = payload - 'readmission' where kind = 'supervise' and payload ? 'readmission';
 -- alter table claims drop column if exists launch_failure_times;
--- alter table claims drop column if exists readmission_issue;
--- alter table claims drop column if exists readmission_seq;
+-- alter table claims drop column if exists readmissions;
 -- alter table issues drop column if exists readmitted_generation;
 -- alter table issues drop column if exists readmitted_seq;
+-- alter table issues drop column if exists children_wait_readmission;
+-- alter table if exists plan_tasks drop column if exists children_wait_readmission;
+-- alter table if exists plan_tasks drop column if exists start_readmission;
 -- delete from schema_version where version = 20261205212853;
 -- commit;
 alter table claims add column launch_failure_times timestamptz[] not null default '{}';
-alter table claims add column readmission_issue text not null default '';
-alter table claims add column readmission_seq bigint not null default 0;
+alter table claims add column readmissions jsonb not null default '{}';
 alter table issues add column readmitted_generation bigint not null default 0;
 alter table issues add column readmitted_seq bigint not null default 0;
+alter table issues add column children_wait_readmission jsonb;
+alter table plan_tasks add column children_wait_readmission jsonb;
+alter table plan_tasks add column start_readmission jsonb;

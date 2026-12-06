@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -365,13 +366,14 @@ type Claim struct {
 	// limit of 20. It is persisted (claims.launch_failure_times), so a daemon restart reads the
 	// window the daemon before it left.
 	LaunchFailureTimes []time.Time
-	// Readmission is the newest person's re-admission whose reset of LaunchFailureTimes the claim
-	// took (takeReadmission), the zero value where it took none: a start that carries it again —
-	// the outbox's next attempt of the same row, another start of the same re-admission — resets
-	// nothing, so failures counted after the reset stand (dispatch://INFRA-8048 R3). It is written
-	// with the window it cleared and persisted (claims.readmission_issue and
-	// claims.readmission_seq), so a restart's replay of the start resets nothing either.
-	Readmission Readmission
+	// Readmissions is the newest person's re-admission of each issue whose reset of
+	// LaunchFailureTimes the claim took (takeReadmission), nil where it took none: a start that
+	// carries one of them again, or an older one of the same issue — the outbox's next attempt of
+	// the same row, another start of the same re-admission, a start of the child's re-admission after
+	// the root's came between — resets nothing, so failures counted after the reset stand
+	// (dispatch://INFRA-8048 R3). It is written with the window it cleared and persisted
+	// (claims.readmissions), so a restart's replay of the start resets nothing either.
+	Readmissions Readmissions
 	// Failure is the reason a terminally failed claim could not continue. It is cleared before a
 	// retry and persisted so a daemon restart can report the same failure to the workflow.
 	Failure string
@@ -7173,6 +7175,7 @@ func copyClaim(c Claim) Claim {
 	c.BootTokenHash = bytes.Clone(c.BootTokenHash)
 	c.CapabilityHash = bytes.Clone(c.CapabilityHash)
 	c.LaunchFailureTimes = slices.Clone(c.LaunchFailureTimes)
+	c.Readmissions = maps.Clone(c.Readmissions)
 	c.TurnOutcomes = slices.Clone(c.TurnOutcomes)
 	c.EndedWork = c.EndedWork.clone()
 	c.SessionRun.Endings = slices.Clone(c.SessionRun.Endings)

@@ -4032,7 +4032,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 				brought = fmt.Errorf("release the held launch of claim %s: %w", token, err)
 			}
-			releasedHold = machine.Claim().Readmission != found.Readmission
+			readmission := readmissionOf(payload)
+			releasedHold = !found.Readmissions.Took(readmission) && machine.Claim().Readmissions.Took(readmission)
 		case supervise.StateFailed:
 			// A boot rule-resume that spent its launch budget is terminal for this row: retrying it
 			// with RequestRetry would reset that budget and launch forever. The failure's workflow

@@ -267,7 +267,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		State:              supervise.StateFailed,
 		Budgets:            supervise.Budgets{LaunchFailures: 4, Deaths: 1, PromptFailures: 2, PromptRetires: 3},
 		LaunchFailureTimes: []time.Time{projectedAt.Add(-40 * time.Minute), projectedAt.Add(-20 * time.Minute)},
-		Readmission:        supervise.Readmission{Issue: "LEGION-208", Seq: 7},
+		Readmissions:       supervise.Readmissions{"LEGION-208": 7},
 		Failure:            "launch failures ran out", FailureCause: supervise.CauseDied, FailedAt: failedAt,
 		PendingCause:   supervise.CauseDied,
 		LeakCheckCause: "the shared public leak check could not be installed: the tarball of example-org/deployment at leak-check-v3 holds no leak-check directory",

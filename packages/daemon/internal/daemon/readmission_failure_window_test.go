@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -38,7 +40,12 @@ import (
 //   - the root's own phase worker, which the re-admission's first phase starts, is launched at once;
 //   - a child moved back to todo under its live tree launches its claims at once;
 //   - a held root moved back to todo, which goes back to its held phase in its own generation,
-//     launches that phase's worker at once, and a second such move launches it at once again.
+//     launches that phase's worker at once, and a second such move launches it at once again;
+//   - so does a held root moved back to todo whose open Dispatch children hold the release, once
+//     the return out of awaiting_children starts that worker on a later fact, and one whose child
+//     opens before the outbox runs the release's start, which admission's pass then holds;
+//   - and one whose task was stopped before its first step, once admission starts that step;
+//   - a claim that took a child's re-admission and then its root's does not take the child's again.
 //
 // Each builds the rows through the daemon's own code and names no field of a start row, so each
 // runs against the release before this one as well, where each fails.
@@ -122,6 +129,66 @@ func (r *todoMoveRig) readmitRoot() {
 	r.t.Helper()
 	r.moved(r.root.Key, "", "backlog")
 	r.moved(r.root.Key, "", "todo")
+}
+
+// onTheStore has the rig's machines write their claims through the daemon's own claim store, in
+// the rig's database, where the workflow reads them (record.Store.RoleRun): the return of a
+// re-admitted tree's members starts each role of a member whose claim the store holds (admit's
+// startMidPhaseMembers). It opens the root's tree as admission does, and is called before any claim
+// is made.
+func (r *todoMoveRig) onTheStore() *todoMoveRig {
+	r.t.Helper()
+	st, err := store.Open(r.ctx, r.pool.Config().ConnString())
+	if err != nil {
+		r.t.Fatalf("open the store: %v", err)
+	}
+	r.t.Cleanup(st.Close)
+	if _, err := st.OpenTreeLifecycle(r.ctx, "legion", r.root.Key, treelifecycle.AuthorityWorkflow); err != nil {
+		r.t.Fatalf("admit the tree of %s: %v", r.root.Key, err)
+	}
+	r.sup.deps.Store = st
+	return r
+}
+
+// mirrored applies Dispatch's event of key under parent at status as the daemon applies one, through
+// its copy of Dispatch's issues first (blockers.Mirror), then the workflow and admission, whose pass
+// reads the copy this very event wrote.
+func (r *todoMoveRig) mirrored(key, parent, status string) {
+	r.t.Helper()
+	r.seq++
+	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.seq, Type: "issue.updated", Status: status, Title: key,
+		Rank: "W", Parent: parent}
+	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact,
+		blockers.NewMirror(r.records, "LEGION"), r.engine, r.admission); err != nil {
+		r.t.Fatalf("%s %s: %v", key, status, err)
+	}
+}
+
+// plannedAndStopped gives the root a plan of one task, a, whose steps are the implementer's and the
+// reviewer's, as its architect gives one, waiting at no act, and has the architect stop the task
+// there (stop_task), before its first step went out. It fails unless the root then stands held from
+// admitted for the stopped task.
+func (r *todoMoveRig) plannedAndStopped() {
+	r.t.Helper()
+	key, generation := r.root.Key, r.root.Generation
+	architect := mustClaimToken(r.t, key, claim.RoleArchitect)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPlan(ctx, tx, record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact",
+			Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: time.Now()},
+			[]record.PlanTask{{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}},
+			[]record.PlanStep{{Issue: key, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+				{Issue: key, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review"}})
+	}); err != nil {
+		r.t.Fatalf("give %s its plan: %v", key, err)
+	}
+	result, err := intake.ApplyFact(r.ctx, r.pool, "api", "stop-"+key, intake.TaskStopped{Issue: key, Task: "a", By: architect, Generation: generation},
+		r.engine, r.admission)
+	if err != nil || result.Refusal != nil {
+		r.t.Fatalf("stop task a of %s = %+v, %v", key, result.Refusal, err)
+	}
+	if got := readIssue(r.t, r.pool, key); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Admitted || got.Hold.Reason != record.HoldTaskStopped {
+		r.t.Fatalf("%s stands %s (hold %+v), want held from admitted for its stopped task", key, got.Phase, got.Hold)
+	}
 }
 
 // failed applies the failure of machine's claim as the daemon applies a claim's terminal state
@@ -342,7 +409,7 @@ func TestAChildMovedBackToTodoResetsItsClaims(t *testing.T) {
 // failed launches held the root is launched at once. Its launches fail again and hold the root
 // again, and a second move back to todo, in the same generation and within the same hour, launches
 // it at once again.
-func TestEachTodoOnAHeldRootLaunchesItsHeldWorkerAtOnce(t *testing.T) {
+func TestAHeldRootMovedBackToTodoLaunchesItsHeldWorkerEachTime(t *testing.T) {
 	t.Parallel()
 	root := heldRoot()
 	root.Phase, root.Hold, root.HandedOver, root.DispatchStatus = phase.Planning, nil, true, "in_progress"
@@ -376,4 +443,144 @@ func TestEachTodoOnAHeldRootLaunchesItsHeldWorkerAtOnce(t *testing.T) {
 		t.Fatalf("the second todo left the planner at %d launches, want 5", got)
 	}
 	wantLaunchedAfresh(t, machine)
+}
+
+// A held root moved back to todo while an open Dispatch child holds the phase its hold is from goes
+// to awaiting_children holding that phase's start, and starts no worker (workflow's retryPhase,
+// awaitChildren). Once no child is open, admission's pass takes it back (ReturnFromChildren) on a
+// later fact, and that start is the todo's own: the planner whose failed launches held the root is
+// launched at once, without waiting out the hour.
+func TestAHeldRootMovedBackToTodoUnderOpenChildrenLaunchesItsWorkerAtTheReturn(t *testing.T) {
+	t.Parallel()
+	const child = "LEGION-209"
+	root := heldRoot()
+	root.Phase, root.Hold, root.HandedOver, root.DispatchStatus = phase.Planning, nil, true, "in_progress"
+	r := newTodoMoveRig(t, root)
+	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
+	r.failed(machine)
+	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
+	r.mirrored(child, r.root.Key, "backlog")
+
+	r.moved(r.root.Key, "", "todo")
+	if waiting := readIssue(t, r.pool, r.root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil ||
+		waiting.ChildrenWait.Start != phase.Planning || waiting.Generation != 1 {
+		t.Fatalf("the root after the todo stands %s holding %+v at generation %d, want awaiting_children holding planning at generation 1",
+			waiting.Phase, waiting.ChildrenWait, waiting.Generation)
+	}
+	r.mirrored(child, r.root.Key, "done")
+	if back := readIssue(t, r.pool, r.root.Key); back.Phase != phase.Planning {
+		t.Fatalf("the root after its last child closed stands %s, want planning, back from awaiting_children", back.Phase)
+	}
+	r.run(r.startRow(r.root.Key, claim.RolePlanner), 0, machine)
+
+	if got := len(r.rt.CallsOf("Spawn")); got != 3 {
+		t.Fatalf("the planner was launched %d times in all, want 3: the 2 that filled the hour and the 1 the return of the todo's start made at once", got)
+	}
+	wantLaunchedAfresh(t, machine)
+}
+
+// A held root moved back to todo with no open child releases its hold and queues its held phase's
+// start, and a Dispatch child that opens under it before the outbox runs that start has admission's
+// pass hold the start for the child (workflow's StopForChildren). The return out of
+// awaiting_children, once the child closes, writes the start in its place, and that start is the
+// todo's own: the planner whose failed launches held the root is launched at once.
+func TestAHeldRootMovedBackToTodoWhoseChildOpensBeforeItsStartRunsLaunchesItAtTheReturn(t *testing.T) {
+	t.Parallel()
+	const child = "LEGION-209"
+	root := heldRoot()
+	root.Phase, root.Hold, root.HandedOver, root.DispatchStatus = phase.Planning, nil, true, "in_progress"
+	r := newTodoMoveRig(t, root)
+	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
+	r.failed(machine)
+	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
+
+	r.moved(r.root.Key, "", "todo")
+	released := r.startRow(r.root.Key, claim.RolePlanner)
+	r.mirrored(child, r.root.Key, "backlog")
+	if waiting := readIssue(t, r.pool, r.root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil ||
+		waiting.ChildrenWait.Start != phase.Planning {
+		t.Fatalf("the root after its child opened stands %s holding %+v, want awaiting_children holding planning", waiting.Phase, waiting.ChildrenWait)
+	}
+	r.mirrored(child, r.root.Key, "done")
+	returned := r.startRow(r.root.Key, claim.RolePlanner)
+	if returned.ID == released.ID {
+		t.Fatalf("the root's return out of awaiting_children queued no start of its planner, want one")
+	}
+	r.run(returned, 0, machine)
+
+	if got := len(r.rt.CallsOf("Spawn")); got != 3 {
+		t.Fatalf("the planner was launched %d times in all, want 3: the 2 that filled the hour and the 1 the return of the todo's start made at once", got)
+	}
+	wantLaunchedAfresh(t, machine)
+}
+
+// A held root whose task was stopped before its first step went out, moved back to todo, waits for
+// that step again at admitted (workflow's waitForFirstStep): nothing starts with the todo, and
+// admission starts the step on a later fact (StartFirstPhase). That start is the todo's own: the
+// implementer of the first step, whose launches failed within the hour, is launched at once.
+func TestAStoppedTaskOfAHeldRootMovedBackToTodoLaunchesItsFirstStepAtOnce(t *testing.T) {
+	t.Parallel()
+	root := heldRoot()
+	root.Phase, root.Hold, root.HandedOver, root.DispatchStatus = phase.Admitted, nil, true, "in_progress"
+	r := newTodoMoveRig(t, root)
+	r.plannedAndStopped()
+	_, machine := r.failedWithinTheHour(r.root.Key, claim.RoleImplementer)
+
+	r.moved(r.root.Key, "", "todo")
+	if waiting := readIssue(t, r.pool, r.root.Key); waiting.Phase != phase.Admitted || waiting.Hold != nil || waiting.Generation != 1 {
+		t.Fatalf("the root after the todo stands %s (hold %+v) at generation %d, want admitted with no hold at generation 1",
+			waiting.Phase, waiting.Hold, waiting.Generation)
+	}
+	r.startFirstPhase(r.root.Key)
+	r.run(r.startRow(r.root.Key, claim.RoleImplementer), 0, machine)
+
+	if got := len(r.rt.CallsOf("Spawn")); got != 3 {
+		t.Fatalf("the implementer was launched %d times in all, want 3: the 2 that filled the hour and the 1 the todo's first step made at once", got)
+	}
+	wantLaunchedAfresh(t, machine)
+}
+
+// A claim takes each re-admission once, however many come between (dispatch://INFRA-8048 R3): the
+// child's architect takes the child's re-admission C from the child's first phase, and then its
+// root's re-admission R from the return of the tree's members, the launches of each refused within
+// the hour. The outbox then attempts C's start again, as it attempts a row whose launch was refused,
+// and that start resets nothing: the claim waits out the hour of the failures since R.
+func TestAReadmissionAClaimTookIsNotTakenAgainAfterAnother(t *testing.T) {
+	t.Parallel()
+	const child = "LEGION-209"
+	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
+		Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
+	parent := root.Key
+	done := record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key,
+		Parent: &parent, Title: "Workflow", Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "V", LastDispatchSeq: 5}
+	r := newTodoMoveRig(t, root, done).onTheStore()
+	_, architect := r.failedWithinTheHour(child, claim.RoleArchitect)
+	refused := errors.New("the cluster refused the Sandbox again")
+
+	r.moved(child, root.Key, "todo")
+	r.startFirstPhase(child)
+	childs := r.startRow(child, claim.RoleArchitect)
+	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
+	r.run(childs, 0, architect)
+	if got := len(r.rt.CallsOf("Spawn")); got != 4 {
+		t.Fatalf("the child's re-admission launched its architect to %d launches in all, want 4", got)
+	}
+
+	r.readmitRoot()
+	roots := r.startRow(child, claim.RoleArchitect)
+	if roots.ID == childs.ID {
+		t.Fatalf("the root's re-admission queued no start of %s's architect, want the return of the tree's members to start it", child)
+	}
+	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
+	r.run(roots, 0, architect)
+	if got := len(r.rt.CallsOf("Spawn")); got != 6 {
+		t.Fatalf("the root's re-admission launched the child's architect to %d launches in all, want 6", got)
+	}
+
+	r.run(childs, 1, architect)
+
+	if got := len(r.rt.CallsOf("Spawn")); got != 6 {
+		t.Fatalf("the child's re-admission's start, attempted again after the root's, launched the architect to %d launches, want 6: it took that re-admission already", got)
+	}
+	wantHeld(t, architect)
 }

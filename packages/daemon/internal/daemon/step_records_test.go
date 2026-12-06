@@ -266,7 +266,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	}
 	// The ways back run newest first, as the guide gives them (docs/kubernetes.md): the claim launch
 	// failure times' first of all, which takes the key readmission off each queued supervise row and
-	// drops the three claims columns, issues.readmitted_generation, issues.readmitted_seq and its
+	// drops its two claims columns, its three issues columns, its two plan_tasks columns and its
 	// version row,
 	// then the stacked merge snapshots', which deletes only its version row, then the tree run's,
 	// which writes step_run_witness back as the step records' release wrote it, so the witness the
@@ -439,9 +439,10 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 // the daemon stopped, first of every way back of the rollback, since that migration stands above
 // every other (docs/kubernetes.md, docs/rollbacks/20261205212853_claim_launch_failure_times.md): it
 // takes the key readmission off each queued supervise row, drops claims.launch_failure_times,
-// claims.readmission_issue, claims.readmission_seq, issues.readmitted_generation and
-// issues.readmitted_seq and deletes its version row, so the roll forward adds the columns again. It
-// touches nothing any way back after it reads.
+// claims.readmissions, issues.readmitted_generation, issues.readmitted_seq,
+// issues.children_wait_readmission, plan_tasks.children_wait_readmission and
+// plan_tasks.start_readmission and deletes its version row, so the roll forward adds the columns
+// again. It touches nothing any way back after it reads.
 func (r *stepRecordsRig) rollBackClaimLaunchFailureTimes() {
 	r.t.Helper()
 	r.exec(r.wayBackEnding("_claim_launch_failure_times.up.sql"))

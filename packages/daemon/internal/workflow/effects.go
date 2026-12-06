@@ -555,6 +555,16 @@ const testerVerdictLabel = "Tester's verdict"
 // and tells the task this start would have, through this function again. A plan of one task never
 // waits: no other task holds its agent. A run with no plan rows names no agent, and passes no
 // agent's check.
+//
+// The start names the person's re-admission that produced it (startMarks.readmission), which
+// resets each claim it reaches once (dispatch://INFRA-8048 R3): the one begun keeps
+// (record.WaitedStart.Readmission) — a start that waited for its agent, the return out of
+// awaiting_children of a start a re-admission's held (ReturnFromChildren), the first step of a
+// task a held root's release left waiting at no act (startReady) — else the one a held root's
+// release names on ctx (withReadmission), which begun then keeps through a wait for its agent, else,
+// for the first step's start of a generation a re-admission opened — the move out of admitted,
+// whose phase the wait keeps (record.WaitedStart.StepWaitFrom) — that re-admission
+// (record.Issue.Readmitted), read when the start is made. Every other start names none.
 func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
 	if role == "" {
 		return nil
@@ -567,6 +577,9 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 			return err
 		}
 		return e.tellOwnersAcceptance(ctx, tx, s, func(at Standing) string { return startTaskOf(begun, s.issue, at) })
+	}
+	if begun.Readmission == nil {
+		begun.Readmission = readmissionIn(ctx, s.issue.Key)
 	}
 	waits, err := e.waitForAgent(ctx, tx, &s, role)
 	if err != nil {
@@ -583,12 +596,8 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 	if err != nil {
 		return err
 	}
-	// The first step's start of a generation a person's re-admission opened — the move out of
-	// admitted, whose phase the wait for an agent keeps (record.WaitedStart.StepWaitFrom) — names
-	// that re-admission, which resets each claim it reaches once (startMarks.readmission). Every
-	// later step's start names none.
-	marks := startMarks{roundNamed: true}
-	if begun.StepWaitFrom == phase.Admitted {
+	marks := startMarks{roundNamed: true, readmission: begun.Readmission}
+	if marks.readmission == nil && begun.StepWaitFrom == phase.Admitted {
 		marks.readmission = s.issue.Readmitted()
 	}
 	return e.started(ctx, tx, s, role, sent, entry, marks)
@@ -1037,7 +1046,7 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 	if err != nil {
 		return false, err
 	}
-	if held, err := e.holdPromotedStart(ctx, tx, s, role, task, carriedSlot); err != nil || held {
+	if held, err := e.holdPromotedStart(ctx, tx, s, role, task, carriedSlot, readmission); err != nil || held {
 		return held, err
 	}
 	entry, sent, err := e.enter(ctx, tx, &s, role, task, "", false, nil)
@@ -1106,10 +1115,11 @@ type startMarks struct {
 	// readmission names the person's re-admission that produced the start
 	// (record.SuperviseRequest.Readmission), which starts the hour of its claim's failed launches
 	// over once for each claim (dispatch://INFRA-8048 R3): the promotion's start of a mid-phase
-	// worker names the tree's (StartPromotedWorker), and the first step's start of a generation a
-	// re-admission opened names the issue's (start, record.Issue.Readmitted). Every start of a held
-	// root that a person's todo on it writes names that todo, whatever door it comes through
-	// (started, withReadmission). No other phase worker's start names one.
+	// worker names the tree's (StartPromotedWorker), and a step's start names what start reads for
+	// it, the re-admission its wait kept or the first step's of a generation a re-admission opened
+	// (start). Every start of a held root that a person's todo on it writes names that todo,
+	// whatever door it comes through (started, withReadmission). No other phase worker's start
+	// names one.
 	readmission *record.Readmission
 	// reasserts says the start sends work the record already owes the role rather than carrying
 	// a fact new to the record, so it marks no movement of the issue (reassertion, startOrOwe). It
@@ -1189,9 +1199,13 @@ type readmissionKey struct{}
 // of r's issue written on the answered ctx names r (started): the held phase's retry (restart), the
 // start of a review round the retry settles and the restart of a stopped task at its first step
 // (startAtFirstStep), each a start of that one move, so each claim it reaches starts the hour of its
-// failed launches over once for it (dispatch://INFRA-8048 R3). The re-admission the record keeps
-// for a generation one opened (record.Issue.Readmitted) is read where that generation's first
-// phase starts instead, since those starts come in later facts.
+// failed launches over once for it (dispatch://INFRA-8048 R3). A start the move leaves to a later
+// fact keeps r on the wait that holds it, which the start the wait later writes names: the held
+// start of a wait on open children (childrenHold.Readmission, record.ChildrenWait.Readmission), the
+// start of a step that waits for its agent (start, record.WaitedStart.Readmission) and the first
+// step of a stopped task left waiting at no act (waitAtNoAct, startReady). The re-admission the
+// record keeps for a generation one opened (record.Issue.Readmitted) is read where that generation's
+// first phase starts instead, since those starts come in later facts.
 func withReadmission(ctx context.Context, r record.Readmission) context.Context {
 	return context.WithValue(ctx, readmissionKey{}, r)
 }
