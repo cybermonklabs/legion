@@ -415,6 +415,18 @@ func TestDispatchHostnameTakesLabelsTheReservedLabelRuleTakes(t *testing.T) {
 	}
 }
 
+// An appId of 9223372036854775807, the largest int64 and so the largest ID Dispatch reads from
+// DISPATCH_APP_ID at boot (auth.LoadAppFromEnv), is taken and renders as given; the next one up is
+// refused in TestDispatchResolverRefusesInvalidInputs.
+func TestDispatchAppIdTakesTheLargestIdDispatchReads(t *testing.T) {
+	args := dispatchArgs()
+	setApp(args)
+	args.AppId = "9223372036854775807"
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	require.Equal(t, "9223372036854775807", containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch"))["DISPATCH_APP_ID"])
+}
+
 func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 	// Each invalid identity replaces the key, so the test reaches the check for the field
 	// instead of the refusal for sending both credentials.
@@ -521,6 +533,9 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		}, err: []string{"appId", "required when appClientId is set"}},
 		{name: "a non-numeric app ID", input: "appId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.AppId = "12ab" }, err: []string{"appId", "numeric"}},
 		{name: "a zero app ID", input: "appId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.AppId = "0" }, err: []string{"appId", "numeric"}},
+		// Dispatch reads DISPATCH_APP_ID as an int64 and does not start on a larger one; the largest
+		// it reads renders (TestDispatchAppIdTakesTheLargestIdDispatchReads).
+		{name: "an app ID past the largest int64", input: "appId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.AppId = "9223372036854775808" }, err: []string{"appId", "from 1 to 9223372036854775807", "(not echoed)"}},
 		{name: "an invalid app private key secret name", input: "appPrivateKeySecretName", edit: func(a *gcp.DispatchArgs) { setApp(a); a.AppPrivateKeySecretName = "Example_Key" }, err: []string{"appPrivateKeySecretName", "DNS subdomain"}},
 		{name: "an invalid app private key secret key", input: "appPrivateKeySecretKey", edit: func(a *gcp.DispatchArgs) { setApp(a); a.AppPrivateKeySecretKey = "bad/key" }, err: []string{"appPrivateKeySecretKey", "must match"}},
 		{name: "a verdict App id without the App", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { a.VerdictAppId = pulumi.StringRef("5341240") }, err: []string{"verdictAppId is given without the GitHub App", "appClientId"}},
