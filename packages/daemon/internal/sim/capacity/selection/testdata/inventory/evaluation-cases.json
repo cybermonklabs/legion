@@ -1,0 +1,59 @@
+[
+  { "expression": "${{ always() }}", "want": true },
+  { "expression": "${{ cancelled() }}", "want": false },
+  { "expression": "${{ success() }}", "want": true },
+  { "expression": "${{ failure() }}", "want": false },
+  { "expression": "!cancelled() && github.event_name == 'pull_request'", "want": true },
+  {
+    "expression": "${{ github.event.pull_request.draft || github.run_attempt != '1' }}",
+    "want": false
+  },
+  {
+    "expression": "${{ github.event.pull_request.changed_files >= 100 && github.event.pull_request.additions > 5000 && github.event.pull_request.deletions < 100 }}",
+    "want": true
+  },
+  {
+    "expression": "${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id }}",
+    "want": true
+  },
+  {
+    "expression": "${{ github.event.review.state == 'approved' && contains(fromJSON('[\"OWNER\",\"MEMBER\",\"COLLABORATOR\"]'), github.event.review.author_association) }}",
+    "want": true
+  },
+  {
+    "expression": "${{ contains(github.event.pull_request.labels.*.name, 'large-pr') }}",
+    "want": true
+  },
+  {
+    "expression": "${{ contains(github.event.pull_request.labels.*.name, 'missing') }}",
+    "want": false
+  },
+  { "expression": "${{ startsWith(github.event.ref, 'gh-readonly-queue/') }}", "want": true },
+  { "expression": "${{ inputs.only || 'all' }}", "want": "all" },
+  {
+    "expression": "${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}",
+    "want": 101
+  },
+  {
+    "expression": "ci-${{ github.event.pull_request.number }}-${{ inputs.only || 'all' }}",
+    "want": "ci-101-all"
+  },
+  { "expression": "${{ format('schedule-{0}', github.run_id) }}", "want": "schedule-9001" },
+  { "expression": "${{ fromJSON('false') }}", "want": false },
+  {
+    "expression": "${{ toJSON(fromJSON('{\"ready\":true}')) }}",
+    "want": "{\n  \"ready\": true\n}"
+  },
+  {
+    "expression": "${{ needs.changes.result == 'success' && needs.changes.outputs.daemon_go_tests == 'true' }}",
+    "want": true
+  },
+  {
+    "expression": "${{ steps.scope.outputs.every_job && 'all' || steps.generate.outputs.every_filter == 'true' && 'all' || steps.filter.outputs.changes }}",
+    "want": "[\"docs\"]"
+  },
+  {
+    "expression": "${{ github.event_name == 'pull_request' && false || true && false }}",
+    "want": false
+  }
+]

@@ -1,0 +1,124 @@
+[
+  {
+    "name": "approved-ready-pull-request",
+    "status": "success",
+    "values": {
+      "github": {
+        "event_name": "pull_request",
+        "run_attempt": "1",
+        "run_id": "9001",
+        "ref": "refs/pull/101/merge",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "repository": "cybermonklabs/legion",
+        "event": {
+          "action": "opened",
+          "ref": "gh-readonly-queue/main/pr-101-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "ref_type": "branch",
+          "label": { "name": "e2e" },
+          "changes": { "base": { "ref": { "from": "topic" } } },
+          "repository": { "default_branch": "main" },
+          "pull_request": {
+            "number": 101,
+            "draft": false,
+            "labels": [{ "name": "large-pr" }, { "name": "lane:daemon_go_tests" }],
+            "head": { "repo": { "id": 1 } },
+            "base": { "repo": { "id": 1 } },
+            "changed_files": 120,
+            "additions": 6000,
+            "deletions": 20
+          },
+          "review": {
+            "state": "approved",
+            "author_association": "OWNER",
+            "user": { "type": "Bot" }
+          },
+          "workflow_run": {
+            "name": "Release Envoy Listener",
+            "conclusion": "success",
+            "event": "workflow_dispatch",
+            "head_branch": "topic",
+            "head_repository": { "full_name": "cybermonklabs/legion" }
+          }
+        }
+      },
+      "inputs": {
+        "only": "",
+        "job": "test",
+        "lane": "full",
+        "dispatch_two_builds_go": "true",
+        "depth": "ci",
+        "two-builds-previous": "",
+        "skip_attest": false,
+        "attest_digest": ""
+      },
+      "matrix": { "runner": "ubuntu-24.04", "leg": 1 },
+      "steps": {
+        "scope": { "outputs": { "every_job": false, "two_builds_alone": false } },
+        "generate": { "outputs": { "every_filter": "false" } },
+        "filter": { "outputs": { "changes": "[\"docs\"]", "daemon_go_tests": "true" } }
+      },
+      "needs": { "changes": { "result": "success", "outputs": { "daemon_go_tests": "true" } } }
+    }
+  },
+  {
+    "name": "cancelled-draft-second-attempt",
+    "status": "cancelled",
+    "values": {
+      "github": {
+        "event_name": "merge_group",
+        "run_attempt": "2",
+        "run_id": "9002",
+        "ref": "refs/heads/gh-readonly-queue/main/pr-102-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "repository": "cybermonklabs/legion",
+        "event": {
+          "action": "edited",
+          "ref": "ordinary-tag",
+          "ref_type": "tag",
+          "label": { "name": "other" },
+          "changes": { "base": null },
+          "repository": { "default_branch": "main" },
+          "pull_request": {
+            "number": 102,
+            "draft": true,
+            "labels": [],
+            "head": { "repo": { "id": 2 } },
+            "base": { "repo": { "id": 1 } },
+            "changed_files": 1,
+            "additions": 1,
+            "deletions": 0
+          },
+          "review": {
+            "state": "commented",
+            "author_association": "NONE",
+            "user": { "type": "User" }
+          },
+          "workflow_run": {
+            "name": "Other",
+            "conclusion": "failure",
+            "event": "push",
+            "head_branch": "main",
+            "head_repository": { "full_name": "acme/repo" }
+          }
+        }
+      },
+      "inputs": {
+        "only": "dispatch-builds",
+        "job": "other",
+        "lane": "pull-request",
+        "dispatch_two_builds_go": "false",
+        "depth": "deep",
+        "two-builds-previous": "previous",
+        "skip_attest": true,
+        "attest_digest": "sha256:example"
+      },
+      "matrix": { "runner": "ubuntu-24.04-arm", "leg": 2 },
+      "steps": {
+        "scope": { "outputs": { "every_job": true, "two_builds_alone": true } },
+        "generate": { "outputs": { "every_filter": "false" } },
+        "filter": { "outputs": { "changes": "[]", "daemon_go_tests": "false" } }
+      },
+      "needs": { "changes": { "result": "failure", "outputs": { "daemon_go_tests": "false" } } }
+    }
+  }
+]

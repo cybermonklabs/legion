@@ -36,7 +36,7 @@ Each new file was neutralized by a script kept off the repository, with its map,
 - Private repositories became `acme/repo-<n>`, the cloud project `acme-project`, a machine `machine-<n>`, and each uuid `00000000-0000-4000-8000-<n>`.
 - Free text became `text <n>`: titles, questions, options, bodies, summaries, a pause's reason and a session title outside Legion; a commit message became its conventional prefix, `captured commit message` and its squash suffix; a commit's signature and signed payload became `neutralized`.
 - In a timeline, every string of an event of a kind the reader does not keep became `neutralized`, but its `event` and its times.
-- GitHub's merge queue App, Legion's own Apps (`legion-implementer[bot]`, `legion-reviewer[bot]`), the public repository `cybermonklabs/legion` and its commits and pull request numbers keep their names.
+- GitHub's merge queue App, Legion's own Apps (`legion-implementer[bot]`, `legion-reviewer[bot]`), the public repositories `cybermonklabs/legion` and `cybermonklabs/oh-my-pi`, and their commits, workflow paths, run/job IDs and pull request numbers keep their names.
 
 ## New: the daemon's lines
 
@@ -113,6 +113,9 @@ gh api -i '<route>'                                 # a refused read, with its h
 | `github/repository-renamed.json` | `repos/<the name the repository was renamed from>`, read as `gh api repos/<old name> --jq '{full_name}'`: one field, the one the parser reads, and GitHub's redirect followed. The two names are neutralized against the rule above, the old one to `acme-old/repo-1`, which the file does not hold, and the one the answer gives to `acme/repo-1` | 2026-12-02T06:14:58Z |
 | `github/runs-merge-group.json` | `repos/cybermonklabs/legion/actions/runs?event=merge_group&created=2026-11-23T15:09:00Z..2026-11-23T15:10:45Z&per_page=100`, a failed group and a passed one | 2026-12-01T20:45:07Z |
 | `github/runs-pull-request.json` | `repos/cybermonklabs/legion/actions/runs?event=pull_request&created=2026-11-30T07:00:00Z..2026-11-30T09:00:00Z&head_sha=6f42a9a65dba5050eb19d746daaff2e3052dcaed&per_page=100`, the runs of one head | 2026-12-01T20:45:13Z |
+| `github/runs-all-events.json` | `repos/cybermonklabs/legion/actions/runs?created=2026-12-06T09:58:00Z..2026-12-06T10:36:00Z&per_page=100`, all eight pages, 736 runs and 17 distinct (workflow path, event) classes | 2026-12-06T19:03:14Z |
+| `github/jobs-legion-47635913693.json` | `repos/cybermonklabs/legion/actions/runs/47635913693/jobs?filter=all&per_page=100`, both pages, 111 jobs | 2026-12-06T19:04:38Z |
+| `github/jobs-oh-my-pi-47613889484.json` | `repos/cybermonklabs/oh-my-pi/actions/runs/47613889484/jobs?filter=all&per_page=100`, one page, 71 jobs | 2026-12-06T19:04:38Z |
 | `github/rules-branch-main.json` | `repos/cybermonklabs/legion/rules/branches/main` | 2026-12-01T20:45:22Z |
 | `github/ruleset.json` | `repos/cybermonklabs/legion/rulesets/12331919` | 2026-12-01T20:45:23Z |
 | `github/ruleset-history-refused.http` | `repos/cybermonklabs/legion/rulesets/12331919/history`, refused (403) | 2026-12-01T20:45:24Z |
@@ -127,6 +130,48 @@ The two timelines were found with GitHub's GraphQL search of the pull requests u
 The ruleset's history and its versions could not be read.
 GitHub refuses both to the pod's token and to the broker's `GITHUB_ADMIN_READ` (`agent-secrets GITHUB_ADMIN_READ --target cybermonklabs/legion -- sh -c '…curl…'`, the same 403 at 2026-12-01T20:14:38Z), and names `X-Accepted-GitHub-Permissions: administration=write`, which no credential of the collection holds.
 So the two refusals are the captures of those routes, and `ParseRulesetHistory` and `ParseRulesetVersion` read the envelope GitHub's documentation gives around the ruleset `github/ruleset.json` holds.
+
+### Capacity inventory capture
+
+```sh
+gh api --paginate 'repos/cybermonklabs/legion/actions/runs?created=2026-12-06T09:58:00Z..2026-12-06T10:36:00Z&per_page=100' --slurp
+```
+
+The command finished at the time in the row above.
+It returned eight page objects, each with `total_count: 736`, holding 100, 100, 100, 100, 100, 100, 100 and 36 runs.
+The file stores those real page objects in order, one compact JSON object per line, without the `--slurp` outer array.
+No run was filtered, synthesized or deduplicated, and no page's keys, types or array lengths were changed.
+The capacity inventory reads every page with `raw.ParseRuns`, and reads its currently omitted `path` field beside that parser.
+The later collector task adds the all-events route and its reading to `captured_test.go`; this tests-first capture intentionally has no row there yet.
+
+The nine observed event counts are: `delete` 6, `merge_group` 5, `pull_request` 386, `pull_request_review` 141, `pull_request_target` 133, `push` 57, `schedule` 1, `workflow_dispatch` 6 and `workflow_run` 1.
+The 17 distinct (workflow, event) classes are inventoried from the captured paths, not from today's workflow files.
+
+The runner-label inventory also reads these real job listings:
+
+```sh
+gh api --paginate 'repos/cybermonklabs/legion/actions/runs/47635913693/jobs?filter=all&per_page=100' --slurp
+gh api --paginate 'repos/cybermonklabs/oh-my-pi/actions/runs/47613889484/jobs?filter=all&per_page=100' --slurp
+```
+
+The timestamp records the completion of these two commands in sequence, not a per-request response time.
+`github/jobs-legion-47635913693.json` holds 100 + 11 jobs, with labels `ubuntu-24.04` and `ubuntu-24.04-arm`.
+`github/jobs-oh-my-pi-47613889484.json` holds 71 jobs, with labels `macos-15`, `ubuntu-22.04`, `ubuntu-24.04` and `windows-2025`.
+Like the runs capture, these files retain every page in order, one compact object per line, without the `--slurp` outer array.
+No job was filtered or synthesized; every page's keys, types and array lengths are unchanged.
+Job and step names, timing, conclusions and runner labels are retained.
+The collector task adds their job route and parser readings to `captured_test.go`; these tests-first captures intentionally have no rows there yet.
+`TestEveryRunnerLabelHasAPoolDecision` reads every captured job's labels, including jobs that never acquired a runner; actual occupancy selection belongs to the later job model.
+
+
+These three captures use one neutralization map.
+Issue keys in branch names and refs became `ACME-<n>`.
+People and person-named Apps became `person-<n>`, with neutral numeric IDs, node IDs and `example.invalid` URLs; commit author names/emails became `person` and `person@example.invalid`.
+Private repositories became `acme/repo-<n>`.
+Free-text titles, descriptions, bodies, commit messages and signatures became `neutralized`; empty and null values retained their shape.
+Public repository, workflow, commit, run, attempt and job identities, event names, timestamps, statuses, conclusions, runner labels and pagination counts were retained.
+Only the requested JSON response bodies were captured; no token, request header, job log or session transcript was read.
+
 
 ## Kinds with no line in 30 days
 

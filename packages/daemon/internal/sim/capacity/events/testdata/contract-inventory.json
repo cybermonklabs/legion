@@ -1,0 +1,339 @@
+[
+  {
+    "kind": "opening_snapshot",
+    "fixture_run": "queue-lifecycle",
+    "reader_check": "carry-in copies, stays, groups, attempts and occupied slots retain source provenance",
+    "required": ["copies", "queue_stays", "groups", "running_attempts", "occupied_runner_slots"]
+  },
+  {
+    "kind": "ready_arrival",
+    "fixture_run": "queue-lifecycle",
+    "reader_check": "a manifest copy has its own identity, original head, source class and ready instant",
+    "required": [
+      "arrival_copy_id",
+      "source_pr_id",
+      "source_head",
+      "source_class",
+      "ready_at",
+      "manifest_entry_id"
+    ]
+  },
+  {
+    "kind": "pr_event",
+    "fixture_run": "queue-lifecycle",
+    "reader_check": "the triggering source rule and original PR event survive copying",
+    "required": ["arrival_copy_id", "source_pr_id", "action", "source_head", "event_source_rule"]
+  },
+  {
+    "kind": "queue_entered",
+    "fixture_run": "queue-lifecycle",
+    "reader_check": "a queue stay belongs to one copy and the settings version used at entry",
+    "required": ["arrival_copy_id", "queue_stay_id", "source_head", "priority", "settings_version"]
+  },
+  {
+    "kind": "queue_stay_ended",
+    "fixture_run": "queue-lifecycle",
+    "reader_check": "transition-owned removal cause, ordinal matching, terminal censoring and source-class re-entry evidence are retained",
+    "required": [
+      "queue_stay_id",
+      "arrival_copy_id",
+      "source_class",
+      "reason",
+      "removal_index",
+      "run_cause",
+      "source_recorded_cause",
+      "run_cause_class",
+      "source_recorded_cause_class",
+      "source_removal_id",
+      "matched",
+      "source_terminal_state",
+      "source_terminal_at",
+      "source_censored",
+      "reentry_origin",
+      "reentry_delay_ns",
+      "fit_scope",
+      "class_wait_sample_count",
+      "fallback_reason",
+      "reentry_allowed",
+      "replacement_stay_id"
+    ]
+  },
+  {
+    "kind": "copy_outcome",
+    "fixture_run": "queue-lifecycle",
+    "reader_check": "exactly one terminal outcome per copy; an open copy is never merged",
+    "required": ["arrival_copy_id", "outcome", "outcome_at_ns", "reason"]
+  },
+  {
+    "kind": "group_created",
+    "fixture_run": "queue-lifecycle",
+    "reader_check": "ordered membership, head/base identities, required-check mapping and creation-time deadline are complete",
+    "required": [
+      "group_id",
+      "members",
+      "head",
+      "base",
+      "required_check_manifest_version",
+      "required_check_manifest_digest",
+      "required_checks",
+      "settings_version",
+      "check_response_timeout_minutes",
+      "check_deadline_ns"
+    ]
+  },
+  {
+    "kind": "group_replaced",
+    "fixture_run": "queue-lifecycle",
+    "reader_check": "replacement links both groups and their members without terminating copies",
+    "required": ["group_id", "replacement_group_id", "member_ids", "reason"]
+  },
+  {
+    "kind": "group_removed",
+    "fixture_run": "queue-lifecycle",
+    "reader_check": "group removal keeps its reason and nullable recorded actor",
+    "required": ["group_id", "reason", "actor"]
+  },
+  {
+    "kind": "group_merged",
+    "fixture_run": "queue-lifecycle",
+    "reader_check": "merged copies, merge identity and target branch agree with terminal outcomes",
+    "required": ["group_id", "merged_copy_ids", "merge_id", "target_branch"]
+  },
+  {
+    "kind": "settings_changed",
+    "fixture_run": "queue-lifecycle",
+    "reader_check": "old and new whole nullable settings, applied time and historical timing evidence are distinct",
+    "required": [
+      "repository",
+      "base_branch",
+      "old",
+      "new",
+      "applied_at_ns",
+      "timing_quality",
+      "known_effective_interval",
+      "source_read_at",
+      "unchanged_since",
+      "source"
+    ]
+  },
+  {
+    "kind": "jump",
+    "fixture_run": "queue-lifecycle",
+    "reader_check": "recorded/inferred jumps retain nullable actor/time, old/new positions and inference evidence",
+    "required": [
+      "arrival_copy_id",
+      "queue_stay_id",
+      "source",
+      "actor",
+      "recorded_at",
+      "applied_at_ns",
+      "previous_position",
+      "new_position",
+      "inference_evidence"
+    ]
+  },
+  {
+    "kind": "workflow_created",
+    "fixture_run": "workflow-jobs",
+    "reader_check": "run identity, trigger, path and mode-selected revision/proof are distinct from the recorded source template",
+    "required": [
+      "workflow_run_id",
+      "triggering_event_id",
+      "workflow_path",
+      "workflow_revision",
+      "revision_status",
+      "event_name",
+      "source_run_template"
+    ]
+  },
+  {
+    "kind": "attempt_started",
+    "fixture_run": "workflow-jobs",
+    "reader_check": "attempt identity belongs to its workflow and preserves the source attempt",
+    "required": ["workflow_attempt_id", "workflow_run_id", "attempt", "source_attempt_id"]
+  },
+  {
+    "kind": "run_cancel_requested",
+    "fixture_run": "workflow-jobs",
+    "reader_check": "cancellation request has its cause group and workload cancellation rule, not an effective stop",
+    "required": ["workflow_attempt_id", "reason", "responsible_group", "cancellation_rule"]
+  },
+  {
+    "kind": "run_completed",
+    "fixture_run": "workflow-jobs",
+    "reader_check": "attempt completion keeps actual effective end and outcome",
+    "required": ["workflow_attempt_id", "effective_end_ns", "outcome"]
+  },
+  {
+    "kind": "job_ready",
+    "fixture_run": "workflow-jobs",
+    "reader_check": "job instance, matrix, dependencies and runner class establish readiness",
+    "required": [
+      "job_instance_id",
+      "workflow_attempt_id",
+      "job_key",
+      "matrix",
+      "dependency_ids",
+      "required_runner_class"
+    ]
+  },
+  {
+    "kind": "job_started",
+    "fixture_run": "workflow-jobs",
+    "reader_check": "both repositories use the same pool and a concrete slot after readiness",
+    "required": [
+      "job_instance_id",
+      "runner_slot_id",
+      "pool_id",
+      "repository",
+      "ready_at_ns",
+      "started_at_ns"
+    ]
+  },
+  {
+    "kind": "job_cancel_requested",
+    "fixture_run": "workflow-jobs",
+    "reader_check": "job cancel request preserves its cause and request time without releasing its slot",
+    "required": ["job_instance_id", "cause", "requested_at_ns"]
+  },
+  {
+    "kind": "job_ended",
+    "fixture_run": "workflow-jobs",
+    "reader_check": "effective end releases the slot and identifies the outcome fit and independent/replacement/removal cancellation attribution",
+    "required": [
+      "job_instance_id",
+      "effective_end_ns",
+      "outcome",
+      "slot_released",
+      "outcome_fit",
+      "cancellation_class"
+    ]
+  },
+  {
+    "kind": "request_started",
+    "fixture_run": "api-accounting",
+    "reader_check": "per-job request sequence, trace, signed offset, route and shared budget attribution are retained",
+    "required": [
+      "job_instance_id",
+      "request_seq",
+      "trace_id",
+      "offset_ns",
+      "method",
+      "route",
+      "budget_owner_kind",
+      "budget_owner_id",
+      "rate_resource"
+    ]
+  },
+  {
+    "kind": "response_received",
+    "fixture_run": "api-accounting",
+    "reader_check": "response count, charge, bound, GraphQL cost, content classification and observed limit evidence remain separate",
+    "required": [
+      "job_instance_id",
+      "request_seq",
+      "response_offset_ns",
+      "request_count",
+      "charge_class",
+      "charged_units",
+      "charge_upper_bound",
+      "graphql_cost",
+      "content_creation",
+      "limit_evidence_ref"
+    ]
+  },
+  {
+    "kind": "background_api_activity",
+    "fixture_run": "api-accounting",
+    "reader_check": "caller-only activity needs no invented job and retains point/interval and budget evidence",
+    "required": [
+      "caller_id",
+      "source_manifest_digest",
+      "budget_owner_kind",
+      "budget_owner_id",
+      "rate_resource",
+      "raw_requests",
+      "free_requests",
+      "charged_rest_units",
+      "graphql_points",
+      "charge_upper_bound",
+      "content_creation",
+      "evidence_ref"
+    ]
+  },
+  {
+    "kind": "boundary_snapshot",
+    "fixture_run": "queue-lifecycle",
+    "reader_check": "open work and unknown/bounded run-out competitors remain at the collected end",
+    "required": [
+      "boundary_at_ns",
+      "copies",
+      "queue_stays",
+      "groups",
+      "attempts",
+      "jobs",
+      "requests",
+      "remaining_contributions"
+    ]
+  },
+  {
+    "kind": "conflict_evaluated",
+    "fixture_run": "queue-lifecycle",
+    "reader_check": "the subject is the removal victim; original source heads and reused question evidence are retained",
+    "required": [
+      "question_id",
+      "group_id",
+      "subject_arrival_copy_id",
+      "opposing_arrival_copy_id",
+      "subject_head",
+      "opposing_head",
+      "source_heads",
+      "initial_base_commit",
+      "evaluation_point",
+      "conflict",
+      "decision_source",
+      "reason",
+      "reused"
+    ]
+  },
+  {
+    "kind": "group_checks_completed",
+    "fixture_run": "queue-lifecycle",
+    "reader_check": "one resolution at first failure or deadline, with pending/missing checks still null and timeout evidence",
+    "required": [
+      "group_id",
+      "required_check_manifest_version",
+      "required_check_manifest_digest",
+      "check_deadline_ns",
+      "required_checks",
+      "timeout_evidence",
+      "resolved_at_ns",
+      "resolving_event_id",
+      "timed_out",
+      "outcome"
+    ]
+  },
+  {
+    "kind": "check_reported",
+    "fixture_run": "workflow-jobs",
+    "reader_check": "a posted check can precede job end; group/head/context/App, nullable conclusion and policy evidence are checked",
+    "required": [
+      "group_id",
+      "head",
+      "context",
+      "app_id",
+      "workflow_attempt_id",
+      "source_job_id",
+      "state",
+      "conclusion",
+      "reported_at_ns",
+      "source_policy_evidence"
+    ]
+  },
+  {
+    "kind": "job_wait_changed",
+    "fixture_run": "workflow-jobs",
+    "reader_check": "the step-specific wait follows controlling queue/group/job state on the simulation clock",
+    "required": ["job_instance_id", "wait_reason", "controlling_state", "transition_at_ns"]
+  }
+]

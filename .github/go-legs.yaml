@@ -68,6 +68,9 @@ packages/daemon:
       - internal/sim/collect                    # 9 s
       - cmd/legion-sim                          # 3 s
       - internal/sim
+      - internal/sim/capacity
+      - internal/sim/capacity/selection
+      - internal/sim/capacity/events
       - internal/sim/fit
       - internal/sim/raw
       - internal/sim/queue

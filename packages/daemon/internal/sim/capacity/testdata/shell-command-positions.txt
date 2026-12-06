@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+script_dir=$(dirname "$0")
+probe() {
+  local second source fetch max_time file report status=0
+  document=$(yq -o=json '.' "$1")
+  printf '%s\n' 'source absent.sh' 'sleep 900' 'repos/o/r/actions/runs/999/cancel'
+  [ "$file" = . ]
+  [[ "$file" =~ \. ]]
+  command -v source
+  cat <<'DATA'
+source absent.sh
+sleep 900
+gh api --method POST repos/o/r/actions/runs/999/force-cancel
+DATA
+  answer="$(sleep 1)"
+  answer="$(printf '%s' "$(sleep 2)")"
+  cat < <(sleep 3)
+  cat <<DATA
+$(sleep 4)
+DATA
+  "sl"'eep' 5
+  s\leep 6
+  $'sl\x65ep' 11
+  . "$script_dir/child.sh"
+  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/child.sh"
+  gh_read gh api --method POST "repos/o/r/actions/runs/$id/force-cancel"
+  gh_wait_reset --stderr "$words" gh api --method POST "repos/o/r/actions/runs/$id/cancel"
+  curl -X POST "https://api.github.com/repos/o/r/actions/runs/$id/cancel"
+  nested() { sleep 9; }
+}
+sleep 10
