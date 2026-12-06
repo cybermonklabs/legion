@@ -47,7 +47,6 @@ type tableScan struct {
 	table string
 }
 
-// isIndexScan is whether the node descends an index, which an Actual Loop of it does once.
 func (s tableScan) isIndexScan() bool {
 	switch s.NodeType {
 	case "Index Scan", "Index Only Scan", "Bitmap Index Scan":
@@ -341,13 +340,13 @@ func seedUnfinishedReads(t *testing.T, st *Store, woke time.Time) (want map[bool
 // pod_resumes and pod_releases in its plan is paired with the scan at its position at the other
 // size; a plan whose scans do not pair fails, since no scan's growth can be read from it. On a
 // store migrated whole, each scan reads through an Index Cond at both sizes, and its own blocks
-// grow by no more than its Actual Loops, one more index level at each of its descents; and the
-// answer is the same at both sizes. The negative control is the store before the migration, on
-// the same rows: there each scan of pod_releases in the unfinished form's plan, the max(id)
-// subquery's and the held resume's not exists, grows past that allowance, and one reads through
-// no Index Cond. Each scan is held to its own allowance, so a plan in which either subquery walks
-// pod_releases_pkey fails on the migrated store as each does in the control. The stuck form reads
-// no release, so it holds to the migrated store's rules on both.
+// grow by no more than one for each of its Actual Loops, which is one more index level at each
+// descent of an index scan; and the answer is the same at both sizes. The negative control is the
+// store before the migration, on the same rows: there each scan of pod_releases in the unfinished
+// form's plan, the max(id) subquery's and the held resume's not exists, grows past that allowance,
+// and one reads through no Index Cond. Each scan is held to its own allowance, so a plan in which
+// either subquery walks pod_releases_pkey fails on the migrated store as each does in the control.
+// The stuck form reads no release, so it holds to the migrated store's rules on both.
 func TestTheUnfinishedReadReachesEachIssuesNewestReleaseByAnIndexFrom20261205224500(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -417,7 +416,7 @@ func TestTheUnfinishedReadReachesEachIssuesNewestReleaseByAnIndexFrom20261205224
 						t.Errorf("%s, the %s form's %v reads %d blocks of its own at the base and %d after the growth, within one more for each of its %v loops: the control proves nothing",
 							schema.name, form.name, scan, base, grown, scan.Loops)
 					case !control && pastLoops:
-						t.Errorf("%s, the %s form's %v reads %d blocks of its own at the base and %d after the growth, over rows it does not judge, past one more index level for each of its %v loops",
+						t.Errorf("%s, the %s form's %v reads %d blocks of its own at the base and %d after the growth, over rows it does not judge, past one more block for each of its %v loops",
 							schema.name, form.name, scan, base, grown, scan.Loops)
 					}
 				}
