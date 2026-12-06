@@ -13,6 +13,9 @@ import { inboxSearchInventory } from "./inventory/inbox-search";
 import { inboxThreadsInventory } from "./inventory/inbox-threads";
 import { inboxViewInventory } from "./inventory/inbox-view";
 import { indentedCodeWhitespaceLinesInventory } from "./inventory/indented-code-whitespace-lines";
+import { keyboardInventory } from "./inventory/keyboard";
+import { keyboardIssueInventory } from "./inventory/keyboard-issue";
+import { keyboardPaletteInventory } from "./inventory/keyboard-palette";
 import { layoutInventory } from "./inventory/layout";
 import { leafMarksInventory } from "./inventory/leaf-marks";
 import { machinesInventory } from "./inventory/machines";
@@ -64,6 +67,9 @@ export const inventory: readonly InventoryEntry[] = [
   ...inboxThreadsInventory,
   ...inboxViewInventory,
   ...inboxSearchInventory,
+  ...keyboardInventory,
+  ...keyboardIssueInventory,
+  ...keyboardPaletteInventory,
 ];
 
 function buildInventoryIndex(

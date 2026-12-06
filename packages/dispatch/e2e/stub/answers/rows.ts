@@ -13,6 +13,9 @@ import { inboxSearchRows } from "./rows/inbox-search";
 import { inboxThreadsRows } from "./rows/inbox-threads";
 import { inboxViewRows } from "./rows/inbox-view";
 import { indentedCodeWhitespaceLinesRows } from "./rows/indented-code-whitespace-lines";
+import { keyboardRows } from "./rows/keyboard";
+import { keyboardIssueRows } from "./rows/keyboard-issue";
+import { keyboardPaletteRows } from "./rows/keyboard-palette";
 import { layoutRows } from "./rows/layout";
 import { leafMarksRows } from "./rows/leaf-marks";
 import { machinesRows } from "./rows/machines";
@@ -62,6 +65,9 @@ export const rows: readonly RowSpec[] = [
   ...inboxThreadsRows,
   ...inboxViewRows,
   ...inboxSearchRows,
+  ...keyboardRows,
+  ...keyboardIssueRows,
+  ...keyboardPaletteRows,
 ];
 
 /** Lookup key for one row by spec file basename and exact test title. */

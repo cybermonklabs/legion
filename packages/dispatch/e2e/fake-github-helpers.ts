@@ -66,12 +66,12 @@ interface FakeGithubRepo {
  * commits those fields imply: a result is refused `400 RESULT_COMMIT_UNKNOWN` at
  * any other 40-hex commit, so a row recording one names it here. A deployed server
  * (`PLAYWRIGHT_BASE_URL`) talks to no fake, so the test that seeds it there is
- * skipped at that point rather than failed. */
+ * skipped at that point rather than failed. The skip is called only where it skips:
+ * `test.skip` refuses a call outside a test even with a false condition, and the
+ * stubbed rows' value test seeds the fake outside any (`e2e/stub/answers/values.ts`). */
 export async function seedFakeGithub(repos: Record<string, FakeGithubRepo>): Promise<void> {
-  test.skip(
-    Boolean(process.env.PLAYWRIGHT_BASE_URL),
-    "the fake GitHub is unavailable with PLAYWRIGHT_BASE_URL"
-  );
+  if (process.env.PLAYWRIGHT_BASE_URL)
+    test.skip(true, "the fake GitHub is unavailable with PLAYWRIGHT_BASE_URL");
   await putFakeGithubRepos(repos);
 }
 

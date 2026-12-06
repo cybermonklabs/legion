@@ -1,5 +1,5 @@
-/** Builders for projects and priorities answers. */
-import { defineBuilder } from "../answer";
+/** Builders for projects and priorities answers, and a project's architecture. */
+import { defineBuilder, defineTextBuilder } from "../answer";
 
 export const projects = defineBuilder(
   {
@@ -36,4 +36,30 @@ export const architectureSources = defineBuilder(
     status: 200,
   },
   []
+);
+
+/** `GET /api/v1/projects/{key}/architecture`: the project's component tree as its sources last
+ *  synced it, by default no source and no component. */
+export const projectArchitecture = defineTextBuilder(
+  {
+    name: "projectArchitecture",
+    route: "/api/v1/projects/{key}/architecture",
+    method: "GET",
+    status: 200,
+  },
+  {
+    sources: [],
+    totals: {
+      issues_done: 0,
+      issues_total: 0,
+      unassigned: 0,
+      not_architectural: 0,
+      components_without_work: 0,
+      retired_links: 0,
+    },
+    unassigned: [],
+    not_architectural: [],
+    retired_links: [],
+    components: [],
+  }
 );

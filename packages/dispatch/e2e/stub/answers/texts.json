@@ -725,5 +725,40 @@
     "name": "inbox-search-stepped-lease-question",
     "markdown": "Who holds the cold lease?",
     "reading": "DisplayLatest"
+  },
+  {
+    "name": "keyboard-older-question",
+    "markdown": "Older ask",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "keyboard-newest-question",
+    "markdown": "Newest ask",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "keyboard-option-wait",
+    "markdown": "Wait",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "keyboard-palette-question",
+    "markdown": "Ship it?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "keyboard-palette-platform-prose",
+    "markdown": "Everything that runs.\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "keyboard-palette-web-prose",
+    "markdown": "The SPA.\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "keyboard-palette-astrolabe-snippet",
+    "markdown": "\ue000Astrolabe\ue001 calibration",
+    "reading": "DisplaySnippetJSON"
   }
 ]

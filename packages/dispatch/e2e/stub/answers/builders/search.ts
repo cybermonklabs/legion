@@ -1,5 +1,5 @@
-/** Builders for the search palette's reads and writes: a search's answer, and the hit a person
- *  opened from it. */
+/** Builders for the search palette's reads and writes: a search's answer, its failure, and the
+ *  hit a person opened from it. */
 import { defineBuilder, defineTextBuilder } from "../answer";
 
 /** `GET /api/v1/search/results`: by default a search that found nothing. */
@@ -20,6 +20,22 @@ export const searchResults = defineTextBuilder(
     query: { operators: [], broadened: false },
     filters: {},
     search_id: "00000000-0000-4000-8000-000000000401",
+  }
+);
+
+/** `GET /api/v1/search/results` when its results read fails: the route's own answer to a failure
+ *  no refusal names (`api/handler_errors.go#writeHandlerError`), which the server's fault point
+ *  `search-results` makes it give. */
+export const searchResultsFailed = defineBuilder(
+  {
+    name: "searchResultsFailed",
+    route: "/api/v1/search/results",
+    method: "GET",
+    status: 500,
+  },
+  {
+    code: "INTERNAL",
+    error: "internal server error",
   }
 );
 

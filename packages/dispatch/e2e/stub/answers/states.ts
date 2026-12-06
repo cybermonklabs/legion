@@ -21,6 +21,23 @@ import {
 } from "./states/inbox-threads";
 import { inboxViewState } from "./states/inbox-view";
 import { indentedCodeWhitespaceLinesState } from "./states/indented-code-whitespace-lines";
+import { keyboardAsksState, keyboardBoardState, keyboardChordState } from "./states/keyboard";
+import {
+  keyboardIssueBandsState,
+  keyboardIssueBoardState,
+  keyboardIssueClosedState,
+  keyboardIssueCollapsedState,
+  keyboardIssueListState,
+} from "./states/keyboard-issue";
+import {
+  keyboardPaletteArchitectureState,
+  keyboardPaletteBoardState,
+  keyboardPaletteInboxState,
+  keyboardPaletteListState,
+  keyboardPaletteNestedArchitectureState,
+  keyboardPaletteSearchFaultState,
+  keyboardPaletteState,
+} from "./states/keyboard-palette";
 import { layoutState } from "./states/layout";
 import { leafMarksState } from "./states/leaf-marks";
 import { machinesOneState, machinesState } from "./states/machines";
@@ -110,6 +127,21 @@ export const states: readonly RegisteredState[] = [
   inboxViewState,
   inboxSearchState,
   inboxSearchSteppedState,
+  keyboardChordState,
+  keyboardAsksState,
+  keyboardBoardState,
+  keyboardIssueListState,
+  keyboardIssueBandsState,
+  keyboardIssueClosedState,
+  keyboardIssueCollapsedState,
+  keyboardIssueBoardState,
+  keyboardPaletteState,
+  keyboardPaletteSearchFaultState,
+  keyboardPaletteInboxState,
+  keyboardPaletteBoardState,
+  keyboardPaletteListState,
+  keyboardPaletteArchitectureState,
+  keyboardPaletteNestedArchitectureState,
 ];
 
 export const statesById: ReadonlyMap<string, RegisteredState> = new Map(

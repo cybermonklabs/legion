@@ -3531,6 +3531,141 @@
       ]
     }
   },
+  "keyboard-newest-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Newest ask",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Newest ask"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "keyboard-older-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Older ask",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Older ask"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "keyboard-option-wait": {
+    "reading": "DisplayLatest",
+    "markdown": "Wait",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Wait"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "keyboard-palette-astrolabe-snippet": {
+    "reading": "DisplaySnippetJSON",
+    "markdown": "Astrolabe calibration",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Astrolabe",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " calibration"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "keyboard-palette-platform-prose": {
+    "reading": "DisplayLatest",
+    "markdown": "Everything that runs.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Everything that runs."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "keyboard-palette-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Ship it?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Ship it?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "keyboard-palette-web-prose": {
+    "reading": "DisplayLatest",
+    "markdown": "The SPA.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The SPA."
+            }
+          ]
+        }
+      ]
+    }
+  },
   "layout-comment-body": {
     "reading": "DisplayBody",
     "markdown": "Open this review item.",
