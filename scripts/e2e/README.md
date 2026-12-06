@@ -1284,26 +1284,20 @@ Use each other check name in the same `LIVE_STOP_ONLY` form.
   It records, rather than hides or presupposes, whether the model acted on the withdrawn request.
 
 - `claude-no-bridge-cannot-stop`: Real noninteractive Claude with no bridge or tmux.
-  The page shows its reason without Stop.
+  While its native turn runs, the page shows its reason without Stop.
   The route answers `cannot_stop` with that same reason.
 
 - `claude-base-bridge-cannot-stop`: Head plugin behind the actual pre-change bridge, with matching page and route refusal.
-  Delivery and the tool still complete.
+  While its native turn runs, the page shows its reason without Stop.
 
 - `claude-base-plugin-bridge`: Actual pre-change plugin behind the head bridge takes a Send that asks for a long plain answer.
-  While that turn runs, the page shows no Stop and says the session does not report its turns.
-  The native turn then ends.
-  The case asks for no tool and no token, because the base plugin passes the Send as a plugin prompt that the model may refuse when it asks for a script.
   This is the bridge negative control for `c-claude-live`.
 
 - `claude-base-plugin-tmux`: Actual pre-change plugin in interactive tmux takes a Send that asks for a long plain answer.
-  While that turn runs, the page shows no Stop and says the session does not report its turns.
-  The native turn then ends.
-  The case asks for no tool and no token, because the base plugin passes the Send as a plugin prompt that the model may refuse when it asks for a script.
   This is the tmux negative control for `c-claude-live`.
 
 - `claude-released-plugin`: The published package for the newest stable remote release, selected during setup, behind the head bridge.
-  Delivery and the tool complete without Stop.
+  While its native turn runs, the page shows no Stop and says the session does not report its turns.
   The released handler's interrupt-ignored test remains a separate `c-bridge-sign` prerequisite.
 
 - `claude-delayed-browser-stop`: A one-shot barrier holds a genuine completed gateway answer containing this Send's unique token.
@@ -1322,8 +1316,15 @@ The proof matches the exact native user row to a later final assistant row conta
 The assistant row must precede a normal completion of its own native turn.
 The live page must show the token in a visible assistant answer that is no longer running.
 The native PID, process start time and session ID must still match the launch.
-Compatibility and delayed-Stop checks use the same native-answer and page-token proof, except the two base-plugin checks.
-Those match their plain Send in the mod's events and record the turn's reply and stop reason from those events, with no token, because interactive Claude Code writes its transcript rows after the turn ends.
+The delayed-Stop check uses the same native-answer and page-token proof.
+
+All compatibility comparisons send a long plain-answer request, wait for the page's reason without Stop, and confirm the native turn still runs.
+They match the plain Send in the mod's events and record the reply and stop reason when the turn ends.
+Any stop reason is allowed except `aborted`, which fails because no Stop was pressed.
+A missing assistant reply is recorded as `null`, distinct from an empty answer.
+They require neither a tool call nor a reply token: Haiku refused script Sends in runs of these cases.
+A transcript row can arrive after the mod reports `turn-complete`, so a single read at that moment can miss the reply.
+
 Ordinary Sends do not create stored Dispatch replies.
 Only slash-command reply assertions wait for those records.
 

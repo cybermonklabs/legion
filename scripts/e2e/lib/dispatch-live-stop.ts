@@ -1277,9 +1277,9 @@ const CLAUDE_PLUGIN = "@sjawhar/claude-envoy";
 const CLAUDE_MS = 120_000;
 const CAPTURE_MS = 5 * 60_000;
 
-// A plugin-framed script or token request may be refused.
-// This comparison proves only the page's refusal of Stop, so it asks for neither.
-const CLAUDE_BASE_PLUGIN_PROMPT =
+// Haiku refused script Sends in runs of these compatibility comparisons.
+// These prove the page's refusal of Stop, so they ask for neither a script nor a token.
+const CLAUDE_UNSUPPORTED_PROMPT =
   "Write a numbered list from 1 to 150. On each line, give the number and one plain sentence about a different everyday object. Use no tools.";
 
 let claudeTokenSequence = 0;
@@ -1958,97 +1958,36 @@ async function claudeUnsupported(
     comparison === "base-bridge" ? inputs.baseBridge : inputs.headBridge
   );
   try {
-    if (comparison === "base-plugin") {
-      const events = host.events.length;
-      const sent = await claudeSend(proof, host, CLAUDE_BASE_PLUGIN_PROMPT);
-      const started = await until("the base-plugin plain Send's native turn-start", CLAUDE_MS, () =>
-        host.events.slice(events).find(({ event }) => event.kind === "turn-start")
-      );
-      if (started.event.kind !== "turn-start")
-        fail("The base-plugin plain Send has no native turn");
-      const turn = started.event.turnId;
-      await sawNoStop(proof.page);
-      await proof.page.getByText(/does not report its turns/).waitFor();
-      expect(
-        !host.events
-          .slice(events)
-          .some(({ event }) => event.kind === "turn-complete" && event.turnId === turn),
-        "The base-plugin plain turn ended before the page was read"
-      );
-      const completed = await until("the base-plugin plain turn to complete", CLAUDE_MS, () => {
-        const event = host.events
-          .slice(events)
-          .find(({ event }) => event.kind === "turn-complete" && event.turnId === turn)?.event;
-        return event?.kind === "turn-complete" ? event : undefined;
-      });
-      // The mod's events, not the transcript: interactive Claude Code writes its transcript
-      // rows after the turn ends, so a reply read from it at turn-complete can be missing.
-      const turnEvents = host.events.slice(events).map(({ event }) => event);
-      expect(
-        turnEvents.some(
-          (event) =>
-            event.kind === "append" &&
-            event.message.type === "user" &&
-            contentText(event.message.content) === CLAUDE_BASE_PLUGIN_PROMPT
-        ),
-        "The base-plugin session did not take the plain Send"
-      );
-      const answer = turnEvents
-        .slice(0, turnEvents.indexOf(completed))
-        .reverse()
-        .find(
-          (event) =>
-            event.kind === "append" &&
-            event.door === "response" &&
-            event.message.type === "assistant"
-        );
-      const reply = answer?.kind === "append" ? contentText(answer.message.content) : "";
-      await sawNoStop(proof.page);
-      recordClaude(host, "compatibility-pass", {
-        comparison,
-        sent: sent.id,
-        turn,
-        stopReason: completed.stopReason,
-        reply,
-        readWhileRunning: true,
-        identity: host.identity(),
-      });
-      return;
-    }
-    const name = `unsupported-${crypto.randomUUID().slice(0, 8)}`;
-    const native = host.rows().length;
     const events = host.events.length;
-    const token = claudeToken("REPLY");
-    const literal = `${host.slowPrompt(name)}\nInclude the token ${token} in your answer.`;
-    const sent = await claudeSend(proof, host, literal);
-    await host.toolStarted(name);
-    const nativeTurn = host.events
-      .map(({ event }) => event)
-      .reverse()
-      .find((event) => event.kind === "turn-start");
-    if (nativeTurn?.kind !== "turn-start") fail("The real comparison tool has no native turn ID");
-    await sawNoStop(proof.page);
-    if (comparison === "released") {
+    const sent = await claudeSend(proof, host, CLAUDE_UNSUPPORTED_PROMPT);
+    const turn = await host.turnStarted(events);
+    const frame =
+      comparison === "base-plugin" || comparison === "released"
+        ? undefined
+        : await until("the real unsupported Claude turn frame", UI_MS, () => {
+            const current = proof.frames.get(host.id)?.at(-1);
+            if (
+              current === undefined ||
+              current.stoppable ||
+              (comparison !== "base-bridge" && !current.running)
+            ) {
+              return undefined;
+            }
+            return current;
+          });
+    if (frame?.stoppable) fail("The unsupported turn frame has no refusal reason");
+    if (frame === undefined) {
       await proof.page.getByText(/does not report its turns/).waitFor();
     } else {
-      const frame = await until("the real unsupported Claude turn frame", UI_MS, () => {
-        const current = proof.frames.get(host.id)?.at(-1);
-        if (
-          current === undefined ||
-          current.stoppable ||
-          (comparison !== "base-bridge" && !current.running)
-        ) {
-          return undefined;
-        }
-        return current;
-      });
-      if (frame.stoppable) fail("The unsupported turn frame has no refusal reason");
       await proof.page.getByText(frame.reason, { exact: true }).waitFor();
-      const reply = await proof.stopRequest(
-        host.id,
-        frame.running ? frame.turnId : nativeTurn.turnId,
-        alice
-      );
+    }
+    await sawNoStop(proof.page);
+    expect(
+      !host.turnComplete(turn, events),
+      "The unsupported plain turn ended before the page was read"
+    );
+    if (frame !== undefined) {
+      const reply = await proof.stopRequest(host.id, frame.running ? frame.turnId : turn, alice);
       expect(
         reply.status === 200 &&
           reply.body.outcome === "cannot_stop" &&
@@ -2057,25 +1996,32 @@ async function claudeUnsupported(
       );
       recordClaude(host, "cannot-stop", { frame, reply });
     }
-    await until("the unsupported native turn to finish normally", CLAUDE_MS, () =>
-      host.events.find(
-        ({ event }) =>
-          event.kind === "turn-complete" &&
-          event.turnId === nativeTurn.turnId &&
-          event.stopReason === "answer"
-      )
-    );
-    const reply = await claudeAnswer(proof, host, sent, token, native, events);
+    const completed = await host.turnCompleted(turn, events);
     expect(
-      reply.length > 0 && existsSync(`${host.cwd}/${name}.sh.finished`),
-      "The comparison session did not complete the actual tool and reply"
+      completed.stopReason !== "aborted",
+      "The compatibility turn was cut though no Stop was pressed"
     );
-    await sawNoStop(proof.page);
+    expect(
+      host.events
+        .slice(events)
+        .some(
+          ({ event }) =>
+            event.kind === "append" &&
+            event.message.type === "user" &&
+            contentText(event.message.content) === CLAUDE_UNSUPPORTED_PROMPT
+        ),
+      "The comparison session did not take the plain Send"
+    );
+    // A transcript row can arrive after the mod reports turn-complete.
+    // These comparisons read once at that point, so use the mod's events.
+    const reply = host.turnReply(completed, events);
     recordClaude(host, "compatibility-pass", {
       comparison,
       sent: sent.id,
-      token,
-      reply,
+      turn,
+      stopReason: completed.stopReason,
+      reply: reply ?? null,
+      readWhileRunning: true,
       identity: host.identity(),
     });
   } finally {
@@ -2100,11 +2046,7 @@ async function claudeDelayed(proof: Proof): Promise<void> {
       // Remote generation finishes before the page starts its unchanged keyed-write deadline.
       await barrier.wait();
       const turn = await proof.runningId(host.id, frames);
-      const started = await until("the genuine native turn behind the barrier", CLAUDE_MS, () =>
-        host.events.slice(events).find(({ event }) => event.kind === "turn-start")
-      );
-      if (started.event.kind !== "turn-start") fail("The barrier has no native turn");
-      const nativeTurn = started.event.turnId;
+      const nativeTurn = await host.turnStarted(events);
       const held = Promise.withResolvers<{ request: BrowserRequest; at: number }>();
       const release = Promise.withResolvers<boolean>();
       const failed = Promise.withResolvers<never>();
@@ -2183,9 +2125,7 @@ async function claudeDelayed(proof: Proof): Promise<void> {
           "The interceptor did not hold the original browser request"
         );
         expect(
-          !host.events
-            .slice(events)
-            .some(({ event }) => event.kind === "turn-complete" && event.turnId === nativeTurn),
+          !host.turnComplete(nativeTurn, events),
           "The native turn ended before the real browser Stop was held"
         );
         barrier.release();

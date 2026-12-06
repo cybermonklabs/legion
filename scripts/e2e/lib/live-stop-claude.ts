@@ -877,6 +877,55 @@ export class ClaudeHost {
     record(this.trace, "attribution", JSON.stringify({ id, uuid: event.uuid, literal }));
   }
 
+  async turnStarted(from: number): Promise<string> {
+    const event = await until("the native Claude turn-start", 120_000, () =>
+      this.events
+        .slice(from)
+        .map(({ event }) => event)
+        .find(
+          (event): event is Extract<ModEvent, { kind: "turn-start" }> => event.kind === "turn-start"
+        )
+    );
+    return event.turnId;
+  }
+
+  turnComplete(
+    turn: string,
+    from: number
+  ): Extract<ModEvent, { kind: "turn-complete" }> | undefined {
+    return this.events
+      .slice(from)
+      .map(({ event }) => event)
+      .find(
+        (event): event is Extract<ModEvent, { kind: "turn-complete" }> =>
+          event.kind === "turn-complete" && event.turnId === turn
+      );
+  }
+
+  async turnCompleted(
+    turn: string,
+    from: number
+  ): Promise<Extract<ModEvent, { kind: "turn-complete" }>> {
+    return until("the native Claude turn to complete", 120_000, () =>
+      this.turnComplete(turn, from)
+    );
+  }
+
+  turnReply(
+    completed: Extract<ModEvent, { kind: "turn-complete" }>,
+    from: number
+  ): string | undefined {
+    const events = this.events.slice(from).map(({ event }) => event);
+    const answer = events
+      .slice(0, events.indexOf(completed))
+      .reverse()
+      .find(
+        (event): event is Extract<ModEvent, { kind: "append" }> =>
+          event.kind === "append" && event.door === "response" && event.message.type === "assistant"
+      );
+    return answer === undefined ? undefined : contentText(answer.message.content);
+  }
+
   /**
    * The native answer to this exact Send that carries the token, in a turn that ends normally.
    * The token may be in any assistant row of that turn, since the model can write it before
