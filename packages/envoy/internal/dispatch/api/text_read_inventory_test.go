@@ -21,9 +21,11 @@ package api
 //     are message threads), a /me/answers row for its ask (`ask_id`), a search hit, a person-page
 //     row and an ambiguous id's candidate for their `kind` and `id`, a reference-target member
 //     for the item its `ref` names, a graph node (the references read's `node` and each
-//     edge's `node`, an issue reference's `node`) for its own `kind` and `id`, and an entry of the
-//     Decisions read for the ask its `node` names (decisionEntry); a decision's entry, a block of
-//     the document it stands in, carries none, as each reading under it does not.
+//     edge's `node`, an issue reference's `node`) for its own `kind` and `id`, an entry of the
+//     Decisions read for the ask its `node` names (decisionEntry), and a row of that read's
+//     `decisions` and of its /api/v2 page's `items` for the answered ask its `ref` names
+//     (compatDecision); a decision's entry and its row, a block of the document it stands in,
+//     carry none, as each reading under the entry does not.
 //   - An event of the events routes carries it at the event object's top level, beside `trees`,
 //     never inside `payload`: the payload is the bytes stored and sent on the bus, which stay as
 //     they are. It names the document of the text the event is about, payload.id read as a
@@ -105,8 +107,11 @@ const scopedReadEventAsk = "event ask"
 // reader, which can differ from the reply's own.
 const scopedReadAskField = "ask_question_document"
 
-// scopedReadHolder is the id field of a scopedTextAt whose objects are a reply's reply_block: the
-// text whose block the reply answers, named by the block's ref (or node) as kind and id.
+// scopedReadHolder is the id field of a scopedTextAt whose objects name the text that holds them
+// by a dispatch:// reference, `ref` (or `node`), as kind and id: a reply's reply_block by its
+// block's, the text whose block the reply answers, and a decision in model.Decision's shape (the
+// Decisions read's `decisions`, its /api/v2 page's `items`) by its node's: an answered ask's row
+// is that ask, and a `decision` block's, whose reference names a document, is none.
 const scopedReadHolder = "holder"
 
 // scopedReadNode is the id field of a scopedTextAt whose objects name the node that holds them as
@@ -542,19 +547,24 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/me/answers", kinds: askAndComment, target: fixed("/api/v2/me/answers?limit=200"),
 			texts: scopedAnswerItems, expect: myAnswers, authorOnly: true},
 
-		// The issue's decisions: the open questions of its spec, and its entries. An open question
-		// is an ask with no thread: the v1 read's rows carry none (specOpenQuestions sets no
-		// issueAskRow.Thread) and the v2 read completes its rows without one (openIssueAsksV2), so
-		// the read holds no reply. An entry stands for the node that holds it (scopedReadNode): an
-		// ask's entry, open, answered or declined, holds the ask's texts and names their document,
-		// and a decision's entry is a block of the document it stands in (decisionEntry), no text
-		// of this inventory's.
+		// The issue's decisions: the open questions of its spec, its entries and its decisions. An
+		// open question is an ask with no thread: the v1 read's rows carry none (specOpenQuestions
+		// sets no issueAskRow.Thread) and the v2 read completes its rows without one
+		// (openIssueAsksV2), so the read holds no reply. An entry stands for the node that holds it
+		// (scopedReadNode): an ask's entry, open, answered or declined, holds the ask's texts and
+		// names their document, and a decision's entry is a block of the document it stands in
+		// (decisionEntry), no text of this inventory's. A row of the v1 read's `decisions` and of the
+		// v2 read's `items` is a decision node's or an answered ask's (compatDecision), named by its
+		// `ref` (scopedReadHolder): the row of bq2, the answered ask, holds bq2's question. The v2
+		// read holds bq2 in its items alone; the v1 read's decisions are the same rows.
 		{route: "/api/v1/issues/{key}/decisions", kinds: ask, target: issue("/decisions"),
-			texts:  []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "entries[]", id: scopedReadNode}},
+			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "entries[]", id: scopedReadNode},
+				{path: "decisions[]", id: scopedReadHolder}},
 			expect: scopedNames("bq1", "bq2", "bn1", "aS", "aD2", "aD3")},
 		{route: "/api/v2/issues/{key}/decisions", form: "open questions", kinds: ask,
 			target: issueV2("/decisions?include=open_questions"),
-			texts:  []scopedTextAt{{path: "open_questions[]", kind: "ask"}}, expect: scopedNames("bq1")},
+			texts:  []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "items[]", id: scopedReadHolder}},
+			expect: scopedNames("bq1", "bq2")},
 
 		// An agent session's conversations and a broadcast.
 		{route: "/api/v1/agents/{session_id}/messages", kinds: message,

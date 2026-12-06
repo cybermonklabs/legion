@@ -288,8 +288,9 @@ func decisionEntriesRead() string {
 //
 // It answers too the Decisions read's old `decisions` member: decisionread's model.Decision of
 // each entry that is a decision node or an answered ask, in the order of the entries, a `decision`
-// block a person decided and nobody kept answered kind `person` (compatDecision), so a page of the
-// release before reads what the store holds.
+// block a person decided and nobody kept answered kind `person`, and an answered ask naming its
+// entry's question_document (compatDecision), so a page of the release before reads what the store
+// holds. GET /api/v2/issues/{key}/decisions pages the same rows.
 func (s *server) decisionEntries(ctx context.Context, who model.Actor, key string, reader *displayTreeReader) ([]decisionEntry, []model.Decision, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -479,13 +480,16 @@ func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, re
 // "Replaced", and draws a decision of kind `person` as a person's. A `decision` block whose
 // decided_by names a person, which nobody kept, is kind `agent` with no Keep and waits for nobody
 // (decisionread), so that page would list it nowhere: this member answers it kind `person`. The
-// entry keeps kind `agent`, the node's shape, with its decided_by beside it.
+// entry keeps kind `agent`, the node's shape, with its decided_by beside it. It names the entry's
+// question_document: an answered ask's, whose question is its text and heading, as
+// decisionEntriesRead read it for the reader, and none on a decision's, as its entry names none.
 //
 // kept for one release: compat-objects
 func compatDecision(entry decisionEntry, decision model.Decision) model.Decision {
 	if entry.Node.Kind == refs.BlockNodeKind && entry.DecidedBy != nil && entry.DecidedBy.Kind == graphstore.KindPerson && decision.Kept == nil {
 		decision.Kind = "person"
 	}
+	decision.NamedDocument = entry.NamedDocument
 	return decision
 }
 
