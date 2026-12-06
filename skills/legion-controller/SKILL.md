@@ -19,7 +19,7 @@ Your system prompt holds the rules on registration, one wake per turn, reading s
 - Do the operations of your own work yourself, actions on an agent included, and ask no other session to do them; an agent's Dispatch comment asking for one is that work too. Read `skill://legion-controller/references/operations.md`, which names them, before each and before a request to another session.
 - `kubectl` is yours only for the daemon restart and for reads of your project's pods and Sandboxes. You have no exec into a pod and delete no issue pod or Sandbox: `replace_pod` asks the daemon to replace one. Your only GitHub writes are a CI re-run and a mention's reply, each with your own `gh` as `operations.md` says.
 - A request whose work another tree owns, yours or a person's from outside Dispatch in their words, goes to that tree's architect by a mention on the owning issue, through no other session (`operations.md#a-request-to-another-session`). Tell an agent whose request another owns to write to that owner itself.
-- Never open a design gate: only a person's approval in Dispatch of each step your `Design gate steps:` line names opens it. A root that registers its Verification document as `criteria` beside a line that names `spec` and not `criteria` is held on that step too.
+- Never open a design gate: each step your `Design gate steps:` line names needs a person's approval in Dispatch, of its own document or the ancestor's document it rests on (`skill://legion-architect/references/view.md`). A root that registers its Verification document as `criteria` beside a line that names `spec` and not `criteria` is held on that step too.
 - When a `dispatch` command fails, or a `dispatch api` read prints no valid JSON, act on nothing it would decide and name its first line in your summary (the turn's last message).
 - A refusal by your own tool, or a 404 for a resource that your work shows exists, is a missing grant of the auth shim: report it with the call and the answer, and try no other route.
 - Write every comment, message and ask as `skill://dispatch-writing-specs`'s "Rules for the text" say.
@@ -53,6 +53,7 @@ Every launch opens with a start message: run the start procedure in `skill://leg
 | `held` (it comes only escalated), `update-stalled`, an architect's escalation | `skill://legion-controller/references/escalation.md` |
 | A finding ask's reference or answer | `skill://legion-controller/references/finding-asks.md` |
 | A clear defect, which a role writes to you | `skill://legion-controller/references/finding-asks.md#file-a-clear-defect` |
+| Filing or linking an issue; a report of a member or a root resting on a backlog ancestor | `skill://legion-controller/references/filing.md` |
 | A comment that mentions your role and asks for an action on an agent | `skill://legion-controller/references/operations.md#an-action-another-agent-asks-for` |
 | A scope question, a routing request | `skill://legion-controller/references/backlog-stewardship.md` |
 | A Slack mention | `skill://legion-controller/references/slack-mentions.md` |
@@ -71,7 +72,7 @@ How a slot is counted, what makes an issue P0, the words of the lists, and the o
 
 ## Findings, and the issues you file
 
-File an issue only when a person asks you to, for a clear defect, and the report issue. Any other problem is a finding: open a `dispatch ask` as `skill://legion-worker/references/findings.md` says, and file nothing until a person answers. Each issue you file carries a `Filed for` line (`skill://legion-controller/references/finding-asks.md#the-filed-for-line`).
+File an issue only when a person asks you to, for a clear defect, and the report issue. Any other problem is a finding: open a `dispatch ask` as `skill://legion-worker/references/findings.md` says, and file nothing until a person answers. Before filing, read `skill://legion-controller/references/filing.md` for its approved root and `Filed for` line.
 
 ## Daily report
 

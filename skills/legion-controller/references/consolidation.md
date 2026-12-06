@@ -8,7 +8,7 @@ Blocks start at 00:00, 06:00, 12:00 and 18:00 UTC (`date -u +%Y-%m-%dT%H:%M:%SZ`
 
 ## 1. Duplicates
 
-Shard the open issues into groups of at most 50, dispatch one `task(agent="deep-worker")` per shard, and `wait` for them; a read-only agent cannot check what a finding rests on, so a shard it read does not count. Give each agent its keys and these commands, and ask for each issue's related issues with the reason and the records that show it, and nothing else (no comment, no close, no message):
+Shard the open issues into groups of at most 50, dispatch one `task(agent="deep-worker")` per shard, and `wait` for them; a read-only agent cannot check what a finding rests on, so a shard it read does not count. Give each agent its keys and these commands, and ask for each issue's related issues with the reason and the records that show it, and its approved root where it has no `child_of` link (`skill://legion-controller/references/filing.md#an-issues-approved-root`), and nothing else (no comment, no close, no message):
 
 ```bash
 dispatch read --issue <KEY>
@@ -17,7 +17,7 @@ dispatch related --project <PROJECT> --title '<its title>' --text-file - \
   --exclude-issue <KEY> --exclude-issue <each ancestor> --exclude-issue <each descendant>
 ```
 
-Skip a pair the issues already settle: one closed as a duplicate of the other, one reopened after such a close (both in `dispatch read --issue <KEY> --all-events`), or one a child of the other (`Links:`, `Referenced by:`). Check each finding against its records, then fold each pair that is the same work by the duplicate rule of `skill://dispatch-first`. An issue with the `legion` label, or another holder's claim, gets a comment naming the kept issue instead of a close; a pair inside a Legion tree goes to that tree's architect, as a Dispatch comment on the tree's root that names both issues and mentions the architect's role.
+Skip a pair the issues already settle: one closed as a duplicate of the other, one reopened after such a close (both in `dispatch read --issue <KEY> --all-events`), or one a child of the other (`Links:`, `Referenced by:`). An issue and its approved root are no duplicate pair: check it and link it as `skill://legion-controller/references/filing.md#linking-an-issue-already-filed` says. Check each finding against its records, then fold each pair that is the same work by the duplicate rule of `skill://dispatch-first`. An issue with the `legion` label, or another holder's claim, gets a comment naming the kept issue instead of a close; a pair inside a Legion tree goes to that tree's architect, as a Dispatch comment on the tree's root that names both issues and mentions the architect's role.
 
 ## 2. Recurring causes
 
@@ -27,4 +27,4 @@ Root each cause once: comment its evidence on the open issue that tracks it; els
 
 ## The record
 
-Add at the top of the record a section `## Consolidation pass <block start>` with three counts and their keys: issues read, pairs folded, causes rooted; then every pair and group you skipped, with what settles it. Drop sections older than eight days, and upload the whole record: `dispatch artifact --issue <REPORT KEY> --name consolidation.md --path <the record file> --force`. Never post the pass as a message: that reaches a person's Inbox.
+Add at the top of the record a section `## Consolidation pass <block start>` with three counts and their keys: issues read, pairs folded, causes rooted; then every pair and group you skipped, with what settles it, and each issue you linked, with its root. Drop sections older than eight days, and upload the whole record: `dispatch artifact --issue <REPORT KEY> --name consolidation.md --path <the record file> --force`. Never post the pass as a message: that reaches a person's Inbox.

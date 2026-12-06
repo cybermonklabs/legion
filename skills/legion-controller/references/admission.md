@@ -69,4 +69,6 @@ Every move to `todo` you make is one of these:
 
 - a tree you parked with the mark `Parked by Legion while it waits on:`, once its cause is gone or its event happened (comment the mark and what you checked), or a person's later decision gives it a next step;
 
+- a root you moved to `backlog` while it waited on its children, as step 6 of `skill://legion-controller/references/parked-decisions.md#the-walk` says;
+
 - stopped-session work a person's directive in the weekly plan moves to Legion.
