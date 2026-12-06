@@ -41,12 +41,16 @@ type windowQueue struct {
 // the read does not ask for the entry's own base commit, and nothing reads the column. A group no
 // entry heads an hour after it was recorded is marked destroyed as GitHub's destroyed event marks
 // one, and a destroyed group stays destroyed; either is deleted windowReplayHorizon after it was
-// marked. An entry GitHub answers with no pull request names no pull request to take out of the
-// queue: every other row Dispatch holds as queued then has its queue place unread, and every
-// queue move not answered stays so, until a read that names every entry's pull request. An entry
-// with no head commit leaves every group open unless it is QUEUED and its pull request was read.
-// GitHub builds no merge group for a QUEUED entry. The prune nevertheless requires its pull
-// request to be read before trusting that entry's state.
+// marked.
+//
+// An entry GitHub answers with no pull request names no pull request to take out of the queue:
+// every other row Dispatch holds as queued then has its queue place unread, and every queue move
+// not answered stays so, until a read that names every entry's pull request. A headless entry
+// whose pull request was not read leaves every group open.
+//
+// A headless QUEUED or UNMERGEABLE entry names no merge group and does not prevent pruning when
+// its pull request was read. Every other headless state, including an unknown state, leaves
+// every group open. A present head is always recorded and protected.
 //
 // A read that fails, in a complete pass or in a refresh, marks the queue place of every row held
 // as queued or waiting for a read unread, keeps each row's last answer, and holds the
@@ -145,7 +149,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 			if entry.Head != nil {
 				groups = append(groups, entry.Head.OID)
 				record.Group = entry.Head.OID
-			} else if entry.State != mergewindow.QueuedState || record.Number == 0 {
+			} else if (entry.State != mergewindow.QueuedState && entry.State != "UNMERGEABLE") || record.Number == 0 {
 				everyHead = false
 			}
 			recorded = append(recorded, record)

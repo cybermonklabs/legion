@@ -862,16 +862,16 @@ func TestAPrunedMergeGroupDoesNotOpenAgain(t *testing.T) {
 	}
 }
 
-// A queue read marks destroyed a merge group no entry heads an hour after it was recorded once
-// every entry GitHub has built a group for has its head read. An entry GitHub holds QUEUED has no
-// head commit, and where the read names its pull request it holds no prune back: stale is
-// destroyed beside it. A non-QUEUED entry with no head commit may hide a live group, so every
-// group stays open. An incomplete entry (QUEUED without a pull request, or a null node) also leaves
-// groups open. In every row the built entry's own group, group-7,
-// older than an hour, and young, recorded within the hour, stay open. Two negative controls fail
-// the first row: making every entry with no head commit leave the groups open again keeps stale
-// open, and dropping the prune's exclusion of the heads the read found destroys group-7, the
-// built entry's live group.
+// Seven queue reads cover headless QUEUED and UNMERGEABLE entries whose pull requests were read,
+// headless AWAITING_CHECKS and unknown states, unread QUEUED and UNMERGEABLE entries, and a null
+// entry. Only the first two cases allow stale to be destroyed. Every row keeps group-7, the
+// built entry's live group older than an hour, and young, recorded within the hour, open.
+//
+// Five negative controls must fail: blocking pruning for every headless entry fails both
+// positive rows. Exempting only QUEUED fails the UNMERGEABLE positive row. Exempting every state
+// except AWAITING_CHECKS, MERGEABLE and LOCKED, while retaining the pull-request gate, fails the
+// unknown-state row. Exempting UNMERGEABLE with an unread pull request fails the unread-UNMERGEABLE
+// row. Removing the SQL head exclusion destroys group-7 and fails the positive rows.
 func TestTheQueueReadPrunesGroupsPastQueuedEntries(t *testing.T) {
 	t.Parallel()
 	checksRequested := func(head string) string {
@@ -890,8 +890,11 @@ func TestTheQueueReadPrunesGroupsPastQueuedEntries(t *testing.T) {
 		want   []string
 	}{
 		{"a QUEUED entry whose pull request the read names", entry(nil, 8, "head-8", "QUEUED", 2), []string{"group-7", "young"}},
+		{"an UNMERGEABLE entry whose pull request the read names", entry(nil, 8, "head-8", "UNMERGEABLE", 2), []string{"group-7", "young"}},
 		{"an AWAITING_CHECKS entry with no head commit", entry(nil, 8, "head-8", "AWAITING_CHECKS", 2), []string{"group-7", "stale", "young"}},
+		{"an unknown-state entry with no head commit", entry(nil, 8, "head-8", "A_STATE_GITHUB_ADDS_LATER", 2), []string{"group-7", "stale", "young"}},
 		{"a QUEUED entry the read could not read", entry(nil, 0, "", "QUEUED", 2), []string{"group-7", "stale", "young"}},
+		{"an UNMERGEABLE entry the read could not read", entry(nil, 0, "", "UNMERGEABLE", 2), []string{"group-7", "stale", "young"}},
 		{"a null entry", nil, []string{"group-7", "stale", "young"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
