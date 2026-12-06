@@ -8,9 +8,10 @@ name: CI job dispatch-ui
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
 # The file holds two jobs, and both run under ci.yaml's dispatch-ui at once, each on a runner of
-# its own: dispatch-ui runs the proof editor's checks, the dashboard's web lane, its build and its
-# asset checks; dispatch-ui-harness runs the contracts build, the dashboard's typecheck and its
-# e2e/__tests__ lane. The caller's result is the result of both.
+# its own: dispatch-ui runs the proof editor's checks, the dashboard's web lane, its build, its
+# asset checks and the clone gate; dispatch-ui-harness runs the contracts build, the dashboard's
+# typecheck, the census of the two packages' programs and the dashboard's e2e/__tests__ lane. The
+# caller's result is the result of both.
 # why: .github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -52,8 +53,16 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
+      # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups) read
+      # files and git's output only; the header of each group file gives what it fails on.
+      - name: Check the web package's guides and scripts
+        run: bun run census:structure --group guidance --group scripts
+        working-directory: packages/dispatch
       - name: Typecheck proof editor
         run: bun run typecheck
+        working-directory: packages/proof-editor
+      - name: Check proof editor copies
+        run: bun run check:copies
         working-directory: packages/proof-editor
       - name: Test proof editor
         run: ../../.github/scripts/bun_test_run.py test bun run test
@@ -85,33 +94,30 @@ jobs:
           ../../.github/scripts/bun_test_run.py web-sign-out bun run "${sign_out[@]}"
         working-directory: packages/dispatch
       # The build writes dist/THIRD_PARTY_NOTICES.txt, failing on a bundled package whose license
-      # cannot be determined; the listing shows the build shipped it. The two flags are for the
-      # chunk check below alone: `--manifest` writes `dist/.vite/manifest.json`, and
-      # `--sourcemap hidden` writes each chunk's `.js.map` and adds no `sourceMappingURL` comment
-      # to the chunk. `build:web` itself and every other build stay without them.
+      # cannot be determined; the listing shows the build shipped it. Every build writes each
+      # chunk's hidden source map to `dist/source-maps` (web/vite.config.ts). `--manifest` is for
+      # the chunk check below: it writes `dist/.vite/manifest.json`, which no later step reads.
       - name: Build dispatch dashboard
         run: |
-          bun run build:web -- --manifest --sourcemap hidden
+          bun run build:web -- --manifest
           ls -l web/dist/THIRD_PARTY_NOTICES.txt
         working-directory: packages/dispatch
       - name: Check Dispatch chunk rules
         run: bun web/scripts/today-chunks.ts dist
         working-directory: packages/dispatch
-      # This step deletes what the two flags added, so the class and size checks below read the
-      # files of a build without them: a source map can pass the 8 MiB the size check holds each
-      # file of `dist/assets` to.
-      - name: Remove the manifest and source maps of the chunk check
-        run: |
-          find web/dist -type f -name '*.map' -delete
-          rm -rf web/dist/.vite
-        working-directory: packages/dispatch
       - name: Check dispatch dashboard CSS classes
         run: bun run check:classes
         working-directory: packages/dispatch
-      # The server refuses to boot on a build holding an asset over 8 MiB (it publishes every
-      # asset to its database at boot), which would stall a roll; refuse the build here instead.
+      # The server refuses to boot on a build holding a file over 8 MiB in `dist/assets` or
+      # `dist/source-maps` (it publishes both to its database at boot), which would stall a roll;
+      # refuse the build here instead.
       - name: Check dispatch dashboard asset sizes
         run: bun run check:asset-sizes
+        working-directory: packages/dispatch
+      # `!cancelled()` runs it after an earlier step failed, so it reports beside that failure.
+      - name: Check the dashboard and the proof editor for new copies of code
+        if: ${{ !cancelled() }}
+        run: bun run check:clones
         working-directory: packages/dispatch
       - name: Keep the bun test reports
         if: always()
@@ -152,18 +158,16 @@ jobs:
       # same reason and carries a `Build contracts for dispatch e2e` step of its own, which that
       # file's shard job explains).
       # `build:dispatch` bundles only the contracts entries Dispatch imports - the package itself
-      # and each subpath packages/dispatch names
-      # (`packages/dispatch/web/vite.config.ts#alias` holds an entry for each of them but
-      # ./legion-api, and one for ./dispatch-api beside them). The SPA's sources import
+      # and each subpath packages/dispatch names. The SPA's sources import
       # ./legion-api as types only
       # (`packages/dispatch/web/src/features/dashboard/phase-track.ts#LegionPhase` and
       # `packages/dispatch/web/src/features/dashboard/role-words.ts#LegionClaimState`), so the
-      # SPA build removes the import and vite needs no alias for it. The e2e seed imports
+      # SPA build removes the import and resolves no module for it. The e2e seed imports
       # `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` as a value, which
       # Playwright's Node run reads from dist/legion-api.js, and that is why the script builds
       # that entry too; packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts holds
       # the script to every contracts subpath the dashboard and the proof editor import. The
-      # dashboard's tsc program compiles ./legion-api through those imports, so the build
+      # dashboard's tsc programs compile ./legion-api through those imports, so the build
       # compiles no module outside the set the dashboard's tsc programs compile, which is what
       # this job's filter lists. package.json allows no comment, so this is where the list is
       # explained: a new import of a contracts subpath by packages/dispatch adds its entry to that
@@ -178,6 +182,17 @@ jobs:
         working-directory: packages/dispatch
       - name: Typecheck dispatch dashboard
         run: bun run typecheck
+        working-directory: packages/dispatch
+      # The census of the programs CI typechecks, packages/dispatch/scripts/check-programs.ts: every
+      # tracked TypeScript file of packages/dispatch and packages/proof-editor is a root file of
+      # exactly one of the dashboard's four programs or the proof editor's, no two tracked files
+      # differ only in their extension, and the dispatch_ui entries of
+      # .github/scripts/ci_ts_programs.py, which it reads with python3, are exactly those programs.
+      # The typecheck above compiles only the files some program holds, so a file that none holds
+      # would pass it unread. The census reads TypeScript's parse of each project file and compiles
+      # nothing, so it takes seconds; it runs after the typecheck, whose failure says more.
+      - name: Check every TypeScript file is a root of exactly one program
+        run: bun run check:programs
         working-directory: packages/dispatch
       # e2e/__tests__/outside-path-reach-input.test.ts runs the path-reach driver under zsh, and
       # outside-edge-refusals-input.test.ts the edge-refusal check, each of which must refuse to run

@@ -564,9 +564,10 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 	// `disable trigger user`, so the BEFORE triggers that compute the columns the tests read stay
 	// on: issues_search (search and title_lexemes) and artifacts_ref_key (ref_key).
 	//
-	//   - The priority_members triggers, so 17,646 issues and 1,034 tuples do not recompute row by
-	//     row: on again right after the COPYs, and the batched boot fill (fillPriorityMembers)
-	//     populates the projection so it matches its sources.
+	//   - The triggers of priority_members and issue_resolved, so 17,646 issues and 1,034 tuples do
+	//     not recompute row by row: on again right after the COPYs, and the batched boot fills
+	//     (fillPriorityMembers, fillIssueResolved) populate both projections so each matches its
+	//     sources, as a deployment's stands once both fills are done.
 	//   - The six that write side tables no list test reads (issue_queries.go and
 	//     priority_queries.go name none of them): on issues, issues_embeddings_enqueue (an
 	//     embeddings row of kind issue), search_coverage_issues_rows (the issue's
@@ -582,6 +583,7 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 	// columns (C5b) and no trigger of issues, artifacts or priority_tuples left off (C5c).
 	for _, stmt := range []string{
 		`alter table issues disable trigger issues_priority_members_insert`,
+		`alter table issues disable trigger issues_issue_resolved_insert`,
 		`alter table priority_tuples disable trigger priority_tuples_priority_members`,
 		`alter table issues disable trigger issues_embeddings_enqueue`,
 		`alter table issues disable trigger search_coverage_issues_rows`,
@@ -600,13 +602,15 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
 	for _, stmt := range []string{
 		`alter table issues enable trigger issues_priority_members_insert`,
+		`alter table issues enable trigger issues_issue_resolved_insert`,
 		`alter table priority_tuples enable trigger priority_tuples_priority_members`,
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("re-enable priority_members triggers after bulk seed: %w", err)
+			return fmt.Errorf("re-enable the projections' triggers after bulk seed: %w", err)
 		}
 	}
 	fillPriorityMembers(t, database)
+	fillIssueResolved(t, database)
 
 	// Populate search tsvectors matching production's spread (avg 6,418 B, p50 3,136, p90 13,238,
 	// p99 61,292, max 162,532; ~72.35% > 2,000 B TOASTed out of line). The bottom 24% keep the
