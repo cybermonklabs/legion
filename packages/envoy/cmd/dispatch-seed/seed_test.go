@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -1361,7 +1362,7 @@ func assertStatusMovesEndInTheStatus(t *testing.T, database *store.Store) {
 func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	report, err := graphcensus.StoreCensus(ctx, databaseURLOf(t, database), false)
+	report, err := graphcensus.StoreCensus(ctx, databaseURLOf(t, database), false, docs.ReturnDeclined)
 	if err != nil {
 		t.Fatalf("take the store census: %v", err)
 	}
@@ -1499,10 +1500,11 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 // 20261109215947_graph_edges_tuples: the 27 arms 20261105014808 restated it with, the comment
 // answers arm among them, and the one arm over the store's current tuples that migration adds.
 // 20261125163554_graph_edges_asks_and_tuple_arm_filter, the last migration to restate
-// graph_edges, keeps that list. Each of the seven arms over a kind the store now writes - a
-// comment's and an ask's anchored_to and owned_by, an ask follower's followed_by, a block's
-// reference and a document block's part_of - answers only the rows of its table that name no
-// node, and the seed names the node of every row it writes, so those seven answer nothing here
+// graph_edges, keeps that list, with 20261125163553's tests on the asks and ask_followers arms
+// and 20261120122700's filter of the tuple arm. Each of the seven arms over a kind the store now
+// writes - a comment's and an ask's anchored_to and owned_by, an ask follower's followed_by, a
+// block's reference and a document block's part_of - answers only the rows of its table that name
+// no node, and the seed names the node of every row it writes, so those seven answer nothing here
 // (armGatedPerRow).
 const graphArmCount = 28
 
