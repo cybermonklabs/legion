@@ -65,9 +65,6 @@ const WindowReconcileInterval = 5 * time.Minute
 // leaves 40 for delivery's search and other reads.
 const WindowGraphQLTimePerMinute = 20 * time.Second
 
-// windowOpenPage is the most open pull requests GitHub answers on one page of its list.
-const windowOpenPage = 100
-
 // windowRulePages is the most pages of a branch's rules a pass reads: GitHub answers 100 rules a
 // page, and a branch with more than a thousand is no answer the window can use.
 const windowRulePages = 10
@@ -401,17 +398,17 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 }
 
 // markApprovalsUnread marks unread the reviews of each open pull request of repos that holds an
-// approval no writers-only read has answered, after a refresh stopped before reading them. It
-// writes on a context of its own, as markReviewsUnread does, and leaves updated_at as it is: the
-// mark is no read of the pull request, and only an answered read clears it.
+// approval no writers-only read has answered (unconfirmedApproval), after a refresh stopped before
+// reading them. It writes on a context of its own, as markReviewsUnread does, and leaves
+// updated_at as it is: the mark is no read of the pull request, and only an answered read clears
+// it.
 func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, repos ...string) error {
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
 	_, err := r.pool.Exec(writeCtx, `
 		update pull_request_window_facts f set unread = `+unreadEdit("$2", "$3")+`
 		where f.repo = any($1::text[]) and not ($4 = any(f.unread))
-			and exists (select from pull_request_reviews r
-				where r.repo = f.repo and r.number = f.number and r.state = 'APPROVED' and not r.write_access)
+			and `+unconfirmedApproval+`
 			and not exists (select from pull_request_heads h
 				where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state <> 'open')`,
 		repos, windowNames(mergewindow.UnreadReviews), windowNames(), mergewindow.UnreadReviews)
@@ -820,11 +817,12 @@ func (d *windowDirectRepository) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// readOpen reads every page of GitHub's list of the repository's open pull requests, records each
-// that holds an approval at any commit, and answers the numbers it recorded. A pull request with
-// further reviews is read to their end by readPull. No query asks for statusCheckRollup.
+// readOpen reads every page of GitHub's list of the repository's open pull requests, 100 a page,
+// the most GitHub answers on one page of its list, records each that holds an approval at any
+// commit, and answers the numbers it recorded. A pull request with further reviews is read to
+// their end by readPull. No query asks for statusCheckRollup.
 func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *windowPassCost) (map[int]bool, error) {
-	query := `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:` + strconv.Itoa(windowOpenPage) + `,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + windowPullSelection + `}}}rateLimit{cost}}`
+	const query = `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + windowPullSelection + `}}}rateLimit{cost}}`
 	seen := map[int]bool{}
 	var cursor *string
 	for {

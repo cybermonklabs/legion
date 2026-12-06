@@ -45,6 +45,13 @@ Each table notifies `dispatch_merge_window` only when a statement changes a row.
 The listener's CI record (`cistore.Reader`) and check settlements use the same rule for each head (`window_checks.go`), without GitHub's check rollup.
 An approval counts only once a writers-only GitHub read returns it. A review event is not proof of write access.
 
+`ReadWindow` keeps a pull request's reviews unread while an event's approval awaits a recorded writers-only read.
+This prevents new successes for a shared head and lower-ranked conflicting pull requests.
+Confirmed queue stays and the existing stale-read rule keep their usual precedence.
+The review query identifies unconfirmed approvals in the same snapshot as confirmed reviews.
+For each returned head, a replacement between those queries remains a confirmed approval or makes the reviews unread.
+A recorded writers-only read ends the state whether it returns or omits the approval, including a non-writer's approval.
+
 A queue move does not establish queue membership.
 A queue move, a submitted approval or a review read interrupted by a newer event wakes `WindowReconcile` on `dispatch_merge_window_refresh`.
 The refresh reads repositories with a queue move due and pull requests with reviews that need confirmation.
