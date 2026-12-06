@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testdbcost"
@@ -87,6 +88,9 @@ func TestTheHarnessRecordsASpanForEachDatabaseItMakes(t *testing.T) {
 	// Not parallel: testdbcost.Divert moves the process's span lines into this test's directory with
 	// t.Setenv, and copies them into the binary's record at the test's end.
 	dir := testdbcost.Divert(t)
+	// Runs after the cleanups of the databases below, which start their drops, and before Divert's
+	// cleanups copy and remove dir, so each drop's span is in the record.
+	testcleanup.Add(t, func() { WaitForDrops(t) })
 	empty := databaseOf(t, Empty(t))
 	clone := Open(t).Pool.Config().ConnConfig.Database
 	const waited = 200 * time.Millisecond

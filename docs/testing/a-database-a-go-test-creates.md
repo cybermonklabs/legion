@@ -129,6 +129,10 @@ A test that starts a Postgres server of its own reads that server's checkpoint c
 A test that reads the spans its own helpers record takes `testdbcost.Divert(t)`, never a `t.Setenv` of `DATABASE_COST_DIR` alone.
 Divert gives the test a directory of its own, and when the test ends it appends what was written there to the binary's file, so a shared template that the test happened to make first stays in the record.
 Like `t.Setenv`, Divert is not for a parallel test.
+`storetest`'s serial span test registers `testcleanup.Add(t, func() { WaitForDrops(t) })` after `Divert` and before database helpers.
+Cleanups run last-in, first-out, so database cleanups start the background drops before the wait.
+The wait finishes before Divert copies the completed spans and removes its directory.
+
 Each module's `internal/textcheck` inventories fail when a database site, a migration runner, a shared seed or a test-started server has no span or no reading: `TestEveryCreatedDatabaseIsRecorded`, `TestEveryDroppedDatabaseIsRecorded`, `TestEveryRenamedDatabaseIsRecorded`, `TestEveryShippedMigrationATestRunsIsTimed`, `TestEveryServerATestStartsIsRead`, and, in Envoy, `TestEverySharedSeedIsTimed`.
 
 A helper's span changes no value, error, statement or order of the helper's database work, so the helper does the same work with the recorder set and unset.
