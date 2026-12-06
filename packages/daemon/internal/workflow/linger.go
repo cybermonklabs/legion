@@ -510,7 +510,10 @@ func (e *Engine) checkPathAtClose(ctx context.Context, tx pgx.Tx, pr *record.Pul
 // delivers late (earlierRunChange), each placing the merge by the time this read weighs it by
 // (record.MergeMadeAt). A run the record holds no start of counts the issue's own merge whenever
 // GitHub made it, as before this release, and a merge it counted then stays its merge once its
-// first phase writes the start, which is no later than that merge (runStart). The issue's own
+// first phase writes the start, which is no later than that merge (runStart). So the one merge in
+// hand that this read finds no merge of the run for is a merged row a release before this one
+// wrote, of a merge GitHub made before the start that release wrote, and the move at it takes that
+// merge as main does (closeMerged; dispatch://INFRA-5910 D10). The issue's own
 // merge, the pull request of its task that merges (record.Store.MergePullRequestRow), counts
 // whatever its base, so a stacked merge keeps its path (checkPathAtClose). Any other pull request
 // of the set that merged into another issue's branch (record.PullRequest.MergedIntoIssueBase)

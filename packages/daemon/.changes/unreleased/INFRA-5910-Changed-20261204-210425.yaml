@@ -25,8 +25,12 @@ body: |-
     the issue into `verifying` as before), and the read of its checks there opens the check of that
     merge and starts its first look; a later merge of the set, recorded while the issue waits in
     `verifying`, takes its place, and a merge of an earlier run moves the issue into no `verifying`
-    and sets back no architect's `done` on a child. A person's `done` opens the check
-    of the same choice. A pull request that GitHub merged or closed before the run began, by its
+    and sets back no architect's `done` on a child. A person's `done` opens the check of the same
+    choice. An issue that runs at the release keeps its work and its phase: where its record holds
+    its own merge, recorded by the release before, that GitHub made before the run's start that
+    release wrote, the entry into `merging` on it, or the boot's sweep, moves the issue into
+    `verifying` on that merge, as before, and its check is of that merge. A pull request that GitHub
+    merged or closed before the run began, by its
     `merged_at` or `closed_at`, is no part of the run: a read of its link, a link removed and added
     again included, and an event of that merge or close that GitHub delivers late (a close by its
     `updated_at`, a merge with no `merged_at` by the time the record last saw its pull request

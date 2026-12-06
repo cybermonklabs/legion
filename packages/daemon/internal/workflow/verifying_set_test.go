@@ -322,7 +322,8 @@ func lateMergeRecordedNothing(t *testing.T, r *retroRig, what string, standing p
 // row the record holds open or closed, or timed otherwise than a leave times it, under which the row
 // stands merged for every reader of a merged row (the leave, PhaseFinished, pickOwnRow), the
 // architect is told of it, and the entry into merging takes a merge that counts for no leave of
-// the run (closeMerged with checkMergeAtLeave finding none).
+// the run (closeMerged with checkMergeAtLeave finding none) as main does, under which the issue
+// waits in verifying on that merge and the read there opens the check of #43.
 func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -499,17 +500,18 @@ func TestAnOwnMergeRecordedBeforeTheRunStartsIsTheRunsMerge(t *testing.T) {
 // (madeInRun): main records every merge, among them an own merge GitHub made while the run had no
 // start, and writes the start at the first phase, after it, while this release writes that start
 // no later than the merge (runStart) and records no merge a leave places before the run
-// (earlierRunChange, earlierRunCause). This release cannot tell such a row's merge from one GitHub
-// made before the run's re-entry, so the entry into merging on it moves the issue into no
-// verifying (closeMerged): LEGION-209's run starts at 09:00, and its record then holds its own #43
-// merged at 08:00, as main leaves it; the run reaches merging and LEGION-209 stays there, waiting
-// for a merge of its run, the read of its checks opens nothing, and the boot's sweep moves it
-// nowhere.
+// (earlierRunChange, earlierRunCause). An issue that runs at the release keeps its work and its
+// phase (dispatch://INFRA-5910 D10; decision
+// dispatch://INFRA-5910/comment/a846b6dc-2461-4a95-8b68-654e77f96dc4), so there main's rule
+// decides: the merge in hand moves the issue as on main (closeMerged). LEGION-209's run starts at
+// 09:00, and its record then holds its own #43 merged at 08:00, as main leaves it; the run reaches
+// merging, LEGION-209 moves into verifying on #43's merge, and the read of its checks opens the
+// check of #43 at merge-43.
 //
-// The fault it catches: an entry into merging, or a boot's sweep, that takes that merge in hand
-// with no merge of the run (closeMerged with checkMergeAtLeave finding none), under which the move
-// reads no merge and the fact fails.
-func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesNothingIntoVerifying(t *testing.T) {
+// The faults it catches: an entry into merging that takes that merge in hand with no merge of the
+// run (closeMerged with checkMergeAtLeave finding none) and reads no merge, under which the fact
+// fails, or moves the issue nowhere, under which it waits in merging with no way out.
+func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
 	r := newRetroRig(t)
@@ -526,16 +528,12 @@ func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesNothingIntoVerifying
 	r.walkTo(t, child, phase.Retro)
 	r.at(2 * time.Hour)
 	move(t, r.pool, r.engine, child, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
-	if got := issueAt(t, r.pool, child); got != phase.Merging {
-		t.Fatalf("after %s's run reached merging it stands in %s, want merging: GitHub merged #43 at %s, before the run's start", child, got, merge.Format(time.RFC3339))
+	if got := issueAt(t, r.pool, child); got != phase.Verifying {
+		t.Fatalf("after %s's run reached merging it stands in %s, want verifying: the merge of #43 a release before recorded moves it as on main", child, got)
 	}
 	r.readChecks("read:"+child, child, issueRecord(t, r.pool, child).Generation)
-	if check := productionCheck(t, r.pool, child); check != nil {
-		t.Fatalf("after the read of %s's checks its check = %+v, want none: GitHub merged #43 before the run's start", child, check)
-	}
-	sweepInTx(t, r.pool, r.engine)
-	if got := issueAt(t, r.pool, child); got != phase.Merging {
-		t.Fatalf("after the boot's sweep %s stands in %s, want merging", child, got)
+	if check := productionCheck(t, r.pool, child); check == nil || check.Repo != "sjawhar/legion" || check.Number != 43 || check.MergeSHA != "merge-43" {
+		t.Fatalf("after the read of %s's checks its check = %+v, want the check of sjawhar/legion#43 at merge-43", child, check)
 	}
 }
 
