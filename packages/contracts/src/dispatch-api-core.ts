@@ -257,6 +257,8 @@ export const ProjectSchema = z
      *  role-holder publication passes only on a credential that proves
      *  `legion-daemon:<project>`. Off by default. Dispatch always answers it. */
     proven_sessions: z.boolean(),
+    /** The project's delivery-rank setting. Older events and servers omit it. */
+    rank_order: z.enum(["priority_first", "board_rank_alone"]).optional(),
     created_at: z.string(),
   })
   .readonly();
