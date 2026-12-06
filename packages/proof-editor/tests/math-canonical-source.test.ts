@@ -121,10 +121,9 @@ test("the canonical form drops the whitespace the dollar rule refuses, as Go's d
   }
 });
 
-// The rows of pmdoc's TestMathEscapedDollarBeforeAFormulaReadsAsPandocReadsIt: a dollar written as
-// a backslash escape or a character reference keeps no following `$` from opening a formula, and
-// the writer's `\$` before a formula reads back.
-test("a dollar written as an escape or a reference before a formula reads as Pandoc reads it", async () => {
+// Go's shared dollar rows hold both parsers to Pandoc's first-dollar tries, backslash pairs,
+// held text groups, and escaped or referenced dollars before a formula. Each writing reads back.
+test("inline dollar tries and their writing read as Pandoc reads them", async () => {
   const engine = await creatingEngine();
   const inline = (doc: ProseMirrorNode) => {
     const read: [string, string][] = [];

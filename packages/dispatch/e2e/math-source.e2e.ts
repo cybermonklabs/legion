@@ -1,9 +1,7 @@
 /** @stack real Two real browser clients edit the same stored document and the actual CLI reads its bytes.
  *  A recording cannot apply or persist either browser's source edits. */
 
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync } from "node:fs";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createProject, getArtifactText, listComments } from "./api";
 import { runDispatch } from "./dispatch-cli";
@@ -42,7 +40,8 @@ test("prose edits keep formula bytes and math source edits reach a second browse
     title: "Math collaboration",
     spec: `${forms.markdown}\n${marked}\n`,
   });
-  const home = mkdtempSync(join(tmpdir(), "math-source-cli-"));
+  const home = testInfo.outputPath("cli-home");
+  mkdirSync(home, { recursive: true });
   const alice = await asUser(browser, "alice");
   const bob = await asUser(browser, "bob");
   try {
@@ -227,35 +226,45 @@ test("prose edits keep formula bytes and math source edits reach a second browse
   } finally {
     await alice.close();
     await bob.close();
-    rmSync(home, { recursive: true, force: true });
   }
 });
 
 // SLOW(>=2s): a document saved through the live editor and read by the actual CLI.
-test("one-line percent formulas keep every source byte through adjacent prose edits", async ({
+test("percent formulas and a \\text group holding dollars keep every source byte through adjacent prose edits", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
-  const markdown = "Before $a % b$ after.\n\nBelow $50% off$ beside.\n";
+  const markdown =
+    "Before $a % b$ after.\n\nBelow $50% off$ beside.\n\nThen $\\text{if $x>0$}$ holds.\n";
   const issue = await createIssue({
     project: "CORE",
     title: "One-line percent formula source",
     spec: markdown,
   });
-  const home = mkdtempSync(join(tmpdir(), "math-percent-cli-"));
+  const home = testInfo.outputPath("cli-home");
+  mkdirSync(home, { recursive: true });
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await openSpec(page, issue.key, "Before");
     const formulas = documentEditor(page).locator("[data-math='inline']");
-    await expect(formulas).toHaveCount(2);
-    await expect(formulas.locator("[data-math-source]")).toHaveText(["a % b", "50% off"]);
+    await expect(formulas).toHaveCount(3);
+    await expect(formulas.locator("[data-math-source]")).toHaveText([
+      "a % b",
+      "50% off",
+      "\\text{if $x>0$}",
+    ]);
     expect((await getArtifactText(issue.primary_artifact_id)).markdown).toBe(markdown);
     await selectTextIn(page, documentEditor(page), "Before");
     await page.keyboard.type("Earlier");
     await selectTextIn(page, documentEditor(page), "Below");
     await page.keyboard.type("Under");
-    const saved = markdown.replace("Before", "Earlier").replace("Below", "Under");
+    await selectTextIn(page, documentEditor(page), "Then");
+    await page.keyboard.type("Now");
+    const saved = markdown
+      .replace("Before", "Earlier")
+      .replace("Below", "Under")
+      .replace("Then", "Now");
     await expect
       .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
       .toBe(saved);
@@ -268,7 +277,6 @@ test("one-line percent formulas keep every source byte through adjacent prose ed
     });
   } finally {
     await alice.close();
-    rmSync(home, { recursive: true, force: true });
   }
 });
 
@@ -282,7 +290,8 @@ test("a comment quote inside an inline formula is refused naming it, and one hol
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Math anchors", spec: forms.markdown });
-  const home = mkdtempSync(join(tmpdir(), "math-anchor-cli-"));
+  const home = testInfo.outputPath("cli-home");
+  mkdirSync(home, { recursive: true });
   const transcript: string[] = [];
   const comment = async (quote: string) => {
     const args = [
@@ -331,7 +340,6 @@ test("a comment quote inside an inline formula is refused naming it, and one hol
       contentType: "text/plain",
     });
     await alice.close();
-    rmSync(home, { recursive: true, force: true });
   }
 });
 

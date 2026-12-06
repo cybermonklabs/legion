@@ -299,8 +299,8 @@ func mathCanonicalEdges() []rune {
 	return []rune{'\t', '\v', '\f', ' ', '\u0085', '\u00a0', '\u1680', '\u2000', '\u2028', '\u202f', '\u3000', '\u200b', '\ufeff', 'x'}
 }
 
-// mathDollarRow is a markdown holding a dollar before a formula, the inline content of the one
-// paragraph it reads as, and what Render writes of it.
+// mathDollarRow is a markdown of one paragraph holding dollars, the inline content that paragraph
+// reads as, and what Render writes of it.
 type mathDollarRow struct {
 	markdown string
 	want     []*Node
@@ -308,7 +308,9 @@ type mathDollarRow struct {
 }
 
 // mathDollarRows is the rows TestMathEscapedDollarBeforeAFormulaReadsAsPandocReadsIt holds the
-// parse and Render to.
+// parse and Render to: a dollar written as an escape or a reference before a formula, and the
+// tries of Pandoc's dollar reading, each `$` that can open trying the line from there to its first
+// `$` outside a held `\text{…}` group.
 func mathDollarRows() []mathDollarRow {
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
 	formula := func(source string, marks ...Mark) *Node {
@@ -321,6 +323,27 @@ func mathDollarRows() []mathDollarRow {
 		{"[&#36;$x$](u)\n", []*Node{text("$", link), formula("x", link)}, "[\\$$x$](u)\n"},
 		{"a\\\\\\$$y$\n", []*Node{text("a\\$"), formula("y")}, "a\\\\\\$$y$\n"},
 		{"a\\\\$$y$\n", []*Node{text("a\\$$y$")}, "a\\\\\\$\\$y\\$\n"},
+		// A try whose first `$` stands after whitespace or before a digit fails, its opener is
+		// text, and a later `$` may open.
+		{"$a $b$\n", []*Node{text("$a "), formula("b")}, "\\$a $b$\n"},
+		{"$x$5 y$\n", []*Node{text("$x"), formula("5 y")}, "\\$x$5 y$\n"},
+		// A `$` inside a held `\text{…}` group ends no try: the group closes where its braces
+		// balance, and an escaped brace counts nothing.
+		{"$\\text{if $x>0$}$\n", []*Node{formula("\\text{if $x>0$}")}, "$\\text{if $x>0$}$\n"},
+		{"$\\text{a $b$} + 1$\n", []*Node{formula("\\text{a $b$} + 1")}, "$\\text{a $b$} + 1$\n"},
+		{"$\\text{\\}$x$}$\n", []*Node{formula("\\text{\\}$x$}")}, "$\\text{\\}$x$}$\n"},
+		{"$\\text{a{b}$c$}$\n", []*Node{formula("\\text{a{b}$c$}")}, "$\\text{a{b}$c$}$\n"},
+		{"$\\text{a$b}$\n", []*Node{formula("\\text{a$b}")}, "$\\text{a$b}$\n"},
+		// No group is held after another control word, a space before the brace, an escaped
+		// backslash, or where the braces do not balance on the line (`\\}` closes nothing).
+		{"$\\textbf{if $x>0$}$\n", []*Node{text("$\\textbf{if "), formula("x>0"), text("}$")}, "\\$\\textbf{if $x>0$}\\$\n"},
+		{"$\\textrm{if $x$}$\n", []*Node{text("$\\textrm{if "), formula("x"), text("}$")}, "\\$\\textrm{if $x$}\\$\n"},
+		{"$\\text {if $x$}$\n", []*Node{text("$\\text {if "), formula("x"), text("}$")}, "\\$\\text {if $x$}\\$\n"},
+		{"$a\\\\text{b$c$}$\n", []*Node{formula("a\\\\text{b"), text("c"), formula("}")}, "$a\\\\text{b$c$}$\n"},
+		{"$\\text{a\\\\}$x$\n", []*Node{formula("\\text{a\\\\}"), text("x$")}, "$\\text{a\\\\}$x\\$\n"},
+		{"$\\text{a $b$$\n", []*Node{text("$\\text{a "), formula("b"), text("$")}, "\\$\\text{a $b$\\$\n"},
+		// A try that fails leaves the dollars inside the groups it held to open.
+		{"$\\text{$x$}\n", []*Node{text("$\\text{"), formula("x"), text("}")}, "\\$\\text{$x$}\n"},
 	}
 }
 
@@ -553,6 +576,9 @@ func TestMathCanonicalInlineSource(t *testing.T) {
 // and the formula `y`, and `&#36;$x$` the text `$` and the formula `x`. Go writes a text dollar
 // right before a formula as the browser editor's writer does, `\$`, and the writing reads back. A
 // dollar written bare still keeps the next from opening: an escaped backslash escapes no dollar.
+// A try stops at its first dollar outside backslash pairs and held text groups. A dollar that
+// cannot close fails the try instead of extending it, leaving its opener as text. Each row's
+// writing preserves the reading, and preserves a formula's source wherever dollars can hold it.
 func TestMathEscapedDollarBeforeAFormulaReadsAsPandocReadsIt(t *testing.T) {
 	restore := CreateStagedForTest()
 	defer restore()

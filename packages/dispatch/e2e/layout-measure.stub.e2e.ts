@@ -50,6 +50,15 @@ function entries(count: number): string {
   return Array.from({ length: count }, (_, index) => `<span>entry ${index + 1}</span>`).join(" ");
 }
 
+/** A piece of a drawn formula as KaTeX writes it (`.base`), 100px wide, that clips an atomic box
+ *  300px wide, such as a rule or a fraction, with `text-overflow: textOverflow`. */
+function formulaPiece(textOverflow: "clip" | "ellipsis"): string {
+  return (
+    `<span class="base" style="display: inline-block; overflow: clip; white-space: nowrap; width: 100px; text-overflow: ${textOverflow}">` +
+    '<span data-testid="ink" style="display: inline-block; height: 20px; width: 300px">a wide drawing</span></span>'
+  );
+}
+
 /** What names each failure of `judgeReading`, without its message: its type and its place, and
  *  for a breach its kind, locator and count. */
 function failureIdentities(failures: readonly LayoutFailure[]): unknown[] {
@@ -380,6 +389,22 @@ const defects: readonly {
     name: "a display formula's wrapper that scrolls for the formula's box",
   },
   {
+    // An inline formula's piece that cuts its atomic box with no ellipsis loses the box's drawing
+    // with no sign.
+    body: `<span data-math="inline"><span data-math-preview>${formulaPiece("clip")}</span></span>`,
+    kind: "clipped",
+    locator: '[data-testid="ink"]',
+    name: "an inline formula's piece that cuts its drawing with no ellipsis",
+  },
+  {
+    // The same piece outside a formula: its ellipsis stands for no formula's drawing, so the box
+    // it cuts is pushed out of its row.
+    body: formulaPiece("ellipsis"),
+    kind: "clipped",
+    locator: '[data-testid="ink"]',
+    name: "a box cut behind a piece's ellipsis outside a formula",
+  },
+  {
     // A chip inside an inline span the box's ellipsis excuses: the span's text is the ellipsis's
     // to stand in for, the chip is still pushed out of its row.
     body:
@@ -455,6 +480,9 @@ const allowed = [
   // A display formula's own box scrolling for the formula it holds, as
   // `packages/proof-editor/src/math-katex.css` lets it.
   '<div data-math="block"><div data-math-preview style="overflow: auto hidden"><span style="display: inline-block; height: 20px; width: 800px"></span></div></div>',
+  // An inline formula piece's ellipsis stands for its internal atomic boxes. The piece stands
+  // between two blocks, on a line of its own.
+  `<span data-math="inline"><span data-math-preview>${formulaPiece("ellipsis")}</span></span>`,
   `<div data-layout-group="labels" data-layout-open>${entries(15)}<button data-layout-more type="button">Show fewer</button></div>`,
   `<div data-layout-group="components">${entries(10)}<button data-layout-more type="button">+5</button></div>`,
   `<div style="position: relative">A label<span style="clip: rect(0, 0, 0, 0); height: 1px; overflow: hidden; position: absolute; white-space: nowrap; width: 1px">${LONG}</span></div>`,
@@ -495,25 +523,6 @@ test("the layout measure reports nothing of what the rule allows @pr", async ({ 
     reading.breaches.map((breach) => `${breach.kind} ${breach.where}: ${breach.detail}`)
   ).toEqual([]);
   expect([...reading.groups].sort()).toEqual(["components", "labels"]);
-  // A formula piece's ellipsis stands for its internal atomic boxes. The same boxes cut without
-  // an ellipsis, or cut outside a formula, still lose their drawing with no sign.
-  for (const { formula, ellipsis, cut } of [
-    { formula: true, ellipsis: true, cut: false },
-    { formula: true, ellipsis: false, cut: true },
-    { formula: false, ellipsis: true, cut: true },
-  ]) {
-    const piece =
-      `<span class="base" style="display: inline-block; overflow: clip; white-space: nowrap; width: 100px; text-overflow: ${ellipsis ? "ellipsis" : "clip"}">` +
-      '<span data-testid="ink" style="display: inline-block; height: 20px; width: 300px">a wide drawing</span></span>';
-    const reading = await measure(
-      page,
-      formula ? `<span data-math="inline"><span data-math-preview>${piece}</span></span>` : piece
-    );
-    expect(
-      reading.breaches.map(({ kind, locator }) => ({ kind, locator })),
-      `formula=${formula} ellipsis=${ellipsis}`
-    ).toEqual(cut ? [{ kind: "clipped", locator: '[data-testid="ink"]' }] : []);
-  }
 });
 
 /** The rules of the built sheets that set a font stack the pin does not open, each with why the

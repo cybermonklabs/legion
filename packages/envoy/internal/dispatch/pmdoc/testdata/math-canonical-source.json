@@ -880,6 +880,206 @@
         ]
       ],
       "written": "a\\\\\\$\\$y\\$\n"
+    },
+    {
+      "markdown": "$a $b$\n",
+      "reads": [
+        [
+          "text",
+          "$a "
+        ],
+        [
+          "formula",
+          "b"
+        ]
+      ],
+      "written": "\\$a $b$\n"
+    },
+    {
+      "markdown": "$x$5 y$\n",
+      "reads": [
+        [
+          "text",
+          "$x"
+        ],
+        [
+          "formula",
+          "5 y"
+        ]
+      ],
+      "written": "\\$x$5 y$\n"
+    },
+    {
+      "markdown": "$\\text{if $x>0$}$\n",
+      "reads": [
+        [
+          "formula",
+          "\\text{if $x>0$}"
+        ]
+      ],
+      "written": "$\\text{if $x>0$}$\n"
+    },
+    {
+      "markdown": "$\\text{a $b$} + 1$\n",
+      "reads": [
+        [
+          "formula",
+          "\\text{a $b$} + 1"
+        ]
+      ],
+      "written": "$\\text{a $b$} + 1$\n"
+    },
+    {
+      "markdown": "$\\text{\\}$x$}$\n",
+      "reads": [
+        [
+          "formula",
+          "\\text{\\}$x$}"
+        ]
+      ],
+      "written": "$\\text{\\}$x$}$\n"
+    },
+    {
+      "markdown": "$\\text{a{b}$c$}$\n",
+      "reads": [
+        [
+          "formula",
+          "\\text{a{b}$c$}"
+        ]
+      ],
+      "written": "$\\text{a{b}$c$}$\n"
+    },
+    {
+      "markdown": "$\\text{a$b}$\n",
+      "reads": [
+        [
+          "formula",
+          "\\text{a$b}"
+        ]
+      ],
+      "written": "$\\text{a$b}$\n"
+    },
+    {
+      "markdown": "$\\textbf{if $x>0$}$\n",
+      "reads": [
+        [
+          "text",
+          "$\\textbf{if "
+        ],
+        [
+          "formula",
+          "x>0"
+        ],
+        [
+          "text",
+          "}$"
+        ]
+      ],
+      "written": "\\$\\textbf{if $x>0$}\\$\n"
+    },
+    {
+      "markdown": "$\\textrm{if $x$}$\n",
+      "reads": [
+        [
+          "text",
+          "$\\textrm{if "
+        ],
+        [
+          "formula",
+          "x"
+        ],
+        [
+          "text",
+          "}$"
+        ]
+      ],
+      "written": "\\$\\textrm{if $x$}\\$\n"
+    },
+    {
+      "markdown": "$\\text {if $x$}$\n",
+      "reads": [
+        [
+          "text",
+          "$\\text {if "
+        ],
+        [
+          "formula",
+          "x"
+        ],
+        [
+          "text",
+          "}$"
+        ]
+      ],
+      "written": "\\$\\text {if $x$}\\$\n"
+    },
+    {
+      "markdown": "$a\\\\text{b$c$}$\n",
+      "reads": [
+        [
+          "formula",
+          "a\\\\text{b"
+        ],
+        [
+          "text",
+          "c"
+        ],
+        [
+          "formula",
+          "}"
+        ]
+      ],
+      "written": "$a\\\\text{b$c$}$\n"
+    },
+    {
+      "markdown": "$\\text{a\\\\}$x$\n",
+      "reads": [
+        [
+          "formula",
+          "\\text{a\\\\}"
+        ],
+        [
+          "text",
+          "x$"
+        ]
+      ],
+      "written": "$\\text{a\\\\}$x\\$\n"
+    },
+    {
+      "markdown": "$\\text{a $b$$\n",
+      "reads": [
+        [
+          "text",
+          "$\\text{a "
+        ],
+        [
+          "formula",
+          "b"
+        ],
+        [
+          "text",
+          "$"
+        ]
+      ],
+      "written": "\\$\\text{a $b$\\$\n"
+    },
+    {
+      "markdown": "$\\text{$x$}\n",
+      "reads": [
+        [
+          "text",
+          "$\\text{"
+        ],
+        [
+          "formula",
+          "x"
+        ],
+        [
+          "text",
+          "}"
+        ]
+      ],
+      "written": "\\$\\text{$x$}\n"
     }
   ]
 }

@@ -2,7 +2,6 @@ package pmdoc
 
 import (
 	"bytes"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -40,12 +39,22 @@ type mathInlineParser struct{}
 
 var readMathKey = parser.NewContextKey()
 var keepMathCodeKey = parser.NewContextKey()
-var unclosedMathInlineKey = parser.NewContextKey()
+var dollarLineKey = parser.NewContextKey()
 
-type unclosedMathInline struct {
+// dollarLine shares held-group indexes between the tries of one line, in bytes from from.
+// A try records the ends of groups it skips. If it fails, a later opener inside a skipped group
+// must still be tried, but fails on reaching that group's end: the remaining scan is the earlier
+// try's. A successful try consumes its groups, so later tries cannot reach their ends. These stops
+// keep nested failed tries linear without hiding formulas such as `$\text{$x$}`.
+type dollarLine struct {
 	parent   ast.Node
 	from, to int
+	held     map[int]int
+	passed   map[int]struct{}
 }
+
+// textGroupOpener lets lines without held-group candidates avoid a copy to string.
+var textGroupOpener = []byte(`\text{`)
 
 var mathFenceAttr = []byte("pmdoc-math-fence")
 
@@ -119,6 +128,11 @@ func ParseStoredRendering(markdown string, rendererVersion *int) (*Node, error) 
 }
 
 func (mathInlineParser) Trigger() []byte { return []byte{'$'} }
+
+// Parse reads the formula a `$` opens as Pandoc 3.9's tex_math_dollars does (mathInlineWith).
+// Where the try from the `$` fails (closingDollar), the `$` is text and the line reads on after
+// it, where a later `$` may open: `$a $b$` is the text `$a ` and the formula `b`, `$x$5 y$` the
+// text `$x` and the formula `5 y`, and `$\text{if $x>0$}$` one formula.
 func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.Context) ast.Node {
 	if !readsMath(pc) {
 		return nil
@@ -134,32 +148,75 @@ func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.C
 	if unicode.IsSpace(next) {
 		return nil
 	}
-	// No later opener in a suffix without a closer needs to scan that suffix again.
-	failed, _ := pc.Get(unclosedMathInlineKey).(*unclosedMathInline)
-	if failed != nil && failed.parent == parent && failed.to == segment.Stop && segment.Start >= failed.from {
+	tries := dollarLineOf(pc, parent, line, segment)
+	end := closingDollar(tries, line, segment.Start-tries.from)
+	if end < 0 {
 		return nil
 	}
-	for end := 1; end < len(line); end++ {
-		if line[end] == '\\' {
+	reader.Advance(end + 1)
+	return &mathInline{value: string(line[1:end])}
+}
+
+// dollarLineOf reuses the indexes of an earlier try on this line, or builds them from this opener
+// to the line's end. The same parent and segment end identify a line within its container.
+func dollarLineOf(pc parser.Context, parent ast.Node, line []byte, segment gmtext.Segment) *dollarLine {
+	tries, _ := pc.Get(dollarLineKey).(*dollarLine)
+	if tries != nil && tries.parent == parent && tries.to == segment.Stop && segment.Start >= tries.from {
+		return tries
+	}
+	if tries == nil {
+		tries = &dollarLine{}
+		pc.Set(dollarLineKey, tries)
+	}
+	tries.parent, tries.from, tries.to, tries.held = parent, segment.Start, segment.Stop, nil
+	clear(tries.passed)
+	// heldTextGroups reads a string, which a line holding no `\text{` is not copied into.
+	if bytes.Contains(line, textGroupOpener) {
+		tries.held = heldTextGroups(string(line))
+	}
+	return tries
+}
+
+// pass records that a try went past the held group that ends at end.
+func (tries *dollarLine) pass(end int) {
+	if tries.passed == nil {
+		tries.passed = make(map[int]struct{})
+	}
+	tries.passed[end] = struct{}{}
+}
+
+// closingDollar returns the first `$` outside backslash pairs and held text groups, or -1 if that
+// dollar cannot close or the line ends first. Whitespace before it or an ASCII digit after it
+// fails the try; neither permits searching for a later closer. text begins at the opener, at
+// offset at in tries' line.
+func closingDollar(tries *dollarLine, text []byte, at int) int {
+	end := 1
+	for end < len(text) && text[end] != '$' {
+		switch text[end] {
+		case '\\':
+			if close, held := tries.held[at+end]; held {
+				tries.pass(close)
+				end = close - at
+			} else {
+				end += 2
+			}
+		case '}':
 			end++
-			continue
+			if _, passed := tries.passed[at+end]; passed {
+				return -1
+			}
+		default:
+			end++
 		}
-		if line[end] != '$' {
-			continue
-		}
-		previous, _ := utf8.DecodeLastRune(line[:end])
-		if unicode.IsSpace(previous) || end+1 < len(line) && line[end+1] >= '0' && line[end+1] <= '9' {
-			continue
-		}
-		reader.Advance(end + 1)
-		return &mathInline{value: string(line[1:end])}
 	}
-	if failed == nil {
-		failed = &unclosedMathInline{}
-		pc.Set(unclosedMathInlineKey, failed)
+	if end >= len(text) {
+		return -1
 	}
-	*failed = unclosedMathInline{parent: parent, from: segment.Start, to: segment.Stop}
-	return nil
+	previous, _ := utf8.DecodeLastRune(text[:end])
+	if unicode.IsSpace(previous) || end+1 < len(text) && text[end+1] >= '0' && text[end+1] <= '9' {
+		return -1
+	}
+	return end
 }
 
 type mathBlockParser struct{}
@@ -246,13 +303,12 @@ func emptyInlineSource(source string) bool {
 	return trimInlineSource(withoutComments(source)) == ""
 }
 
-// readDropsFormula reports whether Read leaves out an inline formula whose children's text is
-// source: one whose canonical source is empty (emptyInlineSource), while the installed manifest
-// declares math_inline. Read asks it of each inline formula it reads (readChildren), and the walk
-// that places a room's texts asks it of each inline formula element (yFragmentLocations), so each
-// position the walk counts names the place Read's tree names.
-func readDropsFormula(source string) bool {
-	return emptyInlineSource(source) && active.Load().nodes["math_inline"]
+// dropsFormula reports whether m leaves out an inline formula with the given source: its
+// canonical form is empty (emptyInlineSource) and m declares math_inline. readChildren and
+// yFragmentLocations use the installed manifest so the walk's positions match Read's tree.
+// eachElement uses its own manifest to omit the formula's elements by the same rule.
+func (m *compiledManifest) dropsFormula(source string) bool {
+	return emptyInlineSource(source) && m.nodes["math_inline"]
 }
 
 // CanonicalInlineSource is the one form of an inline formula's source: what every writer writes
@@ -503,6 +559,9 @@ func verbRegions(source string) map[int]int {
 
 // heldTextGroups indexes balanced `\text{…}` groups as Pandoc reads them, in bytes. It deliberately
 // knows nothing of verb tokens: backslash runs and their following character alone escape braces.
+// Each group's start is the backslash of its `\text`, whether or not a backslash before that one
+// escapes it, and its end is just past its closing brace; a reader holds a group only at a
+// backslash it reads as the start of a pair (unescapedDollars, closingDollar).
 func heldTextGroups(source string) map[int]int {
 	if !strings.Contains(source, `\text{`) {
 		return nil
@@ -636,17 +695,4 @@ func canonicalFormula(node *Node, cell bool) ([]*Node, bool) {
 		return node.Children, false
 	}
 	return mathText(canonical), true
-}
-
-// tableCellNode reports whether a node of nodeType is a table cell, where an inline formula's
-// canonical source is a cell's (CanonicalInlineSource).
-func tableCellNode(nodeType string) bool {
-	return nodeType == "table_cell" || nodeType == "table_header"
-}
-
-// InTableCell reports whether the textblock stands in a table cell, as the one paragraph a cell
-// holds: where an inline formula's canonical source is a cell's (CanonicalInlineSource), and where
-// a write may put no block of its own.
-func (at TextblockAt) InTableCell() bool {
-	return slices.ContainsFunc(at.Ancestors, func(node *Node) bool { return tableCellNode(node.Type) })
 }

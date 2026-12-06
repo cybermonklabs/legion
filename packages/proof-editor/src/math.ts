@@ -7,7 +7,14 @@ import type { Literal, Root } from "mdast";
 import type { Extension as FromMarkdownExtension } from "mdast-util-from-markdown";
 import { mathFromMarkdown } from "mdast-util-math";
 import { math } from "micromark-extension-math";
-import type { Code, Construct, State, TokenizeContext, Tokenizer } from "micromark-util-types";
+import type {
+  Code,
+  Construct,
+  Effects,
+  State,
+  TokenizeContext,
+  Tokenizer,
+} from "micromark-util-types";
 import type { Processor, Transformer } from "unified";
 import { type BlockSchema, creatable } from "./block-schema";
 import { withBlockIdSpec } from "./editor/schema/block-ids";
@@ -29,6 +36,7 @@ declare module "micromark-util-types" {
   interface TokenTypeMap {
     dispatchMathInline: "dispatchMathInline";
     dispatchMathBlock: "dispatchMathBlock";
+    dispatchMathLine: "dispatchMathLine";
   }
 }
 
@@ -337,9 +345,52 @@ export function withoutEmptyInlineMath(doc: ProseMirrorNode): ProseMirrorNode {
   return children === undefined ? doc : doc.copy(Fragment.fromArray(children));
 }
 
-const unclosedMathInline = new WeakMap<TokenizeContext, { from: number; to: number }>();
+/**
+ * One line's dollar tries share its source and held-group index, measured in UTF-16 units from
+ * `from`. A try records the ends of groups it skips. If it fails, a later opener inside a skipped
+ * group must still be tried, but fails on reaching that group's end: the remaining scan is the
+ * earlier try's. A successful try consumes its groups, so later tries cannot reach their ends.
+ * These stops keep nested failed tries linear without hiding formulas such as `$\text{$x$}`.
+ */
+interface DollarLine {
+  from: number;
+  text: string;
+  held: Map<number, number> | undefined;
+  passed: Set<number> | undefined;
+}
 
-// The token owns its source. Markdown never interprets escapes, marks or HTML inside it.
+const dollarLines = new WeakMap<TokenizeContext, DollarLine>();
+
+/**
+ * Returns the first `$` outside backslash pairs and held text groups, or -1 if that dollar cannot
+ * close or the line ends first. Whitespace before it or an ASCII digit after it fails the try;
+ * neither permits searching for a later closer. This is pmdoc's closingDollar rule too.
+ */
+function closingDollar(line: DollarLine, at: number): number {
+  const { text, held } = line;
+  let end = at + 1;
+  while (end < text.length && text.charCodeAt(end) !== 36) {
+    const code = text.charCodeAt(end);
+    const close = code === 92 ? held?.get(end) : undefined;
+    if (close !== undefined) {
+      line.passed ??= new Set();
+      line.passed.add(close);
+      end = close;
+    } else if (code === 92) {
+      end += 2;
+    } else {
+      end++;
+      if (code === 125 && line.passed?.has(end)) return -1;
+    }
+  }
+  if (end >= text.length || whitespace(text.charCodeAt(end - 1))) return -1;
+  const next = text.charCodeAt(end + 1);
+  return next >= 48 && next <= 57 ? -1 : end;
+}
+
+// The token owns its source. Markdown never interprets escapes, marks or HTML inside it. A `$`
+// opens a formula as Pandoc 3.9's tex_math_dollars reads it, as pmdoc's mathInlineParser does:
+// where the try from it fails (`closingDollar`), the `$` is text, and a later `$` may open.
 const inline: Tokenizer = function (effects, ok, nok) {
   // A `$` written as a backslash escape is text, as one written as a character reference is, and
   // keeps no following `$` from opening a formula, as Pandoc reads it: `a\$$y$` is the text `a$`
@@ -349,52 +400,49 @@ const inline: Tokenizer = function (effects, ok, nok) {
     return nok;
   const context = this;
   const from = context.now().offset;
-  const failed = unclosedMathInline.get(context);
-  if (failed !== undefined && from >= failed.from && from < failed.to) return nok;
-  let previous: Code = null;
-  return start;
+  const known = dollarLines.get(context);
+  // How many characters of the formula's source are left to consume.
+  let rest = 0;
+  if (known !== undefined && from >= known.from && from < known.from + known.text.length)
+    return start;
+  return effects.check({ partial: true, tokenize: readLine }, start, nok);
+  /** Reads the line from this `$` to its end into a new `DollarLine`; the check consumes nothing. */
+  function readLine(effects: Effects, done: State): State {
+    const token = effects.enter("dispatchMathLine");
+    return read;
+    function read(code: Code): State | undefined {
+      if (!ending(code)) {
+        effects.consume(code);
+        return read;
+      }
+      effects.exit("dispatchMathLine");
+      const text = context.sliceSerialize(token);
+      dollarLines.set(context, { from, text, held: heldTextGroups(text), passed: undefined });
+      return done(code);
+    }
+  }
   function start(code: Code): State | undefined {
+    const line = dollarLines.get(context) as DollarLine;
+    const at = from - line.from;
+    const first = line.text.charCodeAt(at + 1);
+    if (at + 1 >= line.text.length || whitespace(first) || first === 36) return nok(code);
+    const closer = closingDollar(line, at);
+    if (closer < 0) return nok(code);
+    rest = closer - at - 1;
     effects.enter("dispatchMathInline");
     effects.consume(code);
-    return first;
+    return source;
   }
-  function first(code: Code): State | undefined {
-    if (ending(code) || whitespace(code) || code === 36) return nok(code);
-    return body(code);
-  }
-  function body(code: Code): State | undefined {
-    if (ending(code)) return unclosed(code);
-    if (code === 36 && !whitespace(previous)) {
-      effects.consume(code);
-      return after;
-    }
-    previous = code;
+  function source(code: Code): State | undefined {
     effects.consume(code);
-    return code === 92 ? escaped : body;
+    // A tab's virtual spaces stand for no character of the line's text.
+    if (code !== -1) rest--;
+    return rest === 0 ? closing : source;
   }
-  function escaped(code: Code): State | undefined {
-    if (ending(code)) return unclosed(code);
-    previous = code;
+  function closing(code: Code): State | undefined {
     effects.consume(code);
-    return body;
-  }
-  function after(code: Code): State | undefined {
-    if (code !== null && code >= 48 && code <= 57) {
-      previous = 36;
-      return body(code);
-    }
     effects.exit("dispatchMathInline");
-    return ok(code);
-  }
-  function unclosed(code: Code): State | undefined {
-    // Attempts rewind on failure. Retain only the suffix proved to have no closer.
-    const to = context.now().offset;
-    if (failed === undefined) unclosedMathInline.set(context, { from, to });
-    else {
-      failed.from = from;
-      failed.to = to;
-    }
-    return nok(code);
+    return ok;
   }
 };
 
@@ -537,7 +585,7 @@ function mathSchema(name: "math_inline" | "math_block") {
 
 export const mathSchemas = [mathSchema("math_inline"), mathSchema("math_block")].flat();
 
-/** Typing uses the same dollar grammar as imports. Never interpret text inside code or math. */
+/** A typed closing dollar can finish an inline formula. Never interpret text inside code or math. */
 export const mathInputPlugin = (schema: BlockSchema | undefined) =>
   $prose(() => {
     const enabled = mathCreatable(schema);

@@ -498,8 +498,7 @@ func DocumentSince(doc *Node) int {
 // and each enum attribute's value. It reports whether yield never returned false.
 func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) bool {
 	for _, node := range nodes {
-		// Known empty inline math is omitted by stored-tree reads and writes.
-		if node == nil || emptyMathInline(node) && m.nodes["math_inline"] {
+		if node == nil || node.Type == "math_inline" && m.dropsFormula(MathSource(node)) {
 			continue
 		}
 		if typ, typed := m.types[node.Type]; typed {

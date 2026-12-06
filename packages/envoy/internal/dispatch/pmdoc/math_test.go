@@ -397,6 +397,42 @@ func TestMathFailedInlineLookaheadGrowsLinearly(t *testing.T) {
 	})
 }
 
+func TestMathHeldGroupLookaheadGrowsLinearly(t *testing.T) {
+	restore := CreateStagedForTest()
+	defer restore()
+	for _, row := range []struct {
+		name  string
+		width int
+		line  func(int) string
+	}{
+		{"unclosed groups", len(`$\text{`), func(size int) string { return strings.Repeat(`$\text{`, size) }},
+		{"nested closed groups", len(`$\text{a}`), func(size int) string {
+			return strings.Repeat(`$\text{`, size) + strings.Repeat("a}", size) + " $"
+		}},
+		{"separate closed groups", len(`$\text{a}`), func(size int) string { return strings.Repeat(`$\text{a}`, size) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			timeGrowsLinearly(t, linearRow{
+				name: row.name, full: 50_000 * row.width,
+				input: func(size int) func() (string, error) {
+					markdown := row.line(size/row.width) + "\n\nValid $x_1$.\n"
+					return func() (string, error) {
+						tree, err := ParseRendering(markdown)
+						if err != nil {
+							return "", err
+						}
+						last := tree.Children[len(tree.Children)-1]
+						if len(last.Children) != 3 || MathSource(last.Children[1]) != "x_1" {
+							t.Fatal("held group lookahead hid the next line's formula")
+						}
+						return parsed(tree, nil)
+					}
+				},
+			})
+		})
+	}
+}
+
 func TestMathMarksSurviveBothCRDTWriters(t *testing.T) {
 	for _, fx := range mathFixtures(t) {
 		if fx.Name != "math-marks" {

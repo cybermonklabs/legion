@@ -24,6 +24,15 @@
 // pmdoc has no Postgres, HTTP, or ygo-server dependency; it imports only
 // crdt, goldmark, and the standard library. The Dispatch server composes it.
 //
+// # Inline math dollars
+//
+// Where the build reads math, each opening dollar tries the first dollar outside backslash
+// pairs and balanced \text{…} groups on its line. Whitespace before that dollar or an ASCII
+// digit after it fails the try; the opener stays text and a later dollar may open. Held groups
+// keep their source unchanged. testdata/corpus/math-dollar-tries.md holds these readings in
+// paragraphs, list items, quotes and table cells; math-canonical-source.json holds the shared
+// Go and browser reading and writing rows.
+//
 // # Equivalence with the browser
 //
 // Proof's real editor is a Milkdown/ProseMirror instance running in the

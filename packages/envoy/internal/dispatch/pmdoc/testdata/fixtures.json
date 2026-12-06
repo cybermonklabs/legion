@@ -62204,6 +62204,1589 @@
     }
   },
   {
+    "name": "math-dollar-tries",
+    "markdown": "$a $b$\n\n$x$5 y$\n\n$\\text{if $x>0$}$\n\n$\\textbf{if $x>0$}$\n\n$\\text{a\\\\}$x$\n\n$\\text{a $b$} + 1$\n\n$\\text {if $x$}$\n\n$\\textrm{if $x$}$\n\n$a\\\\text{b$c$}$\n\n$\\text{\\}$x$}$\n\n$\\text{a{b}$c$}$\n\n$\\text{a$b}$\n\n$\\text{a $b$$\n\n$\\text{$x$}\n\n- $a $b$\n- $x$5 y$\n- $\\text{if $x>0$}$\n- $\\textbf{if $x>0$}$\n- $\\text{a\\\\}$x$\n- $\\text{a $b$} + 1$\n- $\\text {if $x$}$\n- $\\textrm{if $x$}$\n- $a\\\\text{b$c$}$\n- $\\text{\\}$x$}$\n- $\\text{a{b}$c$}$\n- $\\text{a$b}$\n- $\\text{a $b$$\n- $\\text{$x$}\n\n> $a $b$\n>\n> $x$5 y$\n>\n> $\\text{if $x>0$}$\n>\n> $\\textbf{if $x>0$}$\n>\n> $\\text{a\\\\}$x$\n>\n> $\\text{a $b$} + 1$\n>\n> $\\text {if $x$}$\n>\n> $\\textrm{if $x$}$\n>\n> $a\\\\text{b$c$}$\n>\n> $\\text{\\}$x$}$\n>\n> $\\text{a{b}$c$}$\n>\n> $\\text{a$b}$\n>\n> $\\text{a $b$$\n>\n> $\\text{$x$}\n\n| Dollar try |\n| --- |\n| $a $b$ |\n| $x$5 y$ |\n| $\\text{if $x>0$}$ |\n| $\\textbf{if $x>0$}$ |\n| $\\text{a\\\\}$x$ |\n| $\\text{a $b$} + 1$ |\n| $\\text {if $x$}$ |\n| $\\textrm{if $x$}$ |\n| $a\\\\text{b$c$}$ |\n| $\\text{\\}$x$}$ |\n| $\\text{a{b}$c$}$ |\n| $\\text{a$b}$ |\n| $\\text{a $b$$ |\n| $\\text{$x$} |\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$a $b$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$x$5 y$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text{if $x>0$}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\textbf{if $x>0$}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text{a\\}$x$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text{a $b$} + 1$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text {if $x$}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000008"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\textrm{if $x$}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000009"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$a\\text{b$c$}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000010"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text{}$x$}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000011"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text{a{b}$c$}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000012"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text{a$b}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000013"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text{a $b$$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000014"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text{$x$}"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000015"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000016"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000017"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$a $b$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000018"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000019"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$x$5 y$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000020"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000021"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text{if $x>0$}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000022"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000023"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\textbf{if $x>0$}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000024"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000025"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text{a\\}$x$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000026"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000027"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text{a $b$} + 1$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000028"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000029"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text {if $x$}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000030"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000031"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\textrm{if $x$}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000032"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000033"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$a\\text{b$c$}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000034"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000035"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text{}$x$}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000036"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000037"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text{a{b}$c$}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000038"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000039"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text{a$b}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000040"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000041"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text{a $b$$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000042"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000043"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text{$x$}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "attrs": {
+            "blockId": "b-000044"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000045"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$a $b$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000046"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$x$5 y$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000047"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text{if $x>0$}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000048"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\textbf{if $x>0$}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000049"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text{a\\}$x$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000050"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text{a $b$} + 1$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000051"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text {if $x$}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000052"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\textrm{if $x$}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000053"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$a\\text{b$c$}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000054"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text{}$x$}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000055"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text{a{b}$c$}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000056"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text{a$b}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000057"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text{a $b$$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000058"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text{$x$}"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "attrs": {
+            "blockId": "b-000059"
+          },
+          "content": [
+            {
+              "type": "table_header_row",
+              "attrs": {
+                "blockId": "b-000060"
+              },
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000061"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000062"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Dollar try"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000063"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000064"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000065"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$a $b$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000066"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000067"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000068"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$x$5 y$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000069"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000070"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000071"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text{if $x>0$}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000072"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000073"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000074"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\textbf{if $x>0$}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000075"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000076"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000077"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text{a\\}$x$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000078"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000079"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000080"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text{a $b$} + 1$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000081"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000082"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000083"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text {if $x$}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000084"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000085"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000086"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\textrm{if $x$}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000087"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000088"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000089"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$a\\text{b$c$}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000090"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000091"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000092"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text{}$x$}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000093"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000094"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000095"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text{a{b}$c$}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000096"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000097"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000098"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text{a$b}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000099"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000100"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000101"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text{a $b$$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000102"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000103"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000104"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text{$x$}"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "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CnRhYmxlX2NlbGwHAAGtBgMJcGFyYWdyYXBoBwABrgYGBAABrwYHJHgkNSB5JCgAAa4GB2Jsb2NrSWQBdwhiLTAwMDA2OCgAAa0GB2NvbHNwYW4BfQEoAAGtBgdyb3dzcGFuAX0BKAABrQYHYmxvY2tJZAF3CGItMDAwMDY3KAABrAYHYmxvY2tJZAF3CGItMDAwMDY2hwGsBgMJdGFibGVfcm93BwABvAYDCnRhYmxlX2NlbGwHAAG9BgMJcGFyYWdyYXBoBwABvgYGBAABvwYRJFx0ZXh0e2lmICR4PjAkfSQoAAG+BgdibG9ja0lkAXcIYi0wMDAwNzEoAAG9Bgdjb2xzcGFuAX0BKAABvQYHcm93c3BhbgF9ASgAAb0GB2Jsb2NrSWQBdwhiLTAwMDA3MCgAAbwGB2Jsb2NrSWQBdwhiLTAwMDA2OYcBvAYDCXRhYmxlX3JvdwcAAdYGAwp0YWJsZV9jZWxsBwAB1wYDCXBhcmFncmFwaAcAAdgGBgQAAdkGEyRcdGV4dGJme2lmICR4PjAkfSQoAAHYBgdibG9ja0lkAXcIYi0wMDAwNzQoAAHXBgdjb2xzcGFuAX0BKAAB1wYHcm93c3BhbgF9ASgAAdcGB2Jsb2NrSWQBdwhiLTAwMDA3MygAAdYGB2Jsb2NrSWQBdwhiLTAwMDA3MocB1gYDCXRhYmxlX3JvdwcAAfIGAwp0YWJsZV9jZWxsBwAB8wYDCXBhcmFncmFwaAcAAfQGBgQAAfUGDSRcdGV4dHthXH0keCQoAAH0BgdibG9ja0lkAXcIYi0wMDAwNzcoAAHzBgdjb2xzcGFuAX0BKAAB8wYHcm93c3BhbgF9ASgAAfMGB2Jsb2NrSWQBdwhiLTAwMDA3NigAAfIGB2Jsb2NrSWQBdwhiLTAwMDA3NYcB8gYDCXRhYmxlX3JvdwcAAYgHAwp0YWJsZV9jZWxsBwABiQcDCXBhcmFncmFwaAcAAYoHBgQAAYsHEiRcdGV4dHthICRiJH0gKyAxJCgAAYoHB2Jsb2NrSWQBdwhiLTAwMDA4MCgAAYkHB2NvbHNwYW4BfQEoAAGJBwdyb3dzcGFuAX0BKAABiQcHYmxvY2tJZAF3CGItMDAwMDc5KAABiAcHYmxvY2tJZAF3CGItMDAwMDc4hwGIBwMJdGFibGVfcm93BwABowcDCnRhYmxlX2NlbGwHAAGkBwMJcGFyYWdyYXBoBwABpQcGBAABpgcQJFx0ZXh0IHtpZiAkeCR9JCgAAaUHB2Jsb2NrSWQBdwhiLTAwMDA4MygAAaQHB2NvbHNwYW4BfQEoAAGkBwdyb3dzcGFuAX0BKAABpAcHYmxvY2tJZAF3CGItMDAwMDgyKAABowcHYmxvY2tJZAF3CGItMDAwMDgxhwGjBwMJdGFibGVfcm93BwABvAcDCnRhYmxlX2NlbGwHAAG9BwMJcGFyYWdyYXBoBwABvgcGBAABvwcRJFx0ZXh0cm17aWYgJHgkfSQoAAG+BwdibG9ja0lkAXcIYi0wMDAwODYoAAG9Bwdjb2xzcGFuAX0BKAABvQcHcm93c3BhbgF9ASgAAb0HB2Jsb2NrSWQBdwhiLTAwMDA4NSgAAbwHB2Jsb2NrSWQBdwhiLTAwMDA4NIcBvAcDCXRhYmxlX3JvdwcAAdYHAwp0YWJsZV9jZWxsBwAB1wcDCXBhcmFncmFwaAcAAdgHBgQAAdkHDiRhXHRleHR7YiRjJH0kKAAB2AcHYmxvY2tJZAF3CGItMDAwMDg5KAAB1wcHY29sc3BhbgF9ASgAAdcHB3Jvd3NwYW4BfQEoAAHXBwdibG9ja0lkAXcIYi0wMDAwODgoAAHWBwdibG9ja0lkAXcIYi0wMDAwODeHAdYHAwl0YWJsZV9yb3cHAAHtBwMKdGFibGVfY2VsbAcAAe4HAwlwYXJhZ3JhcGgHAAHvBwYEAAHwBw0kXHRleHR7fSR4JH0kKAAB7wcHYmxvY2tJZAF3CGItMDAwMDkyKAAB7gcHY29sc3BhbgF9ASgAAe4HB3Jvd3NwYW4BfQEoAAHuBwdibG9ja0lkAXcIYi0wMDAwOTEoAAHtBwdibG9ja0lkAXcIYi0wMDAwOTCHAe0HAwl0YWJsZV9yb3cHAAGDCAMKdGFibGVfY2VsbAcAAYQIAwlwYXJhZ3JhcGgHAAGFCAYEAAGGCBAkXHRleHR7YXtifSRjJH0kKAABhQgHYmxvY2tJZAF3CGItMDAwMDk1KAABhAgHY29sc3BhbgF9ASgAAYQIB3Jvd3NwYW4BfQEoAAGECAdibG9ja0lkAXcIYi0wMDAwOTQoAAGDCAdibG9ja0lkAXcIYi0wMDAwOTOHAYMIAwl0YWJsZV9yb3cHAAGcCAMKdGFibGVfY2VsbAcAAZ0IAwlwYXJhZ3JhcGgHAAGeCAYEAAGfCAwkXHRleHR7YSRifSQoAAGeCAdibG9ja0lkAXcIYi0wMDAwOTgoAAGdCAdjb2xzcGFuAX0BKAABnQgHcm93c3BhbgF9ASgAAZ0IB2Jsb2NrSWQBdwhiLTAwMDA5NygAAZwIB2Jsb2NrSWQBdwhiLTAwMDA5NocBnAgDCXRhYmxlX3JvdwcAAbEIAwp0YWJsZV9jZWxsBwABsggDCXBhcmFncmFwaAcAAbMIBgQAAbQIDSRcdGV4dHthICRiJCQoAAGzCAdibG9ja0lkAXcIYi0wMDAxMDEoAAGyCAdjb2xzcGFuAX0BKAABsggHcm93c3BhbgF9ASgAAbIIB2Jsb2NrSWQBdwhiLTAwMDEwMCgAAbEIB2Jsb2NrSWQBdwhiLTAwMDA5OYcBsQgDCXRhYmxlX3JvdwcAAccIAwp0YWJsZV9jZWxsBwAByAgDCXBhcmFncmFwaAcAAckIBgQAAcoICyRcdGV4dHskeCR9KAAByQgHYmxvY2tJZAF3CGItMDAwMTA0KAAByAgHY29sc3BhbgF9ASgAAcgIB3Jvd3NwYW4BfQEoAAHICAdibG9ja0lkAXcIYi0wMDAxMDMoAAHHCAdibG9ja0lkAXcIYi0wMDAxMDIoAAGJBgdibG9ja0lkAXcIYi0wMDAwNTkA",
+    "rendered_by_milkdown": "$a $b$\n\n$x$5 y$\n\n$\\text{if $x>0$}$\n\n$\\textbf{if $x>0$}$\n\n$\\text{a\\\\}$x$\n\n$\\text{a $b$} + 1$\n\n$\\text {if $x$}$\n\n$\\textrm{if $x$}$\n\n$a\\text{b$c$}$\n\n$\\text{}$x$}$\n\n$\\text{a{b}$c$}$\n\n$\\text{a$b}$\n\n$\\text{a $b$$\n\n$\\text{$x$}\n\n* $a $b$\n* $x$5 y$\n* $\\text{if $x>0$}$\n* $\\textbf{if $x>0$}$\n* $\\text{a\\\\}$x$\n* $\\text{a $b$} + 1$\n* $\\text {if $x$}$\n* $\\textrm{if $x$}$\n* $a\\text{b$c$}$\n* $\\text{}$x$}$\n* $\\text{a{b}$c$}$\n* $\\text{a$b}$\n* $\\text{a $b$$\n* $\\text{$x$}\n\n> $a $b$\n>\n> $x$5 y$\n>\n> $\\text{if $x>0$}$\n>\n> $\\textbf{if $x>0$}$\n>\n> $\\text{a\\\\}$x$\n>\n> $\\text{a $b$} + 1$\n>\n> $\\text {if $x$}$\n>\n> $\\textrm{if $x$}$\n>\n> $a\\text{b$c$}$\n>\n> $\\text{}$x$}$\n>\n> $\\text{a{b}$c$}$\n>\n> $\\text{a$b}$\n>\n> $\\text{a $b$$\n>\n> $\\text{$x$}\n\n| Dollar try          |\n| ------------------- |\n| $a $b$              |\n| $x$5 y$             |\n| $\\text{if $x>0$}$   |\n| $\\textbf{if $x>0$}$ |\n| $\\text{a\\\\}$x$      |\n| $\\text{a $b$} + 1$  |\n| $\\text {if $x$}$    |\n| $\\textrm{if $x$}$   |\n| $a\\text{b$c$}$      |\n| $\\text{}$x$}$       |\n| $\\text{a{b}$c$}$    |\n| $\\text{a$b}$        |\n| $\\text{a $b$$       |\n| $\\text{$x$}         |\n",
+    "reading": {
+      "tables": [
+        [
+          [
+            "Dollar try"
+          ],
+          [
+            "$a $b$"
+          ],
+          [
+            "$x$5 y$"
+          ],
+          [
+            "$\\text{if $x>0$}$"
+          ],
+          [
+            "$\\textbf{if $x>0$}$"
+          ],
+          [
+            "$\\text{a\\}$x$"
+          ],
+          [
+            "$\\text{a $b$} + 1$"
+          ],
+          [
+            "$\\text {if $x$}$"
+          ],
+          [
+            "$\\textrm{if $x$}$"
+          ],
+          [
+            "$a\\text{b$c$}$"
+          ],
+          [
+            "$\\text{}$x$}$"
+          ],
+          [
+            "$\\text{a{b}$c$}$"
+          ],
+          [
+            "$\\text{a$b}$"
+          ],
+          [
+            "$\\text{a $b$$"
+          ],
+          [
+            "$\\text{$x$}"
+          ]
+        ]
+      ],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a $b$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$x$5 y$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{if $x>0$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\textbf{if $x>0$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a\\}$x$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a $b$} + 1$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text {if $x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\textrm{if $x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a\\text{b$c$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{}$x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a{b}$c$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a$b}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a $b$$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{$x$}"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a $b$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$x$5 y$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{if $x>0$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\textbf{if $x>0$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a\\}$x$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a $b$} + 1$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text {if $x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\textrm{if $x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a\\text{b$c$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{}$x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a{b}$c$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a$b}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a $b$$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{$x$}"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a $b$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$x$5 y$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{if $x>0$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\textbf{if $x>0$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a\\}$x$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a $b$} + 1$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text {if $x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\textrm{if $x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a\\text{b$c$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{}$x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a{b}$c$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a$b}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a $b$$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{$x$}"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Dollar try"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a $b$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$x$5 y$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{if $x>0$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\textbf{if $x>0$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a\\}$x$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a $b$} + 1$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text {if $x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\textrm{if $x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$a\\text{b$c$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{}$x$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a{b}$c$}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a$b}$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{a $b$$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$\\text{$x$}"
+        }
+      ]
+    }
+  },
+  {
     "name": "math-dollars",
     "markdown": "It costs $110 a month and $20 more.\n\nNo opener $ x$ and no closer $x $.\n\nNo close before digit $x$2.\n\nEscaped \\$x$ and literal \\$20.\n\nTwo formulas $a_1$ then $b^{2}$.\n\nPunctuation ($x$), and $5$ dollars.\n\nBackslashes $\\alpha+\\{a_b*c\\}+\\$5$ stay raw.\n\nInline double dollars $$x$$ stay text.\n\nCode `$a_b$` and ``$a`b$`` stay code.\n\n```math\nx_1\n\nx_2\n```\n\n$$\n\\sum_{i=1}^{n} a_i\n$$$\n\nLong closer leaves this prose outside.\n\n> $$\n> x^{2}\n> $$$$\n>\n> Quoted prose after math.\n\nAn escaped backslash before $x$ and Unicode whitespace $ x$ stay distinct.\n",
     "pm_json": {

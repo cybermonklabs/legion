@@ -123,7 +123,7 @@ func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyA
 			if err != nil {
 				return nil, err
 			}
-			if n.Type == "math_inline" && readDropsFormula(MathSource(n)) {
+			if n.Type == "math_inline" && active.Load().dropsFormula(MathSource(n)) {
 				droppedMath = true
 				continue
 			}

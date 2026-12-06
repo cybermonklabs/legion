@@ -12,7 +12,11 @@ import {
 import * as Y from "yjs";
 import { createHeadlessProof } from "../src/lib-headless";
 import { drawFormula, drawMath } from "../src/math-dom";
-import { parsedWithinCostBounds } from "./cpu-time";
+import {
+  measuredRowCeilingMs,
+  parsedWithinCostBounds,
+  parsedWithinCostBoundsAtThreeSizes,
+} from "./cpu-time";
 import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
 
@@ -382,7 +386,7 @@ test("failed inline math lookahead grows linearly and leaves later formulas read
   const parsed = parsedWithinCostBounds(
     "failed inline math lookahead",
     {
-      name: "unclosed dollar openers",
+      name: "dollar tries failed by whitespace",
       grow: (size) => `${"$a ".repeat(size)}\n\nValid $x_1$.\n`,
       full,
     },
@@ -391,6 +395,27 @@ test("failed inline math lookahead grows linearly and leaves later formulas read
   expect(parsed.firstChild?.textContent).toBe("$a ".repeat(full).trimEnd());
   expect(formulas(parsed)).toEqual(["x_1"]);
 });
+
+for (const [name, line] of [
+  ["unclosed groups", (size: number) => "$\\text{".repeat(size)],
+  ["nested closed groups", (size: number) => `${"$\\text{".repeat(size)}${"a}".repeat(size)} $`],
+  ["separate closed groups", (size: number) => "$\\text{a}".repeat(size)],
+] as const) {
+  test(
+    `held text lookahead grows linearly: ${name}`,
+    async () => {
+      const engine = await createHeadlessProof({ blockSchema: stagedSchema });
+      const parsed = parsedWithinCostBoundsAtThreeSizes(
+        name,
+        [3_125, 12_500, 50_000],
+        (size) => `${line(size)}\n\nValid $x_1$.\n`,
+        (markdown) => engine.parseMarkdown(markdown)
+      );
+      expect(parsed.lastChild?.child(1).textContent).toBe("x_1");
+    },
+    measuredRowCeilingMs
+  );
+}
 
 test("surrounding math marks survive parse, rendering, Yjs updates and mark removal", async () => {
   const engine = await createHeadlessProof({

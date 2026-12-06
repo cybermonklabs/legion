@@ -978,6 +978,1733 @@
     "yjs_update_v1_b64": "AVwBAAcBC3Byb3NlbWlycm9yAwdoZWFkaW5nBwABAAYEAAEBCEhlYWRpbmcghwEBAwttYXRoX2lubGluZQcAAQoGBAABCwN4XzEoAAEAAmlkAXcAKAABAAVsZXZlbAF9ASgAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwpibG9ja3F1b3RlBwABEgMJcGFyYWdyYXBoBwABEwYEAAEUCEZvcm11bGEghwEUAwttYXRoX2lubGluZQcAAR0GBAABHgNhK2KHAR0GBAABIgEuKAABEwdibG9ja0lkAXcIYi0wMDAwMDOHARMDCm1hdGhfYmxvY2sHAAElBgQAASYLeF97cmF3fSAqIHkoAAElB2Jsb2NrSWQBdwhiLTAwMDAwNCgAARIHYmxvY2tJZAF3CGItMDAwMDAyhwESAwtidWxsZXRfbGlzdAcAATQDCWxpc3RfaXRlbQcAATUDCXBhcmFncmFwaAcAATYGBAABNwhGb3JtdWxhIIcBNwMLbWF0aF9pbmxpbmUHAAFABgQAAUEDYytkhwFABgQAAUUBLigAATYHYmxvY2tJZAF3CGItMDAwMDA3hwE2AwptYXRoX2Jsb2NrBwABSAYEAAFJC1xmcmFje3h9e3l9KAABSAdibG9ja0lkAXcIYi0wMDAwMDgoAAE1BWxhYmVsAXcD4oCiKAABNQhsaXN0VHlwZQF3BmJ1bGxldCgAATUGc3ByZWFkAXgoAAE1B2Jsb2NrSWQBdwhiLTAwMDAwNigAATQGc3ByZWFkAXkoAAE0B2Jsb2NrSWQBdwhiLTAwMDAwNYcBNAMFdGFibGUHAAFcAxB0YWJsZV9oZWFkZXJfcm93BwABXQMMdGFibGVfaGVhZGVyBwABXgMJcGFyYWdyYXBoBwABXwYEAAFgB0Zvcm11bGEoAAFfB2Jsb2NrSWQBdwhiLTAwMDAxMigAAV4HY29sc3BhbgF9ASgAAV4Hcm93c3BhbgF9ASgAAV4HYmxvY2tJZAF3CGItMDAwMDExhwFeAwx0YWJsZV9oZWFkZXIHAAFsAwlwYXJhZ3JhcGgHAAFtBgQAAW4EVGV4dCgAAW0HYmxvY2tJZAF3CGItMDAwMDE0KAABbAdjb2xzcGFuAX0BKAABbAdyb3dzcGFuAX0BKAABbAdibG9ja0lkAXcIYi0wMDAwMTMoAAFdB2Jsb2NrSWQBdwhiLTAwMDAxMIcBXQMJdGFibGVfcm93BwABeAMKdGFibGVfY2VsbAcAAXkDCXBhcmFncmFwaAcAAXoDC21hdGhfaW5saW5lBwABewYEAAF8A2FfYigAAXoHYmxvY2tJZAF3CGItMDAwMDE3KAABeQdjb2xzcGFuAX0BKAABeQdyb3dzcGFuAX0BKAABeQdibG9ja0lkAXcIYi0wMDAwMTaHAXkDCnRhYmxlX2NlbGwHAAGEAQMJcGFyYWdyYXBoBwABhQEGBAABhgEEa2VwdCgAAYUBB2Jsb2NrSWQBdwhiLTAwMDAxOSgAAYQBB2NvbHNwYW4BfQEoAAGEAQdyb3dzcGFuAX0BKAABhAEHYmxvY2tJZAF3CGItMDAwMDE4KAABeAdibG9ja0lkAXcIYi0wMDAwMTUoAAFcB2Jsb2NrSWQBdwhiLTAwMDAwOYcBXAMHY2FsbG91dAcAAZEBAwptYXRoX2Jsb2NrBwABkgEGBAABkwEDeF4yKAABkgEHYmxvY2tJZAF3CGItMDAwMDIxKAABkQEEa2luZAF3BG5vdGUoAAGRAQV0aXRsZQF3ACgAAZEBB2Jsb2NrSWQBdwhiLTAwMDAyMAA="
   },
   {
+    "name": "math-dollar-tries",
+    "markdown": "$a $b$\n\n$x$5 y$\n\n$\\text{if $x>0$}$\n\n$\\textbf{if $x>0$}$\n\n$\\text{a\\\\}$x$\n\n$\\text{a $b$} + 1$\n\n$\\text {if $x$}$\n\n$\\textrm{if $x$}$\n\n$a\\\\text{b$c$}$\n\n$\\text{\\}$x$}$\n\n$\\text{a{b}$c$}$\n\n$\\text{a$b}$\n\n$\\text{a $b$$\n\n$\\text{$x$}\n\n- $a $b$\n- $x$5 y$\n- $\\text{if $x>0$}$\n- $\\textbf{if $x>0$}$\n- $\\text{a\\\\}$x$\n- $\\text{a $b$} + 1$\n- $\\text {if $x$}$\n- $\\textrm{if $x$}$\n- $a\\\\text{b$c$}$\n- $\\text{\\}$x$}$\n- $\\text{a{b}$c$}$\n- $\\text{a$b}$\n- $\\text{a $b$$\n- $\\text{$x$}\n\n> $a $b$\n>\n> $x$5 y$\n>\n> $\\text{if $x>0$}$\n>\n> $\\textbf{if $x>0$}$\n>\n> $\\text{a\\\\}$x$\n>\n> $\\text{a $b$} + 1$\n>\n> $\\text {if $x$}$\n>\n> $\\textrm{if $x$}$\n>\n> $a\\\\text{b$c$}$\n>\n> $\\text{\\}$x$}$\n>\n> $\\text{a{b}$c$}$\n>\n> $\\text{a$b}$\n>\n> $\\text{a $b$$\n>\n> $\\text{$x$}\n\n| Dollar try |\n| --- |\n| $a $b$ |\n| $x$5 y$ |\n| $\\text{if $x>0$}$ |\n| $\\textbf{if $x>0$}$ |\n| $\\text{a\\\\}$x$ |\n| $\\text{a $b$} + 1$ |\n| $\\text {if $x$}$ |\n| $\\textrm{if $x$}$ |\n| $a\\\\text{b$c$}$ |\n| $\\text{\\}$x$}$ |\n| $\\text{a{b}$c$}$ |\n| $\\text{a$b}$ |\n| $\\text{a $b$$ |\n| $\\text{$x$} |\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$a "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "b"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$x"
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "5 y"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\text{if $x>0$}"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\textbf{if "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "x>0"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\text{a\\\\}"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\text{a $b$} + 1"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text {if "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000008"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\textrm{if "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "}$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000009"
+          },
+          "content": [
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a\\\\text{b"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "c"
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "}"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000010"
+          },
+          "content": [
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\text{\\}$x$}"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000011"
+          },
+          "content": [
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\text{a{b}$c$}"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000012"
+          },
+          "content": [
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\text{a$b}"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000013"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text{a "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "b"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000014"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$\\text{"
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "x"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "}"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000015"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000016"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000017"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$a "
+                    },
+                    {
+                      "type": "math_inline",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "b"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000018"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000019"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$x"
+                    },
+                    {
+                      "type": "math_inline",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "5 y"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000020"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000021"
+                  },
+                  "content": [
+                    {
+                      "type": "math_inline",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "\\text{if $x>0$}"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000022"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000023"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\textbf{if "
+                    },
+                    {
+                      "type": "math_inline",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "x>0"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000024"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000025"
+                  },
+                  "content": [
+                    {
+                      "type": "math_inline",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "\\text{a\\\\}"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "x$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000026"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000027"
+                  },
+                  "content": [
+                    {
+                      "type": "math_inline",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "\\text{a $b$} + 1"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000028"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000029"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text {if "
+                    },
+                    {
+                      "type": "math_inline",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "x"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000030"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000031"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\textrm{if "
+                    },
+                    {
+                      "type": "math_inline",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "x"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "}$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000032"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000033"
+                  },
+                  "content": [
+                    {
+                      "type": "math_inline",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a\\\\text{b"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "c"
+                    },
+                    {
+                      "type": "math_inline",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "}"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000034"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000035"
+                  },
+                  "content": [
+                    {
+                      "type": "math_inline",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "\\text{\\}$x$}"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000036"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000037"
+                  },
+                  "content": [
+                    {
+                      "type": "math_inline",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "\\text{a{b}$c$}"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000038"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000039"
+                  },
+                  "content": [
+                    {
+                      "type": "math_inline",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "\\text{a$b}"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000040"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000041"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text{a "
+                    },
+                    {
+                      "type": "math_inline",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "b"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000042"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000043"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$\\text{"
+                    },
+                    {
+                      "type": "math_inline",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "x"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "attrs": {
+            "blockId": "b-000044"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000045"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$a "
+                },
+                {
+                  "type": "math_inline",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "b"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000046"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$x"
+                },
+                {
+                  "type": "math_inline",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "5 y"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000047"
+              },
+              "content": [
+                {
+                  "type": "math_inline",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "\\text{if $x>0$}"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000048"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\textbf{if "
+                },
+                {
+                  "type": "math_inline",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "x>0"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000049"
+              },
+              "content": [
+                {
+                  "type": "math_inline",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "\\text{a\\\\}"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "x$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000050"
+              },
+              "content": [
+                {
+                  "type": "math_inline",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "\\text{a $b$} + 1"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000051"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text {if "
+                },
+                {
+                  "type": "math_inline",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "x"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000052"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\textrm{if "
+                },
+                {
+                  "type": "math_inline",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "x"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "}$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000053"
+              },
+              "content": [
+                {
+                  "type": "math_inline",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a\\\\text{b"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "c"
+                },
+                {
+                  "type": "math_inline",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "}"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000054"
+              },
+              "content": [
+                {
+                  "type": "math_inline",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "\\text{\\}$x$}"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000055"
+              },
+              "content": [
+                {
+                  "type": "math_inline",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "\\text{a{b}$c$}"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000056"
+              },
+              "content": [
+                {
+                  "type": "math_inline",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "\\text{a$b}"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000057"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text{a "
+                },
+                {
+                  "type": "math_inline",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "b"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000058"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$\\text{"
+                },
+                {
+                  "type": "math_inline",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "x"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "}"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "attrs": {
+            "blockId": "b-000059"
+          },
+          "content": [
+            {
+              "type": "table_header_row",
+              "attrs": {
+                "blockId": "b-000060"
+              },
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000061"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000062"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Dollar try"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000063"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000064"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000065"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$a "
+                        },
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "b"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000066"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000067"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000068"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$x"
+                        },
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "5 y"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000069"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000070"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000071"
+                      },
+                      "content": [
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "\\text{if $x>0$}"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000072"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000073"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000074"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\textbf{if "
+                        },
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "x>0"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000075"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000076"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000077"
+                      },
+                      "content": [
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "\\text{a\\\\}"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "x$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000078"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000079"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000080"
+                      },
+                      "content": [
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "\\text{a $b$} + 1"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000081"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000082"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000083"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text {if "
+                        },
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "x"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000084"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000085"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000086"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\textrm{if "
+                        },
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "x"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "}$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000087"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000088"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000089"
+                      },
+                      "content": [
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "a\\\\text{b"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "c"
+                        },
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "}"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000090"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000091"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000092"
+                      },
+                      "content": [
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "\\text{\\}$x$}"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000093"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000094"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000095"
+                      },
+                      "content": [
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "\\text{a{b}$c$}"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000096"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000097"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000098"
+                      },
+                      "content": [
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "\\text{a$b}"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000099"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000100"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000101"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text{a "
+                        },
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "b"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "$"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000102"
+              },
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000103"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000104"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "$\\text{"
+                        },
+                        {
+                          "type": "math_inline",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "x"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": "}"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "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BwMJcGFyYWdyYXBoBwAB4wcDC21hdGhfaW5saW5lBwAB5AcGBAAB5QcJYVxcdGV4dHtihwHkBwYEAAHvBwFjhwHvBwMLbWF0aF9pbmxpbmUHAAHxBwYEAAHyBwF9KAAB4wcHYmxvY2tJZAF3CGItMDAwMDg5KAAB4gcHY29sc3BhbgF9ASgAAeIHB3Jvd3NwYW4BfQEoAAHiBwdibG9ja0lkAXcIYi0wMDAwODgoAAHhBwdibG9ja0lkAXcIYi0wMDAwODeHAeEHAwl0YWJsZV9yb3cHAAH5BwMKdGFibGVfY2VsbAcAAfoHAwlwYXJhZ3JhcGgHAAH7BwMLbWF0aF9pbmxpbmUHAAH8BwYEAAH9BwxcdGV4dHtcfSR4JH0oAAH7BwdibG9ja0lkAXcIYi0wMDAwOTIoAAH6Bwdjb2xzcGFuAX0BKAAB+gcHcm93c3BhbgF9ASgAAfoHB2Jsb2NrSWQBdwhiLTAwMDA5MSgAAfkHB2Jsb2NrSWQBdwhiLTAwMDA5MIcB+QcDCXRhYmxlX3JvdwcAAY8IAwp0YWJsZV9jZWxsBwABkAgDCXBhcmFncmFwaAcAAZEIAwttYXRoX2lubGluZQcAAZIIBgQAAZMIDlx0ZXh0e2F7Yn0kYyR9KAABkQgHYmxvY2tJZAF3CGItMDAwMDk1KAABkAgHY29sc3BhbgF9ASgAAZAIB3Jvd3NwYW4BfQEoAAGQCAdibG9ja0lkAXcIYi0wMDAwOTQoAAGPCAdibG9ja0lkAXcIYi0wMDAwOTOHAY8IAwl0YWJsZV9yb3cHAAGnCAMKdGFibGVfY2VsbAcAAagIAwlwYXJhZ3JhcGgHAAGpCAMLbWF0aF9pbmxpbmUHAAGqCAYEAAGrCApcdGV4dHthJGJ9KAABqQgHYmxvY2tJZAF3CGItMDAwMDk4KAABqAgHY29sc3BhbgF9ASgAAagIB3Jvd3NwYW4BfQEoAAGoCAdibG9ja0lkAXcIYi0wMDAwOTcoAAGnCAdibG9ja0lkAXcIYi0wMDAwOTaHAacIAwl0YWJsZV9yb3cHAAG7CAMKdGFibGVfY2VsbAcAAbwIAwlwYXJhZ3JhcGgHAAG9CAYEAAG+CAkkXHRleHR7YSCHAb4IAwttYXRoX2lubGluZQcAAcgIBgQAAckIAWKHAcgIBgQAAcsIASQoAAG9CAdibG9ja0lkAXcIYi0wMDAxMDEoAAG8CAdjb2xzcGFuAX0BKAABvAgHcm93c3BhbgF9ASgAAbwIB2Jsb2NrSWQBdwhiLTAwMDEwMCgAAbsIB2Jsb2NrSWQBdwhiLTAwMDA5OYcBuwgDCXRhYmxlX3JvdwcAAdIIAwp0YWJsZV9jZWxsBwAB0wgDCXBhcmFncmFwaAcAAdQIBgQAAdUIByRcdGV4dHuHAdUIAwttYXRoX2lubGluZQcAAd0IBgQAAd4IAXiHAd0IBgQAAeAIAX0oAAHUCAdibG9ja0lkAXcIYi0wMDAxMDQoAAHTCAdjb2xzcGFuAX0BKAAB0wgHcm93c3BhbgF9ASgAAdMIB2Jsb2NrSWQBdwhiLTAwMDEwMygAAdIIB2Jsb2NrSWQBdwhiLTAwMDEwMigAAZIGB2Jsb2NrSWQBdwhiLTAwMDA1OQA="
+  },
+  {
     "name": "math-dollars",
     "markdown": "It costs $110 a month and $20 more.\n\nNo opener $ x$ and no closer $x $.\n\nNo close before digit $x$2.\n\nEscaped \\$x$ and literal \\$20.\n\nTwo formulas $a_1$ then $b^{2}$.\n\nPunctuation ($x$), and $5$ dollars.\n\nBackslashes $\\alpha+\\{a_b*c\\}+\\$5$ stay raw.\n\nInline double dollars $$x$$ stay text.\n\nCode `$a_b$` and ``$a`b$`` stay code.\n\n```math\nx_1\n\nx_2\n```\n\n$$\n\\sum_{i=1}^{n} a_i\n$$$\n\nLong closer leaves this prose outside.\n\n> $$\n> x^{2}\n> $$$$\n>\n> Quoted prose after math.\n\nAn escaped backslash before $x$ and Unicode whitespace $ x$ stay distinct.\n",
     "pm_json": {
