@@ -424,12 +424,13 @@ func (q *readWindowQueryer) Query(ctx context.Context, sql string, args ...any) 
 	return q.Queryer.Query(ctx, sql, args...)
 }
 
-// ReadWindow reads the open head rows and their reviews in two statements, each with a snapshot
-// of its own. #8, whose approval Dispatch kept while it was closed, reopens between them, so its
-// review is in the second read and its head row is not in the first: the review is left out with
-// #8, never filed under another pull request. Beside #7 open in the first read, #7 reads its own
-// approval alone; with no pull request open in the first read, the read answers none rather than
-// failing.
+// ReadWindow reads the open head rows and their reviews in two statements. The test reads
+// through a pool, outside the production callers' REPEATABLE READ transaction, so each
+// statement has a snapshot of its own. #8, whose approval Dispatch kept while it was closed,
+// reopens between them, so its review is in the second read and its head row is not in the
+// first: the review is left out with #8, never filed under another pull request. Beside #7 open
+// in the first read, #7 reads its own approval alone; with no pull request open in the first
+// read, the read answers none rather than failing.
 func TestReadWindowFilesEachReviewUnderItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -475,14 +476,15 @@ func TestReadWindowFilesEachReviewUnderItsOwnPullRequest(t *testing.T) {
 	}
 }
 
-// ReadWindow reads the head rows and the reviews in two statements, each with a snapshot of its
-// own. Before the hook, #7 has either alice's confirmed approval and a facts row, or neither.
-// Between the statements, a review event records her later approval, which proves no write
-// access. The head-row statement reads no reviews and can miss the facts row the event writes.
-// The review statement classifies the approval from its own snapshot. ReadWindow answers #7 with
-// her approval counted or with its reviews unread, never with neither, which would leave #7 out of
-// the window. Each row first checks the stored state before the hook and that the replacement
-// came between the two statements.
+// ReadWindow reads the head rows and the reviews in two statements. The test reads through a
+// pool, outside the production callers' REPEATABLE READ transaction, so each statement has a
+// snapshot of its own. Before the hook, #7 has either alice's confirmed approval and a facts
+// row, or neither. Between the statements, a review event records her later approval, which
+// proves no write access. The head-row statement reads no reviews and can miss the facts row the
+// event writes. The review statement classifies the approval from its own snapshot. ReadWindow
+// answers #7 with her approval counted or with its reviews unread, never with neither, which
+// would leave #7 out of the window. Each row first checks the stored state before the hook and
+// that the replacement came between the two statements.
 // Negative control: a ReadWindow that marks an unconfirmed approval in the head rows' statement
 // alone, and leaves it out of the reviews' statement, answers no #7.
 func TestReadWindowKeepsAnApprovalReplacedBetweenItsReads(t *testing.T) {

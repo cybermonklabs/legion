@@ -654,16 +654,19 @@ const unconfirmedApproval = `exists (select from pull_request_reviews r
 // (pull_request_window_checks), with that head's checks unread while its last CI read failed or
 // found none, and the queue place unread while a queue move waits for a read of the queue. The
 // reviews leave out every approval no writers-only read returned (pull_request_reviews.write_access),
-// which counts for nothing until one does. The head rows and the reviews are two statements, each
-// with a snapshot of its own. The head-row statement reads no reviews. A review of a pull request
-// that opened between them is left out with that pull request, never filed under another: the
-// next read finds both. The review statement classifies approvals from its own snapshot
+// which counts for nothing until one does. The head rows and the reviews are two statements. The
+// head-row statement reads no reviews. LoadWindowSnapshot and ReadWindowTail run both statements
+// in one read-only REPEATABLE READ transaction (windowSnapshotTx), so for those callers both read
+// one snapshot. A caller outside such a transaction, a pool as the tests pass, gives each
+// statement a snapshot of its own. For that caller, a review of a pull request that opened
+// between the statements is left out with that pull request, never filed under another: the next
+// read finds both. The review statement classifies approvals in its own snapshot
 // (unconfirmedReview). It includes approvals a writers-only read returned and leaves out
 // unconfirmed approvals, marking that pull request's reviews unread (mergewindow.UnreadReviews)
-// instead. An event that replaces a confirmed approval between the statements therefore cannot
-// leave the pull request with neither a counted approval nor reviews unread. The head-row
-// statement can miss the facts row that the event writes. In that case the answer supplies facts
-// with only state and reviews unread, never evidence that no writer approved.
+// instead. So even for that caller, an event that replaces a confirmed approval between the
+// statements cannot leave the pull request with neither a counted approval nor reviews unread.
+// The head-row statement can miss the facts row that the event writes. In that case the answer
+// supplies facts with only state and reviews unread, never evidence that no writer approved.
 func readWindowPullRequests(ctx context.Context, q refs.Queryer, repo string) ([]WindowPullRequest, error) {
 	rows, err := q.Query(ctx, `
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,

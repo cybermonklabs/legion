@@ -48,8 +48,10 @@ An approval counts only once a writers-only GitHub read returns it. A review eve
 `ReadWindow` keeps a pull request's reviews unread while an event's approval awaits a recorded writers-only read.
 This prevents new successes for a shared head and lower-ranked conflicting pull requests.
 Confirmed queue stays and the existing stale-read rule keep their usual precedence.
+`ReadWindow` reads the head rows and the reviews in two queries.
+`LoadWindowSnapshot` and `ReadWindowTail` run both queries in one read-only REPEATABLE READ transaction, so both queries read one snapshot.
 The review query identifies unconfirmed approvals in the same snapshot as confirmed reviews.
-For each returned head, a replacement between those queries remains a confirmed approval or makes the reviews unread.
+For a reader outside that transaction, a replacement between the queries remains a confirmed approval or makes the reviews unread for each returned head.
 A recorded writers-only read ends the state whether it returns or omits the approval, including a non-writer's approval.
 
 A queue move does not establish queue membership.

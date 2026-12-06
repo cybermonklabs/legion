@@ -865,8 +865,10 @@ This prevents a new success for its shared head or a lower-ranked conflicting pu
 A confirmed queue entry keeps its `Queued` success.
 The existing stale-read rule still applies.
 
-`delivery.ReadWindow` identifies unconfirmed approvals in the review statement's own snapshot, after the head-row statement.
-A replacement between those statements therefore counts as a confirmed approval or makes the reviews unread.
+`delivery.ReadWindow` reads the head rows and the reviews in two statements.
+The evaluator's read (`delivery.LoadWindowSnapshot`) and the tail plan's read (`delivery.ReadWindowTail`) run both statements in one read-only REPEATABLE READ transaction, so both statements read one snapshot.
+The review statement itself identifies unconfirmed approvals, which covers a reader outside such a transaction, where each statement reads its own snapshot.
+For that reader, a replacement between the statements counts as a confirmed approval or makes the reviews unread.
 A recorded writers-only read ends that state whether it returns or omits the approval.
 The omitted case includes an approval from an account that cannot write.
 
