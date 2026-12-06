@@ -7,7 +7,7 @@ import { api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { IssueSummary } from "../../api/types";
 import { issuePageOf } from "./issue-page-fixture";
-import { answeredWhole, readsInPages, useIssuePages } from "./issues-table-data";
+import { answeredWhole, readsInPages, useListingRead } from "./issues-table-data";
 
 const restores: (() => void)[] = [];
 afterEach(() => {
@@ -79,18 +79,18 @@ function answerReads(wholes: (() => Promise<IssueSummary[]>)[]) {
 /** A whole read that fails, as a refusing server answers it. */
 const refused = () => Promise.reject(new Error("refused"));
 
-/** Renders the open work under ship-it read in pages, in `client`, as `tables` tables. */
+/** Renders the open work under ship-it, a listing read in pages, in `client`. */
 function renderPages(
   client: QueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client }, children);
-  const hook = renderHook(() => useIssuePages({ advances: "ship-it" }, true), { wrapper });
+  const hook = renderHook(() => useListingRead({ advances: "ship-it" }, true), { wrapper });
   restores.push(() => {
     hook.unmount();
     client.clear();
   });
-  return { result: hook.result, client, wrapper };
+  return { result: hook.result, client };
 }
 
 // At load the page sends the first page and one whole read together. The table draws the first
@@ -112,36 +112,23 @@ test("a paged read sends the first page and one whole read together, then swaps 
   expect(pages).toHaveBeenCalledTimes(1);
 });
 
-// A whole read that fails is read again twice, and then the table says it could not load its
-// issues, still drawing the first page; Retry reads it once more and, answered, swaps to it.
-test("a whole read that fails is read again twice, gives up over the first page, and Retry reads it again", async () => {
-  const { reads } = answerReads([refused, refused, refused, refused, async () => rows]);
+// The whole read is retried by the client's own retries alone (`queryRetry`; none in this
+// client): a whole read that fails says so at once, while the table still draws the first page,
+// and is not read again until Retry reads it and, answered, swaps to the whole list.
+test("a whole read that fails is read no more often than the client retries it, says so over the first page, and Retry reads it again", async () => {
+  const { reads } = answerReads([refused, async () => rows]);
   const { result } = renderPages();
-  await waitFor(() => expect(result.current.isError).toBe(true));
-  expect(reads).toHaveBeenCalledTimes(3);
+  await waitFor(() => {
+    expect(result.current.isError).toBe(true);
+    expect(result.current.data?.length).toBe(200);
+  });
+  expect(reads).toHaveBeenCalledTimes(1);
   expect(result.current.allIn).toBe(false);
-  expect(result.current.data?.length).toBe(200);
-  await act(async () => result.current.refetch());
-  await waitFor(() => expect(reads).toHaveBeenCalledTimes(4));
-  expect(result.current.isError).toBe(true);
   await act(async () => result.current.refetch());
   await waitFor(() => expect(result.current.allIn).toBe(true));
   expect(result.current.isError).toBe(false);
+  expect(reads).toHaveBeenCalledTimes(2);
   expect(keys(result.current.data)).toEqual(keys(rows));
-});
-
-// The count of reads again belongs to the listing, not to each table that reads it: a table that
-// mounts after the listing gave up reads it once, as TanStack reads a failed query again on mount,
-// and gives up at once when that read fails, without two reads again of its own.
-test("a reader mounted after a listing gives up shares that listing's read-again count", async () => {
-  const { reads } = answerReads([refused, refused, refused, refused]);
-  const { result, wrapper } = renderPages();
-  await waitFor(() => expect(result.current.isError).toBe(true));
-  expect(reads).toHaveBeenCalledTimes(3);
-  const later = renderHook(() => useIssuePages({ advances: "ship-it" }, true), { wrapper });
-  restores.push(() => later.unmount());
-  await waitFor(() => expect(later.result.current.isError).toBe(true));
-  expect(reads).toHaveBeenCalledTimes(4);
 });
 
 // A refresh that arrives while the whole read is out does not cancel it: the whole read is read

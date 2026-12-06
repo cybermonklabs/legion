@@ -11,7 +11,6 @@ import {
 } from "../api/event-feed";
 import { askThreadsIssue, eventRefreshTargets } from "../api/event-refresh";
 import {
-  advancesIssueFirstPageQuery,
   advancesIssuesQuery,
   agentMessagesQuery,
   architectureSourcesQuery,
@@ -20,6 +19,7 @@ import {
   inboxThreadsQuery,
   issueQuery,
   issueStepsQuery,
+  listingFirstPageQuery,
   myRepliesCountQuery,
   prioritiesQuery,
   priorityHistoryQuery,
@@ -2153,27 +2153,31 @@ test("a priority.updated of a deleted priority refetches no issue read that does
   ]);
 });
 
-// A priority's page draws the first page of the work under it (`advancesIssueFirstPageQuery`), a
-// read whose data is its pages: a delete reads another priority's first page again where a row
-// of its pages advances the deleted priority, and spares it where none does.
-test("a priority.updated of a deleted priority refreshes a paged listing whose later page holds an issue advancing it", () => {
+// A priority's page draws the first page of the work under it (`listingFirstPageQuery`), an
+// infinite read of that one page: a delete reads another priority's first page again where a row
+// of it advances the deleted priority, and spares it where none does.
+test("a priority.updated of a deleted priority refreshes a listing's first page that holds an issue advancing it", () => {
   const queryClient = new QueryClient();
-  const pageOf = (key: string, ...advances: string[]) => ({
-    issues: [{ advances: advances.map((id) => ({ id, inherited: false })), key }],
+  const row = (key: string, ...advances: string[]) => ({
+    advances: advances.map((id) => ({ id, inherited: false })),
+    key,
+  });
+  const pageOf = (...issues: ReturnType<typeof row>[]) => ({
+    issues,
     limit: 200,
     offset: 0,
-    total: 2,
+    total: issues.length,
   });
   // The keys alone, untyped by the read's data: the rows hold only what the check reads.
-  const holds: QueryKey = advancesIssueFirstPageQuery({ advances: "oss-verify" }, true).queryKey;
-  const spares: QueryKey = advancesIssueFirstPageQuery({ advances: "rocq-lean" }, true).queryKey;
+  const holds: QueryKey = listingFirstPageQuery({ advances: "oss-verify" }, true).queryKey;
+  const spares: QueryKey = listingFirstPageQuery({ advances: "rocq-lean" }, true).queryKey;
   queryClient.setQueryData(holds, {
-    pageParams: [0, 1],
-    pages: [pageOf("CORE-1", "oss-verify"), pageOf("CORE-2", "oss-verify", "linkage-closure")],
+    pageParams: [0],
+    pages: [pageOf(row("CORE-1", "oss-verify"), row("CORE-2", "oss-verify", "linkage-closure"))],
   });
   queryClient.setQueryData(spares, {
-    pageParams: [0, 1],
-    pages: [pageOf("CORE-3", "rocq-lean"), pageOf("CORE-4", "rocq-lean", "oss-verify")],
+    pageParams: [0],
+    pages: [pageOf(row("CORE-3", "rocq-lean"), row("CORE-4", "rocq-lean", "oss-verify"))],
   });
   refreshQueries(queryClient, eventRefreshTargets(priorityWrite("deleted"), "alice"));
   expect({

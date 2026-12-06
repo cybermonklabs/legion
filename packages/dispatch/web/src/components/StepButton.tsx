@@ -13,15 +13,11 @@ import { heldPress } from "./held-press";
 export function StepButton({
   ariaDisabled,
   children,
-  className,
   onClick,
   size = "comfortable",
 }: {
   readonly ariaDisabled: boolean;
   readonly children: ReactNode;
-  /** A caller-specific presentation, replacing the standard step style without changing its
-   *  held-press behavior, as the issue row's Start next uses. */
-  readonly className?: string;
   readonly onClick: () => void;
   /** How much room the step takes (`ControlSize`): the size of the page it is drawn on, which
    *  the pager and the project List's selection bar hand on. */
@@ -29,10 +25,7 @@ export function StepButton({
 }): ReactNode {
   return (
     <button
-      className={
-        className ??
-        `rounded-lg border text-sm refused:opacity-40 ${controlPadding[size]} ${borderDefault} ${surfaceMutedHoverBg}`
-      }
+      className={`rounded-lg border text-sm refused:opacity-40 ${controlPadding[size]} ${borderDefault} ${surfaceMutedHoverBg}`}
       {...heldPress(ariaDisabled, onClick)}
       type="button"
     >

@@ -20,6 +20,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 
 import { ISSUE_PAGE_ROWS } from "../../web/src/api/issue-pages";
 import { advancesIssuePage } from "../../web/src/api/queries";
+import { withNoDocument } from "../acceptance/no-document";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import {
   type Announcement,
@@ -77,8 +78,9 @@ const priorities = JSON.stringify({
 
 /** The first page's request on `largest-priority` as this checkout's web app builds it:
  *  `advancesIssuePage` through the client's own request path, with `fetch` answering an empty
- *  page. The e2e lane loads no DOM, so a document with no script stands in for the page's, and the
- *  request names no build. Its path and headers are what the probe must send. */
+ *  page. The e2e lane loads no DOM, so a document with no script stands in for the page's
+ *  (`withNoDocument`), and the request names no build. Its path and headers are what the probe
+ *  must send. */
 async function pageFirstRequest(): Promise<{ path: string; headers: [string, string][] }> {
   const sent: { path: string; headers: [string, string][] }[] = [];
   const fetched = spyOn(globalThis, "fetch").mockImplementation((async (
@@ -88,17 +90,10 @@ async function pageFirstRequest(): Promise<{ path: string; headers: [string, str
     sent.push({ path: String(input), headers: [...new Headers(init?.headers)] });
     return Response.json({ issues: [], total: 0, limit: ISSUE_PAGE_ROWS, offset: 0 });
   }) as typeof fetch);
-  const hadDocument = "document" in globalThis;
-  if (!hadDocument)
-    Object.defineProperty(globalThis, "document", {
-      configurable: true,
-      value: { querySelectorAll: () => [] },
-    });
   try {
-    await advancesIssuePage({ advances: "largest-priority" }, true, 0);
+    await withNoDocument(() => advancesIssuePage({ advances: "largest-priority" }, true));
   } finally {
     fetched.mockRestore();
-    if (!hadDocument) Reflect.deleteProperty(globalThis, "document");
   }
   const [request, ...more] = sent;
   if (request === undefined || more.length > 0)

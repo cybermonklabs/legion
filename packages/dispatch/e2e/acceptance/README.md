@@ -331,7 +331,7 @@ DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding
 `cd packages/dispatch && bun test e2e/__tests__/priority-list-production.test.ts` runs it against
 stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host.
 
-`e2e/acceptance/priority-page-lab.sh` is the driver of the check `c-paged-page` (INFRA-5609, R5):
+`e2e/acceptance/priority-page-lab.sh` is the driver of the check `c-paged-page`:
 on R1's corpus of production's counts it holds that each load of the priority page sends a first
 page of at most 200 rows, and measures the reads the page draws its first rows from, which must
 answer within 75 ms at p90, the lab's stand-in for production's 200 ms. It runs where Postgres,
@@ -362,8 +362,8 @@ naming a loopback Postgres server, from `packages/dispatch`:
    request to the end of its last answer, on that one process's clock. Each run first sends
    `main`'s single read of the listing alone, then the checkout's own `listAll`
    (`everyAdvancesIssue`, which the issues table actions call) beside its own first page. The
-   verdict on `listAll` is that it sends exactly `main`'s one request: the script imports the same
-   `listAll` under a stand-in `fetch`, and a `listAll` that sends anything else - pages in
+   verdict on `listAll` is that it sends exactly `main`'s one request in each of those runs: the
+   timer records every request it sends, and a `listAll` that sends anything else - pages in
    sequence, or a first page and then every later page at once - fails the check. Its time is
    printed as information and decides nothing: its p90, its ratio to the single read's p90 in the
    same Job, both reads' server times, the first page's p90 and the node the run is on
@@ -376,26 +376,21 @@ import fail; `READS_WHOLE=1`, which only the check's control at the merge base s
 whole form, and the script cannot measure a checkout that exports the count under it.
 
 It prints the form it reads in and the check's verdict lines, and exits 0 when each holds,
-1 when one misses, and 2 when it cannot measure. A load must send a first-page read whichever
-read its first rows came from: where the whole read answers first, a person sees the whole list at
-once, and a line no grep reads counts those loads. Under `READS_WHOLE=1`, `listAll` times `main`'s
-single read alone, as information.
+1 when one misses, and 2 when it cannot measure. A load must send a first-page read that answered
+200, whichever read its first rows came from: where the whole read answers first, a person sees
+the whole list at once, and a line no grep reads counts those loads. Any read of a load that
+answered other than 200 fails the run. Under `READS_WHOLE=1`, `listAll` times `main`'s single read
+alone, as information.
 `cd packages/dispatch && bun test e2e/__tests__/priority-page-lab.test.ts` runs the form's choice
 against stand-ins of every tool the steps after it start.
 
-A work table read in pages holds both its row and selection-bar **Start next** controls until
-every issue is in, and its Queue column draws no place until then. Each held control says it
-waits, so an action cannot choose a predecessor from part of Legion's queue, and no place counted
-over part of that queue is shown. This adds no request to an ordinary load or a completed-table
-action.
-
 The paged work table starts its first page and one whole read together. It draws the first page
-as soon as it answers, and swaps to the whole list when the whole read answers; until then no
-filter, sort, queue place or Start next applies. Once the whole list is in, nothing reads the
-first page again: a refresh, `listAll` and Start next use the whole read. One rule
-(`issueReadDecision`) decides whether the whole read holds the listing, is read again, or gives
-up: a failed whole read is read again at most twice in a row, counted per listing, so a table
-that mounts while a listing is read again shares its count.
+as soon as it answers, and swaps to the whole list when the whole read answers. Until then no
+filter, sort, queue place or Start next applies: no row draws Start next, and the selection bar's
+Start next waits and says so, so an action cannot choose a predecessor from part of Legion's
+queue, and the Queue column draws no place counted over part of it. Once the whole list is in,
+nothing reads the first page again: a refresh, `listAll` and Start next use the whole read. The
+hold adds no request to an ordinary load or to an action on a table whose whole read is in.
 
 `e2e/acceptance/priority-page-production.sh` is the driver of the check `c-paged-page-production`:
 it measures in production the server's time for the read the priority page draws its first rows

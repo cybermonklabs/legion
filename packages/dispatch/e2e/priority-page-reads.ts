@@ -25,13 +25,13 @@ export function keysOf(body: unknown): string[] {
 export const drawnKeys = (page: Page) =>
   page.locator(ROW).evaluateAll((rows) => rows.map((row) => row.getAttribute("data-issue-row")));
 
-/** Records `page`'s issue list reads of `priority`'s work behind a load's first rows in `sent`, in
- *  the order the page sent them, and lets each reach the server as the page sends it - the first
- *  page and the whole read beside it - under a user agent of its own, the page's followed by
- *  `/<place>` (its place in `sent`), so the access log line of each read is found by its place
- *  whatever order the server answers them in. Every other issue list read, the sidebar's pinned
- *  issues, is answered here with none. */
-export async function holdToFirstRowReads(
+/** Records `page`'s issue list reads of `priority`'s work in `sent`, in the order the page sent
+ *  them, and holds none: each reaches the server as the page sends it - the first page and the
+ *  whole read beside it - under a user agent of its own, the page's followed by `/<place>` (its
+ *  place in `sent`), so the access log line of each read is found by its place whatever order the
+ *  server answers them in. Every other issue list read, the sidebar's pinned issues, is answered
+ *  here with none. */
+export async function recordFirstRowReads(
   page: Page,
   priority: string,
   sent: Request[]

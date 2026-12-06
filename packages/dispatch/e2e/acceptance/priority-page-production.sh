@@ -10,8 +10,8 @@
 # using a person's session. The browser's first rows, paging, filters and sort over the whole
 # result are checked in the lab by priority-page-lab.sh.
 #
-# The request is the one the page at this checkout sends first for its table's rows (`useIssuePages`
-# in PriorityPage.tsx, `advancesIssuePage` in web/src/api/queries.ts):
+# The request is the one the page at this checkout sends first for its table's rows, its first page
+# (`useListingRead` in PriorityPage.tsx, `advancesIssuePage` in web/src/api/queries.ts):
 # `GET /api/v1/issues?advances=<id>&open=true&limit=<ISSUE_PAGE_ROWS>&offset=0`, its parameters in
 # the page's order, ISSUE_PAGE_ROWS read from this checkout's web/src/api/issue-pages.ts, with the
 # `Dispatch-Trees: 1` header the web app sends on every request (DispatchApiClient#answered). The
@@ -83,7 +83,7 @@ readonly forms=(reads)
 readonly reads_per_form=200 stop_after=21 slow_read_us=1000000 bound_ms=200
 readonly max_time_s=60 fleet_wait_s=10800 log_window_s=7200 log_pause_s=30 log_pauses=20
 readonly agent_prefix=priority-page-production
-# The module that holds how many rows each page of the web app's paged issue reads asks for.
+# The module that holds how many rows the first page of the web app's paged issue reads asks for.
 page_module="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/web/src/api/issue-pages.ts"
 readonly page_module
 

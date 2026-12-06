@@ -11,7 +11,7 @@ import { issueProject } from "../../lib/issue-key";
 import { addressPath, copyAddress } from "../../lib/page-address";
 import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { IssuesTable } from "../project/IssuesTable";
-import { type AdvancesListing, useIssuePages } from "../project/issues-table-data";
+import { type AdvancesListing, useListingRead } from "../project/issues-table-data";
 import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";
 import { useKeymapScope } from "../shell/keymap";
@@ -94,18 +94,18 @@ export function PriorityPage(): ReactNode {
 /** The page of the priority `id`: its read, and the priority drawn once the read holds it. */
 function PriorityView({ id }: { id: string }): ReactNode {
   const priorities = useQuery(prioritiesQuery());
-  // The work under the priority, which its table lists, read in pages: the table's open read and
-  // this one are one read (`useIssuePages`), so the page sends its first page and whole read once.
+  // The work under the priority, which its table lists: the table's open read and this one are
+  // one read (`useListingRead`), so the page sends its first page and its whole read once.
   const listing = useMemo<AdvancesListing>(() => ({ advances: id }), [id]);
-  const work = useIssuePages(listing, true, id !== "");
+  const work = useListingRead(listing, true, id !== "");
   // The keys every table is walked with (`j`, `k`, `x`, `o`, Enter), which a table registers
   // in the `project` scope: the work table is the one table this page draws, so they are its.
   useKeymapScope("project");
   // The way out of this scope, in the issue table's own shape: the issues advancing this
   // priority, project by project, each as that project's table narrowed to them. The chip the
   // address raises there names this priority and gives the whole table back when it is removed.
-  // Grouped once a read, not once a keystroke in the fields above, and only once every page is
-  // in, since each link names every key of its project.
+  // Grouped once a read, not once a keystroke in the fields above, and only once the whole read
+  // is in, since each link names every key of its project.
   const workRows = work.allIn ? work.data : undefined;
   const byProject = useMemo(() => {
     const grouped = new Map<string, string[]>();
@@ -124,8 +124,9 @@ function PriorityView({ id }: { id: string }): ReactNode {
     [priorities.data]
   );
   // The priority and every owner the priorities name, which the owner's field offers, built once
-  // a read too: each page of the work that lands draws this view again, and the priority as it is
-  // shown (`PriorityShown`) draws again only when what it is handed changes.
+  // a read too: the work's first page and its whole read each draw this view again as they land,
+  // and the priority as it is shown (`PriorityShown`) draws again only when what it is handed
+  // changes.
   const { item, owners } = useMemo(() => {
     const items = buildPriorityItems(priorities.data?.priorities ?? []);
     return {

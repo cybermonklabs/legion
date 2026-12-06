@@ -41,7 +41,7 @@
 import { writeFileSync } from "node:fs";
 import { expect, type Page, type Request, test } from "@playwright/test";
 
-import { drawnKeys, holdToFirstRowReads, isIssueList, keysOf, ROW } from "./priority-page-reads";
+import { drawnKeys, isIssueList, keysOf, ROW, recordFirstRowReads } from "./priority-page-reads";
 import { settledState } from "./settled";
 import { signIn } from "./users";
 
@@ -52,7 +52,7 @@ const assignee = process.env.PRIORITY_PAGE_LAB_ASSIGNEE ?? "";
 const assigned = process.env.PRIORITY_PAGE_LAB_ASSIGNED ?? "";
 const agentPrefix = "priority-page-lab";
 const FIRST_ROW_MS = 30_000;
-/** What the table says in place of rows while a view waits for every page
+/** What the table says in place of rows while a view waits for the whole read
  *  (`IssuesTable`'s `waitingForRows`), and where a view matches no row. */
 const WAITS_WORDS = "Filters and sorts apply once every issue is in.";
 const NO_MATCH = "No issues match these filters.";
@@ -74,7 +74,7 @@ test("the priority page's first rows, the reads behind them, and the whole resul
     const page = await context.newPage();
     const sent: Request[] = [];
     const answers = new Map<Request, Promise<string[]>>();
-    await holdToFirstRowReads(page, priority, sent);
+    await recordFirstRowReads(page, priority, sent);
     page.on("response", (response) => {
       if (!isIssueList(response.url())) return;
       answers.set(
@@ -133,7 +133,7 @@ test("the priority page's first rows, the reads behind them, and the whole resul
     // The render that ends the notice draws this alert where the whole read failed, so one read holds.
     if ((await failed.count()) > 0)
       throw new Error(
-        `a page of ${priority}'s issues did not load: ${await failed.first().innerText()}`
+        `the whole read of ${priority}'s issues did not load: ${await failed.first().innerText()}`
       );
     return true;
   };
@@ -146,8 +146,8 @@ test("the priority page's first rows, the reads behind them, and the whole resul
     await page.getByRole("button", { name: /^Filter Assignee/ }).click();
     // The assignee's option, named by the login and then its count (`ColumnFilter`): a name
     // holding the login, which no other option's does. The filter offers the values of the rows
-    // the table holds, so a table that holds only some pages may offer no such option: then the
-    // filter cannot show the issue either.
+    // the table holds, so a table that holds only its first page may offer no such option: then
+    // the filter cannot show the issue either.
     const option = page
       .getByRole("listbox", { name: "Assignee options" })
       .getByRole("option", { name: assignee });
@@ -219,7 +219,8 @@ test("the priority page's first rows, the reads behind them, and the whole resul
     let held: (string | null)[] = [];
     let says: string | null = null;
     try {
-      // The table drawn from the pages before the held ones: rows, or words in their place.
+      // The table drawn from the first page alone, its whole read held: rows, or words in their
+      // place.
       await waitingPage.locator(ROW).first().or(waits).or(nothing).waitFor({ timeout: 60_000 });
       if (process.env.READS_WHOLE !== "1") {
         // Observe after the route actually holds a request, not merely after the first render.

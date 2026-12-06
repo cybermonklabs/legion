@@ -436,10 +436,10 @@ test("a table read in pages opens in the server's order, and its link names only
   expect(writeUrl(new URLSearchParams(), queued, "w", SERVER_ORDER).get("w.sort")).toBe("queue");
 });
 
-// The rule a table read in pages draws its first rows by: only a view that shows exactly what its
+// The rule a table read in pages draws its first page by: only a view that shows exactly what its
 // read answers, in the server's order, on a page that starts within the rows in, draws before the
-// last page is in.
-test("only a view its read answers in the server's order draws before every page is in", () => {
+// whole read is in.
+test("only a view its read answers in the server's order draws before the whole read is in", () => {
   const opened = { ...defaultView, sorting: [] };
   // The first page of 200 rows is in.
   const rowsIn = 200;

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# The check c-paged-page (dispatch://INFRA-5609, R5): each load of the priority page sends a first
-# page of at most 200 rows beside one whole read, the reads its first rows come from answer within
-# 75 ms at p90 on R1's corpus of production's counts, and filters and sorts apply over the whole
-# result. The priorities page's two fault lists keep the same per-request bound. listAll, which the
-# issues table actions call, must send exactly main's single request; its time beside main's single
-# read is printed as information. The 75 ms lab bound stands for production's 200 ms at the
-# measured factor of 2 to 2.7 (dispatch://INFRA-1098/comment/eb288955-4b02-4691-be67-cb19a439b50e).
+# The check c-paged-page: each load of the priority page sends a first page of at most 200 rows
+# beside one whole read, the reads its first rows come from answer within 75 ms at p90 on R1's
+# corpus of production's counts, and filters and sorts apply over the whole result. The priorities
+# page's two fault lists keep the same per-request bound. listAll, which the issues table actions
+# call, must send exactly main's single request; its time beside main's single read is printed as
+# information. The 75 ms lab bound stands for production's 200 ms: production's server answers
+# these reads slower than the lab's by a factor measured on the same statements.
 #
 # Run from packages/dispatch, where Postgres, Go, Bun and Playwright's Chromium are installed: a
 # build Job, as the issue's other lab checks run. DISPATCH_TEST_DATABASE_URL names a loopback
@@ -54,9 +54,12 @@
 #
 # It prints the check's lines, each exactly as the check's `run` greps it:
 #   the first rows: p90 N ms over 20 loads, at most 75 ms          (or `, over 75 ms`)
+#     (and, where a read of a load answered other than 200, `the first rows: reads answered other
+#      than 200 (...)`, which fails the run)
 #   navigation to the first row: p90 N ms over M loads
 #   paged: every load sends a first-page read with a limit of at most 200
-#     (or `paged: N of 20 loads sent no first-page read with a limit of at most 200`)
+#     (or `paged: N of 20 loads sent no first-page read with a limit of at most 200 that answered
+#      200`)
 #   whole result: the assignee filter shows the issue on the last page   (or `does not show`)
 #   whole result: the key sort shows the highest key first               (or `does not show`)
 #   while pages load: the filter and the sort show no partial result, then the whole result
@@ -78,10 +81,10 @@
 # the first page's spans into server time and client and connection overhead; no grep of the check
 # reads them.
 #
-# Exit codes: 0 every line holds; 1 a line misses, a load showed no row, or a measured read
-# answered other than 200; 2 the run cannot measure (a tool or an input missing, a step that
-# failed, the server not answering, an access log line not found, a paged load that held no whole
-# read).
+# Exit codes: 0 every line holds; 1 a line misses, a load showed no row, or a measured read or a
+# read of a load answered other than 200; 2 the run cannot measure (a tool or an input missing, a
+# step that failed, the server not answering, an access log line not found, a paged load that held
+# no whole read).
 
 set -uo pipefail
 set +x
@@ -142,7 +145,7 @@ if ((reads_whole)); then
   printf 'reads: the in-flight fault list and listAll whole (READS_WHOLE=1)\n'
 else
   read_issue_page_rows "$page_module"
-  printf 'reads: the in-flight fault list and listAll a page of %d rows at a time (ISSUE_PAGE_ROWS)\n' "$page_rows"
+  printf 'reads: the in-flight fault list draws a first page of %d rows (ISSUE_PAGE_ROWS) beside its whole read; listAll is the whole read\n' "$page_rows"
 fi
 readonly page_rows
 
@@ -298,32 +301,26 @@ verdict() {
 # and the whole read beside it, each under a user agent of its own (`<prefix>/<n>/<place>`, its
 # place in the order the load sent it), and the read its first rows came from is the one the spec
 # names: the first of them to answer among those whose rows hold the first rows. A load's time is
-# the longest of the reads it names. Each load must send a first-page read (`first_page_read`),
-# whichever read its first rows came from: where the whole read answers first, a person sees the
-# whole list at once.
+# the longest of the reads it names. Each load must send a first-page read that answered 200
+# (`load_reads`), whichever read its first rows came from: where the whole read answers first, a
+# person sees the whole list at once. Any read of a load that answered other than 200 fails the
+# run, as a measured read does.
 : >"$work/first" && : >"$work/navigation"
 firstless=0 rowless=0 unlimited_loads=0
+refused_reads=()
 for ((n = 1; n <= loads; n++)); do
   jq -e --argjson n "$n" '.loads[$n - 1]' "$work/browser.json" >"$work/load.json" ||
     cannot_measure "the browser run recorded no load $n"
-  mapfile -t sent < <(jq -r '.sent[]' "$work/load.json")
-  lines=()
-  load_first=0
-  for ((index = 0; index < ${#sent[@]}; index++)); do
-    line="$(awk -v a="$agent_prefix/$n/$index" '$1 == a { print $2 " " $3 }' "$work/reads")"
-    [[ "$line" =~ ^[0-9]+\ [0-9]+$ ]] ||
-      cannot_measure "load $n sent read $index (${sent[index]}), and the access log holds ${line:-no} line of $agent_prefix/$n/$index"
-    lines+=("$line")
-    first_page_read "${sent[index]}" && load_first=1
-  done
+  load_reads "$n"
   ((load_first)) || firstless=$((firstless + 1))
+  for refused in "${load_refused[@]}"; do refused_reads+=("load $n $refused"); done
   mapfile -t behind < <(jq -r '.behind[]' "$work/load.json")
   ((${#behind[@]} > 0)) || cannot_measure "load $n names no read its first rows came from"
   longest=-1 load_unpaged=0
   for index in "${behind[@]}"; do
-    read -r _ elapsed <<<"${lines[index]}"
+    read -r _ elapsed <<<"${load_lines[index]}"
     ((elapsed > longest)) && longest=$elapsed
-    url="${sent[index]}"
+    url="${load_sent[index]}"
     limit=''
     [[ "$url" =~ [?\&]limit=([0-9]+)(\&|$) ]] && limit="${BASH_REMATCH[1]}"
     [[ -n "$limit" ]] && ((10#$limit >= 1 && 10#$limit <= most_rows)) || load_unpaged=1
@@ -333,6 +330,11 @@ for ((n = 1; n <= loads; n++)); do
   shown="$(jq -r '.firstRowMs // empty' "$work/load.json")"
   if [[ -n "$shown" ]]; then printf '%d\n' "$shown" >>"$work/navigation"; else rowless=$((rowless + 1)); fi
 done
+if ((${#refused_reads[@]})); then
+  printf 'the first rows: reads answered other than 200 (%s)\n' \
+    "$(printf '%s; ' "${refused_reads[@]}" | head -c 600)"
+  failed=1
+fi
 verdict 'the first rows' "$work/first" "$loads" loads
 navigation_line "$work/navigation"
 if ((rowless)); then
@@ -378,12 +380,12 @@ for form in in-flight parked; do
   verdict "${name[$form]}" "$work/elapsed-$form" "$(wc -l <"$work/elapsed-$form")" reads
 done
 # listAll: the verdict is `listall_check`, whether the table actions send exactly main's single
-# request (the checkout's own listAll, importing it). Its timing, as `listall_spans` took it where
-# the app calls it, is information and no verdict (`listall_line`): against main's single read of
-# the same listing in the same run, with the server's times, the first page and the node
-# (NODE_NAME) beside it.
+# request (the checkout's own listAll, as `listall_spans` ran it). Its timing, as `listall_spans`
+# took it where the app calls it, is information and no verdict (`listall_line`): against main's
+# single read of the same listing in the same run, with the server's times, the first page and the
+# node (NODE_NAME) beside it.
 if ((!reads_whole)); then
-  listall_check "$PWD/web/src/api/queries.ts" "$priority" "/api/v1/issues?advances=$quoted"
+  listall_check "/api/v1/issues?advances=$quoted"
   ((listall_same)) || failed=1
 fi
 span="$(p90 "$work/listall-span")"

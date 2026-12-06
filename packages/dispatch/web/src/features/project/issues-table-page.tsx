@@ -1,5 +1,12 @@
 import type { SortingState, Table } from "@tanstack/react-table";
-import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 import type { IssueSummary } from "../../api/types";
 import { Chip } from "../../components/Chip";
@@ -24,6 +31,7 @@ import {
 import { issueStatuses, statusLabel } from "./board-model";
 import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
+import { AllInContext } from "./issues-table-columns";
 import {
   defaultView,
   type Item,
@@ -407,15 +415,15 @@ export function IssueTableToolbar({
  *
  * Its groups, in this order: Count ("N selected" and "Select all N matching"), Start next, Move
  * (the epic list and its Move), Epic (Take out of epic, New epic from these) and Clear. "Select
- * all N matching" counts the rows the filters match, so it waits until every row of the listing
- * is in (`everyRowIn`). A screen too narrow for one line moves the last groups that do not fit to
+ * all N matching" counts the rows the filters match, and Start next places issues in Legion's
+ * whole queue, so the one is drawn and the other waits only once every issue of the listing is
+ * in (`AllInContext`). A screen too narrow for one line moves the last groups that do not fit to
  * the next line whole, so every action stays in sight and nothing scrolls sideways. Below `sm`
  * the bar stands under the header; from `sm` up it stands at the foot of the screen, where the
  * List keeps room for its whole height (`SelectionBar`'s `BAR_LINE`).
  */
 export function IssueTableSelection({
   barRef,
-  everyRowIn,
   marked,
   returnFocus,
   table,
@@ -429,10 +437,6 @@ export function IssueTableSelection({
   /** The bar's own element while it is drawn (`SelectionBar`'s `barRef`), where the List arms the
    *  bar's hand-off for the press that answers a dialog the bar opened (`IssuesTable`). */
   barRef: RefObject<HTMLElement | null>;
-  /** Whether every row of the listing is in: false while the whole read of a listing read in
-   *  pages is out, or after it failed, when the rows the filters match are part of the
-   *  listing's. */
-  everyRowIn: boolean;
   /** The rows of the selected issues the table draws now (`SelectionBar`'s `marked`), which the
    *  List reads from TanStack's own row selection. */
   marked: () => readonly Element[];
@@ -449,6 +453,7 @@ export function IssueTableSelection({
   newEpic?: (keys: readonly string[]) => void;
 }): ReactNode {
   const selectedKeys = table.getSelectedRowModel().flatRows.map((row) => row.original.issue.key);
+  const allIn = useContext(AllInContext);
   const leafCount = table.getFilteredRowModel().rows.length;
   const setSelection = table.setRowSelection;
   /** The epic the reader has picked to move the selection into; no write has been sent yet. */
@@ -461,7 +466,7 @@ export function IssueTableSelection({
       barRef={barRef}
       count={selectedKeys.length}
       countAction={
-        everyRowIn && selectedKeys.length < leafCount ? (
+        allIn && selectedKeys.length < leafCount ? (
           <StepButton
             ariaDisabled={busy}
             onClick={() => table.toggleAllRowsSelected(true)}
@@ -480,7 +485,6 @@ export function IssueTableSelection({
           about first: Start next writes once per issue. */}
       <StartNextButton
         busy={busy}
-        everyRowIn={everyRowIn}
         onClick={() =>
           startNext(selectedKeys, selectedKeys.length > table.getRowModel().rows.length)
         }

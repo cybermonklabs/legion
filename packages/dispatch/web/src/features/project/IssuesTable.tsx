@@ -40,11 +40,11 @@ import { useIssueFilters } from "./issue-filters";
 import { tableStorageKey } from "./issues-table-action-storage";
 import { ISSUES_NOT_LOADED, useIssueTableActions } from "./issues-table-actions";
 import {
+  AllInContext,
   type IssueTableColumnId,
   type IssueTableWidths,
   issueTableLayout,
   listingColumns,
-  QueuePlacesContext,
   ROW_ACTIONS_WIDTH,
   useIssueTableColumns,
 } from "./issues-table-columns";
@@ -210,9 +210,9 @@ export function IssuesTable({
   // Whether the listing's one open read is every row it holds, so the table reads no closed
   // issue beside it (`answeredWhole`).
   const whole = answeredWhole(listing);
-  // Whether the listing is read a page at a time (`readsInPages`): the work under one priority, or
-  // in flight under none, which opens in the server's own order, the one its first page can be
-  // drawn in.
+  // Whether the table draws its listing's first page while the whole read is out
+  // (`readsInPages`): the work under one priority, or in flight under none, which opens in the
+  // server's own order, the one its first page is drawn in.
   const paged = readsInPages(listing);
   // The sort the table opens with, which its link leaves out (`useTableView`).
   const defaultSorting = paged ? SERVER_ORDER : undefined;
@@ -292,7 +292,7 @@ export function IssuesTable({
   const failed = !loading && ((issues.isError && issues.data === undefined) || userState.isError);
   const loaded = !loading && !failed;
   // A listing read in pages draws its first page as soon as it is in, in the server's order,
-  // while its whole read is out (`useIssuePages`), as long as the view asks for nothing its read
+  // while its whole read is out (`useListingRead`), as long as the view asks for nothing its read
   // does not answer (`viewAnsweredByRead`). A view that sorts, filters, searches, groups, narrows
   // the rows any other way or shows a page past the rows in waits for the whole read and draws no
   // row until then: it would otherwise answer over part of the listing. Every sort and filter of
@@ -599,8 +599,8 @@ export function IssuesTable({
         ? missingParents.length
         : (ancestry.data?.unreadable.length ?? 0);
   const pageCount = table.getPageCount();
-  // Held until every page of a listing read in pages is in: a link to the table's tenth page of
-  // rows names rows the pages in so far may not reach yet.
+  // Held until the whole read of a listing read in pages is in: a link to the table's tenth page
+  // of rows names rows the first page may not reach.
   useEffect(() => {
     if (
       (!wantsDone || everyIssue.data !== undefined) &&
@@ -809,73 +809,65 @@ export function IssuesTable({
         </p>
       ) : null}
       {loaded ? (
-        <>
+        <AllInContext.Provider value={issues.allIn}>
           <OpenedLabelsContext.Provider value={openedLabels}>
-            <QueuePlacesContext.Provider value={issues.allIn}>
-              <DataTable
-                empty={
-                  waitingForRows
-                    ? pageStartsIn(view, rowsIn)
-                      ? `Filters and sorts apply ${ISSUE_ROWS_WAIT}.`
-                      : `Page ${view.page + 1} shows ${ISSUE_ROWS_WAIT}.`
-                    : empty !== undefined &&
-                        narrowsNothing(view) &&
-                        !flags.needsYou &&
-                        !flags.unread
-                      ? empty
-                      : "No issues match these filters."
-                }
-                filterCounted={filterCounted}
-                filterCounts={openFacets}
-                filterUnloaded={doneLoaded || whole ? undefined : DONE_UNLOADED}
-                label={`${name} table`}
-                leaving={leaving}
-                model={model}
-                noun={ISSUE_TABLE_NOUN}
-                onOpenFilterChange={setOpenFilter}
-                openFilter={openFilter}
-                pager={ISSUE_TABLE_PAGER}
-                renderGroup={({ entry, index, measure }) => (
-                  <GroupRow
-                    busy={busy}
-                    columns={visibleColumns}
-                    viewportWidth={boxWidth}
-                    continued={entry.continued}
-                    epics={epics}
-                    grouping={grouping[0] ?? ""}
-                    index={index}
-                    measure={measure}
-                    onMerge={mergeEpic === undefined ? undefined : askMerge}
-                    shown={entry.shown}
-                    onRename={renameEpic}
-                    onStartAll={(key) =>
-                      startNext(
-                        allItems
-                          .filter((item) => item.epicKey === key)
-                          .map((item) => item.issue.key)
-                      )
-                    }
-                    row={entry.row}
-                  />
-                )}
-                renderRow={({ row, index, measure }) => (
-                  <IssueRow
-                    busy={busy}
-                    everyRowIn={issues.allIn}
-                    index={index}
-                    measure={measure}
-                    moved={moved}
-                    onStartNext={rowActions ? (key) => startNext([key]) : undefined}
-                    row={row}
-                  />
-                )}
-                scrollTestId="issues-table-scroll"
-                size="compact"
-                stackColumn="title"
-                trailingWidth={actions}
-                waits={loadingRest ? ISSUE_ROWS_WAIT : undefined}
-              />
-            </QueuePlacesContext.Provider>
+            <DataTable
+              empty={
+                waitingForRows
+                  ? pageStartsIn(view, rowsIn)
+                    ? `Filters and sorts apply ${ISSUE_ROWS_WAIT}.`
+                    : `Page ${view.page + 1} shows ${ISSUE_ROWS_WAIT}.`
+                  : empty !== undefined && narrowsNothing(view) && !flags.needsYou && !flags.unread
+                    ? empty
+                    : "No issues match these filters."
+              }
+              filterCounted={filterCounted}
+              filterCounts={openFacets}
+              filterUnloaded={doneLoaded || whole ? undefined : DONE_UNLOADED}
+              label={`${name} table`}
+              leaving={leaving}
+              model={model}
+              noun={ISSUE_TABLE_NOUN}
+              onOpenFilterChange={setOpenFilter}
+              openFilter={openFilter}
+              pager={ISSUE_TABLE_PAGER}
+              renderGroup={({ entry, index, measure }) => (
+                <GroupRow
+                  busy={busy}
+                  columns={visibleColumns}
+                  viewportWidth={boxWidth}
+                  continued={entry.continued}
+                  epics={epics}
+                  grouping={grouping[0] ?? ""}
+                  index={index}
+                  measure={measure}
+                  onMerge={mergeEpic === undefined ? undefined : askMerge}
+                  shown={entry.shown}
+                  onRename={renameEpic}
+                  onStartAll={(key) =>
+                    startNext(
+                      allItems.filter((item) => item.epicKey === key).map((item) => item.issue.key)
+                    )
+                  }
+                  row={entry.row}
+                />
+              )}
+              renderRow={({ row, index, measure }) => (
+                <IssueRow
+                  busy={busy}
+                  index={index}
+                  measure={measure}
+                  moved={moved}
+                  onStartNext={rowActions ? (key) => startNext([key]) : undefined}
+                  row={row}
+                />
+              )}
+              scrollTestId="issues-table-scroll"
+              size="compact"
+              stackColumn="title"
+              trailingWidth={actions}
+              waits={loadingRest ? ISSUE_ROWS_WAIT : undefined}
+            />
           </OpenedLabelsContext.Provider>
 
           <IssueTableSelection
@@ -891,7 +883,6 @@ export function IssuesTable({
               })
             }
             returnFocus={returnFocus}
-            everyRowIn={issues.allIn}
             table={table}
             epics={epics}
             busy={busy}
@@ -931,7 +922,7 @@ export function IssuesTable({
               title="Rename the epic"
             />
           )}
-        </>
+        </AllInContext.Provider>
       ) : null}
     </section>
   );

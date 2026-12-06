@@ -205,8 +205,8 @@ function page(
 ) {
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(answer);
   const listing = spyOn(api, "listIssues").mockImplementation(answerListing(issues));
-  // The work in flight under no priority is read a page at a time (`readsInPages`), answered from
-  // the same rows, cut where the request names.
+  // The work in flight under no priority draws its first page while its whole read is out
+  // (`readsInPages`), answered from the same rows, cut where the request names.
   const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
     issuePageOf(await answerListing(issues)(options), options)
   );

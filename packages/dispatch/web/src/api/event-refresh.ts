@@ -1060,12 +1060,13 @@ function issueWriteTargets(
  * - every read that holds an issue advancing it, by its own relation or one it inherits
  *   (`advances` lists both): an issue read (`["issue", key]`; an issue's references or its
  *   collaborators under that prefix carry no `advances`), and a list of issue rows (every
- *   `["issues", ...]` listing, read whole or a page at a time, and the Agents page's issue
- *   picker). That is the parked fault list (`advances=any`), whose rows under this priority alone
- *   leave it and whose other rows drop it, every other issue listing that draws the row, another
- *   priority's work on its page among them, and above all each open issue read, whose
- *   header would otherwise keep naming the priority and send it back in the next whole-set write
- *   of its `advances`, which the server refuses (`400 ADVANCES_INPUT`, a priority that is gone).
+ *   `["issues", ...]` listing, its whole read and the first page read beside it, and the Agents
+ *   page's issue picker). That is the parked fault list (`advances=any`), whose rows under this
+ *   priority alone leave it and whose other rows drop it, every other issue listing that draws
+ *   the row, another priority's work on its page among them, and above all each open issue read,
+ *   whose header would otherwise keep naming the priority and send it back in the next whole-set
+ *   write of its `advances`, which the server refuses (`400 ADVANCES_INPUT`, a priority that is
+ *   gone).
  *   A row of `advances=any` that does not name it stays, since it still advances another.
  */
 function priorityWriteTargets(
@@ -1080,9 +1081,9 @@ function priorityWriteTargets(
     typeof row === "object" &&
     row !== null &&
     ((row as Pick<IssueSummary, "advances">).advances ?? []).some((entry) => entry.id === id);
-  // The first page of a listing read in pages (`advancesIssueFirstPageQuery`, an infinite read)
-  // holds its pages, each with its rows under `issues`, as `threadRowsOf` reads the Inbox's
-  // dismissed threads.
+  // The first page of a listing read in pages (`listingFirstPageQuery`, an infinite read of one
+  // page) holds that page under `pages`, its rows under `issues`, as `threadRowsOf` reads the
+  // Inbox's dismissed threads.
   const when: RefreshCheck = (data) => {
     const pages = (data as { pages?: readonly { issues?: unknown }[] } | undefined)?.pages;
     if (Array.isArray(pages)) return pages.some((page) => rowsOf(page?.issues).some(advancesIt));

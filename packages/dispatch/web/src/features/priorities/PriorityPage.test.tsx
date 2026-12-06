@@ -184,8 +184,8 @@ function page(
     if (gate !== undefined && options.advances !== undefined) await gate(options);
     return listed(options.advances);
   });
-  // The work table and the page's links read the priority's work a page at a time
-  // (`useIssuePages`), answered from the same rows, cut where the request names.
+  // The work table and the page's links draw the first page of the priority's work while its
+  // whole read is out (`useListingRead`), answered from the same rows, cut where the request names.
   const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
     issuePageOf(listed(options.advances), options)
   );
@@ -620,7 +620,7 @@ test("one link out leaves the scope, naming the issues and why", async () => {
   await description();
 });
 
-test("the work under the priority is the issues table, scoped, under its own prefix and read a page at a time", async () => {
+test("the work under the priority is the issues table, scoped, under its own prefix, drawing its first page while its whole read is out", async () => {
   const { description, listing, pages } = page(
     "rocq-lean",
     [issue("CORE-1", ["rocq-lean"]), issue("OPS-2")],
@@ -684,27 +684,28 @@ test("the work's first page draws at once in the server's order, and the rest lo
   await description();
 });
 
-// A whole read that fails is read again twice; then the loading notice ends, the table keeps the
-// first page and says it could not load the issues, and Retry reads the whole read once more.
+// A whole read that fails, once the client's own retries of it are spent (none in this client),
+// ends the loading notice: the table keeps the first page and says it could not load the issues,
+// and Retry reads the whole read once more. The page reads it again no other time.
 test("a whole read of the work that fails ends the notice of the rest, and Retry reads it again", async () => {
   const user = userEvent.setup();
   let reads = 0;
   const gate = async () => {
     reads += 1;
-    if (reads <= 3) throw new ApiError(500, { error: "Dispatch could not read it" });
+    if (reads <= 1) throw new ApiError(500, { error: "Dispatch could not read it" });
   };
   const { description } = page("rocq-lean", manyIssues(450), true, "", gate);
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });
+  await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0));
   expect((await within(work).findByRole("alert")).textContent).toContain("Could not load issues.");
-  expect(reads).toBe(3);
+  expect(reads).toBe(1);
   expect(within(work).queryByText(/Loading the rest of the issues/)).toBeNull();
-  expect(drawnNumbers(work).length).toBeGreaterThan(0);
   // The rows in are not every issue, so nothing counts them beside the alert.
   expect(within(work).queryByRole("group", { name: "Issues by status" })).toBeNull();
   expect(within(work).getByTestId("issues-table-pager").textContent).not.toMatch(/\bof\b/);
   await user.click(within(work).getByRole("button", { name: "Retry loading issues" }));
   await waitFor(() => expect(within(work).queryByRole("alert")).toBeNull());
-  expect(reads).toBe(4);
+  expect(reads).toBe(2);
   expect(within(work).queryByText(/Loading the rest/)).toBeNull();
   expect(await screen.findByRole("link", { name: "Open in CORE" })).toBeDefined();
   expect(within(work).getByRole("group", { name: "Issues by status" })).toBeDefined();
@@ -717,10 +718,10 @@ const statusCounts = (work: HTMLElement) =>
     .getAllByRole("button")
     .map((segment) => segment.getAttribute("title"));
 
-// While the later pages load, every count of the rows would count the first page as the whole
+// While the whole read is out, every count of the rows would count the first page as the whole
 // work: the status bar is not drawn, the pager names its page and nothing more, and a row picked
-// offers no Select all N matching. Once every page is in, each counts all 450.
-test("while the work's later pages load, nothing counts its rows, and once they are in each counts every issue", async () => {
+// offers no Select all N matching. Once the whole read is in, each counts all 450.
+test("while the work's whole read is out, nothing counts its rows, and once it is in each counts every issue", async () => {
   const user = userEvent.setup();
   const { gate, release } = heldWhole();
   const { description } = page("rocq-lean", manyIssues(450), true, "", gate);
@@ -761,10 +762,10 @@ test("a whole read of every issue of the work that fails says it could not load 
   await description();
 });
 
-// A link to a page of the table past the rows in waits for the pages that hold it, and says so,
-// rather than drawing an empty page whose pager counts only the rows in so far; once every page is
-// in, a page past the last is the last.
-test("a link to a page of the work past the rows in waits for every page, then draws the last page", async () => {
+// A link to a page of the table past the rows in waits for the whole read, and says so, rather
+// than drawing an empty page whose pager counts only the first page's rows; once the whole read
+// is in, a page past the last is the last.
+test("a link to a page of the work past the rows in waits for the whole read, then draws the last page", async () => {
   const { gate, release } = heldWhole();
   const { description } = page("rocq-lean", manyIssues(450), true, "?w.page=10", gate);
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });
@@ -779,9 +780,9 @@ test("a link to a page of the work past the rows in waits for every page, then d
   await description();
 });
 
-// A sort the address names applies only once every page is in: until then the table draws no row
-// rather than the pages in so far, says why, and each sort and filter says when it applies.
-test("a sort of the work waits for every page, then applies to every issue", async () => {
+// A sort the address names applies only once the whole read is in: until then the table draws no
+// row rather than the first page, says why, and each sort and filter says when it applies.
+test("a sort of the work waits for the whole read, then applies to every issue", async () => {
   const { gate, release } = heldWhole();
   const { description } = page("rocq-lean", manyIssues(450), true, "?w.sort=-key", gate);
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });

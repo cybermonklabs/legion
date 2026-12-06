@@ -120,13 +120,13 @@ const refused = (looked: Run, reason: string) => ({
 });
 
 test(
-  "a checkout that exports ISSUE_PAGE_ROWS is read a page of that many rows at a time, and the run goes on to the seed",
+  "a checkout that exports ISSUE_PAGE_ROWS draws a first page of that many rows beside the whole read, and the run goes on to the seed",
   async () => {
     const looked = await run("paging", paging);
     expect(tookForm(looked), said(looked)).toEqual({
       code: 2,
       first:
-        "reads: the in-flight fault list and listAll a page of 200 rows at a time (ISSUE_PAGE_ROWS)",
+        "reads: the in-flight fault list draws a first page of 200 rows (ISSUE_PAGE_ROWS) beside its whole read; listAll is the whole read",
       seeded: [true],
       sent: 0,
     });
@@ -262,96 +262,6 @@ test(
   rowLimit("short")
 );
 
-/** Runs the driver's real `listall_check` on `module` for priority-01, as the driver does after
- *  its timed reads: whether the table actions' listAll sends only the whole read timed. */
-async function listAllCase(module: string): Promise<Printed> {
-  const dir = directories();
-  return printed(
-    await runBounded({
-      argv: [
-        "bash",
-        "-c",
-        'source "$1"; work="$2"; listall_check "$3" priority-01 "/api/v1/issues?advances=priority-01"; exit $((1 - listall_same))',
-        "listall-check",
-        join(dispatchPackage, "e2e/acceptance/lib.sh"),
-        dir,
-        module,
-      ],
-      bound: "short",
-      from: import.meta.url,
-    })
-  );
-}
-
-test(
-  "the checkout's listAll sends only the whole read the listAll line times",
-  async () => {
-    const looked = await listAllCase(join(dispatchPackage, "web/src/api/queries.ts"));
-    expect(looked.code, said(looked)).toBe(0);
-    expect(looked.stdout).toContain(
-      "listAll: the table actions send only the whole read timed here"
-    );
-  },
-  rowLimit("short")
-);
-
-test(
-  "a listAll that reads its listing in pages, one after another, fails the check",
-  async () => {
-    const module = join(directories(), "queries.ts");
-    writeFileSync(
-      module,
-      [
-        "export async function everyAdvancesIssue(listing: { advances: string }) {",
-        "  const rows: unknown[] = [];",
-        "  for (let offset = 0; ; ) {",
-        '    const answer = await fetch("/api/v1/issues?advances=" + listing.advances + "&limit=200&offset=" + offset);',
-        "    const page = (await answer.json()) as { issues: unknown[]; total: number };",
-        "    rows.push(...page.issues);",
-        "    offset += page.issues.length;",
-        "    if (page.issues.length === 0 || offset >= page.total) return rows;",
-        "  }",
-        "}",
-        "",
-      ].join("\n")
-    );
-    const looked = await listAllCase(module);
-    expect(looked.code, said(looked)).toBe(1);
-    expect(looked.stdout).toContain(
-      "listAll: the table actions send other reads than the whole read timed here (/api/v1/issues?advances=priority-01&limit=200&offset=0 /api/v1/issues?advances=priority-01&limit=200&offset=200 /api/v1/issues?advances=priority-01&limit=200&offset=400 )"
-    );
-  },
-  rowLimit("short")
-);
-
-test(
-  "a listAll that reads its first page and then every later page at once fails the check",
-  async () => {
-    const module = join(directories(), "queries.ts");
-    writeFileSync(
-      module,
-      [
-        "const page = async (advances: string, offset: number) =>",
-        '  (await fetch("/api/v1/issues?advances=" + advances + "&limit=200&offset=" + offset)).json();',
-        "export async function everyAdvancesIssue(listing: { advances: string }) {",
-        "  const first = await page(listing.advances, 0);",
-        "  const later: Promise<{ issues: unknown[] }>[] = [];",
-        "  for (let offset = first.issues.length; offset < first.total; offset += 200)",
-        "    later.push(page(listing.advances, offset));",
-        "  return [first, ...(await Promise.all(later))].flatMap((read) => read.issues);",
-        "}",
-        "",
-      ].join("\n")
-    );
-    const looked = await listAllCase(module);
-    expect(looked.code, said(looked)).toBe(1);
-    expect(looked.stdout).toContain(
-      "listAll: the table actions send other reads than the whole read timed here (/api/v1/issues?advances=priority-01&limit=200&offset=0 /api/v1/issues?advances=priority-01&limit=200&offset=200 /api/v1/issues?advances=priority-01&limit=200&offset=400 )"
-    );
-  },
-  rowLimit("short")
-);
-
 /** Runs `body` in bash with the driver's lib.sh sourced, `most_rows` 200, `work` a directory of
  *  its own and `args` as its positional arguments. */
 async function libCase(body: string, ...args: string[]): Promise<Printed> {
@@ -393,7 +303,38 @@ test(
       "no /api/v1/issues?advances=priority-01&limit=200&offset=200",
       "no /api/v1/issues?advances=priority-01&limit=0&offset=0",
       "paged: every load sends a first-page read with a limit of at most 200",
-      "paged: 20 of 20 loads sent no first-page read with a limit of at most 200",
+      "paged: 20 of 20 loads sent no first-page read with a limit of at most 200 that answered 200",
+    ]);
+  },
+  rowLimit("short")
+);
+
+// A first-page read the server refused is no first page: the whole read draws the rows, and the
+// load does not show that the page reads in pages. Any read of a load that answered other than 200
+// is named, and the driver fails the run on it.
+test(
+  "a load's first-page read counts only where it answered 200, and each read of a load that answered otherwise is named",
+  async () => {
+    const first = "/api/v1/issues?advances=priority-01&open=true&limit=200&offset=0";
+    const whole = "/api/v1/issues?advances=priority-01&open=true";
+    const looked = await libCase(
+      [
+        'agent_prefix=priority-page-lab; jq -n --arg a "$1" --arg b "$2" "{sent: [\\$a, \\$b]}" >"$work/load.json"',
+        'printf "priority-page-lab/1/0 503 12\\npriority-page-lab/1/1 200 40\\n" >"$work/reads"',
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: a bash array expansion, not a template's
+        'load_reads 1; echo "first=$load_first lines=${load_lines[*]}"; printf "%s\\n" "${load_refused[@]}"',
+        'printf "priority-page-lab/1/0 200 12\\npriority-page-lab/1/1 200 40\\n" >"$work/reads"',
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: a bash array expansion, not a template's
+        'load_reads 1; echo "first=$load_first refused=${#load_refused[@]}"',
+      ].join("; "),
+      first,
+      whole
+    );
+    expect(looked.code, said(looked)).toBe(0);
+    expect(looked.lines).toEqual([
+      "first=0 lines=503 12 200 40",
+      `read 0 503 ${first}`,
+      "first=1 refused=0",
     ]);
   },
   rowLimit("short")
@@ -453,7 +394,8 @@ function standInDispatch(delayMs = 0) {
 }
 
 /** Runs the driver's real `listall_spans` over `api`, a checkout's web/src/api, in `form`, three
- *  runs for priority-01 against `base`, with a bearer of `lab-token`; and the directory it wrote. */
+ *  runs for priority-01 against `base`, with a bearer of `lab-token`, and then, in the paged form,
+ *  its real `listall_check` over the requests the runs recorded; and the directory it wrote. */
 async function listAllTimed(
   api: string,
   form: "paged" | "whole",
@@ -466,7 +408,7 @@ async function listAllTimed(
       argv: [
         "bash",
         "-c",
-        'source "$1"; work="$2"; base="$3"; agent_prefix=priority-page-lab; listall_spans "$4" "$5" 3 priority-01',
+        'source "$1"; work="$2"; base="$3"; agent_prefix=priority-page-lab; listall_spans "$4" "$5" 3 priority-01; [[ "$5" != paged ]] || listall_check "/api/v1/issues?advances=priority-01"',
         "listall-spans",
         join(dispatchPackage, "e2e/acceptance/lib.sh"),
         dir,
@@ -480,6 +422,59 @@ async function listAllTimed(
   );
   return { looked, dir };
 }
+
+/** A checkout's web/src/api whose `listAll` (`everyAdvancesIssue`) reads its listing in pages of
+ *  200: one after another, or its first page and then every later page at once. Its client sends
+ *  `main`'s single read, and its `advancesIssuePage` the first page. */
+function pagingApi(listAll: "one after another" | "the rest at once"): string {
+  const api = directories();
+  writeFileSync(
+    join(api, "client.ts"),
+    [
+      "export const api = {",
+      "  listIssues: async (query: { advances: string[] }) =>",
+      '    (await fetch("/api/v1/issues?advances=" + query.advances[0])).json(),',
+      "};",
+      "",
+    ].join("\n")
+  );
+  writeFileSync(
+    join(api, "queries.ts"),
+    [
+      "const page = async (advances: string, offset: number) =>",
+      '  (await fetch("/api/v1/issues?advances=" + advances + "&limit=200&offset=" + offset)).json();',
+      "export const advancesIssuePage = (listing: { advances: string }, _open: boolean) =>",
+      "  page(listing.advances, 0);",
+      ...(listAll === "one after another"
+        ? [
+            "export async function everyAdvancesIssue(listing: { advances: string }) {",
+            "  const rows: unknown[] = [];",
+            "  for (let offset = 0; ; ) {",
+            "    const read = await page(listing.advances, offset);",
+            "    rows.push(...read.issues);",
+            "    offset += read.issues.length;",
+            "    if (read.issues.length === 0 || offset >= read.total) return rows;",
+            "  }",
+            "}",
+          ]
+        : [
+            "export async function everyAdvancesIssue(listing: { advances: string }) {",
+            "  const first = await page(listing.advances, 0);",
+            "  const later: Promise<{ issues: unknown[] }>[] = [];",
+            "  for (let offset = first.issues.length; offset < first.total; offset += 200)",
+            "    later.push(page(listing.advances, offset));",
+            "  return [first, ...(await Promise.all(later))].flatMap((read) => read.issues);",
+            "}",
+          ]),
+      "",
+    ].join("\n")
+  );
+  return api;
+}
+
+/** What `listall_check` prints for a `listAll` that read priority-01's 450 issues in three pages. */
+const threePages =
+  "listAll: the table actions send other reads than the whole read timed here (/api/v1/issues?advances=priority-01&limit=200&offset=0 /api/v1/issues?advances=priority-01&limit=200&offset=200 /api/v1/issues?advances=priority-01&limit=200&offset=400 )";
 
 /** The spans `listall_spans` wrote to `file` of `dir`, in ms. */
 const spansOf = (dir: string, file: string) =>
@@ -499,6 +494,9 @@ test(
         base
       );
       expect(looked.code, said(looked)).toBe(0);
+      expect(looked.lines).toEqual([
+        "listAll: the table actions send only the whole read timed here",
+      ]);
       for (const file of ["listall-span", "listall-single-span", "listall-first-span"])
         expect(readFileSync(join(dir, file), "utf8"), file).toMatch(/^(\d+\n){3}$/);
       expect(readFileSync(join(dir, "listall-failed"), "utf8")).toBe("");
@@ -552,40 +550,28 @@ test(
 );
 
 test(
-  "a listAll that reads its first page and then every later page at once is timed from its first request to its last answer",
+  "a listAll that reads its listing one page after another fails the check",
   async () => {
-    const api = directories();
-    writeFileSync(
-      join(api, "client.ts"),
-      [
-        "export const api = {",
-        "  listIssues: async (query: { advances: string[] }) =>",
-        '    (await fetch("/api/v1/issues?advances=" + query.advances[0])).json(),',
-        "};",
-        "",
-      ].join("\n")
-    );
-    writeFileSync(
-      join(api, "queries.ts"),
-      [
-        "const page = async (advances: string, offset: number) =>",
-        '  (await fetch("/api/v1/issues?advances=" + advances + "&limit=200&offset=" + offset)).json();',
-        "export const advancesIssuePage = (listing: { advances: string }, _open: boolean, offset: number) =>",
-        "  page(listing.advances, offset);",
-        "export async function everyAdvancesIssue(listing: { advances: string }) {",
-        "  const first = await page(listing.advances, 0);",
-        "  const later: Promise<{ issues: unknown[] }>[] = [];",
-        "  for (let offset = first.issues.length; offset < first.total; offset += 200)",
-        "    later.push(page(listing.advances, offset));",
-        "  return [first, ...(await Promise.all(later))].flatMap((read) => read.issues);",
-        "}",
-        "",
-      ].join("\n")
-    );
+    const { server, base } = standInDispatch();
+    try {
+      const { looked } = await listAllTimed(pagingApi("one after another"), "paged", base);
+      expect(looked.code, said(looked)).toBe(0);
+      expect(looked.lines).toEqual([threePages]);
+    } finally {
+      await server.stop(true);
+    }
+  },
+  rowLimit("short")
+);
+
+test(
+  "a listAll that reads its first page and then every later page at once fails the check, timed from its first request to its last answer",
+  async () => {
     const { seen, server, base } = standInDispatch(40);
     try {
-      const { looked, dir } = await listAllTimed(api, "paged", base);
+      const { looked, dir } = await listAllTimed(pagingApi("the rest at once"), "paged", base);
       expect(looked.code, said(looked)).toBe(0);
+      expect(looked.lines).toEqual([threePages]);
       expect(
         seen
           .filter(({ agent }) => agent === "priority-page-lab/listall/1")

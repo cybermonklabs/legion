@@ -62,12 +62,16 @@ declare module "@tanstack/react-table" {
   }
 }
 
-/** A table can retain internal queue positions for actions without rendering a partial order. */
-export const QueuePlacesContext = createContext(true);
+/** Whether every issue of the table's listing is in (`ListingRead.allIn`), which `IssuesTable`
+ *  provides: the one channel its Queue cells, its rows' Start next and its selection bar read.
+ *  Until it is, a queue place counted over part of Legion's queue would be wrong, so none is
+ *  drawn, no row draws Start next, and the bar's Start next and "Select all N matching" wait. */
+export const AllInContext = createContext(true);
 
+/** A row's place in Legion's queue, drawn once every issue is in (`AllInContext`). */
 function QueuePlace({ place }: { readonly place: number | undefined }): ReactNode {
-  const counted = useContext(QueuePlacesContext);
-  return !counted || place === undefined ? null : (
+  const allIn = useContext(AllInContext);
+  return !allIn || place === undefined ? null : (
     <span className="font-semibold tabular-nums" title="Legion starts issues in this order">
       #{place}
     </span>

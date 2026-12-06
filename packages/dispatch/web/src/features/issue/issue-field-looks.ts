@@ -199,8 +199,8 @@ function lookOf(
 }
 
 /** The rows `data`, what a list of issues (`cacheOf`'s "list") holds, carries: the list itself,
- *  or, for the first page of a list read in pages (`advancesIssueFirstPageQuery`, an infinite
- *  read whose data is its pages), the rows of each of its pages in turn. None for any other
+ *  or, for the first page of a list read in pages (`listingFirstPageQuery`, an infinite read
+ *  whose data is that one page under `pages`), the rows of its pages. None for any other
  *  value. */
 function listRows(data: unknown): readonly IssueSummary[] {
   if (isPages<IssueSummaryPage>(data)) return data.pages.flatMap((page) => page.issues ?? []);
@@ -369,8 +369,8 @@ export function shownOn(
           row
         )
       );
-    // A list read a page at a time holds its pages: each page's rows are shown on, and a page,
-    // like the pages, is copied only where one of its rows changes.
+    // The first page of a list read in pages is an infinite read: each of its pages' rows are
+    // shown on, and a page, like the pages, is copied only where one of its rows changes.
     if (isPages<IssueSummaryPage>(data)) {
       const pages = mapRows(data.pages, (page) => {
         const rows = page.issues ?? [];

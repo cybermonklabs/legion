@@ -566,9 +566,9 @@ probe_ends() {
   exit 3
 }
 
-# The check of the priority page in the lab, priority-page-lab.sh, prints these two lines of its
-# browser run's loads, which read the caller's `most_rows`, the most rows a read behind a load's
-# first rows may ask for.
+# The check of the priority page in the lab, priority-page-lab.sh, judges its browser run's loads
+# with these, which read the caller's `most_rows`: the most rows a load's first-page read may ask
+# for.
 
 # navigation_line FILE: `navigation to the first row: p90 N ms over M loads`, the times FILE holds,
 # one a line, from each load's navigation to its first row; nothing where it holds none.
@@ -589,15 +589,43 @@ first_page_read() {
 }
 
 # paged_line MISSING LOADS: the `paged:` verdict. It holds where each of the LOADS loads sent a
-# first-page read (`first_page_read`), and misses where MISSING of them sent none.
+# first-page read (`first_page_read`) that answered 200 (`load_reads`), and misses where MISSING of
+# them sent none that did.
 # shellcheck disable=SC2154 # most_rows is set by the check that sources this file
 paged_line() {
   if (($1 == 0)); then
     printf 'paged: every load sends a first-page read with a limit of at most %d\n' "$most_rows"
   else
-    printf 'paged: %d of %d loads sent no first-page read with a limit of at most %d\n' \
+    printf 'paged: %d of %d loads sent no first-page read with a limit of at most %d that answered 200\n' \
       "$1" "$2" "$most_rows"
   fi
+}
+
+# load_reads LOAD: the reads load LOAD of the browser run sent (`$work/load.json`'s `sent`, in the
+# order it sent them), each with its access log line, found by its user agent
+# `<agent_prefix>/LOAD/<index>` in `$work/reads` (`<agent> <status> <elapsed_ms>`). Sets load_sent
+# (each read's path), load_lines (each read's `<status> <elapsed_ms>`), load_first (1 where a
+# first-page read, `first_page_read`, answered 200; else 0) and load_refused (each read answered
+# other than 200, as `read <index> <status> <path>`). A first-page read the server refused is no
+# first page: the whole read draws the rows then, and the load does not show the page reads in
+# pages. A read with no access log line cannot be measured (exit 2).
+# shellcheck disable=SC2034,SC2154 # load_lines and load_refused are its answer; agent_prefix is the caller's
+load_reads() {
+  local n="$1" index line status
+  mapfile -t load_sent < <(jq -r '.sent[]' "$work/load.json")
+  load_lines=() load_refused=() load_first=0
+  for ((index = 0; index < ${#load_sent[@]}; index++)); do
+    line="$(awk -v a="$agent_prefix/$n/$index" '$1 == a { print $2 " " $3 }' "$work/reads")"
+    [[ "$line" =~ ^[0-9]+\ [0-9]+$ ]] ||
+      cannot_measure "load $n sent read $index (${load_sent[index]}), and the access log holds ${line:-no} line of $agent_prefix/$n/$index"
+    load_lines+=("$line")
+    status="${line%% *}"
+    if [[ "$status" != 200 ]]; then
+      load_refused+=("read $index $status ${load_sent[index]}")
+    elif first_page_read "${load_sent[index]}"; then
+      load_first=1
+    fi
+  done
 }
 
 # read_issue_page_rows MODULE [FORM]: the shared page-size import for both checks. FORM=whole
@@ -611,52 +639,27 @@ read_issue_page_rows() {
   [[ "$page_rows" =~ ^[1-9][0-9]*$ ]] && valid=1
   if [[ "$form" == whole ]]; then
     ((valid == 0)) ||
-      cannot_measure "READS_WHOLE=1, but $module exports ISSUE_PAGE_ROWS = $page_rows: this checkout's web app reads the in-flight fault list and listAll in pages"
+      cannot_measure "READS_WHOLE=1, but $module exports ISSUE_PAGE_ROWS = $page_rows: this checkout's web app draws a first page of the in-flight fault list beside its whole read"
     page_rows=''
   elif ((valid == 0)); then
     cannot_measure "$module exports no ISSUE_PAGE_ROWS count of rows (bun printed '${page_rows:0:200}'; $(head -c 600 "$work/issue-pages"))"
   fi
 }
 
-# listall_check MODULE ADVANCES PATH: whether the issues table actions' `listAll`
-# (`everyAdvancesIssue` of MODULE, the checkout's web/src/api/queries.ts) sends exactly one
-# request, PATH, the whole read the check's listAll line times. Its requests are recorded under a
-# stand-in fetch that answers a whole read with 450 rows and a page with its part of them, so a
-# listAll that reads in pages sends every page it would. Prints the verdict line and sets
-# listall_same to 1 or 0; a module that cannot be read, or exports no everyAdvancesIssue, cannot be
-# measured (exit 2).
+# listall_check PATH: whether the issues table actions' `listAll` sent exactly one request, PATH,
+# in each run `listall_spans` timed it: the requests it recorded in `$work/listall-sent`
+# (`<run> <path>`, a line each). A `listAll` that reads in pages sends every page it needs then.
+# Prints the verdict line, naming the requests of the first run that sent others, and sets
+# listall_same to 1 or 0.
 listall_check() {
-  local module="$1" advances="$2" path="$3" sent
-  require_commands bun
-  # shellcheck disable=SC2016 # the script is JavaScript, its ${...} JavaScript's own
-  sent="$(bun -e '
-    const [module, advances] = process.argv.slice(-2);
-    const sent = [];
-    globalThis.document ??= { querySelectorAll: () => [] };
-    const rows = (from, count) => Array.from({ length: count }, (_, i) => ({ key: `LAB-${from + i}` }));
-    globalThis.fetch = async (input) => {
-      const url = new URL(String(input), "http://lab.invalid");
-      sent.push(url.pathname + url.search);
-      if (!url.searchParams.has("limit")) return Response.json(rows(0, 450));
-      const limit = Number(url.searchParams.get("limit"));
-      const offset = Number(url.searchParams.get("offset") ?? "0");
-      const count = Math.max(0, Math.min(limit, 450 - offset));
-      return Response.json({ issues: rows(offset, count), total: 450, limit, offset });
-    };
-    import(module)
-      .then(async (m) => {
-        if (typeof m.everyAdvancesIssue !== "function") throw new Error("exports no everyAdvancesIssue");
-        await m.everyAdvancesIssue({ advances });
-        console.log(sent.join("\n"));
-      })
-      .catch((error) => {
-        console.error(String(error));
-        process.exit(1);
-      });
-  ' "$module" "$advances" 2>"$work/listall-probe")" ||
-    cannot_measure "$module: the table actions' listAll could not be read ($(head -c 600 "$work/listall-probe"))"
+  local path="$1" sent run=1
+  while :; do
+    sent="$(awk -v run="$run" '$1 == run { print $2 }' "$work/listall-sent")"
+    [[ -n "$sent" && "$sent" == "$path" ]] || break
+    run=$((run + 1))
+  done
   # shellcheck disable=SC2034 # $listall_same is this function's answer, read by its caller
-  if [[ "$sent" == "$path" ]]; then
+  if [[ -z "$sent" ]] && ((run > 1)); then
     listall_same=1
     printf 'listAll: the table actions send only the whole read timed here\n'
   else
@@ -678,24 +681,27 @@ listall_check() {
 # whole form (READS_WHOLE=1, whose checkout holds no such listAll) sends main's single read alone,
 # and nothing else. Writes the spans in ms, one a line, to $work/listall-span (the checkout's
 # listAll, or the whole form's single read), $work/listall-single-span and
-# $work/listall-first-span, and each answer other than 200 to $work/listall-failed as
-# `<read> <status>`. Each request goes under the user agent `<agent_prefix>/listall/<run>`,
-# `<agent_prefix>/listall-single/<run>` or `<agent_prefix>/listall/<run>/first`, so the access
-# log tells the server's time for it. A checkout whose modules cannot be read, or a read that ends
-# in no answer, cannot be measured (exit 2).
+# $work/listall-first-span; the requests the paged form's listAll sent to $work/listall-sent as
+# `<run> <path>`, which `listall_check` judges; and each answer other than 200 to
+# $work/listall-failed as `<read> <status>`. Each request goes under the user agent
+# `<agent_prefix>/listall/<run>`, `<agent_prefix>/listall-single/<run>` or
+# `<agent_prefix>/listall/<run>/first`, so the access log tells the server's time for it. The
+# client runs beside the stand-in `document` of no-document.ts. A checkout whose modules cannot be
+# read, or a read that ends in no answer, cannot be measured (exit 2).
 # shellcheck disable=SC2154 # base and agent_prefix are set by the check that sources this file
 listall_spans() {
-  local api="$1" form="$2" runs="$3" advances="$4"
+  local api="$1" form="$2" runs="$3" advances="$4" stand_in
+  stand_in="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/no-document.ts"
   require_commands bun
   : >"$work/listall-span" && : >"$work/listall-single-span" && : >"$work/listall-first-span"
-  : >"$work/listall-failed"
+  : >"$work/listall-sent" && : >"$work/listall-failed"
   # shellcheck disable=SC2016 # the script is JavaScript, its ${...} JavaScript's own
   bun -e '
-    const [api, form, runs, advances, base, auth, prefix, out] = process.argv.slice(-8);
-    globalThis.document ??= { querySelectorAll: () => [] };
+    const [api, form, runs, advances, base, auth, prefix, out, standIn] = process.argv.slice(-9);
     (async () => {
       const fs = await import("node:fs");
       const { AsyncLocalStorage } = await import("node:async_hooks");
+      const { withNoDocument } = await import(standIn);
       const header = fs.readFileSync(auth, "utf8").trim();
       const colon = header.indexOf(": ");
       const reading = new AsyncLocalStorage();
@@ -704,6 +710,7 @@ listall_spans() {
         const read = reading.getStore();
         if (read === undefined) throw new Error("a request outside a timed read");
         const url = new URL(String(input), "http://lab.invalid");
+        read.paths.push(url.pathname + url.search);
         const headers = new Headers(init.headers);
         headers.set(header.slice(0, colon), header.slice(colon + 2));
         headers.set("User-Agent", read.agent);
@@ -721,15 +728,11 @@ listall_spans() {
         kept.delete("content-length");
         return new Response(body, { status: answer.status, statusText: answer.statusText, headers: kept });
       };
-      const { api: client } = await import(`${api}/client.ts`);
-      if (typeof client?.listIssues !== "function") throw new Error(`${api}/client.ts exports no api.listIssues`);
-      const queries = form === "paged" ? await import(`${api}/queries.ts`) : undefined;
-      for (const name of form === "paged" ? ["everyAdvancesIssue", "advancesIssuePage"] : [])
-        if (typeof queries[name] !== "function") throw new Error(`${api}/queries.ts exports no ${name}`);
       const spans = { whole: [], single: [], first: [] };
       const failed = [];
+      const sent = [];
       const timed = async (spansOf, kind, agent, body) => {
-        const read = { agent, start: Number.POSITIVE_INFINITY, end: Number.NEGATIVE_INFINITY, failed: [] };
+        const read = { agent, start: Number.POSITIVE_INFINITY, end: Number.NEGATIVE_INFINITY, failed: [], paths: [] };
         await reading.run(read, async () => {
           try {
             await body();
@@ -740,31 +743,41 @@ listall_spans() {
         if (!(read.end >= read.start)) throw new Error(`${agent} sent no request`);
         spans[spansOf].push(Math.ceil(read.end - read.start));
         for (const status of read.failed) failed.push(`${kind} ${status}`);
+        return read.paths;
       };
-      const single = () => client.listIssues({ advances: [advances] });
-      for (let run = 1; run <= Number(runs); run++) {
-        if (form !== "paged") {
-          await timed("whole", "listall", `${prefix}/listall/${run}`, single);
-          continue;
+      await withNoDocument(async () => {
+        const { api: client } = await import(`${api}/client.ts`);
+        if (typeof client?.listIssues !== "function") throw new Error(`${api}/client.ts exports no api.listIssues`);
+        const queries = form === "paged" ? await import(`${api}/queries.ts`) : undefined;
+        for (const name of form === "paged" ? ["everyAdvancesIssue", "advancesIssuePage"] : [])
+          if (typeof queries[name] !== "function") throw new Error(`${api}/queries.ts exports no ${name}`);
+        const single = () => client.listIssues({ advances: [advances] });
+        for (let run = 1; run <= Number(runs); run++) {
+          if (form !== "paged") {
+            await timed("whole", "listall", `${prefix}/listall/${run}`, single);
+            continue;
+          }
+          await timed("single", "listall-single", `${prefix}/listall-single/${run}`, single);
+          const [paths] = await Promise.all([
+            timed("whole", "listall", `${prefix}/listall/${run}`, () => queries.everyAdvancesIssue({ advances })),
+            timed("first", "listall", `${prefix}/listall/${run}/first`, () =>
+              queries.advancesIssuePage({ advances }, false)
+            ),
+          ]);
+          for (const path of paths) sent.push(`${run} ${path}`);
         }
-        await timed("single", "listall-single", `${prefix}/listall-single/${run}`, single);
-        await Promise.all([
-          timed("whole", "listall", `${prefix}/listall/${run}`, () => queries.everyAdvancesIssue({ advances })),
-          timed("first", "listall", `${prefix}/listall/${run}/first`, () =>
-            queries.advancesIssuePage({ advances }, false, 0)
-          ),
-        ]);
-      }
+      });
       const lines = (values) => values.map((value) => `${value}\n`).join("");
       fs.writeFileSync(`${out}/listall-span`, lines(spans.whole));
       fs.writeFileSync(`${out}/listall-single-span`, lines(spans.single));
       fs.writeFileSync(`${out}/listall-first-span`, lines(spans.first));
+      fs.writeFileSync(`${out}/listall-sent`, lines(sent));
       fs.writeFileSync(`${out}/listall-failed`, lines(failed));
     })().catch((error) => {
       console.error(String(error));
       process.exit(1);
     });
-  ' "$api" "$form" "$runs" "$advances" "$base" "$work/auth" "$agent_prefix" "$work" \
+  ' "$api" "$form" "$runs" "$advances" "$base" "$work/auth" "$agent_prefix" "$work" "$stand_in" \
     2>"$work/listall-timer" ||
     cannot_measure "the table actions' listAll could not be timed ($(head -c 600 "$work/listall-timer"))"
 }

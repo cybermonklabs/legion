@@ -50,8 +50,7 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  *
  * When a fetch takes longer than the interval, the in-flight rule wins: the next fetch starts when
  * it settles. A refresh is owed from the moment it is asked for, and any fetch that begins later -
- * one this scheduler starts, a mount's, a mutation's - pays it, but for a fetch of a further page
- * of an infinite read, which reads none of the pages it holds. The live-owned queries
+ * one this scheduler starts, a mount's, a mutation's - pays it. The live-owned queries
  * (`meta.live`, `api/live-socket.ts`) are never touched: their subscription keeps them current.
  */
 
@@ -86,12 +85,11 @@ interface DeferredCheck {
   readonly when: readonly RefreshCheck[];
 }
 
-// Per QueryClient, keyed by query hash: when each query's last fetch of what it holds began (from
-// the cache's `fetch` action, but for a further page's), the moment each owed refresh was asked
-// for, the timer that will start a refresh the interval holds back, and the checks waiting for
-// the response of a fetch that is out (a first load or a refetch) to land. Every entry of a hash
-// leaves when its query is removed, but for `owners`, the refresh listeners of each `ownQuery`
-// owner, which their owners remove.
+// Per QueryClient, keyed by query hash: when each query's last fetch began (from the cache's
+// `fetch` action), the moment each owed refresh was asked for, the timer that will start a
+// refresh the interval holds back, and the checks waiting for the response of a fetch that is out
+// (a first load or a refetch) to land. Every entry of a hash leaves when its query is removed,
+// but for `owners`, the refresh listeners of each `ownQuery` owner, which their owners remove.
 // `unhold` is the subscription to `focusManager` held while the hidden page holds a fetch back,
 // and only then, so no client stays subscribed to the page's visibility once it owes nothing.
 interface SchedulerState {
@@ -137,11 +135,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     }
     const action = change.action;
     if (action.type === "fetch") {
-      // A fetch of a further page of an infinite read (`fetchNextPage`, `fetchPreviousPage`, which
-      // TanStack marks `fetchMore`) reads none of the pages the read holds, so it neither pays a
-      // refresh owed nor starts the interval: a refresh asked for while one is out reads every
-      // page held again once it lands.
-      if (action.meta?.fetchMore === undefined) state.started.set(hash, Date.now());
+      state.started.set(hash, Date.now());
       return;
     }
     if (action.type === "error") {

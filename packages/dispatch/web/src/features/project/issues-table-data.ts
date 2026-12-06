@@ -1,18 +1,6 @@
-import {
-  type UseQueryResult,
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
-import {
-  advancesIssueFirstPageQuery,
-  advancesIssuesQuery,
-  issueQuery,
-  issueReadDecision,
-  issueReadState,
-  projectIssuesQuery,
-} from "../../api/queries";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { issueListingQuery, issueQuery, listingFirstPageQuery } from "../../api/queries";
 import type { IssueSummary } from "../../api/types";
 import { claimIsTakeable } from "../issue/ClaimChip";
 import { useAgentText } from "../refs/AgentName";
@@ -78,134 +66,67 @@ export function listsQueued(listing: IssueListing): boolean {
 }
 
 /**
- * Whether a table reads its listing a page at a time (`useIssuePages`) rather than whole:
- * - the work under one priority, a listing that names no statuses. It grows with the priority,
- *   and read whole the largest priority's open work took 254 ms at p90 in production
- *   (`c-both-plans-production`'s probe, dispatch://INFRA-5609);
- * - the work in flight under no priority, the priorities page's first fault list. Read whole on
- *   R1's corpus of production's counts it took 66 to 92 ms at p90 in the lab, over the 75 ms that
- *   stands for production's 200 (build Jobs `infra-5609-r5-lab-head-497wr`, `-head-g4qsc` and
- *   `-c1-8nrbl`).
+ * Whether a table draws its listing's first page while the listing's whole read is out
+ * (`useListingRead`), rather than waiting for the whole read alone:
+ * - the work under one priority, a listing that names no statuses: it grows with the priority,
+ *   and its whole read answers too late for the page's first rows;
+ * - the work in flight under no priority, the priorities page's first fault list, whose whole read
+ *   is over the same bound.
  *
- * A project's listing is read whole, and so is the second fault list, the priority work parked in
- * backlog or icebox, which took 36 to 56 ms in the same runs.
+ * A project's listing is read whole alone, and so is the second fault list, the priority work
+ * parked in backlog or icebox, whose whole read answers within the bound.
  */
 export function readsInPages(listing: IssueListing): listing is AdvancesListing {
   return "advances" in listing && (listing.statuses === undefined || listing.advances === "none");
 }
 
-/** What a table reads of its listing, whole or a page at a time, in the one shape it reads
- *  either in. */
+/** What a table reads of its listing (`useListingRead`). */
 export interface ListingRead {
   /** The rows read so far, in the order the server answers them, or undefined before the first
-   *  answer. */
+   *  answer: the whole read's, else the first page's. */
   readonly data: readonly IssueSummary[] | undefined;
-  /** Whether the whole listing is in: one whole answer. While a table read in pages has only its
-   *  first page, this is false. */
+  /** Whether the whole listing is in: the whole read answered. While a table read in pages
+   *  draws its first page alone, this is false. */
   readonly allIn: boolean;
   /** How many rows the listing holds: the rows of the whole read, else the count the first page
    *  carries. Undefined before the first answer. */
   readonly total: number | undefined;
   readonly isPending: boolean;
-  /** Whether the read failed: the listing, or a table's whole read after `WHOLE_READ_AGAIN`
-   *  reads again in a row. */
+  /** Whether the whole read failed, once the client's own retries of it (`queryRetry`) are spent. */
   readonly isError: boolean;
   /** Reads the listing again: the whole read. */
   readonly refetch: () => Promise<unknown>;
 }
 
-/** The listing a table that reads its listing whole hands the paged read, which it holds
- *  disabled, since hooks run in one order on every render: no listing has this id, and the read
- *  never asks for it (`useIssuePages`). */
-const NO_PAGES: AdvancesListing = { advances: "" };
-
 /**
- * An advances listing read in pages (`readsInPages`): at load the first page
- * (`advancesIssueFirstPageQuery`) and one whole read (`advancesIssuesQuery`) start together. The
- * table draws the first page as soon as it answers, in the server's order (lifecycle status, then
- * rank), and swaps to the whole list when the whole read answers; until then `allIn` is false, so
- * no filter, sort, queue place or Start next applies. Once the whole read holds the listing,
- * nothing reads the first page again: a refresh reads the whole read alone.
+ * One read of a table's listing, its open issues alone (`open`) or every issue. It reads the
+ * listing whole (`issueListingQuery`). A listing read in pages (`readsInPages`) also reads its
+ * first page (`listingFirstPageQuery`), but only while the whole read has not answered: the table
+ * draws the first page as soon as it answers, in the server's order (lifecycle status, then rank),
+ * and swaps to the whole list when the whole read answers. Until then `allIn` is false, so no
+ * filter, sort, queue place or Start next applies. Once the whole read holds the listing, nothing
+ * reads the first page again: a refresh reads the whole read alone.
  *
- * A whole read that fails is read again, at most `WHOLE_READ_AGAIN` times in a row, and then the
- * read says it failed; the count belongs to the listing (`issueReadState`), so a table that
- * mounts while the listing is read again shares it.
- *
- * It is the one paged read of the priority page, which its table and its links out of the scope
- * both take, so the two share one set of requests, and of the priorities page's list of the work
- * in flight under no priority. INFRA-7695 (dispatch://INFRA-7695) replaces this read with the
- * shared loader of INFRA-6727's design, behind this answer, without changing what either page does
- * with it. `listing` undefined holds the read disabled.
+ * The priority page's table and its links out of the scope both take this read of the work under
+ * the priority, so the two share one set of requests. The priorities page's table of the work in
+ * flight under no priority reads its listing the same way. `enabled` false holds both reads.
  */
-export function useIssuePages(
-  listing: AdvancesListing | undefined,
-  open: boolean,
-  enabled = true
-): ListingRead {
-  const client = useQueryClient();
-  const reads = enabled && listing !== undefined;
-  const wholeOptions = advancesIssuesQuery(listing ?? NO_PAGES, open);
-  // A table whose listing is read whole holds these reads unsubscribed, so nothing that marks the
-  // issue listings stale draws that table again for a read it never takes.
-  const whole = useQuery({ ...wholeOptions, enabled: reads, subscribed: listing !== undefined });
+export function useListingRead(listing: IssueListing, open: boolean, enabled = true): ListingRead {
+  const whole = useQuery({ ...issueListingQuery(listing, open), enabled });
   const first = useInfiniteQuery({
-    ...advancesIssueFirstPageQuery(listing ?? NO_PAGES, open),
-    enabled: reads && whole.data === undefined,
-    subscribed: listing !== undefined,
+    ...listingFirstPageQuery(listing, open),
+    enabled: enabled && readsInPages(listing) && whole.data === undefined,
   });
-  const { query, state } = issueReadState(client, wholeOptions.queryKey);
-  // Only the rendered decision is local; the read-again count belongs to the listing.
-  const [, publishDecision] = useState(state.decision);
-  // Each settled fetch of the whole read, answered or failed, is one attempt.
-  const attempt = query.state.dataUpdateCount + query.state.errorUpdateCount;
-  const { data, isError, isFetching, refetch, status } = whole;
-  // Once the whole read settles, decide whether it holds the listing, is read again or gives up.
-  // Several tables share a running fetch rather than cancel it: a table whose render predates
-  // another table's read again sees it on the query itself.
-  useEffect(() => {
-    if (!reads || isFetching || status === "pending") return;
-    if (query.state.fetchStatus !== "idle") return;
-    const decision = issueReadDecision(state, attempt, status === "success");
-    publishDecision(decision);
-    if (decision === "read-again") void refetch({ cancelRefetch: false });
-  }, [reads, isFetching, status, attempt, query, state, refetch]);
-  const givenUp = isError && state.decision === "give-up";
-  const firstPage = first.data?.pages[0];
-  const rows = data ?? firstPage?.issues ?? undefined;
+  const page = first.data?.pages[0];
+  const rows = whole.data ?? page?.issues ?? undefined;
   return {
     data: rows,
-    allIn: data !== undefined,
-    total: data?.length ?? firstPage?.total,
-    isPending: rows === undefined && !givenUp,
-    isError: givenUp,
-    refetch: () => refetch(),
+    allIn: whole.data !== undefined,
+    total: whole.data?.length ?? page?.total,
+    isPending: rows === undefined && !whole.isError,
+    isError: whole.isError,
+    refetch: () => whole.refetch(),
   };
-}
-
-/** A read of a listing whole, in the shape a paged read answers (`ListingRead`). */
-function wholeRead(read: UseQueryResult<IssueSummary[]>): ListingRead {
-  return {
-    data: read.data,
-    allIn: read.data !== undefined,
-    total: read.data?.length,
-    isPending: read.isPending,
-    isError: read.isError,
-    refetch: read.refetch,
-  };
-}
-
-/** One read of a table's listing, its open issues alone (`open`) or every issue: whole, or a page
- *  at a time where the listing is read in pages (`readsInPages`). */
-function useListingRead(listing: IssueListing, open: boolean, enabled: boolean): ListingRead {
-  const paged = readsInPages(listing) ? listing : undefined;
-  const whole = useQuery({
-    ...("project" in listing
-      ? projectIssuesQuery(listing.project, [], open)
-      : advancesIssuesQuery(listing, open)),
-    enabled: enabled && paged === undefined,
-  });
-  const pages = useIssuePages(paged, open, enabled);
-  return paged === undefined ? wholeRead(whole) : pages;
 }
 
 /** The name what a table keeps of its listing is held under: the ancestry it walked and the
@@ -224,16 +145,16 @@ export const listingName = (listing: IssueListing): string =>
  * advance one priority: the open listing, the full one once the reader lets closed issues
  * through, and the parents neither listing carries, so every row knows which epic it belongs to.
  *
- * Two reads, never three, each whole or a page at a time (`useListingRead`). The open-only
- * listing stops once the full one has answered, so a live event refetches one listing. The
- * ancestry walk has a key of its own, outside the listing's,
- * and reads each parent with no staleness of its own. Nothing observes
- * `["issue", key]`, so an event on a parent only marks it stale: this query runs again when the
- * set of missing parents changes — a parent that joins the listing, a row whose parent changes —
- * and on the whole-cache refresh after a reconnect. Until one of those happens, or the page is
- * reloaded, a closed parent renamed somewhere else keeps the title it was read with. A paged
- * listing's walk waits for its whole read: a parent beyond the first page is no missing parent,
- * and walking the first page's would read it once for nothing.
+ * Two listing reads, never three (`useListingRead`), each one whole read with, where the listing
+ * is read in pages, its first page beside it until the whole read answers. The open-only listing
+ * stops once the full one has answered, so a live event refetches one listing. The ancestry walk
+ * has a key of its own, outside the listing's, and reads each parent with no staleness of its own.
+ * Nothing observes `["issue", key]`, so an event on a parent only marks it stale: this query runs
+ * again when the set of missing parents changes — a parent that joins the listing, a row whose
+ * parent changes — and on the whole-cache refresh after a reconnect. Until one of those happens,
+ * or the page is reloaded, a closed parent renamed somewhere else keeps the title it was read
+ * with. A paged listing's walk waits for its whole read: a parent beyond the first page is no
+ * missing parent, and walking the first page's would read it once for nothing.
  */
 export function useIssueTableItems(
   listing: IssueListing,

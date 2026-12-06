@@ -1,5 +1,5 @@
 import type { Row } from "@tanstack/react-table";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useContext, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { IssueSummary } from "../../api/types";
 import { DataTableCells, DataTableGroupRow } from "../../components/DataTable";
@@ -24,16 +24,19 @@ import {
 } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { issueStatuses, statusLabel } from "./board-model";
+import { AllInContext } from "./issues-table-columns";
 import { columnFilterSpec, type Item } from "./issues-table-model";
 import { StartNextButton } from "./StartNextButton";
 
 /** One issue's row: its cells, and the Start next the reader reaches by hovering it, which is
  *  held while a table action is out (`busy`, `heldPress`) as a `StepButton` is, and for the same
  *  reason: from its own press until the list read again moves its issue up the queue and takes
- *  it away, so it keeps the focus while its write is out and its going is the press's doing. */
+ *  it away, so it keeps the focus while its write is out and its going is the press's doing. A
+ *  row draws Start next only once every issue of the listing is in (`AllInContext`), and then
+ *  only behind the head of Legion's whole queue: a queue counted over part of the listing would
+ *  name the wrong head, and the rows would gain or lose the button when the rest arrives. */
 export function IssueRow({
   busy,
-  everyRowIn,
   index,
   measure,
   moved,
@@ -41,9 +44,6 @@ export function IssueRow({
   row,
 }: {
   busy: boolean;
-  /** Whether every issue of the listing is in: a partial queue cannot choose the predecessor
-   *  of the issue that starts next. */
-  everyRowIn: boolean;
   index: number;
   measure: (element: Element | null) => void;
   /** The issues this action has just changed, which the row shows until the next one. */
@@ -55,6 +55,7 @@ export function IssueRow({
   row: Row<Item>;
 }): ReactNode {
   const { issue, queue } = row.original;
+  const allIn = useContext(AllInContext);
   const changed = moved.has(issue.key);
   return (
     <tr
@@ -73,13 +74,8 @@ export function IssueRow({
         row={row}
         // A table that offers no Start next (`onStartNext`) draws no cell after its columns.
         trailing={
-          onStartNext === undefined ? undefined : queue !== undefined && queue > 1 ? (
-            <StartNextButton
-              busy={busy}
-              everyRowIn={everyRowIn}
-              onClick={() => onStartNext(issue.key)}
-              row
-            />
+          onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
+            <StartNextButton busy={busy} onClick={() => onStartNext(issue.key)} row />
           ) : null
         }
       />
