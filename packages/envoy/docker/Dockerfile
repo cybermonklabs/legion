@@ -36,6 +36,7 @@ COPY packages/pi-legion/package.json packages/pi-legion/package.json
 COPY packages/pi-shared/package.json packages/pi-shared/package.json
 COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
 COPY packages/dispatch/package.json packages/dispatch/package.json
+COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
 COPY packages/proof-editor/package.json packages/proof-editor/package.json
 # proof-sdk-upstream is file:./proof-sdk-<commit>.tgz, a dependency of that manifest rather than a
 # registry fetch: the upstream editor sources, which the install below reads from the context.
@@ -48,7 +49,7 @@ COPY docs/site/package.json docs/site/package.json
 # which supplies what scripts/third-party-notices.ts imports (that script is imported by
 # packages/dispatch/web/vite.config.ts). Every manifest is still copied above: the lockfile
 # resolves against all of them. Each pattern begins with ./ because Bun reads a pattern
-# without one as a package name, and the three packages are named @sjawhar/dispatch,
+# without one as a package name, and the three packages are named @legion/dispatch-web,
 # @legion/contracts and @legion/proof-editor. Remove `--filter './'` and `bun run build:web`
 # below fails with `Cannot find package 'spdx-expression-parse'`.
 # --frozen-lockfile stays immediately after install:

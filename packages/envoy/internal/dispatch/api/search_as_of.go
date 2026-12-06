@@ -726,6 +726,9 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 		"id", "issue_key", "artifact_id", "author", "anchor", "edited_at", "created_at")
 	// The comment's project is searchMeaningCommentProject over the issue's present row, whose
 	// project_key is the issue's at the cut (searchAsOfKeptIssues).
+	// The graph lookup tests its author rule in the lookup's condition (VisibleKindKeyed), so
+	// even a small graph is read through its primary key once per window, not scanned for each
+	// window. The visibility test still runs before the walk's candidate limit.
 	comment := searchAsOfKeptIssues("comment", cut, `w.kept->>'issue_key' as issue_key, (w.kept->>'artifact_id')::uuid as artifact_id,
          w.kept->'anchor' as anchor, w.item as id, w.window_id, w.covers, w.kept->>'owner_project' as owner_project,
          w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name`,
@@ -739,7 +742,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                 left join meaning_projects p on p.key = a.project_key, q
                where present_comment.id = e.item
                  and present_comment.deleted_at is null and v.body = present_comment.body
-                 and `+refs.VisibleKind("comment", "e.item_text", searchParam(seen))+
+                 and `+refs.VisibleKindKeyed("comment", "e.item_text", searchParam(seen))+
 				project("coalesce(present_issue.project_key, p.key)")+
 				searchRowFilters(statusThen, "c.author", "coalesce(c.edited_at, c.created_at)", searchSince), searchWindowLimit)) + `,
 ` + searchMeaningCommentJoinedProjection + ",\n"

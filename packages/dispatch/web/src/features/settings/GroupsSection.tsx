@@ -23,13 +23,14 @@ import {
 } from "../../theme/shell-classes";
 import { ConfirmDialog } from "../project/ConfirmDialog";
 import { type KeyedWriteResult, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { settingsFieldLabel, settingsMonoInput, wholeValue } from "./classes";
+import { settingsFieldLabel, settingsMonoInput } from "./classes";
 
 export const GROUPS_HEADING_ID = "groups-heading";
 
 // The browser's pattern attribute uses the Unicode sets flag, which requires an escaped dash.
 const namePattern = "[a-z0-9][a-z0-9._\\-]{0,62}";
-const validName = wholeValue(namePattern);
+// The whole value against namePattern, as the field's pattern attribute applies it.
+const validName = new RegExp(`^(?:${namePattern})$`);
 const nameHint =
   "Use 1–63 lowercase letters, digits, dots, underscores or dashes. Start with a letter or digit.";
 const inputClass = `min-h-11 w-full ${settingsMonoInput}`;

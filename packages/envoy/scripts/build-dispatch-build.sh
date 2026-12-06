@@ -4,7 +4,9 @@
 # `go test -tags twobuild`) reads from it. It builds from `git archive` of the commit, so it makes
 # no worktree, branch or checkout. The server and its web app take the steps the commit's image
 # build takes (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile`, the contracts'
-# Go codegen, `bun run build:web`, and `go build` of ./cmd/dispatch with `-X main.buildCommit`.
+# Go codegen, `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<sha>, so one commit
+# builds the same web app wherever it runs), and `go build` of ./cmd/dispatch with
+# `-X main.buildCommit`.
 # The image does not build the `dispatch` command: the script builds the contracts bundle, then
 # runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto`, so a
 # commit that needs another Go toolchain gets it.
@@ -141,7 +143,11 @@ readonly src=$out/src
 (cd -- "$src" && bun install --frozen-lockfile) || fail "bun install --frozen-lockfile failed in the archive of $sha."
 (cd -- "$src/packages/contracts" && bun run gen:go && bun run build) ||
   fail "the contracts build (gen:go, build) of $sha failed."
-(cd -- "$src/packages/dispatch" && bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
+# The web app is stamped with the commit it builds from (`__DISPATCH_BUILD__` in
+# packages/dispatch/web/vite.config.ts, which reads DISPATCH_BUILD before GITHUB_SHA and the
+# clock), so a build of one commit has the same bytes wherever it runs, and no build of an earlier
+# commit carries the stamp of the run that builds it, which this tree's own dashboard carries too.
+(cd -- "$src/packages/dispatch" && DISPATCH_BUILD="$sha" bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
 [[ -f "$src/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
 cp -R -- "$src/packages/dispatch/web/dist" "$out/web"
 cli_script=$src/packages/envoy-client/scripts/build-dispatch-cli.sh

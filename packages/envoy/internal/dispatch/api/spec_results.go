@@ -12,16 +12,20 @@ package api
 // result shares. Each result is a new row of spec_check_results, which nothing updates or deletes.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // specCheckResultInput is the body POST /api/v1/projects/{key}/results takes: what the job ran
@@ -46,9 +50,13 @@ type specCheckResultsQuery struct {
 	Check string `query:"check"`
 }
 
-// specCheckResults is the body GET /api/v1/projects/{key}/results answers.
+// specCheckResults is the body GET /api/v1/projects/{key}/results answers: the results of the
+// project at the commit, and beside them every read Dispatch recorded of a CI-results run of the
+// project at that commit (specresults.ReadsAt), whatever ?check= keeps of the results, so a
+// refusal is read with its code and words through Dispatch itself.
 type specCheckResults struct {
-	Results []model.SpecCheckResult `json:"results"`
+	Results  []model.SpecCheckResult  `json:"results"`
+	RunReads []model.SpecCheckRunRead `json:"run_reads" nullable:"false"`
 }
 
 // recordSpecCheckResult is POST /api/v1/projects/{key}/results. The checks run in this order,
@@ -229,8 +237,10 @@ func jobRefusal(err error) error {
 }
 
 // listSpecCheckResults is GET /api/v1/projects/{key}/results: every stored result of the project
-// at ?commit=, of ?check= alone when it is given, newest first by record number. A results token
-// never reaches it (refuseLimitedToken): it writes results and reads nothing.
+// at ?commit=, of ?check= alone when it is given, newest first by record number, and every read
+// Dispatch recorded of a CI-results run of the project at that commit, whatever ?check= says
+// (readSpecCheckResults). A results token never reaches it (refuseLimitedToken): it writes
+// results and reads nothing.
 func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -241,10 +251,82 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "commit is the 40-character lowercase hex commit whose results to read")
 		return
 	}
-	results, err := specresults.Results(r.Context(), s.deps.Store.Pool, r.PathValue("key"), commit, check)
+	answer, err := s.readSpecCheckResults(r.Context(), r.PathValue("key"), commit, check)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, specCheckResults{Results: results})
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+// readSpecCheckResults is the answer of GET /api/v1/projects/{key}/results for project at commit:
+// the stored results (specresults.Results), of check alone when it is not empty, and the recorded
+// reads of the project's runs at commit (specresults.ReadsAt), each newest first. Both are read in
+// one read-only transaction at one snapshot, so a recorded read's count of results and the results
+// answered beside it are of one moment, as the read's row and its results commit together
+// (specresults.RecordRead).
+func (s *server) readSpecCheckResults(ctx context.Context, project, commit, check string) (specCheckResults, error) {
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return specCheckResults{}, fmt.Errorf("read spec check results: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	results, err := specresults.Results(ctx, tx, project, commit, check)
+	if err != nil {
+		return specCheckResults{}, err
+	}
+	reads, err := specresults.ReadsAt(ctx, tx, project, commit)
+	if err != nil {
+		return specCheckResults{}, err
+	}
+	if err := s.readSpecCheckRunReadReasons(ctx, tx, project, reads); err != nil {
+		return specCheckResults{}, err
+	}
+	return specCheckResults{Results: results, RunReads: reads}, tx.Commit(ctx)
+}
+
+// readSpecCheckRunReadReasons rebuilds project-naming refusals from their code and rows admitted
+// by the viewer, including refusals recorded before this read. Only REPOSITORY_NOT_THE_PROJECTS
+// can name another project; the other codes describe GitHub's run, files, jobs or artifacts.
+// Its three causes (a different repository, no project default, or several defaults) are not
+// distinguished by the stored columns, so the reason states only why the run was not accepted
+// and which projects the viewer can currently read. It never parses or copies the stored reason.
+// An every-row viewer keeps the exact stored response; project-free reasons stay unchanged.
+func (s *server) readSpecCheckRunReadReasons(ctx context.Context, tx pgx.Tx, project string, reads []model.SpecCheckRunRead) error {
+	if len(reads) == 0 {
+		return nil
+	}
+	viewer, ok := store.ViewerFrom(ctx)
+	if !ok {
+		return store.ErrNoViewer
+	}
+	if viewer.ReadsEveryRow() {
+		return nil
+	}
+	var reasons map[string]string
+	for index := range reads {
+		read := &reads[index]
+		if read.Outcome != specresults.ReadRefused || read.ReasonCode != apicode.RepositoryNotTheProjects.V1Name() {
+			continue
+		}
+		reason, found := reasons[read.Repository]
+		if !found {
+			projects, err := specresults.DefaultRepositoryProjects(ctx, tx, s.deps.Renames, read.Repository)
+			if err != nil {
+				return err
+			}
+			listed := "none"
+			if len(projects) != 0 {
+				listed = strings.Join(projects, ", ")
+			}
+			reason = fmt.Sprintf("The run was not accepted as a run of the unique default repository of project %s. Projects visible to you whose default repository is %s: %s.",
+				project, read.Repository, listed)
+			if reasons == nil {
+				reasons = make(map[string]string)
+			}
+			reasons[read.Repository] = reason
+		}
+		read.Reason = reason
+	}
+	return nil
 }

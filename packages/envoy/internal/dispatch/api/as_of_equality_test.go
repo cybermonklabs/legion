@@ -725,13 +725,16 @@ func databaseClock(t *testing.T, database *store.Store) time.Time {
 
 // awaitDatabasePast waits until the database's clock_timestamp() is past at, so every write that
 // starts once it returns is stamped later than at: a write the test sends after a cut is stamped
-// after the cut.
+// after the cut. The clock is no row a viewer decides, so the read runs as the server's own work
+// (store.WithSystemWork): handed a request store, its pool runs it on the system pool it holds,
+// and handed the system store, the read is the owner's as before.
 func awaitDatabasePast(t *testing.T, database *store.Store, at time.Time) {
 	t.Helper()
+	ctx := store.WithSystemWork(t.Context())
 	testwait.Until(t, "the database's clock to pass "+at.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
 		var clock time.Time
 		var past bool
-		if err := database.Pool.QueryRow(t.Context(), `select clock, clock > $1 from clock_timestamp() as database_clock(clock)`, at).Scan(&clock, &past); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select clock, clock > $1 from clock_timestamp() as database_clock(clock)`, at).Scan(&clock, &past); err != nil {
 			t.Fatalf("read the database's clock: %v", err)
 		}
 		return clock, past
