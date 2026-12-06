@@ -79,17 +79,19 @@ const (
 	// narrowed word of named, person or none (oauthwire.ProjectScopeReadNamed,
 	// oauthwire.ProjectScopeReadPerson, oauthwire.ProjectScopeReadNone), whose projects mean what
 	// its base word's do (writeProjectScope); and public for a job entry's alone. A job's token is
-	// named or public as its entry's list is, and asks Dispatch nothing (projectAccess), because
-	// the operator's entry chose its list and it names no person whose sight of a project there
-	// is to check; no trade narrows it. It is written always, so a reader never has to take an
-	// absent list as "every project", "no project at all" or a claim nobody decided.
+	// named or public as its entry's list is, and asks Dispatch no person's sight of a project and
+	// no member kind (projectAccess), because the operator's entry chose its list and it names no
+	// person; each project the list names is held to its state as every token's list is
+	// (projectStates), a public list's included. No trade narrows it. It is written always, so a
+	// reader never has to take an absent list as "every project", "no project at all" or a claim
+	// nobody decided.
 	ClaimProjectScope = "project_scope"
 	// ClaimProjects is the token's list of projects in its stored spelling: the keys separated by
 	// one space (oauthwire.JoinProjects), and the empty string for none, which is all a token of
 	// the none scope ever carries. A job's token carries its entry's whole list, whatever the trade
-	// named, with no question to Dispatch, since the operator's entry chose it: one project under
-	// the named scope, and the private projects under the public scope, beside which it reaches
-	// every public project, which no list names. It is written always, for the reason
+	// named, since the operator's entry chose it: one project under the named scope, and the
+	// private projects under the public scope, beside which it reaches every public project, which
+	// no list names. It is written always, for the reason
 	// ClaimProjectScope is. It is a string and not a list because the session's extra claims are
 	// stored as JSON and read back as map[string]any, so a []string written here would come back as
 	// []any and read as no projects at all; one grammar serves the form parameter, this claim and
@@ -184,19 +186,26 @@ type ExchangeConfig struct {
 	// machine, and it is required of a broker that registers a configured sign-in token type and
 	// unused by one that does not.
 	PersonSignIns PersonSignIns
-	// Projects asks Dispatch whether a project is private, whether a person may see it, and what
-	// kind of member a person is (BROKER_PROJECT_ACCESS_URL). The exchange asks it before it opens
-	// its transaction, about the claims it decided: a token acting as its person names only
-	// projects that person sees, and a restricted member's names at least one; a token an
-	// operator's entry maps names a project its entry's person sees. Nil is a broker with no such
-	// check, which mints every token naming no project as it always has and refuses a person's
-	// trade that names one, since nothing could say the person may see it; an entry's token it
-	// mints as before, the operator's own setting having chosen its project.
+	// Projects asks Dispatch whether a project is closing or private, whether a person may see it,
+	// and what kind of member a person is (BROKER_PROJECT_ACCESS_URL). The exchange asks it before
+	// it opens its transaction, about the claims it decided (projectAccess): the state of every
+	// project a token lists, which refuses an identity outside a closing or private project; a
+	// token acting as its person names only projects that person sees, and a restricted member's
+	// names at least one; a token an operator's entry maps names a project its entry's person sees.
+	// Nil is a broker with no such check, which knows no closing project: it mints every token
+	// naming no project as it always has and refuses a person's trade that names one, since
+	// nothing could say the person may see it; an entry's token it mints as before, the operator's
+	// own setting having chosen its project.
 	Projects projectaccess.Access
 	// Hold is the check of whether Dispatch holds a person's credentials until they sign in
 	// again (hold.Gate.Decide), built on the Dispatch client Projects is, so the two share one
 	// cache of person answers. Nil is a broker with no Dispatch to ask, which holds nobody.
 	Hold *hold.Gate
+	// PrivatePlacements is BROKER_PRIVATE_PLACEMENT_NAMESPACES: each project's private-placement
+	// namespaces, whose Kubernetes accounts are the project's own identities where their entry
+	// gives their tokens that project alone (ownProject). The zero value names none, so a
+	// project's daemon and its results workflow are its only own identities.
+	PrivatePlacements exchange.PrivatePlacements
 }
 
 // validate refuses a configuration the exchange could not serve: a configured type that mints a
@@ -534,12 +543,15 @@ func (c ExchangeConfig) customJWTTypeFactory(config oauth2.Configurator, storage
 // DispatchSignInOff right after trade, before the exchange decides anything: turning
 // BROKER_DISPATCH_SIGNIN off stops every sign-in's trade until it is turned on again.
 //
-// decide marks a developer-box trade with oauthwire.ClaimDeveloperBox. The trade and any renewal
-// check that no project the token lists is closed to developer boxes (projectAccess). The
-// transaction checks the oldest answer's age after locking the listed projects against the count.
-// If the answer has reached projectaccess.CacheTTL at that check, the transaction rolls back.
-// exchangeGrant reads every project afresh outside the transaction and retries the writes once.
-// If the answers are too old at the second check too, it rolls back and refuses as a failed read.
+// decide writes oauthwire.ClaimOwnProject on the token of a project's own identity (ownProject).
+// The trade and any renewal read the state of every project the token lists, and the person's
+// sight of it, by Dispatch's answer or, while Dispatch cannot be asked, by the answer this process
+// read last (projectAccess). The transaction takes each listed project's shared count lock, then
+// checks the age of the oldest answer Dispatch gave in this trade, and, for an identity outside
+// the projects, the broker's fence of each (holdGate). If the answer has reached
+// projectaccess.CacheTTL at that check, the transaction rolls back, and exchangeGrant reads every
+// project afresh outside the transaction and retries the writes once. If the answers are too old
+// at the second check too, it rolls back and refuses as a failed read.
 func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade func(context.Context, map[string]any) error) {
 	ctx := r.Context()
 	approve, err := p.approveFlag(r.PostForm)
@@ -616,7 +628,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	projects, projectsAsked, err := p.projectAccess(ctx, session)
+	gate, err := p.projectAccess(ctx, session)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -645,15 +657,15 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	// the grant from the request before retrying or give each attempt its own request copy.
 	// oauth2.AccessRequester has no setter for granted scopes.
 	attempt := session
-	if !projectsAsked.IsZero() {
+	if !gate.fresh.IsZero() {
 		attempt = session.Clone().(*oauthstore.ExchangeSession)
 	}
-	err = p.storeExchange(&store, attempt, projects, projectsAsked)
+	err = p.storeExchange(&store, attempt, gate)
 	if err == errProjectAnswerAged {
 		// The first transaction has rolled back. Never ask Dispatch while it holds a lock.
-		projects, projectsAsked, err = p.projectAccess(projectaccess.Fresh(ctx), session)
+		gate, err = p.projectAccess(projectaccess.Fresh(ctx), session)
 		if err == nil {
-			err = p.storeExchange(&store, session, projects, projectsAsked)
+			err = p.storeExchange(&store, session, gate)
 			if err == errProjectAnswerAged {
 				err = dispatchUnreachable(err)
 			}
@@ -665,6 +677,43 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 }
 
 var errProjectAnswerAged = errors.New("oauth: the oldest project answer reached its age limit at the pre-commit check")
+
+// holdGate holds a mint, in the transaction ctx carries, to what projectAccess (or, for a minted
+// grant's token, projectStates) read for it. It takes the shared count lock of each project the
+// token lists (oauthstore.Store.LockDeveloperBoxProjects), so the count and the fence of each wait
+// for this mint to end; then, where the oldest answer Dispatch gave in this trade has reached
+// projectaccess.CacheTTL, it rolls the transaction back and answers errProjectAnswerAged, for the
+// caller to read again outside it; and then, for an identity outside the projects, it refuses
+// projectFenced where the broker's fence of one of them was written after the answer the trade
+// rests on was asked, Dispatch's or this process's last read (oauthstore.Store.FencedAfter). So a
+// mint that started before a fence either holds the shared lock, and the fence waits for it to
+// end, or takes the lock after the fence and is refused: no answer read before the fence clears
+// it. The age comes first, so an aged answer is read again and a fresh one asked after the fence
+// passes it. A token the project's own identity holds is not held to the fence.
+func (p *Provider) holdGate(ctx context.Context, gate projectGate) error {
+	if len(gate.projects) > 0 {
+		if err := p.store.LockDeveloperBoxProjects(ctx, gate.projects); err != nil {
+			return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		}
+	}
+	if projectaccess.Stale(p.exchange.Projects, gate.fresh) {
+		if err := p.store.Rollback(ctx); err != nil {
+			return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		}
+		return errProjectAnswerAged
+	}
+	if len(gate.projects) == 0 || gate.own != "" {
+		return nil
+	}
+	fenced, err := p.store.FencedAfter(ctx, gate.asked)
+	if err != nil {
+		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
+	if fenced != "" {
+		return projectFenced(fenced)
+	}
+	return nil
+}
 
 // exchangeStore holds the validated inputs shared by both store attempts.
 type exchangeStore struct {
@@ -690,10 +739,10 @@ type exchangeStore struct {
 }
 
 // storeExchange installs the attempt's session, runs the transaction half and writes the
-// response only after commit. projectsAsked is the time of the oldest developer-box project
-// answer, or zero if there was no such read. errProjectAnswerAged means rollback succeeded
-// and the caller can ask Dispatch again.
-func (p *Provider) storeExchange(input *exchangeStore, session *oauthstore.ExchangeSession, projects []string, projectsAsked time.Time) error {
+// response only after commit. gate is what projectAccess read for the trade, which holdGate holds
+// the transaction to. errProjectAnswerAged means rollback succeeded and the caller can ask
+// Dispatch again.
+func (p *Provider) storeExchange(input *exchangeStore, session *oauthstore.ExchangeSession, gate projectGate) error {
 	request := input.request
 	request.SetSession(session)
 	r := input.r
@@ -788,16 +837,8 @@ func (p *Provider) storeExchange(input *exchangeStore, session *oauthstore.Excha
 	if err != nil {
 		return err
 	}
-	if developerBox, _ := session.Extra[oauthwire.ClaimDeveloperBox].(bool); developerBox && len(projects) > 0 {
-		if err := p.store.LockDeveloperBoxProjects(txCtx, projects); err != nil {
-			return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
-		}
-	}
-	if projectaccess.Stale(p.exchange.Projects, projectsAsked) {
-		if err := p.store.Rollback(txCtx); err != nil {
-			return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
-		}
-		return errProjectAnswerAged
+	if err := p.holdGate(txCtx, gate); err != nil {
+		return err
 	}
 	if err := p.store.Commit(txCtx); err != nil {
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
@@ -1164,6 +1205,10 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	if err := writeProjectScope(request, session, claims, read); err != nil {
 		return "", err
 	}
+	// The project the identity is its own for, if any, from the claims just written: the gate
+	// passes such an identity whatever that project's state (projectAccess), and the count leaves
+	// its token out (store.Store.LiveOutsideTokens).
+	p.ownProject(session.Extra, claims.Principal)
 	if cut.IsZero() {
 		delete(session.Extra, ClaimAsOf)
 	} else {
@@ -1463,31 +1508,124 @@ func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.
 	return exchange.ApproverUnknown, unknownMemberKind(err)
 }
 
-// developerBoxClosed refuses the project Dispatch answered closed, not the rest of the trade.
-func developerBoxClosed(err *projectaccess.ClosedError) error {
-	return oauth2.ErrInvalidTarget.WithHintf("The token names the project %s, which is private or turning private, and a developer box gets no token of such a project: work on it in a session of the project's own namespace.", err.Project).WithWrap(err).WithDebugError(err)
+// projectClosed is the one refusal of a token that lists a project Dispatch answers closing or
+// private, or that this process last read so while Dispatch cannot be asked, for every kind of
+// identity outside the project: invalid_target naming the project, and nothing of the rest of the
+// trade, since a list an entry fixes is refused whole and never cut.
+func projectClosed(project string) error {
+	return oauth2.ErrInvalidTarget.WithHintf("The token names the project %s, which is private or turning private, and only the project's own identities get a token that lists it: its daemon, the accounts of its private placement and, for its results alone, its results workflow.", project)
 }
 
-// projectAccess holds the claims decide wrote onto session to what Dispatch says. It runs before
-// the first transaction and, if a retry is needed, after rollback (exchangeGrant). It reads the
-// claims back off the session, so what it checks is exactly what the token will carry.
+// projectFenced is the refusal of a token that lists a project whose closing state this broker
+// fenced after the answer the trade rests on was asked (oauthstore.Store.FencedAfter), for every
+// kind of identity outside the project: invalid_target naming the project.
+func projectFenced(project string) error {
+	return oauth2.ErrInvalidTarget.WithHintf("The token names the project %s, whose closing state this broker fenced after the answer this trade rests on was read, and only the project's own identities get a token that lists it from then on: trade again once Dispatch answers the project public.", project)
+}
+
+// stateUnread is the retryable refusal of a token that lists project when this broker could not
+// read whether the project is closing or private: Dispatch did not answer and this process has
+// read no answer of the project since it started (projectaccess.ErrNotReadSinceStart), or Dispatch
+// answered what the broker cannot read.
+func stateUnread(project string, err error) error {
+	hint := fmt.Sprintf("Dispatch could not be asked whether the project %s is closing or private; try again.", project)
+	if errors.Is(err, projectaccess.ErrNotReadSinceStart) {
+		hint = fmt.Sprintf("Dispatch could not be asked whether the project %s is closing or private, and this broker has read no answer of it since it started; try again.", project)
+	}
+	return oauth2.ErrTemporarilyUnavailable.WithHint(hint).WithWrap(err).WithDebugError(err)
+}
+
+// projectGate is what projectAccess read of Dispatch for one trade, which storeExchange holds the
+// trade to in its transaction.
+type projectGate struct {
+	// projects is every project the token lists, whose shared count lock storeExchange takes; nil
+	// where the token lists none or the broker reads no project's state (ExchangeConfig.Projects).
+	projects []string
+	// own is the one project the token's identity is its own for (ownProject), "" for an
+	// identity outside every project it lists.
+	own string
+	// asked is when the state answer each project's read rested on was asked: Dispatch's in this
+	// trade, from its cache or afresh, or this process's last read (projectaccess.OrLastRead).
+	// storeExchange refuses an outside identity's mint when a fence of the project is later. It is
+	// nil for an own identity's token, which lists its own project alone and is held to no fence.
+	asked map[string]time.Time
+	// fresh is when the oldest answer Dispatch gave in this trade was asked, a project's state or a
+	// developer box's sight of it, and zero for none: storeExchange checks its age under the lock
+	// (projectaccess.Stale). An answer of this process's last read is not aged: the fence refuses
+	// one that predates a fence, and the count holds the switch for every token minted on one.
+	fresh time.Time
+}
+
+// projectAccess holds the claims decide wrote onto session to what Dispatch says (R1). It runs
+// before the first transaction and, if a retry is needed, after rollback (exchangeGrant). It reads
+// the claims back off the session, so what it checks is exactly what the token will carry.
+//
+// It checks the token's person first, by the rules each kind of token has always had
+// (personAccess), and then the state of every project the token lists, whatever its kind
+// (projectStates): an identity outside a project is refused invalid_target while the project reads
+// closing or private, the project's own identity (ownProject, decide's oauthwire.ClaimOwnProject)
+// passes whatever its state, and every trade that lists a project this process has read no answer
+// of since it started is refused temporarily_unavailable, an own identity's too. The person comes
+// first so that a refusal never tells a person a project they cannot see exists, or is closing or
+// private: such a project is refused in the words of one Dispatch does not hold
+// (projectaccess.NotVisibleError) before its state is read. While Dispatch cannot be asked, both
+// checks answer from the last answer this process read for that project and person, however old
+// (projectaccess.OrLastRead), and never from an answer an earlier process kept, so before this
+// process's first read either one refuses temporarily_unavailable. Renewal is a new trade (the
+// exchange client holds the token-exchange grant alone), so it is held to the same rules.
+//
+// It answers the projects storeExchange locks, the own project, when each project's answer was
+// asked, which the fence is read against, and the oldest answer Dispatch gave in this trade, so
+// exchangeGrant can roll back and check again outside the transaction if that answer ages out.
+//
+// The broker's own account token not working (refusedByDispatch) and a member kind the broker does
+// not know (unknownMemberKind) refuse every trade that meets them server_error: each is a
+// misconfiguration, never an outage to mint through.
+//
+// Each wait on Dispatch ends at exchangeReadLimit, or exchangeReadReserve before the request's
+// deadline (projectaccess.ReadContext). One it cuts short is one Dispatch did not answer, decided
+// as an outage is, with time left for the transaction or for the answer.
+//
+// A narrowed token is checked as its base word (oauthwire.BaseProjectScope): a trade that asked
+// for read names what the same trade without it would, so it is held to exactly the same rules
+// and answered exactly the same way. A job entry's token is the exception that decide refuses
+// before it comes to any of this: the broker narrows no job's token.
+func (p *Provider) projectAccess(ctx context.Context, session *oauthstore.ExchangeSession) (projectGate, error) {
+	stored, ok := session.Extra[ClaimProjects].(string)
+	if !ok {
+		return projectGate{}, oauth2.ErrServerError.WithDebugf("the decided projects are a %T, not their string", session.Extra[ClaimProjects])
+	}
+	projects, err := oauthwire.ParseProjects(stored)
+	if err != nil {
+		return projectGate{}, oauth2.ErrServerError.WithWrap(err).WithDebugf("the decided projects %q do not parse: %v", stored, err)
+	}
+	sight, err := p.personAccess(ctx, session, projects)
+	if err != nil {
+		return projectGate{}, err
+	}
+	own := p.ownProject(session.Extra, session.Principal)
+	gate, err := p.projectStates(ctx, projects, own)
+	if err != nil {
+		return projectGate{}, err
+	}
+	gate.fresh = projectaccess.Oldest(gate.fresh, sight)
+	return gate, nil
+}
+
+// personAccess holds the token on session to its person's sight of projects, the rules each kind
+// has had since before the gate, and answers when the oldest developer-box answer Dispatch gave in
+// this trade was asked, zero for none. Every read runs under projectaccess.OrLastRead, so while
+// Dispatch cannot be asked it reads this process's last answer for that person and project, and a
+// person this process has not asked about since it started is refused temporarily_unavailable,
+// even where the project's last read was public.
 //
 // A token from a person's sign-in on a machine, a full or limited member's machine login, or a
-// Dispatch sign-in carries oauthwire.ClaimDeveloperBox. After the checks for entry tokens below,
-// every remaining project must be visible to the token's person and open to developer boxes
-// (projectaccess.DeveloperBoxAsOf). If Dispatch answers that a project is closing or private,
-// projectAccess refuses the trade with invalid_target and names that project. Renewal checks the
-// same rule. On success, projectAccess returns the projects it parsed, which storeExchange locks,
-// and the oldest project answer's time so exchangeGrant can roll back and check again outside the
-// transaction if the answer ages out. If no such answer was needed, it returns the zero time. A
-// session that names no person gets no projects back: every developer-box session has a person.
-//
-// These visibility checks make no separate request for the person's member kind. The broker
-// already verified a person's machine sign-in against BROKER_SIGNIN_DOMAIN or asked Dispatch
-// about the approver of a machine login or Dispatch sign-in trade (approverKind).
-//
-// With no check configured, a developer-box token naming projects is refused with the setting
-// to fix. If Dispatch cannot be reached, it is refused temporarily_unavailable.
+// Dispatch sign-in: every project it lists must be visible to the token's person and open
+// (projectaccess.DeveloperBoxAsOf). A project Dispatch answers closing or private is projectClosed.
+// These visibility checks make no separate request for the person's member kind: the broker
+// already verified a person's machine sign-in against BROKER_SIGNIN_DOMAIN or asked Dispatch about
+// the approver of a machine login or Dispatch sign-in trade (approverKind). With no check
+// configured, such a token naming projects is refused with the setting to fix.
 //
 // A token an operator's entry maps to its person, a named token or a result entry's results
 // token: its one project must be one Dispatch says the entry's person sees, and a pairing
@@ -1498,96 +1636,114 @@ func developerBoxClosed(err *projectaccess.ClosedError) error {
 // principal, the session and the person. With no check configured an entry's token mints as it
 // always has, since the operator's own setting is what chose the project, or chose none.
 //
-// The broker's own account token not working (refusedByDispatch) and a member kind the broker does
-// not know (unknownMemberKind) refuse every trade that meets them server_error: each is a
-// misconfiguration, never an outage to mint through.
-//
-// Each check ends at exchangeReadLimit, or exchangeReadReserve before the request's deadline
-// (projectaccess.ReadContext). One it cuts short is one Dispatch did not answer: a kept full member
-// kind or the unchecked mint decides an entry's empty list, and every other check is refused
-// temporarily_unavailable, each with time left for the transaction or for the answer.
-//
-// A token that names no person asks Dispatch nothing. A machine's whose entry names no person and
-// a read entry's name no project, and a trade naming one is refused
-// (exchange.ErrProjectsNoPerson). An account entry's naming no person names no project either,
-// since its entry names none, so a trade naming one is refused as under any entry naming none
-// (exchange.ErrProjectsFixed). A job entry's names its entry's whole list, under the named scope
-// or the public one, and that is not asked either: the operator's entry chose the list, and there
-// is no person whose sight of a project to check, so the token mints the same whether Dispatch is
-// configured, reachable or neither. With no person there is nobody whose member kind Dispatch
-// could be asked about, so the restricted-member check does not run for any of them.
-//
-// A narrowed token is checked as its base word (oauthwire.BaseProjectScope): a trade that asked
-// for read names what the same trade without it would, so it is held to exactly the same rules
-// and answered exactly the same way. A job entry's token is the exception that decide refuses
-// before it comes to any of this: the broker narrows no job's token.
-func (p *Provider) projectAccess(ctx context.Context, session *oauthstore.ExchangeSession) ([]string, time.Time, error) {
+// A token that names no person has no person to check: a machine's whose entry names no person and
+// a read entry's name no project (exchange.ErrProjectsNoPerson), an account entry's naming no
+// person names none either (exchange.ErrProjectsFixed), and a job entry's names its entry's whole
+// list, which projectStates holds to each project's state as every token's.
+func (p *Provider) personAccess(ctx context.Context, session *oauthstore.ExchangeSession, projects []string) (time.Time, error) {
 	person, _ := session.Extra[ClaimPerson].(string)
 	word, _ := session.Extra[ClaimProjectScope].(string)
 	scope := oauthwire.BaseProjectScope(word)
 	name, _ := session.Extra[ClaimSession].(string)
 	if person == "" {
-		return nil, time.Time{}, nil
-	}
-	stored, ok := session.Extra[ClaimProjects].(string)
-	if !ok {
-		return nil, time.Time{}, oauth2.ErrServerError.WithDebugf("the decided projects are a %T, not their string", session.Extra[ClaimProjects])
-	}
-	projects, err := oauthwire.ParseProjects(stored)
-	if err != nil {
-		return nil, time.Time{}, oauth2.ErrServerError.WithWrap(err).WithDebugf("the decided projects %q do not parse: %v", stored, err)
+		return time.Time{}, nil
 	}
 	access := p.exchange.Projects
 	if scope == oauthwire.ProjectScopeNamed || scope == oauthwire.ProjectScopeResults {
 		if access == nil {
-			return projects, time.Time{}, nil
+			return time.Time{}, nil
 		}
 		read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
-		err := projectaccess.ListAllowed(read, access, person, projects)
+		err := projectaccess.ListAllowed(projectaccess.OrLastRead(read), access, person, projects)
 		cancel()
 		var unseen *projectaccess.NotVisibleError
 		switch {
 		case err == nil:
-			return projects, time.Time{}, nil
+			return time.Time{}, nil
 		case errors.As(err, &unseen):
-			return nil, time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: its entry names the project %s, which its person %s cannot see.", unseen.Project, person).WithWrap(err).WithDebugError(err)
+			return time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: its entry names the project %s, which its person %s cannot see.", unseen.Project, person).WithWrap(err).WithDebugError(err)
 		case errors.Is(err, projectaccess.ErrListRequired):
-			return nil, time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: its entry names no project, and its person %s is a restricted member, who sees only the projects that name them.", person).WithWrap(err).WithDebugError(err)
+			return time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: its entry names no project, and its person %s is a restricted member, who sees only the projects that name them.", person).WithWrap(err).WithDebugError(err)
 		case errors.Is(err, dispatchread.ErrBrokerRefused):
-			return nil, time.Time{}, refusedByDispatch(err)
+			return time.Time{}, refusedByDispatch(err)
 		case errors.Is(err, projectaccess.ErrUnknownMemberKind):
-			return nil, time.Time{}, unknownMemberKind(err)
+			return time.Time{}, unknownMemberKind(err)
 		case errors.Is(err, projectaccess.ErrUnchecked):
 			slog.WarnContext(ctx, "broker: the token exchange goes on to mint an entry's token naming no project unchecked, since Dispatch could not be asked what kind of member its person is",
 				"principal", session.Principal, "session", name, "person", person, "error", err)
-			return projects, time.Time{}, nil
+			return time.Time{}, nil
 		default:
-			return nil, time.Time{}, dispatchUnreachable(err)
+			return time.Time{}, dispatchUnreachable(err)
 		}
 	}
 	if len(projects) == 0 {
-		return projects, time.Time{}, nil
+		return time.Time{}, nil
 	}
 	if access == nil {
-		return nil, time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The token names projects, and this broker checks no project against Dispatch: its operator sets BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE to take a list of projects.")
+		return time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The token names projects, and this broker checks no project against Dispatch: its operator sets BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE to take a list of projects.")
 	}
 	read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
-	asked, err := projectaccess.DeveloperBoxAsOf(read, access, person, projects)
+	asked, err := projectaccess.DeveloperBoxAsOf(projectaccess.OrLastRead(read), access, person, projects)
 	cancel()
 	var unseen *projectaccess.NotVisibleError
 	var closed *projectaccess.ClosedError
 	switch {
 	case err == nil:
-		return projects, asked, nil
+		return asked, nil
 	case errors.As(err, &unseen):
-		return nil, time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The token names a project its person cannot see: %s.", unseen.Project).WithWrap(err).WithDebugError(err)
+		return time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The token names a project its person cannot see: %s.", unseen.Project).WithWrap(err).WithDebugError(err)
 	case errors.As(err, &closed):
-		return nil, time.Time{}, developerBoxClosed(closed)
+		return time.Time{}, projectClosed(closed.Project)
 	case errors.Is(err, dispatchread.ErrBrokerRefused):
-		return nil, time.Time{}, refusedByDispatch(err)
+		return time.Time{}, refusedByDispatch(err)
 	default:
-		return nil, time.Time{}, dispatchUnreachable(err)
+		return time.Time{}, dispatchUnreachable(err)
 	}
+}
+
+// projectStates reads, naming no person, the state of each of projects (projectaccess.State,
+// Dispatch's closed_to_developer_boxes) under projectaccess.OrLastRead, and holds the token to it:
+// a project Dispatch answers closing or private, or this process last read so while Dispatch
+// cannot be asked, is projectClosed unless it is own, the one project the token's identity is its
+// own for; a project Dispatch does not hold is neither closing nor private; a project this process
+// has read no answer of since it started is stateUnread, own or not, the one difference R5 allows
+// a public project; and Dispatch refusing the broker's own account is refusedByDispatch. A job
+// entry's list that holds one closed project is refused whole, never cut, since its entry fixes
+// the list. A broker that reads no project's state (ExchangeConfig.Projects nil) knows no closing
+// project, so it checks nothing and answers no project to lock, and a token that lists no project
+// has none to check, whatever its scope, a public-scope job token with an empty list among them.
+// MintGrantToken reads the state of a minted grant's projects here as the exchange does.
+func (p *Provider) projectStates(ctx context.Context, projects []string, own string) (projectGate, error) {
+	gate := projectGate{own: own}
+	access := p.exchange.Projects
+	if access == nil || len(projects) == 0 {
+		return gate, nil
+	}
+	gate.projects = projects
+	if own == "" {
+		gate.asked = make(map[string]time.Time, len(projects))
+	}
+	read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+	defer cancel()
+	read = projectaccess.OrLastRead(read)
+	for _, project := range projects {
+		answer, err := projectaccess.State(read, access, project)
+		switch {
+		case errors.Is(err, dispatchread.ErrBrokerRefused):
+			return projectGate{}, refusedByDispatch(err)
+		case err != nil:
+			return projectGate{}, stateUnread(project, err)
+		case answer.ClosedToDeveloperBoxes && project != own:
+			return projectGate{}, projectClosed(project)
+		}
+		if gate.asked != nil {
+			gate.asked[project] = answer.AskedAt
+		}
+		if !answer.LastRead {
+			gate.fresh = projectaccess.Oldest(gate.fresh, answer.AskedAt)
+		}
+	}
+	return gate, nil
 }
 
 // claimSession claims the session name decide wrote onto session for the principal it decided,

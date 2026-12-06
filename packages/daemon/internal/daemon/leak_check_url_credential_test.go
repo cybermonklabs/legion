@@ -142,7 +142,7 @@ func TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog(t *testing.T) {
 	}
 
 	logged := logs.String()
-	for _, line := range []string{`"msg":"supervise: launch failed"`, `"msg":"supervise: claim failed"`, "the daemon could not read " + leakCheckSetting.Repository.String()} {
+	for _, line := range []string{`"msg":"supervise: a far-side operation failed"`, `"log_message":"supervise: launch failed"`, `"msg":"supervise: claim failed"`, "the daemon could not read " + leakCheckSetting.Repository.String()} {
 		if !strings.Contains(logged, line) {
 			t.Errorf("the log holds no %s; want the failure's lines with the read's cause:\n%s", line, logged)
 		}

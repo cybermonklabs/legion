@@ -633,7 +633,7 @@ func earlierDaemonsWakes(t *testing.T, st *Store) {
 // detail, is told again by each retell, and its dropped wake reaches the builder whole.
 func TestAStartAnEarlierDaemonQueuedWithNoDetailKeepsItsTask(t *testing.T) {
 	t.Parallel()
-	const kept = "store: the start of a wake that an earlier daemon queued carries no detail, so its task cannot be told again; its task is kept as it is"
+	const kept = `msg="store: the start of a wake that an earlier daemon queued carries no detail, so its task cannot be told again" detail="its task is kept as it is"`
 	retell := func(kind, detail, task string) string {
 		return "told again: " + kind + " wake of " + detail + ": " + task
 	}
@@ -700,7 +700,7 @@ func TestAStartAnEarlierDaemonQueuedWithNoDetailKeepsItsTask(t *testing.T) {
 		if !maps.Equal(told, want) {
 			t.Errorf("the builder was told %+v, want %+v: a dropped start with no detail reaches it as no wake", told, want)
 		}
-		const dropped = "store: the start of a wake that an earlier daemon queued carries no detail, so its task cannot be told again; the cancel's resume carries no task of that wake"
+		const dropped = `msg="store: the start of a wake that an earlier daemon queued carries no detail, so its task cannot be told again" detail="the cancel's resume carries no task of that wake"`
 		var lines []string
 		for _, line := range strings.Split(logged.String(), "\n") {
 			if strings.Contains(line, dropped) {

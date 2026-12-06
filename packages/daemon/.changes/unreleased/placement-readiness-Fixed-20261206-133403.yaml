@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Project privacy transitions route issue, controller, repository-cache and image-probe
+  Sandboxes through their configured namespace. Every create and resume takes a fresh privacy
+  gate. Closing and return-to-public drain the old placement before the daemon confirms their
+  exact epoch, and new work waits for that epoch's store fence. A pod with unpushed work keeps
+  its credentials, session-store connection and transcript until origin holds the work; new
+  tasks stay held while its update rounds ask it to push. Private pods use their namespace's
+  SESSION_DSN and carry no shared Envoy bearer, NATS seed, transition token, shared cache bucket,
+  Slack channels, deployment-wide experiment variants or daemon spend attributes. Launcher readiness is
+  capability-negotiated and cancelled at the last start boundary, including a stop during the
+  session connector build or proof dial. The shared wire addition is contract entry
+  20261206133403, placement-readiness.
+time: 2026-12-06T13:34:03Z

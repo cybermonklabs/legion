@@ -76,7 +76,7 @@ type Records interface {
 // at is the instant every answer of this call records, read once by the caller's clock, and
 // source is the random source a `random` mode is drawn with (Draw). Each answer carries the
 // `plan` of the arm drawn (config.Variant.Plan), so an issue keeps how it is done for its whole
-// life; a draw into no arm, under mode off, records no plan. An experiment of another
+// life. A draw into no arm, under mode off or a privacy exclusion, records no plan. An experiment of another
 // unit is passed over, and a declared list that holds none of this unit writes nothing, which is
 // no error. Writing no row is no business of this helper's either: an experiment the key already
 // holds a row for keeps the arm it has been running under, and a key the daemon holds no record
@@ -127,6 +127,8 @@ func GroupOf(rows []record.Assignment) record.Assignment {
 // weight and walks the variants' cumulative weights in their declared order, giving the first
 // variant whose cumulative weight the value falls below; the order is the file's, so one source
 // value always names the same arm for the same declaration.
+// An excluded selected arm gives the empty string, without rerandomization or
+// changing its siblings' probabilities. If every arm is excluded, no source is read.
 //
 // source takes the exclusive upper bound of the draw and answers a value uniformly below it. The
 // two settled modes read it not at all, since a unit under them is given its variant without a
@@ -140,6 +142,11 @@ func Draw(experiment config.Experiment, source func(uint64) (uint64, error)) (st
 	case config.ExperimentOff:
 		return "", nil
 	case config.ExperimentOn:
+		for _, variant := range experiment.Variants {
+			if variant.Name == experiment.OnVariant && variant.Excluded() {
+				return "", nil
+			}
+		}
 		return experiment.OnVariant, nil
 	case config.ExperimentRandom:
 		return drawRandom(experiment, source)
@@ -155,6 +162,11 @@ func drawRandom(experiment config.Experiment, source func(uint64) (uint64, error
 	if len(experiment.Variants) == 0 {
 		return "", fmt.Errorf("draw a variant of the experiment %q: it declares no variant to draw among",
 			experiment.Name)
+	}
+	// Keep the original weight intervals. Excluded intervals mean no arm, not
+	// another draw or an increased probability for the remaining siblings.
+	if !slices.ContainsFunc(experiment.Variants, func(v config.Variant) bool { return !v.Excluded() }) {
+		return "", nil
 	}
 	var total uint64
 	for _, variant := range experiment.Variants {
@@ -185,6 +197,9 @@ func drawRandom(experiment config.Experiment, source func(uint64) (uint64, error
 	for _, variant := range experiment.Variants {
 		cumulative += uint64(variant.Weight)
 		if drawn < cumulative {
+			if variant.Excluded() {
+				return "", nil
+			}
 			return variant.Name, nil
 		}
 	}

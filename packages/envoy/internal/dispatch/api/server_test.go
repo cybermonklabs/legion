@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -81,7 +82,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := storetest.Main(m)
+	code := cmdtest.Run(func() int { return storetest.Main(m) })
 	removeCountedWalkBuild()
 	os.Exit(code)
 }
@@ -129,8 +130,17 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 
 // testServerOptions configure the server an API test drives.
 type testServerOptions struct {
-	admins         []string
-	accessAccounts []string
+	admins            []string
+	accessAccounts    []string
+	closingConfirmers map[string]string
+	// privacyReaders is Deps.PrivacyReaders (DISPATCH_PRIVACY_READERS parsed): each subject's one
+	// project key. Nil is the deployment that sets none, which every test but the privacy
+	// readers' own runs as.
+	privacyReaders map[string]string
+	// agentToken is the DISPATCH_AGENT_TOKEN setting; empty is "agent-token". A privacy reader's
+	// control sets it to a valid mapped-subject JWT, which the shared token's match takes first.
+	agentToken         string
+	repositoryStoppers []string
 	// newIssueLabel and newIssueSession are the two settings the dashboard's search bar reads
 	// before it files a person's typed words as an issue (GET /api/v1/settings/new-issue); both
 	// empty is the deployment that configured neither.
@@ -199,13 +209,17 @@ type testServerOptions struct {
 	// credentialTestAccountToken there from a file newRegisteredTestServer writes, as envoyURL's
 	// is; empty is the deployment with no broker, whose credential routes answer FEATURE_OFF. The
 	// route tour points it at its own fake broker (newTourSecretsBroker).
-	agentSecretsURL string
+	agentSecretsURL       string
+	agentSecretsTokenFile string
 	// identity resolves a cookie caller; nil is headerIdentity, which names the person the
 	// X-Dispatch-User header names.
 	identity identity.Identity
 	// envoyURL points the Envoy listener client at a fake listener; empty leaves the client
 	// unconfigured, which is every test that never asks whether a session is live.
 	envoyURL string
+	// envoyAccountTokenFile supplies the process harness's real listener identity.
+	// Empty retains the ordinary tests' disposable listener credential.
+	envoyAccountTokenFile string
 	// envoyTimeout shortens that client's window, so a test can exercise a receipt timeout
 	// without holding a stand-in listener for the production five seconds.
 	envoyTimeout time.Duration
@@ -541,7 +555,14 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	agentSecretsTokenFile := ""
 	if options.agentSecretsURL != "" {
-		agentSecretsTokenFile = accountTokenFile(t, credentialTestAccountToken)
+		agentSecretsTokenFile = options.agentSecretsTokenFile
+		if agentSecretsTokenFile == "" {
+			agentSecretsTokenFile = accountTokenFile(t, credentialTestAccountToken)
+		}
+	}
+	envoyAccountTokenFile := options.envoyAccountTokenFile
+	if envoyAccountTokenFile == "" {
+		envoyAccountTokenFile = testEnvoyAccountTokenFile(t, options.envoyURL)
 	}
 	stores := testDeps(t, database)
 	if options.system != nil {
@@ -552,32 +573,35 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		privateBucket = options.privateBucket(stores.System)
 	}
 	deps, err := NewDeps(DepsInput{
-		Store:            stores.Store,
-		System:           stores.System,
-		Identity:         people,
-		AgentTokens:      sharedAgentTokens(t, "agent-token"),
-		Admins:           options.admins,
-		AccessAccounts:   options.accessAccounts,
-		NewIssueLabel:    options.newIssueLabel,
-		NewIssueSession:  options.newIssueSession,
-		SpecForm:         specFormOn(t, options.specRoots, origins, documentService),
-		ServerURL:        testServerURL,
-		ServedOrigins:    options.servedOrigins,
-		FormerOrigins:    options.formerOrigins,
-		Docs:             documentService,
-		Events:           broker,
-		Renames:          options.renames,
-		MergeWindowRepos: options.mergeWindowRepos,
-		App:              options.app,
-		GitHubAPIBase:    options.githubAPIBase,
-		TestHooksEnabled: options.testHooks,
-		StreamHeartbeat:  options.streamHeartbeat,
-		EnvoyURL:         options.envoyURL,
-		EnvoyTimeout:     options.envoyTimeout,
+		Store:              stores.Store,
+		System:             stores.System,
+		Identity:           people,
+		AgentTokens:        sharedAgentTokens(t, cmp.Or(options.agentToken, "agent-token")),
+		Admins:             options.admins,
+		AccessAccounts:     options.accessAccounts,
+		ClosingConfirmers:  options.closingConfirmers,
+		PrivacyReaders:     options.privacyReaders,
+		RepositoryStoppers: options.repositoryStoppers,
+		NewIssueLabel:      options.newIssueLabel,
+		NewIssueSession:    options.newIssueSession,
+		SpecForm:           specFormOn(t, options.specRoots, origins, documentService),
+		ServerURL:          testServerURL,
+		ServedOrigins:      options.servedOrigins,
+		FormerOrigins:      options.formerOrigins,
+		Docs:               documentService,
+		Events:             broker,
+		Renames:            options.renames,
+		MergeWindowRepos:   options.mergeWindowRepos,
+		App:                options.app,
+		GitHubAPIBase:      options.githubAPIBase,
+		TestHooksEnabled:   options.testHooks,
+		StreamHeartbeat:    options.streamHeartbeat,
+		EnvoyURL:           options.envoyURL,
+		EnvoyTimeout:       options.envoyTimeout,
 		// Dispatch presents an identity of its own to the listener, as a deployment does: without
 		// one it refuses every send for a role (envoy.ErrNoListenerIdentity). The tests' stand-in listeners
 		// check no bearer.
-		EnvoyAccountTokenFile:  testEnvoyAccountTokenFile(t, options.envoyURL),
+		EnvoyAccountTokenFile:  envoyAccountTokenFile,
 		ListenerTakeoverWindow: cmp.Or(options.takeoverWindow, testTakeoverWindow),
 		// The horizon warns of a stall at horizontest.StallWarning rather than at the production
 		// five and thirty seconds, as a cmd/dispatch test process's does, so a row's output names

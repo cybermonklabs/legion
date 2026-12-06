@@ -42,6 +42,12 @@ import (
 // ahead of the next turn (pi-legion, src/workspace-recreated.ts).
 const WorkspaceRecreatedVariable = "LEGION_WORKSPACE_RECREATED"
 
+// PlacementVariable is fixed on the pod's launcher, never supplied by a role's start.
+const PlacementVariable = "LEGION_PLACEMENT"
+
+// PrivatePlacement requires a store-fence readiness member before any generation starts.
+const PrivatePlacement = "private"
+
 // Config is the launcher's configuration. The controller's pod names one role: Token, read from
 // its role-private projected Secret before Run is called, Role, and PrivateDir, that container's
 // own memory-backed directory, which no other container mounts. An issue pod's one container
@@ -52,8 +58,10 @@ const WorkspaceRecreatedVariable = "LEGION_WORKSPACE_RECREATED"
 // live in a fresh `g<generation>` directory for exactly that generation's lifetime.
 type Config struct {
 	Connect, Token, Sandbox, Role, PodUID, PrivateDir string
-	RolesDir                                          string
-	Roles                                             []string
+	// Placement is the immutable pod placement, never a value supplied by a role's start.
+	Placement string
+	RolesDir  string
+	Roles     []string
 	// TestPostgres has this launcher serve the pod's own PostgreSQL for tests (testpg.go), which
 	// only an issue pod's container does (RolesDir set). The deployment asks for it with
 	// `runtime.kubernetes.test_postgres`.
@@ -432,6 +440,7 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true,
+		DiscardsCancelledReadiness: true, HoldsPrivateWorkForTheFence: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -919,6 +928,7 @@ type manager struct {
 	mu         sync.Mutex
 	child      *child
 	lastExit   *shimwire.LauncherExit
+	lastStop   uint64
 	requests   map[string]request
 	// credentialRead, where a test sets it, is called after each read of the role's gh files that
 	// a start's wait makes (awaitGitHubCredential), with whether the read found the start's token,
@@ -1118,6 +1128,11 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	// the start's connection is not remembered (errConnectionEnded): its sender is gone, and the
 	// same start sent again on a later connection runs anew.
 	refuse := func(cause error) shimwire.LauncherStartResult {
+		select {
+		case <-mark.stopped:
+			cause = fmt.Errorf("stop of generation %d: %w", command.Generation, cause)
+		default:
+		}
 		result := shimwire.LauncherStartResult{ID: command.ID, Error: cause.Error()}
 		for _, kind := range []shimwire.SessionRefusal{shimwire.SessionGone, shimwire.SessionStoreUnreachable} {
 			if errors.Is(cause, kind) {
@@ -1139,6 +1154,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		}
 		return result
 	}
+	wasStopped := command.Generation <= m.lastStop
 	if current := m.child; current != nil {
 		m.mu.Unlock()
 		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d is still running", current.generation)}
@@ -1148,6 +1164,42 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d already exited", command.Generation)}
 	}
 	m.mu.Unlock()
+	// Each generation owns startup cancellation, including the connector build and proof dial.
+	// A completed start keeps its proxy through the child's stop grace; endSession owns it then.
+	ctx, cancelStart := context.WithCancel(ctx)
+	defer cancelStart()
+	if mark.stopped != nil {
+		go func() {
+			select {
+			case <-mark.stopped:
+				cancelStart()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	readiness := command.PublicReadiness != nil || command.PrivateReadiness != nil
+	stopped := func() error {
+		select {
+		case <-mark.stopped:
+			return fmt.Errorf("stop of generation %d cancelled its start", command.Generation)
+		default:
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("generation %d is stopping; no generation starts: %w", command.Generation, ctx.Err())
+		}
+		return nil
+	}
+	if m.cfg.Placement == PrivatePlacement && command.PrivateReadiness == nil {
+		return refuse(fmt.Errorf("generation %d has no privateReadiness", command.Generation))
+	}
+	if readiness {
+		if wasStopped {
+			return refuse(fmt.Errorf("stop of generation %d cancelled its readiness", command.Generation))
+		}
+		if err := stopped(); err != nil {
+			return refuse(err)
+		}
+	}
 	env := mergeEnv(os.Environ(), command.Env)
 	// What this start reads of the pod works the issue's own workspace — the lock sweep, and the
 	// creation record the recreated notice reads — and the reviewer's LEGION_WORKSPACE is its own
@@ -1161,9 +1213,15 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	// The generation's own directory comes first, since everything else of the generation lives in
 	// it: the session database's connection file and the socket its proxy binds, which the resume
 	// lookup reaches the table through and which the child must find already bound.
-	dir, err := m.writeFiles(command)
+	dir, err := m.writeFiles(ctx, command)
 	if err != nil {
 		return refuse(err)
+	}
+	if readiness {
+		if err := stopped(); err != nil {
+			endSession(nil, dir)
+			return refuse(err)
+		}
 	}
 	proxy, clientURL, err := m.startSession(ctx, command, env, dir)
 	var keeper *claudeKeeper
@@ -1254,10 +1312,14 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	// once this start has answered, or, where it returns first, as it returns.
 	m.mu.Lock()
 	var refusal error
-	if ctx.Err() != nil {
-		refusal = errors.New("the launcher's container is stopping; no generation starts")
-	} else if command.GitHubCredential != nil {
+	if readiness {
+		refusal = stopped()
+	}
+	if refusal == nil && command.GitHubCredential != nil {
 		refusal = m.credentialEnded(command.Generation, *command.GitHubCredential, mark)
+	}
+	if refusal == nil && ctx.Err() != nil {
+		refusal = errors.New("the launcher's container is stopping; no generation starts")
 	}
 	if refusal != nil {
 		m.mu.Unlock()
@@ -1592,6 +1654,9 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 		}
 		return result
 	}
+	if m.child == nil || m.child.generation == command.Generation {
+		m.lastStop = max(m.lastStop, command.Generation)
+	}
 	active := m.child
 	m.mu.Unlock()
 	if active == nil {
@@ -1647,12 +1712,18 @@ func generationDir(private string, generation uint64) string {
 // left as it is, and the start is refused naming the entry. The directory is made owner-only and
 // each file is written as writeCredential writes one, so no credential is written anywhere but
 // that directory. An error names the file, never its bytes.
-func (m *manager) writeFiles(command shimwire.LauncherStart) (string, error) {
+func (m *manager) writeFiles(ctx context.Context, command shimwire.LauncherStart) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("generation %d is stopping before its files: %w", command.Generation, err)
+	}
 	entries, err := os.ReadDir(m.private)
 	if err != nil {
 		return "", fmt.Errorf("read the private directory: %v", err)
 	}
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		if err := rolefile.RemoveTree(filepath.Join(m.private, entry.Name())); err != nil {
 			return "", fmt.Errorf("clear %s from the private directory: %v", entry.Name(), err)
 		}
@@ -1662,6 +1733,10 @@ func (m *manager) writeFiles(command shimwire.LauncherStart) (string, error) {
 		return "", fmt.Errorf("make credential directory for generation %d: %v", command.Generation, err)
 	}
 	for name, content := range command.Files {
+		if err := ctx.Err(); err != nil {
+			_ = rolefile.RemoveTree(dir)
+			return "", err
+		}
 		if err := writeCredential(filepath.Join(dir, name), content); err != nil {
 			_ = rolefile.RemoveTree(dir)
 			return "", fmt.Errorf("write credential %s for generation %d: %v", name, command.Generation, err)

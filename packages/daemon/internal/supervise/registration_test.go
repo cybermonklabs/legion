@@ -54,7 +54,7 @@ func TestTheRegistrationDeadlineLogsTheClaimTheReasonAndTheAttempt(t *testing.T)
 
 	h.advance(deadline)
 
-	lines := h.logs.lines("supervise: the agent registered and never said it was ready; retired its process")
+	lines := h.logs.lines(`msg="supervise: retired the agent's process before it became ready"`, `log_message="supervise: the agent registered and never said it was ready; retired its process"`)
 	if len(lines) != 1 {
 		t.Fatalf("retire lines %q, want one", lines)
 	}

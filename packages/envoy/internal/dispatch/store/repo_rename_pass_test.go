@@ -263,7 +263,7 @@ func TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing(t *testing.T) {
 	run := readText(t, store, runColumns)
 	logs := capturePassLogs(t)
 
-	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs, nil)
 
 	if pass.Pairs != 1 || pass.Deleted != 0 || pass.Failures != 0 || pass.Left != noneLeft || pass.Err() != nil {
 		t.Fatalf("the pass = %+v (%v), want one pair, nothing deleted, no failure and nothing left", pass, pass.Err())
@@ -313,7 +313,7 @@ func TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing(t *testing.T) {
 	}
 
 	changes := readText(t, store, `select count(*)::text from delivery_changes`)
-	again := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	again := RewriteRenamedRepositories(ctx, store.Pool, pairs, nil)
 	if again != (RepoRenamePass{Pairs: 1, Left: noneLeft}) {
 		t.Errorf("a second pass = %+v, want one pair and nothing written, deleted, failed or left", again)
 	}
@@ -335,7 +335,7 @@ func TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing(t *testing.T) {
 func TestASecondRenamePassOnAWrittenDatabaseRunsNoLine(t *testing.T) {
 	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed)
-	if first := RewriteRenamedRepositories(ctx, store.Pool, pairs); first.Failures != 0 || first.Left != noneLeft {
+	if first := RewriteRenamedRepositories(ctx, store.Pool, pairs, nil); first.Failures != 0 || first.Left != noneLeft {
 		t.Fatalf("the first pass = %+v, want no failure and nothing left", first)
 	}
 	if _, err := store.Pool.Exec(ctx, `
@@ -361,7 +361,7 @@ func TestASecondRenamePassOnAWrittenDatabaseRunsNoLine(t *testing.T) {
 	}
 	logs := capturePassLogs(t)
 
-	again := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	again := RewriteRenamedRepositories(ctx, store.Pool, pairs, nil)
 
 	if again != (RepoRenamePass{Pairs: 1, Left: noneLeft}) || again.Err() != nil {
 		t.Fatalf("a second pass = %+v (%v), want one pair and nothing written, deleted, failed or left", again, again.Err())
@@ -449,7 +449,7 @@ func TestTheRenamePassKeepsTheNewNameRowOfEachCollision(t *testing.T) {
 	store, pairs := openRenamedRepositoriesStore(t, renameCollisionsSeed)
 	logs := capturePassLogs(t)
 
-	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs, nil)
 
 	if pass.Deleted != 14 || pass.Failures != 0 || pass.Left != noneLeft {
 		t.Fatalf("the pass = %+v, want 14 rows deleted, no failure and nothing left", pass)
@@ -571,7 +571,7 @@ func TestTheRenamePassOwesAWindowLinkReadUnderTheNewName(t *testing.T) {
 	}
 	logs := capturePassLogs(t)
 
-	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs, nil)
 
 	if pass != (RepoRenamePass{Pairs: 1, Rows: 3, Left: noneLeft}) {
 		t.Errorf("the pass = %+v, want one pair, the 3 link reads written, nothing deleted or failed and nothing left", pass)
@@ -596,7 +596,7 @@ func TestTheRenamePassOwesAWindowLinkReadUnderTheNewName(t *testing.T) {
 		t.Errorf("the pass logged deletions %v, want none: a link read under the old name is folded, not dropped", deleted)
 	}
 
-	if again := RewriteRenamedRepositories(ctx, store.Pool, pairs); again != (RepoRenamePass{Pairs: 1, Left: noneLeft}) {
+	if again := RewriteRenamedRepositories(ctx, store.Pool, pairs, nil); again != (RepoRenamePass{Pairs: 1, Left: noneLeft}) {
 		t.Errorf("a second pass = %+v, want one pair and nothing written, deleted, failed or left", again)
 	}
 	if got := readText(t, store, linkReads); got != want {
@@ -632,7 +632,7 @@ func TestTheRenamePassKeepsALinkReadWhoseTwinTheWindowEndsMeanwhile(t *testing.T
 	// The channel has one slot and the goroutine sends once, so len shows the pass's end until the
 	// test takes it.
 	passed := make(chan RepoRenamePass, 1)
-	running.Go(func() { passed <- RewriteRenamedRepositories(ctx, store.Pool, pairs) })
+	running.Go(func() { passed <- RewriteRenamedRepositories(ctx, store.Pool, pairs, nil) })
 	testwait.Until(t, "the pass to wait behind the window's answer, or to end", func() (string, bool) {
 		if len(passed) == 1 {
 			return "", true
@@ -682,7 +682,7 @@ func TestTheRenamePassKeepsPullRequestCloseAttemptsByEntry(t *testing.T) {
 	const movedRows = `select jsonb_agg(to_jsonb(c) - 'repo' order by id)::text from pull_request_closes c where comment_id in (12, 15, 16)`
 	before := readText(t, store, movedRows)
 
-	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs, nil)
 	if pass != (RepoRenamePass{Pairs: 1, Rows: 3, Deleted: 2, Left: noneLeft}) {
 		t.Fatalf("rename pass = %+v, want three writes, two collisions, and nothing left", pass)
 	}
@@ -711,7 +711,7 @@ func TestARenamePassLineThatFailsLeavesTheOthersWritten(t *testing.T) {
 	}
 	logs := capturePassLogs(t)
 
-	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs, nil)
 
 	if pass.Failures != 1 || pass.Left != (RepoRenamesLeft{Rows: 1, Counted: true}) || pass.Err() == nil {
 		t.Fatalf("the pass = %+v (%v), want one failure and the one branch commit left", pass, pass.Err())
@@ -736,7 +736,7 @@ func TestARenamePassLineThatFailsLeavesTheOthersWritten(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `drop trigger refuse_branch_commits on branch_commits`); err != nil {
 		t.Fatalf("let branch_commits take writes: %v", err)
 	}
-	again := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	again := RewriteRenamedRepositories(ctx, store.Pool, pairs, nil)
 	if again != (RepoRenamePass{Pairs: 1, Rows: 1, Left: noneLeft}) {
 		t.Fatalf("the pass after the trigger went = %+v, want the one branch commit written and nothing left", again)
 	}
@@ -762,7 +762,7 @@ func TestARenamePassOutOfTimeStillCountsWhatItLeft(t *testing.T) {
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	pass := RewriteRenamedRepositories(ended, store.Pool, pairs)
+	pass := RewriteRenamedRepositories(ended, store.Pool, pairs, nil)
 
 	want := RepoRenamePass{Pairs: 1, Failures: len(repoRenameLines), Left: RepoRenamesLeft{Rows: 4, Counted: true}}
 	if pass != want || pass.Err() == nil {
@@ -777,7 +777,7 @@ func TestARenamePassWhoseCountFailsSaysTheRowsLeftAreUnknown(t *testing.T) {
 	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed+`drop table ci_reconcile_passes;`)
 
-	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs, nil)
 
 	if pass.Failures != 2 || pass.Left != (RepoRenamesLeft{}) || pass.Err() == nil {
 		t.Fatalf("the pass = %+v (%v), want the line of the dropped table and the count failed, and the rows left unknown", pass, pass.Err())
@@ -802,7 +802,7 @@ func TestTheRenamePassWritesNothingOnceRepoProjectsIsDropped(t *testing.T) {
 		t.Fatalf("the pairs with repo_projects dropped = %+v, want none", pairs)
 	}
 
-	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs, nil)
 
 	if pass != (RepoRenamePass{Left: noneLeft}) || pass.Err() != nil {
 		t.Fatalf("the pass with no pairs = %+v (%v), want nothing done and no error", pass, pass.Err())

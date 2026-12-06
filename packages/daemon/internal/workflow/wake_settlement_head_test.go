@@ -173,7 +173,7 @@ func TestWakeOnSettlementOfAnEarlyHeadWakesNobody(t *testing.T) {
 			if len(lines) != 1 {
 				t.Fatalf("logged %d drop lines %q, want one", len(lines), lines)
 			}
-			if !strings.Contains(lines[0], "level=INFO") || !strings.Contains(lines[0], `msg="`+standsForNoHeadLine+`"`) {
+			if !strings.Contains(lines[0], "level=INFO") || !strings.Contains(lines[0], `msg="workflow: settlement dropped" log_message="`+standsForNoHeadLine+`"`) {
 				t.Fatalf("the drop line is %q, want %q at INFO", lines[0], standsForNoHeadLine)
 			}
 			for _, name := range []string{" number=42", " head=head1", " generation=1", " snapshot=head1-snapshot", " recorded_head=head0",

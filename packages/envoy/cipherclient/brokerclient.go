@@ -57,6 +57,11 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 	return internal.MachineIdentity(getenv)
 }
 
+// MachineIdentityWithHTTP forwards the explicit client to every identity exchange.
+func MachineIdentityWithHTTP(getenv func(string) string, client *http.Client) (Source, error) {
+	return internal.MachineIdentityWithHTTP(getenv, client)
+}
+
 // MachineKey forwards to internal/cipherclient.MachineKey: the key a machine trade proves, which
 // is a pod role's own agent-secrets key where IdentityVar is kubernetes and AGENT_SECRETS_KEY_DIR
 // names that role's directory, and a fresh key of this process's own everywhere else.

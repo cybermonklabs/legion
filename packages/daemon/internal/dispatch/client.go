@@ -236,7 +236,7 @@ func (c *HTTPClient) readIssue(ctx context.Context, key string, reads []issueRea
 			return path, err
 		}
 		path = next.path(escaped)
-		c.log.Warn(fallback, "issue", key, "refused", refusalName(refusal), "read", http.MethodGet+" "+path)
+		c.log.Warn("Dispatch does not serve an issue read; reading the issue's whole detail", "detail", fallback, "issue", key, "refused", refusalName(refusal), "read", http.MethodGet+" "+path)
 	}
 	return path, c.request(ctx, http.MethodGet, path, nil, into)
 }

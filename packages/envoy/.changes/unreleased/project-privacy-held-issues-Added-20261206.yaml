@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch serves `GET /api/v1/access/projects/{key}/held-issues` and its v2 successor, `GET /api/v2/access-answers/{key}/held-issues`, to verified service accounts listed in `DISPATCH_ACCESS_ACCOUNTS`. The answer contains only `project` and the sorted, unique `held_issues` keys of that project. Closing and private projects list every own issue. Public projects hold issues under closing or private ancestors across project boundaries, and incomplete cyclic or excessive-depth ancestry while another project is closing or private. Each request uses one current database snapshot. A failed read returns `503 DATABASE_UNAVAILABLE` without a list or partial success. Ordinary issue reads still mask a hidden parent as `null`.
+time: 2026-12-06T00:00:00Z
+custom:
+  Issue: project-privacy-held-issues

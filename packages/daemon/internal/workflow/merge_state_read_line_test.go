@@ -23,7 +23,7 @@ func mergeStateReads(logged *bytes.Buffer) []map[string]any {
 	var reads []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 		var entry map[string]any
-		if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == MergeStateReadLine {
+		if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == "workflow: transaction committed" && entry["log_message"] == MergeStateReadLine {
 			reads = append(reads, entry)
 		}
 	}

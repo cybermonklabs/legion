@@ -522,7 +522,7 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 		entry.Method, len(entry.Summary), firstLine(entry.Summary))
 
 	again := r.awaitLogFrom("the owed task's next turn", from, ladderDelays[0]+time.Minute, func(record loggedRecord) bool {
-		return record.Message == providerErroredMessage && record.Attrs["claim"] == string(token)
+		return (record.Message == "supervise: a provider error ended a turn" && record.Attrs["log_message"] == providerErroredMessage) && record.Attrs["claim"] == string(token)
 	})
 	if !again.at.After(ended.at) {
 		t.Fatalf("the owed task ran a turn at %s, before the compaction ended at %s", again.at, ended.at)
@@ -584,7 +584,7 @@ func (r *claimCompactionLive) controllerCompactsAndIsToldTwice() {
 		t.Fatalf("the controller's compaction answered %+v, want a session compacted", answer)
 	}
 	door := r.awaitLogFrom("the daemon's record of which door asked", from, time.Minute, func(record loggedRecord) bool {
-		return record.Message == "api: the controller compacted an agent's session" && record.Attrs["claim"] == string(token)
+		return (record.Message == "api: compacted an agent's session" && record.Attrs["log_message"] == "api: the controller compacted an agent's session") && record.Attrs["claim"] == string(token)
 	})
 	r.note("the daemon holds that the controller asked: %q (issue %v, role %v, compacted %v)",
 		door.Message, door.Attrs["issue"], door.Attrs["role"], door.Attrs["compacted"])
@@ -645,7 +645,7 @@ func (r *claimCompactionLive) architectIsSentNothing() {
 		t.Fatalf("the second compaction answered %+v, want it not compacted with Oh My Pi's own reason", second)
 	}
 	r.awaitLogFrom("the daemon's record that the controller asked", asked, time.Minute, func(record loggedRecord) bool {
-		return record.Message == "api: the controller compacted an agent's session" &&
+		return (record.Message == "api: compacted an agent's session" && record.Attrs["log_message"] == "api: the controller compacted an agent's session") &&
 			record.Attrs["claim"] == string(token) && record.Attrs["compacted"] == false
 	})
 	r.note("the controller's compaction of the same session answered 200 with compacted=false, reason %q", second.Reason)
@@ -727,7 +727,7 @@ func (r *claimCompactionLive) heldSummaryOutlastsTheTimeout() {
 	stand.answerSummary()
 
 	again := r.awaitLogFrom("the owed task's next turn", from, 2*time.Minute, func(record loggedRecord) bool {
-		return record.Message == providerErroredMessage && record.Attrs["claim"] == string(token) && record.at.After(started)
+		return (record.Message == "supervise: a provider error ended a turn" && record.Attrs["log_message"] == providerErroredMessage) && record.Attrs["claim"] == string(token) && record.at.After(started)
 	})
 	// Once, and by the daemon's own count of the turns it ran: the ladder's own first rung came
 	// due while the compaction held the claim, and a claim being compacted is handed nothing.
@@ -902,7 +902,7 @@ func (r *claimCompactionLive) freshSessionsStartEachWorker() {
 		t.Fatalf("the controller's fresh session of %s = %d %s, want 200", architect, status, body)
 	}
 	r.awaitLogFrom("the daemon's record of which door asked", from, time.Minute, func(record loggedRecord) bool {
-		return record.Message == "api: the controller started an agent in a fresh session" && record.Attrs["claim"] == string(architect)
+		return (record.Message == "api: started an agent in a fresh session" && record.Attrs["log_message"] == "api: the controller started an agent in a fresh session") && record.Attrs["claim"] == string(architect)
 	})
 	r.note("the daemon holds that the controller asked for %s's fresh session", architect)
 	started := r.awaitFreshPane(architect, was.Session)
@@ -1039,7 +1039,7 @@ func (r *claimCompactionLive) architectComesBackThroughTheControllersDoor() {
 	r.note("the controller's `fresh_session` of %s, asked of a claim stored %s over its dead process, answered %d %s",
 		token, dead.State, status, strings.TrimSpace(string(body)))
 	r.awaitLogFrom("the daemon's record of which door asked", from, time.Minute, func(record loggedRecord) bool {
-		return record.Message == "api: the controller started an agent in a fresh session" && record.Attrs["claim"] == string(token)
+		return (record.Message == "api: started an agent in a fresh session" && record.Attrs["log_message"] == "api: the controller started an agent in a fresh session") && record.Attrs["claim"] == string(token)
 	})
 	started := r.awaitFreshPane(token, dead.Session)
 	told := r.waitArchitectNotices(r.root, "catch-up", caughtUp+1)
@@ -1195,14 +1195,14 @@ func (r *claimCompactionLive) erroredTurn(token claim.Token, run int) (string, *
 // the provider refused, which is what "the task was sent once" is a statement about.
 func (r *claimCompactionLive) erroredTurns(token claim.Token) []loggedRecord {
 	return r.logs(func(record loggedRecord) bool {
-		return record.Message == providerErroredMessage && record.Attrs["claim"] == string(token)
+		return (record.Message == "supervise: a provider error ended a turn" && record.Attrs["log_message"] == providerErroredMessage) && record.Attrs["claim"] == string(token)
 	})
 }
 
 func (r *claimCompactionLive) awaitErroredTurnFrom(token claim.Token, run, from int, within time.Duration) *loggedRecord {
 	r.t.Helper()
 	errored := r.awaitLogFrom("a turn of "+string(token)+" to end in a provider error", from, within, func(record loggedRecord) bool {
-		return record.Message == providerErroredMessage && record.Attrs["claim"] == string(token)
+		return (record.Message == "supervise: a provider error ended a turn" && record.Attrs["log_message"] == providerErroredMessage) && record.Attrs["claim"] == string(token)
 	})
 	if errored.Attrs["httpStatus"] != float64(529) {
 		r.t.Fatalf("%s's turn ended with httpStatus %v, want the 529 its stand-in answers", token, errored.Attrs["httpStatus"])

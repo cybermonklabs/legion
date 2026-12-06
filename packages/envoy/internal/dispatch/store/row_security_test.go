@@ -358,6 +358,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_viewer_person":     invoker,
 	"dispatch_viewer_session":    invoker,
 	"dispatch_viewer_private":    invoker,
+	"dispatch_viewer_admitted":   invoker,
 	"dispatch_viewer_credential": invoker,
 	"dispatch_request_role":      invoker,
 	"dispatch_viewer":            invoker,
@@ -544,9 +545,12 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// trigger functions at the commit of each write that fires them, a request's among them, and
 	// each calls issue_resolved_recompute, whose walk and climb along issues.parent_key read issues,
 	// and whose owners read issue_components, under the writer's row security as its invoker.
-	"issue_resolved_recompute":        definer("the deferred constraint triggers on issues (issues_issue_resolved_insert, issues_issue_resolved_update) and on issue_components (issue_components_issue_resolved, issue_components_issue_resolved_moved) reach it at the commit of each write, a request's among them, and as its invoker its walk down the subtree and its climb along issues.parent_key read issues, and its owners issue_components, under row security, so for a writer who does not see a parent in another project it stored a child's row without the priority and source that parent gives; it reads every issue and attachment as the owner (20261205103150), writes only issue_resolved and returns nothing"),
-	"issues_issue_resolved":           definer("the deferred constraint triggers on issues (issues_issue_resolved_insert, issues_issue_resolved_update), at the commit: it calls issue_resolved_recompute for the inserted or updated issue row's own key, a row the writer was allowed to write, and reads no table itself, so the recompute it calls runs as the owner whatever the writer sees; it returns nothing"),
-	"issue_components_issue_resolved": definer("the deferred constraint triggers on issue_components (issue_components_issue_resolved, issue_components_issue_resolved_moved), at the commit: it calls issue_resolved_recompute for the inserted, deleted or moved attachment row's own issue keys, a row the writer was allowed to write, and reads no table itself, so the recompute it calls runs as the owner whatever the writer sees; it returns nothing"),
+	"issue_resolved_recompute":                   definer("the deferred constraint triggers on issues (issues_issue_resolved_insert, issues_issue_resolved_update) and on issue_components (issue_components_issue_resolved, issue_components_issue_resolved_moved) reach it at the commit of each write, a request's among them, and as its invoker its walk down the subtree and its climb along issues.parent_key read issues, and its owners issue_components, under row security, so for a writer who does not see a parent in another project it stored a child's row without the priority and source that parent gives; it reads every issue and attachment as the owner (20261205103150), writes only issue_resolved and returns nothing"),
+	"issues_issue_resolved":                      definer("the deferred constraint triggers on issues (issues_issue_resolved_insert, issues_issue_resolved_update), at the commit: it calls issue_resolved_recompute for the inserted or updated issue row's own key, a row the writer was allowed to write, and reads no table itself, so the recompute it calls runs as the owner whatever the writer sees; it returns nothing"),
+	"issue_components_issue_resolved":            definer("the deferred constraint triggers on issue_components (issue_components_issue_resolved, issue_components_issue_resolved_moved), at the commit: it calls issue_resolved_recompute for the inserted, deleted or moved attachment row's own issue keys, a row the writer was allowed to write, and reads no table itself, so the recompute it calls runs as the owner whatever the writer sees; it returns nothing"),
+	"project_repository_members_apply":           definer("the deferred membership triggers recompute the default and own issue repositories of the changed project as the owner, so a hidden source cannot remove a fence; it changes only member rows, admits nothing and returns nothing; PUBLIC has no EXECUTE"),
+	"project_repository_members_issue_changed":   definer("the deferred issue trigger calls the member projection for the old and new source row values; it admits nothing and returns nothing"),
+	"project_repository_members_project_changed": definer("the deferred project trigger recomputes the default and own issue repository memberships of its project from every source row; it admits nothing and returns nothing"),
 }
 
 // heldFunction is one function of schema public as the catalog holds it.

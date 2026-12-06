@@ -178,8 +178,8 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		},
 		{
 			"launcher_hello",
-			`{"type":"launcher_hello","token":"launcher-token","sandbox":"legion-legion-legion-208","role":"tester","podUid":"pod-1","launcherId":"launcher-1"}`,
-			LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "launcher-1"},
+			`{"type":"launcher_hello","token":"launcher-token","sandbox":"legion-legion-legion-208","role":"tester","podUid":"pod-1","launcherId":"launcher-1","discardsCancelledReadiness":true,"holdsPrivateWorkForTheFence":true}`,
+			LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "launcher-1", DiscardsCancelledReadiness: true, HoldsPrivateWorkForTheFence: true},
 		},
 		{
 			// A launcher whose environment pins the shared public leak check and has installed it.
@@ -232,8 +232,13 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		},
 		{
 			"launcher_start",
-			`{"type":"launcher_start","id":"start-1","generation":7,"argv":["omp","--mode","rpc"],"env":["A=B"],"files":{"LEGION_BOOT_TOKEN":"boot-7"},"resumeFile":"/sessions/test.jsonl"}`,
-			LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}, Env: []string{"A=B"}, Files: map[string]string{"LEGION_BOOT_TOKEN": "boot-7"}, ResumeFile: "/sessions/test.jsonl"},
+			`{"type":"launcher_start","id":"start-1","generation":7,"argv":["omp","--mode","rpc"],"env":["A=B"],"files":{"LEGION_BOOT_TOKEN":"boot-7"},"resumeFile":"/sessions/test.jsonl","publicReadiness":"2026-12-01T00:00:00Z"}`,
+			LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}, Env: []string{"A=B"}, Files: map[string]string{"LEGION_BOOT_TOKEN": "boot-7"}, ResumeFile: "/sessions/test.jsonl", PublicReadiness: new(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))},
+		},
+		{
+			"launcher_start with private readiness",
+			`{"type":"launcher_start","id":"start-private","generation":7,"argv":["omp"],"env":[],"privateReadiness":{"state":"closing","closing_since":"2026-12-01T00:00:00Z"}}`,
+			LauncherStart{ID: "start-private", Generation: 7, Argv: []string{"omp"}, Env: []string{}, PrivateReadiness: &PrivateReadiness{State: "closing", ClosingSince: new(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))}},
 		},
 		{
 			// An Oh My Pi launch wrapped in the deployment's setup: the agent's executable is not

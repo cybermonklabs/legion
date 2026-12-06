@@ -20,14 +20,14 @@ import (
 
 // laterRig is the refresher's backfill (backfillLater) of one record that carries no repository,
 // which Dispatch resolves to acme/widgets and GitHub spells Acme/Widgets, over a faulted pool: what
-// it publishes to GitHub intake and how often it asks for a read of the live records.
+// it gives to GitHub intake and how often it asks for a read of the live records.
 type laterRig struct {
 	w       *workflowRuntime
 	direct  *store.Pool
 	fault   *testdb.CommitFault
 	logs    *syncBuffer
 	mu      sync.Mutex
-	publish int
+	updates int
 }
 
 const backfillRetryLine = "workflow backfill: the records without their repository columns were not read, listed or written"
@@ -47,14 +47,14 @@ func newLaterRig(t *testing.T) *laterRig {
 		dispatch:        &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-REVIEW", ResolvedRepo: "acme/widgets"}}},
 		dispatchProject: "LEGION", stateDir: t.TempDir(), repositories: newRepositories("LEGION", ghrepo.Renames{}),
 		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now),
-		heardWake:       make(chan struct{}, 1), liveWake: make(chan struct{}, 16), log: log,
-		setRepositories: func(_ context.Context, repos []ghrepo.Repository) error {
+		liveWake:        make(chan struct{}, 16), log: log,
+		setRepositories: func(repos []ghrepo.Repository) error {
 			if !slices.Equal(repositoryNames(repos), []string{"Acme/Widgets"}) {
 				t.Errorf("GitHub intake told to hear %v, want Acme/Widgets alone", repositoryNames(repos))
 			}
 			r.mu.Lock()
 			defer r.mu.Unlock()
-			r.publish++
+			r.updates++
 			return nil
 		}}
 	return r
@@ -75,7 +75,7 @@ func (r *laterRig) run() error {
 func (r *laterRig) work() map[string]int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return map[string]int{"GitHub intake publications of Acme/Widgets": r.publish, "live record reads asked": len(r.w.liveWake)}
+	return map[string]int{"GitHub decoder updates for Acme/Widgets": r.updates, "live record reads asked": len(r.w.liveWake)}
 }
 
 // backfillLaterOwner is the refresher's backfill, whose hear of the GitHub spelling the record now
@@ -97,9 +97,9 @@ func backfillLaterOwner(t *testing.T) *ownerRig {
 	}
 }
 
-// A refresher's backfill whose write's outcome the store cannot say publishes nothing and asks for
-// no read yet, and stays pending. Once the store says the write committed, the record's repository
-// is heard and the read asked for, once; the next run finds no record left and adds nothing.
+// A refresher backfill with an unknown commit outcome leaves the decoder unchanged, asks for
+// no read of the live records and stays pending. Once the store confirms the commit, the
+// backfill updates the decoder and asks for a read once. The next run finds no record left.
 func backfillLaterUnknown(t *testing.T) {
 	r := newLaterRig(t)
 	fired := r.fault.Cut("update issues set repo =", testdb.CutAfterCommitRefusing)
@@ -116,9 +116,9 @@ func backfillLaterUnknown(t *testing.T) {
 	wantLater(t, r, 0, "before the store answers:")
 	r.fault.Refuse(false)
 	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
-		"the backfill's publication and read once the store says the write committed", func() bool {
+		"the decoder update and live-record read once the store says the backfill committed", func() bool {
 			work := r.work()
-			return work["GitHub intake publications of Acme/Widgets"] == 1 && work["live record reads asked"] == 1
+			return work["GitHub decoder updates for Acme/Widgets"] == 1 && work["live record reads asked"] == 1
 		})
 	if err := r.run(); err != nil {
 		t.Fatalf("the backfill's next run = %v, want nil", err)

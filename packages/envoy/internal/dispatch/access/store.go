@@ -600,9 +600,19 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *even
 	}
 	if err := updateProject(ctx, tx, key, `
 		update projects set visibility = $2, closing_since = null, closing_seen_at = null,
-			private_since = case when $2 = 'private' then coalesce(private_since, statement_timestamp()) end
+			private_since = case when $2 = 'private' then coalesce(private_since, statement_timestamp()) end,
+			public_since = case
+				when $2 = 'public' and (closing_since is not null or visibility = 'private') then statement_timestamp()
+				when $2 = 'private' then null
+				else public_since
+			end
 		where key = $1`, visibility); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
+	}
+	if visibility == model.ProjectPublic {
+		if err := EndRepositoryAdmissions(ctx, tx, key); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
 	}
 	access, event, err := appendProjectChange(ctx, tx, ev, key, model.AccessVisibilityChanged, "", by)
 	if err != nil {

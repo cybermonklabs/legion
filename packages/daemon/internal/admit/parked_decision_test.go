@@ -107,11 +107,11 @@ func TestAPersonsAnswerOnAParkedTreeGoesToTheController(t *testing.T) {
 	if got := parkedDecisionNotices(t, pool); !reflect.DeepEqual(got, want) {
 		t.Fatalf("parked-decision notices = %#v, want %#v", got, want)
 	}
-	if n := strings.Count(logged.String(), `msg="workflow: a session's reply on a parked tree is not relayed"`); n != 2 || !strings.Contains(logged.String(), "actor=session:scrum") ||
+	if n := strings.Count(logged.String(), `msg="workflow: transaction committed" log_message="workflow: a session's reply on a parked tree is not relayed"`); n != 2 || !strings.Contains(logged.String(), "actor=session:scrum") ||
 		!strings.Contains(logged.String(), "ask=ask-1") || !strings.Contains(logged.String(), "ask=ask-3") {
 		t.Fatalf("log %q; want both session replies logged, naming session:scrum, ask-1 and ask-3", logged.String())
 	}
-	if n := strings.Count(logged.String(), `msg="workflow: a person's decision on a parked tree goes to the controller"`); n != 1 ||
+	if n := strings.Count(logged.String(), `msg="workflow: transaction committed" log_message="workflow: a person's decision on a parked tree goes to the controller"`); n != 1 ||
 		!strings.Contains(logged.String(), "decision=ask-answered ref=dispatch://LEGION-ROOT/ask/ask-1 actor=user:alice") {
 		t.Fatalf("log %q; want the relay logged once with its decision, ref and actor", logged.String())
 	}
@@ -252,7 +252,7 @@ func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 		t.Fatalf("parked-decision notices = %#v, want none for a tree that already runs again", got)
 	}
 	if strings.Contains(logged.String(), "parked tree") || strings.Count(logged.String(),
-		`msg="workflow: a person's decision on a tree waiting for its slot is kept for its architect's start"`) != 1 {
+		`msg="workflow: transaction committed" log_message="workflow: a person's decision on a tree waiting for its slot is kept for its architect's start"`) != 1 {
 		t.Fatalf("log %q; want the person's reply logged as kept once and no parked-tree line", logged.String())
 	}
 	apply(t, pool, admission, "busy-parked", intake.DispatchIssue{Key: "LEGION-751", ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated",

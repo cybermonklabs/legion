@@ -303,13 +303,13 @@ func SubjectSignInsTx(ctx context.Context, tx pgx.Tx, person string, account Iss
 // A token a read trade of the sign-in narrowed to reading is bound to its holder's key, not to the
 // box key, and names the launcher credential on the box key instead: it is live only while that
 // credential is, so it ends when the caller revokes the credential, and nothing here writes it.
-// The count takes in each such token that is live now, read through oauthstore.NarrowedLive, the
-// rule introspection ends it by, so it is every token the revoke ends: the access tokens ended
-// here, and the read tokens that end with the credential. One traded from one of those access
-// tokens (oauthstore.ExchangeSession.SubjectSignature) reads as live only until that token ends,
-// and it ends with the revoke all the same. NarrowedLive still reads that access token as live,
-// because every part of the WITH statement that ends the access tokens reads the same snapshot,
-// the one from before its update.
+// The count takes in each such token that is live now, read through oauthstore.NarrowedLive at
+// now(), the rule introspection ends it by, so it is every token the revoke ends: the access
+// tokens ended here, and the read tokens that end with the credential. One traded from one of
+// those access tokens (oauthstore.ExchangeSession.SubjectSignature) reads as live only until that
+// token ends, and it ends with the revoke all the same. NarrowedLive still reads that access
+// token as live, because every part of the WITH statement that ends the access tokens reads the
+// same snapshot, the one from before its update.
 func RevokePersonSignInTx(ctx context.Context, tx pgx.Tx, id, person string) (string, int, error) {
 	var found int
 	var thumbprint *string
@@ -336,7 +336,7 @@ func RevokePersonSignInTx(ctx context.Context, tx pgx.Tx, id, person string) (st
 	if err := tx.QueryRow(ctx, `with tokens as (`+endSignInTokensSQL+` returning 1)
 		select (select count(*) from tokens) + (select count(*) from oauth_narrowed_access_tokens n
 			join launcher_credentials credential on credential.id = n.credential_id
-			where credential.key_thumbprint = $2 and `+oauthstore.NarrowedLive+`)`, person, *thumbprint).Scan(&ended); err != nil {
+			where credential.key_thumbprint = $2 and `+oauthstore.NarrowedLive("now()")+`)`, person, *thumbprint).Scan(&ended); err != nil {
 		return "", 0, err
 	}
 	return *thumbprint, ended, nil

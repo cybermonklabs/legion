@@ -237,7 +237,8 @@ func (r *pauseRig) lines(msg string) []map[string]any {
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
 			r.t.Fatalf("decode the log line %q: %v", line, err)
 		}
-		if entry["msg"] == msg {
+		message, _ := entry["msg"].(string)
+		if daemonLogMessageIs(message, entry, msg) {
 			lines = append(lines, entry)
 		}
 	}

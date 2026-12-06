@@ -514,7 +514,7 @@ func TestAConflictIsActedOnOnlyAfterASecondRead(t *testing.T) {
 		var released []map[string]any
 		for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 			var entry map[string]any
-			if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == "workflow: a second read did not confirm the conflict" {
+			if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == "workflow: transaction committed" && entry["log_message"] == "workflow: a second read did not confirm the conflict" {
 				released = append(released, entry)
 			}
 		}

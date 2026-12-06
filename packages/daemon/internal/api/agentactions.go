@@ -342,7 +342,7 @@ func (s *server) answerAgentAction(w http.ResponseWriter, r *http.Request, targe
 	if view.State == supervise.StateSuspended {
 		answer.SuspendedBy = string(view.SuspendedBy)
 	}
-	s.log.Info("api: "+callerName(target.by)+" "+did+" an agent", "claim", target.token, "issue", target.issue, "role", target.role,
+	s.log.Info("api: an agent action ended", "log_message", "api: "+callerName(target.by)+" "+did+" an agent", "claim", target.token, "issue", target.issue, "role", target.role,
 		"state", answer.State, "suspendedBy", answer.SuspendedBy, "suspensionHeldBy", answer.SuspensionHeldBy, "status", status,
 		"phaseNotRestarted", notRestarted)
 	s.writeAnswer(w, r, AnswerAgentAction, status, answer)

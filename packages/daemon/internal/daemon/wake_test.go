@@ -254,7 +254,7 @@ func TestADueBackstopWakesItsPodsLifecycleLaneOnce(t *testing.T) {
 				if got := wakes(); got != n {
 					t.Errorf("%s: wakes of %s's lifecycle lane = %d, want %d: the start row's own wake", when, pauseIssue, got, n)
 				}
-				for _, line := range []string{`msg="wake: a released pod is coming back"`, `msg="wake: a pod went away under an open resume`} {
+				for _, line := range []string{`msg="workflow: transaction committed" log_message="wake: a released pod is coming back"`, `msg="workflow: transaction committed with a warning" log_message="wake: a pod went away under an open resume`} {
 					if got := count(logs, line); got != n {
 						t.Errorf("%s: lines %s = %d, want %d", when, line, got, n)
 					}

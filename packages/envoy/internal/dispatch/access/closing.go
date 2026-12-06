@@ -52,7 +52,7 @@ func ReadClosing(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAcces
 // developerBoxSettle (api/project_closing.go), the least time a project's closing must last,
 // counts from after the key's write and every listener has the key, or has failed closed, before
 // the switch can complete.
-func StartClosing(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, key string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+func StartClosing(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, key string, by model.Actor, repositoryIDs map[string]int64) (model.ProjectAccess, model.Event, error) {
 	if err := lockProject(ctx, tx, key); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
@@ -85,7 +85,10 @@ func StartClosing(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *event
 	if err := bucket.rewrite(ctx, tx, bucketChange{closing: key}); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	if err := updateProject(ctx, tx, key, `update projects set closing_since = statement_timestamp(), closing_seen_at = null where key = $1`); err != nil {
+	if err := updateProject(ctx, tx, key, `update projects set closing_since = statement_timestamp(), closing_seen_at = null, public_since = null where key = $1`); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	if err := AdmitClosingMembers(ctx, tx, key, repositoryIDs); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	return appendProjectChange(ctx, tx, ev, key, model.AccessVisibilityChanged, "", by)

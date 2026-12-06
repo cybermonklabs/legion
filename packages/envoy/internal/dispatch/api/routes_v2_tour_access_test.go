@@ -45,6 +45,9 @@ func accessTourSteps() []tourStep {
 	service := func(_ *testing.T, tour *routeTour) tourRequest {
 		return tourRequest{As: tourBearer(tour.accessToken), Query: url.Values{"person": {"alice"}}}
 	}
+	serviceProject := func(t *testing.T, tour *routeTour) tourRequest {
+		return tourRequest{As: tourBearer(tour.accessToken), Path: map[string]string{"key": tour.project(t)}}
+	}
 	return []tourStep{
 		{Method: http.MethodGet, Pattern: "/access-groups", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} }},
@@ -63,6 +66,17 @@ func accessTourSteps() []tourStep {
 				request.Path = map[string]string{"key": tour.project(t)}
 				return request
 			}},
+		// The repositories successors take no person: an access account reads each project's set.
+		{Method: http.MethodGet, Pattern: "/access-answers/{key}/repositories", Status: http.StatusOK, Missing: []tourMissing{projectMissing},
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{As: tourBearer(tour.accessToken), Path: map[string]string{"key": tour.project(t)}}
+			}},
+		{Method: http.MethodGet, Pattern: "/access-answers/{key}/admitted-repositories", Status: http.StatusOK, Missing: []tourMissing{projectMissing},
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{As: tourBearer(tour.accessToken), Path: map[string]string{"key": tour.project(t)}}
+			}},
+		{Method: http.MethodGet, Pattern: "/access-answers/{key}/repositories", Status: http.StatusOK, Missing: []tourMissing{projectMissing}, Setup: serviceProject},
+		{Method: http.MethodGet, Pattern: "/access-answers/{key}/held-issues", Status: http.StatusOK, Missing: []tourMissing{projectMissing}, Setup: serviceProject},
 		{Method: http.MethodGet, Pattern: "/members", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} }},
 		{Method: http.MethodPut, Pattern: "/members/{email}", Status: http.StatusOK,

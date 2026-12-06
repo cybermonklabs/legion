@@ -59,23 +59,16 @@ func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permiss
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	body, status, header, err := c.Read(ctx, reader, repoPath(owner, repo))
+	intended, err := c.readRepositoryIdentity(ctx, reader, owner, repo)
 	if err != nil {
 		return "", time.Time{}, err
-	}
-	if err := checkResponseAt(status, header, body, c.limitNow()); err != nil {
-		return "", time.Time{}, fmt.Errorf("read repository for scoped mint: %w", err)
-	}
-	var intended scopedRepository
-	if err := json.Unmarshal(body, &intended); err != nil || intended.ID <= 0 || !strings.EqualFold(intended.FullName, owner+"/"+repo) {
-		return "", time.Time{}, errors.New("GitHub did not confirm the configured repository's identity")
 	}
 	payload, err := json.Marshal(map[string]any{"repository_ids": [1]int64{intended.ID}, "permissions": map[string]string{permission: access}})
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	target := c.base + "/app/installations/" + strconv.FormatInt(id, 10) + "/access_tokens"
-	body, status, header, err = c.request(ctx, AppScope, http.MethodPost, target, "Bearer "+jwt, mediaTypeJSON, "", bytes.NewReader(payload), responseLimit)
+	body, status, header, err := c.request(ctx, AppScope, http.MethodPost, target, "Bearer "+jwt, mediaTypeJSON, "", bytes.NewReader(payload), responseLimit)
 	if err != nil {
 		return "", time.Time{}, err
 	}

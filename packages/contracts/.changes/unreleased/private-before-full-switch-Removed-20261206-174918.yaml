@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+    Dispatch's API no longer describes `private_before_full_switch` in a project's access answer.
+time: 2026-12-06T17:49:18Z
+custom:
+    Issue: INFRA-8102

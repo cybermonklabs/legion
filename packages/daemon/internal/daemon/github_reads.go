@@ -26,10 +26,10 @@ func (w *workflowRuntime) logReadFailure(err error, limited, failed string, attr
 		attributes = append(attributes, "status", answer.Status)
 	}
 	if answer != nil && answer.RateLimited {
-		w.log.Error(limited, attributes...)
+		w.log.Error("workflow: GitHub read rate-limited", append(attributes, "log_message", limited)...)
 		return true
 	}
-	w.log.Error(failed, attributes...)
+	w.log.Error("workflow: GitHub read failed", append(attributes, "log_message", failed)...)
 	return false
 }
 

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Dispatch HTTP API",
-    "description": "Generated from the /api/v2 rows of Dispatch's route declarations (one file per route in internal/dispatch/api) and the query, body and answer types each row declares, by `envoy-dispatch openapi`. Edit those, never this document: it is committed so a client's types can be rendered from it, and `envoy-dispatch openapi --check` refuses a tree where it is stale. Each operation of a /api/v2 row lists the refusal codes it can answer with their statuses (x-refusal-codes): its row's own and those of the layers the server runs it behind, but the router's origin, host and forwarded-address guards in front of every route (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID), the test hooks (SLOW_WRITE_CUT_OFF) and a server built with no store (DATABASE_UNAVAILABLE). The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their /api/v1 shape, so their operations list no x-refusal-codes, a query key they do not declare is not refused, and their PUT and DELETE take no Idempotency-Key. components.x-refusal-codes lists every code /api/v2 can answer, once; every object a Go struct answers declares each member it can hold and, unless its type writes its own JSON (such as AskApproval), no other.",
+    "description": "Generated from the /api/v2 rows of Dispatch's route declarations (one file per route in internal/dispatch/api) and the query, body and answer types each row declares, by `envoy-dispatch openapi`. Edit those, never this document: it is committed so a client's types can be rendered from it, and `envoy-dispatch openapi --check` refuses a tree where it is stale. Each operation of a /api/v2 row lists the refusal codes it can answer with their statuses (x-refusal-codes): its row's own and those of the layers the server runs it behind, but the router's origin, host, forwarded-address and privacy-reader guards (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID, PRIVACY_READER_ROUTE), the test hooks (SLOW_WRITE_CUT_OFF) and a server built with no store (DATABASE_UNAVAILABLE). The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their /api/v1 shape, so their operations list no x-refusal-codes, a query key they do not declare is not refused, and their PUT and DELETE take no Idempotency-Key. components.x-refusal-codes lists every code /api/v2 can answer, once; every object a Go struct answers declares each member it can hold and, unless its type writes its own JSON (such as AskApproval), no other.",
     "version": "2"
   },
   "paths": {
@@ -933,6 +933,285 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AccessAnswer"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "bearer",
+        "x-refusal-codes": {
+          "ACCESS_ACCOUNT_REQUIRED": 403,
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "DATABASE_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_NOT_FOUND": 404,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
+    "/api/v2/access-answers/{key}/admitted-repositories": {
+      "get": {
+        "description": "Read exactly {project, repositories}, sorted byte-wise and unique, as a verified service account listed in DISPATCH_ACCESS_ACCOUNTS. Closing and private projects list admitted repositories alone, never open joins. Public projects use the repositories answer's rule. An incomplete ancestry walk or failed database read is 503 DATABASE_UNAVAILABLE with no list. The additional v1 watch permissions do not grant this successor.",
+        "operationId": "getApiV2AccessAnswersByKeyAdmittedRepositories",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdmittedRepositoriesAnswer"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "bearer",
+        "x-refusal-codes": {
+          "ACCESS_ACCOUNT_REQUIRED": 403,
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "DATABASE_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_NOT_FOUND": 404,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
+    "/api/v2/access-answers/{key}/held-issues": {
+      "get": {
+        "description": "Read only the asked project's own held issue keys as a verified service account listed in DISPATCH_ACCESS_ACCOUNTS. Closing or private projects list every key. Public projects list issues with a closing or private ancestor across any project, plus cyclic or excessive-depth chains while another project is closing or private. Keys are sorted byte-wise and unique, with [] for none. One current database snapshot decides the answer. A failed read returns 503 DATABASE_UNAVAILABLE without held_issues or a partial answer.",
+        "operationId": "getApiV2AccessAnswersByKeyHeldIssues",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectHeldIssuesAnswer"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "bearer",
+        "x-refusal-codes": {
+          "ACCESS_ACCOUNT_REQUIRED": 403,
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "DATABASE_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_NOT_FOUND": 404,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
+    "/api/v2/access-answers/{key}/repositories": {
+      "get": {
+        "description": "Read the complete canonical repository set as a verified service account listed in DISPATCH_ACCESS_ACCOUNTS. Closing and private answers include each durable fenced name/id pair. Public answers resolve every issue by the existing repository rule. Names are sorted byte-wise and unique; an unresolved chain fails the whole answer.",
+        "operationId": "getApiV2AccessAnswersByKeyRepositories",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectRepositoriesAnswer"
                 }
               }
             }
@@ -10210,7 +10489,7 @@
         ]
       },
       "post": {
-        "description": "Create an issue, a bearer naming its session in actor: a native issue in project, or one imported from a GitHub owner/repo#n named in external into project. Every create names its project, an import included: external with no project, or an empty one, is 400 INVALID_ISSUE, and an external ref already linked to an issue of another project is 400 EXTERNAL_PROJECT_MISMATCH. A credential that names one project creates in another project as a credential that names none may, but a project that does not exist and a private project the credential does not name are alike 404 NOT_FOUND, with nothing created. assignee defaults to the creating person, the personal token's owner, the parent's assignee when the parent is of the issue's own project, or the project's default assignee. due_date sets an optional calendar day (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null; a day in the past is taken; any other value is 400 DUE_DATE_INPUT). A title over 1000 characters is 400 CAP_EXCEEDED. An unforced create, not an import, that is a near copy of an issue of the same project that is not done and is not its ancestor is 409 POSSIBLE_DUPLICATE with the candidates; a near-copy read that does not answer in time lets the create in. Answers 201 the issue with advice beside it, and 200 the issue an external ref already imported. After the write commits, a related-item check searches the project by meaning and by its rarest words and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome found, none or not_made with the reason in missing), how it searched, the three items most like the new issue with each ask item's answer state, words to search with by hand (search_query), and under force the near copies forced past (title_matches). A blocked_by that would make the new issue wait on itself through its parent is 409 ISSUE_CYCLE. When Legion runs the new issue, because it or an issue of its own project above it carries the label legion, and once a role-holder publication has marked the project, a create under a parent by a session that is no person and no architect of the parent or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT, and so, while the project's proven_sessions is on, is one by such an architect on a credential that does not prove its session. A create under a parent of another project is judged as a root of the new issue's own project, which this check does not judge. A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential. A create that names priority 0 without either authority is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, and writes nothing. A person at a browser holds p0, a personal token holds it only where its maker gave it, a Dispatch sign-in's token only where its person ticked it, and a create that names a priority of 1 to 3 needs no scope; a priority that an issue above the new issue has is none of its own. A new issue with no priority of its own takes its parent's resolved_priority: the parent's own priority if set, or the nearest priority above it in any project otherwise. A new issue with no priority under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller registered for the new issue's project uses its own broker credential. The controller's credential must prove the registered session. The parent's architect must be the session in the parent's own architect row of issue_role_holders (PUT /api/v2/issues/{key}/role-holder-set), in whatever project the parent is. If that project requires proven sessions, the architect's credential must prove that session. An architect further above, a holder of another role of the parent and the parent's claim holder do not qualify as the parent's architect. Without the p0 scope or either exception, Dispatch returns 403 OAUTH_SCOPE_REQUIRED with a WWW-Authenticate challenge for p0 before the near-copy check and writes nothing. A parent that does not exist, or one of a private project that the credential does not name, gets the normal parent refusal. A create with no priority needs no p0 scope if it has no parent or its parent does not resolve to P0. A create from a ref that Dispatch already imported answers that issue and sets no priority.",
+        "description": "Create an issue, a bearer naming its session in actor: a native issue in project, or one imported from a GitHub owner/repo#n named in external into project. Every create names its project, an import included: external with no project, or an empty one, is 400 INVALID_ISSUE, and an external ref already linked to an issue of another project is 400 EXTERNAL_PROJECT_MISMATCH. A credential that names one project creates in another project as a credential that names none may, but a project that does not exist and a private project the credential does not name are alike 404 NOT_FOUND, with nothing created. assignee defaults to the creating person, the personal token's owner, the parent's assignee when the parent is of the issue's own project, or the project's default assignee. due_date sets an optional calendar day (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null; a day in the past is taken; any other value is 400 DUE_DATE_INPUT). A title over 1000 characters is 400 CAP_EXCEEDED. An unforced create, not an import, that is a near copy of an issue of the same project that is not done and is not its ancestor is 409 POSSIBLE_DUPLICATE with the candidates; a near-copy read that does not answer in time lets the create in. Answers 201 the issue with advice beside it, and 200 the issue an external ref already imported. After the write commits, a related-item check searches the project by meaning and by its rarest words and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome found, none or not_made with the reason in missing), how it searched, the three items most like the new issue with each ask item's answer state, words to search with by hand (search_query), and under force the near copies forced past (title_matches). A blocked_by that would make the new issue wait on itself through its parent is 409 ISSUE_CYCLE. When Legion runs the new issue, because it or an issue of its own project above it carries the label legion, and once a role-holder publication has marked the project, a create under a parent by a session that is no person and no architect of the parent or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT, and so, while the project's proven_sessions is on, is one by such an architect on a credential that does not prove its session. A create under a parent of another project is judged as a root of the new issue's own project, which this check does not judge. A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential. A create that names priority 0 without either authority is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, and writes nothing. A person at a browser holds p0, a personal token holds it only where its maker gave it, a Dispatch sign-in's token only where its person ticked it, and a create that names a priority of 1 to 3 needs no scope; a priority that an issue above the new issue has is none of its own. A new issue with no priority of its own takes its parent's resolved_priority: the parent's own priority if set, or the nearest priority above it in any project otherwise. A new issue with no priority under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller registered for the new issue's project uses its own broker credential. The controller's credential must prove the registered session. The parent's architect must be the session in the parent's own architect row of issue_role_holders (PUT /api/v2/issues/{key}/role-holder-set), in whatever project the parent is. If that project requires proven sessions, the architect's credential must prove that session. An architect further above, a holder of another role of the parent and the parent's claim holder do not qualify as the parent's architect. Without the p0 scope or either exception, Dispatch returns 403 OAUTH_SCOPE_REQUIRED with a WWW-Authenticate challenge for p0 before the near-copy check and writes nothing. A parent that does not exist, or one of a private project that the credential does not name, gets the normal parent refusal. A create with no priority needs no p0 scope if it has no parent or its parent does not resolve to P0. A create from a ref that Dispatch already imported answers that issue and sets no priority. On a closing or private project, a named repository requires a fresh GitHub name/id read and an admission of that exact pair, or a matching join confirmed by every current repository-scoped stopper. The membership write consumes a ready join in its own transaction. Otherwise it is 409 REPOSITORY_JOIN_NOT_READY, naming the join route; an unanswered identity read is 503 REPOSITORY_ID_UNAVAILABLE. Public writes read no GitHub id.",
         "operationId": "postApiV2Issues",
         "parameters": [
           {
@@ -10353,6 +10632,8 @@
           "POSSIBLE_DUPLICATE": 409,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
+          "REPOSITORY_ID_UNAVAILABLE": 503,
+          "REPOSITORY_JOIN_NOT_READY": 409,
           "REQUEST_BODY_UNREADABLE": 400,
           "REQUEST_TOO_LARGE": 413,
           "RESULTS_ONLY_TOKEN": 403,
@@ -10491,7 +10772,7 @@
         }
       },
       "patch": {
-        "description": "Change an issue, a bearer naming its session in actor: title (over 1000 characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the issue holds when the write commits rather than replacing them; not with labels), route, parent, blocked_by, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, assignee (the email of a person who has signed in, or null; anyone may reassign), external_links, repo, due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other value is 400 DUE_DATE_INPUT; refused 409 ISSUE_CLOSED on a closed issue and 400 STATUS_CHANGE_INPUT beside status-change options) or components; design_gates, the whole set of documents its design-gate steps record, step one of decisions, criteria and spec, artifact_id the document that step's gate recorded and holds whether the deployment's gate holds the issue's tree on that step (left out or null, stored as null, which the superseded_approval advice answers by the project's gated_steps), or [] for none; a design_gates write of any set appends no event and notifies nobody; and refuse_open_foreign_children, true beside a status of retro or done, which the Legion daemon's acceptance writes send: while a child of another project is open (any status but done and icebox), the write changes nothing and is 409 FOREIGN_CHILD_OPEN, naming in issues, in key order, each such child but one of a private project that the request's credential, naming one project, does not name, so issues can be empty. A design_gates step named twice, or an empty artifact_id, and refuse_open_foreign_children beside any other status, are 400 INVALID_ISSUE. Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer that sequence. A parent that would make the issue its own ancestor, and a parent or blocked_by that would make it wait on itself, are 409 ISSUE_CYCLE. With the parent-status rule on, a change that breaks it is 409 PARENT_STATUS_CONFLICT. Without status-change options, answers the issue with advice; a patch that changes nothing appends no event. With include_children, unlink_children, include_parent or dry_run true, send status and optionally expected_sequence and actor; an option sent as false asks for nothing and is taken as absent. The server checks the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and the progress of a keyed attempt. A dry run returns the plan without writing. A refusal of the status change carries the changes that committed before it, but one answered before the options are read carries no changed. Closing with include_children requires a browser sign-in. On an issue Legion runs, a close, a reopen and a labels or parent write that takes the issue out of Legion (unlink_children among them) are 403 DOCUMENT_WRITER_NOT_ARCHITECT from a session that is no person, no architect of the issue or of an issue above it, and not the session of the project's Legion daemon. A move under a parent, after which Legion runs the issue, is 403 DOCUMENT_WRITER_NOT_ARCHITECT from a session that is no person and no architect of the new parent or of an issue above it; a move under a parent of another project is judged as a root of the issue's own project, which this check does not judge. When Legion runs the issue, or an issue under it, before the move, the move is 403 DOCUMENT_WRITER_NOT_ARCHITECT too, wherever the new parent is, from a session that is no person and no architect of each such issue or of an issue above it where it stands. Neither check of a move passes the session of the project's Legion daemon. These checks hold only once a role-holder publication has marked the issue's project, and while the project's proven_sessions is on it also refuses an architect's or the daemon's session on a credential that does not prove it. With DISPATCH_LEGION_STATUS_SCOPE on, writes of a Legion issue (one that carries the legion label in any case, or is under an issue of its own project that does) need a credential that holds the person scope or legion-status: a status write (the status the issue holds included) where the issue is a Legion issue before the call or after it, the removal of its legion label, and a move after which it is no longer a Legion issue. A credential that holds neither is 403 LEGION_STATUS_SCOPE_REQUIRED, with an insufficient_scope challenge naming legion-status, decided before PARENT_STATUS_CONFLICT and before the write's first field or event (in the status-change form, before its first step), though in the plain form a refused close can still have settled the issue's documents. The exception is the owning architect's status write: a broker-issued token whose session the Legion daemon's own token published as the architect of an issue above, of the issue's own project, before the call and after it, writes done, backlog, icebox or triage, with neither unlink_children nor include_parent and not done with include_children. When the request's credential names one project, the status-change form leaves out each issue of a private project that the credential does not name, and each issue that it reaches only through such an issue (a descendant below it, or an ancestor above it): it does not move or unlink those issues, and neither its answer nor its dry run names them, and the issues of a 409 PARENT_STATUS_CONFLICT leave out such an issue, so they can be empty. A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential when the write makes the issue's own priority 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, before the refusals that read the issue (409 ISSUE_CHANGED and 409 ISSUE_CLOSED among them), and writes no field of the issue and no event of it. An issue with no priority of its own takes the priority of the nearest issue above it that has one (resolved_priority). A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless the written project's registered controller uses its own broker credential. A clear of the issue's own priority (priority null) needs the p0 scope when the issue goes from non-P0 to inherited P0, unless the written project's registered controller uses its own broker credential. Non-P0 means a resolved priority of 1 to 3 or none. Each descendant that takes its priority through the issue also becomes P0. The controller's credential must prove the registered session. Without either authority, Dispatch refuses such a move or clear at the same step as setting priority 0. It returns 403 OAUTH_SCOPE_REQUIRED with a WWW-Authenticate challenge for p0 and writes no issue field or event. The check reads the whole chain above the issue as the write leaves it, its issues of projects the credential cannot see included. A move that leaves each resolved priority as it was needs no scope, as a move of an issue that keeps a priority of its own does, and a move that sets no parent (parent null) needs no p0 either, since a detach only turns a priority that the issue took from above into none; nor does unlink_children, since a child it makes a root keeps its own priority and a child with none then takes none. For a close that names priority 0, clears the issue's own priority or names a parent, from a credential without p0, the write checks the issue's priorities and controller authority before it settles the issue's documents. If the priority or controller changes after that read, a close can settle the documents and then be refused. A write that keeps priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue above the issue has is none of its own. 404 ISSUE_NOT_FOUND. A route to a session that does not see the issue's project is 403 SESSION_OUTSIDE_PROJECT, naming the session and the project, and 503 ENVOY_UNAVAILABLE where that verdict rests on the session's token list and the listener does not answer a read of it; either writes and sends nothing.",
+        "description": "Change an issue, a bearer naming its session in actor: title (over 1000 characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the issue holds when the write commits rather than replacing them; not with labels), route, parent, blocked_by, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, assignee (the email of a person who has signed in, or null; anyone may reassign), external_links, repo, due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other value is 400 DUE_DATE_INPUT; refused 409 ISSUE_CLOSED on a closed issue and 400 STATUS_CHANGE_INPUT beside status-change options) or components; design_gates, the whole set of documents its design-gate steps record, step one of decisions, criteria and spec, artifact_id the document that step's gate recorded and holds whether the deployment's gate holds the issue's tree on that step (left out or null, stored as null, which the superseded_approval advice answers by the project's gated_steps), or [] for none; a design_gates write of any set appends no event and notifies nobody; and refuse_open_foreign_children, true beside a status of retro or done, which the Legion daemon's acceptance writes send: while a child of another project is open (any status but done and icebox), the write changes nothing and is 409 FOREIGN_CHILD_OPEN, naming in issues, in key order, each such child but one of a private project that the request's credential, naming one project, does not name, so issues can be empty. A design_gates step named twice, or an empty artifact_id, and refuse_open_foreign_children beside any other status, are 400 INVALID_ISSUE. Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer that sequence. A parent that would make the issue its own ancestor, and a parent or blocked_by that would make it wait on itself, are 409 ISSUE_CYCLE. With the parent-status rule on, a change that breaks it is 409 PARENT_STATUS_CONFLICT. Without status-change options, answers the issue with advice; a patch that changes nothing appends no event. With include_children, unlink_children, include_parent or dry_run true, send status and optionally expected_sequence and actor; an option sent as false asks for nothing and is taken as absent. The server checks the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and the progress of a keyed attempt. A dry run returns the plan without writing. A refusal of the status change carries the changes that committed before it, but one answered before the options are read carries no changed. Closing with include_children requires a browser sign-in. On an issue Legion runs, a close, a reopen and a labels or parent write that takes the issue out of Legion (unlink_children among them) are 403 DOCUMENT_WRITER_NOT_ARCHITECT from a session that is no person, no architect of the issue or of an issue above it, and not the session of the project's Legion daemon. A move under a parent, after which Legion runs the issue, is 403 DOCUMENT_WRITER_NOT_ARCHITECT from a session that is no person and no architect of the new parent or of an issue above it; a move under a parent of another project is judged as a root of the issue's own project, which this check does not judge. When Legion runs the issue, or an issue under it, before the move, the move is 403 DOCUMENT_WRITER_NOT_ARCHITECT too, wherever the new parent is, from a session that is no person and no architect of each such issue or of an issue above it where it stands. Neither check of a move passes the session of the project's Legion daemon. These checks hold only once a role-holder publication has marked the issue's project, and while the project's proven_sessions is on it also refuses an architect's or the daemon's session on a credential that does not prove it. With DISPATCH_LEGION_STATUS_SCOPE on, writes of a Legion issue (one that carries the legion label in any case, or is under an issue of its own project that does) need a credential that holds the person scope or legion-status: a status write (the status the issue holds included) where the issue is a Legion issue before the call or after it, the removal of its legion label, and a move after which it is no longer a Legion issue. A credential that holds neither is 403 LEGION_STATUS_SCOPE_REQUIRED, with an insufficient_scope challenge naming legion-status, decided before PARENT_STATUS_CONFLICT and before the write's first field or event (in the status-change form, before its first step), though in the plain form a refused close can still have settled the issue's documents. The exception is the owning architect's status write: a broker-issued token whose session the Legion daemon's own token published as the architect of an issue above, of the issue's own project, before the call and after it, writes done, backlog, icebox or triage, with neither unlink_children nor include_parent and not done with include_children. When the request's credential names one project, the status-change form leaves out each issue of a private project that the credential does not name, and each issue that it reaches only through such an issue (a descendant below it, or an ancestor above it): it does not move or unlink those issues, and neither its answer nor its dry run names them, and the issues of a 409 PARENT_STATUS_CONFLICT leave out such an issue, so they can be empty. A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential when the write makes the issue's own priority 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, before the refusals that read the issue (409 ISSUE_CHANGED and 409 ISSUE_CLOSED among them), and writes no field of the issue and no event of it. An issue with no priority of its own takes the priority of the nearest issue above it that has one (resolved_priority). A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless the written project's registered controller uses its own broker credential. A clear of the issue's own priority (priority null) needs the p0 scope when the issue goes from non-P0 to inherited P0, unless the written project's registered controller uses its own broker credential. Non-P0 means a resolved priority of 1 to 3 or none. Each descendant that takes its priority through the issue also becomes P0. The controller's credential must prove the registered session. Without either authority, Dispatch refuses such a move or clear at the same step as setting priority 0. It returns 403 OAUTH_SCOPE_REQUIRED with a WWW-Authenticate challenge for p0 and writes no issue field or event. The check reads the whole chain above the issue as the write leaves it, its issues of projects the credential cannot see included. A move that leaves each resolved priority as it was needs no scope, as a move of an issue that keeps a priority of its own does, and a move that sets no parent (parent null) needs no p0 either, since a detach only turns a priority that the issue took from above into none; nor does unlink_children, since a child it makes a root keeps its own priority and a child with none then takes none. For a close that names priority 0, clears the issue's own priority or names a parent, from a credential without p0, the write checks the issue's priorities and controller authority before it settles the issue's documents. If the priority or controller changes after that read, a close can settle the documents and then be refused. A write that keeps priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue above the issue has is none of its own. 404 ISSUE_NOT_FOUND. A route to a session that does not see the issue's project is 403 SESSION_OUTSIDE_PROJECT, naming the session and the project, and 503 ENVOY_UNAVAILABLE where that verdict rests on the session's token list and the listener does not answer a read of it; either writes and sends nothing. On a closing or private project, a named repository requires a fresh GitHub name/id read and an admission of that exact pair, or a matching join confirmed by every current repository-scoped stopper. The membership write consumes a ready join in its own transaction. Otherwise it is 409 REPOSITORY_JOIN_NOT_READY, naming the join route; an unanswered identity read is 503 REPOSITORY_ID_UNAVAILABLE. Public writes read no GitHub id.",
         "operationId": "patchApiV2IssuesByKey",
         "parameters": [
           {
@@ -10777,6 +11058,8 @@
           "QUERY_KEY_UNKNOWN": 400,
           "RANK_INPUT": 400,
           "READ_ONLY_TOKEN": 403,
+          "REPOSITORY_ID_UNAVAILABLE": 503,
+          "REPOSITORY_JOIN_NOT_READY": 409,
           "REQUEST_BODY_UNREADABLE": 400,
           "REQUEST_TOO_LARGE": 413,
           "RESULTS_ONLY_TOKEN": 403,
@@ -19842,7 +20125,7 @@
     },
     "/api/v2/projects/{key}": {
       "patch": {
-        "description": "Change a project, a bearer naming its session in actor; a patch naming default_assignee or proven_sessions false is written as the person the credential acts for instead, with the session that credential proved or the session query parameter names, and its actor is ignored. default_assignee moves the person a project's unowned work lands on: who an issue created with no assignee, by nobody, under no parent or under a parent with nobody on it, goes to, and who a question on an issue nobody holds reaches to another person, the email of a person who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), and appends settings.project_default_assignee.updated naming the people; a body naming default_assignee at all, null included, needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise), and since a project always names a person, the default cannot be cleared (null leaves it as it stands). gated_steps publishes the design-gate steps the Legion deployment that serves the project gates, a list of decisions, criteria and spec in the order it gates them or [] for none, which needs no scope: the deployment's daemon writes it at every boot. default_repository sets the repository, owner/name, an issue of the project resolves to when neither the issue nor an issue above it names one: \"owner/name\" sets it, read lowercase with one trailing .git trimmed and stored under its new name where the repository was renamed, and null clears it. The default belongs to the deployment and needs no scope, so a credential scoped to one project is refused it (403 PROJECT_SCOPE_DEPLOYMENT), the project this path names included. proven_sessions turns the project's proven-sessions setting on (true) or off (false): with it on, an architect's write of an issue's spec or Verification document passes only on a credential that proves the architect's session, and a role-holder publication only on one that proves legion-daemon:\u003cproject\u003e, or legion-daemon:\u003cP\u003e of another project's daemon on a broker token that names P. Turning it on makes a check stronger, so any credential that may write the project's issues turns it on and it needs no scope, a token scoped to another project included; a token scoped to one project gets 403 PROJECT_SCOPE for a project that does not exist and for a private project that it does not name. Turning it off weakens the check, so proven_sessions false needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise), and its event names the person. A list, a default repository or a setting the project already holds changes nothing and appends no event; another appends project.updated. A body that names none of the fields with a value (a null default_assignee, gated_steps or proven_sessions names nothing; a null default_repository clears it), a blank default_assignee, a step that is none of the three or is named twice, and a default_repository that is not a repository GitHub could hold are 400 INVALID_PROJECT. Every field is written in one transaction. Answers the project as GET /api/v2/projects lists it, with default_assignee where the patch named it. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+        "description": "Change a project, a bearer naming its session in actor; a patch naming default_assignee or proven_sessions false is written as the person the credential acts for instead, with the session that credential proved or the session query parameter names, and its actor is ignored. default_assignee moves the person a project's unowned work lands on: who an issue created with no assignee, by nobody, under no parent or under a parent with nobody on it, goes to, and who a question on an issue nobody holds reaches to another person, the email of a person who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), and appends settings.project_default_assignee.updated naming the people; a body naming default_assignee at all, null included, needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise), and since a project always names a person, the default cannot be cleared (null leaves it as it stands). gated_steps publishes the design-gate steps the Legion deployment that serves the project gates, a list of decisions, criteria and spec in the order it gates them or [] for none, which needs no scope: the deployment's daemon writes it at every boot. default_repository sets the repository, owner/name, an issue of the project resolves to when neither the issue nor an issue above it names one: \"owner/name\" sets it, read lowercase with one trailing .git trimmed and stored under its new name where the repository was renamed, and null clears it. The default belongs to the deployment and needs no scope, so a credential scoped to one project is refused it (403 PROJECT_SCOPE_DEPLOYMENT), the project this path names included. proven_sessions turns the project's proven-sessions setting on (true) or off (false): with it on, an architect's write of an issue's spec or Verification document passes only on a credential that proves the architect's session, and a role-holder publication only on one that proves legion-daemon:\u003cproject\u003e, or legion-daemon:\u003cP\u003e of another project's daemon on a broker token that names P. Turning it on makes a check stronger, so any credential that may write the project's issues turns it on and it needs no scope, a token scoped to another project included; a token scoped to one project gets 403 PROJECT_SCOPE for a project that does not exist and for a private project that it does not name. Turning it off weakens the check, so proven_sessions false needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise), and its event names the person. A list, a default repository or a setting the project already holds changes nothing and appends no event; another appends project.updated. A body that names none of the fields with a value (a null default_assignee, gated_steps or proven_sessions names nothing; a null default_repository clears it), a blank default_assignee, a step that is none of the three or is named twice, and a default_repository that is not a repository GitHub could hold are 400 INVALID_PROJECT. Every field is written in one transaction. Answers the project as GET /api/v2/projects lists it, with default_assignee where the patch named it. 404 PROJECT_NOT_FOUND for a project that does not exist. On a closing or private project, a named repository requires a fresh GitHub name/id read and an admission of that exact pair, or a matching join confirmed by every current repository-scoped stopper. The membership write consumes a ready join in its own transaction. Otherwise it is 409 REPOSITORY_JOIN_NOT_READY, naming the join route; an unanswered identity read is 503 REPOSITORY_ID_UNAVAILABLE. Public writes read no GitHub id.",
         "operationId": "patchApiV2ProjectsByKey",
         "parameters": [
           {
@@ -19963,6 +20246,8 @@
           "PROJECT_SCOPE_DEPLOYMENT": 403,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
+          "REPOSITORY_ID_UNAVAILABLE": 503,
+          "REPOSITORY_JOIN_NOT_READY": 409,
           "REQUEST_BODY_UNREADABLE": 400,
           "REQUEST_TOO_LARGE": 413,
           "RESULTS_ONLY_TOKEN": 403,
@@ -22746,6 +23031,594 @@
         "x-time-fields": [
           "closed_at"
         ]
+      }
+    },
+    "/api/v2/projects/{key}/privacy": {
+      "get": {
+        "description": "Read the project's current privacy generation, all current closing and return confirmations, and, while closing or private, its admitted repositories and open repository joins. Declared projected-token confirmer subjects may read every project; a DISPATCH_PRIVACY_READERS subject reads its own project alone, in every state, and another key is 404 PROJECT_NOT_FOUND before any project is read; other credentials read only projects their row-security viewer can see. An invisible or absent project is 404 PROJECT_NOT_FOUND. No confirmation is filtered for an admitted reader. Public projects omit admitted_repositories and repository_joins.",
+        "operationId": "getApiV2ProjectsByKeyPrivacy",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectPrivacy"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "DATABASE_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_NOT_FOUND": 404,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
+    "/api/v2/projects/{key}/privacy/confirmations/{stopper}": {
+      "put": {
+        "description": "Confirm the exact closing_since generation. Only the project's proven broker daemon session holding legion-status confirms daemon; each other declared stopper requires its own verified projected service-account subject. No caller confirms broker. Repository-scoped stoppers require a byte-sorted unique repositories array equal to the complete current fenced set. Every stopper except daemon, broker, session-watch, store-fence and ci-exchange requires resources, a whole inventory count from 0 through 2147483647. Those fields are refused elsewhere. The accepted proof commits before Dispatch attempts completion; a waiting switch does not reject an accepted proof.",
+        "operationId": "putApiV2ProjectsByKeyPrivacyConfirmationsByStopper",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "stopper",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClosingConfirmationInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClosingConfirmation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "CLOSING_CONFIRMATION_INPUT": 400,
+          "CLOSING_CONFIRMER_REQUIRED": 403,
+          "CLOSING_STATE_CHANGED": 409,
+          "CONFIRMED_REPOSITORIES_CHANGED": 409,
+          "DATABASE_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_NOT_FOUND": 404,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
+      }
+    },
+    "/api/v2/projects/{key}/privacy/repository-joins": {
+      "post": {
+        "description": "Request admission of one canonical repository to a visible closing or private project. GitHub must verify its name and positive id before any transaction. A new request is 201; a repeated request for the same name and id is 200 with its current open join. A pending join admits nothing. Readiness requires every currently repository-scoped stopper, and a ready matching join is consumed only by the production membership write. The project, repository and requested_at identify the join; no separate join id exists.",
+        "operationId": "postApiV2ProjectsByKeyPrivacyRepositoryJoins",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepositoryJoinInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryJoin"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryJoin"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "DATABASE_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_NOT_FOUND": 404,
+          "PROJECT_PUBLIC": 409,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REPOSITORY_ALREADY_ADMITTED": 409,
+          "REPOSITORY_ID_UNAVAILABLE": 503,
+          "REPOSITORY_ID_UNVERIFIED": 409,
+          "REPOSITORY_JOIN_INPUT": 400,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
+      }
+    },
+    "/api/v2/projects/{key}/privacy/repository-joins/confirmations/{stopper}": {
+      "put": {
+        "description": "Confirm an open join as that repository-scoped stopper's declared projected service-account subject. The body names repository, requested_at and a whole count from 0 through 2147483647. requested_at must be RFC 3339, exact to a microsecond; a nonzero finer digit is refused rather than rounded. A used-up, absent or differently dated join is 404 REPOSITORY_JOIN_NOT_FOUND. Each proof counts only for that join, and readiness is recalculated from the current setting.",
+        "operationId": "putApiV2ProjectsByKeyPrivacyRepositoryJoinsConfirmationsByStopper",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "stopper",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepositoryJoinConfirmationInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryJoinConfirmationAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "CLOSING_CONFIRMATION_INPUT": 400,
+          "CLOSING_CONFIRMER_REQUIRED": 403,
+          "DATABASE_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REPOSITORY_JOIN_NOT_FOUND": 404,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
+      }
+    },
+    "/api/v2/projects/{key}/privacy/return-confirmations/{stopper}": {
+      "put": {
+        "description": "Confirm the exact public_since generation of a return from closing or private. Only the project's proven broker daemon holding legion-status confirms daemon, and only the declared projected-token subject confirms store-fence. Other stoppers and credentials are refused. The two proofs may arrive in either order. A public project with no return generation, another return, or a new closing is 409 RETURN_STATE_CHANGED.",
+        "operationId": "putApiV2ProjectsByKeyPrivacyReturnConfirmationsByStopper",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "stopper",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReturnConfirmationInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReturnConfirmation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "CLOSING_CONFIRMATION_INPUT": 400,
+          "CLOSING_CONFIRMER_REQUIRED": 403,
+          "DATABASE_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_NOT_FOUND": 404,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "RETURN_STATE_CHANGED": 409,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
       }
     },
     "/api/v2/projects/{key}/related-searches": {
@@ -25546,6 +26419,28 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "AdmittedRepositoriesAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "repositories": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "repositories"
+        ],
         "type": "object"
       },
       "AdviceAsk": {
@@ -30252,6 +31147,51 @@
           "plan_artifact_id",
           "decisions_artifact_id",
           "last_seq"
+        ],
+        "type": "object"
+      },
+      "ClosingConfirmation": {
+        "additionalProperties": false,
+        "properties": {
+          "closing_since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "confirmed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "repositories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resources": {
+            "type": "integer"
+          },
+          "stopper": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stopper",
+          "closing_since",
+          "confirmed_at"
+        ],
+        "type": "object"
+      },
+      "ClosingConfirmationInput": {
+        "properties": {
+          "closing_since": {},
+          "repositories": {},
+          "resources": {}
+        },
+        "required": [
+          "closing_since"
         ],
         "type": "object"
       },
@@ -43002,9 +43942,6 @@
               "null"
             ]
           },
-          "private_before_full_switch": {
-            "type": "boolean"
-          },
           "project": {
             "type": "string"
           },
@@ -43174,6 +44111,125 @@
           "session",
           "written_at",
           "revision"
+        ],
+        "type": "object"
+      },
+      "ProjectHeldIssuesAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "held_issues": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "held_issues"
+        ],
+        "type": "object"
+      },
+      "ProjectPrivacy": {
+        "additionalProperties": false,
+        "properties": {
+          "admitted_repositories": {
+            "items": {
+              "$ref": "#/components/schemas/RepositoryIdentity"
+            },
+            "type": "array"
+          },
+          "closing_since": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "confirmations": {
+            "items": {
+              "$ref": "#/components/schemas/ClosingConfirmation"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "project": {
+            "type": "string"
+          },
+          "public_since": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "repository_joins": {
+            "items": {
+              "$ref": "#/components/schemas/RepositoryJoin"
+            },
+            "type": "array"
+          },
+          "return_confirmations": {
+            "items": {
+              "$ref": "#/components/schemas/ReturnConfirmation"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "state": {
+            "enum": [
+              "public",
+              "closing",
+              "private"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "state",
+          "closing_since",
+          "confirmations",
+          "public_since",
+          "return_confirmations"
+        ],
+        "type": "object"
+      },
+      "ProjectRepositoriesAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "repositories": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "repository_ids": {
+            "items": {
+              "$ref": "#/components/schemas/RepositoryIdentity"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "project",
+          "repositories"
         ],
         "type": "object"
       },
@@ -44086,6 +45142,143 @@
         ],
         "type": "object"
       },
+      "RepositoryIdentity": {
+        "additionalProperties": false,
+        "properties": {
+          "repository": {
+            "type": "string"
+          },
+          "repository_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repository",
+          "repository_id"
+        ],
+        "type": "object"
+      },
+      "RepositoryJoin": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmations": {
+            "items": {
+              "$ref": "#/components/schemas/RepositoryJoinConfirmation"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "project": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "repository_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "requested_at": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "ready"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "repository_id",
+          "requested_at",
+          "state",
+          "confirmations"
+        ],
+        "type": "object"
+      },
+      "RepositoryJoinConfirmation": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "stopper": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stopper",
+          "count",
+          "confirmed_at"
+        ],
+        "type": "object"
+      },
+      "RepositoryJoinConfirmationAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "project": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "requested_at": {
+            "type": "string"
+          },
+          "stopper": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "repository",
+          "requested_at",
+          "stopper",
+          "count",
+          "confirmed_at"
+        ],
+        "type": "object"
+      },
+      "RepositoryJoinConfirmationInput": {
+        "properties": {
+          "count": {},
+          "repository": {},
+          "requested_at": {}
+        },
+        "required": [
+          "repository",
+          "requested_at",
+          "count"
+        ],
+        "type": "object"
+      },
+      "RepositoryJoinInput": {
+        "properties": {
+          "repository": {}
+        },
+        "required": [
+          "repository"
+        ],
+        "type": "object"
+      },
       "RequirementCoverage": {
         "additionalProperties": false,
         "properties": {
@@ -44248,6 +45441,40 @@
         },
         "required": [
           "reason"
+        ],
+        "type": "object"
+      },
+      "ReturnConfirmation": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "public_since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "stopper": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stopper",
+          "public_since",
+          "confirmed_at"
+        ],
+        "type": "object"
+      },
+      "ReturnConfirmationInput": {
+        "properties": {
+          "public_since": {}
+        },
+        "required": [
+          "public_since"
         ],
         "type": "object"
       },
@@ -47151,6 +48378,7 @@
       "BROADCAST_EMPTY": 400,
       "BROADCAST_INPUT": 400,
       "BROADCAST_NOT_FOUND": 404,
+      "BROKER_READS_NO_PROJECT_STATE": 409,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,
       "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -47163,11 +48391,16 @@
       "CHECK_CONTENDED": 409,
       "CHECK_PROVED_BY_CI": 409,
       "CLAIM_CONTENDED": 409,
+      "CLOSING_CONFIRMATIONS_MISSING": 409,
+      "CLOSING_CONFIRMATION_INPUT": 400,
+      "CLOSING_CONFIRMER_REQUIRED": 403,
+      "CLOSING_STATE_CHANGED": 409,
       "CODE_MISMATCH": 403,
       "CODE_REQUIRED": 400,
       "COMMENT_ID_INPUT": 400,
       "COMMENT_NOT_FOUND": 404,
       "COMPONENTS_INPUT": 400,
+      "CONFIRMED_REPOSITORIES_CHANGED": 409,
       "CREDENTIAL_GRANT_NOT_FOUND": 404,
       "CREDENTIAL_ID_INPUT": 400,
       "CREDENTIAL_REQUEST_NOT_FOUND": 404,
@@ -47184,8 +48417,6 @@
       "DEPLOY_INPUT": 400,
       "DEPLOY_NOT_NEWEST": 409,
       "DEPLOY_RUN_NOT_FOUND": 404,
-      "DEVELOPER_BOX_TOKENS_LIVE": 409,
-      "DEVELOPER_BOX_TOKENS_UNAVAILABLE": 503,
       "DISPATCH_SIGNIN_OFF": 400,
       "DOCUMENT_LIVE": 409,
       "DOCUMENT_LOADS": 409,
@@ -47336,6 +48567,8 @@
       "OIDC_TOKEN_INVALID": 401,
       "OPENED_HIT_NOT_AT_RANK": 409,
       "ORIGIN_REFUSED": 403,
+      "OUTSIDE_TOKENS_LIVE": 409,
+      "OUTSIDE_TOKENS_UNAVAILABLE": 503,
       "OWNER_INVALID": 400,
       "OWNER_NOT_ALLOWED": 400,
       "PARENT_CONTENDED": 409,
@@ -47357,6 +48590,7 @@
       "PRIORITY_EXISTS": 409,
       "PRIORITY_INPUT": 400,
       "PRIORITY_NOT_FOUND": 404,
+      "PRIVACY_READER_ROUTE": 403,
       "PRIVATE_BUCKET_UNAVAILABLE": 503,
       "PRIVATE_BUCKET_VALUE_TOO_LARGE": 422,
       "PRIVATE_PROJECTS_OFF": 409,
@@ -47365,6 +48599,7 @@
       "PROJECT_EXISTS": 409,
       "PROJECT_NOT_FOUND": 404,
       "PROJECT_OWNER_REQUIRED": 403,
+      "PROJECT_PUBLIC": 409,
       "PROJECT_SCOPE": 403,
       "PROJECT_SCOPE_DEPLOYMENT": 403,
       "PROJECT_TOKEN_NOT_FOUND": 404,
@@ -47380,6 +48615,12 @@
       "REFERENCES_TIMEOUT": 503,
       "REPLACE_FIELDS": 400,
       "REPLY_FORBIDDEN": 403,
+      "REPOSITORY_ALREADY_ADMITTED": 409,
+      "REPOSITORY_ID_UNAVAILABLE": 503,
+      "REPOSITORY_ID_UNVERIFIED": 409,
+      "REPOSITORY_JOIN_INPUT": 400,
+      "REPOSITORY_JOIN_NOT_FOUND": 404,
+      "REPOSITORY_JOIN_NOT_READY": 409,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_ENDED": 503,
       "REQUEST_TOO_LARGE": 413,
@@ -47392,6 +48633,7 @@
       "RESULT_RETRACTED": 409,
       "RETRACTION_FORBIDDEN": 403,
       "RETRACTION_INPUT": 400,
+      "RETURN_STATE_CHANGED": 409,
       "REVIEW_VERSION_MOVED": 409,
       "ROLE_HOLDER_FORBIDDEN": 403,
       "ROLE_HOLDER_NOT_PROVEN": 403,

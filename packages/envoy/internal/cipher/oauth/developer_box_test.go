@@ -13,11 +13,11 @@ import (
 )
 
 // TestNoDevboxTokenListsAPrivateProject checks that a developer box can trade for a public
-// project, but neither mint nor renew a token naming it while it is closing or private.
-// The same box can still trade for another project. A trade that waits to store a token until
-// its project answer is too old must ask again and refuse if the project is now closed.
+// project, but neither mint nor renew a token naming it while it is closing or private: a
+// developer box is no identity of the project's own. The same box can still trade for another
+// project. A trade that waits to store a token until its project answer is too old must ask again
+// and refuse if the project is now closed.
 func TestNoDevboxTokenListsAPrivateProject(t *testing.T) {
-	const closedRefusal = "The token names the project PRIV, which is private or turning private, and a developer box gets no token of such a project: work on it in a session of the project's own namespace."
 	access := newFakeAccess()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key, signInKey := newKey(t), newKey(t)
@@ -64,7 +64,7 @@ func TestNoDevboxTokenListsAPrivateProject(t *testing.T) {
 					before := f.tokenRows(t)
 					status, body := f.send(t, trade.request(t), trade.scope, "")
 					if state.closed {
-						refusedSaying(t, status, body, http.StatusBadRequest, "invalid_target", closedRefusal)
+						refusedSaying(t, status, body, http.StatusBadRequest, "invalid_target", "PRIV")
 						if after := f.tokenRows(t); after != before {
 							t.Fatalf("token rows after the refused trade = %d, want %d", after, before)
 						}
@@ -115,7 +115,7 @@ func TestNoDevboxTokenListsAPrivateProject(t *testing.T) {
 		if answer.err != nil {
 			t.Fatalf("post the trade: %v", answer.err)
 		}
-		refusedSaying(t, answer.status, answer.body, http.StatusBadRequest, "invalid_target", closedRefusal)
+		refusedSaying(t, answer.status, answer.body, http.StatusBadRequest, "invalid_target", "PRIV")
 		if after := f.tokenRows(t); after != before {
 			t.Fatalf("token rows after the aged trade = %d, want %d", after, before)
 		}

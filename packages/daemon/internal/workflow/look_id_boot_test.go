@@ -442,7 +442,7 @@ func TestTheBootGivesEveryOpenCheckItsGeneration(t *testing.T) {
 			if queued := outboxKinds(t, rig.pool)[held:]; len(queued) != 0 {
 				t.Fatalf("rows the boot queued = %q, want none", queued)
 			}
-			given := strings.Contains(rig.logged.String()[mark:], `msg="workflow: the boot gave an open production check the generation it opened at" issue=`+tc.issue.Key)
+			given := strings.Contains(rig.logged.String()[mark:], `msg="workflow: transaction committed" log_message="workflow: the boot gave an open production check the generation it opened at" issue=`+tc.issue.Key)
 			if given != tc.given {
 				t.Fatalf("the engine's journal of the boot names the check given a generation: %t, want %t:\n%s", given, tc.given, rig.logged.String()[mark:])
 			}

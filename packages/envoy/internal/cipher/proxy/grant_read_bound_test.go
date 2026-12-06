@@ -359,7 +359,7 @@ func carriedCall(grant requests.AirlockConnection) (connInfo, pair) {
 func checkInBackground(s *Server, watch context.Context, grant requests.AirlockConnection) <-chan *cutCall {
 	done := make(chan *cutCall, 1)
 	info, chosen := carriedCall(grant)
-	go func() { done <- s.carryRefusal(watch, info, chosen) }()
+	go func() { done <- s.carryRefusal(watch, info, chosen, "carried-check") }()
 	return done
 }
 

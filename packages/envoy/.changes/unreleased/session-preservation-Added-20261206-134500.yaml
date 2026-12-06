@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  BROKER_SESSION_PRESERVE_SERVICES restricts each matching preservation service to a GitHub
+  profile from a github-app source and one explicit repository target admitted by its project.
+  Patterns contain one {key} and use native service-name grammar. Conflicting trusted service
+  identities or patterns release nothing. Each release checks every granted name before any
+  read or mint, using Dispatch's fresh admitted-repositories route, never R7 discovery or a kept
+  answer. Every broker-owned preservation proxy request also authorizes its selected grant
+  before forwarding, including both warm-cache paths and sibling-grant selection. Valid held
+  tokens are reused after authorization; ordinary-service caches and existing grant/policy
+  cuts are unchanged. A preservation denial at a carried call's cache-miss release preflight
+  leaves that already-running operation open, without a retry, replacement request or new
+  mint, and writes a correlated observation of that real check. Scope refusals answer release
+  API 403 SESSION_PRESERVE_SCOPE or proxy 403 GRANT_REFUSED. Unreadable answers answer
+  release API 503 PROJECT_ACCESS_UNAVAILABLE or proxy 503 GRANT_UNREADABLE. Neither refusal
+  ends the grant. The operator guide describes the
+  untagged service-only profile, broker-owned reader identity and pinned Job admission fence.
+time: 2026-12-06T13:45:00Z
+custom:
+    Issue: INFRA-8102

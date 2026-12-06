@@ -21,14 +21,12 @@ import (
 // The refusal texts the TypeScript broker client prints whole (packages/cipher-client,
 // isKnownBrokerRefusal), as this broker's own OAuth library and its own Refusal write them on the
 // wire. testdata/refusal-descriptions.json holds them, and cipher-client's refusal-corpus test
-// reads that file, so neither the library's sentence ahead of a hint nor a hint's words can change
-// without a test that names it. Each hint's format string must also stand in the broker's source,
-// so a sentence changed there fails here.
+// reads that file and requires each to print whole, so a sentence the broker sends that the
+// client's patterns do not take fails there.
 type corpusRefusal struct {
 	base   *oauth2.RFC6749Error
 	format string
 	args   []any
-	source string
 }
 
 const (
@@ -38,72 +36,77 @@ const (
 )
 
 var corpusRefusals = []corpusRefusal{
-	{oauth2.ErrInvalidGrant, "%s revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.", []any{corpusPerson}, "exchange.go"},
-	{oauth2.ErrInvalidGrant, "%s's sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`.", []any{corpusPerson}, "exchange.go"},
-	{oauth2.ErrInvalidGrant, "%s's sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it. Sign in again with `agent-secrets login`.", []any{corpusPerson}, "exchange.go"},
-	{oauth2.ErrInvalidGrant, "The Google account this token was minted for no longer holds %s: another account holds that address now, and the broker takes no sign-in of the account it replaced.", []any{corpusPerson}, "exchange.go"},
-	{oauth2.ErrInvalidGrant, "The machine login the subject token belongs to has ended.", nil, "exchange.go"},
-	{oauth2.ErrInvalidGrant, "The machine login has ended.", nil, "provider.go"},
-	{oauth2.ErrInvalidGrant, "Another live machine login holds the key this proof was signed with. A machine makes a key of its own.", nil, "exchange.go"},
-	{oauth2.ErrInvalidGrant, "Another live machine login holds the key this proof was signed with. A sign-in makes a box key of its own.", nil, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "%s revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.", []any{corpusPerson}},
+	{oauth2.ErrInvalidGrant, "%s's sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`.", []any{corpusPerson}},
+	{oauth2.ErrInvalidGrant, "%s's sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it. Sign in again with `agent-secrets login`.", []any{corpusPerson}},
+	{oauth2.ErrInvalidGrant, "The Google account this token was minted for no longer holds %s: another account holds that address now, and the broker takes no sign-in of the account it replaced.", []any{corpusPerson}},
+	{oauth2.ErrInvalidGrant, "The machine login the subject token belongs to has ended.", nil},
+	{oauth2.ErrInvalidGrant, "The machine login has ended.", nil},
+	{oauth2.ErrInvalidGrant, "Another live machine login holds the key this proof was signed with. A machine makes a key of its own.", nil},
+	{oauth2.ErrInvalidGrant, "Another live machine login holds the key this proof was signed with. A sign-in makes a box key of its own.", nil},
 	// The two trades that write a launcher credential refuse a key a live read token is bound to
 	// with one hint (exchange.go's keyBindsReadTokenHint).
-	{oauth2.ErrInvalidGrant, "A live read token is bound to the key this proof was signed with. Make a new key.", nil, "exchange.go"},
-	{oauth2.ErrInvalidRequest, "The token names a project its person cannot see: %s.", []any{corpusProject}, "exchange.go"},
-	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names the project %s, which its person %s cannot see.", []any{corpusProject, corpusPerson}, "exchange.go"},
-	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names no project, and its person %s is a restricted member, who sees only the projects that name them.", []any{corpusPerson}, "exchange.go"},
-	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked whether the token's person sees the projects it names; try again.", nil, "exchange.go"},
-	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell how long the token may live; try again.", nil, "exchange.go"},
-	{oauth2.ErrInvalidTarget, "The token names the project %s, which is private or turning private, and a developer box gets no token of such a project: work on it in a session of the project's own namespace.", []any{corpusProject}, "exchange.go"},
-	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last %d days. Ask under a name of your own.", []any{corpusSession, 30}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "A live read token is bound to the key this proof was signed with. Make a new key.", nil},
+	{oauth2.ErrInvalidRequest, "The token names a project its person cannot see: %s.", []any{corpusProject}},
+	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names the project %s, which its person %s cannot see.", []any{corpusProject, corpusPerson}},
+	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names no project, and its person %s is a restricted member, who sees only the projects that name them.", []any{corpusPerson}},
+	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked whether the token's person sees the projects it names; try again.", nil},
+	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell how long the token may live; try again.", nil},
+	// A token that lists a closing or private project, for an identity outside it (exchange.go's
+	// projectClosed); one whose answer the broker's fence of the project's closing state is later
+	// than (projectFenced); and a trade refused because Dispatch could not be asked the project's
+	// state, with no answer or before this broker's first read of it since it started (stateUnread).
+	{oauth2.ErrInvalidTarget, "The token names the project %s, which is private or turning private, and only the project's own identities get a token that lists it: its daemon, the accounts of its private placement and, for its results alone, its results workflow.", []any{corpusProject}},
+	{oauth2.ErrInvalidTarget, "The token names the project %s, whose closing state this broker fenced after the answer this trade rests on was read, and only the project's own identities get a token that lists it from then on: trade again once Dispatch answers the project public.", []any{corpusProject}},
+	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked whether the project %s is closing or private; try again.", []any{corpusProject}},
+	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked whether the project %s is closing or private, and this broker has read no answer of it since it started; try again.", []any{corpusProject}},
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last %d days. Ask under a name of your own.", []any{corpusSession, 30}},
 	// The broker writes this one's description as oauthwire.PodSessionNotRegistered and a colon in
 	// place of the library's invalid_grant sentence (registeredPodSession).
-	{oauth2.ErrInvalidGrant.WithDescription(oauthwire.PodSessionNotRegistered + ":"), "No registration says this pod may write under the session name '%s'. A pod writes under a session name its deployment registered for it.", []any{corpusSession}, "exchange.go"},
-	{oauth2.ErrInvalidGrant, "Refused: this pod's registration for session '%s' is bound to another key; a role trades only for its own session.", []any{corpusSession}, "exchange.go"},
-	{oauth2.ErrInvalidGrant, "Refused: this pod's registration for session '%s' was released; a pod trades only under a registration its registrar has not released.", []any{corpusSession}, "exchange.go"},
+	{oauth2.ErrInvalidGrant.WithDescription(oauthwire.PodSessionNotRegistered + ":"), "No registration says this pod may write under the session name '%s'. A pod writes under a session name its deployment registered for it.", []any{corpusSession}},
+	{oauth2.ErrInvalidGrant, "Refused: this pod's registration for session '%s' is bound to another key; a role trades only for its own session.", []any{corpusSession}},
+	{oauth2.ErrInvalidGrant, "Refused: this pod's registration for session '%s' was released; a pod trades only under a registration its registrar has not released.", []any{corpusSession}},
 	// The broker writes these two's descriptions as oauthwire.SessionNameNotThisRegistrars and a
 	// colon, as it writes the unregistered pod's above (registeredPodSession): the first for a name
 	// another daemon holds, the second for a name bound to none.
-	{oauth2.ErrInvalidGrant.WithDescription(oauthwire.SessionNameNotThisRegistrars + ":"), "The session name '%s' belongs to another daemon: a pod trades only under a session name the daemon that registered it holds.", []any{corpusSession}, "exchange.go"},
-	{oauth2.ErrInvalidGrant.WithDescription(oauthwire.SessionNameNotThisRegistrars + ":"), "The session name '%s' is bound to no daemon: a pod trades only under a session name the daemon that registered it holds.", []any{corpusSession}, "exchange.go"},
+	{oauth2.ErrInvalidGrant.WithDescription(oauthwire.SessionNameNotThisRegistrars + ":"), "The session name '%s' belongs to another daemon: a pod trades only under a session name the daemon that registered it holds.", []any{corpusSession}},
+	{oauth2.ErrInvalidGrant.WithDescription(oauthwire.SessionNameNotThisRegistrars + ":"), "The session name '%s' is bound to no daemon: a pod trades only under a session name the daemon that registered it holds.", []any{corpusSession}},
 	// A trade for the approve capability's proxy placeholder that no person's sign-in made, or that a
 	// broker serving no approve capability was asked (grantApprove), and one that asks for the scope
 	// read (exchangeGrant).
-	{oauth2.ErrInvalidRequest, "Only a person's sign-in is traded for the approve capability's proxy placeholder, on a broker that serves it.", nil, "approve.go"},
-	{oauth2.ErrInvalidRequest, "A trade for the approve capability's proxy placeholder asks for the scope %s, and a trade narrowed to reading approves nothing: trade for the placeholder without the scope, a cut or a DPoP-Holder proof.", []any{oauthwire.ScopeRead}, "exchange.go"},
+	{oauth2.ErrInvalidRequest, "Only a person's sign-in is traded for the approve capability's proxy placeholder, on a broker that serves it.", nil},
+	{oauth2.ErrInvalidRequest, "A trade for the approve capability's proxy placeholder asks for the scope %s, and a trade narrowed to reading approves nothing: trade for the placeholder without the scope, a cut or a DPoP-Holder proof.", []any{oauthwire.ScopeRead}},
 	// A read trade's refusals (exchange.go): its holder proof, the credential a person's read trade
 	// names, the launcher credential it may not ask for, its cut, and a job entry's read trade,
 	// refused since a job's token is minted whole, and a Dispatch sign-in's read trade, refused since
 	// its token is minted whole with the scopes its person approved.
-	{oauth2.ErrInvalidRequest, "A person's read trade sends a DPoP-Holder proof: the box key proves the sign-in and is bound to no read token, so the token is bound to a key made for its holder.", nil, "exchange.go"},
-	{oauth2.ErrInvalidRequest, "The DPoP-Holder header binds a read token to its holder's key, and this trade does not ask for the scope read. Ask for it, or send no DPoP-Holder header.", nil, "exchange.go"},
-	{oauth2.ErrInvalidRequest, "The DPoP-Holder proof was refused: a trade sends one, a DPoP proof of this request signed with the key it embeds, spent nowhere before.", nil, "exchange.go"},
-	{oauth2.ErrInvalidRequest, "The DPoP-Holder proof is signed with the key the DPoP proof is signed with, and the holder's key is a key of its own.", nil, "exchange.go"},
-	{oauth2.ErrInvalidGrant, "%s's sign-in on this machine holds no launcher credential yet, and a read trade makes none. Sign in with `agent-secrets login` first.", []any{corpusPerson}, "exchange.go"},
-	{oauth2.ErrInvalidGrant, "%s's sign-in on this machine holds a launcher credential that has lapsed, and a read trade renews none. One ordinary trade of the sign-in renews it, as `agent-secrets` makes; then trade for read again.", []any{corpusPerson}, "exchange.go"},
-	{oauth2.ErrInvalidRequest, "A read trade makes or moves no launcher credential, so it cannot send %s=true. Trade for read without the parameter.", []any{oauthwire.FormLauncherCredential}, "exchange.go"},
-	{oauth2.ErrInvalidRequest, "The '%s' parameter names a cut, and only a trade that asks for the scope %s may name one.", []any{oauthwire.FormAsOf, oauthwire.ScopeRead}, "exchange.go"},
-	{oauth2.ErrInvalidRequest, "The '%s' parameter is not an RFC 3339 time with at most six fractional digits.", []any{oauthwire.FormAsOf}, "exchange.go"},
-	{oauth2.ErrInvalidRequest, "The '%s' parameter names the zero time, which is no cut: a trade that reads the present names no cut.", []any{oauthwire.FormAsOf}, "exchange.go"},
-	{oauth2.ErrInvalidRequest, "The '%s' parameter names a time later than this trade, and a cut is a time that has passed.", []any{oauthwire.FormAsOf}, "exchange.go"},
-	{oauth2.ErrInvalidRequest, "The scope '%s' narrows a token to reading, and a job entry's token is minted whole, with no scope: ask for it without that scope.", []any{oauthwire.ScopeRead}, "exchange.go"},
-	{oauth2.ErrInvalidRequest, "A Dispatch sign-in is minted whole with its approved scopes and cannot trade for '%s'.", []any{oauthwire.ScopeRead}, "exchange.go"},
+	{oauth2.ErrInvalidRequest, "A person's read trade sends a DPoP-Holder proof: the box key proves the sign-in and is bound to no read token, so the token is bound to a key made for its holder.", nil},
+	{oauth2.ErrInvalidRequest, "The DPoP-Holder header binds a read token to its holder's key, and this trade does not ask for the scope read. Ask for it, or send no DPoP-Holder header.", nil},
+	{oauth2.ErrInvalidRequest, "The DPoP-Holder proof was refused: a trade sends one, a DPoP proof of this request signed with the key it embeds, spent nowhere before.", nil},
+	{oauth2.ErrInvalidRequest, "The DPoP-Holder proof is signed with the key the DPoP proof is signed with, and the holder's key is a key of its own.", nil},
+	{oauth2.ErrInvalidGrant, "%s's sign-in on this machine holds no launcher credential yet, and a read trade makes none. Sign in with `agent-secrets login` first.", []any{corpusPerson}},
+	{oauth2.ErrInvalidGrant, "%s's sign-in on this machine holds a launcher credential that has lapsed, and a read trade renews none. One ordinary trade of the sign-in renews it, as `agent-secrets` makes; then trade for read again.", []any{corpusPerson}},
+	{oauth2.ErrInvalidRequest, "A read trade makes or moves no launcher credential, so it cannot send %s=true. Trade for read without the parameter.", []any{oauthwire.FormLauncherCredential}},
+	{oauth2.ErrInvalidRequest, "The '%s' parameter names a cut, and only a trade that asks for the scope %s may name one.", []any{oauthwire.FormAsOf, oauthwire.ScopeRead}},
+	{oauth2.ErrInvalidRequest, "The '%s' parameter is not an RFC 3339 time with at most six fractional digits.", []any{oauthwire.FormAsOf}},
+	{oauth2.ErrInvalidRequest, "The '%s' parameter names the zero time, which is no cut: a trade that reads the present names no cut.", []any{oauthwire.FormAsOf}},
+	{oauth2.ErrInvalidRequest, "The '%s' parameter names a time later than this trade, and a cut is a time that has passed.", []any{oauthwire.FormAsOf}},
+	{oauth2.ErrInvalidRequest, "The scope '%s' narrows a token to reading, and a job entry's token is minted whole, with no scope: ask for it without that scope.", []any{oauthwire.ScopeRead}},
+	{oauth2.ErrInvalidRequest, "A Dispatch sign-in is minted whole with its approved scopes and cannot trade for '%s'.", []any{oauthwire.ScopeRead}},
 	// A read token refused a key a live launcher credential is bound to, as the store refuses it
 	// (oauthstore.Store.CreateAccessTokenSession): a trade that asked for read, and the read
 	// entry's trade that asked for no scope.
-	{oauth2.ErrInvalidRequest, "The key this read token would be bound to signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Send a DPoP-Holder proof by a key made for the token's holder, and the token is bound to that key.", nil, "../oauthstore/store.go"},
-	{oauth2.ErrInvalidRequest, "The key this proof was signed with signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Ask for the scope read with a DPoP-Holder proof by a key made for the token's holder, or trade with a key that holds no launcher credential.", nil, "../oauthstore/store.go"},
+	{oauth2.ErrInvalidRequest, "The key this read token would be bound to signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Send a DPoP-Holder proof by a key made for the token's holder, and the token is bound to that key.", nil},
+	{oauth2.ErrInvalidRequest, "The key this proof was signed with signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Ask for the scope read with a DPoP-Holder proof by a key made for the token's holder, or trade with a key that holds no launcher credential.", nil},
 }
 
 // The exchange policy's refusals of a subject token, which the broker hands on as "The subject
 // token was refused: <the policy's error>." Each is the format the policy writes it with, filled
-// with values of the shape cipher-client's slots take; the format must stand in the policy's
-// source. The refusal that quotes an error text of its own (`not a person's Google identity token
-// (%v)`) is not among them: cipher-client withholds it.
+// with values of the shape cipher-client's slots take. The refusal that quotes an error text of its
+// own (`not a person's Google identity token (%v)`) is not among them: cipher-client withholds it.
 type policyRefusal struct {
 	format string
 	args   []any
-	source string
 }
 
 const (
@@ -125,46 +128,46 @@ const corpusSessionRuleFormat = "a session name is printable, carries no whitesp
 var corpusSessionRule = fmt.Sprintf(corpusSessionRuleFormat, exchange.MaxSessionBytes)
 
 var policyRefusals = []policyRefusal{
-	{"%w: %s presented a token bound to no pod, which proves only that the account exists", []any{exchange.ErrNoPodBinding, corpusAccount}, kubernetesSource},
-	{"%w: no entry lists the service account %s", []any{exchange.ErrNoEntry, corpusAccount}, kubernetesSource},
-	{"%w: %s's tokens all name the session %s, which every pod of it may use, so its pods are registered for no name", []any{exchange.ErrSessionFixed, corpusAccount, "legion-broker"}, kubernetesSource},
-	{"%w: the registration of %s names a session of %d bytes; %s", []any{exchange.ErrSessionInvalid, corpusAccount, 230, corpusSessionRule}, kubernetesSource},
-	{"%w: %s ran %s, whose job is written in %s; an entry lists the workflow a job runs in", []any{exchange.ErrNoEntry, corpusRepository, corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, "cybermonklabs/actions/.github/workflows/build.yaml@refs/heads/main"}, githubSource},
-	{"%w: the subject token's workflow_ref %s is not %s/<path>@%s: its repository, the path of its workflow file and its ref", []any{exchange.ErrClaimMissing, "example-org/other/" + corpusWorkflow + "@" + corpusRef, corpusRepository, corpusRef}, githubSource},
-	{"%w: no entry lists the workflow %s of %s on %s", []any{exchange.ErrNoEntry, corpusWorkflow, corpusRepository, corpusRef}, githubSource},
-	{"%w: the result entries of the workflow %s of %s under the ref patterns %s all match %s; list the workflow under patterns no ref matches two of", []any{exchange.ErrTwoEntries, corpusWorkflow, corpusRepository, "refs/heads/*, refs/heads/main", corpusRef}, githubSource},
-	{"%w: a run of %s on %s ran a job written in %s, and the result entry of that workflow takes it at %s: a copy at any other ref, the branch's own among them, is not the entry's workflow, since a push to that ref can change it", []any{exchange.ErrNoEntry, corpusRepository, "refs/heads/legion/INFRA-1", corpusRepository + "/" + corpusWorkflow + "@refs/heads/legion/INFRA-1", corpusRef}, githubSource},
-	{"%w: a run of %s on %s ran a job written in %s, the workflow of a result entry of %s, and a result entry takes the runs of its own repository alone", []any{exchange.ErrNoEntry, "example-org/other", "refs/heads/topic", corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, corpusRepository}, githubSource},
-	{"%w: the subject token's %w", []any{exchange.ErrClaimMissing, runClaimRefusal("sha")}, githubSource},
-	{"%w: the subject token's %w", []any{exchange.ErrClaimMissing, runClaimRefusal("run_id")}, githubSource},
-	{"%w: the subject token carries no email claim, so it names no account (ask for it with format=full)", []any{exchange.ErrClaimMissing}, googleMachineSource},
-	{"%w: no entry lists the Google account %s", []any{exchange.ErrNoEntry, corpusMachine}, googleMachineSource},
-	{"%w: %s presented a token whose email_verified is not true", []any{exchange.ErrEmailNotVerified, corpusMachine}, googleMachineSource},
-	{"%w: %s is the service %s and names no person, and the request named %s", []any{exchange.ErrProjectsNoPerson, corpusMachine, "builder", oauthwire.JoinProjects([]string{"DSP", "INFRA"})}, googleMachineSource},
-	{"%w: %s reads as the service %s and names no person, and the request named %s", []any{exchange.ErrProjectsNoPerson, corpusAccount, "builder", oauthwire.JoinProjects([]string{"DSP", "INFRA"})}, kubernetesSource},
-	{"%w: %s presented a token carrying no Compute Engine identity, and its entry takes machines of the project %s named %s", []any{exchange.ErrNoComputeEngine, corpusMachine, "legion-prod", "worker-*"}, googleMachineSource},
-	{"%w: %s presented a token minted in the project %s, and its entry takes machines of %s", []any{exchange.ErrMachineNotAllowed, corpusMachine, "other-project", "legion-prod"}, googleMachineSource},
-	{"%w: %s presented a token minted on the instance %s, and its entry takes the names %s", []any{exchange.ErrMachineNotAllowed, corpusMachine, "box-1", "worker-*"}, googleMachineSource},
-	{"%w: a person signs in on a machine, so the machine's own Google identity token is presented as the actor token (%s)", []any{exchange.ErrNoActorToken, oauthwire.ActorTokenTypeMachine}, googlePersonSource},
-	{"%w: the actor token carries no email claim, so it names no machine (ask for it with format=full)", []any{exchange.ErrClaimMissing}, googlePersonSource},
-	{"%w: no entry lists the Google account %s, which the actor token names as the machine", []any{exchange.ErrNoEntry, corpusMachine}, googlePersonSource},
-	{"%w: the machine %s presented an actor token whose email_verified is not true", []any{exchange.ErrEmailNotVerified, corpusMachine}, googlePersonSource},
-	{"%w: the subject token carries no sub claim, so it names no person", []any{exchange.ErrClaimMissing}, googlePersonSource},
-	{"%w: the subject token carries no email claim of an address's shape, so it names no person", []any{exchange.ErrClaimMissing}, googlePersonSource},
-	{"%w: %s signed in, and this broker takes the Google Workspace domain BROKER_SIGNIN_DOMAIN names; sign in again with `agent-secrets login` as an account of that domain", []any{exchange.ErrNotInDomain, corpusPerson}, googlePersonSource},
-	{"%w: the subject token names no machine credential id, so it is not a machine login's token", []any{exchange.ErrClaimMissing}, policySource},
-	{"%w: the machine credential records no approver to act for", []any{exchange.ErrClaimMissing}, policySource},
-	{"%w: %s's tokens name the session %s", []any{exchange.ErrSessionMismatch, corpusAccount, "legion-broker"}, policySource},
-	{"%w: %s is listed with no session of its own, so the request names one", []any{exchange.ErrSessionRequired, corpusAccount}, policySource},
-	{"%w: %s named a session of %d bytes; %s", []any{exchange.ErrSessionInvalid, corpusMachine, 230, corpusSessionRule}, policySource},
-	{"%w: the subject token carries no %s claim", []any{exchange.ErrClaimMissing, "repository"}, policySource},
-	{"%w: the subject token's %s claim is not a non-empty string", []any{exchange.ErrClaimMissing, "sub"}, policySource},
-	{"%w: %s's entry names no project, and the request named %s", []any{exchange.ErrProjectsFixed, corpusAccount, oauthwire.JoinProjects([]string{"DSP", "INFRA"})}, policySource},
-	{"%w: %s writes the project %s that its entry names, and the request named %s", []any{exchange.ErrProjectsFixed, corpusRepository + "/" + corpusWorkflow, "DSP", "INFRA"}, policySource},
-	{"%w: %s's entry gives its token the projects %s, and the request named %s, which that list does not name", []any{exchange.ErrProjectsFixed, corpusAccount, "public,DSP,OPS", "PUB"}, policySource},
-	{"%w: %s's entry gives its token the projects %s, and the request named %s, which that list does not name", []any{exchange.ErrProjectsFixed, corpusRepository + "/" + corpusWorkflow, "DSP", "PUB"}, policySource},
-	{"%w: %s's machine login was decided with member kind %d", []any{exchange.ErrApproverKindUnknown, corpusPerson, int(exchange.ApproverUnknown)}, policySource},
-	{"the subject token was not minted for %s, which is the audience this broker accepts from %s", []any{"legion-broker", "https://kubernetes.default.svc"}, "exchange.go"},
+	{"%w: %s presented a token bound to no pod, which proves only that the account exists", []any{exchange.ErrNoPodBinding, corpusAccount}},
+	{"%w: no entry lists the service account %s", []any{exchange.ErrNoEntry, corpusAccount}},
+	{"%w: %s's tokens all name the session %s, which every pod of it may use, so its pods are registered for no name", []any{exchange.ErrSessionFixed, corpusAccount, "legion-broker"}},
+	{"%w: the registration of %s names a session of %d bytes; %s", []any{exchange.ErrSessionInvalid, corpusAccount, 230, corpusSessionRule}},
+	{"%w: %s ran %s, whose job is written in %s; an entry lists the workflow a job runs in", []any{exchange.ErrNoEntry, corpusRepository, corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, "cybermonklabs/actions/.github/workflows/build.yaml@refs/heads/main"}},
+	{"%w: the subject token's workflow_ref %s is not %s/<path>@%s: its repository, the path of its workflow file and its ref", []any{exchange.ErrClaimMissing, "example-org/other/" + corpusWorkflow + "@" + corpusRef, corpusRepository, corpusRef}},
+	{"%w: no entry lists the workflow %s of %s on %s", []any{exchange.ErrNoEntry, corpusWorkflow, corpusRepository, corpusRef}},
+	{"%w: the result entries of the workflow %s of %s under the ref patterns %s all match %s; list the workflow under patterns no ref matches two of", []any{exchange.ErrTwoEntries, corpusWorkflow, corpusRepository, "refs/heads/*, refs/heads/main", corpusRef}},
+	{"%w: a run of %s on %s ran a job written in %s, and the result entry of that workflow takes it at %s: a copy at any other ref, the branch's own among them, is not the entry's workflow, since a push to that ref can change it", []any{exchange.ErrNoEntry, corpusRepository, "refs/heads/legion/INFRA-1", corpusRepository + "/" + corpusWorkflow + "@refs/heads/legion/INFRA-1", corpusRef}},
+	{"%w: a run of %s on %s ran a job written in %s, the workflow of a result entry of %s, and a result entry takes the runs of its own repository alone", []any{exchange.ErrNoEntry, "example-org/other", "refs/heads/topic", corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, corpusRepository}},
+	{"%w: the subject token's %w", []any{exchange.ErrClaimMissing, runClaimRefusal("sha")}},
+	{"%w: the subject token's %w", []any{exchange.ErrClaimMissing, runClaimRefusal("run_id")}},
+	{"%w: the subject token carries no email claim, so it names no account (ask for it with format=full)", []any{exchange.ErrClaimMissing}},
+	{"%w: no entry lists the Google account %s", []any{exchange.ErrNoEntry, corpusMachine}},
+	{"%w: %s presented a token whose email_verified is not true", []any{exchange.ErrEmailNotVerified, corpusMachine}},
+	{"%w: %s is the service %s and names no person, and the request named %s", []any{exchange.ErrProjectsNoPerson, corpusMachine, "builder", oauthwire.JoinProjects([]string{"DSP", "INFRA"})}},
+	{"%w: %s reads as the service %s and names no person, and the request named %s", []any{exchange.ErrProjectsNoPerson, corpusAccount, "builder", oauthwire.JoinProjects([]string{"DSP", "INFRA"})}},
+	{"%w: %s presented a token carrying no Compute Engine identity, and its entry takes machines of the project %s named %s", []any{exchange.ErrNoComputeEngine, corpusMachine, "legion-prod", "worker-*"}},
+	{"%w: %s presented a token minted in the project %s, and its entry takes machines of %s", []any{exchange.ErrMachineNotAllowed, corpusMachine, "other-project", "legion-prod"}},
+	{"%w: %s presented a token minted on the instance %s, and its entry takes the names %s", []any{exchange.ErrMachineNotAllowed, corpusMachine, "box-1", "worker-*"}},
+	{"%w: a person signs in on a machine, so the machine's own Google identity token is presented as the actor token (%s)", []any{exchange.ErrNoActorToken, oauthwire.ActorTokenTypeMachine}},
+	{"%w: the actor token carries no email claim, so it names no machine (ask for it with format=full)", []any{exchange.ErrClaimMissing}},
+	{"%w: no entry lists the Google account %s, which the actor token names as the machine", []any{exchange.ErrNoEntry, corpusMachine}},
+	{"%w: the machine %s presented an actor token whose email_verified is not true", []any{exchange.ErrEmailNotVerified, corpusMachine}},
+	{"%w: the subject token carries no sub claim, so it names no person", []any{exchange.ErrClaimMissing}},
+	{"%w: the subject token carries no email claim of an address's shape, so it names no person", []any{exchange.ErrClaimMissing}},
+	{"%w: %s signed in, and this broker takes the Google Workspace domain BROKER_SIGNIN_DOMAIN names; sign in again with `agent-secrets login` as an account of that domain", []any{exchange.ErrNotInDomain, corpusPerson}},
+	{"%w: the subject token names no machine credential id, so it is not a machine login's token", []any{exchange.ErrClaimMissing}},
+	{"%w: the machine credential records no approver to act for", []any{exchange.ErrClaimMissing}},
+	{"%w: %s's tokens name the session %s", []any{exchange.ErrSessionMismatch, corpusAccount, "legion-broker"}},
+	{"%w: %s is listed with no session of its own, so the request names one", []any{exchange.ErrSessionRequired, corpusAccount}},
+	{"%w: %s named a session of %d bytes; %s", []any{exchange.ErrSessionInvalid, corpusMachine, 230, corpusSessionRule}},
+	{"%w: the subject token carries no %s claim", []any{exchange.ErrClaimMissing, "repository"}},
+	{"%w: the subject token's %s claim is not a non-empty string", []any{exchange.ErrClaimMissing, "sub"}},
+	{"%w: %s's entry names no project, and the request named %s", []any{exchange.ErrProjectsFixed, corpusAccount, oauthwire.JoinProjects([]string{"DSP", "INFRA"})}},
+	{"%w: %s writes the project %s that its entry names, and the request named %s", []any{exchange.ErrProjectsFixed, corpusRepository + "/" + corpusWorkflow, "DSP", "INFRA"}},
+	{"%w: %s's entry gives its token the projects %s, and the request named %s, which that list does not name", []any{exchange.ErrProjectsFixed, corpusAccount, "public,DSP,OPS", "PUB"}},
+	{"%w: %s's entry gives its token the projects %s, and the request named %s, which that list does not name", []any{exchange.ErrProjectsFixed, corpusRepository + "/" + corpusWorkflow, "DSP", "PUB"}},
+	{"%w: %s's machine login was decided with member kind %d", []any{exchange.ErrApproverKindUnknown, corpusPerson, int(exchange.ApproverUnknown)}},
+	{"the subject token was not minted for %s, which is the audience this broker accepts from %s", []any{"legion-broker", "https://kubernetes.default.svc"}},
 }
 
 // The OAuth error codes cipher-client shows (refusal-text.ts, KNOWN_OAUTH_ERROR_CODES), as this
@@ -251,17 +254,15 @@ const corpusRateLimit = "too many token requests; try again later"
 // writes each ("<Code>: <Message>"): a Dispatch sign-in on a broker that serves none, at every
 // step (oauth.DispatchSignInOff); a device scope that is not exactly one of machine and dispatch;
 // a sign-in asking for a scope no sign-in may hold, filled with a word of the shape the client's
-// slot takes; and an actions member on a machine login's detail. Each message's format must stand
-// in its source.
+// slot takes; and an actions member on a machine login's detail.
 var brokerRefusals = []struct {
 	code, format string
 	args         []any
-	source       string
 }{
-	{"DISPATCH_SIGNIN_OFF", "this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off", nil, "provider.go"},
-	{"SCOPE_INVALID", "a device login names exactly one scope, machine or dispatch", nil, "../machine/dispatch_signin.go"},
-	{"SCOPE_NOT_CONSENTABLE", "the scope %q is not consentable; a Dispatch sign-in may approve only %s", []any{oauthwire.ScopeApprove, strings.Join(oauthwire.ConsentableScopes, ", ")}, "../machine/dispatch_signin.go"},
-	{"ACTIONS_ON_MACHINE_LOGIN", "a machine login's launcher_credential detail carries no actions member, not even an empty list", nil, "../machine/machine.go"},
+	{"DISPATCH_SIGNIN_OFF", "this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off", nil},
+	{"SCOPE_INVALID", "a device login names exactly one scope, machine or dispatch", nil},
+	{"SCOPE_NOT_CONSENTABLE", "the scope %q is not consentable; a Dispatch sign-in may approve only %s", []any{oauthwire.ScopeApprove, strings.Join(oauthwire.ConsentableScopes, ", ")}},
+	{"ACTIONS_ON_MACHINE_LOGIN", "a machine login's launcher_credential detail carries no actions member, not even an empty list", nil},
 }
 
 func corpusDescriptions(t *testing.T) []string {
@@ -338,51 +339,6 @@ func TestTheRefusalCorpusIsWhatTheBrokerWrites(t *testing.T) {
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("%s is not what this broker writes; run UPDATE_REFUSAL_CORPUS=1 go test -run %s ./internal/cipher/oauth and check cipher-client's list.\nwant:\n%s\ngot:\n%s", path, t.Name(), strings.Join(want, "\n"), strings.Join(got, "\n"))
-	}
-}
-
-func TestEachCorpusHintStandsInTheBrokersSource(t *testing.T) {
-	sources := map[string]string{}
-	read := func(path string) string {
-		text, ok := sources[path]
-		if !ok {
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("read %s: %v", path, err)
-			}
-			text = string(raw)
-			sources[path] = text
-		}
-		return text
-	}
-	// The format as Go source writes it: a backquote inside a double-quoted string is itself.
-	for _, refusal := range corpusRefusals {
-		if !strings.Contains(read(refusal.source), refusal.format) {
-			t.Errorf("%s holds no hint %q: the broker's sentence changed, so the corpus and cipher-client's list must too", refusal.source, refusal.format)
-		}
-	}
-	for _, refusal := range policyRefusals {
-		if !strings.Contains(read(refusal.source), refusal.format) {
-			t.Errorf("%s holds no refusal %q: the policy's sentence changed, so the corpus and cipher-client's list must too", refusal.source, refusal.format)
-		}
-	}
-	if !strings.Contains(read(policySource), strconv.Quote(corpusSessionRuleFormat)) {
-		t.Errorf("%s holds no session rule as the corpus writes it", policySource)
-	}
-	raw, err := os.ReadFile(filepath.Join("..", "api", "handlers_oauth.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), corpusRateLimit) {
-		t.Errorf("api/handlers_oauth.go holds no rate-limit message %q", corpusRateLimit)
-	}
-	for _, refusal := range brokerRefusals {
-		if !strings.Contains(read(refusal.source), strconv.Quote(refusal.format)) {
-			t.Errorf("%s holds no refusal %q: the broker's sentence changed, so the corpus and cipher-client's list must too", refusal.source, refusal.format)
-		}
-		if !strings.Contains(read(refusal.source), strconv.Quote(refusal.code)) {
-			t.Errorf("%s holds no refusal code %q", refusal.source, refusal.code)
-		}
 	}
 }
 

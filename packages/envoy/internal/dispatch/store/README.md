@@ -53,7 +53,7 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 `Open` opens the system pool, which runs as the login that owns the tables and meets no policy.
 `OpenRequestPool` opens a request pool beside it once `Migrate` has made the role, and refuses, closing it, unless the role one of its connections runs as is `dispatch_app`, no superuser, not `BYPASSRLS`, and the owner of no relation of schema `public`.
 Each of its connections runs `set role dispatch_app` when it connects.
-Under a context that carries a viewer (`WithViewer`), the request pool begins each transaction with one settings statement: `set_config('role', 'dispatch_app', true)` and the six viewer settings, each local to the transaction.
+Under a context that carries a viewer (`WithViewer`), the request pool begins each transaction with one settings statement: `set_config('role', 'dispatch_app', true)` and the seven viewer settings, each local to the transaction.
 A statement of `Query`, `QueryRow` or `Exec`, and a batch of `SendBatch`, runs in a transaction of its own: the begin, the settings, the statement and the commit go as one pipelined batch on one connection, and the pool reads the commit's answer once the rows close, the row is scanned, the statement returns or the batch closes.
 A statement that fails leaves its transaction failed, and the pool rolls it back on the same connection before it gives the connection back.
 A statement whose arguments name a query mode or a result format cannot go in a pipeline, so it runs in a transaction begun with the settings in the round trip of its begin, two round trips more than on the system pool.
@@ -71,11 +71,26 @@ A table of a class with a policy has row security enabled, not forced, and one p
 The role migration's default privileges let `dispatch_app` read and write each table a later migration makes as soon as it exists, so a change that makes a table adds its class to `RowSecurityClasses`, and gives a table of a class with a policy its row security and its policy in the migration that makes it.
 Each rule past the fast path is a `security definer` function, and so is each lookup that reads, for a request, an index the request role cannot use; a trigger function that writes rows of another scope runs as its owner too.
 Each pins `search_path` to `pg_catalog, public`, and `TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole` holds every function to how it runs.
-`AsOwner` runs a Go rule as the owner inside a request's transaction and puts `dispatch_app` back after it, also when the rule fails; on a transaction of another role, or of an open viewer while no project is private, it switches nothing.
+`AsOwner` runs a Go rule as the owner inside a request's transaction and puts `dispatch_app` back after it, also when the rule fails; on a transaction of another role, or of an open viewer while no project is private and no repository is admitted, it switches nothing.
 `AsOwnerIn` runs such a rule on what it is handed: through `AsOwner` on a transaction, and on a pool each statement in a transaction of its own.
 There, under a viewer whose transaction `AsOwner` would switch, the settings statement sets the role to `none` where it would set `dispatch_app`, so the statement runs as the owner and still goes with its begin, settings and commit as one round trip, and the role ends with that transaction.
 `QueueAsOwner` puts statements of a write phase's batch between a switch to the owner and a switch back to `dispatch_app`, in the same pipelined batch; `Send` decides as `AsOwner` does whether the transaction needs them, sends neither where it does not, and rolls the transaction back on a failure between a switch it sent and the switch back it read.
 `../../../cmd/dispatch/README.md` ("Database migrations") has the classes, the role, the rules a policy keeps for the read login, the forms an index read takes under row security, and the accepted residuals.
+
+**Repository admissions are durable fences, not read grants.**
+`project_repository_members` records the current default and each issue's own repository while a project is closing or private.
+`project_repository_admissions` keeps every verified name and GitHub id admitted since closing began, including repositories that left.
+`project_repository_joins` identifies each open request by project, repository and `requested_at`; its confirmations live in `project_repository_join_confirmations`.
+A pending join admits nothing.
+A membership write consumes a ready join with the same name and verified id in its own transaction.
+Deferred triggers refuse a member with no admission using SQLSTATE `RJ409`; they never invent an id or take a project lock at commit.
+The return to public deletes the project's members, admissions and joins together.
+
+The request setting `dispatch.viewer_admitted` is true while any admission exists, including during closing before any project is private.
+It disables repository-policy fast paths and the matching Go `Viewer.ReadsEveryRow` fast path.
+The repository rule then hides an admitted name from its full-member fallback, while preserving the existing visible-issue and visible-default arms.
+An admission never lets a caller read another project's repository merely because its name was reused.
+
 
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.

@@ -74,7 +74,8 @@ func personHandoverLines(t *testing.T, logged *bytes.Buffer, issue, source strin
 	lines := 0
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 		var entry map[string]any
-		if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == "admission: queued a person's handover" &&
+		if json.Unmarshal([]byte(line), &entry) == nil &&
+			entry["msg"] == "workflow: transaction committed" && entry["log_message"] == "admission: queued a person's handover" &&
 			entry["issue"] == issue && entry["source"] == source {
 			lines++
 		}
@@ -546,7 +547,7 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 			var warnings []map[string]any
 			for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 				var entry map[string]any
-				if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == warning {
+				if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == "workflow: transaction committed with a warning" && entry["log_message"] == warning {
 					warnings = append(warnings, entry)
 				}
 			}

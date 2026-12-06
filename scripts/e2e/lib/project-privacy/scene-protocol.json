@@ -1,0 +1,5976 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/lib/project-privacy/scene-protocol.json",
+  "title": "Project privacy prepared-scene protocol v1",
+  "description": "Normative version-1 schema bundle. Select a $defs type for a wire DTO, private file, journal line or final manifest. The root validates the authored example wrapper, which is not a wire message or runtime evidence. Cross-record and lifecycle constraints are specified in project-privacy-protocol.md.",
+  "$ref": "#/$defs/AuthoredExample",
+  "$defs": {
+    "UUID": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "Commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "SHA256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "Digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "ImageRef": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$"
+    },
+    "PrivatePath": {
+      "type": "string",
+      "pattern": "^/[^\\u0000\\r\\n]+$"
+    },
+    "Timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "Project": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9]{1,9}$"
+    },
+    "HTTPS": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://[^/@?#]+(/[^?#]*)?$"
+    },
+    "Repository": {
+      "type": "string",
+      "pattern": "^[a-z0-9_.-]+/[a-z0-9_.-]+$"
+    },
+    "ControlID": {
+      "enum": [
+        "restore-old-list",
+        "shared-access-account",
+        "shared-private-token",
+        "private-access-account",
+        "private-shared-token",
+        "private-broker-token",
+        "skip-reread-after-restart",
+        "skip-reread-after-refusal",
+        "continue-unreadable",
+        "continue-empty",
+        "delete-before-push",
+        "public-job-unrestricted",
+        "private-job-unrestricted",
+        "premature-return-confirmation",
+        "lose-completed-write"
+      ]
+    },
+    "ArmID": {
+      "enum": [
+        "positive",
+        "control:restore-old-list",
+        "control:shared-access-account",
+        "control:shared-private-token",
+        "control:private-access-account",
+        "control:private-shared-token",
+        "control:private-broker-token",
+        "control:skip-reread-after-restart",
+        "control:skip-reread-after-refusal",
+        "control:continue-unreadable",
+        "control:continue-empty",
+        "control:delete-before-push",
+        "control:public-job-unrestricted",
+        "control:private-job-unrestricted",
+        "control:premature-return-confirmation",
+        "control:lose-completed-write"
+      ]
+    },
+    "Scenario": {
+      "const": "current-destinations"
+    },
+    "CheckpointName": {
+      "enum": [
+        "prepared",
+        "backends-configured",
+        "workloads-observed",
+        "writers-seeded",
+        "writes-checkpointed",
+        "watch-r13-observed",
+        "public-job-observed",
+        "private-job-observed",
+        "job-enrollment-observed",
+        "broker-r13-observed",
+        "destination-refused",
+        "repository-read-failed",
+        "repository-read-empty",
+        "watch-restarted",
+        "destination-permitted",
+        "git-receive-observed",
+        "claim-deletion-observed",
+        "transition-confirmation-observed",
+        "return-complete-observed"
+      ]
+    },
+    "CaseID": {
+      "enum": [
+        "TestTheActualWatchUsesCurrentDestinationsForEverySave",
+        "TestTheActualWatchUsesCurrentDestinationsForEverySave/cachedAIsNotRetriedAfterReturnAndRestart",
+        "TestTheActualWatchUsesCurrentDestinationsForEverySave/sharedClosingWatchReadsR13AsItsOwnSubject",
+        "TestTheActualWatchUsesCurrentDestinationsForEverySave/privateReturnWatchReadsR13AsItsOwnSubject",
+        "TestTheActualWatchUsesCurrentDestinationsForEverySave/publicNamespacePreservationJobIsRestricted",
+        "TestTheActualWatchUsesCurrentDestinationsForEverySave/privateNamespacePreservationJobIsRestricted",
+        "TestTheActualWatchUsesCurrentDestinationsForEverySave/unreadableListKeepsWork",
+        "TestTheActualWatchUsesCurrentDestinationsForEverySave/emptyListKeepsWork",
+        "TestTheActualWatchUsesCurrentDestinationsForEverySave/membershipChangeAfterSelectionCausesFreshRead",
+        "TestTheActualWatchUsesCurrentDestinationsForEverySave/successfulPushPrecedesDiskDeletion",
+        "TestTheActualWatchUsesCurrentDestinationsForEverySave/returnCompletesWithCurrentBAndNoWorkLoss"
+      ]
+    },
+    "HeadPin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["legion_head", "legion_base"],
+      "properties": {
+        "legion_head": {
+          "$ref": "#/$defs/Commit"
+        },
+        "legion_base": {
+          "$ref": "#/$defs/Commit"
+        }
+      }
+    },
+    "Source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["peer_head", "peer_base", "tested_revision"],
+      "properties": {
+        "peer_head": {
+          "$ref": "#/$defs/Commit"
+        },
+        "peer_base": {
+          "$ref": "#/$defs/Commit"
+        },
+        "tested_revision": {
+          "$ref": "#/$defs/Commit"
+        }
+      }
+    },
+    "Image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image_ref", "config_digest", "manifest_digest", "source_revision"],
+      "properties": {
+        "image_ref": {
+          "$ref": "#/$defs/ImageRef"
+        },
+        "config_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "manifest_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "source_revision": {
+          "$ref": "#/$defs/Commit"
+        }
+      }
+    },
+    "ControlBuild": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["control_id", "overlay_sha256", "image"],
+      "properties": {
+        "control_id": {
+          "$ref": "#/$defs/ControlID"
+        },
+        "overlay_sha256": {
+          "$ref": "#/$defs/SHA256"
+        },
+        "image": {
+          "$ref": "#/$defs/Image"
+        }
+      }
+    },
+    "RuntimeMapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image_ref", "node", "runtime_image_id", "config_digest", "manifest_digest"],
+      "properties": {
+        "image_ref": {
+          "$ref": "#/$defs/ImageRef"
+        },
+        "node": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runtime_image_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "config_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "manifest_digest": {
+          "$ref": "#/$defs/Digest"
+        }
+      }
+    },
+    "Identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespace", "service_account", "subject", "audience"],
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "service_account": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subject": {
+          "type": "string",
+          "pattern": "^system:serviceaccount:[^:]+:[^:]+$"
+        },
+        "audience": {
+          "type": "string",
+          "minLength": 1
+        },
+        "token_request_kubeconfig": {
+          "$ref": "#/$defs/PrivatePath"
+        },
+        "token_file": {
+          "$ref": "#/$defs/PrivatePath"
+        }
+      },
+      "oneOf": [
+        {
+          "required": ["token_request_kubeconfig"],
+          "not": {
+            "required": ["token_file"]
+          }
+        },
+        {
+          "required": ["token_file"],
+          "not": {
+            "required": ["token_request_kubeconfig"]
+          }
+        }
+      ]
+    },
+    "Kind": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cluster_id",
+        "kubeconfig_file",
+        "issuer",
+        "dispatch_audience",
+        "broker_audience",
+        "ca_file",
+        "node_image",
+        "controller_image",
+        "crd_sha256"
+      ],
+      "properties": {
+        "cluster_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kubeconfig_file": {
+          "$ref": "#/$defs/PrivatePath"
+        },
+        "issuer": {
+          "$ref": "#/$defs/HTTPS"
+        },
+        "dispatch_audience": {
+          "type": "string",
+          "minLength": 1
+        },
+        "broker_audience": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ca_file": {
+          "$ref": "#/$defs/PrivatePath"
+        },
+        "node_image": {
+          "$ref": "#/$defs/ImageRef"
+        },
+        "controller_image": {
+          "$ref": "#/$defs/ImageRef"
+        },
+        "crd_sha256": {
+          "$ref": "#/$defs/SHA256"
+        }
+      }
+    },
+    "ResourceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "namespace", "name", "uid"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "Rendered": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shared_watch", "private_watch", "store_fence", "preservation_config"],
+      "properties": {
+        "shared_watch": {
+          "$ref": "#/$defs/RenderedResource"
+        },
+        "private_watch": {
+          "$ref": "#/$defs/RenderedResource"
+        },
+        "store_fence": {
+          "$ref": "#/$defs/RenderedResource"
+        },
+        "preservation_config": {
+          "$ref": "#/$defs/RenderedResource"
+        }
+      }
+    },
+    "CI": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "workflow",
+        "run_id",
+        "run_attempt",
+        "job_id",
+        "run_url",
+        "job_url",
+        "integration_decision"
+      ],
+      "properties": {
+        "repository": {
+          "$ref": "#/$defs/Repository"
+        },
+        "workflow": {
+          "type": "string",
+          "minLength": 1
+        },
+        "run_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "run_attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "job_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "run_url": {
+          "$ref": "#/$defs/HTTPS"
+        },
+        "job_url": {
+          "$ref": "#/$defs/HTTPS"
+        },
+        "integration_decision": {
+          "const": true
+        }
+      }
+    },
+    "SessionStore": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "namespace",
+        "service_url",
+        "admin_dsn_file",
+        "public_dsn_file",
+        "private_dsn_file",
+        "roles"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "service_url": {
+          "type": "string",
+          "pattern": "^postgres(ql)?://[^/@?#]+(:[0-9]+)?(/[^?#]*)?$"
+        },
+        "admin_dsn_file": {
+          "$ref": "#/$defs/PrivatePath"
+        },
+        "public_dsn_file": {
+          "$ref": "#/$defs/PrivatePath"
+        },
+        "private_dsn_file": {
+          "$ref": "#/$defs/PrivatePath"
+        },
+        "roles": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["admin", "public", "private"],
+          "properties": {
+            "admin": {
+              "type": "string",
+              "minLength": 1
+            },
+            "public": {
+              "type": "string",
+              "minLength": 1
+            },
+            "private": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "Origin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "repository", "https_url", "credential_file"],
+      "properties": {
+        "id": {
+          "enum": ["a", "b"]
+        },
+        "repository": {
+          "$ref": "#/$defs/Repository"
+        },
+        "https_url": {
+          "$ref": "#/$defs/HTTPS"
+        },
+        "credential_file": {
+          "$ref": "#/$defs/PrivatePath"
+        }
+      }
+    },
+    "Backend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "audience", "ca_file", "account_token_file"],
+      "properties": {
+        "url": {
+          "$ref": "#/$defs/HTTPS"
+        },
+        "audience": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ca_file": {
+          "$ref": "#/$defs/PrivatePath"
+        },
+        "account_token_file": {
+          "$ref": "#/$defs/PrivatePath"
+        }
+      }
+    },
+    "BoundEndpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["component", "host", "port"],
+      "properties": {
+        "component": {
+          "enum": ["dispatch-store", "broker-store", "nats", "github-api-mint"]
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      }
+    },
+    "Trust": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["issuer", "jwks_url", "dispatch_audience", "broker_audience", "ca_file"],
+      "properties": {
+        "issuer": {
+          "$ref": "#/$defs/HTTPS"
+        },
+        "jwks_url": {
+          "$ref": "#/$defs/HTTPS"
+        },
+        "dispatch_audience": {
+          "type": "string",
+          "minLength": 1
+        },
+        "broker_audience": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ca_file": {
+          "$ref": "#/$defs/PrivatePath"
+        }
+      }
+    },
+    "StandIns": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Identity"
+      },
+      "required": ["daemon", "scheduler", "scheduler-transcripts", "ci-exchange"],
+      "properties": {
+        "daemon": {
+          "$ref": "#/$defs/Identity"
+        },
+        "scheduler": {
+          "$ref": "#/$defs/Identity"
+        },
+        "scheduler-transcripts": {
+          "$ref": "#/$defs/Identity"
+        },
+        "ci-exchange": {
+          "$ref": "#/$defs/Identity"
+        }
+      },
+      "propertyNames": {
+        "pattern": "^[a-z0-9-]+$"
+      }
+    },
+    "Identities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "shared_watch",
+        "private_watch",
+        "store_fence",
+        "public_job",
+        "private_job",
+        "public_job_alternate",
+        "private_job_alternate",
+        "broker_access",
+        "stand_ins"
+      ],
+      "properties": {
+        "shared_watch": {
+          "$ref": "#/$defs/Identity"
+        },
+        "private_watch": {
+          "$ref": "#/$defs/Identity"
+        },
+        "store_fence": {
+          "$ref": "#/$defs/Identity"
+        },
+        "public_job": {
+          "$ref": "#/$defs/Identity"
+        },
+        "private_job": {
+          "$ref": "#/$defs/Identity"
+        },
+        "public_job_alternate": {
+          "$ref": "#/$defs/Identity"
+        },
+        "private_job_alternate": {
+          "$ref": "#/$defs/Identity"
+        },
+        "broker_access": {
+          "$ref": "#/$defs/Identity"
+        },
+        "stand_ins": {
+          "$ref": "#/$defs/StandIns"
+        }
+      }
+    },
+    "RenderedSubjects": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "shared_watch",
+        "private_watch",
+        "store_fence",
+        "public_job",
+        "private_job",
+        "public_job_alternate",
+        "private_job_alternate",
+        "broker_access",
+        "stand_ins"
+      ],
+      "properties": {
+        "shared_watch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "private_watch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "store_fence": {
+          "type": "string",
+          "minLength": 1
+        },
+        "public_job": {
+          "type": "string",
+          "minLength": 1
+        },
+        "private_job": {
+          "type": "string",
+          "minLength": 1
+        },
+        "public_job_alternate": {
+          "type": "string",
+          "minLength": 1
+        },
+        "private_job_alternate": {
+          "type": "string",
+          "minLength": 1
+        },
+        "broker_access": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stand_ins": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          },
+          "required": ["daemon", "scheduler", "scheduler-transcripts", "ci-exchange"],
+          "properties": {
+            "daemon": {
+              "type": "string",
+              "minLength": 1
+            },
+            "scheduler": {
+              "type": "string",
+              "minLength": 1
+            },
+            "scheduler-transcripts": {
+              "type": "string",
+              "minLength": 1
+            },
+            "ci-exchange": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "propertyNames": {
+            "pattern": "^[a-z0-9-]+$"
+          }
+        }
+      }
+    },
+    "Scene": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter_version",
+        "run_id",
+        "control_socket",
+        "project",
+        "source",
+        "image",
+        "control_builds",
+        "runtime_mappings",
+        "kind",
+        "identities",
+        "rendered",
+        "session_stores",
+        "git_origins",
+        "trust_file",
+        "reachable_host",
+        "jwks_url",
+        "kube_context",
+        "run_deadline",
+        "ci"
+      ],
+      "properties": {
+        "adapter_version": {
+          "const": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "control_socket": {
+          "$ref": "#/$defs/PrivatePath"
+        },
+        "project": {
+          "$ref": "#/$defs/Project"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        },
+        "image": {
+          "$ref": "#/$defs/Image"
+        },
+        "control_builds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ControlBuild"
+          },
+          "minItems": 15,
+          "maxItems": 15,
+          "allOf": [
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "restore-old-list"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "shared-access-account"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "shared-private-token"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "private-access-account"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "private-shared-token"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "private-broker-token"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "skip-reread-after-restart"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "skip-reread-after-refusal"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "continue-unreadable"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "continue-empty"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "delete-before-push"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "public-job-unrestricted"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "private-job-unrestricted"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "premature-return-confirmation"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "lose-completed-write"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            }
+          ]
+        },
+        "runtime_mappings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RuntimeMapping"
+          },
+          "minItems": 1
+        },
+        "kind": {
+          "$ref": "#/$defs/Kind"
+        },
+        "identities": {
+          "$ref": "#/$defs/Identities"
+        },
+        "rendered": {
+          "$ref": "#/$defs/Rendered"
+        },
+        "session_stores": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionStore"
+          },
+          "minItems": 1
+        },
+        "git_origins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Origin"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "allOf": [
+            {
+              "contains": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": {
+                    "const": "a"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": {
+                    "const": "b"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            }
+          ]
+        },
+        "trust_file": {
+          "$ref": "#/$defs/PrivatePath"
+        },
+        "reachable_host": {
+          "type": "string",
+          "minLength": 1
+        },
+        "jwks_url": {
+          "$ref": "#/$defs/HTTPS"
+        },
+        "kube_context": {
+          "type": "string",
+          "minLength": 1
+        },
+        "run_deadline": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "ci": {
+          "$ref": "#/$defs/CI"
+        }
+      }
+    },
+    "Settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "DISPATCH_OIDC_ISSUER",
+        "DISPATCH_OIDC_AUDIENCE",
+        "DISPATCH_CLOSING_CONFIRMERS",
+        "DISPATCH_REPOSITORY_STOPPERS",
+        "DISPATCH_ACCESS_ACCOUNTS",
+        "DISPATCH_PRIVACY_READERS",
+        "BROKER_SERVICES",
+        "BROKER_SERVICE_LOGINS",
+        "BROKER_SESSION_PRESERVE_SERVICES",
+        "BROKER_PRIVATE_PLACEMENT_NAMESPACES",
+        "BROKER_PROJECT_ACCESS_URL"
+      ],
+      "properties": {
+        "DISPATCH_OIDC_ISSUER": {
+          "type": "string"
+        },
+        "DISPATCH_OIDC_AUDIENCE": {
+          "type": "string"
+        },
+        "DISPATCH_CLOSING_CONFIRMERS": {
+          "type": "string"
+        },
+        "DISPATCH_REPOSITORY_STOPPERS": {
+          "type": "string"
+        },
+        "DISPATCH_ACCESS_ACCOUNTS": {
+          "type": "string"
+        },
+        "DISPATCH_PRIVACY_READERS": {
+          "type": "string"
+        },
+        "BROKER_SERVICES": {
+          "type": "string"
+        },
+        "BROKER_SERVICE_LOGINS": {
+          "type": "string"
+        },
+        "BROKER_SESSION_PRESERVE_SERVICES": {
+          "type": "string"
+        },
+        "BROKER_PRIVATE_PLACEMENT_NAMESPACES": {
+          "type": "string"
+        },
+        "BROKER_PROJECT_ACCESS_URL": {
+          "type": "string"
+        }
+      }
+    },
+    "BackendSet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter_version",
+        "run_id",
+        "dispatch",
+        "broker",
+        "git_origins",
+        "trust",
+        "subjects",
+        "settings",
+        "bound_endpoints",
+        "observation_journal",
+        "fault_control_socket"
+      ],
+      "properties": {
+        "adapter_version": {
+          "const": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "dispatch": {
+          "$ref": "#/$defs/Backend"
+        },
+        "broker": {
+          "$ref": "#/$defs/Backend"
+        },
+        "git_origins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id"],
+            "properties": {
+              "id": {
+                "enum": ["a", "b"]
+              }
+            }
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "allOf": [
+            {
+              "contains": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": {
+                    "const": "a"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": {
+                    "const": "b"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            }
+          ]
+        },
+        "trust": {
+          "$ref": "#/$defs/Trust"
+        },
+        "subjects": {
+          "$ref": "#/$defs/RenderedSubjects"
+        },
+        "settings": {
+          "$ref": "#/$defs/Settings"
+        },
+        "bound_endpoints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BoundEndpoint"
+          },
+          "minItems": 4,
+          "maxItems": 4,
+          "allOf": [
+            {
+              "contains": {
+                "type": "object",
+                "required": ["component"],
+                "properties": {
+                  "component": {
+                    "const": "dispatch-store"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["component"],
+                "properties": {
+                  "component": {
+                    "const": "broker-store"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["component"],
+                "properties": {
+                  "component": {
+                    "const": "nats"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["component"],
+                "properties": {
+                  "component": {
+                    "const": "github-api-mint"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            }
+          ]
+        },
+        "observation_journal": {
+          "$ref": "#/$defs/PrivatePath"
+        },
+        "fault_control_socket": {
+          "$ref": "#/$defs/PrivatePath"
+        }
+      }
+    },
+    "Writer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "namespace",
+        "claim_kind",
+        "origin_id",
+        "checkout_kind",
+        "seed_files",
+        "write_interval_ms"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "claim_kind": {
+          "enum": ["pod-ephemeral", "sandbox-ephemeral"]
+        },
+        "origin_id": {
+          "enum": ["a", "b"]
+        },
+        "checkout_kind": {
+          "enum": ["normal", "detached", "nested", "divergent"]
+        },
+        "seed_files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "contents_base64", "tracked"],
+            "properties": {
+              "path": {
+                "type": "string",
+                "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\u0000]+$"
+              },
+              "contents_base64": {
+                "type": "string",
+                "contentEncoding": "base64"
+              },
+              "tracked": {
+                "type": "boolean"
+              }
+            }
+          },
+          "minItems": 1
+        },
+        "write_interval_ms": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "WriterPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["writers"],
+      "properties": {
+        "writers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Writer"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "Headers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["X-Scene-Version", "X-Scene-Run-ID", "X-Scene-Request-ID", "X-Scene-Deadline"],
+      "properties": {
+        "X-Scene-Version": {
+          "const": "1"
+        },
+        "X-Scene-Run-ID": {
+          "$ref": "#/$defs/UUID"
+        },
+        "X-Scene-Request-ID": {
+          "$ref": "#/$defs/UUID"
+        },
+        "X-Scene-Deadline": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      }
+    },
+    "HelloRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version"],
+      "properties": {
+        "protocol_version": {
+          "const": 1
+        }
+      }
+    },
+    "HelloResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "bootstrap"],
+      "properties": {
+        "protocol_version": {
+          "const": 1
+        },
+        "bootstrap": {
+          "$ref": "#/$defs/Scene"
+        }
+      }
+    },
+    "HelloError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "error"],
+      "properties": {
+        "protocol_version": {
+          "const": 1
+        },
+        "error": {
+          "$ref": "#/$defs/Error"
+        }
+      }
+    },
+    "ReadyResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter_version",
+        "run_id",
+        "request_id",
+        "journal_through",
+        "phase",
+        "scene_file"
+      ],
+      "properties": {
+        "adapter_version": {
+          "const": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "request_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "journal_through": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "phase": {
+          "enum": ["prepared", "configured", "running", "stopped"]
+        },
+        "scene_file": {
+          "$ref": "#/$defs/PrivatePath"
+        }
+      }
+    },
+    "BackendsRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["backends"],
+      "properties": {
+        "backends": {
+          "$ref": "#/$defs/BackendSet"
+        }
+      }
+    },
+    "BackendsResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter_version",
+        "run_id",
+        "request_id",
+        "journal_through",
+        "phase",
+        "backends_sha256"
+      ],
+      "properties": {
+        "adapter_version": {
+          "const": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "request_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "journal_through": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "phase": {
+          "const": "configured"
+        },
+        "backends_sha256": {
+          "$ref": "#/$defs/SHA256"
+        }
+      }
+    },
+    "StartRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scenario", "arm_id", "control_id"],
+          "properties": {
+            "scenario": {
+              "$ref": "#/$defs/Scenario"
+            },
+            "arm_id": {
+              "const": "positive"
+            },
+            "control_id": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scenario", "arm_id", "control_id"],
+          "properties": {
+            "scenario": {
+              "$ref": "#/$defs/Scenario"
+            },
+            "arm_id": {
+              "const": "control:restore-old-list"
+            },
+            "control_id": {
+              "const": "restore-old-list"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scenario", "arm_id", "control_id"],
+          "properties": {
+            "scenario": {
+              "$ref": "#/$defs/Scenario"
+            },
+            "arm_id": {
+              "const": "control:shared-access-account"
+            },
+            "control_id": {
+              "const": "shared-access-account"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scenario", "arm_id", "control_id"],
+          "properties": {
+            "scenario": {
+              "$ref": "#/$defs/Scenario"
+            },
+            "arm_id": {
+              "const": "control:shared-private-token"
+            },
+            "control_id": {
+              "const": "shared-private-token"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scenario", "arm_id", "control_id"],
+          "properties": {
+            "scenario": {
+              "$ref": "#/$defs/Scenario"
+            },
+            "arm_id": {
+              "const": "control:private-access-account"
+            },
+            "control_id": {
+              "const": "private-access-account"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scenario", "arm_id", "control_id"],
+          "properties": {
+            "scenario": {
+              "$ref": "#/$defs/Scenario"
+            },
+            "arm_id": {
+              "const": "control:private-shared-token"
+            },
+            "control_id": {
+              "const": "private-shared-token"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scenario", "arm_id", "control_id"],
+          "properties": {
+            "scenario": {
+              "$ref": "#/$defs/Scenario"
+            },
+            "arm_id": {
+              "const": "control:private-broker-token"
+            },
+            "control_id": {
+              "const": "private-broker-token"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scenario", "arm_id", "control_id"],
+          "properties": {
+            "scenario": {
+              "$ref": "#/$defs/Scenario"
+            },
+            "arm_id": {
+              "const": "control:skip-reread-after-restart"
+            },
+            "control_id": {
+              "const": "skip-reread-after-restart"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scenario", "arm_id", "control_id"],
+          "properties": {
+            "scenario": {
+              "$ref": "#/$defs/Scenario"
+            },
+            "arm_id": {
+              "const": "control:skip-reread-after-refusal"
+            },
+            "control_id": {
+              "const": "skip-reread-after-refusal"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scenario", "arm_id", "control_id"],
+          "properties": {
+            "scenario": {
+              "$ref": "#/$defs/Scenario"
+            },
+            "arm_id": {
+              "const": "control:continue-unreadable"
+            },
+            "control_id": {
+              "const": "continue-unreadable"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scenario", "arm_id", "control_id"],
+          "properties": {
+            "scenario": {
+              "$ref": "#/$defs/Scenario"
+            },
+            "arm_id": {
+              "const": "control:continue-empty"
+            },
+            "control_id": {
+              "const": "continue-empty"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scenario", "arm_id", "control_id"],
+          "properties": {
+            "scenario": {
+              "$ref": "#/$defs/Scenario"
+            },
+            "arm_id": {
+              "const": "control:delete-before-push"
+            },
+            "control_id": {
+              "const": "delete-before-push"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scenario", "arm_id", "control_id"],
+          "properties": {
+            "scenario": {
+              "$ref": "#/$defs/Scenario"
+            },
+            "arm_id": {
+              "const": "control:public-job-unrestricted"
+            },
+            "control_id": {
+              "const": "public-job-unrestricted"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scenario", "arm_id", "control_id"],
+          "properties": {
+            "scenario": {
+              "$ref": "#/$defs/Scenario"
+            },
+            "arm_id": {
+              "const": "control:private-job-unrestricted"
+            },
+            "control_id": {
+              "const": "private-job-unrestricted"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scenario", "arm_id", "control_id"],
+          "properties": {
+            "scenario": {
+              "$ref": "#/$defs/Scenario"
+            },
+            "arm_id": {
+              "const": "control:premature-return-confirmation"
+            },
+            "control_id": {
+              "const": "premature-return-confirmation"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scenario", "arm_id", "control_id"],
+          "properties": {
+            "scenario": {
+              "$ref": "#/$defs/Scenario"
+            },
+            "arm_id": {
+              "const": "control:lose-completed-write"
+            },
+            "control_id": {
+              "const": "lose-completed-write"
+            }
+          }
+        }
+      ]
+    },
+    "StartResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adapter_version", "run_id", "request_id", "journal_through", "phase", "arm_id"],
+      "properties": {
+        "adapter_version": {
+          "const": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "request_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "journal_through": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "phase": {
+          "const": "running"
+        },
+        "arm_id": {
+          "$ref": "#/$defs/ArmID"
+        }
+      }
+    },
+    "SeedRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step", "writer_plan_file"],
+      "properties": {
+        "step": {
+          "const": "seed-writers"
+        },
+        "writer_plan_file": {
+          "$ref": "#/$defs/PrivatePath"
+        }
+      }
+    },
+    "CheckpointRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step", "session_ids"],
+      "properties": {
+        "step": {
+          "const": "checkpoint-writes"
+        },
+        "session_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      }
+    },
+    "RestartRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step", "watch", "project"],
+      "properties": {
+        "step": {
+          "const": "restart-watch"
+        },
+        "watch": {
+          "enum": ["shared", "private"]
+        },
+        "project": {
+          "$ref": "#/$defs/Project"
+        }
+      }
+    },
+    "AdvanceRequest": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SeedRequest"
+        },
+        {
+          "$ref": "#/$defs/CheckpointRequest"
+        },
+        {
+          "$ref": "#/$defs/RestartRequest"
+        }
+      ]
+    },
+    "AdvanceResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adapter_version", "run_id", "request_id", "journal_through", "arm_id", "step"],
+      "properties": {
+        "adapter_version": {
+          "const": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "request_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "journal_through": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "arm_id": {
+          "$ref": "#/$defs/ArmID"
+        },
+        "step": {
+          "enum": ["seed-writers", "checkpoint-writes", "restart-watch"]
+        }
+      }
+    },
+    "StopRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope"],
+      "properties": {
+        "scope": {
+          "enum": ["arm", "scene"]
+        }
+      }
+    },
+    "StopResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adapter_version", "run_id", "request_id", "journal_through", "phase"],
+      "properties": {
+        "adapter_version": {
+          "const": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "request_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "journal_through": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "phase": {
+          "enum": ["configured", "stopped"]
+        }
+      }
+    },
+    "Error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "enum": [
+            "INPUT_INVALID",
+            "OPERATION_UNKNOWN",
+            "STEP_UNKNOWN",
+            "VERSION_UNSUPPORTED",
+            "RUN_MISMATCH",
+            "ORDER_INVALID",
+            "INFRASTRUCTURE_FAILED",
+            "DEADLINE_EXCEEDED"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "ErrorResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adapter_version", "run_id", "request_id", "journal_through", "error"],
+      "properties": {
+        "adapter_version": {
+          "const": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "request_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "journal_through": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "error": {
+          "$ref": "#/$defs/Error"
+        }
+      }
+    },
+    "RenderedResource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "namespace", "name"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "Condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "status"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": ["True", "False", "Unknown"]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "lastTransitionTime": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "lastProbeTime": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "observedGeneration": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "ContainerState": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["waiting"],
+          "properties": {
+            "waiting": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [],
+              "properties": {
+                "reason": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["running"],
+          "properties": {
+            "running": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [],
+              "properties": {
+                "startedAt": {
+                  "$ref": "#/$defs/Timestamp"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["terminated"],
+          "properties": {
+            "terminated": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["exitCode"],
+              "properties": {
+                "exitCode": {
+                  "type": "integer"
+                },
+                "signal": {
+                  "type": "integer"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "startedAt": {
+                  "$ref": "#/$defs/Timestamp"
+                },
+                "finishedAt": {
+                  "$ref": "#/$defs/Timestamp"
+                },
+                "containerID": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {}
+        }
+      ]
+    },
+    "ContainerStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "ready", "restartCount", "image", "imageID"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "$ref": "#/$defs/ContainerState"
+        },
+        "lastState": {
+          "$ref": "#/$defs/ContainerState"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "restartCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "image": {
+          "type": "string",
+          "minLength": 1
+        },
+        "imageID": {
+          "type": "string"
+        },
+        "containerID": {
+          "type": "string",
+          "minLength": 1
+        },
+        "started": {
+          "type": "boolean"
+        }
+      }
+    },
+    "PodStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "phase": {
+          "enum": ["Pending", "Running", "Succeeded", "Failed", "Unknown"]
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Condition"
+          },
+          "minItems": 0
+        },
+        "message": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "hostIP": {
+          "type": "string",
+          "minLength": 1
+        },
+        "podIP": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hostIPs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ip"],
+            "properties": {
+              "ip": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "minItems": 0
+        },
+        "podIPs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ip"],
+            "properties": {
+              "ip": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "minItems": 0
+        },
+        "startTime": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "containerStatuses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContainerStatus"
+          },
+          "minItems": 0
+        },
+        "initContainerStatuses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContainerStatus"
+          },
+          "minItems": 0
+        },
+        "ephemeralContainerStatuses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContainerStatus"
+          },
+          "minItems": 0
+        },
+        "qosClass": {
+          "enum": ["Guaranteed", "Burstable", "BestEffort"]
+        }
+      }
+    },
+    "DeploymentStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "observedGeneration": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "updatedReplicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "readyReplicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "availableReplicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unavailableReplicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "collisionCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Condition"
+          },
+          "minItems": 0
+        }
+      }
+    },
+    "JobStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "conditions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Condition"
+          },
+          "minItems": 0
+        },
+        "startTime": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "completionTime": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "active": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "succeeded": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ready": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "terminating": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "completedIndexes": {
+          "type": "string"
+        },
+        "failedIndexes": {
+          "type": "string"
+        },
+        "uncountedTerminatedPods": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "succeeded": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 0
+            },
+            "failed": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 0
+            }
+          }
+        }
+      }
+    },
+    "ClaimStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "phase": {
+          "enum": ["Pending", "Bound", "Lost"]
+        },
+        "accessModes": {
+          "type": "array",
+          "items": {
+            "enum": ["ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany", "ReadWriteOncePod"]
+          },
+          "minItems": 0
+        },
+        "capacity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "storage": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Condition"
+          },
+          "minItems": 0
+        }
+      }
+    },
+    "SandboxStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "conditions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Condition"
+          },
+          "minItems": 0
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "readyReplicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "selector": {
+          "type": "string",
+          "minLength": 1
+        },
+        "service": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "ObservationRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["journal", "sequence"],
+      "properties": {
+        "journal": {
+          "enum": ["scene", "driver"]
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "Credential": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "subject"],
+      "properties": {
+        "kind": {
+          "enum": [
+            "projected-service-account",
+            "broker-session",
+            "broker-service",
+            "person",
+            "unverified"
+          ]
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "KubernetesEvent": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sequence",
+            "run_id",
+            "arm_id",
+            "observed_at",
+            "kind",
+            "source",
+            "verb",
+            "resource",
+            "resource_version",
+            "phase",
+            "status",
+            "deletion_timestamp"
+          ],
+          "properties": {
+            "sequence": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "run_id": {
+              "$ref": "#/$defs/UUID"
+            },
+            "arm_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ArmID"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "observed_at": {
+              "$ref": "#/$defs/Timestamp"
+            },
+            "kind": {
+              "const": "kubernetes"
+            },
+            "source": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["component", "instance_id"],
+              "properties": {
+                "component": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "instance_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "verb": {
+              "enum": ["ADDED", "MODIFIED", "DELETED"]
+            },
+            "resource": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "namespace", "name", "uid"],
+              "properties": {
+                "kind": {
+                  "const": "Pod"
+                },
+                "namespace": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uid": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "resource_version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "phase": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "$ref": "#/$defs/PodStatus"
+            },
+            "deletion_timestamp": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Timestamp"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sequence",
+            "run_id",
+            "arm_id",
+            "observed_at",
+            "kind",
+            "source",
+            "verb",
+            "resource",
+            "resource_version",
+            "phase",
+            "status",
+            "deletion_timestamp"
+          ],
+          "properties": {
+            "sequence": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "run_id": {
+              "$ref": "#/$defs/UUID"
+            },
+            "arm_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ArmID"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "observed_at": {
+              "$ref": "#/$defs/Timestamp"
+            },
+            "kind": {
+              "const": "kubernetes"
+            },
+            "source": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["component", "instance_id"],
+              "properties": {
+                "component": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "instance_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "verb": {
+              "enum": ["ADDED", "MODIFIED", "DELETED"]
+            },
+            "resource": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "namespace", "name", "uid"],
+              "properties": {
+                "kind": {
+                  "const": "Deployment"
+                },
+                "namespace": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uid": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "resource_version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "phase": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "$ref": "#/$defs/DeploymentStatus"
+            },
+            "deletion_timestamp": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Timestamp"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sequence",
+            "run_id",
+            "arm_id",
+            "observed_at",
+            "kind",
+            "source",
+            "verb",
+            "resource",
+            "resource_version",
+            "phase",
+            "status",
+            "deletion_timestamp"
+          ],
+          "properties": {
+            "sequence": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "run_id": {
+              "$ref": "#/$defs/UUID"
+            },
+            "arm_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ArmID"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "observed_at": {
+              "$ref": "#/$defs/Timestamp"
+            },
+            "kind": {
+              "const": "kubernetes"
+            },
+            "source": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["component", "instance_id"],
+              "properties": {
+                "component": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "instance_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "verb": {
+              "enum": ["ADDED", "MODIFIED", "DELETED"]
+            },
+            "resource": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "namespace", "name", "uid"],
+              "properties": {
+                "kind": {
+                  "const": "Job"
+                },
+                "namespace": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uid": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "resource_version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "phase": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "$ref": "#/$defs/JobStatus"
+            },
+            "deletion_timestamp": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Timestamp"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sequence",
+            "run_id",
+            "arm_id",
+            "observed_at",
+            "kind",
+            "source",
+            "verb",
+            "resource",
+            "resource_version",
+            "phase",
+            "status",
+            "deletion_timestamp"
+          ],
+          "properties": {
+            "sequence": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "run_id": {
+              "$ref": "#/$defs/UUID"
+            },
+            "arm_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ArmID"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "observed_at": {
+              "$ref": "#/$defs/Timestamp"
+            },
+            "kind": {
+              "const": "kubernetes"
+            },
+            "source": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["component", "instance_id"],
+              "properties": {
+                "component": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "instance_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "verb": {
+              "enum": ["ADDED", "MODIFIED", "DELETED"]
+            },
+            "resource": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "namespace", "name", "uid"],
+              "properties": {
+                "kind": {
+                  "const": "PersistentVolumeClaim"
+                },
+                "namespace": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uid": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "resource_version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "phase": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "$ref": "#/$defs/ClaimStatus"
+            },
+            "deletion_timestamp": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Timestamp"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sequence",
+            "run_id",
+            "arm_id",
+            "observed_at",
+            "kind",
+            "source",
+            "verb",
+            "resource",
+            "resource_version",
+            "phase",
+            "status",
+            "deletion_timestamp"
+          ],
+          "properties": {
+            "sequence": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "run_id": {
+              "$ref": "#/$defs/UUID"
+            },
+            "arm_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ArmID"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "observed_at": {
+              "$ref": "#/$defs/Timestamp"
+            },
+            "kind": {
+              "const": "kubernetes"
+            },
+            "source": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["component", "instance_id"],
+              "properties": {
+                "component": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "instance_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "verb": {
+              "enum": ["ADDED", "MODIFIED", "DELETED"]
+            },
+            "resource": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "namespace", "name", "uid"],
+              "properties": {
+                "kind": {
+                  "const": "Sandbox"
+                },
+                "namespace": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uid": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "resource_version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "phase": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "$ref": "#/$defs/SandboxStatus"
+            },
+            "deletion_timestamp": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Timestamp"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sequence",
+            "run_id",
+            "arm_id",
+            "observed_at",
+            "kind",
+            "source",
+            "verb",
+            "resource",
+            "resource_version",
+            "phase",
+            "status",
+            "deletion_timestamp"
+          ],
+          "properties": {
+            "sequence": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "run_id": {
+              "$ref": "#/$defs/UUID"
+            },
+            "arm_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ArmID"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "observed_at": {
+              "$ref": "#/$defs/Timestamp"
+            },
+            "kind": {
+              "const": "kubernetes"
+            },
+            "source": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["component", "instance_id"],
+              "properties": {
+                "component": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "instance_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "verb": {
+              "enum": ["ADDED", "MODIFIED", "DELETED"]
+            },
+            "resource": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "namespace", "name", "uid"],
+              "properties": {
+                "kind": {
+                  "const": "ServiceAccount"
+                },
+                "namespace": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uid": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "resource_version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "phase": {
+              "type": "null"
+            },
+            "status": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [],
+              "properties": {}
+            },
+            "deletion_timestamp": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Timestamp"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sequence",
+            "run_id",
+            "arm_id",
+            "observed_at",
+            "kind",
+            "source",
+            "verb",
+            "resource",
+            "resource_version",
+            "phase",
+            "status",
+            "deletion_timestamp"
+          ],
+          "properties": {
+            "sequence": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "run_id": {
+              "$ref": "#/$defs/UUID"
+            },
+            "arm_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ArmID"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "observed_at": {
+              "$ref": "#/$defs/Timestamp"
+            },
+            "kind": {
+              "const": "kubernetes"
+            },
+            "source": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["component", "instance_id"],
+              "properties": {
+                "component": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "instance_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "verb": {
+              "enum": ["ADDED", "MODIFIED", "DELETED"]
+            },
+            "resource": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "namespace", "name", "uid"],
+              "properties": {
+                "kind": {
+                  "const": "ConfigMap"
+                },
+                "namespace": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uid": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "resource_version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "phase": {
+              "type": "null"
+            },
+            "status": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [],
+              "properties": {}
+            },
+            "deletion_timestamp": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Timestamp"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "WriterEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sequence",
+        "run_id",
+        "arm_id",
+        "observed_at",
+        "kind",
+        "source",
+        "session_id",
+        "writer_sequence",
+        "completed_write_count",
+        "content_sha256",
+        "refs"
+      ],
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "arm_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArmID"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "kind": {
+          "const": "writer"
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["component", "instance_id"],
+          "properties": {
+            "component": {
+              "type": "string",
+              "minLength": 1
+            },
+            "instance_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "writer_sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "completed_write_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "content_sha256": {
+          "$ref": "#/$defs/SHA256"
+        },
+        "refs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ref_sha256", "object_id", "content_sha256"],
+            "properties": {
+              "ref_sha256": {
+                "$ref": "#/$defs/SHA256"
+              },
+              "object_id": {
+                "type": "string",
+                "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+              },
+              "content_sha256": {
+                "$ref": "#/$defs/SHA256"
+              }
+            }
+          },
+          "minItems": 0
+        }
+      }
+    },
+    "GitReceiveEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sequence",
+        "run_id",
+        "arm_id",
+        "observed_at",
+        "kind",
+        "source",
+        "origin_id",
+        "receive_sequence",
+        "refs",
+        "result_status"
+      ],
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "arm_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArmID"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "kind": {
+          "const": "git-receive"
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["component", "instance_id"],
+          "properties": {
+            "component": {
+              "type": "string",
+              "minLength": 1
+            },
+            "instance_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "origin_id": {
+          "enum": ["a", "b"]
+        },
+        "receive_sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "refs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ref_sha256", "old_object_id", "new_object_id", "content_sha256"],
+            "properties": {
+              "ref_sha256": {
+                "$ref": "#/$defs/SHA256"
+              },
+              "old_object_id": {
+                "type": "string",
+                "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+              },
+              "new_object_id": {
+                "type": "string",
+                "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+              },
+              "content_sha256": {
+                "$ref": "#/$defs/SHA256"
+              }
+            }
+          },
+          "minItems": 1
+        },
+        "result_status": {
+          "enum": ["accepted", "rejected"]
+        }
+      }
+    },
+    "WorkloadImageEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sequence",
+        "run_id",
+        "arm_id",
+        "observed_at",
+        "kind",
+        "source",
+        "pod_uid",
+        "requested_image_ref",
+        "runtime_image_id",
+        "config_digest",
+        "manifest_digest"
+      ],
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "arm_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArmID"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "kind": {
+          "const": "workload-image"
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["component", "instance_id"],
+          "properties": {
+            "component": {
+              "type": "string",
+              "minLength": 1
+            },
+            "instance_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "pod_uid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requested_image_ref": {
+          "$ref": "#/$defs/ImageRef"
+        },
+        "runtime_image_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "config_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "manifest_digest": {
+          "$ref": "#/$defs/Digest"
+        }
+      }
+    },
+    "WorkloadRequestEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sequence",
+        "run_id",
+        "arm_id",
+        "observed_at",
+        "kind",
+        "source",
+        "observation_ref",
+        "credential",
+        "method",
+        "route",
+        "status",
+        "request_sequence"
+      ],
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "arm_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArmID"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "kind": {
+          "const": "workload-request"
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["component", "instance_id"],
+          "properties": {
+            "component": {
+              "type": "string",
+              "minLength": 1
+            },
+            "instance_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "observation_ref": {
+          "$ref": "#/$defs/ObservationRef"
+        },
+        "credential": {
+          "$ref": "#/$defs/Credential"
+        },
+        "method": {
+          "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+        },
+        "route": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "request_sequence": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "InfrastructureErrorEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sequence",
+        "run_id",
+        "arm_id",
+        "observed_at",
+        "kind",
+        "source",
+        "operation",
+        "code",
+        "message",
+        "resource"
+      ],
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "arm_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArmID"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "kind": {
+          "const": "infrastructure-error"
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["component", "instance_id"],
+          "properties": {
+            "component": {
+              "type": "string",
+              "minLength": 1
+            },
+            "instance_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "operation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResourceRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "CheckpointEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sequence",
+        "run_id",
+        "arm_id",
+        "observed_at",
+        "kind",
+        "source",
+        "checkpoint",
+        "observation_refs"
+      ],
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "arm_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArmID"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "kind": {
+          "const": "checkpoint"
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["component", "instance_id"],
+          "properties": {
+            "component": {
+              "type": "string",
+              "minLength": 1
+            },
+            "instance_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "checkpoint": {
+          "$ref": "#/$defs/CheckpointName"
+        },
+        "observation_refs": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      }
+    },
+    "SceneEvent": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/KubernetesEvent"
+        },
+        {
+          "$ref": "#/$defs/WriterEvent"
+        },
+        {
+          "$ref": "#/$defs/GitReceiveEvent"
+        },
+        {
+          "$ref": "#/$defs/WorkloadImageEvent"
+        },
+        {
+          "$ref": "#/$defs/WorkloadRequestEvent"
+        },
+        {
+          "$ref": "#/$defs/InfrastructureErrorEvent"
+        },
+        {
+          "$ref": "#/$defs/CheckpointEvent"
+        }
+      ]
+    },
+    "HTTPEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sequence",
+        "run_id",
+        "arm_id",
+        "observed_at",
+        "kind",
+        "source",
+        "boundary",
+        "correlation_id",
+        "credential",
+        "method",
+        "route",
+        "status",
+        "code",
+        "project",
+        "repositories",
+        "transition",
+        "resolved_service",
+        "target_repositories",
+        "source_kind"
+      ],
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "arm_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArmID"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "kind": {
+          "const": "http"
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["component", "instance_id"],
+          "properties": {
+            "component": {
+              "type": "string",
+              "minLength": 1
+            },
+            "instance_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "boundary": {
+          "enum": ["dispatch", "broker"]
+        },
+        "correlation_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "credential": {
+          "$ref": "#/$defs/Credential"
+        },
+        "method": {
+          "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+        },
+        "route": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Project"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repositories": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Repository"
+              },
+              "minItems": 0,
+              "uniqueItems": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transition": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "closing_since", "public_since"],
+              "properties": {
+                "state": {
+                  "enum": ["public", "closing", "private"]
+                },
+                "closing_since": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Timestamp"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "public_since": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Timestamp"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resolved_service": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target_repositories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Repository"
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "source_kind": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "FaultEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sequence",
+        "run_id",
+        "arm_id",
+        "observed_at",
+        "kind",
+        "source",
+        "fault",
+        "action",
+        "correlation_id",
+        "project"
+      ],
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "arm_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArmID"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "kind": {
+          "const": "fault"
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["component", "instance_id"],
+          "properties": {
+            "component": {
+              "type": "string",
+              "minLength": 1
+            },
+            "instance_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "fault": {
+          "enum": ["release-hold", "r13-before-execution", "r13-after-first-row"]
+        },
+        "action": {
+          "enum": ["armed", "reached", "released"]
+        },
+        "correlation_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "project": {
+          "$ref": "#/$defs/Project"
+        }
+      }
+    },
+    "LeafExchangeEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sequence",
+        "run_id",
+        "arm_id",
+        "observed_at",
+        "kind",
+        "source",
+        "request_id",
+        "method",
+        "path",
+        "status",
+        "journal_through"
+      ],
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "arm_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArmID"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "kind": {
+          "const": "leaf-exchange"
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["component", "instance_id"],
+          "properties": {
+            "component": {
+              "type": "string",
+              "minLength": 1
+            },
+            "instance_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "request_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "method": {
+          "enum": ["GET", "POST"]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "journal_through": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "DriverEvent": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/HTTPEvent"
+        },
+        {
+          "$ref": "#/$defs/FaultEvent"
+        },
+        {
+          "$ref": "#/$defs/LeafExchangeEvent"
+        },
+        {
+          "$ref": "#/$defs/InfrastructureErrorEvent"
+        },
+        {
+          "$ref": "#/$defs/CheckpointEvent"
+        }
+      ]
+    },
+    "ObservationsResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter_version",
+        "run_id",
+        "request_id",
+        "journal_through",
+        "events",
+        "next_after"
+      ],
+      "properties": {
+        "adapter_version": {
+          "const": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "request_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "journal_through": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SceneEvent"
+          },
+          "minItems": 0
+        },
+        "next_after": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "EvidenceFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\u0000]+$"
+        },
+        "sha256": {
+          "$ref": "#/$defs/SHA256"
+        }
+      }
+    },
+    "CaseResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["case_id", "positive", "controls"],
+          "properties": {
+            "case_id": {
+              "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave"
+            },
+            "positive": {
+              "$ref": "#/$defs/PositiveOutcome"
+            },
+            "controls": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "restore-old-list",
+                "shared-access-account",
+                "shared-private-token",
+                "private-access-account",
+                "private-shared-token",
+                "private-broker-token",
+                "skip-reread-after-restart",
+                "skip-reread-after-refusal",
+                "continue-unreadable",
+                "continue-empty",
+                "delete-before-push",
+                "public-job-unrestricted",
+                "private-job-unrestricted",
+                "premature-return-confirmation",
+                "lose-completed-write"
+              ],
+              "properties": {
+                "restore-old-list": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "shared-access-account": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "shared-private-token": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "private-access-account": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "private-shared-token": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "private-broker-token": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "skip-reread-after-restart": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "skip-reread-after-refusal": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "continue-unreadable": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "continue-empty": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "delete-before-push": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "public-job-unrestricted": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "private-job-unrestricted": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "premature-return-confirmation": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "lose-completed-write": {
+                  "$ref": "#/$defs/ControlOutcome"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["case_id", "positive", "controls"],
+          "properties": {
+            "case_id": {
+              "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/cachedAIsNotRetriedAfterReturnAndRestart"
+            },
+            "positive": {
+              "$ref": "#/$defs/PositiveOutcome"
+            },
+            "controls": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["restore-old-list", "skip-reread-after-restart"],
+              "properties": {
+                "restore-old-list": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "skip-reread-after-restart": {
+                  "$ref": "#/$defs/ControlOutcome"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["case_id", "positive", "controls"],
+          "properties": {
+            "case_id": {
+              "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/sharedClosingWatchReadsR13AsItsOwnSubject"
+            },
+            "positive": {
+              "$ref": "#/$defs/PositiveOutcome"
+            },
+            "controls": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["shared-access-account", "shared-private-token"],
+              "properties": {
+                "shared-access-account": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "shared-private-token": {
+                  "$ref": "#/$defs/ControlOutcome"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["case_id", "positive", "controls"],
+          "properties": {
+            "case_id": {
+              "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/privateReturnWatchReadsR13AsItsOwnSubject"
+            },
+            "positive": {
+              "$ref": "#/$defs/PositiveOutcome"
+            },
+            "controls": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "private-access-account",
+                "private-shared-token",
+                "private-broker-token"
+              ],
+              "properties": {
+                "private-access-account": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "private-shared-token": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "private-broker-token": {
+                  "$ref": "#/$defs/ControlOutcome"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["case_id", "positive", "controls"],
+          "properties": {
+            "case_id": {
+              "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/publicNamespacePreservationJobIsRestricted"
+            },
+            "positive": {
+              "$ref": "#/$defs/PositiveOutcome"
+            },
+            "controls": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["public-job-unrestricted"],
+              "properties": {
+                "public-job-unrestricted": {
+                  "$ref": "#/$defs/ControlOutcome"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["case_id", "positive", "controls"],
+          "properties": {
+            "case_id": {
+              "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/privateNamespacePreservationJobIsRestricted"
+            },
+            "positive": {
+              "$ref": "#/$defs/PositiveOutcome"
+            },
+            "controls": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["private-job-unrestricted"],
+              "properties": {
+                "private-job-unrestricted": {
+                  "$ref": "#/$defs/ControlOutcome"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["case_id", "positive", "controls"],
+          "properties": {
+            "case_id": {
+              "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/unreadableListKeepsWork"
+            },
+            "positive": {
+              "$ref": "#/$defs/PositiveOutcome"
+            },
+            "controls": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["continue-unreadable"],
+              "properties": {
+                "continue-unreadable": {
+                  "$ref": "#/$defs/ControlOutcome"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["case_id", "positive", "controls"],
+          "properties": {
+            "case_id": {
+              "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/emptyListKeepsWork"
+            },
+            "positive": {
+              "$ref": "#/$defs/PositiveOutcome"
+            },
+            "controls": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["continue-empty"],
+              "properties": {
+                "continue-empty": {
+                  "$ref": "#/$defs/ControlOutcome"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["case_id", "positive", "controls"],
+          "properties": {
+            "case_id": {
+              "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/membershipChangeAfterSelectionCausesFreshRead"
+            },
+            "positive": {
+              "$ref": "#/$defs/PositiveOutcome"
+            },
+            "controls": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["skip-reread-after-refusal"],
+              "properties": {
+                "skip-reread-after-refusal": {
+                  "$ref": "#/$defs/ControlOutcome"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["case_id", "positive", "controls"],
+          "properties": {
+            "case_id": {
+              "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/successfulPushPrecedesDiskDeletion"
+            },
+            "positive": {
+              "$ref": "#/$defs/PositiveOutcome"
+            },
+            "controls": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["delete-before-push"],
+              "properties": {
+                "delete-before-push": {
+                  "$ref": "#/$defs/ControlOutcome"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["case_id", "positive", "controls"],
+          "properties": {
+            "case_id": {
+              "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/returnCompletesWithCurrentBAndNoWorkLoss"
+            },
+            "positive": {
+              "$ref": "#/$defs/PositiveOutcome"
+            },
+            "controls": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "restore-old-list",
+                "premature-return-confirmation",
+                "lose-completed-write"
+              ],
+              "properties": {
+                "restore-old-list": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "premature-return-confirmation": {
+                  "$ref": "#/$defs/ControlOutcome"
+                },
+                "lose-completed-write": {
+                  "$ref": "#/$defs/ControlOutcome"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ArmRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "arm_id",
+        "control_id",
+        "started_at",
+        "finished_at",
+        "deadline",
+        "status",
+        "scene_through",
+        "driver_through"
+      ],
+      "properties": {
+        "arm_id": {
+          "$ref": "#/$defs/ArmID"
+        },
+        "control_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ControlID"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deadline": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "status": {
+          "enum": ["completed", "failed", "setup-failed", "missing"]
+        },
+        "scene_through": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "driver_through": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "JournalFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["journal", "file", "through"],
+      "properties": {
+        "journal": {
+          "enum": ["scene", "driver"]
+        },
+        "file": {
+          "$ref": "#/$defs/EvidenceFile"
+        },
+        "through": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "PhysicalRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter_version",
+        "run_id",
+        "check",
+        "scenario",
+        "legion",
+        "consumer",
+        "image",
+        "control_builds",
+        "runtime_mappings",
+        "running_images",
+        "rendered_subjects",
+        "backends_sha256",
+        "ci",
+        "commands",
+        "started_at",
+        "finished_at",
+        "arms",
+        "cases",
+        "journals",
+        "artifacts",
+        "summary"
+      ],
+      "properties": {
+        "adapter_version": {
+          "const": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "check": {
+          "const": "c-return-destination-integration"
+        },
+        "scenario": {
+          "$ref": "#/$defs/Scenario"
+        },
+        "legion": {
+          "$ref": "#/$defs/HeadPin"
+        },
+        "consumer": {
+          "$ref": "#/$defs/Source"
+        },
+        "image": {
+          "$ref": "#/$defs/Image"
+        },
+        "control_builds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ControlBuild"
+          },
+          "minItems": 15,
+          "maxItems": 15,
+          "allOf": [
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "restore-old-list"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "shared-access-account"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "shared-private-token"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "private-access-account"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "private-shared-token"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "private-broker-token"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "skip-reread-after-restart"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "skip-reread-after-refusal"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "continue-unreadable"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "continue-empty"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "delete-before-push"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "public-job-unrestricted"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "private-job-unrestricted"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "premature-return-confirmation"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["control_id"],
+                "properties": {
+                  "control_id": {
+                    "const": "lose-completed-write"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            }
+          ]
+        },
+        "runtime_mappings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RuntimeMapping"
+          },
+          "minItems": 1
+        },
+        "running_images": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorkloadImageEvent"
+          },
+          "minItems": 0
+        },
+        "rendered_subjects": {
+          "$ref": "#/$defs/RenderedSubjects"
+        },
+        "backends_sha256": {
+          "$ref": "#/$defs/SHA256"
+        },
+        "ci": {
+          "$ref": "#/$defs/CI"
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1
+          },
+          "minItems": 1
+        },
+        "started_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "finished_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "arms": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ArmRecord"
+          },
+          "minItems": 16,
+          "maxItems": 16,
+          "allOf": [
+            {
+              "contains": {
+                "type": "object",
+                "required": ["arm_id"],
+                "properties": {
+                  "arm_id": {
+                    "const": "positive"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["arm_id"],
+                "properties": {
+                  "arm_id": {
+                    "const": "control:restore-old-list"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["arm_id"],
+                "properties": {
+                  "arm_id": {
+                    "const": "control:shared-access-account"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["arm_id"],
+                "properties": {
+                  "arm_id": {
+                    "const": "control:shared-private-token"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["arm_id"],
+                "properties": {
+                  "arm_id": {
+                    "const": "control:private-access-account"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["arm_id"],
+                "properties": {
+                  "arm_id": {
+                    "const": "control:private-shared-token"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["arm_id"],
+                "properties": {
+                  "arm_id": {
+                    "const": "control:private-broker-token"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["arm_id"],
+                "properties": {
+                  "arm_id": {
+                    "const": "control:skip-reread-after-restart"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["arm_id"],
+                "properties": {
+                  "arm_id": {
+                    "const": "control:skip-reread-after-refusal"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["arm_id"],
+                "properties": {
+                  "arm_id": {
+                    "const": "control:continue-unreadable"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["arm_id"],
+                "properties": {
+                  "arm_id": {
+                    "const": "control:continue-empty"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["arm_id"],
+                "properties": {
+                  "arm_id": {
+                    "const": "control:delete-before-push"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["arm_id"],
+                "properties": {
+                  "arm_id": {
+                    "const": "control:public-job-unrestricted"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["arm_id"],
+                "properties": {
+                  "arm_id": {
+                    "const": "control:private-job-unrestricted"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["arm_id"],
+                "properties": {
+                  "arm_id": {
+                    "const": "control:premature-return-confirmation"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["arm_id"],
+                "properties": {
+                  "arm_id": {
+                    "const": "control:lose-completed-write"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            }
+          ]
+        },
+        "cases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CaseResult"
+          },
+          "minItems": 11,
+          "maxItems": 11,
+          "allOf": [
+            {
+              "contains": {
+                "type": "object",
+                "required": ["case_id"],
+                "properties": {
+                  "case_id": {
+                    "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["case_id"],
+                "properties": {
+                  "case_id": {
+                    "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/cachedAIsNotRetriedAfterReturnAndRestart"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["case_id"],
+                "properties": {
+                  "case_id": {
+                    "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/sharedClosingWatchReadsR13AsItsOwnSubject"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["case_id"],
+                "properties": {
+                  "case_id": {
+                    "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/privateReturnWatchReadsR13AsItsOwnSubject"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["case_id"],
+                "properties": {
+                  "case_id": {
+                    "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/publicNamespacePreservationJobIsRestricted"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["case_id"],
+                "properties": {
+                  "case_id": {
+                    "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/privateNamespacePreservationJobIsRestricted"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["case_id"],
+                "properties": {
+                  "case_id": {
+                    "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/unreadableListKeepsWork"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["case_id"],
+                "properties": {
+                  "case_id": {
+                    "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/emptyListKeepsWork"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["case_id"],
+                "properties": {
+                  "case_id": {
+                    "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/membershipChangeAfterSelectionCausesFreshRead"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["case_id"],
+                "properties": {
+                  "case_id": {
+                    "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/successfulPushPrecedesDiskDeletion"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["case_id"],
+                "properties": {
+                  "case_id": {
+                    "const": "TestTheActualWatchUsesCurrentDestinationsForEverySave/returnCompletesWithCurrentBAndNoWorkLoss"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            }
+          ]
+        },
+        "journals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JournalFile"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "allOf": [
+            {
+              "contains": {
+                "type": "object",
+                "required": ["journal"],
+                "properties": {
+                  "journal": {
+                    "const": "scene"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "object",
+                "required": ["journal"],
+                "properties": {
+                  "journal": {
+                    "const": "driver"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            }
+          ]
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EvidenceFile"
+          },
+          "minItems": 1
+        },
+        "summary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["passed", "failed", "skipped", "missing"],
+          "properties": {
+            "passed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "failed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "skipped": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "missing": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "FinalRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["record"],
+      "properties": {
+        "record": {
+          "$ref": "#/$defs/PhysicalRun"
+        }
+      }
+    },
+    "FinalResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adapter_version", "run_id", "request_id", "journal_through", "record_sha256"],
+      "properties": {
+        "adapter_version": {
+          "const": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "request_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "journal_through": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "record_sha256": {
+          "$ref": "#/$defs/SHA256"
+        }
+      }
+    },
+    "UnknownStepRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step"],
+      "properties": {
+        "step": {
+          "const": "unknown-step"
+        }
+      }
+    },
+    "AuthoredExchange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operation", "request", "response"],
+          "properties": {
+            "operation": {
+              "const": "hello"
+            },
+            "request": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["method", "path", "headers", "body"],
+              "properties": {
+                "method": {
+                  "const": "POST"
+                },
+                "path": {
+                  "const": "/v1/hello"
+                },
+                "headers": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [],
+                  "properties": {}
+                },
+                "body": {
+                  "$ref": "#/$defs/HelloRequest"
+                }
+              }
+            },
+            "response": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "body"],
+              "properties": {
+                "status": {
+                  "const": 200
+                },
+                "body": {
+                  "$ref": "#/$defs/HelloResponse"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operation", "request", "response"],
+          "properties": {
+            "operation": {
+              "const": "ready"
+            },
+            "request": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["method", "path", "headers", "body"],
+              "properties": {
+                "method": {
+                  "const": "GET"
+                },
+                "path": {
+                  "const": "/v1/ready"
+                },
+                "headers": {
+                  "$ref": "#/$defs/Headers"
+                },
+                "body": {
+                  "type": "null"
+                }
+              }
+            },
+            "response": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "body"],
+              "properties": {
+                "status": {
+                  "const": 200
+                },
+                "body": {
+                  "$ref": "#/$defs/ReadyResponse"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operation", "request", "response"],
+          "properties": {
+            "operation": {
+              "const": "backends"
+            },
+            "request": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["method", "path", "headers", "body"],
+              "properties": {
+                "method": {
+                  "const": "POST"
+                },
+                "path": {
+                  "const": "/v1/backends"
+                },
+                "headers": {
+                  "$ref": "#/$defs/Headers"
+                },
+                "body": {
+                  "$ref": "#/$defs/BackendsRequest"
+                }
+              }
+            },
+            "response": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "body"],
+              "properties": {
+                "status": {
+                  "const": 200
+                },
+                "body": {
+                  "$ref": "#/$defs/BackendsResponse"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operation", "request", "response"],
+          "properties": {
+            "operation": {
+              "const": "start"
+            },
+            "request": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["method", "path", "headers", "body"],
+              "properties": {
+                "method": {
+                  "const": "POST"
+                },
+                "path": {
+                  "const": "/v1/start"
+                },
+                "headers": {
+                  "$ref": "#/$defs/Headers"
+                },
+                "body": {
+                  "$ref": "#/$defs/StartRequest"
+                }
+              }
+            },
+            "response": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "body"],
+              "properties": {
+                "status": {
+                  "const": 200
+                },
+                "body": {
+                  "$ref": "#/$defs/StartResponse"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operation", "request", "response"],
+          "properties": {
+            "operation": {
+              "const": "advance"
+            },
+            "request": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["method", "path", "headers", "body"],
+              "properties": {
+                "method": {
+                  "const": "POST"
+                },
+                "path": {
+                  "const": "/v1/advance"
+                },
+                "headers": {
+                  "$ref": "#/$defs/Headers"
+                },
+                "body": {
+                  "$ref": "#/$defs/AdvanceRequest"
+                }
+              }
+            },
+            "response": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "body"],
+              "properties": {
+                "status": {
+                  "const": 200
+                },
+                "body": {
+                  "$ref": "#/$defs/AdvanceResponse"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operation", "request", "response"],
+          "properties": {
+            "operation": {
+              "const": "observations"
+            },
+            "request": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["method", "path", "headers", "body"],
+              "properties": {
+                "method": {
+                  "const": "GET"
+                },
+                "path": {
+                  "type": "string",
+                  "pattern": "^/v1/observations\\?after=[0-9]+$"
+                },
+                "headers": {
+                  "$ref": "#/$defs/Headers"
+                },
+                "body": {
+                  "type": "null"
+                }
+              }
+            },
+            "response": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "body"],
+              "properties": {
+                "status": {
+                  "const": 200
+                },
+                "body": {
+                  "$ref": "#/$defs/ObservationsResponse"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operation", "request", "response"],
+          "properties": {
+            "operation": {
+              "const": "stop"
+            },
+            "request": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["method", "path", "headers", "body"],
+              "properties": {
+                "method": {
+                  "const": "POST"
+                },
+                "path": {
+                  "const": "/v1/stop"
+                },
+                "headers": {
+                  "$ref": "#/$defs/Headers"
+                },
+                "body": {
+                  "$ref": "#/$defs/StopRequest"
+                }
+              }
+            },
+            "response": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "body"],
+              "properties": {
+                "status": {
+                  "const": 200
+                },
+                "body": {
+                  "$ref": "#/$defs/StopResponse"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operation", "request", "response"],
+          "properties": {
+            "operation": {
+              "const": "final"
+            },
+            "request": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["method", "path", "headers", "body"],
+              "properties": {
+                "method": {
+                  "const": "POST"
+                },
+                "path": {
+                  "const": "/v1/final"
+                },
+                "headers": {
+                  "$ref": "#/$defs/Headers"
+                },
+                "body": {
+                  "$ref": "#/$defs/FinalRequest"
+                }
+              }
+            },
+            "response": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "body"],
+              "properties": {
+                "status": {
+                  "const": 200
+                },
+                "body": {
+                  "$ref": "#/$defs/FinalResponse"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operation", "request", "response"],
+          "properties": {
+            "operation": {
+              "const": "error-input"
+            },
+            "request": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["method", "path", "headers", "body"],
+              "properties": {
+                "method": {
+                  "const": "POST"
+                },
+                "path": {
+                  "const": "/v1/advance"
+                },
+                "headers": {
+                  "$ref": "#/$defs/Headers"
+                },
+                "body": {
+                  "$ref": "#/$defs/UnknownStepRequest"
+                }
+              }
+            },
+            "response": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "body"],
+              "properties": {
+                "status": {
+                  "const": 400
+                },
+                "body": {
+                  "$ref": "#/$defs/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operation", "request", "response"],
+          "properties": {
+            "operation": {
+              "const": "error-version"
+            },
+            "request": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["method", "path", "headers", "body"],
+              "properties": {
+                "method": {
+                  "const": "GET"
+                },
+                "path": {
+                  "const": "/v1/ready"
+                },
+                "headers": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "X-Scene-Version",
+                    "X-Scene-Run-ID",
+                    "X-Scene-Request-ID",
+                    "X-Scene-Deadline"
+                  ],
+                  "properties": {
+                    "X-Scene-Version": {
+                      "const": "2"
+                    },
+                    "X-Scene-Run-ID": {
+                      "$ref": "#/$defs/UUID"
+                    },
+                    "X-Scene-Request-ID": {
+                      "$ref": "#/$defs/UUID"
+                    },
+                    "X-Scene-Deadline": {
+                      "$ref": "#/$defs/Timestamp"
+                    }
+                  }
+                },
+                "body": {
+                  "type": "null"
+                }
+              }
+            },
+            "response": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "body"],
+              "properties": {
+                "status": {
+                  "const": 409
+                },
+                "body": {
+                  "$ref": "#/$defs/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operation", "request", "response"],
+          "properties": {
+            "operation": {
+              "const": "error-infrastructure"
+            },
+            "request": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["method", "path", "headers", "body"],
+              "properties": {
+                "method": {
+                  "const": "POST"
+                },
+                "path": {
+                  "const": "/v1/advance"
+                },
+                "headers": {
+                  "$ref": "#/$defs/Headers"
+                },
+                "body": {
+                  "$ref": "#/$defs/RestartRequest"
+                }
+              }
+            },
+            "response": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "body"],
+              "properties": {
+                "status": {
+                  "const": 500
+                },
+                "body": {
+                  "$ref": "#/$defs/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AuthoredDocument": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["schema", "value"],
+          "properties": {
+            "schema": {
+              "const": "HeadPin"
+            },
+            "value": {
+              "$ref": "#/$defs/HeadPin"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["schema", "value"],
+          "properties": {
+            "schema": {
+              "const": "Scene"
+            },
+            "value": {
+              "$ref": "#/$defs/Scene"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["schema", "value"],
+          "properties": {
+            "schema": {
+              "const": "BackendSet"
+            },
+            "value": {
+              "$ref": "#/$defs/BackendSet"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["schema", "value"],
+          "properties": {
+            "schema": {
+              "const": "WriterPlan"
+            },
+            "value": {
+              "$ref": "#/$defs/WriterPlan"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["schema", "value"],
+          "properties": {
+            "schema": {
+              "const": "SceneEvent"
+            },
+            "value": {
+              "$ref": "#/$defs/SceneEvent"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["schema", "value"],
+          "properties": {
+            "schema": {
+              "const": "DriverEvent"
+            },
+            "value": {
+              "$ref": "#/$defs/DriverEvent"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["schema", "value"],
+          "properties": {
+            "schema": {
+              "const": "PhysicalRun"
+            },
+            "value": {
+              "$ref": "#/$defs/PhysicalRun"
+            }
+          }
+        }
+      ]
+    },
+    "AuthoredExample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["metadata", "documents", "exchanges"],
+      "properties": {
+        "metadata": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "classification", "adapter_version", "runtime_capture"],
+          "properties": {
+            "name": {
+              "enum": [
+                "scene-v1",
+                "backends-v1",
+                "ready-prepared",
+                "backends-configured",
+                "start-positive",
+                "start-control",
+                "advance-seed",
+                "advance-checkpoint",
+                "advance-restart",
+                "observations-events",
+                "stop-arm",
+                "stop-scene",
+                "error-input",
+                "error-version",
+                "error-infrastructure"
+              ]
+            },
+            "classification": {
+              "const": "authored-interface-definition"
+            },
+            "adapter_version": {
+              "const": 1
+            },
+            "runtime_capture": {
+              "const": false
+            }
+          }
+        },
+        "documents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AuthoredDocument"
+          },
+          "minItems": 0
+        },
+        "exchanges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AuthoredExchange"
+          },
+          "minItems": 0
+        }
+      },
+      "anyOf": [
+        {
+          "properties": {
+            "documents": {
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "properties": {
+            "exchanges": {
+              "minItems": 1
+            }
+          }
+        }
+      ]
+    },
+    "PositiveOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "reason", "observation_refs", "evidence"],
+      "properties": {
+        "status": {
+          "enum": ["passed", "failed", "setup-failed", "missing"]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "observation_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ObservationRef"
+          },
+          "minItems": 0
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EvidenceFile"
+          },
+          "minItems": 0
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "passed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "observation_refs": {
+                "minItems": 1
+              },
+              "evidence": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ControlOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "reason", "observation_refs", "evidence"],
+      "properties": {
+        "status": {
+          "enum": ["caught", "not-caught", "setup-failed", "missing"]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "observation_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ObservationRef"
+          },
+          "minItems": 0
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EvidenceFile"
+          },
+          "minItems": 0
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "caught"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "observation_refs": {
+                "minItems": 1
+              },
+              "evidence": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "$comment": "Adapter protocol version 1. Authored examples are definitions, never runtime captures."
+}

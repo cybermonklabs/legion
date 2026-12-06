@@ -110,6 +110,10 @@ func (g *rolledGrants) AirlockValues(ctx context.Context, grantID string) (map[s
 	return g.machine.Load().AirlockValues(ctx, grantID)
 }
 
+func (g *rolledGrants) AirlockUse(ctx context.Context, grant requests.AirlockConnection) error {
+	return g.machine.Load().AirlockUse(ctx, grant)
+}
+
 func (g *rolledGrants) PolicyVersion() string { return g.machine.Load().PolicyVersion() }
 
 func (g *rolledGrants) AirlockAccessPlaceholder(ctx context.Context, grantID, name, slot string) (string, error) {

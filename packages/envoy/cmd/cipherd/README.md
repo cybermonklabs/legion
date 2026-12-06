@@ -46,6 +46,79 @@ The docs site's "Operating the broker" page
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
 
+`BROKER_PRIVATE_PLACEMENT_NAMESPACES` names every project's private placement with
+whitespace-separated namespace patterns, for example `legion-{key} legion-{key}-sessions`.
+Each pattern must contain `{key}` once; the broker replaces it with the project key in lower
+case. Startup refuses duplicate patterns and patterns that cannot produce a valid Kubernetes
+namespace for every project key. Unset, no namespace is a private placement.
+A token listing a closing or private project is issued only to that project's own identities:
+its daemon, Kubernetes accounts in its private placement whose entries name that project alone,
+and its results workflow, for results alone. Each daemon has its own account and fixes
+`legion-daemon:<KEY>` in `BROKER_EXCHANGE_ACCOUNTS`. A `BROKER_POD_REGISTRARS` pair into a private
+placement is refused at startup unless the registrar is that project's daemon account.
+
+With `BROKER_PROJECT_ACCESS_URL` set, the token exchange reads every listed project's state,
+including the projects listed by a public-scope job token. An empty list needs no state read.
+During a Dispatch outage, the broker uses the last answer its own process read, however old.
+A process that has read no answer of a listed project refuses `temporarily_unavailable`;
+an answer an earlier process kept in Postgres does not suffice. The approver's member-kind
+check still serves a kept full-member answer for at most one hour.
+
+`BROKER_SESSION_PRESERVE_SERVICES` restricts the named preservation services, for example
+`legion-{key}-session-preserve`. It takes whitespace-separated service-name patterns, each with
+one `{key}` for a lower-case Dispatch project key; malformed patterns refuse startup. Bind both
+the public-namespace Job and its project's private-namespace Job to that same service through
+`BROKER_SERVICES` and `BROKER_SERVICE_LOGINS`. A match from the resolved service, recorded
+launcher service or bound pod service applies the limit; conflicting project keys release
+nothing. Unset, it changes no service.
+
+Use an untagged, service-only GitHub profile from a `github-app` source, and request it with one
+explicit repository target, such as `--target acme/widgets`. Neither the source nor the profile
+may carry a `dispatch-project` tag: that existing rule still refuses a service with no project
+claim, and preservation grants no such claim. An owner/no/multiple target, a non-GitHub name,
+a `github-installations` source and an unadmitted repository release nothing. The broker reads
+`GET /api/v1/access/projects/<KEY>/admitted-repositories` with its own account at
+`BROKER_PROJECT_ACCESS_URL`, not R7's discovery route. Configure its token through
+`BROKER_PROJECT_ACCESS_TOKEN_FILE`; give neither preservation Job that token or a Dispatch
+read permission. Every release and every new preservation proxy request reads the route again,
+including both warm-cache paths. A valid token is reused after authorization. A carried call's
+value-cache miss can reach release preflight, but a preservation denial there releases no new
+value and does not cut the already-authorized operation. Existing grant/policy cuts still apply.
+
+A scope refusal is release API `403 SESSION_PRESERVE_SCOPE`, proxy `403 GRANT_REFUSED`.
+An absent reader or unreadable/malformed R13 answer is release API
+`503 PROJECT_ACCESS_UNAVAILABLE`, proxy `503 GRANT_UNREADABLE`. Both leave the grant live and
+release/forward nothing. Retain the session disk and retry after a read failure; a scope refusal
+needs admission or the requested form corrected before the same grant can succeed. Ordinary
+services keep their grants and token-cache behavior. The broker imposes no ref-prefix limit:
+the pinned preservation Job's image, command and admission restrictions enforce the push to
+`refs/heads/sessions/`. The full deployment guidance is in the operate page's
+"Session preservation services" section.
+
+Only Dispatch may read `GET /v1/admin/machine-tokens?project=<KEY>` or write
+`POST /v1/admin/closing-fences` with `project` and the RFC 3339 `closing_since`.
+The count includes every live outside token listing that project, including narrowed tokens
+and public-scope job tokens; it excludes tokens carrying that project's `own_project`.
+Its answer includes `counted: "outside"` and `daemon_listed`. A fence waits for in-flight
+mints holding the project's shared lock, then refuses outside mints based on an answer read
+before the fence. Repeating the same project's `closing_since` returns the same fence.
+The fence answer also includes `daemon_listed`. With `BROKER_PROJECT_ACCESS_URL` unset,
+the fence route returns `409 PROJECT_STATE_UNREAD` and writes nothing.
+
+`BROKER_NATS_SERVICES` accepts `private-projects/-/*=<account>` for infrastructure that reads
+the `envoy_private_projects` KV bucket.
+The middle `-` means no machine id; the scope must be `*`, because a bucket watch reads all
+projects and cannot be narrowed to a project's keys.
+The grant is `natsgrant.PrivateProjects()`: only `KVRead(privatebucket.Bucket)` publishes and
+`natsgrant.PrivateProjectsInbox + ".>"` subscribes.
+Clients must set `nats.CustomInboxPrefix(natsgrant.PrivateProjectsInbox)`, whose value is
+`_INBOX_envoy._private_projects`, under `natsgrant.ReplyRoot`.
+The grant permits no key writes, unrelated bucket reads, project messages or default `_INBOX.>`
+subscription.
+Startup refuses the entry if its account is listed by an exchange setting, bound by
+`BROKER_SERVICES` or mapped by `BROKER_POD_OPERATORS`.
+Use a dedicated infrastructure account, never an account that agents run as.
+
 `envoy-broker` with no argument serves.
 It takes four subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".

@@ -496,7 +496,7 @@ func TestTheRenamePassAndARunsJobsWriteNeverDeadlock(t *testing.T) {
 	write := goTimed(func() error { return UpsertRunJobs(ctx, pool, repo, runID, jobs, true) })
 	storetest.WaitForLockWaiters(t, gate, 1)
 	pass := goTimed(func() error {
-		return store.RewriteRenamedRepositories(ctx, pool, []store.RepoRename{{From: repo, To: renamed}}).Err()
+		return store.RewriteRenamedRepositories(ctx, pool, []store.RepoRename{{From: repo, To: renamed}}, nil).Err()
 	})
 	// The pass is now waiting on a row the paused jobs write holds, not just running beside it.
 	storetest.WaitForLockWaiters(t, gate, 2)
@@ -583,7 +583,7 @@ func TestTheRenamePassAndARunWriteUnderTheNewNameNeverDeadlock(t *testing.T) {
 				return goTimed(func() error {
 					return store.RewriteRenamedRepositories(ctx, pool, []store.RepoRename{
 						{From: earlier, To: earlierRenamed}, {From: repo, To: renamed},
-					}).Err()
+					}, nil).Err()
 				})
 			}
 			startWrite := func() <-chan timedCall {
@@ -693,7 +693,7 @@ func TestTheRenamePassAndAPullRequestWriteUnderTheNewNameNeverDeadlock(t *testin
 				return goTimed(func() error {
 					return store.RewriteRenamedRepositories(ctx, pool, []store.RepoRename{
 						{From: earlier, To: earlierRenamed}, {From: repo, To: renamed},
-					}).Err()
+					}, nil).Err()
 				})
 			}
 			startWrite := func() <-chan timedCall {
@@ -778,7 +778,7 @@ func TestARunStoredUnderTheOldNameAfterTheRunsLineLocksStaysForTheNextPass(t *te
 			}
 			pairs := []store.RepoRename{{From: repo, To: renamed}}
 			first := make(chan store.RepoRenamePass, 1)
-			go func() { first <- store.RewriteRenamedRepositories(ctx, pool, pairs) }()
+			go func() { first <- store.RewriteRenamedRepositories(ctx, pool, pairs, nil) }()
 			// The pass now holds at its copy of the run it locked, inside the statement whose
 			// triggers take the change log's lock at its end, so the late write can take that lock
 			// and commit.
@@ -826,7 +826,7 @@ func TestARunStoredUnderTheOldNameAfterTheRunsLineLocksStaysForTheNextPass(t *te
 				t.Errorf("run %d stored under %s after the pass = %v, %v; want true", lockedID, renamed, moved, err)
 			}
 
-			if again := store.RewriteRenamedRepositories(ctx, pool, pairs); again.Err() != nil {
+			if again := store.RewriteRenamedRepositories(ctx, pool, pairs, nil); again.Err() != nil {
 				t.Errorf("the next pass = %+v: %v", again, again.Err())
 			}
 			if tracked, stored := storedUnder(renamed); !tracked || stored != len(jobs) {
@@ -876,7 +876,7 @@ func TestAPullRequestStoredUnderTheOldNameAfterThePullRequestsLineLocksStaysForT
 	}
 	pairs := []store.RepoRename{{From: repo, To: renamed}}
 	first := make(chan store.RepoRenamePass, 1)
-	go func() { first <- store.RewriteRenamedRepositories(ctx, pool, pairs) }()
+	go func() { first <- store.RewriteRenamedRepositories(ctx, pool, pairs, nil) }()
 	// The pass now holds at its copy of the pull request it locked, inside the statement whose
 	// triggers take the change log's lock at its end, so the late write can take that lock and
 	// commit.
@@ -905,7 +905,7 @@ func TestAPullRequestStoredUnderTheOldNameAfterThePullRequestsLineLocksStaysForT
 		t.Errorf("the pull requests after the pass = %s; want %s", got, want)
 	}
 
-	if again := store.RewriteRenamedRepositories(ctx, pool, pairs); again.Err() != nil {
+	if again := store.RewriteRenamedRepositories(ctx, pool, pairs, nil); again.Err() != nil {
 		t.Errorf("the next pass = %+v: %v", again, again.Err())
 	}
 	if got, want := stored(), "acme/renamed#823 https://github.com/acme/renamed/pull/823 | acme/renamed#824 https://github.com/acme/renamed/pull/824"; got != want {
@@ -953,7 +953,7 @@ func TestAJobsWriteOfARunThatIsGoneAnswersAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	pass := goTimed(func() error {
-		return store.RewriteRenamedRepositories(ctx, pool, []store.RepoRename{{From: repo, To: renamed}}).Err()
+		return store.RewriteRenamedRepositories(ctx, pool, []store.RepoRename{{From: repo, To: renamed}}, nil).Err()
 	})
 	storetest.WaitForLockWaiters(t, gate, 1)
 	write := goTimed(func() error { return UpsertRunJobs(ctx, pool, repo, runID, jobs, true) })

@@ -35,6 +35,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// hearsNothing lets a runtime with no consumers track repositories without updating a decoder.
+func hearsNothing([]ghrepo.Repository) error { return nil }
+
 // installations answers each App's installation on each repository, by "<role> <owner/name>";
 // a repository it does not name is installed for both Apps, fail answers an error for every read
 // and failing an error for the reads it names. delay is how long each read takes, as a GitHub
@@ -296,7 +299,7 @@ func TestEachInstallationReadIsBoundedOnItsOwn(t *testing.T) {
 // its read attempt bound (repositoryReadBounds.attempt), as every other read of a preparation is (prepareName), so it holds up neither
 // the refresher's first job nor any job after it. Here GitHub holds zeta/tools' read open until its
 // reader goes: the first job keeps the read's deadline as zeta/tools' read error and records on
-// acme/widgets, and the refresher's loop then runs its sixth job at the close of zeta/tools'
+// acme/widgets, and the refresher's loop then reads the live records at the close of zeta/tools'
 // tree, which takes the repository out of the cache set. Control: with prepareName's read made on
 // the caller's context, the first job never returns and zeta/tools keeps no answer.
 func TestADefaultBranchReadGitHubNeverAnswersHoldsUpNoJobOfTheRefresher(t *testing.T) {
@@ -325,7 +328,7 @@ func TestADefaultBranchReadGitHubNeverAnswersHoldsUpNoJobOfTheRefresher(t *testi
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error { return w.records.PutIssue(ctx, tx, closed) }); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Eventually(t, "the refresher's sixth job taking zeta/tools out of the cache set at its tree's close", func() bool {
+	testwait.Eventually(t, "the refresher taking zeta/tools out of the cache set at its tree's close", func() bool {
 		return slices.Equal(repositoryNames(w.cacheRepositories()), []string{"acme/widgets"})
 	})
 }

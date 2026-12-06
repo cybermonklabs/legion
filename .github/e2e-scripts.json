@@ -542,6 +542,10 @@
       "needs": "a deployed Dispatch and the operator's own credential: the dispatch command on PATH, run in the operator's own shell with its session (DISPATCH_HOST and DISPATCH_SESSION_ID) and the deployed Dispatch and token its envoy.json or DISPATCH_URL and DISPATCH_TOKEN name, a project key, and the key of one issue of that project a deployed Legion ran to done after the release that rates each plan; it reads the project's finished issues and starts nothing, and needs no checkout of this repository, only lib/dispatch-read.sh beside it"
     },
     {
+      "script": "project-privacy.sh",
+      "needs": "a clean checkout of this repository at the full pushed head it is given (--head), whose origin is the public repository and which can reach it to confirm that pushed object, with the full comparison base commit (--base) present locally, so a shallow single-commit CI checkout is not enough; bash, git, bun with this repository's node_modules and go, and a TMPDIR and evidence directory outside the checkout. Its component clients start the run's own PostgreSQL databases, natsd, the cmd/cipherd broker, the switchharness-tagged Dispatch, the listener and the legion daemon with real launchers, and generate every fixture credential in the run. The six c-daemon-* checks and c-all-public run in a grade Job whose launchers can create new user, mount and IPC namespaces, the other standalone checks in a builds Job, and c-return-destination-integration only in the deployment repository's paired-head integration CI with the consumer-prepared PRIVACY_E2E_SCENE_DIR and --private-watch-image/--private-watch-revision; scripts/e2e/README.md's project-privacy.sh section states the interface"
+    },
+    {
       "script": "share-volumes-kind.sh",
       "needs": "a throwaway kind cluster with gVisor on an amd64 Linux host, an NFS server in that cluster, with docker, go, kubectl, curl, zstd, a tar that supports --zstd and kind, and a worker image by digest (LEGION_E2E_IMAGE)"
     },

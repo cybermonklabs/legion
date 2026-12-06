@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -58,6 +59,64 @@ func TestLauncherExitBeforeStartResultStaysExited(t *testing.T) {
 	state, connected := launchers.state(workerToken, "pod")
 	if !connected || state.Child != nil || state.LastExit == nil || state.LastExit.Generation != 7 {
 		t.Fatalf("start acknowledgement resurrected exited generation: connected=%t, state=%+v", connected, state)
+	}
+}
+
+// A role's start in an issue's pod asks the privacy gate's start rule first (admitStart), with the
+// pod's issue and the claim. A hold answers the start refused and writes nothing to the launcher,
+// so no LauncherStart reaches it: the first frame the launcher reads afterwards is the Start of the
+// next start, the one the rule lets out.
+func TestALauncherStartTheStartRuleHoldsSendsNoFrame(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	launchers := testLaunchers()
+	var asked []string
+	held := true
+	launchers.admitStart = func(_ context.Context, issue string, token claim.Token) error {
+		asked = append(asked, issue+" "+string(token))
+		if held {
+			return errors.New("privacy: start held: repositoryNotAdmitted")
+		}
+		return nil
+	}
+	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	server, peer := net.Pipe()
+	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	writer := shimwire.NewWriter(peer)
+	if err := writer.WriteFrame(shimwire.LauncherState{}); err != nil {
+		t.Fatal(err)
+	}
+	err := launchers.start(ctx, workerToken, session, shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"true"}})
+	var refusal startRefusal
+	if !errors.As(err, &refusal) || !strings.Contains(err.Error(), "repositoryNotAdmitted") {
+		t.Fatalf("a start the rule holds = %v, want a refusal naming the hold", err)
+	}
+	held = false
+	started := make(chan error, 1)
+	go func() {
+		started <- launchers.start(ctx, workerToken, session, shimwire.LauncherStart{ID: "start-2", Generation: 2, Argv: []string{"true"}})
+	}()
+	line, err := shimwire.NewReader(peer).ReadLine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := shimwire.Decode(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if start, ok := frame.(shimwire.LauncherStart); !ok || start.ID != "start-2" {
+		t.Fatalf("the first frame the launcher read is %#v, want the admitted start-2: the held start reached the launcher", frame)
+	}
+	if err := writer.WriteFrame(shimwire.LauncherStartResult{ID: "start-2", OK: true, RunningGeneration: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the admitted start's answer", started); err != nil {
+		t.Fatal(err)
+	}
+	want := string(testTree) + " " + string(workerToken)
+	if len(asked) != 2 || asked[0] != want || asked[1] != want {
+		t.Fatalf("the start rule was asked %q, want the pod's issue and the claim for each start", asked)
 	}
 }
 

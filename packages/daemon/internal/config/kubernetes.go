@@ -75,6 +75,9 @@ type Kubernetes struct {
 	controllerNamed bool
 	// Pod is what the operator adds to every pod (runtime.kubernetes.pod).
 	Pod PodConfig
+	// PrivatePlacement is the project's isolated placement, nil when none is configured.
+	// Its pod block is used whole, never merged with the public pod block.
+	PrivatePlacement *PrivatePlacement
 	// AgentSecrets is the secrets broker every pod is enrolled with (runtime.kubernetes.agent_secrets);
 	// nil when the deployment enrolls none, in which case pods carry no token for it.
 	AgentSecrets *AgentSecretsConfig
@@ -510,10 +513,18 @@ type PodConfig struct {
 	ControllerServiceAccount string
 }
 
+// PrivatePlacement is runtime.kubernetes.private_placement: a namespace and the complete pod
+// block for private work, with no public pod environment, volume or account inherited.
+type PrivatePlacement struct {
+	Namespace string
+	Pod       PodConfig
+}
+
 const (
-	kubernetesKey      = "runtime.kubernetes"
-	podKey             = kubernetesKey + ".pod"
-	defaultIssueVolume = "50Gi"
+	kubernetesKey       = "runtime.kubernetes"
+	podKey              = kubernetesKey + ".pod"
+	privatePlacementKey = kubernetesKey + ".private_placement"
+	defaultIssueVolume  = "50Gi"
 	// poolLabel is the node label of the retired Legion pool, which set Legion's pods apart from
 	// the cluster's general nodes. Legion's pods share those nodes, so a selector may not name it.
 	poolLabel = "legion.dev/pool"
@@ -897,7 +908,7 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	if block.Resources, block.controllerNamed, err = readResources(fields["resources"]); err != nil {
 		return nil, err
 	}
-	if block.Pod, err = readPod(fields["pod"]); err != nil {
+	if block.Pod, err = readPod(fields["pod"], podKey); err != nil {
 		return nil, err
 	}
 	if block.AgentSecrets, err = readAgentSecrets(fields["agent_secrets"]); err != nil {
@@ -916,6 +927,9 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 		return nil, err
 	}
 	if block.RepositoryCache, err = readRepositoryCache(fields["repository_cache"], block.Pod); err != nil {
+		return nil, err
+	}
+	if block.PrivatePlacement, err = readPrivatePlacement(fields["private_placement"], block); err != nil {
 		return nil, err
 	}
 	if block.IdleRelease, err = readIdleRelease(fields["idle_release"]); err != nil {
@@ -1675,7 +1689,7 @@ func ReadPodFile(path string) (PodConfig, error) {
 	if len(document.Content) != 1 {
 		return PodConfig{}, fmt.Errorf("%s holds no %s mapping", path, podKey)
 	}
-	pod, err := readPod(document.Content[0])
+	pod, err := readPod(document.Content[0], podKey)
 	if err != nil {
 		return PodConfig{}, fmt.Errorf("%s: %w", path, err)
 	}
@@ -1690,44 +1704,44 @@ func ReadPodFile(path string) (PodConfig, error) {
 // requires, as readClaimSource refuses a claim's: for the controller's, no pod at boot runs as that
 // account, so the API server would refuse the name only at the controller's launch, after load,
 // `legion config check` and boot had all passed it.
-func readPod(value *yaml.Node) (PodConfig, error) {
+func readPod(value *yaml.Node, key string) (PodConfig, error) {
 	if value == nil {
 		return PodConfig{}, nil
 	}
 	if value.Kind != yaml.MappingNode {
-		return PodConfig{}, fmt.Errorf("%s must be a mapping", podKey)
+		return PodConfig{}, fmt.Errorf("%s must be a mapping", key)
 	}
-	fields, err := describedMembers(value, podKey, podKey)
+	fields, err := describedMembers(value, key, podKey)
 	if err != nil {
 		return PodConfig{}, err
 	}
 	var pod PodConfig
-	if pod.Env, err = readPodEnv(fields["env"]); err != nil {
+	if pod.Env, err = readPodEnv(fields["env"], key); err != nil {
 		return PodConfig{}, err
 	}
-	if pod.Volumes, err = readPodVolumes(fields["volumes"]); err != nil {
+	if pod.Volumes, err = readPodVolumes(fields["volumes"], key); err != nil {
 		return PodConfig{}, err
 	}
-	if pod.VolumeMounts, err = readPodMounts(fields["volume_mounts"], pod.Volumes); err != nil {
+	if pod.VolumeMounts, err = readPodMounts(fields["volume_mounts"], pod.Volumes, key); err != nil {
 		return PodConfig{}, err
 	}
 	readOnlyShares(pod.Volumes, pod.VolumeMounts)
-	if pod.ServiceAccount, err = optionalString(fields["service_account"], podKey+".service_account"); err != nil {
+	if pod.ServiceAccount, err = optionalString(fields["service_account"], key+".service_account"); err != nil {
 		return PodConfig{}, err
 	}
-	if err := unfilledPlaceholder(podKey+".service_account", pod.ServiceAccount, "the ServiceAccount the pods run as"); err != nil {
+	if err := unfilledPlaceholder(key+".service_account", pod.ServiceAccount, "the ServiceAccount the pods run as"); err != nil {
 		return PodConfig{}, err
 	}
-	if err := serviceAccountName(podKey+".service_account", pod.ServiceAccount); err != nil {
+	if err := serviceAccountName(key+".service_account", pod.ServiceAccount); err != nil {
 		return PodConfig{}, err
 	}
-	if pod.ControllerServiceAccount, err = optionalString(fields["controller_service_account"], podKey+".controller_service_account"); err != nil {
+	if pod.ControllerServiceAccount, err = optionalString(fields["controller_service_account"], key+".controller_service_account"); err != nil {
 		return PodConfig{}, err
 	}
-	if err := unfilledPlaceholder(podKey+".controller_service_account", pod.ControllerServiceAccount, "the ServiceAccount the controller's pod runs as"); err != nil {
+	if err := unfilledPlaceholder(key+".controller_service_account", pod.ControllerServiceAccount, "the ServiceAccount the controller's pod runs as"); err != nil {
 		return PodConfig{}, err
 	}
-	if err := serviceAccountName(podKey+".controller_service_account", pod.ControllerServiceAccount); err != nil {
+	if err := serviceAccountName(key+".controller_service_account", pod.ControllerServiceAccount); err != nil {
 		return PodConfig{}, err
 	}
 	return pod, nil
@@ -1781,8 +1795,8 @@ func serviceAccountName(key, value string) error {
 // to. runtime.SpendAttributesRefusal holds the detector's measured rules, and what it refuses is
 // refused here, where a person reads the refusal — under `legion config check` as at boot
 // — rather than at a launch nobody watches.
-func readPodEnv(value *yaml.Node) (map[string]string, error) {
-	const key = podKey + ".env"
+func readPodEnv(value *yaml.Node, root string) (map[string]string, error) {
+	key := root + ".env"
 	if value == nil {
 		return nil, nil
 	}
@@ -1808,7 +1822,7 @@ func readPodEnv(value *yaml.Node) (map[string]string, error) {
 			return nil, fmt.Errorf("%s entry %d names a variable an earlier entry names", key, i/2+1)
 		case runtime.HoldsSecretValue(name):
 			return nil, fmt.Errorf("%s entry %d sets a credential-shaped variable: a credential comes from a Secret, so mount one with %s.volumes or name its key in provider_keys",
-				key, i/2+1, podKey)
+				key, i/2+1, root)
 		}
 		if name == runtime.SpendAttributesVariable {
 			if why := spendAttributesRefusal(text); why != "" {
@@ -1844,8 +1858,8 @@ func readOnlyShares(volumes []corev1.Volume, mounts []corev1.VolumeMount) {
 // readPodVolumes is `pod.volumes`: each named once, with exactly one source. A name two volumes
 // carry is named as written only where it has a key's shape, and by the two volumes' places
 // otherwise, since the reader holds a volume's name to no grammar of its own.
-func readPodVolumes(value *yaml.Node) ([]corev1.Volume, error) {
-	const key = podKey + ".volumes"
+func readPodVolumes(value *yaml.Node, root string) ([]corev1.Volume, error) {
+	key := root + ".volumes"
 	if value == nil {
 		return nil, nil
 	}
@@ -2231,8 +2245,8 @@ func readTokenProjection(value *yaml.Node, key string) (*corev1.ServiceAccountTo
 // other mount of the operator's takes. A `volume` that names no volume is named as written only
 // where it has a key's shape, and a `mount_path` that is no clean absolute path never, since
 // neither then fits a grammar of its key.
-func readPodMounts(value *yaml.Node, volumes []corev1.Volume) ([]corev1.VolumeMount, error) {
-	const key = podKey + ".volume_mounts"
+func readPodMounts(value *yaml.Node, volumes []corev1.Volume, root string) ([]corev1.VolumeMount, error) {
+	key := root + ".volume_mounts"
 	if value == nil {
 		return nil, nil
 	}
@@ -2260,9 +2274,9 @@ func readPodMounts(value *yaml.Node, volumes []corev1.Volume) ([]corev1.VolumeMo
 		}
 		switch {
 		case !declared[mount.Name] && !keyShape(mount.Name):
-			return nil, fmt.Errorf("%s.volume names no volume of %s.volumes", field, podKey)
+			return nil, fmt.Errorf("%s.volume names no volume of %s.volumes", field, root)
 		case !declared[mount.Name]:
-			return nil, fmt.Errorf("%s.volume %s names no volume of %s.volumes", field, mount.Name, podKey)
+			return nil, fmt.Errorf("%s.volume %s names no volume of %s.volumes", field, mount.Name, root)
 		}
 		if mount.MountPath, err = requiredString(fields["mount_path"], field+".mount_path", ""); err != nil {
 			return nil, err

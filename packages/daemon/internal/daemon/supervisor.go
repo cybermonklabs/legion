@@ -407,7 +407,7 @@ func (s *supervisor) decisionFailed(token claim.Token, what string, err error, f
 			"claim", token, "event", what, "error", err)
 		return false
 	}
-	s.log.Error(failed, "claim", token, "event", what, "error", err)
+	s.log.Error("supervise: decision failed", "log_message", failed, "claim", token, "event", what, "error", err)
 	return true
 }
 

@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
@@ -103,9 +104,17 @@ func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) 
 	}
 	pod := sandbox.Pod(cfg.Runtime.Kubernetes.Pod)
 	roles := cfg.IssueRoles()
-	if err := sandbox.CheckPod(pod, roles, providerSecretKeys(cfg.ProviderKeys), workerImageTools, names, providersSecrets(cfg, lookup),
+	if err := sandbox.CheckPod("runtime.kubernetes.pod", pod, roles, providerSecretKeys(cfg.ProviderKeys), workerImageTools, names, providersSecrets(cfg, lookup),
 		cfg.Runtime.Kubernetes.SessionStore, sandbox.ExchangeOf(audience, cfg.DispatchTokenBroker)); err != nil {
 		return nil, err
+	}
+	if private := cfg.Runtime.Kubernetes.PrivatePlacement; private != nil {
+		const key = "runtime.kubernetes.private_placement.pod"
+		store := ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"}
+		if err := sandbox.CheckPod(key, sandbox.Pod(private.Pod), roles, providerSecretKeys(cfg.ProviderKeys), workerImageTools,
+			names, providersSecrets(cfg, lookup), store, sandbox.ExchangeOf(audience, cfg.DispatchTokenBroker)); err != nil {
+			return nil, fmt.Errorf("%s: %w", key, err)
+		}
 	}
 	return sandbox.PodVolumeWarnings(pod, roles), nil
 }

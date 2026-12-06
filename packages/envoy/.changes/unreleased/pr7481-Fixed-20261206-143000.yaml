@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Machine identity exchanges can take an explicit HTTP client. The daemon's privacy poller
+  uses a plain client for both identity exchanges and broker trades, independently of the
+  main credential's logger, token lock and TLS-timeout recorder. A full gated stderr pipe
+  therefore cannot prevent the state read that releases held output.
+time: 2026-12-06T14:30:00Z
+custom:
+    Issue: pr7481

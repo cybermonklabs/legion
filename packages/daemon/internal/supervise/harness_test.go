@@ -781,6 +781,17 @@ func (l *logRecords) of(message string) []loggedRecord {
 	return matched
 }
 
+// ofMessage requires both the fixed event name and the original diagnostic text.
+func (l *logRecords) ofMessage(message, original string) []loggedRecord {
+	var matched []loggedRecord
+	for _, record := range l.of(message) {
+		if text, ok := record.attr("log_message"); ok && text.String() == original {
+			matched = append(matched, record)
+		}
+	}
+	return matched
+}
+
 func (l *logRecords) add(r loggedRecord) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

@@ -305,8 +305,8 @@ DELETE_CONTENDED 409 # #3512, the author of a comment or an issue message can co
 DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
 DEPLOY_INPUT 400 # #5416, record a program's deployed build
 DEPLOY_NOT_NEWEST 409 # #5416, a deploy older than the program's current one is refused
-DEVELOPER_BOX_TOKENS_LIVE 409 # #6140, a switch to private while a developer-box token lists the project
-DEVELOPER_BOX_TOKENS_UNAVAILABLE 503 # #6140, a switch to private while the broker cannot count its developer-box tokens
+OUTSIDE_TOKENS_LIVE 409 # project-privacy switch harness, the outside-token count replaces the developer-box count
+OUTSIDE_TOKENS_UNAVAILABLE 503 # project-privacy switch harness, the broker did not answer the fence or count
 DOCUMENT_WRITER_NOT_ARCHITECT 403 # #4725, only a person or an architect of its tree writes the spec or Verification document of an issue Legion runs
 FILES_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 FOREIGN_CHILD_OPEN 409 # #4884, an acceptance write waits for an open child of another project
@@ -377,3 +377,13 @@ WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results a
 # PROJECT_UNMAPPED 400 # #4457, every issue create names its project, an import from a repository included
 # REPO_NOT_MAPPED 400 # #3730, an issue's own repository needs no mapping of its project
 # REPO_PROJECT_IN_USE 409 # #3730, a mapping issues name as their repository is moved and deleted like any other
+CLOSING_CONFIRMATION_INPUT 400 # project-privacy switch harness, malformed closing or return proof
+CLOSING_CONFIRMER_REQUIRED 403 # project-privacy switch harness, wrong confirmer credential
+CLOSING_STATE_CHANGED 409 # project-privacy switch harness, closing proof names another generation
+RETURN_STATE_CHANGED 409 # project-privacy switch harness, return proof names another generation
+CLOSING_CONFIRMATIONS_MISSING 409 # project-privacy switch harness, current proofs are missing
+CONFIRMED_REPOSITORIES_CHANGED 409 # project-privacy switch harness, fenced repository set changed
+BROKER_READS_NO_PROJECT_STATE 409 # project-privacy switch harness, broker refused the closing fence
+REPOSITORY_JOIN_NOT_READY 409 # project-privacy switch harness, membership write needs a ready name/id join
+REPOSITORY_ID_UNAVAILABLE 503 # project-privacy switch harness, GitHub identity read did not answer
+PRIVACY_READER_ROUTE 403 # project-privacy switch harness, a privacy reader's token outside its own project's three reads

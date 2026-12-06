@@ -1014,7 +1014,7 @@ func streamTurnEnded(token claim.Token) func(loggedRecord) bool {
 // promptCharged matches a prompt failure the claim was charged (supervise's chargePrompt).
 func promptCharged(token claim.Token) func(loggedRecord) bool {
 	return func(record loggedRecord) bool {
-		return record.Message == "supervise: prompt failure" && record.Attrs["claim"] == string(token)
+		return (record.Message == "supervise: a far-side operation failed" && record.Attrs["log_message"] == "supervise: prompt failure") && record.Attrs["claim"] == string(token)
 	}
 }
 

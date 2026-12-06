@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Session reads hide a closing, private or unknown project's session text from callers outside
+  that project. This includes titles, directories, tmux names, title and directory filters,
+  stopped registrations, interests, Legion agent reads, and capability-refusal responses.
+  Session identifiers remain visible. A project's scoped broker tokens and daemon principals
+  keep access to its text. Public-project reads keep their existing behavior.
+time: 2026-12-06T08:57:10Z
+custom:
+    Issue: private-session-text

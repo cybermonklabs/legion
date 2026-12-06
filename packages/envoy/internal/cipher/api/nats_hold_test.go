@@ -42,12 +42,17 @@ const holdNATSAudience = "envoy-nats"
 // The accounts of the hold rig's BROKER_NATS_SERVICES: the operator, and one entry of every other
 // kind, whose tokens the routes must each refuse.
 const (
-	holdOperatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
-	holdListenerAccount = "system:serviceaccount:example-ns:example-listener"
-	holdDispatchAccount = "system:serviceaccount:example-ns:example-dispatch"
-	holdDaemonAccount   = "system:serviceaccount:example-ns:example-daemon"
-	holdMeasureAccount  = "system:serviceaccount:example-ns:example-measure"
-	holdProbeAccount    = "system:serviceaccount:envoy-operator:envoy-hold-probe"
+	holdOperatorAccount        = "system:serviceaccount:envoy-operator:envoy-operator"
+	holdListenerAccount        = "system:serviceaccount:example-ns:example-listener"
+	holdDispatchAccount        = "system:serviceaccount:example-ns:example-dispatch"
+	holdDaemonAccount          = "system:serviceaccount:example-ns:example-daemon"
+	holdMeasureAccount         = "system:serviceaccount:example-ns:example-measure"
+	holdProbeAccount           = "system:serviceaccount:envoy-operator:envoy-hold-probe"
+	holdPrivateProjectsAccount = "system:serviceaccount:example-ns:example-private-projects"
+	holdWebhookListenerAccount = "system:serviceaccount:example-ns:example-webhook-listener"
+	holdJSReadAccount          = "system:serviceaccount:example-ns:example-jsread"
+	holdStepDownAccount        = "system:serviceaccount:example-ns:example-stepdown"
+	holdEdgeListenerAccount    = "system:serviceaccount:example-ns:example-edge-listener"
 )
 
 // holdServices is the hold rig's BROKER_NATS_SERVICES.
@@ -58,6 +63,11 @@ var holdServices = strings.Join([]string{
 	"daemon/-/*=" + holdDaemonAccount,
 	"measure/-/*=" + holdMeasureAccount,
 	"probe/-/*=" + holdProbeAccount,
+	"private-projects/-/*=" + holdPrivateProjectsAccount,
+	"webhook-listener/example-webhook/*=" + holdWebhookListenerAccount,
+	"jsread/-/*=" + holdJSReadAccount,
+	"stepdown/-/*=" + holdStepDownAccount,
+	"edge-listener/example-edge/PRIV=" + holdEdgeListenerAccount,
 }, " ")
 
 // holdRig is the hold's routes on an httptest server over a migrated schema of the test's own:
@@ -666,11 +676,9 @@ func (r *holdRig) holdTables() string {
 	return out.String()
 }
 
-// TestOnlyTheOperatorWritesTheHold: every route of the hold, called with the token of a listener,
-// dispatch, daemon, measure and probe entry, and with a person's broker access token, is 403
-// not_operator and changes no row, though every write it sends is signed by the operator's key
-// and would land as the operator's. Fails if the routes accept any listed service: the listener's
-// PUT lands.
+// TestOnlyTheOperatorWritesTheHold: every hold route refuses every configured non-operator kind
+// and a person's broker access token with 403 not_operator, without changing any row. Every write
+// is signed by the operator's key and would succeed with the operator's token.
 func TestOnlyTheOperatorWritesTheHold(t *testing.T) {
 	t.Parallel()
 	rig := newHoldRig(t)
@@ -683,12 +691,18 @@ func TestOnlyTheOperatorWritesTheHold(t *testing.T) {
 
 	_, person, _ := approvedLogin(t, ciphertest.NewRig(t))
 	callers := []struct{ name, token string }{
-		{"a listener entry", rig.token(holdListenerAccount)},
-		{"a dispatch entry", rig.token(holdDispatchAccount)},
-		{"a daemon entry", rig.token(holdDaemonAccount)},
-		{"a measure entry", rig.token(holdMeasureAccount)},
-		{"a probe entry", rig.token(holdProbeAccount)},
 		{"a person's broker access token", person.AccessToken},
+	}
+	services, err := config.ParseNATSServices(holdServices)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range services {
+		if entry.Kind != config.NATSOperator {
+			callers = append(callers, struct{ name, token string }{
+				"an entry of kind " + string(entry.Kind), rig.token(entry.Account.Address),
+			})
+		}
 	}
 	for _, caller := range callers {
 		for _, call := range []struct {

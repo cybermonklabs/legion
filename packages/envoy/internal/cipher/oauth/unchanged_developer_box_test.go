@@ -134,6 +134,12 @@ func refusedExactly(t *testing.T, status int, body map[string]any, wantStatus in
 	}
 }
 
+// testTradesWithAgedProjectAnswers holds the age check of the answers a trade rests on: each pass
+// reads the person's sight of each project and then each project's state (naming no person), and
+// an answer Dispatch gave that ages past projectaccess.CacheTTL by the pre-commit check rolls the
+// first transaction back and reads every answer afresh. A reread Dispatch does not answer is
+// decided by the answer this process read last, which is not aged, so that trade mints as well;
+// a second attempt whose fresh answers age too is refused.
 func testTradesWithAgedProjectAnswers(t *testing.T) {
 	for _, row := range []struct {
 		name         string
@@ -143,7 +149,7 @@ func testTradesWithAgedProjectAnswers(t *testing.T) {
 		wantAttempts int
 	}{
 		{name: "fresh answers mint a token", wantToken: true, wantAttempts: 2},
-		{name: "failed reread", failReread: true, wantAttempts: 1},
+		{name: "failed reread", failReread: true, wantToken: true, wantAttempts: 2},
 		{name: "second attempt is also late", ageBoth: true, wantAttempts: 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -153,7 +159,8 @@ func testTradesWithAgedProjectAnswers(t *testing.T) {
 				now      = time.Now()
 				elapsed  atomic.Int64
 				mu       sync.Mutex
-				reads    = map[string]int{}
+				reads    = map[string]int{} // each project's reads of its person's sight
+				states   = map[string]int{} // each project's reads of its state
 				attempts []int64
 				f        *signInFixture
 				before   exchangeRowCounts
@@ -170,10 +177,15 @@ func testTradesWithAgedProjectAnswers(t *testing.T) {
 					http.NotFound(w, r)
 					return
 				}
+				who := r.URL.Query().Get("person")
 				mu.Lock()
-				reads[key]++
-				read := reads[key]
-				if key == project && read == 2 {
+				count := reads
+				if who == "" {
+					count = states
+				}
+				count[key]++
+				read := count[key]
+				if who != "" && key == project && read == 2 {
 					if len(attempts) != 1 {
 						t.Errorf("Dispatch reread after %d transaction attempts, want 1", len(attempts))
 					} else {
@@ -188,7 +200,7 @@ func testTradesWithAgedProjectAnswers(t *testing.T) {
 					}
 				}
 				mu.Unlock()
-				if key == project && read == 1 {
+				if who != "" && key == project && read == 1 {
 					// Keep the second project's cached answer young at the first age fence. A
 					// retry that forgets Fresh would read this project only once.
 					elapsed.Add(int64(projectaccess.CacheTTL / 2))
@@ -197,7 +209,7 @@ func testTradesWithAgedProjectAnswers(t *testing.T) {
 					http.Error(w, "Dispatch unavailable", http.StatusServiceUnavailable)
 					return
 				}
-				answerPublicProject(w, key, r.URL.Query().Get("person"), "full")
+				answerPublicProject(w, key, who, "full")
 			})
 			client.UseClock(func() time.Time { return now.Add(time.Duration(elapsed.Load())) })
 			f = newSignInFixtureWith(t, func(c *oauth.Config) {
@@ -250,7 +262,10 @@ func testTradesWithAgedProjectAnswers(t *testing.T) {
 			defer mu.Unlock()
 			for _, key := range []string{project, secondProject} {
 				if got := reads[key]; got != 2 {
-					t.Errorf("Dispatch reads of %s = %d, want 2", key, got)
+					t.Errorf("Dispatch reads of %s's sight = %d, want 2", key, got)
+				}
+				if got := states[key]; got != 2 {
+					t.Errorf("Dispatch reads of %s's state = %d, want 2", key, got)
 				}
 			}
 			if len(attempts) != row.wantAttempts || (len(attempts) == 2 && attempts[0] == attempts[1]) {

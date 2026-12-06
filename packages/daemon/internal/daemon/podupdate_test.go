@@ -124,6 +124,7 @@ type podUpdateRole struct {
 	suspendedBy supervise.SuspendSource
 	serving     uint64
 	given       int64
+	locator     *runtime.Locator
 }
 
 // readyWorker is the ordinary case: a registered worker of the issue's pod, on this daemon's
@@ -244,6 +245,9 @@ type podUpdateRigOptions struct {
 	pod            podFacts
 	pauseStopped   func(context.Context, supervise.Claim, supervise.PauseStop) error
 	reviewerPods   func(*fake.Runtime) func(issue string) (sandbox.PodContract, bool)
+	// A placement test supplies the shipped router and real launcher-backed runtime.
+	runtime  runtime.Runtime
+	taskHold func(context.Context, supervise.Claim) string
 }
 
 // newPodUpdateRigWith is newPodUpdateRig with the machines built with opts.
@@ -271,6 +275,9 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 				pod = podUpdatePod
 			}
 			c.Locator = podUpdateLocator(token, podUpdateIssue, pod)
+		}
+		if role.locator != nil {
+			c.Locator = role.locator
 		}
 		if role.round != "" {
 			opened := podUpdateStart
@@ -318,6 +325,9 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	// now, and the facts the silence sweep applies.
 	w := podUpdateWorkflow(pool, records, clock, log)
 	swept := opts.pod.over(rt)
+	if opts.runtime != nil {
+		swept = opts.runtime
+	}
 	s := &supervision{
 		// The rig's claims run in an issue pod, so its configuration is a Kubernetes
 		// deployment's: that is what the Claude Code role's exemption from the stale-plugin
@@ -349,6 +359,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// hands its one runtime to both: a start's fence and the resume's end of a pause's holds
 		// read the roles a pod lacks through it (runtime.IssuePodRoles).
 		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
+		TaskHold: opts.taskHold,
 		// The store's read of a launch's activity report, as openSupervision wires it: what a
 		// relaunch records the background work it ended from (supervise's recordEnd).
 		ClaimActivity:  st.ClaimActivity,

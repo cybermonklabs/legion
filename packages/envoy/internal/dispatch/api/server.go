@@ -115,6 +115,16 @@ type Deps struct {
 	Admins []string
 	// AccessAccounts are the verified service-account subjects allowed to read access answers.
 	AccessAccounts []string
+	// ClosingConfirmers binds each declared stopper to its projected-token subject.
+	ClosingConfirmers map[string]string
+	// PrivacyReaders binds each DISPATCH_PRIVACY_READERS subject, a projected service-account
+	// subject the configured issuer verifies, to the one project key it reads
+	// (ParsePrivacyReaders): such a caller reads that project's privacy and admitted-repositories
+	// answers alone (WithPrivacyReaders). Nil is none, and every
+	// caller is served as before.
+	PrivacyReaders map[string]string
+	// RepositoryStoppers is the validated repository-scoped set, including ci-exchange.
+	RepositoryStoppers []string
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -371,7 +381,11 @@ type DepsInput struct {
 	// Admins is the administrator list from DISPATCH_ADMINS. See Deps.
 	Admins []string
 	// AccessAccounts is the service-account list from DISPATCH_ACCESS_ACCOUNTS. See Deps.
-	AccessAccounts []string
+	AccessAccounts    []string
+	ClosingConfirmers map[string]string
+	// PrivacyReaders is DISPATCH_PRIVACY_READERS parsed (ParsePrivacyReaders). See Deps.
+	PrivacyReaders     map[string]string
+	RepositoryStoppers []string
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -571,6 +585,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentTokens:            input.AgentTokens,
 		Admins:                 input.Admins,
 		AccessAccounts:         input.AccessAccounts,
+		ClosingConfirmers:      input.ClosingConfirmers,
+		PrivacyReaders:         input.PrivacyReaders,
+		RepositoryStoppers:     input.RepositoryStoppers,
 		NewIssueLabel:          newIssue.Label,
 		NewIssueSession:        newIssue.Session,
 		SpecForm:               *specForm,
@@ -1460,6 +1477,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// withinSessionScope, writeNeedsASignedInPerson).
 		handler = s.withinProjectScope(route, handler)
 		handler = s.withinSessionScope(route, handler)
+		handler = s.gatePrivacyConfirmer(route, handler)
 		// Outermost of the three, so a machine's credential that names a service and no person,
 		// and that no job entry and no personless account entry minted, is told it may make no
 		// write at all rather than which session the write it tried belongs to. The project check
@@ -1538,8 +1556,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// just inside it (withViewer): outside every layer that reads the request store - the as_of
 	// gate's clock, the scope gate, an id prefix's lookup, the project and session checks, the
 	// keyed layer and the handler - so each of them reads under that viewer, and inside
-	// decideBrokerToken, whose decision of a broker token's caller it reads.
-	handler = s.decideBrokerToken(routeContext(s.withViewer(handler)))
+	// decideBrokerToken, whose decision of a broker token's caller it reads. WithPrivacyReaders
+	// also guards a table mounted without routes.New, before the viewer or any project read.
+	handler = s.decideBrokerToken(routeContext(s.withPrivacyReaders(s.withViewer(handler)).ServeHTTP))
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
@@ -1644,13 +1663,23 @@ func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 func (s *server) withViewer(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var viewer model.Viewer
+		_, reader := privacyAuthorization(r)
+		route, _ := mountedRoute(r.Context())
+		if reader || (route != nil && strings.HasSuffix(route.Pattern, "/admitted-repositories")) {
+			handler(w, r.WithContext(store.WithViewer(r.Context(), viewer)))
+			return
+		}
 		if system := s.deps.System; system != nil && system.Pool != nil {
 			if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
 				r = s.withResolvedCaller(r)
 			}
 			if actor, _, err := s.optionalActor(r); err == nil {
 				if viewer, err = s.resolveViewer(r.Context(), actor); err != nil {
-					s.writeHandlerError(w, r, fmt.Errorf("resolve the viewer of the request's caller: %w", err))
+					if route, ok := mountedRoute(r.Context()); ok && isProjectMetadataRoute(route) {
+						s.writePrivacyError(w, r, err)
+					} else {
+						s.writeHandlerError(w, r, fmt.Errorf("resolve the viewer of the request's caller: %w", err))
+					}
 					return
 				}
 			}
@@ -1946,8 +1975,20 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	// resolve it (decideBrokerToken), which is why a refusal rides along — a proof spent on
 	// the first resolution cannot answer the second.
 	if caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); ok {
+		if caller.err == nil {
+			if subject, projected := projectedServiceSubject(caller.actor); projected {
+				// The outer reader boundary verified before the route's log recorder existed.
+				accesslog.Note(r.Context(), accesslog.KindService, subject)
+			}
+		}
 		return caller.actor, caller.human, caller.err
 	}
+	return s.uncachedActor(r)
+}
+
+// uncachedActor resolves the credential now. Live nonbroker sockets use it at each heartbeat;
+// the request cache must not keep an expired or revoked credential alive.
+func (s *server) uncachedActor(r *http.Request) (model.Actor, bool, error) {
 	presented, token := s.credentialOf(r)
 	switch presented {
 	case credentialBrokerToken:

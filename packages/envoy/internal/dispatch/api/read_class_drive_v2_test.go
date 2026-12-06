@@ -31,6 +31,8 @@ func init() {
 		copyRead(path, path, "")
 	}
 	copyRead("/access-answers/{key}", "/access/projects/{key}", "/access-answers/$project?person=$person")
+	copyRead("/access-answers/{key}/repositories", "/access/projects/{key}/repositories", "/access-answers/$project/repositories")
+	copyRead("/access-answers/{key}/held-issues", "/access/projects/{key}/held-issues", "/access-answers/$project/held-issues")
 	copyRead("/agents/{session_id}/answers", "/agents/{session_id}/answers", "/agents/$session/answers?from=$answersSince")
 	copyRead("/artifacts/{id}", "/artifacts/{id}/text", "/artifacts/$notes?include=text,blocks")
 	copyRead("/artifacts/{id}/asks", "/artifacts/{id}/asks", "/artifacts/$guide/asks?include=thread&limit=10")

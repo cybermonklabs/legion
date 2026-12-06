@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  BROKER_PRIVATE_PROJECTS and its parser are removed. The broker reads each project's state
+  from Dispatch and decides by the state its own process read last. Setting the retired
+  variable refuses startup with that removal reason rather than silently ignoring it.
+  The remaining own-identity token gates are unchanged.
+time: 2026-12-06T13:45:00Z
+custom:
+    Issue: INFRA-8102

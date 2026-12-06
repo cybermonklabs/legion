@@ -205,7 +205,7 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 	switch {
 	case err == nil:
 		if keeps {
-			r.log.Info(m.kept, m.fields...)
+			r.log.Info("outbox: role message kept", append([]any{"log_message", m.kept}, m.fields...)...)
 		}
 		return nil, nil
 	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):

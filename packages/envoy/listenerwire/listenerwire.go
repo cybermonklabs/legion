@@ -83,7 +83,8 @@ type RoleState string
 // every side of the hop shares (packages/envoy-client's readTmuxPlace reports it,
 // packages/contracts' TmuxPlace declares it). No delivery reads it: it is what lets Dispatch draw
 // a machine's tmux layout and say which pane runs which session. A session outside tmux is a nil
-// TmuxPlace, never a place with empty members: every place names a whole pane.
+// TmuxPlace. A text-scoped read blanks SessionName and WindowName for an unscoped caller while
+// keeping the place's identifiers.
 type TmuxPlace struct {
 	Socket      string `json:"socket"`
 	ServerPID   string `json:"server_pid"`
@@ -498,6 +499,8 @@ type PublishResponse struct {
 // its recorded host or else MachineID; no delivery reads it. An inbox message is the session's
 // owner's to deliver: the listener its stored subscription names, else the one MachineID names.
 // Any other listener leaves inbox messages to the owner silently.
+// A caller not scoped to a private or unknown project of the session reads Title, Dir and the
+// TmuxPlace names empty; identifiers, state and times remain.
 type SessionInfo struct {
 	SessionID string `json:"session_id"`
 	// State is what the session's last registration says about it (session.StateOf): live, or
@@ -566,6 +569,8 @@ type SessionInfo struct {
 // never a SessionState: a session that holds an entry is answered SessionInfo with the state its
 // entry's age gives it, so both shapes of this one request carry state, their shared fields under
 // the same names, and a reader of it needs no second rule.
+// Title is empty for a caller not scoped to the projects the known record keeps, or whose record
+// lists no projects while the listener's view answers any project private or unknown.
 type StoppedSessionInfo struct {
 	SessionID    string   `json:"session_id"`
 	State        string   `json:"state"`
@@ -652,6 +657,8 @@ type Interest struct {
 // predates the field). UpdatedAt, the row's last write, can lag that heartbeat by up to the
 // listener's interest refresh age (store.InterestRefreshAge), since an unchanged row is rewritten
 // only that often.
+// Dir is empty for a caller not scoped to the session's private or unknown projects, and when the
+// session has no registration while the listener's view answers any project private or unknown.
 type InterestRow struct {
 	Interest
 	LastSeen int64 `json:"last_seen,omitempty"`
@@ -791,6 +798,7 @@ type UnsubscribeResponse struct {
 // alphabetical order of their JSON names, which is the order encoding/json wrote the keys of the
 // map this answer was before it was a struct, so the answer's bytes did not change; a new field
 // keeps that order.
+// Title and Dir are empty for a caller not scoped to the holder's private or unknown projects.
 type RoleHolder struct {
 	// Capabilities is the empty list, never null, for a holder that advertises none.
 	Capabilities []string `json:"capabilities"`
@@ -909,6 +917,8 @@ type LegionAgentEntry struct {
 	// claim.NewToken and roleToken build.
 	RoleToken string `json:"role_token"`
 	// Title is the session's title as stamped (`Legion tester · ACME-71`).
+	// Registry reads answer it empty to a caller not scoped to the project of Issue while that
+	// project answers private or unknown.
 	Title string `json:"title"`
 	// Harness is omp or claude.
 	Harness string `json:"harness"`

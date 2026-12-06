@@ -1,0 +1,8 @@
+{
+  "status": 403,
+  "code": "CLOSING_CONFIRMER_REQUIRED",
+  "body": {
+    "code": "CLOSING_CONFIRMER_REQUIRED",
+    "error": "this credential is not the authorized confirmer of lane-writes-h"
+  }
+}

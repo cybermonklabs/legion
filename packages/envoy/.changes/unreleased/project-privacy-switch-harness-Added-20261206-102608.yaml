@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+    Dispatch adds generation-bound privacy reads, closing and return confirmations, verified repository joins, and access-account repository answers.
+    Its switch waits for the 60-second floor, every required current confirmation, the broker's fence and zero outside tokens.
+    The final transaction rechecks the generation and proofs under the project lock.
+    Repository admissions retain verified GitHub ids until a return to public.
+    They narrow repository reads without granting access through a reused name.
+    The test-only switch harness uses these production paths with a disposable issuer, minter and fake GitHub.
+    Counts and fences cross HTTP to a separate broker process.
+    Events and bucket reconciliation use real NATS.
+    A run can retain its databases, issuer key, fake GitHub controls and NATS store across harness restarts.
+    Ordinary production routes still refuse a switch to private.
+time: 2026-12-06T10:26:08Z
+custom:
+    Issue: project-privacy-switch-harness

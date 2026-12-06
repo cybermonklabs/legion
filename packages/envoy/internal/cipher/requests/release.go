@@ -265,6 +265,13 @@ func (r releasedName) behindAirlock() bool { return r.split.values != nil }
 // earlier name, or for this one, hands that value to nobody, so it starts each such value's
 // give-back (giveBack) before it answers the failure; the give-back runs in the background, and a
 // broker that stops first cuts it short and leaves the token to lapse.
+//
+// Before anything is read, a grant of a session preservation service (preservationOf, from the
+// grant's own enrollment, checked.enr) is held to its limit (preserved) over every granted name,
+// the ones the proxy's read leaves out included. A github_app field's effective served form is
+// computed once and used both by that check and by the mint below. A refusal reads and mints
+// nothing, and ends nothing. Every release runs it, the first and every later one alike, since
+// it rests on no policy version.
 func (m *Machine) readRelease(ctx context.Context, grantID string, checked grantRelease, want releaseRead) (_ []releasedName, err error) {
 	read := make([]releasedName, 0, len(checked.granted))
 	defer func() {
@@ -272,6 +279,19 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 			m.giveBack(ctx, read)
 		}
 	}()
+	var narrowed policy.Secret
+	if want.narrowing != nil {
+		// narrowedRelease has checked that this grant holds exactly one name.
+		narrowed = narrowedServed(checked.set.Secrets[checked.granted[0].name], *want.narrowing)
+	}
+	if err := m.preserved(ctx, m.preservationOf(checked.enr), checked.granted, func(g requestedSecret) policy.Secret {
+		if want.narrowing != nil {
+			return narrowed
+		}
+		return checked.set.Secrets[g.name]
+	}); err != nil {
+		return nil, &SessionPreserveReleaseError{cause: err}
+	}
 	rules := checked.set.ProxyRules()
 	for _, g := range checked.granted {
 		// The name's binding, nil for a name whose secret's proxy tag names no kind. Every kind
@@ -298,7 +318,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		}
 		served := checked.set.Secrets[g.name]
 		if want.narrowing != nil {
-			served = narrowedServed(served, *want.narrowing)
+			served = narrowed
 		}
 		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served)
 		if err != nil {

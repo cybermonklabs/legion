@@ -318,8 +318,11 @@ type Viewer struct {
 	All             bool
 	Sees            []string
 	AnyPrivate      bool
-	Lists           []string
-	Credential      *CallerCredential
+	// AnyAdmitted disables repository fast paths while a closing or private
+	// project retains an admission, including a repository it no longer uses.
+	AnyAdmitted bool
+	Lists       []string
+	Credential  *CallerCredential
 }
 
 // SeesProject reports whether the viewer sees the given project key.
@@ -332,10 +335,10 @@ func (v Viewer) SeesProject(key string) bool {
 }
 
 // ReadsEveryRow reports whether every row-security policy passes every row to the viewer by its
-// fast path, `dispatch_viewer_open() and not dispatch_viewer_private()`: an open viewer while the
-// deployment holds no private project, which reads what the table owner reads.
+// fast path, `dispatch_viewer_open() and not dispatch_viewer_private() and not
+// dispatch_viewer_admitted()`: no private project and no retained admission.
 func (v Viewer) ReadsEveryRow() bool {
-	return v.Open && !v.AnyPrivate
+	return v.Open && !v.AnyPrivate && !v.AnyAdmitted
 }
 
 // SeesEveryProject reports whether v sees every project: the server's own (All), or a viewer that
@@ -620,12 +623,6 @@ type ProjectAccess struct {
 	// NotSignedIn are the people of People nobody has signed in as yet, sorted and never null: the
 	// rule admits each of them once they sign in.
 	NotSignedIn []string `json:"not_signed_in"`
-	// PrivateBeforeFullSwitch is true while the project is private before its full switch: the
-	// deployment names it in DISPATCH_PRIVATE_BEFORE_FULL_SWITCH and not in
-	// DISPATCH_PRIVATE_PROJECTS, so Dispatch hides it as any private project while its namespace,
-	// stores and bus gate come with its full switch. Absent for every other project, so a
-	// deployment that names no such project answers what it always answered.
-	PrivateBeforeFullSwitch bool `json:"private_before_full_switch,omitempty"`
 	// ClosingSince is the database time when the owner started the switch to private.
 	// It is absent when the project is not closing.
 	ClosingSince *time.Time `json:"closing_since,omitempty"`

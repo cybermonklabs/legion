@@ -107,7 +107,7 @@ func TestHelloRejectionsCloseLogAndChangeNothing(t *testing.T) {
 			p.writeRaw(test.payload)
 			p.awaitClosed()
 
-			want := []string{"worker-stream: rejected hello (" + test.reason + ")"}
+			want := []string{"worker-stream: rejected hello reason=" + test.reason}
 			if got := h.logs.Lines(); !slices.Equal(got, want) {
 				t.Fatalf("logs = %q, want %q", got, want)
 			}
@@ -242,7 +242,7 @@ func TestAHelloNotCompletedInTimeIsRejected(t *testing.T) {
 				p.writeRaw(payload)
 			}
 			p.awaitClosed()
-			want := []string{"worker-stream: rejected hello (hello timeout)"}
+			want := []string{"worker-stream: rejected hello reason=hello timeout"}
 			if got := h.logs.Lines(); !slices.Equal(got, want) {
 				t.Fatalf("logs = %q, want %q", got, want)
 			}
@@ -279,7 +279,7 @@ func TestAHelloForAClaimBoundByALiveConnectionIsRejected(t *testing.T) {
 	second.hello(testToken)
 	second.awaitClosed()
 
-	want := []string{"worker-stream: rejected hello (already bound to a live stream)"}
+	want := []string{"worker-stream: rejected hello reason=already bound to a live stream"}
 	if got := h.logs.Lines(); !slices.Equal(got, want) {
 		t.Fatalf("logs = %q, want %q", got, want)
 	}
@@ -472,7 +472,7 @@ func TestAV1HelloIsRefusedByName(t *testing.T) {
 	p.send(shimwire.Hello{BootToken: testToken})
 	p.awaitClosed()
 	lines := h.logs.Lines()
-	if len(lines) != 1 || !strings.Contains(lines[0], "rejected hello (hello v1: the shim predates hello2") {
+	if len(lines) != 1 || !strings.Contains(lines[0], "rejected hello reason=hello v1: the shim predates hello2") {
 		t.Fatalf("log = %q, want one refusal naming the v1 hello", lines)
 	}
 	if _, ok := h.listener.Conn(testClaim); ok {
@@ -670,7 +670,7 @@ func TestALauncherHelloIsRefusedOnceTheWaitRunsOut(t *testing.T) {
 	if waited := time.Since(sent); waited < launcherWait {
 		t.Fatalf("the hello was refused after %s, want the whole %s wait first", waited, launcherWait)
 	}
-	want := []string{"worker-stream: rejected hello (launcher acceptor unavailable)"}
+	want := []string{"worker-stream: rejected hello reason=launcher acceptor unavailable"}
 	if got := h.logs.Lines(); !slices.Equal(got, want) {
 		t.Fatalf("logs = %q, want %q", got, want)
 	}
@@ -681,7 +681,7 @@ func TestAHello2WithAMalformedIdentityIsRefused(t *testing.T) {
 	p := dial(t, h.listener.Addr())
 	p.writeRaw(`{"type":"hello2","bootToken":"` + testToken + `","agentSecrets":{"thumbprint":"short","podToken":"a.b.c"}}` + "\n")
 	p.awaitClosed()
-	if lines := h.logs.Lines(); len(lines) != 1 || !strings.Contains(lines[0], "rejected hello (malformed hello)") {
+	if lines := h.logs.Lines(); len(lines) != 1 || !strings.Contains(lines[0], "rejected hello reason=malformed hello") {
 		t.Fatalf("log = %q", lines)
 	}
 }

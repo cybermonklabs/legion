@@ -777,33 +777,39 @@ func (s *Store) clampNarrowed(ctx context.Context, exchanged *ExchangeSession, s
 	return nil
 }
 
-// NarrowedLive is whether n, a row of oauth_narrowed_access_tokens, is live: its own row is
-// active and unexpired; the launcher credential it names, where it names one, is neither revoked
-// nor expired (the test LockCredential makes); and the machine login's access token it was traded
-// from, where it was, is still stored, active and unexpired. A sign-in revoke and a credential
-// revoke both end the credential, a revoke of the login's token deactivates that token, and a
-// retire deletes it, on every broker build, so each of them ends the narrowed token too.
+// NarrowedLive is whether n, a row of oauth_narrowed_access_tokens, is live at the moment the
+// SQL expression at reads: its own row is active and unexpired; the launcher credential it names,
+// where it names one, is neither revoked nor expired (the test LockCredential makes); and the
+// machine login's access token it was traded from, where it was, is still stored, active and
+// unexpired. A sign-in revoke and a credential revoke both end the credential, a revoke of the
+// login's token deactivates that token, and a retire deletes it, on every broker build, so each of
+// them ends the narrowed token too.
 //
-// It is the one text of that rule. Introspection reads it (GetAccessTokenSession), and so does the
-// count of the tokens a sign-in revoke ends (store.RevokePersonSignInTx), so a change to it changes
-// both alike.
-const NarrowedLive = `n.active and n.expires_at > now()
+// It is the one text of that rule. Introspection reads it at now(), its transaction's start
+// (GetAccessTokenSession), and so does the count of the tokens a sign-in revoke ends
+// (store.RevokePersonSignInTx), so a change to it changes both alike. The count of a project's
+// outside tokens reads it at statement_timestamp() (store.Store.LiveOutsideTokens), since that
+// count's transaction begins before it waits for the project's lock. at is SQL the broker's own
+// code writes, never a value from a caller.
+func NarrowedLive(at string) string {
+	return `n.active and n.expires_at > ` + at + `
 	and (n.credential_id is null or exists (select 1 from launcher_credentials c
-		where c.id = n.credential_id and c.revoked_at is null and c.expires_at > now()))
+		where c.id = n.credential_id and c.revoked_at is null and c.expires_at > ` + at + `))
 	and (n.subject_signature is null or exists (select 1 from oauth_access_tokens subject
-		where subject.signature = n.subject_signature and subject.active and subject.expires_at > now()))`
+		where subject.signature = n.subject_signature and subject.active and subject.expires_at > ` + at + `))`
+}
 
 // GetAccessTokenSession reads an access token's session from either table: oauth2.ErrNotFound for
 // none, and the request with oauth2.ErrInactiveToken once it is no longer live. A token of
 // oauth_access_tokens is live while its row is active. A narrowed token is live while
-// NarrowedLive holds, which is decided again at every read, an introspection's among them, rather
-// than written onto the narrowed row when its credential or its subject ends: a revoke, a retire
-// or a sweep made by a broker build before migration 0042, which never touches this table, ends
-// it too, and the broker rolls one replica at a time.
+// NarrowedLive holds at now(), which is decided again at every read, an introspection's among
+// them, rather than written onto the narrowed row when its credential or its subject ends: a
+// revoke, a retire or a sweep made by a broker build before migration 0042, which never touches
+// this table, ends it too, and the broker rolls one replica at a time.
 func (s *Store) GetAccessTokenSession(ctx context.Context, signature string, session oauth2.Session) (oauth2.Requester, error) {
 	return s.getToken(ctx, `select request, active from oauth_access_tokens where signature = $1
 		union all
-		select n.request, `+NarrowedLive+` from oauth_narrowed_access_tokens n where n.signature = $1`, signature, session)
+		select n.request, `+NarrowedLive("now()")+` from oauth_narrowed_access_tokens n where n.signature = $1`, signature, session)
 }
 
 // DeleteAccessTokenSession removes an access token's session from either table, in one statement;

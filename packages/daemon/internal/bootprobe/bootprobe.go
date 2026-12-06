@@ -308,6 +308,9 @@ type ImageReport struct {
 	// CapacityReason is what the last such attempt waited on — the scheduler's own message, naming
 	// the nodes and the resource they lacked; "" when no attempt waited.
 	CapacityReason string
+	// OverlaySharedStore is an explicit verdict for each individual overlay read
+	// inside the probe pod. False is safe; a missing path is unknown.
+	OverlaySharedStore map[string]bool
 }
 
 // markThenContract ends an OK-line pattern after a mark: whatever later marks the line carries,

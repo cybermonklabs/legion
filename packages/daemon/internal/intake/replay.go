@@ -165,8 +165,8 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 		return g.noFact(ctx, replayed, caller)
 	}
 	log := func(level slog.Level, line string, attributes ...any) {
-		g.spec.Logger.Log(context.Background(), level, line,
-			append(attributes, "subject", storetext.Text(given.Subject), "stream_seq", given.StreamSeq, "replay", given.ID)...)
+		g.spec.Logger.Log(context.Background(), level, "intake: replay message handling",
+			append(attributes, "log_message", line, "subject", storetext.Text(given.Subject), "stream_seq", given.StreamSeq, "replay", given.ID)...)
 	}
 	work, cancel := context.WithTimeout(withReplayClose(ctx, replayClose{project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Now}),
 		g.spec.HandlerLimit)

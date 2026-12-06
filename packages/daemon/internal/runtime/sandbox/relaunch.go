@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // Spawn starts a fresh agent for spec's claim, over whatever the claim's Sandbox already holds
@@ -264,9 +265,28 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // takes no disk and is handed nothing.
 func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	ctx = launching(ctx)
+	if r.privatePlacement {
+		spec = privateSpec(spec)
+		var err error
+		spec, err = r.selectedPrivateSpec(ctx, spec)
+		if err != nil {
+			return runtime.Locator{}, err
+		}
+	}
 	l, err := r.prepare(spec)
 	if err != nil {
 		return runtime.Locator{}, err
+	}
+	readiness, err := r.readiness(ctx)
+	if err != nil {
+		if r.wrongPlacement() {
+			return runtime.Locator{}, r.placementWait(spec, l.name, "the issue's Sandbox is in the placement its project has left")
+		}
+		return runtime.Locator{}, err
+	}
+	epoch := shimwire.LauncherStart{PublicReadiness: readiness.PublicSince}
+	if r.privatePlacement {
+		epoch.PrivateReadiness = &shimwire.PrivateReadiness{State: string(readiness.State), ClosingSince: readiness.ClosingSince}
 	}
 	r.forget(spec.Claim)
 	release, err := r.lockPod(ctx, l.name)
@@ -274,6 +294,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return runtime.Locator{}, fmt.Errorf("launch %s: take its pod's launch turn: %w", spec.Claim, err)
 	}
 	defer release()
+	if r.startReadiness(epoch) != nil {
+		return runtime.Locator{}, r.placementWait(spec, l.name, "placement readiness changed while the launch waited for its issue")
+	}
 	// Read the plan for the pod's extra slots once the launch holds the turn, so a launch that
 	// waited out another's try reads it fresh, and tryBound counts the slots it adds.
 	r.issueSlots(ctx, &l)
@@ -454,6 +477,17 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 		} else {
 			l.kept = &kept
+			if r.privatePlacement && len(kept.carried) != len(l.spec.Variants) {
+				l.spec = privateArmsWhere(l.spec, func(variant runtime.Variant) bool {
+					return slices.ContainsFunc(kept.carried, func(carried runtime.Variant) bool {
+						return carried.Experiment == variant.Experiment && carried.Name == variant.Name
+					})
+				})
+				l.prompt, err = runtime.ComposePrompt(l.spec.Prompt)
+				if err != nil {
+					return fail("compose its private prompt without unavailable arms", err)
+				}
+			}
 		}
 	}
 	// A reviewer starts only in a pod at or above the contract floor: a pod a daemon below the
@@ -572,10 +606,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("write its launcher secrets", err)
 		}
 		template := r.podTemplate(l)
+		releasePlacement, err := r.podMakingGate(bounded)
+		if err != nil {
+			return fail("take the placement gate for its Running patch", err)
+		}
 		running, err := r.patch(bounded, s,
 			jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: template},
 			jsonPatchOp{Op: "add", Path: "/spec/operatingMode", Value: modeRunning},
 		)
+		releasePlacement()
 		if err != nil {
 			r.suspendFailedLaunch(ctx, spec.Claim, s)
 			return fail("set its sandbox running", err)
@@ -622,6 +661,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			"sandbox %s's pod %s: its launcher has not said in its hello that it can look a session up by its id, so it was sent nothing: %w",
 			loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.ErrSessionLookupUnavailable))
 	}
+	if r.startReadiness(epoch) != nil {
+		return runtime.Locator{}, &runtime.AwaitingPodRound{Pod: loc, Reason: "placement readiness changed before the previous generation could be stopped"}
+	}
 	// A launcher still running an earlier generation of this role runs a process the supervisor has
 	// already given up on: it is stopped before the new generation starts, so two generations of a
 	// role never run side by side.
@@ -637,6 +679,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	carried := l.secrets[dispatchTokenKey] != ""
 	if err := r.recordAddresses(starting, s, launcherOf(l.slot()), spec.Generation, l.enrolls(r), carried); err != nil {
 		return fail("record the addresses its generation is handed", err)
+	}
+	if err := r.recordSelectedPrivateArms(starting, s, string(pod.UID), l); err != nil {
+		return fail("record its selected private arms", err)
 	}
 	// The check's digest is decided against the exact launcher's served tarball. For a kept pod
 	// whose template records none, record that digest only after the launcher that will receive
@@ -671,6 +716,16 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// so it is measured again here: a frame no launcher reads is refused as the prompt it is, which
 	// supervise charges nothing, rather than failing in the writer as a charged launch failure.
 	command := launcherCommand(l, r)
+	command.PublicReadiness, command.PrivateReadiness = epoch.PublicReadiness, epoch.PrivateReadiness
+	if r.privatePlacement {
+		if !session.holdsPrivateWork {
+			return runtime.Locator{}, &runtime.AwaitingPodRound{Pod: loc, Reason: "the launcher cannot hold private work for the store fence"}
+		}
+	} else {
+		if command.PublicReadiness != nil && !session.discardsCancelledReadiness {
+			return runtime.Locator{}, &runtime.AwaitingPodRound{Pod: loc, Reason: "the launcher cannot discard cancelled return readiness"}
+		}
+	}
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)
 	}
@@ -681,8 +736,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err := r.launchers.recordKeptPod(starting, session); err != nil {
 		return fail("record its pod with its kept volume", err)
 	}
-	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
-		return fail("start through its authenticated launcher", errors.Join(err, r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)))
+	if err := r.launchWithReadiness(starting, command, func(ctx context.Context) error {
+		return r.launchers.start(ctx, spec.Claim, session, command)
+	}); err != nil {
+		stopped := r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)
+		if r.startReadiness(command) != nil {
+			return runtime.Locator{}, errors.Join(&runtime.AwaitingPodRound{Pod: loc, Reason: "the start's placement readiness was cancelled"}, stopped)
+		}
+		return fail("start through its authenticated launcher", errors.Join(err, stopped))
 	}
 	// A launch that keeps a pod lacking an entry a launch building the pod now would tell its role
 	// says so once its start is sent, in one line naming every entry it left out, whatever its
@@ -896,6 +957,10 @@ func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []
 		}
 	}
 	volumes := s.Spec.PodTemplate.Spec.Volumes
+	var privatelyCertified []string
+	if r.privatePlacement {
+		privatelyCertified = runtime.VariantOverlays(privateSelectedVariants(s.Spec.PodTemplate.Metadata.Annotations[settingsOverlaysAnnotation], s.Annotations[privateSelectedArmsAnnotation], podUID))
+	}
 	// left are the files of leftOut, which names each file once.
 	var left []string
 	leave := func(entry overlayEntry, why string) {
@@ -919,6 +984,27 @@ func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []
 	}
 	for _, variant := range l.spec.Variants {
 		field, whole := armOverlaysField(variant), true
+		if r.privatePlacement {
+			// Public kept launches may keep part of an arm. A private arm is atomic:
+			// unavailable files also remove its instructions before the start is built.
+			for _, file := range variant.ConfigFiles {
+				inRecord := slices.Contains(privatelyCertified, file)
+				if held, why := r.overlayHolding(seen, volumes, file).told(inRecord); !held {
+					leave(overlayEntry{source: field, file: file}, why)
+					whole = false
+				} else if !inRecord && !r.privateOverlayMatches(seen, volumes, file) {
+					leave(overlayEntry{source: field, file: file}, "the kept pod's source differs from the private probe's")
+					whole = false
+				}
+			}
+			if !whole {
+				kept.notCarried = append(kept.notCarried, variant.Experiment+"/"+variant.Name)
+				continue
+			}
+			kept.told = append(kept.told, variant.ConfigFiles...)
+			kept.carried = append(kept.carried, variant)
+			continue
+		}
 		for _, file := range variant.ConfigFiles {
 			whole = tell(overlayEntry{source: field, file: file, inRecord: state == overlaysRecorded && slices.Contains(arms, file)}) && whole
 		}
@@ -1615,6 +1701,11 @@ func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *san
 // no annotations of its own, so this sets the one key rather than the manifest threading it. So a
 // Sandbox that this creates carries no reset mark (volumeResetAnnotation).
 func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error) {
+	releasePlacement, err := r.podMakingGate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer releasePlacement()
 	manifest := r.sandboxManifest(l)
 	held, _ := r.strandedPod(l.name)
 	if held != "" {

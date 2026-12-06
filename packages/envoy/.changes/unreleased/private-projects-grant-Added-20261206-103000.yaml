@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The broker accepts `private-projects/-/*=<account>` in `BROKER_NATS_SERVICES` for infrastructure
+  that reads the `envoy_private_projects` KV bucket. Its grant reads and watches that bucket
+  alone, using the dedicated `_INBOX_envoy._private_projects` inbox prefix. It grants no key
+  writes, unrelated bucket reads, project messages or default inbox subscriptions. Startup
+  refuses a machine id, a project-limited scope, and accounts also used by the exchange,
+  `BROKER_SERVICES` or `BROKER_POD_OPERATORS`. Existing kinds keep their grants.
+time: 2026-12-06T10:30:00Z
+custom:
+    Issue: private-projects-grant

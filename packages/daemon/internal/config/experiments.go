@@ -166,6 +166,10 @@ type Variant struct {
 	// none. A draw records it beside the arm (record.Assignment.Plan), and the issue keeps that
 	// word for its whole life, whatever the file says later.
 	Plan PlanGroup
+	// SharedStore is derived from successful per-file overlay reports, never from legion.yaml.
+	SharedStore SharedStoreState
+	// privateExcluded belongs to an operation's policy snapshot, not the declaration.
+	privateExcluded bool
 	// place is the variant's place in its experiment's `variants`, `[n]`, where its name holds a
 	// token's run (tokenShaped), as Experiment.place is; "" where a refusal names the variant by its
 	// name. readVariants sets it.
@@ -208,8 +212,8 @@ var MemoryVariantNames = []string{MemoryVariantMemory, MemoryVariantNone}
 // It is a function of the `memory` block and the `experiments` key and of nothing else, so a
 // project built by hand — the settings' own (api.ProjectSettings.DeclaredExperiments), and a
 // test's — declares what the same file would. The list is built at each call rather than kept
-// on the project: every caller is a boot read or a command's, so building it again costs nothing
-// that matters, and one place builds both the list and each arm's key path
+// on the project, so Config can stamp a launch-local classification snapshot without mutating the
+// loaded declaration. One place builds both the list and each arm's key path
 // (Variant.ConfigFilesField), which is then the one the operator wrote rather than one each
 // reader works out again.
 //
@@ -311,9 +315,11 @@ func (experiment Experiment) SetsPlan() bool {
 // ExperimentsDeclared is the experiments the project this daemon serves declares, under the key
 // that project is written at (Project.ExperimentsDeclared): the one list every reader of a
 // loaded file asks, which is what names that key once rather than at each of those readers.
+// Each call returns fresh experiment and variant slices, stamped from the latest
+// overlay report. It never writes into the project's loaded declarations.
 func (cfg Config) ExperimentsDeclared() []Experiment {
 	project := cfg.Projects[cfg.Project]
-	return project.ExperimentsDeclared(projectField(cfg.Project, project))
+	return cfg.classifyExperiments(project.ExperimentsDeclared(projectField(cfg.Project, project)))
 }
 
 // readExperiments is a project's `experiments`: a mapping of an experiment's name to its block,

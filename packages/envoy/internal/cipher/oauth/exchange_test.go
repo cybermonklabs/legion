@@ -2120,9 +2120,11 @@ func actionsRun(path string) func(map[string]any) {
 // answered a token that introspects as the session it writes under, its listed identity as its
 // service — the pod's account subject, the workflow as <repository>/<path>@<ref>, the Google
 // account's address — no person and no machine, its entry's project scope and whole list, sorted,
-// and no OAuth scope. Dispatch is asked nothing for any of them, since the operator's entry chose
-// the list and the token names no person whose sight of a project there is to check. The named
-// pod's entry fixes no session, so its pod trades under the name its registrar registered it for.
+// and no OAuth scope. The token names no person whose sight of a project there is to check, so
+// Dispatch is asked no person's sight and no member kind; it is asked the state of each project
+// the list names, naming no person, since a job's token is held to a closing or private
+// project's state as every token that lists it is. The named pod's entry fixes no session, so its
+// pod trades under the name its registrar registered it for.
 func TestAJobEntryMintsATokenThatNamesItsIdentityAndNoPerson(t *testing.T) {
 	access := newFakeAccess()
 	f := newJobFixture(t, access)
@@ -2166,8 +2168,12 @@ func TestAJobEntryMintsATokenThatNamesItsIdentityAndNoPerson(t *testing.T) {
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want %+v: a job's token names its identity as its service, no person and no OAuth scope, and carries its entry's scope and whole list", answer, want)
 			}
-			if asked := access.questions(); len(asked) != 0 {
-				t.Errorf("the job's trade asked Dispatch %v, want nothing: its entry chose its list, and it names no person", asked)
+			var wantAsked []string
+			for _, listed := range c.projects {
+				wantAsked = append(wantAsked, "access "+listed+" ")
+			}
+			if asked := access.questions(); !slices.Equal(asked, wantAsked) {
+				t.Errorf("the job's trade asked Dispatch %v, want the state of each listed project and nothing else, %v", asked, wantAsked)
 			}
 		})
 	}

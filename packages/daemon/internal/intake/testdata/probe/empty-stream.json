@@ -1,0 +1,39 @@
+{
+  "ack_floor": {
+    "consumer_seq": 0,
+    "stream_seq": 0
+  },
+  "config": {
+    "ack_policy": "none",
+    "deliver_policy": "last",
+    "deliver_subject": "<deliver subject>",
+    "description": "<description>",
+    "direct": true,
+    "filter_subject": "notifications.dispatch.issue.>",
+    "headers_only": true,
+    "inactive_threshold": 100000000,
+    "max_deliver": -1,
+    "mem_storage": true,
+    "metadata": {
+      "_nats.level": "5",
+      "_nats.req.level": "0",
+      "_nats.ver": "2.15.1"
+    },
+    "name": "legion-go-CAPTURE-dispatch-probe",
+    "num_replicas": 1,
+    "replay_policy": "instant"
+  },
+  "created": "2026-01-01T00:00:00Z",
+  "delivered": {
+    "consumer_seq": 0,
+    "stream_seq": 0
+  },
+  "name": "legion-go-CAPTURE-dispatch-probe",
+  "num_ack_pending": 0,
+  "num_pending": 0,
+  "num_redelivered": 0,
+  "num_waiting": 0,
+  "stream_name": "ENVOY_NOTIFICATIONS",
+  "ts": "2026-01-01T00:00:00Z",
+  "type": "io.nats.jetstream.api.v1.consumer_create_response"
+}

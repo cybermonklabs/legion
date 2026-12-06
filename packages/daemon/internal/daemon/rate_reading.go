@@ -35,10 +35,12 @@ import (
 
 // The caller kinds of the daemon's code paths that call GitHub, each a githubrate.WithCaller on the
 // context of that path's calls, so the reading counts the daemon's own calls on an installation
-// by the path that made them. A call no path tagged counts as githubrate.Other. Three are tagged
+// by the path that made them. A call no path tagged counts as githubrate.Other. Four are tagged
 // in their own packages: the handoff route's read of a pull request (internal/api,
 // handoff_pull_request), token mode's check of a released token (internal/appauth,
-// token_identity) and the read of the shared leak check (internal/leakguard, leak_check).
+// token_identity), the read of the shared leak check (internal/leakguard, leak_check) and the
+// privacy gate's read of a repository's id before a start (internal/privacy,
+// repository_admission).
 const (
 	// callerPullRequestReads is the per-issue read (readIssuePullRequest).
 	callerPullRequestReads = "pull_request_reads"

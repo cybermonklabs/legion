@@ -346,7 +346,7 @@ func (m *Manager) sayShortfalls(role AppRole, owner string, short []grantShortfa
 		if said {
 			continue
 		}
-		m.log.Warn(fmt.Sprintf(shortfallMessage, role, owner, shortfall.granting(),
+		m.log.Warn("github app: installation permissions are below the requested set", "detail", fmt.Sprintf(shortfallMessage, role, owner, shortfall.granting(),
 			shortfall.permission, shortfall.asked, shortfall.minting(), shortfall.permission, shortfall.asked),
 			"app", string(role), "owner", owner, "permission", shortfall.permission,
 			"asked", shortfall.asked, "granted", shortfall.granted)

@@ -1,0 +1,10 @@
+{
+  "status": 200,
+  "code": "",
+  "body": {
+    "project": "PRIV",
+    "repositories": [
+      "example/member"
+    ]
+  }
+}

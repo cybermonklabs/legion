@@ -24,29 +24,9 @@ func givesARole(rows ...string) settingRole { return settingRole{refusals: rows}
 func givesNone(why string) settingRole { return settingRole{none: why} }
 
 // settingRoles marks every BROKER_ setting Load reads, in the order Load reads them with the
-// person sign-in on. TestEveryBrokerSettingLoadReadsIsMarked holds it to what Load reads.
+// person sign-in on, but for the names of removedVars, which markedSettings marks.
+// TestEveryBrokerSettingLoadReadsIsMarked holds it to what Load reads.
 var settingRoles = map[string]settingRole{
-	// removedVars, each read so that a deployment still setting it is refused.
-	"BROKER_DISPATCH_URL":         givesNone("a removed setting, refused when set"),
-	"BROKER_DISPATCH_TOKEN":       givesNone("a removed setting, refused when set"),
-	"BROKER_DISPATCH_TOKEN_FILE":  givesNone("a removed setting, refused when set"),
-	"BROKER_DISPATCH_PROJECT":     givesNone("a removed setting, refused when set"),
-	"BROKER_ASK_POLL_SECONDS":     givesNone("a removed setting, refused when set"),
-	"BROKER_UI_ORIGIN":            givesNone("a removed setting, refused when set"),
-	"BROKER_UI_TOKEN":             givesNone("a removed setting, refused when set"),
-	"BROKER_UI_TOKEN_FILE":        givesNone("a removed setting, refused when set"),
-	"BROKER_DATABASE_PASSWORD":    givesNone("a removed setting, refused when set"),
-	"BROKER_RULES_FILE":           givesNone("a removed setting, refused when set"),
-	"BROKER_RULES_S3_URI":         givesNone("a removed setting, refused when set"),
-	"BROKER_RULES_RELOAD_SECONDS": givesNone("a removed setting, refused when set"),
-	"BROKER_MAX_GRANT_SECONDS":    givesNone("a removed setting, refused when set"),
-	"BROKER_MINT_TARGETS":         givesNone("a removed setting, refused when set"),
-	"BROKER_SIGNIN_CLIENT_SECRET": givesNone("a removed setting, refused when set"),
-	"BROKER_ENVOY_TOKEN":          givesNone("a removed setting, refused when set"),
-	"BROKER_ENVOY_TOKEN_FILE":     givesNone("a removed setting, refused when set"),
-	"BROKER_AIRLOCK_RULES_FILE":   givesNone("a removed setting, refused when set"),
-	"BROKER_FAKE_SECRETS_FILE":    givesNone("a removed setting, refused when set"),
-
 	"BROKER_DATABASE_URL": givesNone("the database's URL"),
 	"BROKER_SIGNIN":       givesNone("the person sign-in's switch"),
 
@@ -133,18 +113,19 @@ var settingRoles = map[string]settingRole{
 	"BROKER_VM_EXCHANGE_ACCOUNTS":     givesNone("a Google account's person and project"),
 	"BROKER_VM_EXCHANGE_JOB_ACCOUNTS": givesNone("a Google account's projects"),
 
-	"BROKER_API_ACCOUNTS":              givesARole("a BROKER_API_ACCOUNTS entry names it"),
-	"BROKER_EXCHANGE_GITHUB_ISSUER":    givesNone("an issuer"),
-	"BROKER_EXCHANGE_GITHUB_AUDIENCE":  givesNone("an audience"),
-	"BROKER_EXCHANGE_K8S_AUDIENCE":     givesNone("an audience"),
-	"BROKER_EXCHANGE_ACCOUNTS":         givesARole("a BROKER_EXCHANGE_ACCOUNTS entry maps it to another person"),
-	"BROKER_EXCHANGE_READ_ACCOUNTS":    givesARole("a BROKER_EXCHANGE_READ_ACCOUNTS entry names it"),
-	"BROKER_EXCHANGE_JOB_ACCOUNTS":     givesARole("a BROKER_EXCHANGE_JOB_ACCOUNTS entry names it"),
-	"BROKER_EXCHANGE_WORKFLOWS":        givesNone("a GitHub workflow"),
-	"BROKER_EXCHANGE_JOB_WORKFLOWS":    givesNone("a GitHub workflow"),
-	"BROKER_EXCHANGE_RESULT_WORKFLOWS": givesNone("a GitHub workflow's results scope, not a Kubernetes account"),
-	"BROKER_PRIVATE_PROJECTS":          givesNone("project keys"),
-	"BROKER_ENVOY_ACCOUNT_TOKEN_FILE":  givesNone("a file path"),
+	"BROKER_API_ACCOUNTS":                 givesARole("a BROKER_API_ACCOUNTS entry names it"),
+	"BROKER_EXCHANGE_GITHUB_ISSUER":       givesNone("an issuer"),
+	"BROKER_EXCHANGE_GITHUB_AUDIENCE":     givesNone("an audience"),
+	"BROKER_EXCHANGE_K8S_AUDIENCE":        givesNone("an audience"),
+	"BROKER_EXCHANGE_ACCOUNTS":            givesARole("a BROKER_EXCHANGE_ACCOUNTS entry maps it to another person"),
+	"BROKER_EXCHANGE_READ_ACCOUNTS":       givesARole("a BROKER_EXCHANGE_READ_ACCOUNTS entry names it"),
+	"BROKER_EXCHANGE_JOB_ACCOUNTS":        givesARole("a BROKER_EXCHANGE_JOB_ACCOUNTS entry names it"),
+	"BROKER_EXCHANGE_WORKFLOWS":           givesNone("a GitHub workflow"),
+	"BROKER_EXCHANGE_JOB_WORKFLOWS":       givesNone("a GitHub workflow"),
+	"BROKER_EXCHANGE_RESULT_WORKFLOWS":    givesNone("a GitHub workflow's results scope, not a Kubernetes account"),
+	"BROKER_PRIVATE_PLACEMENT_NAMESPACES": givesNone("namespace patterns, which name no account"),
+	"BROKER_SESSION_PRESERVE_SERVICES":    givesNone("service-name patterns, which name no account and only narrow what a service is released"),
+	"BROKER_ENVOY_ACCOUNT_TOKEN_FILE":     givesNone("a file path"),
 
 	// loadNATSCallout's.
 	"BROKER_NATS_SEED_FILE":        givesNone("a file path"),
@@ -188,9 +169,20 @@ var settingRoles = map[string]settingRole{
 	"BROKER_SIGNIN_DOMAIN":             givesNone("a Workspace domain"),
 }
 
+// markedSettings is settingRoles beside each name of removedVars, marked as giving no account a
+// role: Load reads a removed name only to refuse a deployment still setting it, so the removal
+// table itself marks every name it holds, a name added to it among them.
+func markedSettings() map[string]settingRole {
+	marked := maps.Clone(settingRoles)
+	for _, removed := range removedVars {
+		marked[removed.name] = givesNone("a removed setting, refused when set")
+	}
+	return marked
+}
+
 // TestEveryBrokerSettingLoadReadsIsMarked holds the class of settings mappedAccountRefusal checks.
 // It loads configurations through a getenv that records every name Load reads
-// (settingsLoadReads), and each BROKER_ name recorded must be in settingRoles, marked either as
+// (settingsLoadReads), and each BROKER_ name recorded must be marked (markedSettings), either as
 // giving a Kubernetes account a role, beside the rows of mappedAccountRefusalCases that check its
 // refusal, or as giving none, with why. So a setting added later fails this test, which names it,
 // until its author marks it. The test fails too on an entry no configuration read, so the table
@@ -207,6 +199,7 @@ var settingRoles = map[string]settingRole{
 func TestEveryBrokerSettingLoadReadsIsMarked(t *testing.T) {
 	cases := mappedAccountRefusalCases(t)
 	read := settingsLoadReads(t)
+	marked := markedSettings()
 	for _, name := range slices.Sorted(maps.Keys(read)) {
 		// A name outside the BROKER_ prefix is no setting of the broker's, so the table leaves it
 		// out: KUBERNETES_SERVICE_HOST, the one such name Load reads, is the address of the
@@ -215,7 +208,7 @@ func TestEveryBrokerSettingLoadReadsIsMarked(t *testing.T) {
 		if !strings.HasPrefix(name, "BROKER_") {
 			continue
 		}
-		if _, marked := settingRoles[name]; !marked {
+		if _, ok := marked[name]; !ok {
 			t.Errorf("Load reads %s, and settingRoles does not mark it: mark it as giving a Kubernetes account a role, beside its refusal in mappedAccountRefusal and its row in mappedAccountRefusalCases, or as giving none, with why", name)
 		}
 	}
@@ -223,8 +216,8 @@ func TestEveryBrokerSettingLoadReadsIsMarked(t *testing.T) {
 	for _, tc := range cases {
 		rows[tc.name] = true
 	}
-	for _, name := range slices.Sorted(maps.Keys(settingRoles)) {
-		role := settingRoles[name]
+	for _, name := range slices.Sorted(maps.Keys(marked)) {
+		role := marked[name]
 		if !read[name] {
 			t.Errorf("settingRoles marks %s, and no configuration made Load read it: take the entry out, or load a configuration that reads it", name)
 		}

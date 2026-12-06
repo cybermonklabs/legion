@@ -46,6 +46,10 @@ import (
 // row, and the table's trigger (pull_request_texts_keys) sets cited_issues from the row's body
 // again at each insert and update, so a write of that column would not hold. A texts row's repo
 // follows its head row's new name through its foreign key (on update cascade).
+// The four repository membership/admission/join tables are never renamed in
+// place: admitted names retain their immutable ids, both verified names stay
+// admitted, and a join's repository is part of its identity. A verified rename
+// inserts the new admission in the membership source line's transaction.
 //
 // A line whose table has a key with the repository in it can meet a collision: the new name gives
 // a row the key of another row. Two keys are equal when their repository is equal in lower case.
@@ -135,7 +139,7 @@ func (p RepoRenamePass) Err() error {
 // It first counts those rows too, under repoRenamesLeftTimeout. Where that count finds none, it
 // runs no line and answers none left, as a pass after a pass that wrote everything would. Where
 // that count fails, it runs every line, and the failure is not counted.
-func RewriteRenamedRepositories(ctx context.Context, pool *Pool, pairs []RepoRename) RepoRenamePass {
+func RewriteRenamedRepositories(ctx context.Context, pool *Pool, pairs []RepoRename, readID RepositoryIDRead) RepoRenamePass {
 	pass := RepoRenamePass{Pairs: len(pairs)}
 	if len(pairs) == 0 {
 		pass.Left = RepoRenamesLeft{Counted: true}
@@ -143,7 +147,9 @@ func RewriteRenamedRepositories(ctx context.Context, pool *Pool, pairs []RepoRen
 	}
 	renames := make([]repoRename, 0, len(pairs))
 	for _, pair := range pairs {
-		renames = append(renames, repoRename{RepoRename: pair, url: NewRepoURLRule(pair.From, pair.To)})
+		r := repoRename{RepoRename: pair, url: NewRepoURLRule(pair.From, pair.To)}
+		prepareRepoRenameIdentity(ctx, pool, &r, readID)
+		renames = append(renames, r)
 	}
 	if left, err := countRepoRenamesLeftBounded(ctx, pool, renames); err == nil && left == 0 {
 		pass.Left = RepoRenamesLeft{Counted: true}
@@ -197,6 +203,13 @@ func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine,
 	}
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, 0)`, repoRenameLockNamespace); err != nil {
 		return 0, 0, fmt.Errorf("take the pass's lock: %w", err)
+	}
+	if line.fields == "issues.repo" || line.fields == "projects.default_repo" {
+		for _, r := range renames {
+			if err := admitRepoRename(ctx, tx, r); err != nil {
+				return 0, 0, err
+			}
+		}
 	}
 	var held []string
 	holding := map[string]bool{}
@@ -364,7 +377,9 @@ func countRepoRenamesLeft(ctx context.Context, pool *Pool, renames []repoRename)
 // none.
 type repoRename struct {
 	RepoRename
-	url RepoURLRule
+	url         RepoURLRule
+	verifiedID  int64
+	identityErr error
 }
 
 // from and to are the pair's old and new name as SQL literals.
@@ -482,12 +497,19 @@ func heldOnly(key string, step repoRenameStep) repoRenameStep {
 // nameWrite writes the new name in column of table wherever the column holds the old name.
 func nameWrite(r repoRename, table, column string) repoRenameStep {
 	where := r.named(column)
-	return repoRenameStep{
+	step := repoRenameStep{
 		table: table,
 		where: where,
 		write: column,
 		sql:   `update ` + table + ` set ` + column + ` = ` + r.to() + ` where ` + where,
 	}
+	if table == "issues" && column == "repo" {
+		step.sql += repoRenameAdmissionClause(r, "issues.project_key")
+	}
+	if table == "projects" && column == "default_repo" {
+		step.sql += repoRenameAdmissionClause(r, "projects.key")
+	}
+	return step
 }
 
 func urlWrite(r repoRename, table, column string) repoRenameStep {

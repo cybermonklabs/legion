@@ -56,6 +56,11 @@ type launchers struct {
 	// and the Start's write, the window in which a launcher that reconnects leaves the start on a
 	// closed session (TestALaunchWhoseLauncherReconnectsBeforeItsStartIsWrittenFailsAndTheNextTryStarts).
 	beforeStart func(ctx context.Context, token claim.Token)
+	startReady  func(shimwire.LauncherStart) error
+	// admitStart is the privacy gate's start rule for a role's start in a pod of an issue
+	// (Runtime.admitsRepository), asked before each LauncherStart of such a pod is sent. A
+	// launchers built without it asks nothing; a pod of no issue, the controller's, asks nothing.
+	admitStart func(ctx context.Context, issue string, token claim.Token) error
 	// keptStart is a role's start in a pod of a Sandbox that owns the issue's kept volume, which
 	// records the pod with that volume (Options.KeptPodStart). A launchers built without it records
 	// no pod.
@@ -98,7 +103,9 @@ type launcherSession struct {
 	// its connection on that frame, so the daemon asks only one that said so (workspaceReader).
 	readsWorkspace bool
 	// credentialWait is whether the hello said this launcher can wait for projected gh files.
-	credentialWait bool
+	credentialWait             bool
+	discardsCancelledReadiness bool
+	holdsPrivateWork           bool
 
 	mu      sync.Mutex
 	conn    net.Conn
@@ -129,6 +136,7 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
+		discardsCancelledReadiness: hello.DiscardsCancelledReadiness, holdsPrivateWork: hello.HoldsPrivateWorkForTheFence,
 		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
 	d.mu.Lock()
 	old := d.sessions[token]
@@ -525,6 +533,19 @@ func (d *launchers) start(ctx context.Context, token claim.Token, session *launc
 	if d.beforeStart != nil {
 		d.beforeStart(ctx, token)
 	}
+	// While the project is closing or private, a role starts in an issue's pod only on a repository
+	// the project admitted, read for this start: a hold sends no LauncherStart, so no child of the
+	// generation can be running, as after the launcher's own refusal.
+	if d.admitStart != nil && session.issue != "" {
+		if err := d.admitStart(ctx, session.issue, token); err != nil {
+			return startRefusal{token: token, generation: command.Generation, reason: err.Error()}
+		}
+	}
+	if d.startReady != nil {
+		if err := d.startReady(command); err != nil {
+			return startRefusal{token: token, generation: command.Generation, reason: err.Error()}
+		}
+	}
 	answer, _, err := d.requestSession(ctx, session, command, command.ID)
 	if err != nil {
 		return err
@@ -735,9 +756,8 @@ func (d *launchers) memoryKilled(s *launcherSession, report shimwire.LauncherMem
 		if controller {
 			setter = "opts.ControllerMemoryGuardKilled"
 		}
-		d.log.Warn("launcher memory guard: the pod's launcher reported a kill and this runtime has no receiver for it, which is dropped; "+
-			"the daemon sets one in internal/daemon/kubernetes.go's sandboxRuntime ("+setter+")",
-			"issue", s.issue, "launcher", s.token, "pod", s.podUID, "guard", report.Guard, "sequence", report.Sequence, "pid", report.PID)
+		d.log.Warn("launcher memory guard: the pod's launcher reported a kill and this runtime has no receiver for it, which is dropped; the daemon sets one in internal/daemon/kubernetes.go's sandboxRuntime",
+			"setter", setter, "issue", s.issue, "launcher", s.token, "pod", s.podUID, "guard", report.Guard, "sequence", report.Sequence, "pid", report.PID)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), apiTimeout)

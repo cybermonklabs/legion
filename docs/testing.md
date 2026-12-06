@@ -35,7 +35,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Runner` holds the test and the child's whole environment — `Isolated(t, home)` is the usual one — and runs one command four ways: `Run` trimmed, `Raw` untrimmed, `Out` for standard output alone, and `Try` for a caller that keeps the error.
   `InitBare`, `InitWorkTree` and `JJInit` build the whole argv, and the semantic axes stay the call site's: bare or not, the initial branch, and colocation, with only the quiet spelling normalised.
   The runner chooses no binary — `argv[0]` does, so a fixture that runs a pinned git or jj passes that path itself.
-  `packages/envoy` has no Go git or jj fixture runner, so this one is the daemon module's alone.
+  `fixturegit` is the daemon module's reusable git/jj runner; the tagged Envoy recording peer keeps its git-only test driver private because Go's internal import boundary prevents that dependency.
 
 - A fake GitHub server is the module's `internal/githubtest`: `Server` for a fake its caller reaches by URL, `Serve` where the caller needs the server itself, and `Unexpected` as the default arm of a fake for which an unplanned request is a failure.
   `Spec` carries the opt-in bearer gate and the opt-in request recorder.
@@ -46,6 +46,19 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   Its `Handler` is one arm of the test's switch: it answers the read of the repository, the read and create of a branch, a merge of one branch into another (201 with a merge commit, 204 where the base holds the head, 409 on a conflict) and the compare of two commits (`ahead_by`, `behind_by`, and a `status` of `ahead`, `behind`, `identical` or `diverged`) as GitHub's REST does, and it answers false for any other request.
   `Commit` adds a commit on a branch, `Head` reads one, and `Dir` is the repository a test clones or fetches as its origin.
   `internal/githubtest/testdata/captured` holds GitHub's own answers to the create and read of a branch, to merges and to compares, and `TestTheFakeAnswersEachShapeAsGitHubAnswered` holds the fake to them.
+
+- The project-privacy process harness's recording HTTPS/git peer is `packages/envoy/internal/testprivacy`, built only with `privacyharness`, and its standalone executable is `packages/envoy/cmd/privacy-github`.
+  It extends the switch harness's repository overrides and mirrors the HTTPS CONNECT, generated CA and real `git http-backend` behavior of `packages/daemon/internal/workspace/fetch_test.go`; production origins and credential filters do not change.
+  Its CONNECT allowlist contains only `api.github.com:443` and `github.com:443`, with no DNS or network fallback, and unknown API/git calls fail the fixture.
+  Supply held listeners or let it bind port zero, and take every address and the client environment from its ready record.
+  The run owns its CA, App keys, inventory, token-command scripts, bare repositories and evidence directory.
+  The inventory is private: token commands print the actual `installations` map, narrowed by `LEGION_GITHUB_OWNER` and `LEGION_GITHUB_READ_ONLY`, while the fixture's own configuration uses private files and `PRIVACY_GITHUB_*`, never the stripped `LEGION_GITHUB_*` namespace.
+  `testdata/capture-provenance.json` records the additional producer reads and sanitization; repository reads use the existing contracts captures, and ref responses use the existing GitHub-test capture.
+  Request and command evidence records paths, status, credential class and changed refs, never a token or authorization header.
+  Carried-call observation controls hold one nonce-labelled POST response after its first chunk, record the received credential's SHA-256 and expiry, then record final completion or an early context cancellation with timestamps.
+  The mint ledger records App, installation, requested repository lists, arm, mint time and expiry; only a named `withdrawn` or `unreadable` carried arm may request six-minute distinct tokens, and every ordinary arm uses one hour.
+  These observations make no authorization decision and are not privacy-check results.
+  Run its focused fixture tests manually with `go test -tags privacyharness -count=1 ./internal/testprivacy` from `packages/envoy`; no default Go test discovery includes this tagged package, and daemon admission and retained-volume behavior still need the real-process driver and the shipped credential path.
 
 - A test of the leak guard, or of code that runs it, names the fixture rule file of `packages/daemon/internal/leakguard/leakguardtest`.
   `WriteRules` writes the file into a directory of the test's and returns its path, which the test gives `LEGION_PRIVATE_NAME_RULES_FILE`, and `Rules` is the file's text, which a test compiles with `leakguard.LoadRules` where it runs a compiled set itself (`RuleSet.Check`) or hands one to the daemon's branch create.
@@ -358,6 +371,27 @@ itself, whose tests import its sources by relative path.
   running. A request with a JSON object body, an empty body or no body is recorded and answered as
   the case's own answer decides.
 
+## Project-privacy process evidence
+
+`scripts/e2e/project-privacy.sh` records process observations, not unit-test PASS lines.
+Its canonical registry preserves Verification v39's 384 selected identities and each top-level case's complete behavior table.
+The earlier 378 count refers to v37; no v39 identity is dropped to match it.
+Every registered row needs its executed assertion and sanitized observation, and every case needs exactly one terminal result.
+A parent cannot pass over a missing, skipped or failed child.
+
+`bun test scripts/e2e/lib/project-privacy.test.ts` tests that accounting contract, input rejection, control-cause matching, evidence files and credential scanning.
+Its synthetic ledger/client fixtures test runner failures only; they make no production privacy decision and produce no privacy-check result.
+Actual standalone checks run in their assigned `builds` or `grade` Jobs.
+The actual-watch check runs in paired integration CI against the consumer-prepared scene.
+Keep its image/source inputs and evidence separate from standalone attempts.
+
+The process runner keeps the tested checkout clean, verifies its exact pushed head, and records the supplied comparison-base commit without an ancestry gate.
+Builds, overlays, isolated HOME/TMPDIR, databases and generated credentials stay outside that checkout.
+Control arms retain the raw failed assertion and must match the intended behavior mismatch after successful startup and authentication.
+Build, startup, authentication, timeout and fixture failures are not counterexamples.
+Before upload, scan all evidence against the private run-generated credential inventory.
+The [component-client and evidence contract](../scripts/e2e/README.md#project-privacysh) specifies the JSONL messages and per-arm files.
+
 ## Which bun tests a CI job ran
 
 - Every bun test step of `ci.yaml`'s run runs its bun test under `.github/scripts/bun_test_run.py`:
@@ -525,6 +559,56 @@ included.
 When a test waits for a process that the code under test starts, the code tells the test that
 process's pid. A command that a test hands to the code, such as a `!` token command or a stand-in,
 writes its own pid (`echo $$ >FILE`) as its first act.
+
+## The daemon's output parent and child
+
+`legion start` and `legion restart` keep one foreground output parent and run daemon startup
+in a child of the same binary.
+The parent owns the host registry until its final pipe drain, forwards signals, and returns
+the child's status; only the child takes the project hold and runs the normal store migrations.
+State reads and the output-hold control bit have separate pipes from stderr.
+The parent snapshots queued stderr bytes and updates the output gate before acknowledging a
+successful read on the control pipe; the child publishes that read only after acknowledgement.
+The privacy poller starts before configuration key commands, the plugin gate and the main
+Dispatch credential, using its own silent broker client and explicit plain HTTP clients for
+both broker and identity exchanges.
+`daemon.Run` adopts that same poller rather than starting a second one.
+A failed read therefore cannot block behind the output it must eventually release.
+
+Before the first successful privacy read, and after a read of closing or private, content waits
+as original bytes in `held_output_lines`; a later read decides whole output or identifiers.
+The parent never creates that table itself.
+On first installation, an undefined-table error is retried like a failed insert until a read
+decides the uncommitted bytes or the child's hold-protected migration makes inserts possible.
+Only an undefined table proves there are no old rows; a connection failure never means an empty queue.
+A successful public read can decide the uncommitted line while the store is unreachable.
+Inaccessible committed rows stay in the store and are retried FIFO on a later read; there is
+no ordering claim against rows that cannot be read during that outage.
+Insert retries retain the same reserved sequence, so a committed INSERT whose reply was lost
+does not create duplicate rows or silently consume the store's bound.
+The bound is 100,000 rows or 64 MiB; one 64 KiB fragment and the bounded pipe/read buffer are
+the only uncommitted raw storage, and long lines occupy consecutive byte-preserving fragments.
+At the bound, new work is held and stderr is backpressured, not discarded or published early.
+An independent private read also decides bytes already waiting in the child pipe.
+The no-`dispatch_url` case copies every byte immediately and opens no held-output store.
+
+A stop request, or the parent's independent observation of actual child exit, removes the
+normal store bound for draining; stderr EOF alone does not start the exit deadline.
+The earlier stop or exit observation fixes the deadline, and later events never extend it.
+In-flight store calls and retry pauses observe the remaining budget.
+After `privacy.StopFlushAfter`, uncommitted output is written only as identifiers, with one
+ERROR record naming the count; committed rows remain for the next process.
+The constant is 20 seconds: the deployment repository's `legion/main.go` `declareDaemon`,
+read at revision `65f7472cf14426efab9b39bda3a755fcf6254e0f` on 2026-12-06, leaves
+`terminationGracePeriodSeconds` unset, so Kubernetes's 30-second default leaves ten seconds.
+
+Output regressions use real pipes and PostgreSQL fault peers, and retain bytes across a restart.
+An in-test binary build for the panic row runs the actual `legion start` parent and child.
+Its narrow Go build overlays supply crash triggers and stderr input lines; the natural-exit
+store-outage arm also shortens only `StopFlushAfter`.
+They replace no output gate, privacy decision, store, process status or pipe.
+These unit/regression cases do not replace the deployment's independent `c-daemon-output`
+process check, whose identity and real-process contract are held in the privacy plan.
 
 ## A Go test that starts a copy of its own test binary
 

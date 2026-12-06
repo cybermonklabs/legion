@@ -237,12 +237,19 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	// The serving context outlives ctx: it carries ctx's values and nothing of its cancellation, and
 	// only Close ends it.
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	// Building the connector may dial too. Startup cancellation owns every partial resource;
+	// only a successfully returned proxy detaches from its caller.
+	stopStartup := context.AfterFunc(ctx, cancel)
+	defer stopStartup()
 	dialer, err := newDialer(runCtx, Signer{
 		Account: cfg.ImpersonateServiceAccount, WriterAudience: cfg.WriterAudience, WriterTokenFile: cfg.WriterTokenFile,
 	})
 	if err != nil {
 		cancel()
 		_ = listener.Close()
+		if dialer != nil {
+			_ = dialer.Close()
+		}
 		return nil, fmt.Errorf("sessionproxy: build the dialer for %s: %w", cfg.Instance, err)
 	}
 	proofCtx, cancelProof := context.WithTimeout(ctx, cfg.ProofTimeout)
@@ -253,6 +260,9 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	if err != nil {
 		cancel()
 		_ = listener.Close()
+		if proof != nil {
+			_ = proof.Close()
+		}
 		_ = dialer.Close()
 		if timedOut {
 			return nil, fmt.Errorf("sessionproxy: dial %s: no answer within %s: %w", cfg.Instance, cfg.ProofTimeout, err)
@@ -260,6 +270,12 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 		return nil, fmt.Errorf("sessionproxy: dial %s: %w", cfg.Instance, err)
 	}
 	_ = proof.Close()
+	if !stopStartup() || ctx.Err() != nil {
+		cancel()
+		_ = listener.Close()
+		_ = dialer.Close()
+		return nil, fmt.Errorf("sessionproxy: start %s: %w", cfg.Instance, ctx.Err())
+	}
 	// Once the start has succeeded, closing the listener never unlinks the socket. Go's unlink goes
 	// by the socket's full path, and once the generation's agent runs it can replace a directory on
 	// that path, its own g<n> among them, with a link to a sibling's, which would make the unlink

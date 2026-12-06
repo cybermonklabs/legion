@@ -113,7 +113,7 @@ func exchangeOf(agentSecrets *AgentSecrets, broker bool) PodExchange {
 // is named beside the session store's variables though nothing of Legion's sets it: from the
 // pinned Oh My Pi on it replaces the config root the agent directory and a session's path key sit
 // under, so it is refused like them. The first setter of a name is the one named.
-func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[string]setter {
+func podVariables(key string, pod Pod, launchSecrets []string, exchange PodExchange) map[string]setter {
 	set := map[string]setter{}
 	add := func(name, who string, operatorMay bool) {
 		if _, taken := set[name]; !taken {
@@ -171,7 +171,7 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 		add(v.Name, "the pod baseline sets, and "+v.Reserved, false)
 	}
 	for name := range pod.Env {
-		add(name, "runtime.kubernetes.pod.env sets", true)
+		add(name, key+".env sets", true)
 	}
 	return set
 }
@@ -218,16 +218,16 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 // can name beside its role's own, such as `state-implementer-2`, is taken here, and
 // PodVolumeWarnings warns of it. configure runs it, and the daemon before its boot and for
 // `legion config check`.
-func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, tools Tools, launchSecrets, providersSecrets []string, store ompsessions.Store, exchange PodExchange) error {
+func CheckPod(key string, pod Pod, issueRoles []claim.Role, providerKeys map[string]string, tools Tools, launchSecrets, providersSecrets []string, store ompsessions.Store, exchange PodExchange) error {
 	sessionDSNKey := store.DSNSecretKey()
 	if slices.Contains(providersSecrets, sessionDSNKey) {
 		return fmt.Errorf("runtime.kubernetes.session_dsn_secret %s is the providers Secret's key the pod mounts as the launch secret %s: name a key of its own for the session database's URL",
 			sessionDSNKey, sessionDSNKey)
 	}
-	variables := podVariables(pod, launchSecrets, exchange)
+	variables := podVariables(key, pod, launchSecrets, exchange)
 	for _, name := range slices.Sorted(maps.Keys(pod.Env)) {
 		if s := variables[name]; !s.operatorMay {
-			return fmt.Errorf("runtime.kubernetes.pod.env sets %s, which %s", name, s.who)
+			return fmt.Errorf("%s.env sets %s, which %s", key, name, s.who)
 		}
 	}
 	// DISPATCH_PUBLIC_URL is Dispatch's dashboard as people open it, which every agent's dispatch
@@ -236,16 +236,16 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 	// stop every agent's Dispatch writes. Both sides hold to
 	// packages/contracts/fixtures/dispatch-public-url.json.
 	if value, set := pod.Env["DISPATCH_PUBLIC_URL"]; set && !dashboardURL(value) {
-		return fmt.Errorf("runtime.kubernetes.pod.env sets DISPATCH_PUBLIC_URL to %s, which is not an http or https URL with no userinfo, a host that is a DNS name of ASCII letters, digits and hyphens, a dotted-quad IPv4 address or a bracketed IPv6 address, and any port from 1 to 65535: boot accepts only a dashboard address every agent's dispatch command reads", dashboardShown(value))
+		return fmt.Errorf("%s.env sets DISPATCH_PUBLIC_URL to %s, which is not an http or https URL with no userinfo, a host that is a DNS name of ASCII letters, digits and hyphens, a dotted-quad IPv4 address or a bracketed IPv6 address, and any port from 1 to 65535: boot accepts only a dashboard address every agent's dispatch command reads", key, dashboardShown(value))
 	}
 	carriesIdentity := exchange != NoExchange
 	volumes := legionVolumeNames(append(slices.Clone(issueRoles), claim.RoleController), carriesIdentity)
 	for i, volume := range pod.Volumes {
 		if slices.Contains(volumes, volume.Name) {
-			return fmt.Errorf("runtime.kubernetes.pod.volumes[%d].name %s is a volume Legion puts in every pod", i, volume.Name)
+			return fmt.Errorf("%s.volumes[%d].name %s is a volume Legion puts in every pod", key, i, volume.Name)
 		}
 		if claim := volume.PersistentVolumeClaim; claim != nil && legionClaim(claim.ClaimName) {
-			return fmt.Errorf("runtime.kubernetes.pod.volumes[%d].persistent_volume_claim.name %s is a claim Legion makes for an issue's, a tree's or a repository cache's own volume: name a claim of your own", i, claim.ClaimName)
+			return fmt.Errorf("%s.volumes[%d].persistent_volume_claim.name %s is a claim Legion makes for an issue's, a tree's or a repository cache's own volume: name a claim of your own", key, i, claim.ClaimName)
 		}
 	}
 	imageOwned := append(imageOwnedPaths(), tools.GH, tools.Git, tools.JJ, tools.Legion)
@@ -266,21 +266,21 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 		for _, owner := range owners {
 			for _, owned := range owner.paths {
 				if spelled, ok := throughImageLinks(mount.MountPath, owned, overlaps); ok {
-					return fmt.Errorf("runtime.kubernetes.pod.volume_mounts[%d].mount_path %s overlaps %s%s, which %s: a mount may be neither at, under, nor above %s",
-						i, mount.MountPath, owned, spelled, owner.owns, owner.forbidden)
+					return fmt.Errorf("%s.volume_mounts[%d].mount_path %s overlaps %s%s, which %s: a mount may be neither at, under, nor above %s",
+						key, i, mount.MountPath, owned, spelled, owner.owns, owner.forbidden)
 				}
 			}
 		}
 		for _, covered := range roleNamespacePaths {
 			if spelled, ok := throughImageLinks(mount.MountPath, covered, atOrAbove); ok {
-				return fmt.Errorf("runtime.kubernetes.pod.volume_mounts[%d].mount_path %s is at or above %s%s, which every role's namespace in an issue pod covers with its own: mount under it instead",
-					i, mount.MountPath, covered, spelled)
+				return fmt.Errorf("%s.volume_mounts[%d].mount_path %s is at or above %s%s, which every role's namespace in an issue pod covers with its own: mount under it instead",
+					key, i, mount.MountPath, covered, spelled)
 			}
 		}
 		for _, device := range roleReplacedPaths {
 			if spelled, ok := throughImageLinks(mount.MountPath, device, overlaps); ok {
-				return fmt.Errorf("runtime.kubernetes.pod.volume_mounts[%d].mount_path %s overlaps %s%s, which every role's namespace in an issue pod replaces with a filesystem of its own and carries no mount back onto: a mount may be neither at, under, nor above %s",
-					i, mount.MountPath, device, spelled, device)
+				return fmt.Errorf("%s.volume_mounts[%d].mount_path %s overlaps %s%s, which every role's namespace in an issue pod replaces with a filesystem of its own and carries no mount back onto: a mount may be neither at, under, nor above %s",
+					key, i, mount.MountPath, device, spelled, device)
 			}
 		}
 	}

@@ -1,0 +1,36 @@
+{
+  "metadata": {
+    "name": "ready-prepared",
+    "classification": "authored-interface-definition",
+    "adapter_version": 1,
+    "runtime_capture": false
+  },
+  "documents": [],
+  "exchanges": [
+    {
+      "operation": "ready",
+      "request": {
+        "method": "GET",
+        "path": "/v1/ready",
+        "headers": {
+          "X-Scene-Version": "1",
+          "X-Scene-Run-ID": "00000000-0000-4000-8000-000000000001",
+          "X-Scene-Request-ID": "00000000-0000-4000-8000-000000000002",
+          "X-Scene-Deadline": "2030-01-01T04:00:00Z"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "adapter_version": 1,
+          "run_id": "00000000-0000-4000-8000-000000000001",
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "journal_through": 2,
+          "phase": "prepared",
+          "scene_file": "/run/privacy-fixture/scene.json"
+        }
+      }
+    }
+  ]
+}

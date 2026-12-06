@@ -51,7 +51,7 @@ legion project set-p0-bound	--bound int	--config string	--json bool	--none bool	
 legion restart
 legion sessions
 legion sessions import	--claims string	--dsn-file string	--tree string	--tree-volume string
-legion start	--config string
+legion start	--config string	--output-child bool
 legion state	--config string	--json bool	--operator-token-file string	--port int
 legion status
 legion stop	--config string

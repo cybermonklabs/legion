@@ -75,7 +75,7 @@ func (s *server) callerStillResolves(r *http.Request) error {
 		_, err := s.deps.BrokerTokens.Live(r.Context(), r)
 		return err
 	}
-	_, _, err := s.optionalActor(r)
+	_, _, err := s.uncachedActor(r)
 	return err
 }
 

@@ -51,6 +51,6 @@ func compilePrivateNameRules(namedBy, path, content string) (*leakguard.RuleSet,
 // of its rules, so that an operator reads which rules every role runs and tells one version of the
 // file from another.
 func logPrivateNameRules(log *slog.Logger, path string, rules *leakguard.RuleSet) {
-	log.Info(fmt.Sprintf("daemon: the deployment's private-name rules are %s (sha256 %s, %d rules), handed to every launch",
-		path, rules.SHA256(), rules.Count()))
+	log.Info("daemon: the deployment's private-name rules are handed to every launch", "detail",
+		fmt.Sprintf("daemon: the deployment's private-name rules are %s (sha256 %s, %d rules), handed to every launch", path, rules.SHA256(), rules.Count()))
 }

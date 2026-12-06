@@ -1,7 +1,8 @@
 // Package projectaccesstest is a stand-in for Dispatch's access routes, the ones the broker's
 // clients of that Dispatch ask: whether a person may see a project, what kind of member a person
-// is and whether Dispatch holds them (projectaccess), and which repositories a project's issues
-// resolve to (projectrepos). One stand-in serves all of them, from the same rows, so a test points
+// is and whether Dispatch holds them (projectaccess), which repositories a project's issues
+// resolve to (projectrepos.New) and which repositories a project has admitted
+// (projectrepos.Client.AdmittedRepositories). One stand-in serves all of them, from the same rows, so a test points
 // both clients at one Dispatch as a deployment does. It holds every caller to the one bearer it
 // mints, counts the calls it answers, and can be made to fail, stall or answer bytes of a test's
 // choosing, so a test can show what the broker does when Dispatch cannot be reached or gives no
@@ -30,6 +31,7 @@ import (
 const (
 	projectPath        = "/api/v1/access/projects/"
 	repositoriesSuffix = "/repositories"
+	admittedSuffix     = "/admitted-repositories"
 	personPath         = "/api/v1/access/person"
 )
 
@@ -52,6 +54,12 @@ type Row struct {
 	// Resolved are the "owner/name" repositories the project's issues resolve to, which the
 	// repository answer carries, sorted.
 	Resolved []string
+	// Admitted are the "owner/name" repositories the project has admitted, which the
+	// admitted-repositories answer carries, sorted and each once: for a closing or private
+	// project its admitted repositories alone, never one only an open join names, and for a
+	// public project the list the repository answer carries. A test sets the list each state of
+	// Dispatch answers, since the stand-in reads no state of its own.
+	Admitted []string
 	// SlackChannels are the Slack channel ids the project's owner named. A real Dispatch always
 	// carries the key, empty when the project names none, so this stand-in does too — unless
 	// OmitSlackChannels, which is a Dispatch from before the project route answered Slack channels
@@ -83,8 +91,12 @@ type Server struct {
 	down         bool
 	projectsDown bool
 	answer       *rawAnswer
-	stall        time.Duration
-	held         map[string]bool
+	// admitted is what the admitted-repositories route answers in place of its rows, nil for
+	// its rows (SetAdmittedAnswer), and admittedCalls how many requests asked that route.
+	admitted      *rawAnswer
+	admittedCalls int
+	stall         time.Duration
+	held          map[string]bool
 	// until is the not_held_until the person route answers each person with while it answers them
 	// not held, as an IAP deployment's Dispatch does; a person with none is answered with none.
 	until map[string]time.Time
@@ -117,7 +129,7 @@ func NewServer(t testing.TB, rows map[string]Row, people map[string]string) *Ser
 	}
 	s := &Server{Token: "dispatch-access-" + hex.EncodeToString(bearer[:]), rows: map[string]Row{}, people: map[string]string{}, held: map[string]bool{}, until: map[string]time.Time{}}
 	for key, row := range rows {
-		row.Listed, row.Repositories, row.Resolved = slices.Clone(row.Listed), slices.Clone(row.Repositories), slices.Clone(row.Resolved)
+		row.Listed, row.Repositories, row.Resolved, row.Admitted = slices.Clone(row.Listed), slices.Clone(row.Repositories), slices.Clone(row.Resolved), slices.Clone(row.Admitted)
 		row.SlackChannels = slices.Clone(row.SlackChannels)
 		s.rows[key] = row
 	}
@@ -185,6 +197,39 @@ func (s *Server) SetRepositories(project string, list []string) {
 	s.rows[project] = row
 }
 
+// SetAdmitted makes the list of project's admitted repositories, which the admitted-repositories
+// route answers, a copy of list from now on; an empty list is answered as []. Nothing else of the
+// project changes, so a test makes a join ready, admits a repository or returns the project
+// public by the list each of those leaves.
+func (s *Server) SetAdmitted(project string, list []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	row := s.rows[project]
+	row.Admitted = slices.Clone(list)
+	s.rows[project] = row
+}
+
+// SetAdmittedAnswer makes every later request of the admitted-repositories route with the right
+// bearer be answered status and body as they are, in place of the rows, while every other route
+// goes on answering: Dispatch's 503 of a read that failed, or an answer that is no whole answer,
+// for the broker to release nothing on. A status of 0 answers from the rows again.
+func (s *Server) SetAdmittedAnswer(status int, body string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.admitted = nil
+	if status != 0 {
+		s.admitted = &rawAnswer{status: status, body: body}
+	}
+}
+
+// AdmittedCalls is how many requests asked the admitted-repositories route, refusals and failures
+// included.
+func (s *Server) AdmittedCalls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.admittedCalls
+}
+
 // SetAnswer makes every later request with the right bearer be answered status and body as they
 // are, in place of the rows: an answer that is no answer, for a client to refuse.
 func (s *Server) SetAnswer(status int, body string) {
@@ -244,7 +289,7 @@ func (s *Server) standing(person string) (bool, time.Time, time.Time) {
 // project's visibility or access list does, so a test can change Dispatch under a client whose
 // cache already holds the earlier answer.
 func (s *Server) SetRow(key string, row Row) {
-	row.Listed, row.Repositories, row.Resolved = slices.Clone(row.Listed), slices.Clone(row.Repositories), slices.Clone(row.Resolved)
+	row.Listed, row.Repositories, row.Resolved, row.Admitted = slices.Clone(row.Listed), slices.Clone(row.Repositories), slices.Clone(row.Resolved), slices.Clone(row.Admitted)
 	row.SlackChannels = slices.Clone(row.SlackChannels)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -255,10 +300,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.calls++
 	projectRoute := strings.HasPrefix(r.URL.Path, projectPath)
+	admittedRoute := projectRoute && strings.HasSuffix(r.URL.Path, admittedSuffix)
 	if projectRoute {
 		s.projectCalls++
 	}
+	if admittedRoute {
+		s.admittedCalls++
+	}
 	down, canned, stall := s.down || projectRoute && s.projectsDown, s.answer, s.stall
+	if canned == nil && admittedRoute {
+		canned = s.admitted
+	}
 	s.mu.Unlock()
 	if down {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "the stand-in is down"})
@@ -287,6 +339,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	person := r.URL.Query().Get("person")
 	key, project := strings.CutPrefix(r.URL.Path, projectPath)
+	key, admitted := strings.CutSuffix(key, admittedSuffix)
 	key, repositories := strings.CutSuffix(key, repositoriesSuffix)
 	switch {
 	case r.URL.Path == personPath:
@@ -304,6 +357,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		row, held := s.row(key)
 		if !held || key == "" || strings.Contains(key, "/") {
 			writeJSON(w, http.StatusNotFound, map[string]any{"code": "PROJECT_NOT_FOUND", "error": "no such project"})
+			return
+		}
+		if admitted {
+			// Dispatch's admitted-repositories answer: the project and its admitted
+			// repositories, sorted byte-wise and each once, [] for none.
+			list := append([]string{}, row.Admitted...)
+			slices.Sort(list)
+			writeJSON(w, http.StatusOK, map[string]any{"project": key, "repositories": slices.Compact(list)})
 			return
 		}
 		if repositories {

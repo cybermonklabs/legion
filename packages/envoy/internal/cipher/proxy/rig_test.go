@@ -305,6 +305,10 @@ func (f *fakeGrants) AirlockValues(_ context.Context, grantID string) (map[strin
 	return held, f.version, nil
 }
 
+// AirlockUse authorizes every use of held values, as the broker does for every grant but a session
+// preservation service's: the fake's grants are no such service's.
+func (f *fakeGrants) AirlockUse(context.Context, requests.AirlockConnection) error { return nil }
+
 func (f *fakeGrants) PolicyVersion() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -519,12 +519,11 @@ func TestADaemonKeepsTheControllersPodItsOwnConfigurationBuiltInEitherLayout(t *
 func TestCheckPodRefusesTheSessionWriterTokensName(t *testing.T) {
 	t.Parallel()
 	pod := Pod{Volumes: []corev1.Volume{{Name: "session-writer-token", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}}
-	const want = "runtime.kubernetes.pod.volumes[0].name session-writer-token is a volume Legion puts in every pod"
 	for name, store := range map[string]ompsessions.Store{
 		"postgres": postgresStore, "cloudsql-iam": cloudSQLImpersonatingStore, "cloudsql-iam with a writer audience": cloudSQLWriterStore,
 	} {
-		if err := CheckPod(pod, claim.Roles, nil, testOptions().Tools, []string{"ENVOY_TOKEN"}, nil, store, NoExchange); err == nil || err.Error() != want {
-			t.Errorf("under %s, CheckPod = %v, want %q", name, err, want)
+		if err := CheckPod("runtime.kubernetes.pod", pod, claim.Roles, nil, testOptions().Tools, []string{"ENVOY_TOKEN"}, nil, store, NoExchange); !refusalNaming(err, podVolumeField, "session-writer-token") {
+			t.Errorf("under %s, CheckPod = %v, want a refusal naming %s session-writer-token", name, err, podVolumeField)
 		}
 	}
 }

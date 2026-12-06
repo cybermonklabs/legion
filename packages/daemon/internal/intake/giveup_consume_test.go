@@ -176,7 +176,11 @@ func TestAMessageTheStreamWouldDeleteBeforeItsNextDeliveryIsGivenUpAtOnce(t *tes
 			js := testnats.JetStream(t)
 			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, MaxAge: 3 * time.Second})
 			spec := consumerSpec(&lockedBuffer{})
-			spec.NakDelay, spec.RetentionMargin = 2*time.Second, time.Second
+			// The daemon reads no stream configuration and gives up by the age the stream is built
+			// with (natsgrant.NotificationStreamMaxAge), so the margin is that age less the 3 s the
+			// stream above keeps a message, and one second more: the message's next delivery, at the
+			// 2 s nak delay, falls past what the stream keeps.
+			spec.NakDelay, spec.RetentionMargin = 2*time.Second, notificationStreamMaxAge-3*time.Second+time.Second
 			var calls atomic.Int32
 			entered := make(chan struct{}, 1)
 			handler := handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {

@@ -1,0 +1,8 @@
+{
+  "status": 400,
+  "code": "CLOSING_CONFIRMATION_INPUT",
+  "body": {
+    "code": "CLOSING_CONFIRMATION_INPUT",
+    "error": "repositories must be an array of canonical repository names"
+  }
+}

@@ -54,7 +54,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"and writes nothing. A parent that does not exist, or one of a private project that the credential "+
 			"does not name, gets the normal parent refusal. A create with no priority needs no p0 scope if it has no "+
 			"parent or its parent does not resolve to P0. A create from a ref that Dispatch already imported "+
-			"answers that issue and sets no priority.", contracts.IssueTitleMax),
+			"answers that issue and sets no priority.", contracts.IssueTitleMax) + repositoryAdmissionDescription,
 		// A new child is checked against its parent's status under the same lock as /api/v1.
 		Handler:  s.createIssueV2,
 		Resource: "issues", Kind: kindCollection, Key: "{key}",

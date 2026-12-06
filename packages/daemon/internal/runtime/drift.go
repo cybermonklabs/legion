@@ -42,6 +42,7 @@ const (
 	DriftGhNoPairs              DriftKind = "gh_no_pairs"
 	DriftFloor                  DriftKind = "floor"
 	DriftRepository             DriftKind = "repository"
+	DriftPlacement              DriftKind = "placement"
 )
 
 // DriftDeclaration is one kind's answer, whether a pod's roles keep working under it, with the
@@ -125,6 +126,7 @@ var driftDeclarations = []DriftDeclaration{
 		"workspace once, and holds that repository's owner's gh directories and token for its whole " +
 		"life, so no role can move the work onto the repository the issue's record has moved to in " +
 		"it."},
+	{Kind: DriftPlacement, Drains: true, StartWaits: true, Reason: "A pod in the placement the project has left keeps its credentials and transcript until origin holds its work. New work waits for its replacement."},
 }
 
 // DriftDeclarations is every kind's declaration, in its declared order.

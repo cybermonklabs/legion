@@ -50,6 +50,8 @@ Agent messages  --/       |
 
 The JetStream KV bucket `envoy_private_projects` is written by Dispatch and read by each listener, which never creates it (`privatebucket`, `cmd/listener/private_projects.go`): one key for each closing or private Dispatch project, naming its Slack channels and the people who see it, and `limited-members`, naming each limited member with every project the person sees.
 Dispatch reaches it only through that public package's operations (`privatebucket.Client`, `Connection`, `Handle`), which its `cmd/dispatch` wraps around its bus client, and which hand out no NATS connection, JetStream context or bus handle.
+The bounded `Handle.ReadStreamState` reads the bucket's generation and last sequence together.
+`Handle.PutReconciled` writes the encoded marker on that same connection, conditional on the expected last sequence.
 A project's value also names `private_since`, the time of the key's first put, from which the project's messages are stored in the private form; Dispatch keeps it in `projects.private_since` and writes it unchanged at each later put of the key.
 A closing or private project's messages, and every copy of them, are stored only in the private form `private.<P>.<S>` (`contracts.PrivateSubject`), and the stream carries the private form of each subject it carries; the role lanes cross core NATS in both forms.
 The consumer of a session this replica admitted filters on a project's private form only where the session's broker token lists the project and, where the token acts for a person, whose person the project's value names; a session this replica has not admitted, as after the replica's restart until the session registers again, filters on every project's private form while any project is closing or private or the view is not current, unless a project its stored record lists answers unknown with no value of its key in the view, when its filter stays as it is.
@@ -57,7 +59,14 @@ A filter write that gives a consumer a project's private form restarts the consu
 The relay checks each frame again against the session's admission and the bucket's copy, holding it unacknowledged while the listener has failed closed or has not admitted the session, and the frame names the public `S` in `Envoy-Subject`.
 The copy is confirmed every 2 seconds against the bucket's stream, and with no confirmation for 30 seconds the listener fails closed: a publish of a topic that names a project, a send that names one or comes from a token held to one, a claim of a project's role and every Slack event are answered 503 `private_projects_unconfirmed` until the next confirmation.
 A limited member is held meanwhile to the projects the last valid `limited-members` value names for the person which its session last saw, and the relay holds its messages.
-A hub whose grant refuses the bucket reads as no project being closing or private and no person limited.
+Dispatch creates a missing bucket at its first non-seed reconcile and recreates a lost one within 15 seconds, even with no private project.
+Each successful full reconcile writes `reconciled` last, holding exactly its transaction's `reconciled_at` and the stream's creation time as `generation`.
+Every reader requires that exact marker to match the current stream generation before it reads an absent project as public or an absent `limited-members` key as nobody limited.
+A one-shot reader also bounds its age; the listener's watch needs no age bound while it follows that generation.
+A valid present project or member value decides its own rows even in an incomplete snapshot.
+A token permission refusal means unknown and logs one missing-grant ERROR per connection.
+Only a seed client settles as all-public without asking, under the hub contract that seeds cannot connect where private projects are supported.
+Deploy the broker's bucket-reading service grants, then this release's Dispatch, then its session and webhook listeners.
 
 ## Listener API
 

@@ -194,6 +194,9 @@ type ImageProbe struct {
 	// refuse (the zero Names, a kind left nil, a name no prompt can write): a probe pod handed one
 	// would fail, and the failure would be blamed on the image.
 	RoleReferences promptrefs.Names
+	// selectedVariants overrides the deployment inventory for a selected-private-arm probe.
+	// Nil keeps the boot probe unchanged; an empty non-nil list probes no experiment arm.
+	selectedVariants []runtime.Variant
 	// Resources are the probe container's requirements, as the daemon hands them: the probe's own
 	// fixed reservation (internal/daemon/kubernetes.go, probeReservation), its cpu and memory the
 	// request and the limit alike, so the probe pod is Guaranteed whatever the roles request. The
@@ -314,23 +317,36 @@ func NewProber(ctx context.Context, rc *rest.Config, opts Options) (*Prober, err
 	if err != nil {
 		return nil, err
 	}
-	return newProber(ctx, c, opts)
+	return newProber(ctx, c, opts, false)
+}
+
+// NewBootProber is the daemon's probe-only runtime, built before the workflow can record a
+// boot. It keeps the daemon's stable probe name, so an attempt replaces a crashed boot's probe;
+// NewProber gives an operator's probe-boot its own name so it can run beside the daemon.
+func NewBootProber(ctx context.Context, rc *rest.Config, opts Options) (*Prober, error) {
+	c, err := clients(rc)
+	if err != nil {
+		return nil, err
+	}
+	return newProber(ctx, c, opts, true)
 }
 
 // newProber builds a Prober from opts, which need none of what only supervision reads
 // (configureProber), draws its probe run, and starts its Sandbox and pod informers for ctx's
 // lifetime as New does, and nothing else: no refresher of the roles' gh files, since it writes no
 // role's Secret.
-func newProber(ctx context.Context, c runtimeClients, opts Options) (*Prober, error) {
+func newProber(ctx context.Context, c runtimeClients, opts Options, daemonBoot bool) (*Prober, error) {
 	r, err := configureProber(opts)
 	if err != nil {
 		return nil, err
 	}
-	run := make([]byte, 4)
-	if _, err := rand.Read(run); err != nil {
-		return nil, fmt.Errorf("sandbox runtime: draw the probe run: %w", err)
+	if !daemonBoot {
+		run := make([]byte, 4)
+		if _, err := rand.Read(run); err != nil {
+			return nil, fmt.Errorf("sandbox runtime: draw the probe run: %w", err)
+		}
+		r.probeRun = fmt.Sprintf("%x", run)
 	}
-	r.probeRun = fmt.Sprintf("%x", run)
 	if err := r.startInformers(ctx, c); err != nil {
 		return nil, err
 	}
@@ -545,6 +561,11 @@ func unlessStopped(ctx context.Context, err error, detail string) bootprobe.Outc
 // so neither ever meets the other's Sandbox here.
 func (r *Runtime) createProbe(ctx context.Context, name, digest string, manifest func() (*unstructured.Unstructured, error), budget time.Duration) (types.UID, bootprobe.Outcome, bool) {
 	create := func() (types.UID, error) {
+		releasePlacement, err := r.podMakingGate(ctx)
+		if err != nil {
+			return "", err
+		}
+		defer releasePlacement()
 		object, err := manifest()
 		if err != nil {
 			return "", err
@@ -1332,6 +1353,13 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, lo
 		return imageRefusal(digest, "%s — log tail: %s", sessionIDRefusal(name, version, flag), logTail)
 	}
 	report := bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallback(logTail)}
+	overlayReport, overlayErr := bootprobe.OverlaySharedStore(logTail)
+	// Classification is not a public-image compatibility gate. Missing or
+	// malformed reports leave arms unknown; the private experiment policy
+	// withholds those arms until a successful report classifies their files.
+	if overlayErr == nil {
+		report.OverlaySharedStore = overlayReport
+	}
 	r.log.Info("sandbox runtime: the worker image passed its probe", "image", r.image, "sandbox", name, "model-fallback", report.ModelFallback,
 		"omp-version", version, "omp-session-id", flag, "log", logTail)
 	return bootprobe.Outcome{Passed: true, Report: report}
@@ -1490,8 +1518,12 @@ func (r *Runtime) probeManifest(name string, p ImageProbe, shutdown time.Time) p
 	// mounts lack refuses the boot here, naming the role and the file, rather than that role's Oh
 	// My Pi at its first launch. One value per role per arm, deduplicated, and the role's own
 	// files alone for a role no arm reaches (runtime.RoleOverlayValues).
+	variants := r.experimentVariants
+	if p.selectedVariants != nil {
+		variants = p.selectedVariants
+	}
 	for _, role := range r.launcherRoles() {
-		for _, value := range runtime.RoleOverlayValues(role, r.roleConfigFiles[role], r.experimentVariants) {
+		for _, value := range runtime.RoleOverlayValues(role, r.roleConfigFiles[role], variants) {
 			command = append(command, bootprobe.RoleConfigFilesFlag, bootprobe.RoleConfigFilesValue(string(role), value.Files))
 		}
 	}

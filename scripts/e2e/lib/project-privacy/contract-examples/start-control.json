@@ -1,0 +1,40 @@
+{
+  "metadata": {
+    "name": "start-control",
+    "classification": "authored-interface-definition",
+    "adapter_version": 1,
+    "runtime_capture": false
+  },
+  "documents": [],
+  "exchanges": [
+    {
+      "operation": "start",
+      "request": {
+        "method": "POST",
+        "path": "/v1/start",
+        "headers": {
+          "X-Scene-Version": "1",
+          "X-Scene-Run-ID": "00000000-0000-4000-8000-000000000001",
+          "X-Scene-Request-ID": "00000000-0000-4000-8000-000000000002",
+          "X-Scene-Deadline": "2030-01-01T04:00:00Z"
+        },
+        "body": {
+          "scenario": "current-destinations",
+          "arm_id": "control:restore-old-list",
+          "control_id": "restore-old-list"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "adapter_version": 1,
+          "run_id": "00000000-0000-4000-8000-000000000001",
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "journal_through": 0,
+          "phase": "running",
+          "arm_id": "control:restore-old-list"
+        }
+      }
+    }
+  ]
+}

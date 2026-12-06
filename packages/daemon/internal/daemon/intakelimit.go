@@ -72,10 +72,10 @@ func intakeHandlerLimitLine(cfg config.Config) (line string, aboveCeiling, deriv
 // operator is still looking. The sentence already begins `intake: `, as the package's other lines
 // about intake do, so nothing is prefixed to it.
 //
-// The sentence is the whole message, with no attribute repeating the seconds it already names, so
-// that this line and `legion config check` say the same thing word for word; an operator
-// who reads one has read the other. It is also the only place a running daemon says what the
-// limit is — `legion state` does not carry it — so the line goes out whether the floor or the
+// The sentence is an attribute, so the output gate retains its configuration text.
+// It is the same sentence `legion config check` prints. This is the only place a
+// running daemon says what the limit is — `legion state` does not carry it — so
+// the line goes out whether the floor or the
 // window decided the limit.
 func logIntakeHandlerLimit(ctx context.Context, log *slog.Logger, cfg config.Config) {
 	line, aboveCeiling, _ := intakeHandlerLimitLine(cfg)
@@ -83,5 +83,5 @@ func logIntakeHandlerLimit(ctx context.Context, log *slog.Logger, cfg config.Con
 	if aboveCeiling {
 		level = slog.LevelWarn
 	}
-	log.Log(ctx, level, line)
+	log.Log(ctx, level, "intake: fact handling limit configured", "log_message", line)
 }

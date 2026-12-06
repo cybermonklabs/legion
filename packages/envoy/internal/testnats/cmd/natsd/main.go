@@ -13,14 +13,19 @@
 // server's configuration (nats.conf); a later start on the same dir keeps them, so a restarted
 // server still answers to the brokers that read them.
 //
-// It is a test fixture, not a product. Nothing deployed runs it: it listens on loopback only, has
-// no users but the callout's, keeps its JetStream store wherever the caller says and never cleans
-// it up, and lives under internal/testnats so nothing outside this module can import it. The
-// server the tests run is the one testnats starts (nats.go); this is the same server for a shell
-// script's sake.
+// It is a test fixture, not a product. Nothing deployed runs it: it listens on loopback by
+// default (-a changes the host), has no users but the callout's, keeps its JetStream store
+// wherever the caller says and never cleans it up, and lives under internal/testnats so nothing
+// outside this module can import it. The server the tests run is the one testnats starts (nats.go);
+// this is the same server for a shell script's sake.
+//
+// With -ready-file <path> it atomically writes JSON after its listeners are ready. client_url
+// names the bound client address, including the port the kernel chose for -p 0 or -p -1.
+// monitor_url names the bound monitoring address when monitoring is enabled.
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -52,37 +57,69 @@ func main() {
 	}
 }
 
-// run parses args as nats-server parses its own command line (-p for the client port, -store_dir
-// for the JetStream store) and -callout-keys, starts the server with JetStream on 127.0.0.1 and
-// its log on stdout, and returns once a signal has shut it down.
+// run serves until a signal shuts the server down.
 func run(args []string) error {
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	srv, err := start(args)
+	if err != nil || srv == nil {
+		return err
+	}
+	defer func() {
+		srv.Shutdown()
+		srv.WaitForShutdown()
+	}()
+	<-signals
+	return nil
+}
+
+// start takes nats-server's flags plus -callout-keys and -ready-file. The default host remains
+// 127.0.0.1. The native -a, -addr and -net flags select another host.
+func start(args []string) (*natsserver.Server, error) {
 	flags := flag.NewFlagSet("natsd", flag.ContinueOnError)
 	calloutDir := flags.String("callout-keys", "", "run behind an auth callout whose keys are in (or are made in) this directory")
+	readyFile := flags.String("ready-file", "", "atomically write bound client_url and optional monitor_url as JSON to this file once ready")
 	help := func() { flags.PrintDefaults() }
 	opts, err := natsserver.ConfigureOptions(flags, args, help, help, help)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if opts == nil {
 		// -v, -h or -help_tls: ConfigureOptions has printed what was asked for.
-		return nil
+		return nil, nil
 	}
 	if *calloutDir != "" {
 		config, err := calloutConfig(*calloutDir)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if err := opts.ProcessConfigFile(config); err != nil {
-			return fmt.Errorf("read %s: %w", config, err)
+			return nil, fmt.Errorf("read %s: %w", config, err)
 		}
 	}
-	opts.Host = "127.0.0.1"
+	if opts.Host == "" {
+		opts.Host = "127.0.0.1"
+	}
+	flags.Visit(func(f *flag.Flag) {
+		if (f.Name == "p" || f.Name == "port") && opts.Port == 0 {
+			// nats-server otherwise treats zero as its default port, including an omitted -p.
+			opts.Port = natsserver.RANDOM_PORT
+		}
+	})
 	opts.JetStream = true
 	opts.NoSigs = true
 	srv, err := natsserver.NewServer(opts)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	succeeded := false
+	defer func() {
+		if !succeeded {
+			srv.Shutdown()
+			srv.WaitForShutdown()
+		}
+	}()
 	srv.ConfigureLogger()
 	stopped := make(chan struct{})
 	go func() {
@@ -93,16 +130,55 @@ func run(args []string) error {
 	for !srv.ReadyForConnections(readyPace) {
 		select {
 		case <-stopped:
-			return fmt.Errorf("the server on %s:%d shut down before it accepted a connection", opts.Host, opts.Port)
+			return nil, fmt.Errorf("the server on %s:%d shut down before it accepted a connection", opts.Host, opts.Port)
 		default:
 		}
 	}
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
-	<-signals
-	srv.Shutdown()
-	srv.WaitForShutdown()
-	return nil
+	if *readyFile != "" {
+		if err := writeReadyFile(*readyFile, srv, opts); err != nil {
+			return nil, fmt.Errorf("write the ready file: %w", err)
+		}
+	}
+	succeeded = true
+	return srv, nil
+}
+
+type readyAddresses struct {
+	ClientURL  string `json:"client_url"`
+	MonitorURL string `json:"monitor_url,omitempty"`
+}
+
+// writeReadyFile publishes complete URLs from the bound listeners, never from requested ports.
+func writeReadyFile(path string, srv *natsserver.Server, opts *natsserver.Options) error {
+	addr := srv.Addr()
+	if addr == nil {
+		return errors.New("the NATS server has no bound client address")
+	}
+	clientScheme := "nats://"
+	if opts.TLSConfig != nil {
+		clientScheme = "tls://"
+	}
+	addresses := readyAddresses{ClientURL: clientScheme + addr.String()}
+	if addr := srv.MonitorAddr(); addr != nil {
+		monitorScheme := "http://"
+		if opts.HTTPSPort != 0 {
+			monitorScheme = "https://"
+		}
+		addresses.MonitorURL = monitorScheme + addr.String()
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	if err := json.NewEncoder(file).Encode(addresses); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
 }
 
 // calloutSeeds are the files -callout-keys keeps the three keys in.

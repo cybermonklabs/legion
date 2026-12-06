@@ -77,7 +77,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	if os.Getenv(idleRigURLVariable) != "" {
+	if os.Getenv(idleRigURLVariable) != "" || os.Getenv(placementWriterEnv) != "" {
 		os.Exit(testnats.Main(m))
 	}
 	fixtureenv.MustGuard("LEGION_KEPT_PROPERTY_SEED", "LEGION_KEPT_PROPERTY_RUNS", "LEGION_KEPT_PROPERTY_STEPS",

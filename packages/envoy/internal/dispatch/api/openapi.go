@@ -242,9 +242,9 @@ func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, erro
 				"committed so a client's types can be rendered from it, and `envoy-dispatch openapi " +
 				"--check` refuses a tree where it is stale. Each operation of a /api/v2 row lists " +
 				"the refusal codes it can answer with their statuses (x-refusal-codes): its row's own and " +
-				"those of the layers the server runs it behind, but the router's origin, host and forwarded-address " +
-				"guards in front of every route (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID), the test hooks " +
-				"(SLOW_WRITE_CUT_OFF) and a server built with no store (DATABASE_UNAVAILABLE). " +
+				"those of the layers the server runs it behind, but the router's origin, host, forwarded-address " +
+				"and privacy-reader guards (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID, PRIVACY_READER_ROUTE), " +
+				"the test hooks (SLOW_WRITE_CUT_OFF) and a server built with no store (DATABASE_UNAVAILABLE). " +
 				"The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their " +
 				"/api/v1 shape, so their operations list no x-refusal-codes, a query key they do not " +
 				"declare is not refused, and their PUT and DELETE take no Idempotency-Key. " +
@@ -1122,9 +1122,9 @@ var callerCodes = []apicode.Code{
 //
 // Answers stand outside the list, since no layer of the mount writes them for a request a
 // deployment serves: the router's guards in front of the mount (ORIGIN_REFUSED of the cookie-origin
-// guard, HOST_MISMATCH of dev sign-in mode, FORWARDED_FOR_INVALID of the client-address check), the
-// slow-write test hook's SLOW_WRITE_CUT_OFF, and DATABASE_UNAVAILABLE, which only a server built
-// with no store answers.
+// guard, HOST_MISMATCH of dev sign-in mode, FORWARDED_FOR_INVALID of the client-address check,
+// PRIVACY_READER_ROUTE of the exact-project reader boundary), the slow-write test hook's
+// SLOW_WRITE_CUT_OFF, and DATABASE_UNAVAILABLE, which only a server built with no store answers.
 func openAPIOperationCodes(route apiRoute) map[string]any {
 	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
 	for _, refusal := range route.Refusals {

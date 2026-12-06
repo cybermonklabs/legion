@@ -263,7 +263,7 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	detailV2 := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", ""}
 	detailV1 := madeRead{http.MethodGet, "/api/v1/issues/ACME-1", ""}
 	warned := func(refused, read string) loggedLine {
-		return loggedLine{level: slog.LevelWarn, message: fallback, attrs: map[string]string{"issue": "ACME-1", "refused": refused, "read": read}}
+		return loggedLine{level: slog.LevelWarn, message: "Dispatch does not serve an issue read; reading the issue's whole detail", attrs: map[string]string{"detail": fallback, "issue": "ACME-1", "refused": refused, "read": read}}
 	}
 	// refused is whether err is Dispatch's answer of status with code.
 	refused := func(status int, code string) func(error) bool {

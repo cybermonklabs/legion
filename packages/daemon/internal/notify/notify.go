@@ -186,14 +186,31 @@ type Publisher interface {
 	PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (kept bool, err error)
 }
 
+// Call identifies the listener operation whose credential is selected at call time.
+type Call uint8
+
+const (
+	PublishCall Call = iota
+	RoleReadCall
+	RegistrationReadCall
+)
+
+// Credential selects a bearer without making a listener request. A failure sends nothing.
+// Publish calls it before encoding the message, so an unread state can hold an outbox row cheaply.
+type Credential func(Call) (string, error)
+
+// ErrPublishHeld means the daemon still owns the unpublished message. It is not a listener's
+// no-holder answer and never authorizes completing an outbox row as undelivered.
+var ErrPublishHeld = errors.New("listener publication held")
+
 // HTTPPublisher calls the Envoy listener's publish route.
 type HTTPPublisher struct {
 	baseURL string
 	token   string
-	// stopTokenFile is `envoy_daemon_token_file`, the file of a token of the daemon's own platform
-	// identity that DeleteSession presents in token's place, "" for none (StopsAs).
+	// stopTokenFile is the rotating platform token used by DeleteSession in every state.
 	stopTokenFile string
 	client        *http.Client
+	credential    Credential
 }
 
 // New creates a publisher for one Envoy listener. token is the listener's bearer
@@ -202,13 +219,36 @@ func New(baseURL, token string) *HTTPPublisher {
 	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: &http.Client{Timeout: requestTimeout}}
 }
 
+// AuthenticatesWith selects a bearer for each publish, role read and registration read.
+// Nil preserves New's bearer. DeleteSession always keeps StopsAs's independent credential.
+func (p *HTTPPublisher) AuthenticatesWith(credential Credential) *HTTPPublisher {
+	p.credential = credential
+	return p
+}
+
+func (p *HTTPPublisher) bearer(call Call) (string, error) {
+	if p.credential != nil {
+		return p.credential(call)
+	}
+	return p.token, nil
+}
+
+// PublicationHold checks the credential before an outbox executor allocates or expires a message.
+// The eventual HTTP call selects again: state and a projected token can change during execution.
+func (p *HTTPPublisher) PublicationHold() error {
+	if _, err := p.bearer(PublishCall); err != nil {
+		return fmt.Errorf("%w: %w", ErrPublishHeld, err)
+	}
+	return nil
+}
+
 // StopsAs has p's DeleteSession present the token in file, `envoy_daemon_token_file`, in place of
 // p's own bearer, and answers p. That token is of the daemon's own platform identity (a projected
 // ServiceAccount token, or a Google identity token), which the listener's
 // ENVOY_LEGION_DAEMON_PRINCIPALS names with the projects the daemon serves, so the listener
 // removes the registration of a session of a closing or private project for this daemon's stop
-// and for no pane's. The file is read again before each stop, since such a token rotates. Every
-// other call keeps p's bearer, and "" leaves DeleteSession on it too.
+// and for no pane's. The file is read again before each stop, since such a token rotates.
+// Other calls use AuthenticatesWith where supplied, otherwise p's bearer; "" leaves the delete on it.
 func (p *HTTPPublisher) StopsAs(file string) *HTTPPublisher {
 	p.stopTokenFile = file
 	return p
@@ -270,6 +310,10 @@ type published struct {
 // packages/envoy/cmd/listener): a handed-off notice would answer 200, and an owner-step that the
 // owner's own turn never heard would then read as told (the outbox's ownerStepTold).
 func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payload any, dedupeKey string, keep bool) (published, error) {
+	token, err := p.bearer(PublishCall)
+	if err != nil {
+		return published{}, fmt.Errorf("%w: %w", ErrPublishHeld, err)
+	}
 	// The listener carries a payload as a JSON document in a string
 	// (listenerwire.MessageBody.Payload); an object there is refused as invalid JSON.
 	encoded, err := json.Marshal(payload)
@@ -291,8 +335,8 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{}, fmt.Errorf("build notice publish request for %s: %w", topic, redact.RequestError(listenerServer, route, err))
 	}
 	request.Header.Set("Content-Type", "application/json")
-	if p.token != "" {
-		request.Header.Set("Authorization", "Bearer "+p.token)
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	response, err := p.client.Do(request)
 	if err != nil {
@@ -441,13 +485,17 @@ const answerBodyLimit = 1 << 20
 // the listener said, as a refused delete is, and the caller then sends nothing (sessionStop.send
 // in packages/daemon/internal/daemon/daemon.go says why).
 func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session string) (SessionRegistration, error) {
+	token, err := p.bearer(RegistrationReadCall)
+	if err != nil {
+		return SessionRegistration{}, err
+	}
 	target := fmt.Sprintf("%s/v1/registry/%s?include=unresponsive&view=registration", p.baseURL, url.PathEscape(session))
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return SessionRegistration{}, fmt.Errorf("build the registration read for %s: %w", session, redact.RequestError(listenerServer, target, err))
 	}
-	if p.token != "" {
-		request.Header.Set("Authorization", "Bearer "+p.token)
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	response, err := p.client.Do(request)
 	if err != nil {
@@ -497,13 +545,17 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 // forget made on such an answer is no worse than one made a moment earlier (review round 16 of
 // #4220, #64).
 func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, state string, err error) {
+	token, err := p.bearer(RoleReadCall)
+	if err != nil {
+		return "", "", err
+	}
 	target := fmt.Sprintf("%s/v1/roles/%s", p.baseURL, url.PathEscape(role))
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return "", "", fmt.Errorf("build the role lookup for %s: %w", role, redact.RequestError(listenerServer, target, err))
 	}
-	if p.token != "" {
-		request.Header.Set("Authorization", "Bearer "+p.token)
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	response, err := p.client.Do(request)
 	if err != nil {
@@ -695,13 +747,22 @@ func (p *HTTPPublisher) stopToken() (string, error) {
 	if p.stopTokenFile == "" {
 		return p.token, nil
 	}
-	contents, err := os.ReadFile(p.stopTokenFile)
+	return ReadDaemonToken(p.stopTokenFile)
+}
+
+// ReadDaemonToken reads the rotating platform credential at this call. Unlike StopsAs's legacy
+// no-file mode, an absent configuration is an error: a private call must never use a shared token.
+func ReadDaemonToken(file string) (string, error) {
+	if file == "" {
+		return "", errors.New("envoy_daemon_token_file is not configured")
+	}
+	contents, err := os.ReadFile(file)
 	if err != nil {
 		return "", fmt.Errorf("envoy_daemon_token_file names a file that could not be read: %w", fileerr.Err(err))
 	}
 	token := strings.TrimSpace(string(contents))
 	if token == "" {
-		return "", fmt.Errorf("envoy_daemon_token_file names %s, which is empty", p.stopTokenFile)
+		return "", fmt.Errorf("envoy_daemon_token_file names %s, which is empty", file)
 	}
 	return token, nil
 }

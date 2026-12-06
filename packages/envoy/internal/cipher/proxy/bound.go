@@ -170,7 +170,33 @@ func (g *grantValues) drop(name string) {
 // connection check, and one in flight keeps the values it was handed. A pod whose clock runs ahead
 // of the database's drops an entry a little early, which costs the grant's next request one more
 // read.
-func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection) (map[string]requests.AirlockSecret, error) {
+//
+// start is whether the values are for a call about to start (serveBound), and false for a check
+// of a call already carried (carryRefusal). For a call about to start, values this pod held
+// before the call, whichever of the two returns of a held answer heldOrRead took, are handed out
+// only once the broker authorizes that use of them (GrantSource.AirlockUse), after the read's lock
+// is let go: a held value is a value, and no authorization for the next call it is put into. A
+// refusal hands nothing out and drops nothing, so a later call the broker authorizes spends the
+// same values. Values this call read are the release's own, which the broker checked as it read
+// them, so they are not authorized twice. A carried call is held to its grant by the reads it
+// already makes, and to nothing new: its use was authorized when it started.
+func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection, start bool) (map[string]requests.AirlockSecret, error) {
+	values, held, err := s.heldOrRead(ctx, grant)
+	if err != nil {
+		return nil, err
+	}
+	if start && held {
+		if err := s.grants.AirlockUse(ctx, grant); err != nil {
+			return nil, err
+		}
+	}
+	return values, nil
+}
+
+// heldOrRead is valuesFor's values of grant by the rule valuesFor states, and held: whether they
+// are values this pod held before the call (true at both returns of a held answer) rather than
+// values this call read.
+func (s *Server) heldOrRead(ctx context.Context, grant requests.AirlockConnection) (map[string]requests.AirlockSecret, bool, error) {
 	// Read before the map's lock is taken, since a clock that panics would otherwise leave that
 	// lock held, and every later request of every grant behind it.
 	now := s.clock.Now()
@@ -197,18 +223,18 @@ func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection
 	// still usable, so every parallel request of one grant answers from them at once. Taking
 	// read first would put them all in a queue behind a read that is not going to happen.
 	if values, _, fresh := held.held(now, version, s.keepValues); fresh {
-		return values, nil
+		return values, true, nil
 	}
 
 	held.read.Lock()
 	defer held.read.Unlock()
 	values, drops, fresh := held.held(s.clock.Now(), version, s.keepValues)
 	if fresh {
-		return values, nil
+		return values, true, nil
 	}
 	values, readVersion, err := s.grants.AirlockValues(ctx, grant.GrantID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if values == nil {
 		// A grant that released no airlock name at all: held as an answer, so the release
@@ -218,7 +244,7 @@ func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection
 	// The version the read itself ran under, not the one read above: a reload between the two
 	// would otherwise mark this answer as made under a policy it was not.
 	held.keep(values, readVersion, drops)
-	return values, nil
+	return values, false, nil
 }
 
 // DropName drops name's value from every grant this pod holds values for, leaving the rest of
@@ -487,7 +513,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	values, err := s.valuesFor(reads, info.grant)
+	values, err := s.valuesFor(reads, info.grant, true)
 	if err != nil {
 		// The same rule as the connection read above (grantRefusal), so that one answer does
 		// not say the grant has ended where the other says the broker could not read it: the
@@ -951,7 +977,7 @@ func (s *Server) watchCarried(ctx context.Context, info connInfo, r *http.Reques
 		case <-timer.C():
 		}
 		timer.Reset(s.watch)
-		why := s.carryRefusal(ctx, info, chosen)
+		why := s.carryRefusal(ctx, info, chosen, id)
 		if why == nil {
 			continue
 		}
@@ -1000,6 +1026,13 @@ func cutJoined(cut *cutConn, c net.Conn) {
 // says nothing about the grant, and a database failover must cut no WebSocket and no stream the
 // airlock carries.
 //
+// A value-cache miss can reach readRelease's preservation preflight even though this operation
+// already started. Its marked error refuses a new release, not the carried operation. Keep that
+// operation open on this error alone, without a retry, replacement request or new mint; the
+// connection, grant, bound-name and slot checks otherwise retain their existing behavior.
+// The observation names this actual call, cache miss and preflight, and whether the returned
+// decision continues it. No observation is emitted for a cache hit.
+//
 // The hold is read as a request reads it (holdRefusal) but for two things: any answer that holds
 // the person ends the call, a held answer the broker could not keep among them (hold.HeldUnkept),
 // since that answer still says Dispatch holds them; and of the checks that decide nothing, one
@@ -1017,7 +1050,7 @@ func cutJoined(cut *cutConn, c net.Conn) {
 // The reads and the hold check of one check run under a bound of their own, taken as the check
 // starts reading (grantReads) from watch, the watch's context, which the call's end cancels: a
 // store that stalls fails that one check with its ERROR line, and the next check reads again.
-func (s *Server) carryRefusal(watch context.Context, info connInfo, chosen pair) *cutCall {
+func (s *Server) carryRefusal(watch context.Context, info connInfo, chosen pair, id string) (decision *cutCall) {
 	if expires := info.grant.Expires; expires != nil && !s.clock.Now().Before(*expires) {
 		return &cutCall{http.StatusProxyAuthRequired, codeGrantNotLive, "this grant expired while the proxy carried this call"}
 	}
@@ -1041,8 +1074,23 @@ func (s *Server) carryRefusal(watch context.Context, info connInfo, chosen pair)
 	if _, carried := grant.Names[chosen.name]; !carried {
 		return &cutCall{http.StatusForbidden, codeNoBoundName, chosen.name + " is no longer a name of this grant"}
 	}
-	values, err := s.valuesFor(ctx, grant)
+	values, err := s.valuesFor(ctx, grant, false)
 	if err != nil {
+		var preflight *requests.SessionPreserveReleaseError
+		if errors.As(err, &preflight) {
+			defer func() {
+				result := "scope_refused"
+				if errors.Is(err, requests.ErrProjectAccessUnavailable) {
+					result = "unavailable"
+				}
+				s.log.Info("airlock proxy: a carried value-cache miss reached preservation preflight",
+					"answer_id", id, "grant", grant.GrantID, "enrollment", grant.EnrollmentID,
+					"secret", chosen.name, "slot", chosen.slot, "cache", "miss",
+					"release_preflight", "preservation", "preservation_result", result,
+					"policy_version", s.grants.PolicyVersion(), "continued", decision == nil)
+			}()
+			return nil
+		}
 		return s.carryRead(ctx, "values", err)
 	}
 	secret, carried := values[chosen.name]

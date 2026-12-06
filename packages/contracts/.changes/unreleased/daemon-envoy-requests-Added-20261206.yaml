@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Capture the daemon's actual listener requests by last known privacy state for authenticated listener replay. Fixtures preserve method, request path and body, and record only the credential class, never token contents.
+time: 2026-12-06T13:55:03.133906024Z
+custom:
+  Issue: daemon-envoy-requests

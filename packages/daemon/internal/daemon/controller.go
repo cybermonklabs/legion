@@ -227,7 +227,7 @@ func (k *controllerKeeper) held(level slog.Level, msg string, token claim.Token,
 		return
 	}
 	k.heldLogged = msg
-	k.log.Log(k.ctx, level, msg, append([]any{"claim", token, "reason", err}, args...)...)
+	k.log.Log(k.ctx, level, "controller: retry held", append([]any{"log_message", msg, "claim", token, "reason", err}, args...)...)
 }
 
 // leaveHeld ends a held episode (keep, held): the one reset of what a refused retry recorded,
@@ -352,6 +352,7 @@ func watchController(ctx context.Context, st *store.Store, cfg config.Config, p 
 	log = log.With("mode", string(cfg.ControllerLaunch))
 	prober := controller.NewProber(controller.ProberOptions{
 		EnvoyURL: cfg.EnvoyURL, EnvoyToken: p.secrets["ENVOY_TOKEN"], Project: p.project, Log: log,
+		Credential: p.envoyCredential(cfg, log),
 	})
 	ticker := time.NewTicker(p.orphanSweep)
 	defer ticker.Stop()

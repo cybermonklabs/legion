@@ -1,0 +1,10 @@
+{
+  "status": 200,
+  "code": "",
+  "body": {
+    "project": "PRIV",
+    "stopper": "daemon",
+    "closing_since": "2026-01-01T00:00:00.000000000Z",
+    "confirmed_at": "2026-01-01T00:00:00.000001000Z"
+  }
+}

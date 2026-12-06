@@ -78,8 +78,10 @@ func (s *supervision) deploymentWith(statuses []sandbox.CacheStatus) capabilitie
 	if s.plan.secretsLogin != nil {
 		d.SecretsLogin = s.plan.secretsLogin.LoginStatus().State
 	}
+	s.reportMu.Lock()
 	d.Probed, d.ModelFallback = s.probed, s.imageReport.ModelFallback
 	d.ProbeCapacityWaits, d.ProbeCapacityReason = s.imageReport.CapacityWaits, s.imageReport.CapacityReason
+	s.reportMu.Unlock()
 	d.Caches = s.caches(statuses)
 	if s.supervisor == nil {
 		return d
@@ -163,7 +165,7 @@ func (s *supervision) capabilityReported(ctx context.Context, c supervise.Claim,
 	log.Info("capabilities: session reported", "elapsedMs", report.ElapsedMs, "rows", string(encoded))
 	for _, row := range report.Rows {
 		if !row.OK {
-			log.Warn(capabilities.State{Name: row.Name, Detail: row.Detail}.OpenLine(), "capability", string(row.Name))
+			log.Warn("capabilities: session reported an open capability", "detail", capabilities.State{Name: row.Name, Detail: row.Detail}.OpenLine(), "capability", string(row.Name))
 		}
 	}
 }

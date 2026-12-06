@@ -175,7 +175,11 @@ func waitsForPodRound(m *supervise.Machine, err error) bool {
 // draw writes nothing — nothing is refused and no record is invented.
 func (s *server) drawExperiments(tree string) func(ctx context.Context, tx pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		return experiment.DrawAndRecord(ctx, tx, s.records, tree, s.experiments, config.ExperimentTree, s.source, s.now())
+		declared := s.experiments
+		if s.experimentPolicy != nil {
+			declared = s.experimentPolicy()
+		}
+		return experiment.DrawAndRecord(ctx, tx, s.records, tree, declared, config.ExperimentTree, s.source, s.now())
 	}
 }
 

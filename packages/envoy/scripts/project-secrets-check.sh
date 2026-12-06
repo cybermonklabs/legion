@@ -467,11 +467,9 @@ priv_row() {
 }
 
 # --- The two stand-ins for avenue A's PATCH /api/v1/projects/{key}/access, and the only writes
-# this run makes to Dispatch's tables. That route answers only once t-a-5
-# (DISPATCH_ACCESS_ACCOUNTS at boot) and t-a-20 (DISPATCH_PRIVATE_PROJECTS and the bus write) are
-# on the branch under test; until then it answers 409 PRIVATE_PROJECTS_OFF. So each writes the
-# rows the route would, which are the one thing K3's answer and the read rule both read, and its
-# caller reads them back and says so. When the route answers, each body becomes that one call. ---
+# this run makes to Dispatch's tables. Each writes the rows the route would, which are the one
+# thing K3's answer and the read rule both read, and its caller reads them back and says so. When
+# the route answers, each body becomes that one call. ---
 # standin_patch_access_private stands in for PATCH /api/v1/projects/PRIV/access
 # {"visibility": "private"} and PUT /api/v1/projects/PRIV/access/people/bob: PRIV private, carol
 # its owner, bob on its access list.

@@ -157,7 +157,7 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	}
 	token, err := s.workerToken(r.Context(), req.Issue, role)
 	if err != nil {
-		s.logFailure("api: build the claim token of "+op.name, "issue", req.Issue, "role", req.Role, "error", err)
+		s.logFailure("api: build an agent action's claim token", "operation", op.name, "issue", req.Issue, "role", req.Role, "error", err)
 		s.writeFailure(w, r, http.StatusInternalServerError, "CLAIM_TOKEN_FAILED", err.Error())
 		return claimTarget{}, false
 	}

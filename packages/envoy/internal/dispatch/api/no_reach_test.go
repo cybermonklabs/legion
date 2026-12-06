@@ -675,6 +675,8 @@ func threeBadRequests(t *testing.T) {
 // undeclared key - but reads nothing.
 var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/access/projects/{key}":                                  "a verified service account in DISPATCH_ACCESS_ACCOUNTS; the probe sends a person",
+	"GET /api/v1/access/projects/{key}/repositories":                     "a verified service account in DISPATCH_ACCESS_ACCOUNTS; the probe sends a person",
+	"GET /api/v1/access/projects/{key}/held-issues":                      "a verified service account in DISPATCH_ACCESS_ACCOUNTS; the probe sends a person",
 	"GET /api/v1/access/person":                                          "a verified service account in DISPATCH_ACCESS_ACCOUNTS; the probe sends a person",
 	"GET /api/v1/github/app-installation/{owner}/{repo}":                 "a GitHub App private key",
 	"GET /api/v1/delivery/timeline":                                      "delivery settings",
@@ -697,6 +699,8 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/projects/{key}/results":                                 "a stored result of a spec check, which a CI run's results token or Dispatch's read of a CI-results run writes, and the commit it is read by (?commit=)",
 
 	"GET /api/v2/access-answers/{key}":                         "a verified service account in DISPATCH_ACCESS_ACCOUNTS; the probe sends a person",
+	"GET /api/v2/access-answers/{key}/repositories":            "a verified service account in DISPATCH_ACCESS_ACCOUNTS; the probe sends a person",
+	"GET /api/v2/access-answers/{key}/held-issues":             "a verified service account in DISPATCH_ACCESS_ACCOUNTS; the probe sends a person",
 	"GET /api/v2/access/person":                                "a verified service account in DISPATCH_ACCESS_ACCOUNTS; the probe sends a person",
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "a GitHub App private key",
 	"GET /api/v2/delivery/timeline":                            "delivery settings",

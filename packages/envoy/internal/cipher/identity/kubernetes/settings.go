@@ -222,8 +222,9 @@ func (c Config) PodsServed(setting string) error {
 }
 
 // Mentions is every place this provider's settings name account: its exchange entry, with the
-// person it gives the account or none, its job entry, with the job list it gives it, and its read
-// entry, with its service.
+// person it gives the account or none and the project whose Legion daemon it makes the account
+// (isLegionDaemon), its job entry, with the job list it gives it, and its read entry, with its
+// service.
 func (c Config) Mentions(account identity.Account) []identity.Mention {
 	if account.Kind != Kind {
 		return nil
@@ -237,7 +238,11 @@ func (c Config) Mentions(account identity.Account) []identity.Mention {
 			mentions = append(mentions, identity.Mention{Variable: "BROKER_EXCHANGE_JOB_ACCOUNTS", Job: entry.Job})
 			continue
 		}
-		mentions = append(mentions, identity.Mention{Variable: "BROKER_EXCHANGE_ACCOUNTS", Person: entry.Person})
+		mention := identity.Mention{Variable: "BROKER_EXCHANGE_ACCOUNTS", Person: entry.Person}
+		if isLegionDaemon(entry) {
+			mention.Daemon = entry.Project
+		}
+		mentions = append(mentions, mention)
 	}
 	for _, entry := range c.Reads {
 		if entry.Account == account.Address {

@@ -89,6 +89,15 @@ Set `DISPATCH_ACCESS_ACCOUNTS` to a comma-separated list of verified service-acc
 When the setting is unset, the two [access-answer routes](/legion/dispatch/reference/api/) admit no caller.
 Existing routes are unchanged by leaving it unset.
 
+Set `DISPATCH_PRIVACY_READERS` to whitespace-separated `<subject>=<KEY>` entries to let a project's private session watch read that project alone with its own projected service-account token.
+Each subject is an exact, non-default `system:serviceaccount:<namespace>:<name>`, verified through `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE`.
+It reads the project's privacy answer at `/api/v1` and `/api/v2` and its admitted repositories at `GET /api/v1/access/projects/{KEY}/admitted-repositories`, in every state.
+This reader needs no broker exchange entry, access-account entry or confirmer entry; broker-issued tokens keep their independent permissions.
+The global `/api/v1` retirement still applies to both v1 reads and retains its lifecycle headers.
+Another key answers `404 PROJECT_NOT_FOUND`, and every other route or method answers `403 PRIVACY_READER_ROUTE`.
+A malformed entry, a wildcard, a default account or a subject listed twice refuses startup, and leaving the setting unset changes no caller.
+The subject `DISPATCH_CLOSING_CONFIRMERS` declares for `session-watch` also reads every project's v1 admitted repositories. The v2 successor `/api/v2/access-answers/{KEY}/admitted-repositories` remains access-account-only, as R7 does.
+
 ## Signing people in
 
 Dispatch signs people in with OpenID Connect's authorization code flow, in one of two ways, chosen

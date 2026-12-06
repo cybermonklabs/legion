@@ -1597,6 +1597,7 @@ func keyModeManager(t *testing.T, github *keyModeGitHub, now *time.Time, stderr 
 type loggedRecord struct {
 	Level      string `json:"level"`
 	Msg        string `json:"msg"`
+	Detail     string `json:"detail"`
 	App        string `json:"app"`
 	Owner      string `json:"owner"`
 	Permission string `json:"permission"`
@@ -1623,7 +1624,7 @@ func loggedRecords(t *testing.T, said *bytes.Buffer) []loggedRecord {
 // (empty where none is) as its fields. A test writes line out in full, so the wording is held
 // to the text an operator reads.
 func shortfallLogged(records []loggedRecord, line string, app AppRole, owner, permission, asked, granted string) int {
-	want := loggedRecord{Level: "WARN", Msg: line, App: string(app), Owner: owner, Permission: permission, Asked: asked, Granted: granted}
+	want := loggedRecord{Level: "WARN", Msg: "github app: installation permissions are below the requested set", Detail: line, App: string(app), Owner: owner, Permission: permission, Asked: asked, Granted: granted}
 	count := 0
 	for _, record := range records {
 		if record == want {

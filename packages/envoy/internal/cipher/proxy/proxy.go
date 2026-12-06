@@ -97,6 +97,14 @@ type GrantSource interface {
 	// ran under. The proxy calls it on a grant's first connection on this pod and keeps what
 	// it answered, that version with it.
 	AirlockValues(ctx context.Context, grantID string) (map[string]requests.AirlockSecret, string, error)
+	// AirlockUse authorizes one call this port is about to start with values it holds for grant,
+	// the grant the call is handled for as the broker answered it for this request, before the
+	// values are put into the call: nil for every grant but a session preservation service's,
+	// whose each call it checks against Dispatch's admitted repositories afresh. A held value is
+	// no authorization of its own. Its refusal is a refusal of this grant, and every other error
+	// a read that did not happen (grantRefusal); neither drops what this pod holds, so a later
+	// call the broker authorizes spends the same values.
+	AirlockUse(ctx context.Context, grant requests.AirlockConnection) error
 	// PolicyVersion is the version of the policy the broker holds now. The values a pod holds
 	// are the ones a read made under one version, and a version that has moved since is what
 	// says they must be read again: the broker's periodic reload reaches this and reaches no
@@ -703,6 +711,11 @@ const (
 //     re-mint of a github-app, google-login or azure-login name behind the airlock fails this way
 //     whenever its upstream has a bad minute, and answering that 403 would tell a command no retry
 //     clears it and would close a WebSocket the grant still carries.
+//   - A preservation service's release or cached use outside its allowed scope
+//     (requests.ErrSessionPreserveScope) is 403 GRANT_REFUSED. No value is forwarded and the
+//     grant remains live: a later admission or corrected profile can allow the same grant.
+//     An unreadable admitted-repositories answer is not this refusal; it reaches the 503
+//     GRANT_UNREADABLE case below and the command may retry.
 //   - Every other refusal the broker made about this grant - a chain that no longer verifies, a
 //     secret the store no longer holds, a mint the secret's own minter refused, a profile's scope
 //     that minter refused (secrets.ErrMintNarrowingRefused, which the release hands over as it

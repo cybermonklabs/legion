@@ -752,8 +752,11 @@ type Config struct {
 	// naming the setting and the entry: an entry without exactly one "=", an account of any other
 	// form (a google: one included), a namespace's default account, which every pod there whose
 	// spec names no account runs as, and a pair given twice; the list set without
-	// BROKER_K8S_OIDC_ISSUER, whose tokens both accounts present; and a registrar that
-	// BROKER_POD_OPERATORS maps to a person (mappedAccountRefusal). A registrar
+	// BROKER_K8S_OIDC_ISSUER, whose tokens both accounts present; a registrar that
+	// BROKER_POD_OPERATORS maps to a person (mappedAccountRefusal); and a pair whose pod account
+	// is in a project's private placement (BROKER_PRIVATE_PLACEMENT_NAMESPACES) and whose
+	// registrar is not that project's daemon account, the one whose BROKER_EXCHANGE_ACCOUNTS entry
+	// names the project and fixes legion-daemon:<KEY> (privatePlacementRegistrarRefusal). A registrar
 	// BROKER_SERVICE_LOGINS does not list is not refused, since the list may be derived from another source than the
 	// logins and a refusal would turn that into an outage: it registers nothing, and the boot
 	// logs a WARN line naming it. Unset, the broker starts and the route admits no registration,
@@ -862,13 +865,41 @@ type Config struct {
 	// reads it, which cipher-refgen reads as it reads this struct's. Load keeps only the checks
 	// that span kinds and asks the registry the rest.
 	Identity boot.Settings
-	// BROKER_PRIVATE_PROJECTS: the Dispatch projects the operator declares private,
-	// whitespace-separated project keys, such as PRIV ACME, each an uppercase letter, then 1 to 9
-	// uppercase letters or digits. A key that is not one, and a key named twice, refuse the
-	// start, naming the key. This build reads and checks the list and acts on none of it: every
-	// token exchange, enrollment and exchange entry is decided as with the setting unset. Unset
-	// or blank, no project is private.
-	PrivateProjects exchange.PrivateProjects
+	// BROKER_PRIVATE_PLACEMENT_NAMESPACES: the namespaces of every project's private placement,
+	// whitespace-separated namespace patterns, each holding {key} once, which stands for a
+	// project's key in lower case, such as legion-{key} legion-{key}-sessions, which makes
+	// legion-acme and legion-acme-sessions the private placement of the project ACME. A Kubernetes
+	// account in such a namespace of a project, whose BROKER_EXCHANGE_ACCOUNTS or
+	// BROKER_EXCHANGE_JOB_ACCOUNTS entry gives its tokens that project and no other, is one of the
+	// project's own identities, as its daemon is: the token exchange mints it a token that lists
+	// the project whatever state the project is in, the token records it (own_project), and the
+	// count Dispatch reads before a switch to private counts no such token. A BROKER_POD_REGISTRARS
+	// pair whose pod account is in a project's private placement is refused unless its registrar
+	// is that project's daemon account, the one whose BROKER_EXCHANGE_ACCOUNTS entry names the
+	// project and fixes legion-daemon:<KEY>, so a daemon registers pods of its own project's
+	// private accounts alone. A pattern with no {key} or with two, one that makes no namespace
+	// name of some project key, and a pattern named twice refuse the start, naming the pattern.
+	// Unset or blank, no namespace is a private placement, and a project's daemon and its results
+	// workflow are its only own identities. A broker before this setting ignores it.
+	PrivatePlacementNamespaces exchange.PrivatePlacements
+	// BROKER_SESSION_PRESERVE_SERVICES: each project's session preservation service,
+	// whitespace-separated service-name patterns, each holding {key} once, which stands for a
+	// project's key in lower case, such as legion-{key}-session-preserve, which makes
+	// legion-acme-session-preserve the session preservation service of the project ACME. The
+	// broker releases such a service only a GitHub profile served from a github-app secret whose
+	// grant targets exactly one repository, and only while Dispatch's admitted repositories of the
+	// project (GET /api/v1/access/projects/{key}/admitted-repositories, read afresh at
+	// BROKER_PROJECT_ACCESS_URL for each release and each call the airlock proxy starts with a
+	// held token) list that repository, compared without regard to case. It refuses every other
+	// release to the service, 403 SESSION_PRESERVE_SCOPE (the proxy's 403 GRANT_REFUSED), and
+	// while that answer cannot be read it releases nothing, 503 PROJECT_ACCESS_UNAVAILABLE (the
+	// proxy's 503 GRANT_UNREADABLE), and ends no grant. A session is the service when the
+	// service it asks as, its launcher's service or the service BROKER_SERVICES binds its pod's
+	// account to is one a pattern makes; one that names no single project key that way is
+	// released nothing. A pattern with no {key} or with two, and one that makes no service name
+	// of some project key, refuse the start, naming the pattern. Unset or blank, no service is a
+	// session preservation service and every release is decided as before.
+	SessionPreserveServices record.ServicePatterns
 	// BROKER_ENVOY_URL: an Envoy listener the broker notifies, best effort, when a session's
 	// pending request expires undecided. Unset, the broker sends nothing. Needs
 	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the credential it calls the listener with.
@@ -896,7 +927,7 @@ type Config struct {
 	// a seed of its kind (a user, an account, a curve key), naming the variable and never the
 	// value. BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<* or ->=<account> entries (dispatch,
-	// listener, webhook-listener, edge-listener, daemon, measure, jsread or stepdown;
+	// listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown or private-projects;
 	// webhook-listener is the listener that receives GitHub's webhook, the one listener whose
 	// grant publishes GitHub's lane; jsread is the JetStream reader, whose grant reads every
 	// stream's and consumer's names and infos and no message (natsgrant.JSRead): its entry takes
@@ -906,30 +937,33 @@ type Config struct {
 	// (natsgrant.StepDown): its entry takes no machine id and refuses -, a deployment may list
 	// more than one, each its own account, and a client asks for one with the CONNECT user
 	// stepdown (natscred.StepDownUser) where every other kind's is asked for with the user service,
-	// so its account may also hold one entry of another kind; operator, the deployment's one
-	// operator identity, whose grant is the writer hold's phase's and whose token alone writes the
-	// hold through /v1/nats-hold; or probe, the hold's one probe; * for the kind's whole grant, - for
+	// so its account may also hold one entry of another kind; private-projects is the read-only
+	// reader of envoy_private_projects (natsgrant.PrivateProjects), with no machine id and scope *
+	// alone, since a bucket watch cannot be held to projects. It subscribes only its own inbox,
+	// natsgrant.PrivateProjectsInbox, under natsgrant.ReplyRoot, and grants no key write, unrelated
+	// bucket or project message. Its account must belong to operators' infrastructure: startup
+	// refuses an exchange account (Identity.Mentions), a BROKER_SERVICES binding or a
+	// BROKER_POD_OPERATORS mapping; operator, the deployment's one operator identity, whose grant
+	// is the writer hold's phase's and whose token alone writes the hold through /v1/nats-hold;
+	// or probe, the hold's one probe; * for the kind's whole grant, - for
 	// the projects the account's exchange entry lists, which operator and probe refuse, as they
 	// refuse a machine id and a second entry of their kind), each account written as
 	// BROKER_API_ACCOUNTS writes one, every entry read once at load (ParseNATSServices). An edge
-	// listener's entry, edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>, lists in place of * or
-	// - the projects its grant is built for and GET /v1/project-repositories answers that account
-	// about, whether or not the broker runs the auth service: BROKER_NATS_SERVICES set alone, every
-	// entry an edge listener's, starts no auth service and needs no NATS audience, and any other
-	// kind of entry needs the URLs and seeds. An edge listener's account needs the issuer its
-	// identity token comes from, as a BROKER_API_ACCOUNTS entry of its kind does:
-	// BROKER_K8S_OIDC_ISSUER for a Kubernetes account, BROKER_GOOGLE_OIDC_AUDIENCE for a google:
-	// one, which counts as that audience's Google caller; an entry without its issuer refuses the
-	// start, naming the entry. The auth service answers an edge listener's connection with
-	// natsgrant.Edge for the projects its entry lists. BROKER_NATS_K8S_AUDIENCE is the audience a
-	// service's projected Kubernetes token must carry, verified against BROKER_K8S_OIDC_ISSUER,
-	// which it needs; it is refused at start, naming it and BROKER_K8S_OIDC_ISSUER, when it equals
-	// that issuer, a trailing / on either aside, since the Kubernetes API server takes a token
-	// whose audience is its issuer. BROKER_NATS_GOOGLE_AUDIENCE is the audience a service's
-	// Google identity token must carry, verified against BROKER_GOOGLE_OIDC_ISSUER; while the auth
-	// service runs, a service entry, an edge listener's included, whose kind of token has no
-	// audience is refused at start naming it. A session presents its broker access token and
-	// needs neither.
+	// listener's entry, edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>, lists the projects
+	// GET /v1/project-repositories can answer for that account. The auth service refuses the
+	// edge listener's NATS connection. An edge-only service list needs no NATS audience when
+	// the auth service is off. Any other kind needs the URLs and seeds. For the HTTP route,
+	// a Kubernetes edge account requires BROKER_K8S_OIDC_ISSUER. A Google edge account requires
+	// BROKER_GOOGLE_OIDC_AUDIENCE and counts as that audience's Google caller. An edge entry
+	// without its issuer stops boot. A daemon entry with scope - uses the account's exchange
+	// projects and Dispatch's access answers. The * scope does not limit the daemon's projects.
+	// Kubernetes service tokens carry BROKER_NATS_K8S_AUDIENCE and are verified against
+	// BROKER_K8S_OIDC_ISSUER, which it needs; boot refuses it, naming it and
+	// BROKER_K8S_OIDC_ISSUER, when it equals that issuer, a trailing / on either aside, since the
+	// Kubernetes API server takes a token whose audience is its issuer. Google service tokens
+	// carry BROKER_NATS_GOOGLE_AUDIENCE and are verified against BROKER_GOOGLE_OIDC_ISSUER. While
+	// the auth service runs, a service entry without its NATS audience stops boot, even for an
+	// edge listener. Sessions present broker access tokens and do not need either NATS audience.
 	// BROKER_NATS_ACCOUNT is the hub account every client the service admits is placed in, the
 	// operator and the hold's probe included, the audience of each user it answers: $G, the global
 	// account, when unset, where a hub whose configuration names no account keeps every user; a hub
@@ -1140,6 +1174,11 @@ const noGrantCap = "a request's --ttl chooses a shorter grant lifetime, otherwis
 // noMintTargets is why BROKER_MINT_TARGETS is gone: each secret's type tag names its minter.
 const noMintTargets = "the broker no longer reads one list of mint targets; each secret's type tag names the minter it is served by"
 
+// noDeclaredPrivateProjects is why the operator's list of private projects is gone: the broker
+// reads each project's state from Dispatch (BROKER_PROJECT_ACCESS_URL) and decides by the state it
+// read last, so no setting declares a project private.
+const noDeclaredPrivateProjects = "the broker reads each project's state from Dispatch (BROKER_PROJECT_ACCESS_URL) and decides by the state it read last, so no setting declares a project private"
+
 // removedVars are environment variables the broker no longer reads. A stale deployment still
 // setting one must fail loudly rather than silently running on configuration that means nothing
 // any more.
@@ -1163,6 +1202,7 @@ var removedVars = []struct{ name, reason string }{
 	{"BROKER_ENVOY_TOKEN_FILE", noSharedEnvoyBearer},
 	{"BROKER_AIRLOCK_RULES_FILE", "replaced by BROKER_PROFILES_FILE"},
 	{"BROKER_FAKE_SECRETS_FILE", "the memory store replaced the fake secrets file: set BROKER_SECRETS_STORE=memory and BROKER_MEMORY_SECRETS_FILE to the file, whose secrets drop kms_key_id"},
+	{"BROKER_PRIVATE_PROJECTS", noDeclaredPrivateProjects},
 }
 
 // NATSCallout is the NATS auth service's settings: Config.NATS documents each.
@@ -1335,6 +1375,52 @@ func parsePodRegistrars(setting, value string) (api.PodRegistrars, error) {
 		registrars[api.PodRegistrar{Registrar: registrar, Pod: pod}] = struct{}{}
 	}
 	return registrars, nil
+}
+
+// privatePlacementRegistrarRefusal refuses a BROKER_POD_REGISTRARS pair (cfg.PodRegistrars) whose
+// pod account is in a project's private placement (cfg.PrivatePlacementNamespaces) unless its
+// registrar is that project's daemon account: the account the pod provider's settings make the
+// project's Legion daemon (identity.Mention.Daemon), the one whose BROKER_EXCHANGE_ACCOUNTS entry
+// names the project and fixes legion-daemon:<KEY>. The broker knows a project's daemon by that row
+// alone, the account the daemon logs in with, and reads no service name; that setting gives an
+// account once, so no account is two projects' daemon, and a daemon registers pods of its own
+// project's private accounts alone. A pair whose pod account is in no private placement is as
+// before. It examines the pairs in sorted order, so one configuration always gets the same
+// refusal first, and names the entry, the project and what to change.
+func privatePlacementRegistrarRefusal(cfg *Config) error {
+	const setting = "BROKER_POD_REGISTRARS"
+	pairs := slices.SortedFunc(maps.Keys(cfg.PodRegistrars), func(a, b api.PodRegistrar) int {
+		if c := strings.Compare(a.Registrar, b.Registrar); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Pod, b.Pod)
+	})
+	for _, pair := range pairs {
+		namespace, _, _ := strings.Cut(strings.TrimPrefix(pair.Pod, oauthwire.AccountSubjectPrefix), ":")
+		projects := cfg.PrivatePlacementNamespaces.Projects(namespace)
+		if len(projects) == 0 {
+			continue
+		}
+		text := pair.Registrar + "=" + pair.Pod
+		registrar, err := boot.ParseAccount(setting, text, pair.Registrar)
+		if err != nil {
+			return err
+		}
+		var daemonOf string
+		for _, mention := range cfg.Identity.Mentions(registrar) {
+			if mention.Daemon != "" {
+				daemonOf = mention.Daemon
+			}
+		}
+		for _, project := range projects {
+			if daemonOf == project {
+				continue
+			}
+			return fmt.Errorf("%s entry %q pairs %s with the pod account %s, which is in the private placement of %s (BROKER_PRIVATE_PLACEMENT_NAMESPACES), and %s is not %s's daemon account, the one whose BROKER_EXCHANGE_ACCOUNTS entry names %s and fixes %s%s; a daemon registers pods of its own project's private accounts alone, so pair the pod account with %s's daemon account or take the entry out",
+				setting, text, pair.Registrar, pair.Pod, project, pair.Registrar, project, project, oauthwire.LegionDaemonSessionPrefix, project, project)
+		}
+	}
+	return nil
 }
 
 // parseSessionAccountPairs reads setting's whitespace-separated <account>=<account> entries, the
@@ -1577,11 +1663,9 @@ func parsePodOperators(setting, value string) (map[string]string, error) {
 // BROKER_API_ACCOUNTS entry names (cfg.APIAccounts), because the named-caller routes it reaches
 // act on the caller's word:
 // the approval relays take the deciding person's name from the caller, so the person's pod could
-// decide any request in any person's name. It refuses a mapped account that a
-// BROKER_NATS_SERVICES entry names, because the person's pod would then be answered as that
-// entry's service: by the NATS auth service
-// (internal/cipher/natscallout) with that entry's service grant and, for an edge-listener entry, also by
-// GET /v1/project-repositories with the repositories of the projects the entry lists. It reads
+// decide any request in any person's name. It refuses a mapped account in BROKER_NATS_SERVICES.
+// A non-edge entry can grant NATS access as the listed service. An edge entry instead grants
+// GET /v1/project-repositories access for the listed projects. It reads
 // each entry's account from cfg.NATS.Services, the one parse of that setting (ParseNATSServices),
 // which holds the account to ParseAccount's form. It refuses a mapped account that either side of
 // a BROKER_SESSION_ACCOUNT_PAIRS pair names (cfg.SessionAccountPairs), because a pair lets one
@@ -2827,9 +2911,6 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if cfg.PrivateProjects, err = exchange.ParsePrivateProjects(getenv("BROKER_PRIVATE_PROJECTS")); err != nil {
-		return Config{}, fmt.Errorf("BROKER_PRIVATE_PROJECTS: %w", err)
-	}
 	if cfg.EnvoyURL != "" {
 		if cfg.EnvoyAccountTokenFile = strings.TrimSpace(getenv("BROKER_ENVOY_ACCOUNT_TOKEN_FILE")); cfg.EnvoyAccountTokenFile == "" {
 			return Config{}, errors.New("BROKER_ENVOY_URL needs BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the broker's own projected ServiceAccount token, which it presents to the listener")
@@ -2839,6 +2920,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
+		return Config{}, err
+	}
+	if err := privateProjectsAgentRefusal(&cfg); err != nil {
 		return Config{}, err
 	}
 	// An edge listener is a caller of the API too (GET /v1/project-repositories), whether or not
@@ -2854,8 +2938,10 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	// Every listed service is a caller of the auth service too, whose own kind of NATS audience
 	// it needs. That is Open's to refuse, where the verifiers are built (boot.Open), so this
-	// function hands it the entries and holds nothing to an audience itself. A service that is
-	// no edge listener is no caller of the API, so its kind joins callerKinds only above.
+	// function hands it the entries and holds nothing to an audience itself. An edge listener's
+	// entry is among them, and is held to its audience, though the auth service refuses its
+	// connection (natscallout's scopeGrant). A service that is no edge listener is no caller of
+	// the API, so its kind joins callerKinds only above.
 	var natsServices []identity.NATSService
 	if cfg.NATS.Enabled() {
 		for _, entry := range cfg.NATS.Services {
@@ -2883,6 +2969,17 @@ func Load(getenv func(string) string) (Config, error) {
 		if err := cfg.Identity.PodsServed("BROKER_POD_REGISTRARS"); err != nil {
 			return Config{}, err
 		}
+	}
+	// A project's private placement, read before the registrars' check against it: a pair whose
+	// pod account is in it is held to that project's daemon account.
+	if cfg.PrivatePlacementNamespaces, err = exchange.ParsePrivatePlacements(getenv("BROKER_PRIVATE_PLACEMENT_NAMESPACES")); err != nil {
+		return Config{}, fmt.Errorf("BROKER_PRIVATE_PLACEMENT_NAMESPACES: %w", err)
+	}
+	if err := privatePlacementRegistrarRefusal(&cfg); err != nil {
+		return Config{}, err
+	}
+	if cfg.SessionPreserveServices, err = record.ParseServicePatterns(getenv("BROKER_SESSION_PRESERVE_SERVICES")); err != nil {
+		return Config{}, fmt.Errorf("BROKER_SESSION_PRESERVE_SERVICES: %w", err)
 	}
 	// BROKER_POD_OPERATORS is read after every setting mappedAccountRefusal checks it against, so
 	// a refusal added there reads a setting this function has already read.

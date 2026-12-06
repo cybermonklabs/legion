@@ -53,6 +53,8 @@ type routeTour struct {
 	// and one holding no scope: an agent of alice's acting with and without her authority.
 	personToken, scopelessToken string
 	accessToken                 string
+	// privacyToken proves the declared closing/return and repository-join confirmer subject.
+	privacyToken string
 	// keys numbers the projects the fixtures make, so each is a project of its own.
 	keys atomic.Int32
 }
@@ -84,18 +86,19 @@ func newRouteTourTraced(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 	stream := agentstream.NewMemory()
 	stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		testHooks:       true,
-		envoyURL:        listenerURL,
-		agentStream:     stream,
-		app:             &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
-		githubAPIBase:   githubURL,
-		agentSecretsURL: secrets.server.URL,
-		brokerTokens:    stubBrokerTokens(t, brokerTokens),
-		tracer:          tracer,
-		admins:          []string{"alice"},
-		oidc:            issuer.verifier(t),
-		accessAccounts:  []string{serviceTokenSubject},
-		dashboardAssets: holdingSourceMap(tourSourceMap),
+		testHooks:         true,
+		envoyURL:          listenerURL,
+		agentStream:       stream,
+		app:               &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
+		githubAPIBase:     githubURL,
+		agentSecretsURL:   secrets.server.URL,
+		brokerTokens:      stubBrokerTokens(t, brokerTokens),
+		tracer:            tracer,
+		admins:            []string{"alice"},
+		oidc:              issuer.verifier(t),
+		accessAccounts:    []string{serviceTokenSubject},
+		closingConfirmers: map[string]string{"store-fence": tourPrivacySubject, "ci-exchange": tourPrivacySubject},
+		dashboardAssets:   holdingSourceMap(tourSourceMap),
 	})
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
@@ -109,6 +112,7 @@ func newRouteTourTraced(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 		accessToken:    issuer.mint(t, serviceTokenAudience),
+		privacyToken:   issuer.Mint(t, issuer.signing, issuer.Claims(tourPrivacySubject, serviceTokenAudience)),
 	}
 }
 

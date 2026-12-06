@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  While a project is closing or private, the daemon starts an issue's work only on a repository
+  the project admitted. The supervisor's launch gate, the router's pod create and resume, the
+  launcher start in a running pod, a publish to the issue's role topic and a pending task's
+  delivery each read the issue, the admitted repositories and GitHub's id for the repository's
+  name afresh. A start runs only when the record names Dispatch's resolved repository and GitHub's
+  id equals an admitted entry's id for that name. A redirected old name holds as
+  repositoryNotAdmitted, like an unadmitted repository, an open join or a reused name. An
+  unreadable read holds as repositoryUnread. Held publishes wait on their outbox backoff, held
+  deliveries stay pending, and each hold is logged once per claim with identifiers only.
+time: 2026-12-06T17:00:00Z

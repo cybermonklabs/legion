@@ -199,6 +199,9 @@ type Config struct {
 	// (Engine.ExperimentSource).
 	Experiments      []config.Experiment
 	ExperimentSource func(uint64) (uint64, error)
+	// ExperimentPolicy supplies a current privacy/classification snapshot for draws.
+	// When nil, draws use the static Experiments declaration above.
+	ExperimentPolicy func() []config.Experiment
 	// StepAgent is the daemon's read of the agent of a step at the moment the engine writes the
 	// step's end (endRun): the session its claim records and the model that answered it last in
 	// that session (supervise.Machine.LastAnswer), read from the claim's machine without waiting
@@ -1055,13 +1058,10 @@ func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	return e.drawExperiments(ctx, tx, fact.Key)
 }
 
-// HearRepository QUEUES the repository an issue has just been recorded on, or its record corrected
-// onto, inside the transaction that writes the record (Config.HearRepository). It makes no stream
-// call under the lock and cannot fail the transaction: hearRecorded publishes once the transaction
-// has returned, and only then does GitHub intake hear the repository and the runtime keep a
-// repository cache of it. Admission calls it for the roots and orphans it records, and the engine
-// for the children it records and the records it corrects; a deployment that configures none is
-// told nothing.
+// HearRepository tells the configured hook which repository a record now names. The daemon's
+// hook (hearRecorded) adds it to the in-memory decoder and cache sets only after commit.
+// Admission calls it for each root or orphan it records. The engine calls it for each child
+// it records and each repository correction. Without a configured hook it does nothing.
 func (e *Engine) HearRepository(ctx context.Context, repo string) {
 	if hear := e.cfg.HearRepository; hear != nil {
 		hear(ctx, repo)
@@ -1185,6 +1185,12 @@ func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, f
 	return e.notice(ctx, tx, child.Key, ChildUnderAcceptedParentNotice(child.Key, ancestor))
 }
 
+// UseExperimentPolicy binds the daemon's policy before this engine handles facts.
+// The callback, not this field, changes as privacy reads and probe results arrive.
+func (e *Engine) UseExperimentPolicy(policy func() []config.Experiment) {
+	e.cfg.ExperimentPolicy = policy
+}
+
 // drawExperiments draws every issue-unit experiment the project declares (Config.Experiments)
 // for issue and records the answers against its own key, in the caller's transaction
 // (experiment.DrawAndRecord): one answer per experiment, under the mode the project declares it
@@ -1192,7 +1198,11 @@ func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, f
 // no part of this: they are drawn once for the whole tree, when the tree is opened (admit's
 // promoteHolds).
 func (e *Engine) drawExperiments(ctx context.Context, tx pgx.Tx, issue string) error {
-	return experiment.DrawAndRecord(ctx, tx, e.store, issue, e.cfg.Experiments, config.ExperimentIssue, e.cfg.ExperimentSource, e.now())
+	declared := e.cfg.Experiments
+	if e.cfg.ExperimentPolicy != nil {
+		declared = e.cfg.ExperimentPolicy()
+	}
+	return experiment.DrawAndRecord(ctx, tx, e.store, issue, declared, config.ExperimentIssue, e.cfg.ExperimentSource, e.now())
 }
 
 // leftItsPhase says whether role's completion of a phase its issue has already left is recorded

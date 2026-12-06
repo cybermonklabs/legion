@@ -512,8 +512,8 @@ func logStartWithoutDetail(ctx context.Context, issue string, id int64, role, ki
 		log = logOf(scope.pool)
 	}
 	OnCommit(ctx, func() {
-		log.Warn("store: the start of a wake that an earlier daemon queued carries no detail, so its task cannot be told again; "+what,
-			"issue", issue, "row", id, "role", role, "kind", kind, "task", task)
+		log.Warn("store: the start of a wake that an earlier daemon queued carries no detail, so its task cannot be told again",
+			"detail", what, "issue", issue, "row", id, "role", role, "kind", kind, "task", task)
 	})
 }
 

@@ -86,7 +86,7 @@ func newHiddenParentWorld(t *testing.T, private bool) hiddenParentWorld {
 		t.Fatalf("filed %s, want PRIV-2", key)
 	}
 	if private {
-		makeRLSPrivate(t, database, deps.Events, "PRIV")
+		makeRLSPrivateAdmittingMembers(t, database, deps.Events, "PRIV")
 	}
 	return w
 }

@@ -899,9 +899,9 @@ func TestAReplacedOpenCheckClosesNotRunNamingTheMergeThatReplacedIt(t *testing.T
 	lines := strings.Split(rig.logged.String(), "\n")
 	for i, line := range lines {
 		switch {
-		case strings.Contains(line, `msg="workflow: production check closed"`) && strings.Contains(line, "replacedBy="):
+		case strings.Contains(line, `msg="workflow: transaction committed" log_message="workflow: production check closed"`) && strings.Contains(line, "replacedBy="):
 			closed = i
-		case strings.Contains(line, `msg="workflow: production check opened"`) && strings.Contains(line, "mergeCommit=merge-44"):
+		case strings.Contains(line, `msg="workflow: transaction committed" log_message="workflow: production check opened"`) && strings.Contains(line, "mergeCommit=merge-44"):
 			opened = i
 		}
 	}
@@ -1014,7 +1014,7 @@ func TestAnIssueThatRanAgainAndLeftWithNoMergeClosesItsCheck(t *testing.T) {
 			journal := rig.logged.String()[mark:]
 			closes := checkCloseLines(journal, tc.issue)
 			if len(closes) != 1 || !strings.Contains(closes[0], "outcome=not_run") || strings.Contains(closes[0], "replacedBy=") ||
-				!strings.Contains(journal, `msg="workflow: production check of a run that left with no merge closes as not run" issue=`+tc.issue) {
+				!strings.Contains(journal, `msg="workflow: transaction committed" log_message="workflow: production check of a run that left with no merge closes as not run" issue=`+tc.issue) {
 				t.Fatalf("the journal of the leave =\n%s\nwant one close of %s's check as not run, naming no merge that replaced it", journal, tc.issue)
 			}
 		})
@@ -1179,7 +1179,7 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 				mark := rig.logged.Len()
 				rig.apply("handed-parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 6, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V", HandedOver: true})
 				checkClosedNotRun(t, rig)
-				if !strings.Contains(rig.logged.String()[mark:], `msg="workflow: production check of a run that left with no merge closes as not run" issue=LEGION-209`) {
+				if !strings.Contains(rig.logged.String()[mark:], `msg="workflow: transaction committed" log_message="workflow: production check of a run that left with no merge closes as not run" issue=LEGION-209`) {
 					t.Fatalf("the journal of the handed child's leave =\n%s\nwant the close of its check as a run that left with no merge", rig.logged.String()[mark:])
 				}
 			})},
@@ -1439,7 +1439,7 @@ func closeAndSuspendRows(t *testing.T, pool *pgxpool.Pool, after int64) []string
 func checkCloseLines(journal, issue string) []string {
 	var closes []string
 	for _, line := range strings.Split(journal, "\n") {
-		if strings.Contains(line, `msg="workflow: production check closed" issue=`+issue+" ") {
+		if strings.Contains(line, `msg="workflow: transaction committed" log_message="workflow: production check closed" issue=`+issue+" ") {
 			closes = append(closes, line)
 		}
 	}

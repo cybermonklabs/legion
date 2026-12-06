@@ -10,13 +10,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
-
-// imageProber is the image probe ProbeBoot runs: sandbox.Prober's.
-type imageProber interface {
-	ProbeImage(ctx context.Context, p sandbox.ImageProbe) (bootprobe.ImageReport, error)
-}
 
 // ProbeBoot is `legion probe-boot`: the part of a Kubernetes daemon's boot its worker pod can refuse,
 // run from the daemon's own configuration with nothing the workflow needs. It makes boot's reads of
@@ -30,14 +26,14 @@ type imageProber interface {
 // GitHub App mint, which a booting daemon runs before the probe, and the NATS connection and the
 // Dispatch listing it runs after — and writes nothing but its probe Sandbox, which it deletes.
 func ProbeBoot(ctx context.Context, cfg config.Config, lookup func(string) (string, bool), log *slog.Logger) (bootprobe.ImageReport, error) {
-	return probeBoot(ctx, cfg, lookup, log, func(ctx context.Context, rc *rest.Config, opts sandbox.Options) (imageProber, error) {
+	return probeBoot(ctx, cfg, lookup, log, func(ctx context.Context, rc *rest.Config, opts sandbox.Options) (sandbox.ImageProber, error) {
 		return sandbox.NewProber(ctx, rc, opts)
 	})
 }
 
 // probeBoot is ProbeBoot over newProber, which builds the probe's runtime.
 func probeBoot(ctx context.Context, cfg config.Config, lookup func(string) (string, bool), log *slog.Logger,
-	newProber func(context.Context, *rest.Config, sandbox.Options) (imageProber, error),
+	newProber func(context.Context, *rest.Config, sandbox.Options) (sandbox.ImageProber, error),
 ) (bootprobe.ImageReport, error) {
 	if cfg.Runtime.Name != "kubernetes" {
 		return bootprobe.ImageReport{}, fmt.Errorf("probe-boot runs the Kubernetes runtime's boot probe, and runtime %q has none", cfg.Runtime.Name)
@@ -54,6 +50,18 @@ func probeBoot(ctx context.Context, cfg config.Config, lookup func(string) (stri
 	defer cancel()
 	if err := boot.clusterCheck(checking); err != nil {
 		return bootprobe.ImageReport{}, err
+	}
+	if cfg.DispatchURL != "" {
+		transport, err := dispatchCredential(ctx, cfg, reads.dispatchToken, "", os.Getenv, log)
+		if err != nil {
+			return bootprobe.ImageReport{}, err
+		}
+		gate := privacy.New(cfg.Project, daemonDispatchClient(cfg, transport, "", log), privacy.Options{Log: log})
+		read := gate.Fresh(ctx)
+		if read.Err != nil || !read.Privacy.PublicReady() {
+			return bootprobe.ImageReport{}, fmt.Errorf("probe-boot refuses project state %s or its pending return: public readiness is required", read.Privacy.State)
+		}
+		reads.sandbox.opts.Privacy = gate
 	}
 	// The prober's informers run until this context ends, so they stop when the probe returns.
 	probing, stop := context.WithCancel(ctx)

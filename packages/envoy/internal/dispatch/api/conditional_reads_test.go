@@ -41,6 +41,9 @@ import (
 var routeCacheControls = map[string]string{
 	// getProjectController: a project's controller binding, which no cache may keep.
 	"GET /api/v2/projects/{key}/controller": "private, no-store",
+	// Privacy metadata and admitted destinations are current authorization answers, not cacheable data.
+	"GET /api/v2/projects/{key}/privacy":                     "private, no-store",
+	"GET /api/v2/access-answers/{key}/admitted-repositories": "private, no-store",
 }
 
 // routesWithTheirOwnValidator are the five /api/v2 reads that make their own validator: each

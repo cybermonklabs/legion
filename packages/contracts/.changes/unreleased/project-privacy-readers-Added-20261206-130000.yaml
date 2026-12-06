@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    Dispatch's API describes the admitted-repositories answer, exactly `{project, repositories}`, and the `PRIVACY_READER_ROUTE` refusal.
+    A mapped projected service-account token reads only its project's two privacy answers and its admitted repositories.
+    The privacy answer's fields and the repositories route's answer are unchanged.
+time: 2026-12-06T13:00:00Z
+custom:
+    Issue: project-privacy-readers

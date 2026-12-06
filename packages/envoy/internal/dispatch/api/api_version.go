@@ -3,6 +3,10 @@ package api
 import (
 	"context"
 	"net/http"
+	"path/filepath"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // apiVersion is the version of the API a route is mounted under, which decides the name and the
@@ -88,4 +92,20 @@ func routeName(ctx context.Context) string {
 		return served.name
 	}
 	return ""
+}
+
+// WriteNoRoute is the router's unmatched-path answer. It is shared with the
+// legacy-router fixture, whose route mux omits the newly added privacy rows.
+// The outer router still owns version retirement and the access-log line.
+func WriteNoRoute(w http.ResponseWriter, req *http.Request) {
+	code, status, hint := apicode.NotFound.V1Name(), apicode.NotFound.V1Status(), "GET /api/v1 lists every route"
+	clean := filepath.Clean("/" + req.URL.Path)
+	if clean == "/api/v2" || strings.HasPrefix(clean, "/api/v2/") {
+		code, status, hint = apicode.NoRoute.Name(), apicode.NoRoute.Status(), "GET /api/v2 lists every route"
+	}
+	WriteJSON(w, status, map[string]string{
+		"code":  code,
+		"error": "no route for " + req.Method + " " + req.URL.Path,
+		"hint":  hint,
+	})
 }

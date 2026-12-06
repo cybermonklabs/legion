@@ -1080,7 +1080,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 	t.Run("delivery_reads_hold_no_hidden_pull_request_or_repository_run", func(t *testing.T) {
 		// The deploy repository is HUSH's alone: only an issue of HUSH resolves to it, so its runs
 		// and its pull requests are rows of a repository bob does not see (the repository rule).
-		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		w.writerAdmitting(t, rlsHush, "acme/widgets").asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
 		if _, err := delivery.PutSettings(t.Context(), w.database.Pool, pipelineSettings(), model.Actor{Kind: "system", ID: "test"}); err != nil {
 			t.Fatalf("seed the delivery settings: %v", err)
 		}
@@ -1707,7 +1707,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		// Acme/Widgets in the rows its deliveries write. A pull request of no issue is read by the
 		// repository rule, which compares the two without case, as GitHub does: bob, an open
 		// member HUSH does not list, reads neither row, and lena, a limited member it lists, both.
-		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		w.writerAdmitting(t, rlsHush, "acme/widgets").asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
 		seed(t, `insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at)
 			values ('Acme/Widgets', 79, 'A pull request of no issue', 'https://github.com/Acme/Widgets/pull/79', 'octocat', now(), now())`)
 		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
@@ -1726,7 +1726,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		// HUSH's default repository is acme/widgets (class R-repo): alice (and lena, a limited
 		// member HUSH lists) reads HUSH's merge-window rows, and bob, an unlisted open viewer while
 		// HUSH is private, reads none.
-		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		w.writerAdmitting(t, rlsHush, "acme/widgets").asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
 		seed(t, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 			values ('acme/widgets', 'main', 'base-81', '{}', now())`)
 		seed(t, `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
@@ -1789,7 +1789,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		// row names, and a queued move by each issue it names. alice sees every project; bob, an
 		// unlisted open viewer while HUSH is private, sees OPEN; lena, a limited member HUSH
 		// lists, sees HUSH alone.
-		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		w.writerAdmitting(t, rlsHush, "acme/widgets").asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
 		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key) values
 			('acme/widgets', 83, 'head-83', 'feature/83', 'main', 'open', null),
 			('acme/elsewhere', 84, 'head-84', 'feature/84', 'main', 'open', $1),
@@ -1860,7 +1860,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		// repository, so the read his write owes passes pull_request_reads_owed's policy only by
 		// the rule of that head row. The first trigger inserts the owed row and the second owes it
 		// again, an update of that row.
-		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		w.writerAdmitting(t, rlsHush, "acme/widgets").asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
 		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, event_at, github_read_at)
 			values ('acme/widgets', 87, 'head-87', 'feature/87', 'main', 'open', $1, 'As GitHub read it', now(), now())`, open.issue)
 		const head = `select count(*) from pull_request_heads where repo = 'acme/widgets' and number = 87`
@@ -1895,7 +1895,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		// so he reads the owed read of 89 alone; alice, who sees every project, reads both; lena, a
 		// limited member HUSH lists, reads the one of 88 alone. OPEN's default repository is cleared
 		// after the row, so the rows after it find OPEN with none.
-		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		w.writerAdmitting(t, rlsHush, "acme/widgets").asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
 		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsOpen+"/default-repository", map[string]any{"repo": "acme/gadgets"}, http.StatusOK)
 		t.Cleanup(func() {
 			w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsOpen+"/default-repository", map[string]any{"repo": nil}, http.StatusOK)
@@ -1987,7 +1987,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		// merged and owes no read of it, and so does his, since the statement reads the head as the
 		// owner.
 		list := w.content[rlsList]
-		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		w.writerAdmitting(t, rlsHush, "acme/widgets").asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
 		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
 			values ('acme/sprockets', 91, 'head-91', 'feature/91', 'main', 'merged', $1)`, hush.issue)
 		t.Cleanup(func() {
@@ -2066,7 +2066,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		// Neither reads the heads he links. First with the merge window off (the world's server):
 		// every head is left unread. Then with it on (windowed) for four more: every head is left
 		// unread, and the window is owed a read of each but the merged one.
-		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		w.writerAdmitting(t, rlsHush, "acme/widgets").asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
 		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, checked_at) values
 			('acme/outside', 17, 'head-17', 'feature/17', 'main', 'open', null, now()),
 			('acme/outside', 18, 'head-18', 'feature/18', 'main', 'open', null, now()),
@@ -2147,7 +2147,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		options := resultsGitHubOptions(t, map[string]bool{"acme/veiled": true}, nil, "main",
 			func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
 		ci := newRLSServer(t, w.database, rlsServerConfig{app: options.app, githubAPIBase: options.githubAPIBase})
-		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsVeil+"/default-repository", map[string]any{"repo": "acme/veiled"}, http.StatusOK)
+		w.writerAdmitting(t, rlsVeil, "acme/veiled").asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsVeil+"/default-repository", map[string]any{"repo": "acme/veiled"}, http.StatusOK)
 		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
 			values ('acme/veiled', 97, $1, 'feature/97', 'main', 'open', $2)`, sha, veil.issue)
 		t.Cleanup(func() {
@@ -3207,7 +3207,7 @@ func TestACIResultsRefusalNamesNoProjectTheViewerCannotSee(t *testing.T) {
 	const repository = "acme/shared-ci"
 	commit := strings.Repeat("d6", 20)
 	for _, project := range []string{rlsOpen, rlsVeil} {
-		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+project+"/default-repository",
+		w.writerAdmitting(t, project, repository).asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+project+"/default-repository",
 			map[string]any{"repo": repository}, http.StatusOK)
 	}
 	options := resultsGitHubOptions(t, map[string]bool{repository: true}, nil, "main", nil, nil,
@@ -3250,7 +3250,7 @@ func TestStoredCIResultsRefusalsUseTheReadersProjectVisibility(t *testing.T) {
 	const repository = "acme/legacy-ci"
 	commit := strings.Repeat("e7", 20)
 	for _, project := range []string{rlsOpen, rlsVeil} {
-		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+project+"/default-repository",
+		w.writerAdmitting(t, project, repository).asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+project+"/default-repository",
 			map[string]any{"repo": repository}, http.StatusOK)
 	}
 	cases := []struct{ name, code, words string }{

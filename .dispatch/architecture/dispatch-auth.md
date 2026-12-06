@@ -24,6 +24,15 @@ A broker-issued token naming that account is not the account's own bearer and do
 The setting grants access only to the two answers.
 With no subjects configured, neither route serves any caller.
 
+`DISPATCH_PRIVACY_READERS` binds exact projected ServiceAccount subjects to project keys.
+`api.WithPrivacyReaders` verifies through the existing OIDC verifier before router dispatch, then permits only the two privacy GET versions and the v1 admitted-repositories GET for the configured key.
+Another key is refused before project reads, and every other path or method, including HEAD and unknown paths, is refused without resolving a generic public-project viewer.
+The verified authorization and key live on the request, not on shared credentials.
+The shared `session-watch` confirmer may also read v1 admitted repositories, but R7 and the v2 successor remain access-account-only.
+Ordinary broker credentials retain their own permissions, even when their service string matches a mapped subject.
+The router's global v1 retirement stays outside this boundary and retains its response headers.
+Nonbroker socket heartbeats resolve the credential afresh rather than reusing the request's admission cache; broker heartbeats retain the existing `Live` check because the upgrade's DPoP proof is spent.
+
 `internal/dispatch/access` holds who may see a project and its writes: the viewer a request resolves (`Resolve`), the membership answer (`Answer`), the owner, visibility, access list, group, Slack channel and member kind writes, and the closing state a switch to private begins with (`StartClosing`, ended by `SetVisibility`).
 It is also the one writer of the KV bucket `envoy_private_projects` (`private_bucket.go`), which every Envoy listener reads to hold a closing or private project's messages to the people who see it.
 It reaches the bucket only through Envoy's public package `privatebucket` (`packages/envoy/privatebucket`), which holds the values' one encoding and the operations Dispatch makes: `cmd/dispatch` wraps its bus client (`privatebucket.NewClient`), whose connection (`Client.Current`) opens a handle on the bucket (`Connection.Ensure`, `Connection.Open`) that reads, puts, deletes and scans keys, and hands out no NATS connection, JetStream context or bus handle.

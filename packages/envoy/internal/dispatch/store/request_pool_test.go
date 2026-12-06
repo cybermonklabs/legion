@@ -1590,13 +1590,20 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 	// members: an issue resolves to the repository the nearest issue of its own project on its
 	// parent chain names, else its project's default repository (refs.IssueRepoTerms), so RLSP's
 	// member reads org/rls-p-own, which RLSP-3 takes from its parent RLSP-2, and RLSP's default,
-	// and not org/rls-q, which only RLSQ-1 names, though RLSP-1's parent is RLSQ-1.
+	// and not org/rls-q, which only RLSQ-1 names, though RLSP-1's parent is RLSQ-1. Both projects
+	// are private, and a private project's repository members are those its closing admitted, each
+	// under GitHub's id for it: the membership trigger refuses at the commit an issue naming a
+	// repository its private project never admitted. So the seed admits each member as a closing
+	// does (admitted_via 'closing'), before the issues name them; an admission grants no read.
 	t.Run("dispatch_repo_visible_same_project_chain_and_default", func(t *testing.T) {
 		request := f.requestPool(t)
 		for _, sql := range []string{
 			`insert into projects (key, name, default_assignee, visibility, default_repo, created_at) values
 				('RLSP', 'RLSP', 'bob@example.com', 'private', 'org/rls-p-default', now()),
 				('RLSQ', 'RLSQ', 'bob@example.com', 'private', null, now())`,
+			`insert into project_repository_admissions (project_key, repository, repository_id, admitted_via) values
+				('RLSP', 'org/rls-p-default', 810301, 'closing'), ('RLSP', 'org/rls-p-own', 810302, 'closing'),
+				('RLSQ', 'org/rls-q', 810303, 'closing')`,
 			`insert into issues (key, project_key, number, title, status, labels, rank, created_by, created_at, updated_at, parent_key, repo) values
 				('RLSQ-1', 'RLSQ', 1, 'Q root', 'triage', '{}', 'm', '{}', now(), now(), null, 'org/rls-q'),
 				('RLSP-2', 'RLSP', 2, 'P root', 'triage', '{}', 'm', '{}', now(), now(), null, 'org/rls-p-own'),
@@ -1604,7 +1611,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 				('RLSP-3', 'RLSP', 3, 'P under P', 'triage', '{}', 'm', '{}', now(), now(), 'RLSP-2', null)`,
 		} {
 			if _, err := f.system.Pool.Exec(ctx, sql); err != nil {
-				t.Fatalf("seed the repository rule's projects and issues: %v", err)
+				t.Fatalf("seed the repository rule's projects, admissions and issues: %v", err)
 			}
 		}
 		member := model.Viewer{Person: "dora@example.com", Sees: []string{"RLSP"}, AnyPrivate: true}

@@ -223,16 +223,16 @@ func (c *Client) keptAnswerExpired(at time.Time) bool {
 	return at.IsZero() || c.now().Sub(at) >= KeptAnswerTTL
 }
 
-// keptKind is MemberKind's answer for person while Dispatch cannot be asked (cause): MemberFull
-// where the last answer kept for them is full, and cause otherwise, wrapped with what was kept, so
-// the caller refuses as it refuses with no Keeper (Restricted's *MemberKindUncheckable, in
-// uncheckableReason's words). The last answer is the later, by as_of, of the one the Keeper holds
-// and one this process read and could not keep (keeping.unkept), which is never full. The Keeper
-// is read apart from ctx, bounded by keptReadTimeout. Each read is counted in
-// broker_member_kind_unchecked_total by its label (keptFull, keptRestricted, keptNone,
+// keptKind is MemberKindAsOf's answer for person while Dispatch cannot be asked (cause): MemberFull
+// and the kept answer's as_of where the last answer kept for them is full, and cause otherwise,
+// wrapped with what was kept, so the caller refuses as it refuses with no Keeper (Restricted's
+// *MemberKindUncheckable, in uncheckableReason's words). The last answer is the later, by as_of, of
+// the one the Keeper holds and one this process read and could not keep (keeping.unkept), which is
+// never full. The Keeper is read apart from ctx, bounded by keptReadTimeout. Each read is counted
+// in broker_member_kind_unchecked_total by its label (keptFull, keptRestricted, keptNone,
 // keptUnreadable or keptStale), and a served full (KeptFullMessage) or a refused stale
 // (KeptStaleMessage) one logged at WARN, at most once a minute per person.
-func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, error) {
+func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, time.Time, error) {
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
 	member, found, readErr := c.kept.keeper.KeptMemberKind(readCtx, person)
 	cancel()
@@ -265,13 +265,13 @@ func (c *Client) keptKind(ctx context.Context, person string, cause error) (stri
 	}
 	switch {
 	case kept == keptFull:
-		return MemberFull, nil
+		return MemberFull, member.AsOf, nil
 	case kept == keptStale:
-		return "", fmt.Errorf("%w; the member kind kept for %s is older than %s, the broker's serving bound while Dispatch cannot be asked", cause, person, KeptAnswerTTL)
+		return "", time.Time{}, fmt.Errorf("%w; the member kind kept for %s is older than %s, the broker's serving bound while Dispatch cannot be asked", cause, person, KeptAnswerTTL)
 	case readErr != nil && kept == keptUnreadable:
-		return "", fmt.Errorf("%w; the member kind kept for %s could not be read either: %v", cause, person, readErr)
+		return "", time.Time{}, fmt.Errorf("%w; the member kind kept for %s could not be read either: %v", cause, person, readErr)
 	}
-	return "", fmt.Errorf("%w; the member kind kept for %s is %s, and only a kept full is served while Dispatch cannot be asked", cause, person, kept)
+	return "", time.Time{}, fmt.Errorf("%w; the member kind kept for %s is %s, and only a kept full is served while Dispatch cannot be asked", cause, person, kept)
 }
 
 // keptLabel is the label of a kept member kind: MemberFull and MemberRestricted as they are,
@@ -450,9 +450,10 @@ type orKeptKey struct{}
 // cannot be read, and a kept answer older than the hour (keptStale). A read Dispatch answers is
 // that answer, kept as every answer is. The request machine's person rule reads under it
 // (requests.Machine.maySee), so while Dispatch does not answer a row is shown and decided by who
-// last could, for up to the hour; nothing else does, so the token exchange, an enrollment and a
-// release still fail while Dispatch does not answer whether a person may see a project. It is a
-// context marker, as Fresh is, so an Access that hands the context on keeps the rule.
+// last could, for up to the hour; nothing else does: an enrollment and a release still fail while
+// Dispatch does not answer whether a person may see a project, and the token exchange reads under
+// OrLastRead, this process's own last answer and never a kept one. It is a context marker, as
+// Fresh is, so an Access that hands the context on keeps the rule.
 func OrKept(ctx context.Context) context.Context {
 	return context.WithValue(ctx, orKeptKey{}, true)
 }

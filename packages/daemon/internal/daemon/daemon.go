@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -49,6 +50,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -242,6 +244,11 @@ type overrides struct {
 	// probe stands in for the worker image probe when runtime is replaced under kubernetes: nil is
 	// none. With the Agent Sandbox runtime, the probe is always the real one.
 	probe func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
+	// earlyProbe replaces the real probe-only runtime before a workflow can record its boot.
+	// It is used only with a replaced runtime; the no-Dispatch probe path remains probe.
+	earlyProbe func(context.Context) (bootprobe.ImageReport, error)
+	// privacyClock is the project read and deferred-probe clock; nil uses internal/clock.Real.
+	privacyClock privacy.Clock
 	// storeOpenRetry is the policy of the boot's attempts to open the store; nil is the production
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them, so it waits out
 	// milliseconds rather than 95 s.
@@ -404,14 +411,12 @@ type overrides struct {
 // Run is the daemon. It refuses what it cannot run on before it touches anything — the
 // configuration first, then, under tmux, the plugin gate, which holds the Oh My Pi plugin every
 // pane will load to this daemon's contract, then the credential its Dispatch client presents
-// (dispatchCredential) — then opens the store (trying again a connection error the next attempt
-// can clear, and refusing by the host it could not reach), takes its project's hold (waiting for
-// a live daemon of the project to let it go, and refusing by that daemon once the wait is spent:
-// takeProjectHold), migrates, takes its API listener and its worker stream, builds the runtime
-// (under kubernetes, once Agent Sandbox's install check passes), proves the worker image under
-// kubernetes, records the boot (a daemon with the workflow records it earlier, below), supervises
-// every claim the store holds, serves the API, and blocks until ctx is done. Then it stops: it
-// stops checking its hold, says so, cancels the decisions it makes itself, drains the API and the
+// (dispatchCredential), reads the project's privacy state, then opens the store, takes the
+// project's hold and migrates. A public project's synchronous image probe precedes the
+// workflow's boot record. Other states defer probing while launches wait on the privacy gate.
+// A daemon without dispatch_url keeps its original probe and boot order. Once ready, Run
+// supervises every claim the store holds, serves the API, and blocks until ctx is done.
+// At stop, it stops checking its hold, cancels the decisions it makes itself, drains the API and the
 // decisions its routes asked for, ends the workflow and supervision, stamps the boot's end, closes
 // the pool and lets its project's hold go, in that order, because the stamp needs the pool and
 // the next daemon of the project waits on the hold. The waits before the stamp share one budget,
@@ -421,9 +426,9 @@ type overrides struct {
 // refuse: a boot it recorded is a boot that served, and a daemon whose port, socket, tmux,
 // cluster, or image refused it never ran. A daemon with the workflow records its boot before it
 // applies any fact, in one transaction with the reset after an earlier release's boot
-// (workflowRuntime.recordBoot): after its GitHub Apps' key proof, and before its port, its
-// supervision, the image probe and its readiness probes. A boot of it that one of those refuses,
-// or that a signal ends there, keeps its row, stamped as it returns, and `daemon.boots` counts it.
+// (workflowRuntime.recordBoot): after its synchronous public image probe and GitHub Apps' key
+// proof, and before its port, supervision and readiness probes. A refusal before that record
+// leaves no row; a refusal after it keeps the row, stamped as Run returns.
 //
 // ctx decides one thing: how long the daemon serves. The boot's record and its stamp are the
 // daemon's own bookkeeping. A daemon without the workflow records its boot on a context the
@@ -471,6 +476,7 @@ func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) error {
+	cfg.InitExperimentPolicy()
 	if log == nil {
 		log = slog.Default()
 	}
@@ -482,6 +488,42 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	plan, err := prepare(cfg, log, o)
 	if err != nil {
 		return err
+	}
+	// The privacy poller has its own silent credential and plain HTTP client. It starts
+	// before either boot gate can log into blocked stderr, and before the record DB opens.
+	environ := o.environment()
+	getenv := func(name string) string {
+		value, _ := envValue(environ, name)
+		return value
+	}
+	privacyCtx, stopPrivacy := context.WithCancel(ctx)
+	defer stopPrivacy()
+	privacyClock := o.privacyClock
+	if privacyClock == nil {
+		privacyClock = legionclock.Real()
+	}
+	plan.privacy, err = outputPrivacyFromContext(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	if cfg.DispatchURL != "" {
+		if plan.privacy == nil {
+			privacyTransport, err := privacyCredential(cfg, plan.dispatchToken, getenv)
+			if err != nil {
+				return err
+			}
+			readLog := log
+			observer := privacy.ReadObserver(ctx)
+			if observer != nil {
+				readLog = nil
+			}
+			plan.privacy = startPrivacyGate(privacyCtx, cfg, privacyTransport, o.release,
+				privacy.Options{Clock: privacyClock, OnRead: observer, Log: readLog})
+		}
+		if plan.bindPrivacy != nil {
+			plan.bindPrivacy(plan.privacy)
+		}
+		plan.privacy.SetProbePending(plan.probe != nil)
 	}
 	logLeakCheck(log, cfg.LeakCheck)
 	if cfg.Runtime.Name == "kubernetes" {
@@ -504,17 +546,20 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// names, or, under dispatch_token_broker, the daemon's own pod identity traded at the secrets
 	// broker, whose first trade and Dispatch's reading of it wait out a broker or a Dispatch that
 	// does not answer, which the boot budget does not bound, as it does not bound the plugin gate.
-	environ := o.environment()
-	dispatchTransport, err := dispatchCredential(ctx, cfg, plan.dispatchToken, o.release, func(name string) string {
-		value, _ := envValue(environ, name)
-		return value
-	}, log)
+	dispatchTransport, err := dispatchCredential(ctx, cfg, plan.dispatchToken, o.release, getenv, log)
 	if err != nil {
 		if ctx.Err() != nil {
 			log.Info("legion daemon stopped before it settled its Dispatch credential", "project", cfg.Project)
 			return nil
 		}
 		return err
+	}
+
+	// Fresh joins the running poller's read; failures hold launches but do not refuse boot.
+	// This remains before store.Open and never moves migration ahead of the project hold.
+	var firstPrivacy privacy.Read
+	if plan.privacy != nil {
+		firstPrivacy = plan.privacy.Fresh(privacyCtx)
 	}
 
 	// The cluster's refusals run before the store opens, so before any schema write, image probe or
@@ -592,6 +637,27 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.Close()
 		return err
 	}
+	// The public image must pass before openWorkflow records a boot or queues a publication.
+	// Its probe-only runtime uses the same image, pod block, check and stable probe name as the
+	// supervision runtime. A change away from public cancels it and defers it, never waits here
+	// for switch work that supervision has not started yet.
+	var publicProbeReport *bootprobe.ImageReport
+	if plan.privacy != nil && plan.earlyProbe != nil && firstPrivacy.Err == nil && firstPrivacy.Privacy.PublicReady() {
+		report, deferred, err := publicPrivacyProbe(privacyCtx, plan.privacy, plan.earlyProbe)
+		if err != nil {
+			st.Close()
+			if ctx.Err() != nil {
+				log.Info("legion daemon stopped before its worker image passed its probe", "project", cfg.Project)
+				return nil
+			}
+			return err
+		}
+		if !deferred {
+			cfg.RecordOverlaySharedStore(report.OverlaySharedStore)
+			publicProbeReport = &report
+			plan.privacy.SetProbePending(false)
+		}
+	}
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
 	}
@@ -658,6 +724,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	if workflow != nil {
+		workflow.useExperimentPolicy(experimentPolicy(cfg, plan.privacy))
 		// The boot openWorkflow recorded is named on the hold's session, so a second daemon of the
 		// project is refused naming it.
 		hold.nameBoot(ctx, workflow.bootRecord)
@@ -680,6 +747,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.identity = workflow.identity
 		plan.knownIdentity = workflow.knownIdentity
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
+		// The start rule of a closing or private project (privacy.Gate.AdmitsRepository) reads the
+		// issue, the record's repository and GitHub's id with the workflow's own clients, before any
+		// start can ask it: supervision, the runtime and the outbox are built after this.
+		if plan.privacy != nil {
+			plan.privacy.SetRepositoryReads(admissionReads(workflow.dispatch, workflow.tokens, workflow.githubAPI, workflow.repositories, workflow.issueRepository, log))
+		}
 		// The repository the record holds for an issue, which the update-round sweep reads a pod
 		// built from the repository the issue has left by (supervision.repositoryDrift) and the
 		// idle rule's repository hold reads through it (supervision.podRepositoryDrifted). It is
@@ -821,6 +894,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.Close()
 		return err
 	}
+	if plan.privacy != nil {
+		stopOnHalt := context.AfterFunc(s.stopping, stopPrivacy)
+		defer stopOnHalt()
+		// Only a runtime that routes work to the private placement opens closing or private
+		// launches; every other runtime, tmux's and the public Sandbox runtime's, leaves them held.
+		if placer, ok := s.runtime.(privatePlacer); ok && placer.PlacesPrivate() {
+			plan.privacy.SetPrivatePlacement(true)
+		}
+		go s.privacyReads(privacyCtx, plan.privacy, daemonDispatchClient(cfg, dispatchTransport, o.release, log))
+	}
 	// The Sandbox runtime's launches read the update round over a pod they would keep, record what
 	// a launch's own replacement of an issue pod is about to take, and tell what it took, through
 	// the supervision, which exists only now; the runtime was built inside openSupervision before
@@ -828,7 +911,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if plan.launchRounds != nil {
 		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook)
 	}
-	if plan.probe != nil {
+	probeDeferred := plan.probe != nil && plan.privacy != nil && publicProbeReport == nil
+	if publicProbeReport != nil {
+		s.imageReport, s.probed = *publicProbeReport, true
+	} else if plan.probe != nil && plan.privacy == nil {
 		report, err := plan.probe(ctx, s.runtime)
 		if err != nil {
 			s.stop()
@@ -842,14 +928,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 		s.imageReport, s.probed = report, true
-		// The probe waits out a cold node and an image pull, which the boot budget does not bound,
-		// as it does not bound the plugin gate: the work after the probe has a budget of its own.
+		cfg.RecordOverlaySharedStore(report.OverlaySharedStore)
 		var cancelAfterProbe context.CancelFunc
 		boot, cancelAfterProbe = bootBudget(ctx)
 		defer cancelAfterProbe()
 	} else if plan.modelFallback != nil {
-		// The tmux counterpart of the probe's model-fallback mark, read from the host's Oh My Pi
-		// under the gate's environment now that the gate has passed.
 		s.imageReport.ModelFallback = plan.modelFallback(ctx)
 	}
 	// The deployment's capability report (LEGION-578, "The check"): a gap is logged here, shown in
@@ -874,7 +957,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// own (plan.nats.credential, natsauth.Credential.WaitsOut), which waits out a NATS not
 		// reachable yet for every credential (natsauth.Unreachable) and, for the service token
 		// alone, a refusal of the NATS auth service too (natsauth.Refused), and the listing's is
-		// dispatch.Unreachable; their own docs are the record of what each one waits on and
+		// reconcileTransient: Dispatch out of reach, or a reconcile target whose probe went
+		// unconfirmed; their own docs are the record of what each one waits on and
 		// what it still refuses loud. reconcile's own Postgres transaction is judged by neither: a
 		// design choice, not an inability to tell its failures apart from NATS's or Dispatch's — the
 		// start judges a Postgres it cannot reach earlier, where it opens the store: it tries again
@@ -915,7 +999,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		if err == nil {
 			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
-				readinessAttempt(workflow.reconcile, admissionReconcileBound, dispatch.Unreachable))
+				readinessAttempt(workflow.reconcile, admissionReconcileBound, reconcileTransient))
 		}
 		// The catch-up of the roots that run or wait on a person is its own probe, after the
 		// reconcile that held them (holdForCatchUp). It reads Dispatch once or twice per root (the
@@ -1000,6 +1084,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	defer halting()
 	failed := make(chan error, 1)
 	lived := make(chan error, 1)
+	probeFailed := make(chan error, 1)
+	if probeDeferred {
+		go func() {
+			if err := s.deferredPrivacyProbe(privacyCtx, plan.privacy, privacyClock, plan.probe, firstPrivacy.Err != nil); err != nil {
+				probeFailed <- err
+				endStarting()
+				s.halt(err)
+				listener.Close()
+			}
+		}()
+	}
 	// The settle's two steps run on ctx, each on a budget of its own, not on starting: the steps of
 	// supervision's start before them can spend the whole of starting's budget. The restore of the
 	// held catch-ups is bounded as each read and fact of the replay is (replayTerminal): it waits at
@@ -1055,6 +1150,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		lived <- err
 	}()
 	liveErr := s.awaitStop(lived, failed, bootID)
+	select {
+	case err := <-probeFailed:
+		liveErr = errors.Join(liveErr, err)
+	default:
+	}
 	// awaitStop can return through its deadline arm while the goroutine above is still inside
 	// supervision.stop, whose wait is unbounded (stop's own comment), so the connection the stop
 	// asked workflowRuntime.stop to close is still open when run returns, and the daemon dials
@@ -1336,7 +1436,13 @@ func renewDispatchCredential(ctx context.Context, client *cipherclient.Client, h
 // exchange.
 func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog.Logger) (*cipherclient.Client, cipheraddr.Address, error) {
 	RecordBrokerTLSTimeouts(tlsTimeouts)
-	identity, err := cipherclient.MachineIdentity(getenv)
+	return newDaemonBrokerClient(cfg, getenv, log, cipherclient.HTTPClient())
+}
+
+// newDaemonBrokerClient shares identity validation, never client state or token locks.
+// A silent poller's identity exchanges use its explicit unrecorded HTTP client as well.
+func newDaemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog.Logger, clientHTTP *http.Client) (*cipherclient.Client, cipheraddr.Address, error) {
+	identity, err := cipherclient.MachineIdentityWithHTTP(getenv, clientHTTP)
 	if err != nil {
 		return nil, cipheraddr.Address{}, fmt.Errorf("dispatch_token_broker is set, so the daemon trades its own pod identity for its Dispatch credential: %w", err)
 	}
@@ -1355,7 +1461,7 @@ func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog
 	}
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: broker, Key: key, Subject: identity, Session: dispatch.DaemonSession(cfg.Project),
-		NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Log: log,
+		NoLauncherCredential: true, HTTP: clientHTTP, Log: log,
 	})
 	if err != nil {
 		return nil, cipheraddr.Address{}, fmt.Errorf("dispatch_token_broker: %w", err)
@@ -1383,6 +1489,19 @@ func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
 func tradeTransient(err error) bool {
 	var refused *cipherclient.RefusedError
 	return !(errors.As(err, &refused) && refused.Permanent())
+}
+
+// reconcileTransient is a failed attempt of the boot's reconcile the boot tries again: Dispatch out
+// of reach (dispatch.Unreachable), and a reconcile target the intake could not confirm
+// (intake.ErrTargetUnconfirmed): the probe of a Dispatch consumer's filter was still unconfirmed
+// when the attempt's context ended, on a loaded NATS server or while the stream had no leader. The
+// reconcile answers no target from that reading, and a hold's target only grows, so the boot waits
+// for a confirmed one rather than stop on it or hold on a guess. A private consumer that is not
+// open and whose probe is unconfirmed while the attempt's context lasts fails no attempt: the
+// target leaves its filter out, the boot goes on and the intake starts, and the hold alone waits
+// for that filter. Every other failure stops the boot, named.
+func reconcileTransient(err error) bool {
+	return dispatch.Unreachable(err) || errors.Is(err, intake.ErrTargetUnconfirmed)
 }
 
 // checkDaemonCaller refuses a broker token that is not the daemon's own, as GET /api/v1/whoami
@@ -1599,11 +1718,13 @@ type plan struct {
 	// gate is the plugin gate run before anything is opened (pluginGate); nil under a runtime with
 	// no host Oh My Pi, and for a replaced runtime without one.
 	gate func(ctx context.Context) error
-	// probe proves the runtime's worker image once the runtime is built and before the daemon is
-	// ready, so before a daemon without the workflow records its boot and after one with it did
-	// (Run), answering what its OK line reported of the image; nil under tmux, and for a
-	// replaced runtime without one.
-	probe func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
+	// probe uses the supervision runtime once it exists. A public workflow-backed boot runs
+	// earlyProbe first, before recording a boot; other states defer probe until placement opens.
+	probe      func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
+	earlyProbe func(context.Context) (bootprobe.ImageReport, error)
+	privacy    *privacy.Gate
+	// Runtime/probe closures are built before this plan is returned by value.
+	bindPrivacy func(*privacy.Gate)
 	// clusterCheck is the Kubernetes runtime's refusals before the store opens: Agent Sandbox's
 	// install check, then the census of Sandboxes of a layout before this one — per-claim pods, or
 	// issue pods on one tree volume (sandbox.CensusLegacyIssueSandboxes). Nil under tmux, and for a
@@ -2010,6 +2131,17 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 			}
 		}
 	}
+	// Unlike Kubernetes, pane overlays live on the daemon's own filesystem. A file
+	// the classifier cannot read stays unknown: the checks above decide the boot.
+	cfg.RecordOverlaySharedStore(config.ClassifyOverlayFiles(func(yield func(string) bool) {
+		for _, variant := range declared {
+			for _, file := range variant.ConfigFiles {
+				if !yield(file) {
+					return
+				}
+			}
+		}
+	}))
 	return nil
 }
 
@@ -2024,7 +2156,7 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 // read that draw back would run the unit against an arm the daemon had already recorded for it.
 // A declaration no launch could use names no key to read, so such a deployment opens no
 // transaction per worker spawn at all (experiment.Launch.Keys).
-func launchVariants(st *store.Store, declared []config.Experiment, stateDir string) func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error) {
+func launchVariants(st *store.Store, declared []config.Experiment, stateDir string, policy func() []config.Experiment) func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error) {
 	launch := experiment.ForLaunch(declared, stateDir)
 	records := record.NewStore()
 	return func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error) {
@@ -2040,7 +2172,11 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 		}); err != nil {
 			return experiment.Arms{}, err
 		}
-		return launch.Arms(recorded, tree, issue, role), nil
+		current := launch
+		if policy != nil {
+			current = launch.WithDeclarations(policy())
+		}
+		return current.Arms(recorded, tree, issue, role), nil
 	}
 }
 
@@ -2590,7 +2726,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Runtime:                   rt,
 		Conns:                     listener,
 		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir)),
+		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir, experimentPolicy(cfg, p.privacy))),
 		Identity:                  adoptIdentity(p.identity, p.repository),
 		IssueInTurn:               sup.claimInTurn,
 		ReviewHead:                p.reviewHead,
@@ -2618,8 +2754,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		BranchStarted:             p.branchStarted,
 		MarkBranchStarted:         p.markBranchStarted,
 		ProviderErrorRunReached:   p.providerErrorRunReached,
-		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"], cfg.EnvoyDaemonTokenFile, log),
-		RoleHolder:                roleHolderLookup(cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"]),
+		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.envoyPublisher(cfg, log), log),
+		RoleHolder:                roleHolderLookup(cfg.EnvoyURL, p.envoyPublisher(cfg, log)),
 		Clock:                     p.clock,
 		Log:                       log,
 		ClaimWriteRefused:         p.claimWriteRefused,
@@ -2663,6 +2799,10 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			pauses.service.Paused, pauses.stopped, pauses.wakeLetOut, pauses.wakeQueued
 		pauses.supervisor = sup
 	}
+	if p.privacy != nil {
+		sup.deps.LaunchHold = privacyLaunchHold(p.privacy)
+		sup.deps.TaskHold = privacyTaskHold(p.privacy, cfg)
+	}
 	stopping, beginStop := context.WithCancel(context.Background())
 	// The part the state route reads is newSupervision's, which the state fixtures build theirs
 	// with too; the rest is what runs the claims.
@@ -2696,6 +2836,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		identity: p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
 		appOwners: p.appOwners(cfg.Runtime.Name), deployed: p.deploymentApps,
 		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels, watchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows,
+		private:     func() bool { return p.privacy != nil && p.privacy.Last().Privacy.State != dispatch.PrivacyPublic },
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
 		backend: cfg.BackendFor, hostWorkspaces: hostWorkspaces, ensureWorkspace: p.ensureWorkspace,
@@ -2728,10 +2869,10 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 // a message to a released role raises the wake that brings it back rather than being stored for
 // a session nothing reads (the role claim stays until the listener's reaper frees it,
 // notify.HTTPPublisher.DeleteSession). It runs on the same client the daemon's
-// notices go through (notify.New), beside controller.NewProber, on the same base URL and bearer,
-// except that the delete presents the token of the daemon's own platform identity in
-// daemonTokenFile (`envoy_daemon_token_file`), read again at each stop, where the configuration
-// names one (notify.HTTPPublisher.StopsAs): no launch carries that file or its token.
+// notices go through, beside controller.NewProber. Each read selects its credential from the
+// child's last known privacy state; the delete always presents the rotating platform identity
+// token where envoy_daemon_token_file names one (notify.HTTPPublisher.StopsAs).
+// No launch carries that file or its token.
 //
 // The machine calls it inside its own decision, under its lock, so the read and the delete run on
 // a goroutine of their own, on a context of their own that only cleanSessionStopBudget ends (send):
@@ -2765,11 +2906,11 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 // session nothing beyond the wait it already had: the registration lapses on its own when its
 // record expires (the session bucket's maximum age, 5 minutes by default). With no listener
 // configured nothing is told.
-func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL, token, daemonTokenFile string, log *slog.Logger) func(string) {
+func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL string, publisher *notify.HTTPPublisher, log *slog.Logger) func(string) {
 	if envoyURL == "" {
 		return nil
 	}
-	stop := sessionStop{sessions: notify.New(envoyURL, token).StopsAs(daemonTokenFile), log: log}
+	stop := sessionStop{sessions: publisher, log: log}
 	return func(session string) {
 		goneAt := time.Now()
 		counted := inFlight.start()
@@ -2786,11 +2927,11 @@ func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL, token, daemonTok
 // (supervise.Deps.RoleHolder, notify.HTTPPublisher.RoleHolder), which a forget of a session its
 // claim does not hold asks before it clears anything (supervise's mayForget). With no listener
 // configured it is nil, and nothing is asked.
-func roleHolderLookup(envoyURL, token string) func(ctx context.Context, role string) (holder, state string, err error) {
+func roleHolderLookup(envoyURL string, publisher *notify.HTTPPublisher) func(ctx context.Context, role string) (holder, state string, err error) {
 	if envoyURL == "" {
 		return nil
 	}
-	return notify.New(envoyURL, token).RoleHolder
+	return publisher.RoleHolder
 }
 
 // sessionStopsInFlight counts the clean stops of session registrations in flight
@@ -3718,6 +3859,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Releaser:           s.supervisor.deps.Runtime,
 		Trees:              st,
 		Experiments:        cfg.ExperimentsDeclared(),
+		ExperimentPolicy:   experimentPolicy(cfg, p.privacy),
 		ClaimReady:         claimReadyHook(keeper, claimReady),
 		HandoffCompleted:   handoffCompleted,
 		PromptAgents:       promptAgents(p.roleReferences),
@@ -4661,7 +4803,7 @@ func adoptIdentity(identity func(context.Context, claim.Role, ghrepo.Repository)
 // repositoryCachesOf is rt's repository caches when rt is the Sandbox runtime, the one runtime that
 // keeps them, and nil under any other.
 func repositoryCachesOf(rt runtime.Runtime) func() []sandbox.CacheStatus {
-	if keeper, ok := rt.(*sandbox.Runtime); ok {
+	if keeper, ok := rt.(sandbox.RepositoryCacheReader); ok {
 		return keeper.RepositoryCaches
 	}
 	return nil
@@ -4672,7 +4814,7 @@ func repositoryCachesOf(rt runtime.Runtime) func() []sandbox.CacheStatus {
 // the Sandbox runtime, the one runtime the loader takes that setting under, and nil otherwise, as
 // repositoryCachesOf is: a deployment without the setting serves no `dispatchCredential`.
 func dispatchTokensOf(cfg config.Config, rt runtime.Runtime) func() sandbox.DispatchTokens {
-	if counter, ok := rt.(*sandbox.Runtime); ok && cfg.DispatchTokenBroker {
+	if counter, ok := rt.(sandbox.DispatchTokenReader); ok && cfg.DispatchTokenBroker {
 		return counter.DispatchTokens
 	}
 	return nil
@@ -4681,7 +4823,7 @@ func dispatchTokensOf(cfg config.Config, rt runtime.Runtime) func() sandbox.Disp
 // callerPodOf is rt's pod at an address when rt is the Sandbox runtime, the one runtime that runs
 // pods, and nil under any other (api's Options.CallerPod).
 func callerPodOf(rt runtime.Runtime) func(netip.Addr) (string, bool) {
-	if pods, ok := rt.(*sandbox.Runtime); ok {
+	if pods, ok := rt.(sandbox.CallerPodReader); ok {
 		return pods.PodAt
 	}
 	return nil

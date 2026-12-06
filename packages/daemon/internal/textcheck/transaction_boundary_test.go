@@ -80,6 +80,18 @@ var allowances = []allowance{
 	// transaction, taken with pg_try_advisory_lock and given back with pg_advisory_unlock.
 	{"internal/store", "(*Pool).TakeMergeReadSlot", "R3", 1},
 	{"internal/store", "(*MergeReadSlot).Release", "R3", 1},
+	// The output parent's queue is independent of the child's facts. Each statement autocommits,
+	// and an append reserves its stable sequence before its retry-safe INSERT. The drain's read
+	// retires the written line in the same statement; a decided sequence is first fenced by
+	// AppendOnce's receipt INSERT. None can run
+	// TransactWith's commit-outcome watcher or its logs: the parent must write only output the
+	// privacy gate has decided. A missing table and every connection failure return to that gate
+	// for retry; only the child's Migrate creates it.
+	{"internal/store", "(*HeldOutputStore).Stats", "R3", 1},
+	{"internal/store", "(*HeldOutputStore).AppendOnce", "R3", 2},
+	{"internal/store", "(*HeldOutputStore).First", "R3", 1},
+	{"internal/store", "(*HeldOutputStore).Next", "R3", 1},
+	{"internal/store", "(*HeldOutputStore).Delete", "R3", 1},
 }
 
 // excludedPackages are the packages the guard does not walk, each with its reason.

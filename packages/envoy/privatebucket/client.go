@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -18,11 +20,20 @@ import (
 // answers the client's state and its connection as one Connection, which opens the bucket, and it
 // hands out no NATS connection, JetStream context or bus handle.
 type Client struct {
-	bus *bus.Client
+	bus busClient
+}
+
+// busClient is the underlying client. Tests may wrap its JetStream calls to inject faults,
+// but callers of Client still receive only an opaque Connection and bounded Handle operations.
+type busClient interface {
+	Connected() bool
+	ConnectsBySeed() bool
+	Connection() *nats.Conn
+	JS() nats.JetStreamContext
 }
 
 // NewClient is client as the bucket's writer holds it.
-func NewClient(client *bus.Client) *Client {
+func NewClient(client busClient) *Client {
 	return &Client{bus: client}
 }
 
@@ -64,8 +75,8 @@ type Connection struct {
 }
 
 // Ensure opens the bucket on c, within ctx and WriteTimeout, and creates it with
-// KeyValueConfig(replicas) where it does not exist (bus.EnsureKeyValue): the open before a write
-// that puts a key.
+// KeyValueConfig(replicas) where it does not exist (bus.EnsureKeyValue).
+// Dispatch ensures it even for an empty reconcile or a delete-only write.
 func (c Connection) Ensure(ctx context.Context, replicas int) (Handle, error) {
 	ctx, cancel := context.WithTimeout(ctx, WriteTimeout)
 	defer cancel()
@@ -73,7 +84,7 @@ func (c Connection) Ensure(ctx context.Context, replicas int) (Handle, error) {
 	if err != nil {
 		return Handle{}, err
 	}
-	return Handle{kv: kv}, nil
+	return Handle{kv: kv, js: c.js}, nil
 }
 
 // Open opens the existing bucket on c, within ctx and WriteTimeout, and creates nothing
@@ -86,7 +97,7 @@ func (c Connection) Open(ctx context.Context) (Handle, error) {
 	if err != nil {
 		return Handle{}, err
 	}
-	return Handle{kv: kv}, nil
+	return Handle{kv: kv, js: c.js}, nil
 }
 
 // Handle is a handle on the bucket, opened on one Connection (Connection.Ensure, Connection.Open).
@@ -94,6 +105,7 @@ func (c Connection) Open(ctx context.Context) (Handle, error) {
 // (Opened).
 type Handle struct {
 	kv bus.KeyValue
+	js nats.JetStreamContext
 }
 
 // Opened reports whether h is a handle on the bucket rather than the zero Handle.
@@ -105,6 +117,25 @@ func (h Handle) Opened() bool {
 // Encode holds a value to before h puts it.
 func (h Handle) MaxPayload() int64 {
 	return h.kv.Conn().MaxPayload()
+}
+
+// StreamState is the bucket stream's generation and last sequence, read together.
+// The zero state describes no bucket.
+type StreamState struct {
+	Created time.Time
+	LastSeq uint64
+}
+
+// ReadStreamState reads the current generation and last sequence in one bounded STREAM.INFO.
+// Each call fetches the stream afresh, so a recreated bucket has its own Created time.
+func (h Handle) ReadStreamState(ctx context.Context) (StreamState, error) {
+	ctx, cancel := context.WithTimeout(ctx, WriteTimeout)
+	defer cancel()
+	info, err := h.kv.ReadStreamState(ctx)
+	if err != nil {
+		return StreamState{}, err
+	}
+	return StreamState{Created: info.Created, LastSeq: info.LastSeq}, nil
 }
 
 // Get is the value the bucket holds at key, and found false, with no error, where it holds none:
@@ -129,6 +160,18 @@ func (h Handle) Put(ctx context.Context, key string, data []byte) (sent bool, er
 		return sent, fmt.Errorf("%w: the value of key %q: %w", ErrValueTooLarge, key, err)
 	}
 	return sent, err
+}
+
+// PutReconciled writes data, an encoded Reconciled value, at ReconciledKey only if the stream's
+// last sequence is lastSeq. It publishes on the same connection that opened h.
+func (h Handle) PutReconciled(ctx context.Context, data []byte, lastSeq uint64) error {
+	message := nats.NewMsg("$KV." + Bucket + "." + ReconciledKey)
+	message.Data = data
+	message.Header.Set(nats.ExpectedLastSeqHdr, strconv.FormatUint(lastSeq, 10))
+	_, _, err := call(ctx, h, func() (*nats.PubAck, error) {
+		return h.js.PublishMsg(message, nats.Context(ctx))
+	})
+	return err
 }
 
 // Delete deletes key from the bucket.

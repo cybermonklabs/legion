@@ -113,7 +113,9 @@ func (c *liveClaimant) silent(within time.Duration) {
 
 // loggedFor is every line the daemon logged with message for issue, oldest first.
 func (r *conflictLive) loggedFor(message, issue string) []loggedRecord {
-	return r.logged.matching(func(kept loggedRecord) bool { return kept.Message == message && kept.Attrs["issue"] == issue })
+	return r.logged.matching(func(kept loggedRecord) bool {
+		return daemonLogMessageIs(kept.Message, kept.Attrs, message) && kept.Attrs["issue"] == issue
+	})
 }
 
 // awaitLogged waits up to bound for the daemon's first line with message for issue, and returns it.

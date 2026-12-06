@@ -93,16 +93,20 @@ const (
 // while the session is stopped, so a publish's count judges each record's topics by that rule
 // (cmd/listener's recipientCounts, store.LaneHolders.Keeps).
 //
-// Beside those it holds the principal the session last registered as (Principal, with
-// PrincipalRecorded), which a role claim that names the session as the one it replaces reads, and
-// the handover passes and successor read that claim's record starts (cmd/listener's handover
-// gate), and nothing else: not the client instance id in particular, which only a role claim's
-// arbitration reads (cmd/listener/role_holder.go), and that reads the live session entry.
+// Beside those it holds the projects of the session's last registration, which scope the stopped
+// view's title, and the principal it last registered as (Principal, with PrincipalRecorded), which
+// a role claim naming the session as its predecessor, its handover passes and its successor read
+// use. It holds no client instance id: role-claim arbitration reads the live session entry.
 type KnownSession struct {
 	SessionID    string   `json:"session_id"`
 	Title        string   `json:"title"`
 	Capabilities []string `json:"capabilities"`
 	Topics       []string `json:"topics"`
+	// Projects is the list the registering entry records, written by RecordRegistrationWithin
+	// and kept by RecordWithin and TouchWithin with the stored principal. The listener's stopped
+	// view uses it to scope the title; an absent list (an earlier build's record) grants no text
+	// while any project is closing, private or unknown. An older reader ignores the field.
+	Projects []string `json:"projects,omitempty"`
 	// LastSeen is when the record was last written, in unix milliseconds, as
 	// SessionEntry.UpdatedAt is.
 	LastSeen int64 `json:"last_seen"`
@@ -804,16 +808,15 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 // watcher has delivered the others' writes, and a write made before that compares an older copy,
 // which costs at most one write of a record the bucket already holds.
 //
-// RecordWithin ignores the record's Principal and PrincipalRecorded, and writes the ones the
-// bucket holds: the routes that write here - an interest change, a role claim's narrowing of the
-// session it took the role from - are no registration and know no principal, which is a
+// RecordWithin ignores the record's Projects, Principal and PrincipalRecorded, and writes the ones
+// the bucket holds: the routes that write here - an interest change, a role claim's narrowing of the
+// session it took the role from - are no registration and know no credential's scope, which is a
 // registration's alone to write, fenced on its admission (RecordRegistrationWithin). A write that
-// keeps the stored principal reads the record from the bucket's stream leader and writes over that
+// keeps the registration's scope reads it from the bucket's stream leader and writes over that
 // very revision (a compare-and-swap), so a registration another listener wrote a moment before -
-// which this listener's copy may not hold yet - is never written back over with the principal it
-// replaced; a write another one beat reads the leader again, up to knownKeepAttempts times. A
-// leader read that did not answer writes nothing and is the error: the principal this listener's
-// copy names can be one a later registration replaced, and no write may put it back.
+// which this listener's copy may not hold yet - is never overwritten with the projects or
+// principal it replaced. A write another one beat reads the leader again, up to knownKeepAttempts
+// times. A leader read that did not answer writes nothing and is the error.
 //
 // A record whose encoding is past one NATS message is written in chunks and a manifest naming
 // them (kvchunk.Write), and the chunks of the record it replaces, as this listener's copy holds
@@ -831,9 +834,8 @@ func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession) e
 // RecordWithin's skip of an unchanged record younger than the refresh age; TouchWithin passes
 // false, since a clean stop is one write per session lifetime and the whole point of it is to move
 // last_seen. admission is a registration's (RecordRegistrationWithin), whose write is fenced on
-// it and records the record's principal; every other write passes nil, a write that keeps the
-// stored principal: the principal the bucket holds, whatever principal the record carries
-// (RecordWithin, TouchWithin), so no write but a registration's ever writes a principal.
+// it and records its projects and principal; every other write passes nil and keeps the projects
+// and principal the bucket holds (RecordWithin, TouchWithin), whatever the supplied record carries.
 //
 // A write that keeps the stored principal skips an unchanged record on this listener's copy
 // alone, since it changes no principal. A registration's skip is confirmed by its admission,
@@ -847,9 +849,9 @@ func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession) e
 //
 // A registration's write is one compare-and-swap at its admission's revision: a write another one
 // beat writes nothing and is ErrPrincipalUnrecorded and ErrRecordWrittenSince
-// (RecordRegistrationWithin). A write that keeps the stored principal reads the record from the
-// bucket's leader, writes the principal the leader holds over that very revision, and reads the
-// leader again after a write another one beat, up to knownKeepAttempts times.
+// (RecordRegistrationWithin). Every other write reads the registration's scope from the bucket's
+// leader, keeps those projects and principal over that very revision, and reads the leader again
+// after a write another one beat, up to knownKeepAttempts times.
 //
 // It answers nil for a record written, a skip, a store whose bucket is not open and a record that
 // names no session, so a nil answer is no promise of a record; and otherwise the write's failure.
@@ -872,6 +874,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	held, unknown, holds := s.cachedKeeping(record.SessionID)
 	if admission == nil && holds {
 		record.Principal, record.PrincipalRecorded = held.Principal, held.PrincipalRecorded
+		record.Projects = held.Projects
 	}
 	record.LastSeen = now.UnixMilli()
 	buf, err := store.EncodeKeeping(record, unknown)
@@ -913,7 +916,17 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 		if err != nil {
 			return fmt.Errorf("session: keep the principal of the known-session record of %s: %w", record.SessionID, err)
 		}
-		record.Principal, record.PrincipalRecorded = leaderPrincipal(stored)
+		// Read only the registration's scope from the head, which a chunked record's manifest
+		// carries too. Do not decode its topics or join its chunks just to keep these fields.
+		var kept struct {
+			Principal         string   `json:"principal"`
+			PrincipalRecorded bool     `json:"principal_recorded"`
+			Projects          []string `json:"projects"`
+		}
+		if stored.Kind != bus.LeaderPut || json.Unmarshal(stored.Value, &kept) != nil {
+			kept.Principal, kept.PrincipalRecorded, kept.Projects = "", false, nil
+		}
+		record.Principal, record.PrincipalRecorded, record.Projects = kept.Principal, kept.PrincipalRecorded, kept.Projects
 		if buf, err = store.EncodeKeeping(record, unknown); err != nil {
 			return err
 		}
@@ -983,8 +996,8 @@ const knownKeepAttempts = 3
 
 // TouchWithin moves sessionID's record to now, keeping its content, which is what a clean stop
 // writes: the session stopped, and a publish must still count it as a recipient of the topics it
-// followed. Its principal is the one the bucket holds, as RecordWithin keeps it. A session the
-// store holds no record of writes nothing, since a stop carries no topics of its own to record.
+// followed. Its projects and principal are the ones the bucket holds, as RecordWithin keeps them.
+// A session the store holds no record of writes nothing, since a stop carries no topics to record.
 //
 // The write is made whatever the refresh-age throttle would say. A live session rewrites its
 // record at least once per KnownSessionRefreshAge, so at a clean stop the stored record is almost

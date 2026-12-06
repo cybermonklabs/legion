@@ -41,6 +41,12 @@
 // it to them, and so does one last answered public until an answer that it is private is kept for
 // anyone; a key last answered no project is no project again until an answer that it exists is
 // kept for anyone; and every other read, a kept answer older than the hour among them, is refused.
+//
+// Beside what it keeps in the database, a Client remembers in its own memory the last answer of
+// the project route it read for each project and person, however old (last_read.go), and a read
+// under OrLastRead, the token exchange's, answers from it while Dispatch cannot be asked; a project
+// and person this process has read no answer of since it started is refused, whatever the database
+// keeps of an earlier process.
 package projectaccess
 
 import (
@@ -367,9 +373,12 @@ func restrictedKind(kind, person string) (bool, error) {
 // ErrProjectNotFound (errors.Is), and it carries when the question it answers was asked, so a
 // caller whose decision rests on a project's absence ages that answer as it ages any other
 // (Stale). A source that keeps no clock answers a zero AskedAt, or ErrProjectNotFound alone.
+// LastRead marks the answer this process read last, served under OrLastRead while Dispatch could
+// not be asked, which no caller ages.
 type ProjectNotFoundError struct {
-	Project string
-	AskedAt time.Time
+	Project  string
+	AskedAt  time.Time
+	LastRead bool
 }
 
 func (e *ProjectNotFoundError) Error() string { return ErrProjectNotFound.Error() + ": " + e.Project }
@@ -410,9 +419,15 @@ type Answer struct {
 	// answer's age is never less than it truly is. *Client always sets it; a zero AskedAt is an
 	// answer from a source that keeps no clock, which Stale takes as fresh.
 	AskedAt time.Time `json:"-"`
-	// Missing is States' entry for a project Dispatch does not hold: Project and AskedAt are set
-	// beside it, and nothing else. Access never answers one; it answers a *ProjectNotFoundError.
+	// Missing is States' and State's entry for a project Dispatch does not hold: Project, AskedAt
+	// and LastRead are set beside it, and nothing else. Access never answers one; it answers a
+	// *ProjectNotFoundError.
 	Missing bool `json:"-"`
+	// LastRead marks an answer read under OrLastRead from the last answer this process read,
+	// while Dispatch could not be asked: AskedAt is when that answer was asked, however long ago,
+	// and a caller ages no such answer (Stale), since it is the answer the process trades by
+	// until Dispatch answers again.
+	LastRead bool `json:"-"`
 }
 
 // The two visibilities Dispatch answers a project with.
@@ -470,6 +485,11 @@ type Client struct {
 	// database and how it answers from them while Dispatch cannot be asked; nil for a client that
 	// keeps nothing.
 	kept *keeping
+
+	// last is the last answer this process read for each key it asked the project route, however
+	// old, every one kept for the life of the process, which a read under OrLastRead answers from
+	// while Dispatch cannot be asked (last_read.go).
+	last map[accessKey]lastAnswer
 }
 
 type accessKey struct{ project, person string }
@@ -500,6 +520,7 @@ func NewOn(clk clock.Timeouts, baseURL string, account ciphertoken.Account, http
 		people:   map[string]cachedPerson{},
 		failures: map[string]failedRead{},
 		flights:  map[string]*personFlight{},
+		last:     map[accessKey]lastAnswer{},
 	}
 }
 
@@ -546,8 +567,10 @@ func isAskedNow(ctx context.Context) bool {
 // CacheTTL, unless ctx is one Fresh made. A person is asked about by their lowercase login; an
 // empty person asks whether the project is public. An answer is aged from before its question was
 // sent, so a slow answer is kept no longer than CacheTTL from the moment Dispatch could last have
-// changed it. Each answer it fetches is also kept (Keep, keepProject); and under OrKept a read
-// Dispatch does not answer is answered from the answer kept (keptProject).
+// changed it. Each answer it fetches is also kept (Keep, keepProject) and remembered as this
+// process's last answer of that project and person (keepLast); under OrLastRead a read Dispatch
+// does not answer is answered from that last answer (lastRead), and under OrKept from the answer
+// kept (keptProject).
 func (c *Client) Access(ctx context.Context, project, person string) (Answer, error) {
 	key := accessKey{project: project, person: record.CanonicalLogin(person)}
 	if cached, ok := c.cachedAnswer(key); ok && !fresh(ctx) {
@@ -571,6 +594,8 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 	}
 	status, err := c.get(ctx, projectPath+url.PathEscape(project), query, &wire)
 	switch {
+	case err != nil && orLastRead(ctx) && Unanswered(err):
+		return c.lastRead(key, err)
 	case err != nil && c.kept != nil && orKept(ctx) && Unanswered(err):
 		return c.keptProject(ctx, key, err)
 	case err != nil:
@@ -578,6 +603,7 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 	case status == http.StatusNotFound:
 		c.keepProject(ctx, key, Answer{}, true, asked)
 		c.keepAnswer(key, cachedAnswer{projectNotFound: true, at: asked})
+		c.keepLast(key, cachedAnswer{projectNotFound: true, at: asked})
 		return Answer{}, &ProjectNotFoundError{Project: project, AskedAt: asked}
 	}
 	answer := wire.Answer
@@ -592,6 +618,7 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 	answer.AskedAt = asked
 	c.keepProject(ctx, key, answer, false, asked)
 	c.keepAnswer(key, cachedAnswer{answer: answer, at: asked})
+	c.keepLast(key, cachedAnswer{answer: answer, at: asked})
 	return answer, nil
 }
 
@@ -755,7 +782,9 @@ func DeveloperBoxAsOf(ctx context.Context, a Access, person string, projects []s
 	return passesAsOf(ctx, a, person, projects, true)
 }
 
-// passesAsOf reads a list in order and refreshes any answers that age out during the check.
+// passesAsOf reads a list in order and refreshes any answers that age out during the check. An
+// answer read under OrLastRead from this process's last answer (Answer.LastRead) is not aged: it
+// stands until Dispatch answers again, so it counts toward no oldest time.
 func passesAsOf(ctx context.Context, a Access, person string, projects []string, developerBox bool) (time.Time, error) {
 	asked := make(map[string]time.Time, len(projects))
 	pending := projects
@@ -777,7 +806,9 @@ func passesAsOf(ctx context.Context, a Access, person string, projects []string,
 			if developerBox && answer.ClosedToDeveloperBoxes {
 				return time.Time{}, &ClosedError{Project: project}
 			}
-			asked[project] = answer.AskedAt
+			if !answer.LastRead {
+				asked[project] = answer.AskedAt
+			}
 		}
 		pending = nil
 		for _, project := range projects {

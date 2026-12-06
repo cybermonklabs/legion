@@ -622,7 +622,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 				"claim", spec.Claim, "backend", backend, "recorded", spec.ResumeSessionFile, "session", found)
 			spec.ResumeSessionFile = found
 		}
-		r.log.Info("tmux runtime: resuming a recorded "+harness+" session", "claim", spec.Claim, "backend", backend, "session", spec.ResumeSessionFile)
+		r.log.Info("tmux runtime: resuming a recorded session", "log_message", "tmux runtime: resuming a recorded "+harness+" session", "claim", spec.Claim, "backend", backend, "session", spec.ResumeSessionFile)
 	case spec.ResumeSession != "":
 		sessions, err := paneSessions()
 		if err != nil {
@@ -637,7 +637,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 			return runtime.Locator{}, fmt.Errorf("resume %s: %w: no folder of the pane's %s sessions directory %s holds a file of session %s",
 				spec.Claim, runtime.ErrSessionFileMissing, harness, sessions, spec.ResumeSession)
 		}
-		r.log.Info("tmux runtime: resuming a "+harness+" session the claim recorded no file of, from the file found by its id",
+		r.log.Info("tmux runtime: resuming a session the claim recorded no file of, from the file found by its id", "log_message", "tmux runtime: resuming a "+harness+" session the claim recorded no file of, from the file found by its id",
 			"claim", spec.Claim, "backend", backend, "session", spec.ResumeSession, "sessionFile", found)
 		// From here the spec has the one shape runtime.SpawnSpec gives a resume of a file: the file,
 		// and no id.

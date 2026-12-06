@@ -1,9 +1,11 @@
 // Package natsgrant is the one table of NATS grants Envoy's clients hold: the sets a hub renders
 // into its static authorization (packages/envoy/infra/core wraps each as the rules a User takes) and
-// the grants the auth service answers a connection with (internal/cipher/natscallout). Both read
-// the same functions, so a hub's static user and a connection the auth service admits for the same
-// kind hold the same lists, built from the names internal/bus, internal/contracts and legiontasks
-// export.
+// the grants the auth service answers a connection with (internal/cipher/natscallout), built from
+// the names internal/bus, internal/contracts and legiontasks export. The auth service answers each
+// kind with the set a hub renders for it plus what a hub that stores the private projects' messages
+// needs (answers.go: the private forms, the private projects bucket), and a daemon held to its
+// projects with WithinProjects; the rendered sets stay as they are, since a hub of static users
+// carries no private project.
 //
 // Each call returns lists of its own, so a caller may narrow a grant without changing another's.
 package natsgrant
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/legiontasks"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // Permissions are one NATS user's publish and subscribe allow lists, and the deny lists nats-server
@@ -261,6 +264,7 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // ENVOY_MACHINE_ID may hold one. A wildcard or a control character is refused as a
 // BROKER_NATS_SERVICES entry refuses it. An empty list would render a grant of the whole consumer
 // and key-value reach serving no project.
+// The auth service refuses edge-listener connections and does not return this grant.
 //
 // Publish, in place of every notification topic, this list and no other notification topic:
 //   - the agent subjects (contracts.AgentTopicPrefix): a send;
@@ -609,7 +613,8 @@ func LastSeen() []string {
 // stream info, direct and stream message gets, its watchers' consumer create and delete, and their
 // flow-control replies. It holds no write to a key ($KV.<bucket>.>) and no create or update of
 // the bucket's stream, so a holder can neither change an entry nor make the bucket. Listener lists
-// them for the task bucket (legiontasks.Bucket), which the listener's task relay reads.
+// them for the task bucket (legiontasks.Bucket), which the listener's task relay reads, and
+// PrivateProjects for the private projects bucket (privatebucket.Bucket).
 func KVRead(bucket string) []string {
 	stream := kvStream + bucket
 	return []string{
@@ -776,15 +781,12 @@ func ServiceMachineID(id string) bool {
 	return MachineIDToken(id) && !strings.ContainsAny(id, "/=") && id != "-"
 }
 
-// Daemon is the NATS grant of one Legion daemon. Its three durable consumers inspect and create
-// consumers in Envoy's notification stream, fetch their messages, and acknowledge them; the
-// consumer subjects end in `>`, so the grant reaches every consumer of the stream, not only those
-// three. Its state read gets stored messages of the stream one at a time (`STREAM.MSG.GET`): the
-// oldest message each consumer has not acknowledged, whose time is the consumer's lag. The get
-// only reads: it can create, change or delete nothing. It also receives role-lane delivery
-// exceptions and JetStream API replies. Those replies arrive on `_INBOX.>`, so the daemon's user
-// receives every reply any client on the server gets, key-value reads and watch updates included,
-// such as the listener's envoy_roles and envoy_sessions watchers.
+// Daemon is the rendered grant of a Legion daemon's seed. It allows consumer info, creates,
+// pulls and acknowledgements for every consumer of Envoy's notification stream. It still grants
+// STREAM.INFO and STREAM.MSG.GET for earlier releases. The current daemon uses the consumers in
+// DaemonConsumers and does not call the stream API. The seed subscribes to public role-lane
+// exceptions and _INBOX.>, which can receive other clients' replies. The auth service uses
+// DaemonAnswer or WithinProjects instead.
 //
 // It holds no subject of the task bucket (legiontasks.Bucket), though the daemon is the bucket's
 // one writer: the daemon code that writes the bucket brings the daemon's grant.
@@ -963,13 +965,15 @@ func StepDown() Permissions {
 // a prefix for each client: a push or ordered consumer's deliveries and a stream's republish are
 // published inside JetStream's account and reach a client only through a subject that account
 // exports. A request's reply needs no export, since it comes back through the service import's
-// response mapping. The operator's prefix (OperatorInbox) and the measurement job's moved one
-// (MeasureInbox) are under it. The listener, Dispatch and the Legion daemon still use nats.go's
-// _INBOX. (Listener, ListenerHost, Host, Dispatch and Daemon subscribe _INBOX.>), and the edge
-// listener its own machine's prefix, _INBOX_envoy_edge_<machine id> (EdgeInboxPrefix), the
-// machine id in the listener's spelling (bus.ListenerSpelling): a dotted id is one token, each dot
-// as %2E. Until each moves under the root, such a render exports those prefixes as well: _INBOX.>
-// once, and EdgeInboxPrefix's prefix and .> once per edge machine, so
+// response mapping. The operator's prefix (OperatorInbox), the measurement job's moved one
+// (MeasureInbox) and the private projects bucket's reader's (PrivateProjectsInbox) are under it.
+// The listener, Dispatch and a Legion daemon connected by its seed still use nats.go's _INBOX.
+// (Listener, ListenerHost, Host, Dispatch and Daemon subscribe _INBOX.>), a Legion daemon
+// connected by its service token the prefix of its account (InboxPrefix), which is under _INBOX.
+// too, and the edge listener its own machine's prefix, _INBOX_envoy_edge_<machine id>
+// (EdgeInboxPrefix), the machine id in the listener's spelling (bus.ListenerSpelling): a dotted
+// id is one token, each dot as %2E. Until each moves under the root, such a render exports those
+// prefixes as well: _INBOX.> once, and EdgeInboxPrefix's prefix and .> once per edge machine, so
 // _INBOX_envoy_edge_host%2Eexample.> for the machine host.example. That prefix shares the root's
 // characters but not its token, so the root's export does not reach it, and a wildcard matches
 // whole tokens, so no one export reaches every edge machine's prefix. The measurement job's prefix
@@ -983,6 +987,33 @@ const MeasureInbox = ReplyRoot + "._measure"
 // the deployed job still sets. It shares the root's characters but not its token, so ReplyRoot's
 // export does not reach it.
 const legacyMeasureInbox = "_INBOX_envoy_measure"
+
+// PrivateProjectsInbox is the inbox prefix of the private projects bucket's reader
+// (nats.CustomInboxPrefix), the one subscribe of its grant (PrivateProjects), under ReplyRoot: its
+// watch's deliveries are published inside JetStream's account, which a render that moves JetStream
+// into an account of its own exports through the root.
+const PrivateProjectsInbox = ReplyRoot + "._private_projects"
+
+// PrivateProjects is the grant of the private projects bucket's reader, a BROKER_NATS_SERVICES
+// entry of kind private-projects: the operators' infrastructure that reads which projects are
+// closing or private, and who sees each, from the bucket Dispatch writes (privatebucket.Bucket,
+// envoy_private_projects), and no agent, which the broker's settings refuse such an entry for. A
+// watch of the bucket reads every project's key, so the entry is held to no project. Publish: the
+// bucket's reads and nothing that writes it (KVRead): its stream info, which nats.go's open sends,
+// its direct and stream message gets, its watchers' consumer create and delete, and their
+// flow-control replies. It writes no key, creates, updates, deletes or purges no stream, reads no
+// other bucket or stream, and publishes nothing outside the JetStream API, so no project's message.
+// As every grant that holds a JetStream API request, it can have the server publish a JetStream
+// answer on a reply subject of its choosing; operatorReleased's comment says what that reaches.
+// Subscribe: its own inbox prefix alone (PrivateProjectsInbox), where its requests' replies and its
+// watch's deliveries arrive, never _INBOX.>, where other clients' replies arrive. It has no deny
+// list.
+func PrivateProjects() Permissions {
+	return Permissions{
+		Publish:   KVRead(privatebucket.Bucket),
+		Subscribe: []string{PrivateProjectsInbox + ".>"},
+	}
+}
 
 // OperatorPhase is the phase of the hold row in the broker's Postgres (public.nats_hold), which
 // decides the operator's grant (Operator). The row holds one of the three phases below, and the
@@ -1066,6 +1097,9 @@ func otherDeclaredStreams() []string {
 // publish. So no record the hold trusts for completion is in NATS (the broker's cutover record in
 // Postgres decides), and every reader of a bucket value decodes strictly and fails closed on a
 // value that is not an exact record of its key's kind.
+//
+// The private projects bucket also requires exact records for each key. Denying JetStream API
+// calls on its stream does not prevent a server-generated reply from being stored there.
 func operatorReleased() []string {
 	publish := []string{
 		jsAPI + "INFO",

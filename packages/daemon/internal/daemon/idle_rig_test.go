@@ -1185,7 +1185,8 @@ func (r *idleWakeRig) loggedEntries(msg string) []map[string]any {
 		if json.Unmarshal([]byte(line), &entry) != nil {
 			continue
 		}
-		if entry["msg"] == msg {
+		message, _ := entry["msg"].(string)
+		if daemonLogMessageIs(message, entry, msg) {
 			entries = append(entries, entry)
 		}
 	}

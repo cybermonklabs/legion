@@ -92,3 +92,43 @@ func TestTheProjectValueCarriesItsPrivateSince(t *testing.T) {
 		}
 	})
 }
+
+func TestTheReconciledValueIsAnExactRecord(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 6, 9, 0, 0, 123456789, time.UTC)
+	generation := at.Add(-time.Minute)
+	value := privatebucket.Reconciled{ReconciledAt: at, Generation: generation}
+	data, err := privatebucket.Encode(value, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"reconciled_at":"2026-12-06T09:00:00.123456789Z","generation":"2026-12-06T08:59:00.123456789Z"}`
+	if string(data) != want {
+		t.Fatalf("marker = %s, want %s", data, want)
+	}
+	decoded, err := privatebucket.Decode(privatebucket.ReconciledKey, data)
+	if err != nil || decoded != value {
+		t.Fatalf("Decode = %#v, %v, want %#v", decoded, err, value)
+	}
+	for name, bad := range map[string]string{
+		"absent":            `{}`,
+		"missingGeneration": `{"reconciled_at":"2026-12-06T09:00:00.123456789Z"}`,
+		"null":              `{"reconciled_at":null,"generation":null}`,
+		"zero":              `{"reconciled_at":"0001-01-01T00:00:00Z","generation":"2026-12-06T08:59:00.123456789Z"}`,
+		"offset":            `{"reconciled_at":"2026-12-06T09:00:00.123456789+00:00","generation":"2026-12-06T08:59:00.123456789Z"}`,
+		"extra":             want[:len(want)-1] + `,"key":"reconciled"}`,
+		"duplicate":         want[:len(want)-1] + `,"generation":"2026-12-06T08:59:00.123456789Z"}`,
+		"case":              `{"Reconciled_at":"2026-12-06T09:00:00.123456789Z","generation":"2026-12-06T08:59:00.123456789Z"}`,
+		"whitespace":        " " + want,
+		"trailing":          want + `{}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := privatebucket.Decode(privatebucket.ReconciledKey, []byte(bad)); !errors.Is(err, privatebucket.ErrNotARecord) {
+				t.Errorf("Decode(%s) = %v, want ErrNotARecord", bad, err)
+			}
+			if privatebucket.Complete(privatebucket.StreamState{Created: generation}, []byte(bad), at, 0) {
+				t.Error("Complete accepted a marker that is not an exact record")
+			}
+		})
+	}
+}

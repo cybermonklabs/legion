@@ -10,7 +10,7 @@ import (
 var (
 	drainingKinds = []DriftKind{
 		DriftImage, DriftResources, DriftVolumes, DriftMounts, DriftDisk, DriftSandbox, DriftRoleOverlays,
-		DriftLeakCheck, DriftGhOwner, DriftExchangeIdentityServed, DriftRoles,
+		DriftLeakCheck, DriftGhOwner, DriftExchangeIdentityServed, DriftRoles, DriftPlacement,
 	}
 	breakingKinds = []DriftKind{
 		DriftAccount, DriftGhRepositoryDir, DriftGhNoPairs, DriftEnrollment, DriftExchangeIdentity,
@@ -18,7 +18,7 @@ var (
 	}
 	// startWaitKinds are the kinds a start waits on, which open a round at once whether or not
 	// they break.
-	startWaitKinds = []DriftKind{DriftRoles}
+	startWaitKinds = []DriftKind{DriftRoles, DriftPlacement}
 )
 
 // Each kind of drift is declared once, as one a pod's roles keep working under (it drains) or one

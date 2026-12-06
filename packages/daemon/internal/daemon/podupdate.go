@@ -792,7 +792,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		// R4). Returning here is what keeps the code below from opening a round over it.
 		return nil
 	}
-	if open == "" && !drift.reasons.Breaks() {
+	if open == "" && !drift.reasons.Breaks() && !slices.Contains(drift.reasons.Kinds(), runtime.DriftPlacement) {
 		// A start or a claim that waits on the pod opens this round (waitingStartDrift, rolesDrift: a
 		// role or slot the pod was built without, or a task's branch it cannot adopt for a start on
 		// that branch), and so does a slot its plan names that the pod was built without, with no
@@ -870,7 +870,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	// built from (podDrift.repository). A new opening's line names each of its reasons by kind.
 	// The sweep opens none over a held pod whose waiting launch a read since the pause kept
 	// (podHolds.keptForWaitingLaunch).
-	if clock.holds.keptForWaitingLaunch(pod, clock.now) {
+	if clock.holds.keptForWaitingLaunch(pod, clock.now) && !slices.Contains(drift.reasons.Kinds(), runtime.DriftPlacement) {
 		s.log.Info(keptForWaitingLaunchLine, "issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
 		return nil
 	}
@@ -1852,7 +1852,7 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	}
 	read := s.readPodWorkspace(ctx, issue, round, rc.process, replace.by, at, clock.holds.unused())
 	read.origin = roundRepository(told, round)
-	if roundKeeps(reasons, read) {
+	if s.placementKeeps(issue, pod, reasons, read) {
 		s.keepPodForRound(ctx, issue, round, pod, reasons, read, told)
 		return
 	}
@@ -1878,14 +1878,14 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	)
 	if err := rc.call(limited, s.recordedDue(recorded, &asked, rc.due(issue, round, read, &ended))); err != nil {
 		if errors.Is(err, errReplacementNotDue) {
-			s.log.Info(rc.notDue, "issue", issue, "round", round, "pod", pod, "reason", err)
+			s.log.Info("supervise: pod replacement is not due", "detail", rc.notDue, "issue", issue, "round", round, "pod", pod, "reason", err)
 			return
 		}
 		if ctx.Err() == nil {
 			// The suspension may have landed before the call failed: the record written before the
 			// call stands, and the next sweep finishes the replacement from it where the runtime
 			// shows the pod taken, or forgets it (finishReplacements).
-			s.log.Error(rc.failed, "issue", issue, "round", round, "pod", pod, "error", err)
+			s.log.Error("supervise: pod replacement failed", "detail", rc.failed, "issue", issue, "round", round, "pod", pod, "error", err)
 			s.tellLateRound(ctx, issue, live, round, pod, reasons, failedReplacementReason(err), clock)
 		}
 		return
@@ -2923,7 +2923,7 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	reasons := s.roundTerms(group, round)
 	read := s.readPodWorkspace(ctx, issue, round, runtime.Known{}, viaLaunch, at, clock.holds.unused())
 	read.origin = roundRepository(group, round)
-	if roundKeeps(reasons, read) {
+	if s.placementKeeps(issue, podUID, reasons, read) {
 		s.keepPodForRound(ctx, issue, round, podUID, reasons, read, group)
 		return s.keepAtLaunch(issue, round, token, "the read of the pod's workspace found work that no branch or tag on origin holds, or could not be made")
 	}
@@ -3024,6 +3024,7 @@ func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.Issu
 	}
 	reasons = reasons.Union(slotReasons...)
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting)...)
+	reasons = reasons.Union(s.placementDrift(issue, pod)...)
 	built := roundRepository(group, round)
 	recorded, read := s.recordedLeft(ctx, issue, built)
 	if !read && !reasons.OpensRound() {
@@ -3687,7 +3688,7 @@ func (s *supervision) endRoundWhosePodWent(ctx context.Context, issue string, gr
 	if unanswered := unansweredMembers(group, round); len(unanswered) > 0 {
 		s.log.Info(podWentNoWorkerLine, "issue", issue, "round", round, "pod", pod, "ranNoWorkerInPod", namesOf(unanswered))
 	} else {
-		s.log.Info(over, "issue", issue, "round", round, "pod", pod)
+		s.log.Info("supervise: the pod left its update round", "detail", over, "issue", issue, "round", round, "pod", pod)
 	}
 	s.endPodUpdates(issue, group, round)
 }
@@ -4409,6 +4410,7 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 	}
 	reasons = reasons.Union(slotReasons...)
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting)...)
+	reasons = reasons.Union(s.placementDrift(issue, pod)...)
 	repository, err := podRepository(ctx, s.runtime, slices.Values(group))
 	if err != nil {
 		if ctx.Err() == nil {

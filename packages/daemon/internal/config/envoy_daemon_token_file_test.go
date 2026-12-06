@@ -6,10 +6,10 @@ import (
 	"testing"
 )
 
-// `envoy_daemon_token_file` names the file of a token of the daemon's own platform identity, which
-// the daemon's clean stop of a role's session alone presents to the Envoy listener. It is read as
-// `envoy_token_file` is: a relative path against the configuration file's directory, an absolute
-// one as written, and a value written blank refused at load naming the key.
+// `envoy_daemon_token_file` holds the daemon's platform identity for clean-stop deletes and
+// closing or private listener calls. Like `envoy_token_file`, a relative path is resolved against
+// the configuration file's directory, an absolute path is kept, and a blank value is refused at
+// load naming the key.
 //
 // No pod receives it. The loader refuses it naming a file whose contents a launch carries, spelt
 // alike or not: `envoy_token_file` (every launch's ENVOY_TOKEN), `nats_nkey_seed_file` (every

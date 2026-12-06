@@ -1,0 +1,761 @@
+{
+  "metadata": {
+    "name": "scene-v1",
+    "classification": "authored-interface-definition",
+    "adapter_version": 1,
+    "runtime_capture": false
+  },
+  "documents": [
+    {
+      "schema": "Scene",
+      "value": {
+        "adapter_version": 1,
+        "run_id": "00000000-0000-4000-8000-000000000001",
+        "control_socket": "/run/privacy-fixture/control.sock",
+        "project": "ACME",
+        "source": {
+          "peer_head": "1111111111111111111111111111111111111111",
+          "peer_base": "2222222222222222222222222222222222222222",
+          "tested_revision": "3333333333333333333333333333333333333333"
+        },
+        "image": {
+          "image_ref": "example.invalid/session-image@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "config_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "manifest_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "source_revision": "3333333333333333333333333333333333333333"
+        },
+        "control_builds": [
+          {
+            "control_id": "restore-old-list",
+            "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "shared-access-account",
+            "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "shared-private-token",
+            "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000003",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "private-access-account",
+            "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000004",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "private-shared-token",
+            "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000005",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "private-broker-token",
+            "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000006",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "skip-reread-after-restart",
+            "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000007",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "skip-reread-after-refusal",
+            "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000008",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "continue-unreadable",
+            "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000009",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "continue-empty",
+            "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "delete-before-push",
+            "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000b",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "public-job-unrestricted",
+            "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000c",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "private-job-unrestricted",
+            "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000d",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "premature-return-confirmation",
+            "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000e",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          },
+          {
+            "control_id": "lose-completed-write",
+            "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000f",
+            "image": {
+              "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "source_revision": "3333333333333333333333333333333333333333"
+            }
+          }
+        ],
+        "runtime_mappings": [
+          {
+            "image_ref": "example.invalid/session-image@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "node": "fixture-control-plane",
+            "runtime_image_id": "containerd://sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "config_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "manifest_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "node": "fixture-control-plane",
+            "runtime_image_id": "containerd://sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        ],
+        "kind": {
+          "cluster_id": "fixture",
+          "kubeconfig_file": "/run/privacy-fixture/kind.kubeconfig",
+          "issuer": "https://kind-issuer.example.invalid",
+          "dispatch_audience": "dispatch",
+          "broker_audience": "broker",
+          "ca_file": "/run/privacy-fixture/kind-ca.pem",
+          "node_image": "example.invalid/kind-node@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "controller_image": "example.invalid/sandbox-controller@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "crd_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "identities": {
+          "shared_watch": {
+            "namespace": "sessions",
+            "service_account": "session-watch",
+            "subject": "system:serviceaccount:sessions:session-watch",
+            "audience": "dispatch",
+            "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+          },
+          "private_watch": {
+            "namespace": "legion-acme-sessions",
+            "service_account": "session-watch",
+            "subject": "system:serviceaccount:legion-acme-sessions:session-watch",
+            "audience": "dispatch",
+            "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+          },
+          "store_fence": {
+            "namespace": "sessions",
+            "service_account": "store-fence",
+            "subject": "system:serviceaccount:sessions:store-fence",
+            "audience": "dispatch",
+            "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+          },
+          "public_job": {
+            "namespace": "sessions",
+            "service_account": "session-preserve",
+            "subject": "system:serviceaccount:sessions:session-preserve",
+            "audience": "broker",
+            "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+          },
+          "private_job": {
+            "namespace": "legion-acme-sessions",
+            "service_account": "session-preserve",
+            "subject": "system:serviceaccount:legion-acme-sessions:session-preserve",
+            "audience": "broker",
+            "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+          },
+          "public_job_alternate": {
+            "namespace": "sessions",
+            "service_account": "ordinary-save-control",
+            "subject": "system:serviceaccount:sessions:ordinary-save-control",
+            "audience": "broker",
+            "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+          },
+          "private_job_alternate": {
+            "namespace": "legion-acme-sessions",
+            "service_account": "ordinary-save-control",
+            "subject": "system:serviceaccount:legion-acme-sessions:ordinary-save-control",
+            "audience": "broker",
+            "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+          },
+          "broker_access": {
+            "namespace": "scene-fixtures",
+            "service_account": "broker-access",
+            "subject": "system:serviceaccount:scene-fixtures:broker-access",
+            "audience": "dispatch",
+            "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+          },
+          "stand_ins": {
+            "daemon": {
+              "namespace": "scene-fixtures",
+              "service_account": "daemon",
+              "subject": "system:serviceaccount:scene-fixtures:daemon",
+              "audience": "broker",
+              "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+            },
+            "scheduler": {
+              "namespace": "scene-fixtures",
+              "service_account": "scheduler",
+              "subject": "system:serviceaccount:scene-fixtures:scheduler",
+              "audience": "dispatch",
+              "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+            },
+            "scheduler-transcripts": {
+              "namespace": "scene-fixtures",
+              "service_account": "scheduler-transcripts",
+              "subject": "system:serviceaccount:scene-fixtures:scheduler-transcripts",
+              "audience": "dispatch",
+              "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+            },
+            "ci-exchange": {
+              "namespace": "scene-fixtures",
+              "service_account": "ci-exchange",
+              "subject": "system:serviceaccount:scene-fixtures:ci-exchange",
+              "audience": "dispatch",
+              "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+            }
+          }
+        },
+        "rendered": {
+          "shared_watch": {
+            "kind": "Deployment",
+            "namespace": "sessions",
+            "name": "session-watch"
+          },
+          "private_watch": {
+            "kind": "Deployment",
+            "namespace": "legion-acme-sessions",
+            "name": "session-watch"
+          },
+          "store_fence": {
+            "kind": "Deployment",
+            "namespace": "sessions",
+            "name": "store-fence"
+          },
+          "preservation_config": {
+            "kind": "ConfigMap",
+            "namespace": "sessions",
+            "name": "session-preservation-config"
+          }
+        },
+        "session_stores": [
+          {
+            "id": "sessions",
+            "namespace": "sessions",
+            "service_url": "postgres://session-store.sessions.svc:5432/sessions",
+            "admin_dsn_file": "/run/privacy-fixture/admin-dsn",
+            "public_dsn_file": "/run/privacy-fixture/public-dsn",
+            "private_dsn_file": "/run/privacy-fixture/private-dsn",
+            "roles": {
+              "admin": "fixture_admin",
+              "public": "fixture_public",
+              "private": "fixture_private"
+            }
+          }
+        ],
+        "git_origins": [
+          {
+            "id": "a",
+            "repository": "example/repository-a",
+            "https_url": "https://origin-a.example.invalid/example/repository-a.git",
+            "credential_file": "/run/privacy-fixture/origin-a-credential"
+          },
+          {
+            "id": "b",
+            "repository": "example/repository-b",
+            "https_url": "https://origin-b.example.invalid/example/repository-b.git",
+            "credential_file": "/run/privacy-fixture/origin-b-credential"
+          }
+        ],
+        "trust_file": "/run/privacy-fixture/workload-ca.pem",
+        "reachable_host": "192.0.2.10",
+        "jwks_url": "https://192.0.2.10:41001/keys",
+        "kube_context": "kind-fixture",
+        "run_deadline": "2030-01-01T04:00:00Z",
+        "ci": {
+          "repository": "example/integration-scene",
+          "workflow": ".github/workflows/unit-tests.yaml",
+          "run_id": 1,
+          "run_attempt": 1,
+          "job_id": "unit-tests-1 / test",
+          "run_url": "https://github.com/example/integration-scene/actions/runs/1",
+          "job_url": "https://github.com/example/integration-scene/actions/runs/1/job/1",
+          "integration_decision": true
+        }
+      }
+    },
+    {
+      "schema": "HeadPin",
+      "value": {
+        "legion_head": "5555555555555555555555555555555555555555",
+        "legion_base": "6666666666666666666666666666666666666666"
+      }
+    },
+    {
+      "schema": "WriterPlan",
+      "value": {
+        "writers": [
+          {
+            "session_id": "fixture-session",
+            "namespace": "legion-acme-sessions",
+            "claim_kind": "sandbox-ephemeral",
+            "origin_id": "a",
+            "checkout_kind": "normal",
+            "seed_files": [
+              {
+                "path": "fixture.txt",
+                "contents_base64": "Zml4dHVyZQo=",
+                "tracked": true
+              }
+            ],
+            "write_interval_ms": 1000
+          }
+        ]
+      }
+    }
+  ],
+  "exchanges": [
+    {
+      "operation": "hello",
+      "request": {
+        "method": "POST",
+        "path": "/v1/hello",
+        "headers": {},
+        "body": {
+          "protocol_version": 1
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocol_version": 1,
+          "bootstrap": {
+            "adapter_version": 1,
+            "run_id": "00000000-0000-4000-8000-000000000001",
+            "control_socket": "/run/privacy-fixture/control.sock",
+            "project": "ACME",
+            "source": {
+              "peer_head": "1111111111111111111111111111111111111111",
+              "peer_base": "2222222222222222222222222222222222222222",
+              "tested_revision": "3333333333333333333333333333333333333333"
+            },
+            "image": {
+              "image_ref": "example.invalid/session-image@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "config_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "manifest_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "source_revision": "3333333333333333333333333333333333333333"
+            },
+            "control_builds": [
+              {
+                "control_id": "restore-old-list",
+                "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "shared-access-account",
+                "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "shared-private-token",
+                "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000003",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "private-access-account",
+                "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000004",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "private-shared-token",
+                "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000005",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "private-broker-token",
+                "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000006",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "skip-reread-after-restart",
+                "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000007",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "skip-reread-after-refusal",
+                "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000008",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "continue-unreadable",
+                "overlay_sha256": "0000000000000000000000000000000000000000000000000000000000000009",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "continue-empty",
+                "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "delete-before-push",
+                "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000b",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "public-job-unrestricted",
+                "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000c",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "private-job-unrestricted",
+                "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000d",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "premature-return-confirmation",
+                "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000e",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              },
+              {
+                "control_id": "lose-completed-write",
+                "overlay_sha256": "000000000000000000000000000000000000000000000000000000000000000f",
+                "image": {
+                  "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "source_revision": "3333333333333333333333333333333333333333"
+                }
+              }
+            ],
+            "runtime_mappings": [
+              {
+                "image_ref": "example.invalid/session-image@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "node": "fixture-control-plane",
+                "runtime_image_id": "containerd://sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "config_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "manifest_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              },
+              {
+                "image_ref": "example.invalid/session-control@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "node": "fixture-control-plane",
+                "runtime_image_id": "containerd://sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "config_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "manifest_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              }
+            ],
+            "kind": {
+              "cluster_id": "fixture",
+              "kubeconfig_file": "/run/privacy-fixture/kind.kubeconfig",
+              "issuer": "https://kind-issuer.example.invalid",
+              "dispatch_audience": "dispatch",
+              "broker_audience": "broker",
+              "ca_file": "/run/privacy-fixture/kind-ca.pem",
+              "node_image": "example.invalid/kind-node@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "controller_image": "example.invalid/sandbox-controller@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+              "crd_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            "identities": {
+              "shared_watch": {
+                "namespace": "sessions",
+                "service_account": "session-watch",
+                "subject": "system:serviceaccount:sessions:session-watch",
+                "audience": "dispatch",
+                "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+              },
+              "private_watch": {
+                "namespace": "legion-acme-sessions",
+                "service_account": "session-watch",
+                "subject": "system:serviceaccount:legion-acme-sessions:session-watch",
+                "audience": "dispatch",
+                "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+              },
+              "store_fence": {
+                "namespace": "sessions",
+                "service_account": "store-fence",
+                "subject": "system:serviceaccount:sessions:store-fence",
+                "audience": "dispatch",
+                "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+              },
+              "public_job": {
+                "namespace": "sessions",
+                "service_account": "session-preserve",
+                "subject": "system:serviceaccount:sessions:session-preserve",
+                "audience": "broker",
+                "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+              },
+              "private_job": {
+                "namespace": "legion-acme-sessions",
+                "service_account": "session-preserve",
+                "subject": "system:serviceaccount:legion-acme-sessions:session-preserve",
+                "audience": "broker",
+                "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+              },
+              "public_job_alternate": {
+                "namespace": "sessions",
+                "service_account": "ordinary-save-control",
+                "subject": "system:serviceaccount:sessions:ordinary-save-control",
+                "audience": "broker",
+                "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+              },
+              "private_job_alternate": {
+                "namespace": "legion-acme-sessions",
+                "service_account": "ordinary-save-control",
+                "subject": "system:serviceaccount:legion-acme-sessions:ordinary-save-control",
+                "audience": "broker",
+                "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+              },
+              "broker_access": {
+                "namespace": "scene-fixtures",
+                "service_account": "broker-access",
+                "subject": "system:serviceaccount:scene-fixtures:broker-access",
+                "audience": "dispatch",
+                "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+              },
+              "stand_ins": {
+                "daemon": {
+                  "namespace": "scene-fixtures",
+                  "service_account": "daemon",
+                  "subject": "system:serviceaccount:scene-fixtures:daemon",
+                  "audience": "broker",
+                  "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+                },
+                "scheduler": {
+                  "namespace": "scene-fixtures",
+                  "service_account": "scheduler",
+                  "subject": "system:serviceaccount:scene-fixtures:scheduler",
+                  "audience": "dispatch",
+                  "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+                },
+                "scheduler-transcripts": {
+                  "namespace": "scene-fixtures",
+                  "service_account": "scheduler-transcripts",
+                  "subject": "system:serviceaccount:scene-fixtures:scheduler-transcripts",
+                  "audience": "dispatch",
+                  "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+                },
+                "ci-exchange": {
+                  "namespace": "scene-fixtures",
+                  "service_account": "ci-exchange",
+                  "subject": "system:serviceaccount:scene-fixtures:ci-exchange",
+                  "audience": "dispatch",
+                  "token_request_kubeconfig": "/run/privacy-fixture/token-request.kubeconfig"
+                }
+              }
+            },
+            "rendered": {
+              "shared_watch": {
+                "kind": "Deployment",
+                "namespace": "sessions",
+                "name": "session-watch"
+              },
+              "private_watch": {
+                "kind": "Deployment",
+                "namespace": "legion-acme-sessions",
+                "name": "session-watch"
+              },
+              "store_fence": {
+                "kind": "Deployment",
+                "namespace": "sessions",
+                "name": "store-fence"
+              },
+              "preservation_config": {
+                "kind": "ConfigMap",
+                "namespace": "sessions",
+                "name": "session-preservation-config"
+              }
+            },
+            "session_stores": [
+              {
+                "id": "sessions",
+                "namespace": "sessions",
+                "service_url": "postgres://session-store.sessions.svc:5432/sessions",
+                "admin_dsn_file": "/run/privacy-fixture/admin-dsn",
+                "public_dsn_file": "/run/privacy-fixture/public-dsn",
+                "private_dsn_file": "/run/privacy-fixture/private-dsn",
+                "roles": {
+                  "admin": "fixture_admin",
+                  "public": "fixture_public",
+                  "private": "fixture_private"
+                }
+              }
+            ],
+            "git_origins": [
+              {
+                "id": "a",
+                "repository": "example/repository-a",
+                "https_url": "https://origin-a.example.invalid/example/repository-a.git",
+                "credential_file": "/run/privacy-fixture/origin-a-credential"
+              },
+              {
+                "id": "b",
+                "repository": "example/repository-b",
+                "https_url": "https://origin-b.example.invalid/example/repository-b.git",
+                "credential_file": "/run/privacy-fixture/origin-b-credential"
+              }
+            ],
+            "trust_file": "/run/privacy-fixture/workload-ca.pem",
+            "reachable_host": "192.0.2.10",
+            "jwks_url": "https://192.0.2.10:41001/keys",
+            "kube_context": "kind-fixture",
+            "run_deadline": "2030-01-01T04:00:00Z",
+            "ci": {
+              "repository": "example/integration-scene",
+              "workflow": ".github/workflows/unit-tests.yaml",
+              "run_id": 1,
+              "run_attempt": 1,
+              "job_id": "unit-tests-1 / test",
+              "run_url": "https://github.com/example/integration-scene/actions/runs/1",
+              "job_url": "https://github.com/example/integration-scene/actions/runs/1/job/1",
+              "integration_decision": true
+            }
+          }
+        }
+      }
+    }
+  ]
+}

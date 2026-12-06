@@ -435,5 +435,5 @@ func (e *Engine) logUsedRead(ctx context.Context, read stepRead) {
 	if read.side == "end" {
 		args = append(args, "endedBy", read.endedBy)
 	}
-	e.logOnCommit(ctx, usedReadLine, args...)
+	store.OnCommit(ctx, func() { e.log.Info(usedReadLine, args...) })
 }

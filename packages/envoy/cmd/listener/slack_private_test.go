@@ -224,10 +224,11 @@ func TestSlackChannelInTwoProjectsTakesFirstByKeyAndLogsError(t *testing.T) {
 	firstPut := time.Now()
 	put(1, privatebucket.NewProject("ZETA", []string{"C0SHARED"}, nil, firstPut))
 	put(2, privatebucket.NewProject("ALPHA", []string{"C0SHARED"}, nil, firstPut))
+	put(3, privatebucket.Reconciled{ReconciledAt: firstPut.UTC(), Generation: firstPut.UTC()})
 
-	// The view watches the copy the puts filled, confirmed now, so it answers each project.
+	// The view follows a complete snapshot, so every channel's project can be decided.
 	view.mu.Lock()
-	view.state, view.confirmedAt = privateProjectsWatched, view.now()
+	view.state, view.confirmedAt, view.created = privateProjectsWatched, view.now(), firstPut.UTC()
 	view.mu.Unlock()
 	project, ok, err := view.slackChannel("C0SHARED")
 	if err != nil || !ok || project != "ALPHA" {

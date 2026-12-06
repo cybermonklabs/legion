@@ -172,7 +172,7 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 	assertTask(t, tasks, "z", record.TaskWaiting, record.TaskPlace{})
 	assertStartOf(t, starts[0], "x")
 	assertNothingStarted(t, pool, root.Key, "y", stepPlace(1))
-	if line := logged.String(); !strings.Contains(line, `msg="workflow: a step waits for its agent"`) || !strings.Contains(line, "task=y") ||
+	if line := logged.String(); !strings.Contains(line, `msg="workflow: transaction committed" log_message="workflow: a step waits for its agent"`) || !strings.Contains(line, "task=y") ||
 		!strings.Contains(line, "agent=k") || !strings.Contains(line, `runs="x 1"`) {
 		t.Fatalf("the log of the first step = %q, want the line of a step that waits for its agent: task y, agent k, which runs x 1", line)
 	}
@@ -759,7 +759,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		assertWaits(t, tasks, "b", stepPlace(1), record.StepWaitNone)
 		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitAgent)
 		assertNothingStarted(t, pool, root.Key, "c", stepPlace(1))
-		if line := logged.String(); strings.Contains(line, `msg="workflow: a freed agent starts the step that waited for it"`) {
+		if line := logged.String(); strings.Contains(line, `msg="workflow: transaction committed" log_message="workflow: a freed agent starts the step that waited for it"`) {
 			t.Fatalf("the settle while b holds k logged %q, want no hand-on line", line)
 		}
 	})

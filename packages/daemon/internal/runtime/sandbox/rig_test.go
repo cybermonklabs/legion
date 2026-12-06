@@ -1061,7 +1061,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	g.countWatches(&g.dyn.Fake, &g.kube.Fake)
 	opened := g.openedWatches()
 	if g.prober {
-		p, err := newProber(ctx, g.clients, opts)
+		p, err := newProber(ctx, g.clients, opts, false)
 		if err != nil {
 			t.Fatal(err)
 		}

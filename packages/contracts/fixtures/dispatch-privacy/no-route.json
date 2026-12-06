@@ -1,0 +1,9 @@
+{
+  "status": 404,
+  "code": "NO_ROUTE",
+  "body": {
+    "code": "NO_ROUTE",
+    "error": "no route for GET /api/v2/projects/PRIV/privacy",
+    "hint": "GET /api/v2 lists every route"
+  }
+}

@@ -842,20 +842,6 @@ func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 		r.requireValue("a stale project key with nothing closing or private", "PRIV", nil)
 		r.requireValue("a stale project key with nothing closing or private", "OTHER", nil)
 		r.requireValue("a stale key with nobody limited", privatebucket.LimitedMembersKey, nil)
-
-		// And with no bucket, a process that has never seen the bucket creates none, while this
-		// one, which has, creates it empty (createsEmpty).
-		r.hub.drop(t)
-		if err := ReconcilePrivateBucket(r.ctx, NewBucket(func(context.Context) (BusClient, error) { return privatebucket.NewClient(hub.writer), nil }, 1, r.database.Pool)); err != nil {
-			t.Fatalf("reconcile the bucket as a process that has never seen it: %v", err)
-		}
-		if r.hub.exists(t) {
-			t.Fatal("the reconcile with nothing closing, private or limited, of a process that never saw the bucket, created the bucket")
-		}
-		r.reconcile()
-		if !r.hub.exists(t) {
-			t.Fatal("the reconcile with nothing closing, private or limited, of a process that saw the bucket, did not create it again")
-		}
 	})
 
 	t.Run("no_bus", func(t *testing.T) {

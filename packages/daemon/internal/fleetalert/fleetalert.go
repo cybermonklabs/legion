@@ -217,7 +217,7 @@ func (w *Writer) Open(c Case, claim string, attrs ...any) bool {
 	if claim != "" {
 		args = append(args, "claim", claim)
 	}
-	w.log.Error(Prefix+": "+c.Sentence, append(args, attrs...)...)
+	w.log.Error(Prefix+": condition open", append(append(args, "detail", Prefix+": "+c.Sentence), attrs...)...)
 	w.record(lineRecord{line: key, keep: true})
 	return true
 }

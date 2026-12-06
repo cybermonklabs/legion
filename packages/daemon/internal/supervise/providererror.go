@@ -183,7 +183,7 @@ type providerErrorTurn struct {
 func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTurn) (string, bool, error) {
 	class := classifyProviderError(t.status, t.code)
 	m.claim.ProviderErrorRun++
-	m.log.Warn(t.line, append(t.attrs, "httpStatus", t.status, "model", t.model, "providerErrorRun", m.claim.ProviderErrorRun)...)
+	m.log.Warn("supervise: a provider error ended a turn", append(t.attrs, "log_message", t.line, "httpStatus", t.status, "model", t.model, "providerErrorRun", m.claim.ProviderErrorRun)...)
 	m.tellOfProviderErrors(t.model, class.cause, t.next)
 	if t.before != nil {
 		if err := t.before(ctx); err != nil {
@@ -210,7 +210,7 @@ func (m *Machine) providerErrorRunOver(line string, attrs ...any) bool {
 	if m.claim.ProviderErrorRun == 0 {
 		return false
 	}
-	m.log.Info(line, append(attrs, "providerErrorRun", m.claim.ProviderErrorRun)...)
+	m.log.Info("supervise: the provider error run ended", append(attrs, "log_message", line, "providerErrorRun", m.claim.ProviderErrorRun)...)
 	m.claim.ProviderErrorRun = 0
 	return true
 }

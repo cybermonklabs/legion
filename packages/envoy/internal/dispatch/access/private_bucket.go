@@ -76,20 +76,6 @@ type Bucket struct {
 	mu   sync.Mutex
 	conn privatebucket.Connection
 	kv   privatebucket.Handle
-	// seen is whether this process has found the bucket since it started: an open that found it
-	// or created it (handle) sets it, and nothing clears it. A write that only deletes a key, and a
-	// reconcile with no key to put, create a missing bucket only when it is set (createsEmpty).
-	seen bool
-	// refused is the connection on which the hub refused an open of the bucket that creates
-	// nothing, and refusal is that open's error: a later such open on the same connection is
-	// answered the same without a request, since a connection's grant stands until the client
-	// replaces it. So an open that creates nothing (a reconcile of tables that
-	// hold no closing or private project and no limited member, and a write that only deletes a
-	// key, of a process that has not seen the bucket) asks a hub whose grant names no subject of
-	// the bucket once for each connection, not at every privatebucket.ReconcileEvery; an open that
-	// would create the bucket asks again at each run.
-	refused privatebucket.Connection
-	refusal error
 	// pending is each key whose settle after an access write failed, which the bucket's one
 	// retrier settles (retrySettles), and retrying is whether that retrier runs.
 	pending  map[string]struct{}
@@ -116,21 +102,12 @@ func (b *Bucket) writes() bool {
 	return b != nil && b.connect != nil
 }
 
-// handle is b's handle on the bucket, opened on the client's current connection and kept until the
-// client replaces its connection or a call through it finds the bucket gone (onBucket); cached
-// reports a handle kept from an earlier open. One read of the connection (BusClient.Current)
-// decides whether the kept handle serves, whether a refusal stands, and where an open goes. With
-// create, a bucket that does not exist is created there with privatebucket.KeyValueConfig
-// (privatebucket.Connection.Ensure), as before a key write; without it, nothing is created
-// (privatebucket.Connection.Open) and a missing bucket is an error privatebucket.Missing reports,
-// and an open the hub refused is answered again, without a request, on the same connection
-// (refused). A client that connects by an nkey seed (BusClient.ConnectsBySeed) asks the hub for
-// nothing and answers ErrBucketUnavailable wrapping privatebucket.ErrSeedClient, which
-// privatebucket.Refused reports as the hub's refusal of the bucket. An open that finds or creates
-// the bucket records that this process has seen it (createsEmpty). A client that is not connected,
-// and an open the hub refuses or does not answer within privatebucket.WriteTimeout, are
-// ErrBucketUnavailable.
-func (b *Bucket) handle(ctx context.Context, create bool) (kv privatebucket.Handle, cached bool, err error) {
+// handle opens or creates the bucket on the client's current connection, kept until the client
+// replaces that connection or a call finds the bucket gone (onBucket). One read of Current
+// decides whether the cached handle serves and where an open goes.
+// A seed client is refused before any request: a hub that accepts its seed holds no private project.
+// cached reports a handle kept from an earlier open.
+func (b *Bucket) handle(ctx context.Context) (kv privatebucket.Handle, cached bool, err error) {
 	client, err := b.connect(ctx)
 	if err != nil {
 		return privatebucket.Handle{}, false, fmt.Errorf("%w: %w", ErrBucketUnavailable, err)
@@ -148,54 +125,25 @@ func (b *Bucket) handle(ctx context.Context, create bool) (kv privatebucket.Hand
 		b.mu.Unlock()
 		return kv, true, nil
 	}
-	if !create && b.refusal != nil && b.refused == conn {
-		err = b.refusal
-		b.mu.Unlock()
-		return privatebucket.Handle{}, false, err
-	}
 	b.mu.Unlock()
-	if create {
-		kv, err = conn.Ensure(ctx, b.replicas)
-	} else {
-		kv, err = conn.Open(ctx)
-	}
+	kv, err = conn.Ensure(ctx, b.replicas)
 	if err != nil {
 		err = fmt.Errorf("%w: open it: %w", ErrBucketUnavailable, err)
-		if !create && privatebucket.Refused(err) {
-			b.mu.Lock()
-			b.refused, b.refusal = conn, err
-			b.mu.Unlock()
-		}
 		return privatebucket.Handle{}, false, err
 	}
 	b.mu.Lock()
-	b.conn, b.kv, b.seen = conn, kv, true
+	b.conn, b.kv = conn, kv
 	b.mu.Unlock()
 	return kv, false, nil
 }
 
-// createsEmpty reports whether a write that only deletes keys, and a reconcile whose tables hold
-// no closing or private project and no limited member, create the bucket when it does not exist:
-// only once this process has seen the bucket since it started, and then empty, so a listener that
-// held a key of a bucket the hub lost finds a bucket again within one reconcile, whatever turned
-// public meanwhile. A Dispatch
-// that has never seen the bucket creates nothing, so an all-public deployment changes nothing,
-// and a bucket that does not exist holds no key to delete.
-func (b *Bucket) createsEmpty() bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.seen
-}
-
-// onBucket runs do on b's handle (handle), opened to create a missing bucket when the caller puts
-// a key (puts) or this process has seen the bucket (createsEmpty). A handle kept from an earlier
+// onBucket runs do on a handle that creates a missing bucket, even for a delete-only write.
+// A seed client asks for nothing. A handle kept from an earlier
 // open still names a bucket the hub has deleted since, and each call through it then fails as gone
 // (privatebucket.Gone): when do fails so on a kept handle, b drops that handle and runs do once
-// more on a handle opened again, which finds the bucket missing or creates it. So the first write
-// that meets a lost bucket reads it as a process that never held a handle on it would.
-func (b *Bucket) onBucket(ctx context.Context, puts bool, do func(privatebucket.Handle) error) error {
-	create := puts || b.createsEmpty()
-	kv, cached, err := b.handle(ctx, create)
+// more on a handle opened again, which creates the missing bucket.
+func (b *Bucket) onBucket(ctx context.Context, do func(privatebucket.Handle) error) error {
+	kv, cached, err := b.handle(ctx)
 	if err != nil {
 		return err
 	}
@@ -205,7 +153,7 @@ func (b *Bucket) onBucket(ctx context.Context, puts bool, do func(privatebucket.
 	b.mu.Lock()
 	b.kv = privatebucket.Handle{}
 	b.mu.Unlock()
-	if kv, _, err = b.handle(ctx, create); err != nil {
+	if kv, _, err = b.handle(ctx); err != nil {
 		return err
 	}
 	return do(kv)
@@ -426,9 +374,8 @@ type bucketChange struct {
 // dispatch_app under its caller's viewer still reads every project and person. A write that
 // reaches the bucket also reads limited-members and replaces a value there that is no record, and
 // puts no limited-members value the bucket already holds (put). A change that reaches no key reads
-// and writes nothing of the bucket and needs no bus. A write that puts a key creates a bucket that
-// does not exist; one that only deletes a key (left) creates it only once this process has seen it
-// (createsEmpty), and otherwise reads a missing bucket as holding no key.
+// and writes nothing of the bucket and needs no bus. Every write that reaches the bucket creates
+// it if it does not exist, including a delete-only change. A seed client asks for nothing.
 func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChange) error {
 	if !w.bucket.writes() {
 		return nil
@@ -459,7 +406,7 @@ func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChang
 			return err
 		}
 		puts := len(keys) > 0 || limited
-		err = w.bucket.onBucket(ctx, puts, func(kv privatebucket.Handle) error {
+		err = w.bucket.onBucket(ctx, func(kv privatebucket.Handle) error {
 			held, stands, err := limitedMembersStand(ctx, kv)
 			if err != nil {
 				return err
@@ -587,9 +534,8 @@ func (b *Bucket) settlePending(ctx context.Context) {
 // lock, it writes each of keys as the committed tables hold it: the value of a closing or private
 // project, a delete for any other project, limited-members as the tables name them. It never
 // deletes a key only because a transaction wrote it, so a writer that committed in between keeps
-// its value. A settle that puts a value creates a bucket that does not exist; one that only
-// deletes keys creates it, empty, only once this process has seen it (createsEmpty), and otherwise
-// has nothing to delete in a bucket that does not exist.
+// its value. A settle creates a missing bucket even when it only deletes keys.
+// A seed client asks for nothing.
 func (b *Bucket) settle(ctx context.Context, keys []string) error {
 	return pgx.BeginFunc(ctx, b.pool, func(tx pgx.Tx) error {
 		if err := lockBucket(ctx, tx); err != nil {
@@ -613,7 +559,7 @@ func (b *Bucket) settle(ctx context.Context, keys []string) error {
 				}
 			}
 			puts := len(values) > 0 || limited
-			err = b.onBucket(ctx, puts, func(kv privatebucket.Handle) error {
+			err = b.onBucket(ctx, func(kv privatebucket.Handle) error {
 				for _, project := range values {
 					if _, err := put(ctx, kv, project); err != nil {
 						return err
@@ -684,20 +630,12 @@ func WriteWithBucket(ctx context.Context, begin func(context.Context) (pgx.Tx, e
 	return err
 }
 
-// ReconcilePrivateBucket makes the bucket equal to the tables, in one transaction of bucket's pool
-// under the bucket's lock: it puts each missing or different key, deletes each key no table holds,
-// and replaces a limited-members value that is no valid record, and it writes nothing to a bucket
-// that already equals the tables. Dispatch runs it at its start, once its bus is connected, and
-// then every privatebucket.ReconcileEvery (ReconcilePrivateBucketEvery), so a bucket the hub lost
-// is created again, with every key the tables hold. When the tables hold no closing or private
-// project and no limited member, it reads the bucket's keys and deletes each one, limited-members
-// among them, so a key a stopped process left after a switch to public goes; it creates a bucket
-// that does not exist, empty, only once this process has seen the bucket (createsEmpty), and
-// otherwise reads a bucket that does not exist, or that the hub refuses — or a client that connects
-// by an nkey seed, which asks the hub for nothing — as holding no key and writes nothing and
-// answers nil. An error is a read of the tables that failed, a bucket the reconcile could not read,
-// or a write the bucket did not take, naming each project and limited member the reconcile did not
-// write.
+// ReconcilePrivateBucket makes the bucket equal to the tables under the bucket's transaction
+// lock. Every non-seed run creates a missing bucket, including the first all-public run.
+// It writes reconciled last, with the transaction time and the stream generation it scanned,
+// only after every write and stale delete succeeded. An unchanged snapshot still gets a marker.
+// Dispatch runs it once its bus connects and every privatebucket.ReconcileEvery thereafter.
+// An all-public run on a hub that refuses the bucket returns nil. Seed clients ask for nothing.
 func ReconcilePrivateBucket(ctx context.Context, bucket *Bucket) error {
 	if !bucket.writes() {
 		return nil
@@ -744,6 +682,10 @@ func ReconcilePrivateBucketEvery(ctx context.Context, bucket *Bucket, period tim
 
 // reconcile is ReconcilePrivateBucket's work under the lock, in tx.
 func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
+	var reconciledAt time.Time
+	if err := tx.QueryRow(ctx, `select transaction_timestamp()`).Scan(&reconciledAt); err != nil {
+		return err
+	}
 	closed, err := closedProjectKeys(ctx, tx, nil)
 	if err != nil {
 		return err
@@ -756,9 +698,7 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
-	// With nothing closing, private or limited, the bucket should hold no key: the reconcile deletes
-	// whatever it finds, limited-members included, and creates a missing bucket, empty, only once
-	// this process has seen it (createsEmpty).
+	// With nothing closing, private or limited, only the reconciliation marker remains.
 	nothing := len(projects) == 0 && len(members) == 0
 	limited := slices.Sorted(maps.Keys(members))
 	unwritten := func(keys []string, err error) error {
@@ -779,9 +719,14 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 	}
 	var kv privatebucket.Handle
 	held := map[string][]byte{}
-	err = b.onBucket(ctx, !nothing, func(handle privatebucket.Handle) error {
+	var scanned privatebucket.StreamState
+	err = b.onBucket(ctx, func(handle privatebucket.Handle) error {
 		kv = handle
 		clear(held)
+		var err error
+		if scanned, err = handle.ReadStreamState(ctx); err != nil {
+			return fmt.Errorf("%w: read its generation: %w", ErrBucketUnavailable, err)
+		}
 		if err := handle.Scan(ctx, func(key string, value []byte) { held[key] = value }); err != nil {
 			return fmt.Errorf("%w: read its keys: %w", ErrBucketUnavailable, err)
 		}
@@ -816,7 +761,7 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(held)) {
-		if slices.Contains(keys, key) {
+		if key == privatebucket.ReconciledKey || slices.Contains(keys, key) {
 			continue
 		}
 		if err := deleteKey(ctx, kv, key); err != nil {
@@ -825,6 +770,24 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 	}
 	if len(failed) > 0 {
 		return unwritten(failed, errors.Join(failures...))
+	}
+	// Sequence equality alone cannot fence a recreated stream at the same sequence.
+	// Recheck the generation here, and require readers to compare the marker's generation too.
+	current, err := kv.ReadStreamState(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: recheck its generation: %w", ErrBucketUnavailable, err)
+	}
+	if !current.Created.Equal(scanned.Created) {
+		return fmt.Errorf("%w: the bucket's generation changed during reconciliation", ErrBucketUnavailable)
+	}
+	data, err := privatebucket.Encode(privatebucket.Reconciled{
+		ReconciledAt: reconciledAt.UTC(), Generation: scanned.Created.UTC(),
+	}, kv.MaxPayload())
+	if err != nil {
+		return err
+	}
+	if err := kv.PutReconciled(ctx, data, current.LastSeq); err != nil {
+		return fmt.Errorf("%w: write key %q: %w", ErrBucketUnavailable, privatebucket.ReconciledKey, err)
 	}
 	return nil
 }

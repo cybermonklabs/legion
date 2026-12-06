@@ -72,6 +72,10 @@ func (gcpAirlockGrant) AirlockValues(_ context.Context, grantID string) (map[str
 	}, gcpAirlockPolicy, nil
 }
 
+// AirlockUse authorizes every call on the grant's held token: it is no session preservation
+// service's grant.
+func (gcpAirlockGrant) AirlockUse(context.Context, requests.AirlockConnection) error { return nil }
+
 func (gcpAirlockGrant) PolicyVersion() string { return gcpAirlockPolicy }
 
 func (gcpAirlockGrant) AirlockAccessPlaceholder(context.Context, string, string, string) (string, error) {

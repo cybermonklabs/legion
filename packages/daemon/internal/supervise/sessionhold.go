@@ -892,5 +892,5 @@ func (m *Machine) warnRefusal(msg string, args ...any) {
 		return
 	}
 	m.refusalLogged = line
-	m.log.Warn(msg, args...)
+	m.log.Warn("supervise: session hold refused", append([]any{"log_message", msg}, args...)...)
 }

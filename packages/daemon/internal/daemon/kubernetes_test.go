@@ -1043,7 +1043,10 @@ func TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 		var warned []string
 		for _, entry := range loggedMessages(t, logged, "runtime.kubernetes.pod.volumes[") {
 			if entry["level"] == "WARN" {
-				warned = append(warned, fmt.Sprint(entry["msg"]))
+				if entry["msg"] != "daemon: operator configuration warning" {
+					t.Errorf("warning message = %v, want the constant configuration warning", entry["msg"])
+				}
+				warned = append(warned, fmt.Sprint(entry["detail"]))
 			}
 		}
 		want := []string{

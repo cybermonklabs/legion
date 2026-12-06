@@ -1286,6 +1286,15 @@ type Deps struct {
 	// and read as no phase worker, so the start waits in the order of claim.Roles. nil is a daemon
 	// with no workflow, where no role is the phase worker.
 	PhaseRole func(ctx context.Context, issue string) (claim.Role, error)
+	// LaunchHold returns a named hold before every runtime start of the claim, written tries and
+	// pod grants alike: the project's state and, for an issue's claim, its repository's admission.
+	// A hold runs no Specs, Spawn or Resume and charges no failure. PrivacyRead retries the held
+	// try; nil is a daemon with no project-state gate.
+	LaunchHold func(context.Context, Claim) string
+	// TaskHold keeps new work out of a retained pod in the placement its project has left, and,
+	// for an issue's claim, off a repository its project has not admitted. The round's own
+	// push/update request is exempt. PrivacyRead retries pending deliveries.
+	TaskHold func(context.Context, Claim) string
 	// Secrets is the secrets broker's enrollment routes for the runtime's pods. nil
 	// deploys with no broker: no identity is kept, and nothing is enrolled or revoked.
 	Secrets Enroller
@@ -3549,7 +3558,7 @@ func (m *Machine) publish() {
 // A launch the project pause's gate holds waits in no pacing (wake.pause), and one waiting for
 // its issue pod's start has had its turn (wake.park). The caller holds mu.
 func (m *Machine) pacedWake() *wake {
-	if w := m.wake; w != nil && w.pause == 0 && w.park == nil {
+	if w := m.wake; w != nil && w.pause == 0 && w.privacy == "" && w.park == nil {
 		return w
 	}
 	return nil
@@ -4162,7 +4171,7 @@ func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, again
 // names the start's work, so an operator reads the read's failure rather than a lifecycle check's,
 // and tries the launch again at the probe interval, under kind (retryLaunchAtProbe).
 func (m *Machine) startReadFailed(ctx context.Context, kind WakeKind, again func(context.Context) error, line string, start StartWork, err error) error {
-	m.log.Warn(line, "phase", string(start.Phase), "generation", start.Generation, "error", err)
+	m.log.Warn("supervise: the launch's start read failed", "log_message", line, "phase", string(start.Phase), "generation", start.Generation, "error", err)
 	return m.retryLaunchAtProbe(ctx, kind, again, err)
 }
 
@@ -4342,6 +4351,19 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				return nil
 			}
 		}
+		// A pod grant can arrive minutes after the written try's checks. Neither branch, nor
+		// the controller's launch, may bypass this final hold before Specs and the runtime.
+		if m.deps.LaunchHold != nil {
+			if reason := m.deps.LaunchHold(starting, m.claim); reason != "" {
+				m.podStartFailed(hold)
+				m.stopLetGo(starting, "the project's privacy gate to open")
+				waiting := m.heldTryWake(l, "")
+				waiting.privacy = reason
+				m.disarm(TimerWake)
+				m.log.Info("supervise: the privacy gate holds this launch", "state", m.claim.State, "reason", reason)
+				return m.waitOnMachine(starting, waiting)
+			}
+		}
 		loc, way, specRepository, err := m.start(starting, token)
 		// The try settles the wait for a pod's round that this launch may retry: a refusal for
 		// that round names the pod again (startWaitsForPodRound), and any other outcome ends the
@@ -4462,8 +4484,8 @@ func (m *Machine) heldTryWake(l launchTry, token string) *wake {
 // what the launch waits for, and no error is answered, for the reason askPod gives.
 func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 	if stopped := m.stopPrevious(ctx); stopped != nil {
-		m.log.Warn("supervise: the runtime did not confirm the stop of the process this launch let go; the launch waits for "+waitsFor+" all the same",
-			"generation", m.claim.Generation, "error", stopped)
+		m.log.Warn("supervise: the runtime did not confirm the stop of the process this launch let go; the launch waits all the same",
+			"waitsFor", waitsFor, "generation", m.claim.Generation, "error", stopped)
 	}
 }
 
@@ -5058,7 +5080,7 @@ func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLos
 	if answer != nil {
 		kept = m.logFarSideError(ctx, slog.LevelWarn, line, answer, "session", m.claim.Session, "sessionFile", m.claim.SessionFile)
 	} else {
-		m.log.Warn(line, "session", m.claim.Session, "sessionFile", m.claim.SessionFile)
+		m.log.Warn("supervise: starting a fresh session", "log_message", line, "session", m.claim.Session, "sessionFile", m.claim.SessionFile)
 	}
 	why, detail := forgetWords(cause, m.claim.Session, kept)
 	m.forgetSession(why)
@@ -5807,7 +5829,7 @@ func (m *Machine) logFarSideError(ctx context.Context, level slog.Level, msg str
 	text := err.Error()
 	kept := storetext.FarSideError(text)
 	args = slices.Clip(args)
-	m.log.Log(ctx, level, msg, append(args, "error", kept)...)
+	m.log.Log(ctx, level, "supervise: a far-side operation failed", append(args, "log_message", msg, "error", kept)...)
 	storetext.LogWhole(m.log, farSideErrorInFull, text, append([]any{"of", msg}, args...)...)
 	return kept
 }
@@ -7073,6 +7095,8 @@ func claimOf(ev Event) claim.Token {
 	case CompactEnded:
 		return ev.Claim
 	case ResumePause:
+		return ev.Claim
+	case PrivacyRead:
 		return ev.Claim
 	case MessageMarked:
 		return ev.Claim

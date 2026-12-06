@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -145,6 +146,8 @@ type rlsServerConfig struct {
 	answerer Answerer
 	// oidc verifies a workload's service-account token (Deps.OIDC); nil admits none.
 	oidc ServiceTokenVerifier
+	// closingConfirmers binds each stopper to the projected subject that may confirm its joins.
+	closingConfirmers map[string]string
 	// searchHedgeAfter is Deps.SearchHedgeAfter (DISPATCH_SEARCH_HEDGE_AFTER): how long a search of
 	// the present lets its meaning statement run alone before its keyword read starts beside it
 	// (runHedgedMeaningSearch); zero is the deployment that does not hedge.
@@ -239,6 +242,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	input.EnvoyURL, input.EnvoyAccountTokenFile = config.envoyURL, testEnvoyAccountTokenFile(t, config.envoyURL)
 	input.App, input.GitHubAPIBase = config.app, config.githubAPIBase
 	input.Answerer, input.OIDC = config.answerer, config.oidc
+	input.ClosingConfirmers = config.closingConfirmers
 	input.SearchHedgeAfter = config.searchHedgeAfter
 	input.MergeWindowRepos = config.mergeWindowRepos
 	input.ParentStatusRule = ParentStatusRule{on: config.parentStatusRule}
@@ -436,6 +440,45 @@ func makeRLSPrivate(t *testing.T, database *store.Store, broker *events.Broker, 
 	}
 }
 
+// makeRLSPrivateAdmittingMembers prepares an already-populated project's private fixture.
+// Its closing admits the existing members with the ids read from GitHub before the transaction.
+// makeRLSPrivate stays the fixture for projects with no repository members.
+func makeRLSPrivateAdmittingMembers(t *testing.T, database *store.Store, broker *events.Broker, project string) {
+	t.Helper()
+	ctx := t.Context()
+	members, err := access.RepositoryMembers(ctx, database.Pool, project)
+	if err != nil {
+		t.Fatalf("read %s's repository members before closing: %v", project, err)
+	}
+	fake := newSwitchHarnessGitHub(t, t.TempDir())
+	github, err := githubapp.New(fake.app(t), fake.server.URL)
+	if err != nil {
+		t.Fatalf("open the closing fixture's GitHub client: %v", err)
+	}
+	ids := make(map[string]int64, len(members))
+	for _, repository := range members {
+		owner, name, _ := strings.Cut(repository, "/")
+		id, err := github.RepositoryID(ctx, owner, name)
+		if err != nil {
+			t.Fatalf("read %s's identity before closing %s: %v", repository, project, err)
+		}
+		ids[repository] = id
+	}
+	by := model.Actor{Kind: "user", ID: rlsOwner}
+	if err := access.WriteWithBucket(ctx, database.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		if _, _, err := access.SetOwner(ctx, tx, bucket, broker, project, rlsOwner, by); err != nil {
+			return err
+		}
+		if _, _, err := access.StartClosing(ctx, tx, bucket, broker, project, by, ids); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(ctx, tx, bucket, broker, project, model.ProjectPrivate, by)
+		return err
+	}); err != nil {
+		t.Fatalf("admit %s's members and make it private: %v", project, err)
+	}
+}
+
 // newRLSWorld builds the world: the people, the server, the four projects and their content,
 // written while every project is public, then the access lists, then HUSH and VEIL made private,
 // then the projects each session acted in filled as Dispatch fills them at start.
@@ -491,6 +534,75 @@ func newRLSWorld(t *testing.T) *rlsWorld {
 	processAllPending(t, database, world.embedder)
 	world.awaitWork(t)
 	return world
+}
+
+// writerAdmitting prepares a legacy repository fixture without changing the world's read server.
+// Public writes need no join. A private write uses a server on the same request/system stores,
+// as the architecture fixtures do, with GitHub and the real service-token join routes configured.
+// The caller's membership write still has to consume the ready join in its own transaction.
+func (w *rlsWorld) writerAdmitting(t *testing.T, project, repository string) *rlsServer {
+	t.Helper()
+	closed, err := access.ProjectClosed(t.Context(), w.database.Pool, project)
+	if err != nil {
+		t.Fatalf("read %s's state before preparing %s: %v", project, repository, err)
+	}
+	if !closed {
+		return w.rlsServer
+	}
+	fake := newSwitchHarnessGitHub(t, t.TempDir())
+	issuer := newServiceTokenIssuer(t)
+	confirmers := map[string]string{"ci-exchange": "system:serviceaccount:rls-fixture:ci-exchange"}
+	writer := newRLSServer(t, w.database, rlsServerConfig{
+		app: fake.app(t), githubAPIBase: fake.server.URL, oidc: issuer.verifier(t), closingConfirmers: confirmers,
+	})
+	id, err := writer.served.verifiedRepositoryID(t.Context(), repository)
+	if err != nil {
+		t.Fatalf("read %s's identity before its join to %s: %v", repository, project, err)
+	}
+	path := "/api/v2/projects/" + project + "/privacy"
+	requested := writer.as(t, rlsOwner, http.MethodPost, path+"/repository-joins", map[string]string{"repository": repository})
+	if requested.Code == http.StatusConflict {
+		if code, _ := refusalOf(t, requested); code == "REPOSITORY_ALREADY_ADMITTED" {
+			current := decodeBody[projectPrivacy](t, writer.asOK(t, rlsOwner, http.MethodGet, path, nil, http.StatusOK))
+			if current.AdmittedRepositories == nil || !slices.ContainsFunc(*current.AdmittedRepositories, func(entry access.RepositoryIdentity) bool {
+				return entry.Repository == repository && entry.RepositoryID == id
+			}) {
+				t.Fatalf("%s's already-admitted answer has no matching identity for %s (%d): %+v", project, repository, id, current)
+			}
+			return writer
+		}
+	}
+	if requested.Code != http.StatusCreated && requested.Code != http.StatusOK {
+		t.Fatalf("request %s's join to %s: status=%d body=%s", repository, project, requested.Code, requested.Body.String())
+	}
+	join := decodeBody[access.RepositoryJoin](t, requested)
+	if join.Project != project || join.Repository != repository || join.RepositoryID != id || join.RequestedAt == "" ||
+		(join.State != "pending" && join.State != "ready") {
+		t.Fatalf("join of %s to %s has an unexpected identity or state: %+v, want repository id %d", repository, project, join, id)
+	}
+	for _, stopper := range writer.served.repositoryStopperNames() {
+		subject := confirmers[stopper]
+		if subject == "" {
+			t.Fatalf("repository stopper %s has no fixture subject", stopper)
+		}
+		token := issuer.Mint(t, issuer.signing, issuer.Claims(subject, serviceTokenAudience))
+		confirmed := writer.bearer(t, token, http.MethodPut, path+"/repository-joins/confirmations/"+stopper,
+			map[string]any{"repository": join.Repository, "requested_at": join.RequestedAt, "count": 0})
+		if confirmed.Code != http.StatusOK {
+			t.Fatalf("confirm %s's join to %s as %s: status=%d body=%s", repository, project, stopper, confirmed.Code, confirmed.Body.String())
+		}
+		answer := decodeBody[repositoryJoinConfirmationAnswer](t, confirmed)
+		if answer.Project != project || answer.Repository != repository || answer.RequestedAt != join.RequestedAt || answer.Stopper != stopper || answer.Count != 0 {
+			t.Fatalf("confirmation of %s's join to %s as %s answered %+v", repository, project, stopper, answer)
+		}
+	}
+	current := decodeBody[projectPrivacy](t, writer.asOK(t, rlsOwner, http.MethodGet, path, nil, http.StatusOK))
+	if current.RepositoryJoins == nil || !slices.ContainsFunc(*current.RepositoryJoins, func(entry access.RepositoryJoin) bool {
+		return entry.Repository == repository && entry.RepositoryID == id && entry.RequestedAt == join.RequestedAt && entry.State == "ready"
+	}) {
+		t.Fatalf("%s's confirmed join of %s (%d) is not ready: %+v", project, repository, id, current)
+	}
+	return writer
 }
 
 // seedContent writes project's issue and every object on it, as rlsOwner, rlsMember and a session

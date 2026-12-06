@@ -152,12 +152,15 @@ func TestThePodUpdateAnswersTheDaemonsRoundOrItsRefusal(t *testing.T) {
 	}
 	var lines []map[string]any
 	for line := range strings.SplitSeq(logs.String(), "\n") {
-		if !strings.Contains(line, `"msg":"api: the controller asked for the replacement of an issue's pod"`) {
+		if !strings.Contains(line, `"msg":"api: asked for the replacement of an issue's pod"`) {
 			continue
 		}
 		var fields map[string]any
 		if err := json.Unmarshal([]byte(line), &fields); err != nil {
 			t.Fatalf("decode the log line %s: %v", line, err)
+		}
+		if fields["log_message"] != "api: the controller asked for the replacement of an issue's pod" {
+			t.Fatalf("the request's line %s lost the caller's original diagnostic", line)
 		}
 		lines = append(lines, fields)
 	}

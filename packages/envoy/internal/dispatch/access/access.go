@@ -76,7 +76,8 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 func VisibleProjectsSQL() string {
 	return fragment("VisibleProjectsSQL", `
 		with deployment as (
-			select exists (select 1 from public.projects where visibility = 'private') as private
+			select exists (select 1 from public.projects where visibility = 'private') as private,
+				exists (select 1 from public.project_repository_admissions) as admitted
 		), person as (
 			select $1::text as person,
 				case when $1::text is null then null
@@ -88,7 +89,7 @@ func VisibleProjectsSQL() string {
 			select person.person, person.member_kind,
 				coalesce(person.member_kind = 'restricted', false) as restricted,
 				coalesce(cardinality($4::text[]), 0) > 0 as listed,
-				deployment.private
+				deployment.private, deployment.admitted
 			from deployment, person
 		)
 		select
@@ -99,10 +100,11 @@ func VisibleProjectsSQL() string {
 					or coalesce(p.key = any($4::text[]), false))), '[]'::jsonb),
 			viewer.restricted,
 			viewer.private,
+			viewer.admitted,
 			viewer.listed and (not $2::boolean or viewer.private or viewer.restricted)
 		from viewer
 		left join public.projects p on true
-		group by viewer.person, viewer.member_kind, viewer.restricted, viewer.listed, viewer.private`)
+		group by viewer.person, viewer.member_kind, viewer.restricted, viewer.listed, viewer.private, viewer.admitted`)
 }
 
 // The clauses below test one row against the viewer a statement binds as jsonb at viewerParam,
@@ -554,7 +556,7 @@ func Resolve(ctx context.Context, q Querier, actor model.Actor) (model.Viewer, e
 	}
 	var held bool
 	if err := q.QueryRow(ctx, VisibleProjectsSQL(), person, broker, agent, listed).
-		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
+		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &viewer.AnyAdmitted, &held); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what the caller sees: %w", err)
 	}
 	if held {
@@ -611,7 +613,7 @@ func RecordedViewer(ctx context.Context, q Querier, recorded model.Actor) (model
 	}
 	var held bool
 	if err := q.QueryRow(ctx, VisibleProjectsSQL(), person, false, false, []string(nil)).
-		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
+		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &viewer.AnyAdmitted, &held); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what a recorded author sees: %w", err)
 	}
 	viewer.Open = !viewer.Restricted

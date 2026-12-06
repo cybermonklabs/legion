@@ -191,13 +191,26 @@ entries of `BROKER_NATS_SERVICES` whether or not it runs the NATS auth service. 
 every entry an edge listener's, `BROKER_NATS_SERVICES` starts no auth service and needs no NATS
 audience: the auth service starts only with `BROKER_NATS_URLS` and its three seed files, and any
 other kind of entry without them refuses the start. The boot's `NATS auth service state=on` or
-`state=off` line says which, with the number of edge listeners read. The auth service, where it
-runs, answers an edge listener's own connection with the edge listener's NATS grant for the
-projects its entry lists, so there an edge listener's entry needs its NATS audience as every
-other entry does: `BROKER_NATS_K8S_AUDIENCE` for a Kubernetes account and
-`BROKER_NATS_GOOGLE_AUDIENCE` for a Google one. Every entry is read once, at the start: an entry
-of no form refuses the start for its form,
-before any other check reads its kind or its account.
+`state=off` line says which, with the number of edge listeners read.
+The auth service refuses every `edge-listener` connection.
+The broker still uses the entry for `GET /v1/project-repositories`.
+If the auth service is enabled, the configuration still checks the entry's NATS audience.
+Use `BROKER_NATS_K8S_AUDIENCE` for a Kubernetes account or `BROKER_NATS_GOOGLE_AUDIENCE` for a Google account.
+The broker reads every entry once at startup.
+It rejects a malformed entry before it checks the kind or account.
+
+For a Legion daemon, `daemon/-/-` uses the account's exchange entry to limit the projects it can read.
+The entry must name a person who is not a limited member and who can see each listed project.
+Set `BROKER_PROJECT_ACCESS_URL` to the Dispatch URL and `BROKER_PROJECT_ACCESS_TOKEN_FILE` to the broker's projected token file as described in [Dispatch access answers](#dispatch-access-answers).
+With neither setting, the auth service refuses every `daemon/-/-` connection with `held_to_projects`.
+The auth service refreshes those answers outside connection decisions.
+While Dispatch cannot be asked, it uses each answer it holds until that answer is one hour old (`projectaccess.KeptAnswerTTL`), as the token exchange does.
+After that it refuses the connection with `project_access_unknown`, or `member_kind_unknown` for the person's member kind.
+For each listed project `<P>`, the held grant permits `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<P>-dispatch-server` and no other consumer delete.
+The `daemon/-/*` entry keeps the unscoped grant with no consumer delete.
+Both answers restrict replies to the daemon account's inbox prefix.
+Upgrade the daemon before switching it to a service token.
+See [The NATS grant a Legion daemon needs](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs).
 
 Five settings turn the model judge on, which decides one narrow class of the requests that would
 otherwise wait for a person ([Concepts](/legion/broker/concepts/#the-model-judge)): the endpoint
@@ -768,9 +781,9 @@ broker refuses to start, naming the entry or the account, on:
   and reaches the entry's projects;
 - a mapped account that a `BROKER_API_ACCOUNTS` entry names, since that caller's routes relay
   approvals in the name the caller gives;
-- a mapped account that a `BROKER_NATS_SERVICES` entry names, since the person's pod would then be
-  answered as that service: by the NATS auth service with that service's NATS grant, and, for an
-  edge-listener entry, also by `GET /v1/project-repositories`;
+- a mapped account that a `BROKER_NATS_SERVICES` entry names, because the person's pod could otherwise receive that service's NATS grant.
+  For an `edge-listener` entry, the auth service refuses NATS and the broker uses the entry for `GET /v1/project-repositories` instead.
+
 - a mapped account that either side of a `BROKER_SESSION_ACCOUNT_PAIRS` pair names, since a pair
   lets each account take the session names the other holds.
 
@@ -1594,6 +1607,93 @@ connects as given and mints nothing. The broker substitutes no password into the
 to start while the removed `BROKER_DATABASE_PASSWORD` is set or the URL names its
 `${BROKER_DATABASE_PASSWORD}` placeholder.
 
+## Session preservation services
+
+Set `BROKER_SESSION_PRESERVE_SERVICES` to restrict each project's session-preservation service:
+
+```sh
+BROKER_SESSION_PRESERVE_SERVICES='legion-{key}-session-preserve'
+```
+
+The setting takes whitespace-separated service-name patterns. Each holds `{key}` exactly once
+for a Dispatch project key in lower case; `legion-acme-session-preserve` is the service for
+`ACME`. Patterns use the broker's service-name grammar, not Kubernetes namespace grammar:
+1–64 lower-case letters, digits and hyphens after substitution. A missing or repeated
+placeholder, an invalid character or a pattern too long for a project key refuses startup.
+A captured key must be one lower-case letter followed by 1–9 lower-case letters or digits.
+The broker sends the key to Dispatch in upper case.
+
+Bind both the public-namespace preservation Job and its project's private-namespace return Job
+to the same service in `BROKER_SERVICES` and `BROKER_SERVICE_LOGINS`. These example entries
+bind two distinct projected identities to ACME's service:
+
+```sh
+BROKER_SERVICES='legion-acme-session-preserve=system:serviceaccount:agent-sessions:session-preserve legion-acme-session-preserve=system:serviceaccount:legion-acme-sessions:session-preserve'
+BROKER_SERVICE_LOGINS='legion-acme-session-preserve=system:serviceaccount:agent-sessions:session-preserve legion-acme-session-preserve=system:serviceaccount:legion-acme-sessions:session-preserve'
+```
+
+Append those entries to the deployment's other services, rather than replacing their entries.
+The broker uses trusted enrollment data: its resolved service, recorded launcher service and
+the service currently bound to the pod's verified account. A match from any applies the limit.
+Every match must resolve to the same valid project key. Conflicting identities or overlapping
+patterns that give different keys release nothing; repeated matches of the same key are allowed.
+Unset or blank, the setting changes no service and adds no authorization read.
+
+Serve the Job through an **untagged, service-only GitHub profile** from a `github-app` source.
+List its service as a requester and grant it at agent tier. Neither the source nor the profile
+may carry `dispatch-project`: preservation adds no enrollment project claim and does not weaken
+that existing project rule. Request exactly one repository explicitly, for example
+`--target acme/widgets`. The profile's normal account and permission limits still apply.
+The broker refuses an absent target, an owner target even when its profile narrows to one
+repository, multiple repositories, a non-GitHub name, the App's own JWT, a `github-installations`
+source, and a repository the project's admitted answer does not list. A legacy `github_app`
+field is checked in the effective installation-token form actually minted, including its
+read-only permission cut.
+
+The broker reads `GET /api/v1/access/projects/<KEY>/admitted-repositories` at
+`BROKER_PROJECT_ACCESS_URL` with its own projected account token from
+`BROKER_PROJECT_ACCESS_TOKEN_FILE`. Dispatch must serve that route and list the broker's
+verified subject in `DISPATCH_ACCESS_ACCOUNTS`. Neither Job needs that token or any Dispatch
+read permission. R7's `/repositories` answer is discovery, can include an open join and never
+authorizes preservation. R13 must return a complete two-key object with the requested project
+and a non-null, sorted, unique repository list; case differences in GitHub owner/repository names
+do not change membership.
+
+Every value release checks the whole effective grant before any source read or mint, including
+names an airlock-only release does not return. Every new broker-owned upstream request using a
+preservation credential also needs a fresh successful R13 answer, including requests reusing a
+cached token and requests selected through a sibling grant's placeholder. The selected grant's
+fixed target is checked, not the CONNECT password's target. A still-valid token is reused after
+authorization; neither its lifetime nor an unchanged policy version grants permission to make
+the next call. There is no stale-answer fallback or authorization TTL. Periodic carried-call
+checks do not add preservation authorization or a new mid-stream abort policy.
+
+A carried call's value-cache miss can still reach the release preflight. A preservation refusal
+there authorizes no new value, but leaves that already-authorized operation open, with no retry,
+replacement request or additional mint. Grant expiry/revocation, changed policy, bound-name and
+slot cuts retain their existing behavior. On this path alone the broker writes
+`airlock proxy: a carried value-cache miss reached preservation preflight` with the original
+`answer_id`, selected grant/name/slot, `cache=miss`, `release_preflight=preservation`, the
+`preservation_result`, `policy_version` and `continued=true`. The observation contains no
+credential, and a cache hit writes no such line.
+
+| Refusal | Release API | Airlock proxy | Retry |
+| --- | --- | --- | --- |
+| Requested form, identity or repository is outside the preservation limit | `403 SESSION_PRESERVE_SCOPE` | `403 GRANT_REFUSED` | Correct the requested form or wait for admission; the same live grant can then succeed. |
+| R13 reader is absent, its request fails or its answer is malformed, incomplete or refused | `503 PROJECT_ACCESS_UNAVAILABLE` | `503 GRANT_UNREADABLE` | Retain the session disk and retry once the read works. No kept answer is used. |
+
+Neither refusal releases a credential or placeholder, forwards the request, or ends the grant.
+A configured preservation service with no reader fails closed at use; it does not prevent the
+broker from starting or change unrelated services' grants or token-cache behavior.
+These refusals are documented in the generated
+[HTTP API](/legion/broker/reference/api/) and [error reference](/legion/broker/reference/errors/).
+
+GitHub installation tokens write every ref their permissions allow in the one named repository;
+the broker cannot limit them to a ref prefix. The preservation Job's pinned image, command and
+admission restrictions must enforce `refs/heads/sessions/` and prohibit exec or attach.
+Configuring those Jobs and their deployment entries belongs to INFRA-6433; this broker setting
+does not supply that admission fence or grant a project-scoped broker token.
+
 ## What it depends on
 
 | Dependency | What the broker needs from it |
@@ -1612,9 +1712,31 @@ to start while the removed `BROKER_DATABASE_PASSWORD` is set or the URL names it
 | Kubernetes (optional) | To enroll pods, and to let a service log in with its token (`BROKER_SERVICE_LOGINS`), `BROKER_K8S_OIDC_ISSUER` names the cluster's service-account token issuer, and `BROKER_K8S_OIDC_AUDIENCE` lists the audiences the pods' and the services' projected tokens carry ([Moving callers to another pod-token audience](#moving-callers-to-another-pod-token-audience)). The broker fetches the issuer's discovery document at startup and refuses to start if it cannot. Once it serves, a key set of the issuer that cannot be read refuses no token: each route that checks a token against it answers `503` with `Retry-After: 5`, the 5 seconds before the broker reads a key set that failed again, and the code `ISSUER_UNAVAILABLE` (beside OAuth's `temporarily_unavailable` on the token exchange, and as `issuer_unavailable` on the NATS writer hold's routes), and logs `broker: <operation> failed` ([Health and logs](#health-and-logs)). The broker's clients wait that out and ask again. Every route but the token exchange still refuses a token of another issuer or audience, or an expired one, since it reads those from the token itself; the token exchange checks a token's signature first, so it answers such a token `503` too. |
 | Google Cloud (optional) | To let machines trade their Google identity tokens, `BROKER_GOOGLE_OIDC_AUDIENCE` names the audience of those tokens, and `BROKER_VM_SERVICES`, `BROKER_VM_PROJECTS`, `BROKER_VM_INSTANCES`, `BROKER_VM_EXCHANGE_ACCOUNTS` and `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` describe each fleet. The broker fetches Google's discovery document at startup and refuses to start if it cannot. A key set of Google's that cannot be read once the broker serves is answered as the row above says. |
 | Envoy (optional) | With `BROKER_ENVOY_URL`, the broker tells a waiting agent session, best effort, when its pending request expires. It calls the listener with its own projected ServiceAccount token, which `BROKER_ENVOY_ACCOUNT_TOKEN_FILE` names and which it reads for each notice, so the listener must admit that account. The shared bearer `BROKER_ENVOY_TOKEN` is removed, and a broker started with it refuses to start. |
-| The Envoy hub's NATS auth service (optional) | With `BROKER_NATS_URLS`, the broker answers the authorization of each connection the Envoy hub sends it: a session presenting its broker access token and a proof of its key gets its own delivery channel, and a service presenting a platform token for `BROKER_NATS_K8S_AUDIENCE` or `BROKER_NATS_GOOGLE_AUDIENCE`, from an account `BROKER_NATS_SERVICES` lists, gets its kind's grant; an `edge-listener` entry's connection gets the edge listener's grant for the projects its entry lists. It connects to the hub as the user `BROKER_NATS_SEED_FILE` holds, signs with the account seed in `BROKER_NATS_ISSUER_SEED_FILE` and opens each request with the curve seed in `BROKER_NATS_XKEY_SEED_FILE`; each file is refused at startup unless it holds a seed of its kind. It places every client it admits, the operator and the hold's probe included, in the hub account `BROKER_NATS_ACCOUNT` names, `$G`, the global account, when unset; a hub that keeps JetStream in an account of its own names the account its clients sit in, never the account JetStream sits in (`JETSTREAM`, which refuses the start), and must declare that account before the broker names it, since the hub refuses every client placed in an account it does not have. A value that is neither `$G` nor one subject token of at most 64 letters, digits, `_` and `-`, or one that holds an nkey seed in any spelling (in either case, behind a prefix, or split by `-` or `_`), refuses the start, naming the setting and never the value. Every replica answers in one queue group, so a stopped replica delays no connection. With none of these set the broker runs no auth service. `BROKER_NATS_SERVICES` may list one `operator` entry, the deployment's one operator identity, whose grant follows the NATS writer hold's phase, and one `probe` entry, the hold's probe. The hold's row lives in this broker's Postgres, signed by the operator's Ed25519 key, whose public halves are `BROKER_NATS_HOLD_SIGNING_KEYS`, and only the operator writes it, through `/v1/nats-hold`. With `BROKER_NATS_HOLD_READ=true` (default `false`) the auth service reads the row at each decision on a pool of its own (`BROKER_NATS_HOLD_POOL_SIZE`, default 2) and, while no row that verifies can be read, refuses every client but the operator; the broker then needs the `operator` entry and the signing keys to start, and starts with no row, so the operator writes the first row (`POST /v1/nats-hold/restore`) before the setting is turned on. |
+| The Envoy hub's NATS auth service (optional) | `BROKER_NATS_URLS` enables the auth service for hub connections, with one grant per admitted connection. |
 | The model judge (optional) | Outbound HTTPS access to the model endpoint `BROKER_JUDGE_MODEL_URL` names, which the broker reaches with its machine's own Google identity token for `BROKER_JUDGE_MODEL_AUDIENCE`, and to the Dispatch `BROKER_JUDGE_DISPATCH_URL` names, which it reads with the projected ServiceAccount token in the file `BROKER_JUDGE_DISPATCH_TOKEN_FILE` names, read at call time and never at boot, so a rotation needs no restart. It reads one issue, that issue's spec document and the ask the reason cites there for the judge, and one issue's assignee for a Legion worker pod's request for a shared secret, through Dispatch's `/api/v1` routes, and writes nothing; each read names the broker in its `User-Agent` as `envoy-broker-judge/<commit>`, the commit its image was built from, so Dispatch's access log tells the judge's reads apart. With those settings unset the broker makes neither call and runs no judge ([Concepts](/legion/broker/concepts/#the-model-judge)). With `BROKER_JUDGE_MODEL_ACCOUNT` set, the token it presents to the model is that service account's, which it mints at IAM Service Account Credentials' `generateIdToken`, so it also needs outbound HTTPS to `iamcredentials.googleapis.com` on 443, and a read of the metadata server's token path (`/computeMetadata/v1/instance/service-accounts/default/token`, plain HTTP on the node's own link) for the access token the mint spends; the broker's principal holds `roles/iam.serviceAccountOpenIdTokenCreator` on the account; and the account's project has the IAM Service Account Credentials API turned on. A mint that fails hands the request to its person, and the broker never falls back to the metadata server's identity token. |
 | Dispatch's project access (optional) | See [Dispatch access answers](#dispatch-access-answers) for the URL, the account token and their rollout requirements. |
+
+A session with a valid broker token and proof gets only its delivery channel.
+A service presents a platform token for `BROKER_NATS_K8S_AUDIENCE` or `BROKER_NATS_GOOGLE_AUDIENCE` and receives its kind's grant if admitted.
+The auth service refuses `edge-listener` connections.
+Admitted clients use `BROKER_NATS_ACCOUNT` (`$G` by default).
+The hold's phase controls the operator grant.
+
+The NATS auth service connects with `BROKER_NATS_SEED_FILE`, signs with `BROKER_NATS_ISSUER_SEED_FILE` and opens requests with `BROKER_NATS_XKEY_SEED_FILE`.
+Each file must hold the correct kind of seed.
+If the hub uses a separate JetStream account, set `BROKER_NATS_ACCOUNT` to the client account, not the `JETSTREAM` account.
+Declare the client account on the hub first.
+The account must be `$G` or one token of at most 64 letters, digits, underscores or hyphens.
+The broker rejects a seed in place of the account name.
+All replicas answer in one queue group.
+
+`BROKER_NATS_SERVICES` can list one `operator` and one `probe`.
+Only the operator can write the NATS hold row in Postgres through `/v1/nats-hold`.
+`BROKER_NATS_HOLD_SIGNING_KEYS` contains the operator's Ed25519 public keys.
+With `BROKER_NATS_HOLD_READ=true`, the auth service reads the row on every decision.
+`BROKER_NATS_HOLD_POOL_SIZE` sets the read pool size, which defaults to 2.
+With no verifiable row, that mode refuses every client except the operator.
+Write the first row through `POST /v1/nats-hold/restore` before enabling the mode.
 
 ### Dispatch access answers
 

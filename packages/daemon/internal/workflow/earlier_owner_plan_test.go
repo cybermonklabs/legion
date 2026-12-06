@@ -76,7 +76,7 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 			t.Fatalf("LEGION-209 after its first step stands in %s, want planning, the first of the default steps", got)
 		}
 		passedOver(t, pool, logged.String(),
-			fmt.Sprintf(`msg="%s" issue=LEGION-209 generation=0 version=1 document=%s giver=%s runs="default steps"`, notTaken, planArtifact, earlier),
+			fmt.Sprintf(`msg="workflow: transaction committed" log_message="%s" issue=LEGION-209 generation=0 version=1 document=%s giver=%s runs="default steps"`, notTaken, planArtifact, earlier),
 			"The first step of LEGION-209 took no plan of an earlier owner: version 1 of document "+planArtifact+", given by "+string(earlier)+
 				". It runs the default steps. To run a plan it did not take, give it again with register_plan as your own.")
 		if got := planRowsOf(t, pool, "LEGION-209"); got != [3]int{1, 1, 5} {
@@ -98,7 +98,7 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 			t.Fatalf("LEGION-209 after its first step stands in %s, want planning, the first of the default steps", got)
 		}
 		passedOver(t, pool, logged.String(),
-			fmt.Sprintf(`msg="%s" issue=LEGION-209 generation=1 version=1 document=%s giver=%s runs="default steps"`, notTaken, planArtifact, earlier),
+			fmt.Sprintf(`msg="workflow: transaction committed" log_message="%s" issue=LEGION-209 generation=1 version=1 document=%s giver=%s runs="default steps"`, notTaken, planArtifact, earlier),
 			"The first step of LEGION-209 took no plan of an earlier owner: version 1 of document "+planArtifact+", given by "+string(earlier)+
 				". It runs the default steps. To run a plan it did not take, give it again with register_plan as your own.")
 		if got := planRowsOf(t, pool, "LEGION-209"); got != [3]int{1, 1, 5} {
@@ -119,7 +119,7 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 		assertWalksAt(t, pool, engine, "LEGION-209", phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 		runs := "version 2 of document " + planArtifact + ", given by " + string(owner)
 		passedOver(t, pool, logged.String(),
-			fmt.Sprintf(`msg="%s" issue=LEGION-209 generation=0 version=1 document=%s giver=%s runs="%s"`, notTaken, planArtifact, earlier, runs),
+			fmt.Sprintf(`msg="workflow: transaction committed" log_message="%s" issue=LEGION-209 generation=0 version=1 document=%s giver=%s runs="%s"`, notTaken, planArtifact, earlier, runs),
 			"The first step of LEGION-209 took no plan of an earlier owner: version 1 of document "+planArtifact+", given by "+string(earlier)+
 				". It runs "+runs+". To run a plan it did not take, give it again with register_plan as your own.")
 		if got := planRowsOf(t, pool, "LEGION-209"); got != [3]int{1, 1, 2} {
@@ -204,7 +204,7 @@ func TestAnEarlierOwnersPlanCarriedToSeveralGenerationsIsNamedOnce(t *testing.T)
 		t.Fatalf("the plan-not-taken notices = %+v, want %+v, the version named once", got, want)
 	}
 	for _, generation := range []int{1, 2, 3} {
-		if line := fmt.Sprintf(`msg="%s" issue=LEGION-209 generation=%d version=1`, notTaken, generation); !strings.Contains(logged.String(), line) {
+		if line := fmt.Sprintf(`msg="workflow: transaction committed" log_message="%s" issue=LEGION-209 generation=%d version=1`, notTaken, generation); !strings.Contains(logged.String(), line) {
 			t.Fatalf("the log =\n%s\nwant the line of the copy at generation %d: %s", logged.String(), generation, line)
 		}
 	}
