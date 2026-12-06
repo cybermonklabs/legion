@@ -881,8 +881,10 @@ func unreadableKeys(decision ConflictDecision) []string {
 // clock, so a rule that moves the work reads the same head against another base.
 //
 // It then acts on the issue's work where the answer differs from the work the issue stands to
-// run (conflictWork), and answers whether that work moved, which asks for a pass.
-func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead) bool {
+// run (conflictWork), and answers whether that work moved, which asks for a pass. ending says
+// the read is the one at the end of the piece under way, which the piece decides as it ends
+// (run.decideEndReads).
+func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead, ending bool) bool {
 	name := cmp.Or(read.Repo, iss.in.Repo)
 	repo := r.w.Repositories[name]
 	pull := r.pullOf(name, read.PullRequest)
@@ -917,7 +919,7 @@ func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead) bool {
 		r.drawnConflict(iss, &decision, pull)
 	}
 	r.conflicts.add(decision)
-	return r.conflictWork(iss, decision.Conflict)
+	return r.conflictWork(iss, decision.Conflict, ending)
 }
 
 // drawnConflict answers the decision from the run's conflict model, read over the stretch of
@@ -929,14 +931,15 @@ func (r *run) drawnConflict(iss *issueRun, decision *ConflictDecision, pull *win
 }
 
 // conflictWork is what a conflict decision does to the issue's work (R2): where the run
-// answers clean and the work the issue stands to run holds a conflict loop, that loop — its
-// send-back and the rework it caused — is dropped; where the run answers a conflict and the
-// work holds none, a loop drawn from the fitted conflict loops is added, shaped by the rule's
-// conflict path. An answer the work already agrees with moves nothing. It answers whether the
-// work moved.
-func (r *run) conflictWork(iss *issueRun, conflict bool) bool {
+// answers clean and the work the read is of ends in a conflict loop the record shows, that
+// loop — its send-back and the rework it caused — is dropped; where the run answers a conflict
+// and the work holds no answer to it, a loop drawn from the fitted conflict loops is added,
+// shaped by the rule's conflict path. An answer the work already agrees with moves nothing.
+// ending says the read is the one at the end of the piece under way. It answers whether the work
+// moved.
+func (r *run) conflictWork(iss *issueRun, conflict, ending bool) bool {
 	if conflict {
-		return r.addConflictLoop(iss)
+		return r.addConflictLoop(iss, ending)
 	}
 	return r.dropConflictLoop(iss)
 }

@@ -62,10 +62,12 @@ type piece struct {
 	// keeps its turns wherever a rule moves it (run.readTurn).
 	turns []TurnSpan
 	// back is the cause of the backward phase move the record shows at the end of the piece,
-	// and backFrom the phase that move left, "" for a piece no send-back follows: one round of
-	// a send-back loop, which runs until the issue comes back into that phase (run.openRound).
+	// backFrom the phase that move left and backTo the phase it took the work back to, "" for a
+	// piece no send-back follows: one round of a send-back loop, which runs until the issue comes
+	// back into the phase it left (run.openRound).
 	back     string
 	backFrom phase.Phase
+	backTo   phase.Phase
 	// approved says the piece is a review the record shows ending in the reviewer's approval
 	// of the head, the move the daemon binds the issue's slot at (workflow's oweSlot), and
 	// merged that it is a stretch in merging the record shows ending in the merge, the move out
@@ -73,7 +75,24 @@ type piece struct {
 	// or a model moves carries both with the piece that ends in that move (run.bindAt).
 	approved bool
 	merged   bool
+	// quiet says the piece places no fact of the record at its end: a piece of a conflict loop
+	// added after work that had already ended, whose end placed the facts of the stretch after
+	// it then (run.placeConflictLoop). readAtEnd says the record shows a read of a merge state at
+	// the piece's end (mark.ends), which the piece decides as it ends (run.decideEndReads).
+	quiet     bool
+	readAtEnd bool
 }
+
+// sentToWork says the send-back at the end of the piece took the work back to implementing or
+// before it: to where the work a conflicting head needs, the implementer's merge of its base, is
+// already the work the issue runs.
+func (p piece) sentToWork() bool {
+	return p.back != "" && p.backTo != "" && !raw.StretchPhase(raw.Phase(p.backTo))
+}
+
+// spans says whether the piece holds a stretch of the record of its own: a recorded segment does,
+// and a piece of a conflict loop or of a round the models drew, of no recorded moment, does not.
+func (p piece) spans() bool { return p.recStart.Before(p.recEnd) }
 
 // mark is one fact of an issue's work that the run places where the work puts it: a child filed
 // by the issue, a pull request of it entering a merge queue, a read of a pull request's merge
@@ -88,6 +107,12 @@ type mark struct {
 	// pull says the fact is the opening of a pull request of the issue, which ends a binding
 	// written before it (run.readOpenings).
 	pull bool
+	// ends says the fact is a read at the recorded end of a piece of the stage's work, inside the
+	// window: the read the move that ended that piece answered, as the daemon reads a head and
+	// moves its issue in one instant and the window's reader builds a read at the move that ended
+	// a stretch (raw's buildStretchReads). It is that piece's, which decides it as it ends
+	// (run.decideEndReads), and no other piece places it.
+	ends bool
 }
 
 // disposition says what ends a stage, independently of the amount of work observed in it.
@@ -138,9 +163,12 @@ type issueRun struct {
 	// recArrival is the arrival the record shows, which a filing moves with its parent's work.
 	recArrival time.Time
 	// filed says the issue's arrival waits on a filing of its parent's own work
-	// (run.readFilings): such a child comes into being when the run places that filing, and
-	// holds its parent from then on (run.childOpen).
-	filed bool
+	// (run.readFilings), and filedAt is the moment the run placed that filing, the zero time
+	// until it does: such a child comes into being at its filing and holds its parent from then
+	// on (run.childOpen), while it reaches the line at the arrival the filing gave it, which can
+	// come later (run.fileChild).
+	filed   bool
+	filedAt time.Time
 	// stages is the issue's recorded work and stage the one it stands in; stage past the last
 	// is an issue with no work left.
 	stages []*stage
@@ -484,7 +512,7 @@ func readSendBacks(in *window.Issue, stages []*stage) {
 			}
 		}
 		if sent != nil {
-			sent.back, sent.backFrom = move.Cause, from
+			sent.back, sent.backFrom, sent.backTo = move.Cause, from, to
 		}
 	}
 }
@@ -649,7 +677,7 @@ func workClock(iss *issueRun) (from, was, until time.Time) {
 	stage := iss.current()
 	if stage == nil {
 		// Every stage has run: the work stands at the end of its last piece and runs on from
-		// there, as the facts the run places after that end do (run.endPiece).
+		// there, as the facts the run places after that end do (run.finishPiece).
 		return iss.lastRun().recEnd, iss.ended, time.Time{}
 	}
 	switch {
@@ -707,15 +735,29 @@ func (iss *issueRun) arrived() time.Time {
 	return time.Time{}
 }
 
+// firstArrival is the moment the run first brought the issue to the line: the arrival it placed
+// for the stage of the issue's first arrival, which a child's filing moves with its parent's work
+// and which is the zero time for a child whose filing the run never reached, and the arrival the
+// record shows where the run runs no work of that first arrival. A reopen is no first arrival.
+func (iss *issueRun) firstArrival() time.Time {
+	if len(iss.stages) > 0 && iss.stages[0].entry == firstEntry(iss.in) {
+		return iss.stages[0].arrive
+	}
+	return iss.recArrival
+}
+
 // exists says whether the run has brought the issue into being by at: an issue whose work the
-// run runs is there from the arrival the run placed for it, so a child filed by work that moved
-// comes into being with that work; an issue the run runs no work of is there as the record's
-// own links give it.
+// run runs is there from the arrival the run placed for it, and a child its parent's work filed
+// from the filing the run placed, so a child filed by work that moved comes into being with that
+// work; an issue the run runs no work of is there as the record's own links give it.
 func (iss *issueRun) exists(at time.Time) bool {
 	if len(iss.stages) == 0 {
 		return true
 	}
 	first := iss.stages[0].arrive
+	if iss.filed {
+		first = iss.filedAt
+	}
 	return !first.IsZero() && !at.Before(first)
 }
 

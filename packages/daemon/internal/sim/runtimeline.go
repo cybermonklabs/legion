@@ -137,7 +137,7 @@ func drawnWork(donor *issueRun, arrive time.Time) []*stage {
 		terminal: from.terminal, exit: from.exit, worked: from.worked,
 	}
 	for at := range drawn.pieces {
-		drawn.pieces[at].back, drawn.pieces[at].backFrom = "", ""
+		drawn.pieces[at].back, drawn.pieces[at].backFrom, drawn.pieces[at].backTo = "", "", ""
 	}
 	return []*stage{drawn}
 }
@@ -540,20 +540,6 @@ func (r *run) openRound(iss *issueRun, ended piece) {
 	iss.course.Loops = append(iss.course.Loops, Round{Cause: ended.back, Start: r.now})
 }
 
-// dropRound takes back the round of the phase in the run opened in this instant, which a
-// decision that answered the read at the end of that work clean has dropped
-// (dropConflictLoop): the piece's end opens the round of the send-back the record shows before
-// the read of its last moment is decided, and the run runs no round of a loop it dropped. A
-// round opened earlier stands, since the work of it has run.
-func (r *run) dropRound(iss *issueRun, in phase.Phase) {
-	at, standing := iss.open[in]
-	if !standing || at != len(iss.course.Loops)-1 || !iss.course.Loops[at].Start.Equal(r.now) {
-		return
-	}
-	iss.course.Loops = iss.course.Loops[:at]
-	delete(iss.open, in)
-}
-
 // closeRounds ends each round of a send-back loop the issue's work has come back from: the
 // round of the phase the piece it starts is of.
 func (r *run) closeRounds(iss *issueRun, starting phase.Phase) {
@@ -584,7 +570,9 @@ func (r *run) doneOf(iss *issueRun) time.Time {
 }
 
 // timeline is the run's own work as the measures read it (Timeline): each issue's course, each
-// repository's merge queue, and the line's order under the run's own priority rule.
+// repository's merge queue, and the line's order under the run's own priority rule. An issue
+// reached the line where the run first brought it there (issueRun.firstArrival), and the wait of
+// urgent work reads its priority from then to its first slot.
 func (r *run) timeline() Timeline {
 	tl := Timeline{
 		Source: "run",
@@ -596,7 +584,7 @@ func (r *run) timeline() Timeline {
 	for _, key := range r.keys {
 		iss := r.issues[key]
 		course := &iss.course
-		course.Todo = arrivalOf(iss.in)
+		course.Todo = iss.firstArrival()
 		course.Done, course.InLine = r.doneOf(iss), stoodInLine(r.w, iss.in)
 		for _, slot := range iss.slots {
 			course.Slots = append(course.Slots, slot.Taken)

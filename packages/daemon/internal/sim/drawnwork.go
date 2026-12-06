@@ -121,7 +121,7 @@ func (r *run) drawStage(stage *stage, own bool, segment, sendBack *rand.Rand) {
 		}
 		cause, to := r.lengths.SendBack(each.phase, sendBack)
 		r.drew[DrawnSendBack]++
-		each.back, each.backFrom = "", ""
+		each.back, each.backFrom, each.backTo = "", "", ""
 		if cause == "" || rounds == drawnRounds {
 			pieces = append(pieces, each)
 			return
@@ -130,7 +130,7 @@ func (r *run) drawStage(stage *stage, own bool, segment, sendBack *rand.Rand) {
 		// The piece sent back ends in no approval and no merge: those come at the end of the
 		// piece the issue comes back in.
 		approved, merged := each.approved, each.merged
-		each.back, each.backFrom, each.approved, each.merged = cause, each.phase, false, false
+		each.back, each.backFrom, each.backTo, each.approved, each.merged = cause, each.phase, to, false, false
 		pieces = append(pieces, each)
 		walk := reworkOf(path, to, each.phase)
 		if walk == nil && to != "" {
