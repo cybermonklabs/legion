@@ -51,7 +51,7 @@ const (
 	// stamped build is a new identity at each release on its own (Evaluator.Build); an unstamped
 	// one, a test's or a build from a changed checkout, has only this and conflicts.MethodVersion
 	// to tell it apart.
-	verdictRules = 2
+	verdictRules = 3
 )
 
 // connectionBuild is this binary's build, read once: the commit the image build stamps.
@@ -392,7 +392,7 @@ func (e *Evaluator) published(ctx context.Context, lease *pgxpool.Conn, repo str
 	}
 	var heads []string
 	for _, p := range s.PullRequests {
-		if slices.Contains(p.Unread, UnreadQueue) {
+		if queuePlaceUnread(p) {
 			heads = append(heads, p.Head)
 		}
 	}

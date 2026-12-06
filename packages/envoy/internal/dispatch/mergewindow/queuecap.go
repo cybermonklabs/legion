@@ -108,23 +108,23 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 }
 
 // onItsWayIn is whether subject i may be in the merge queue though no read says so: a move of it
-// waits for a read of its queue place (UnreadQueue), and the recorded queue does not name it, as
+// waits for a read of its queue place (queuePlaceUnread), and the recorded queue does not name it, as
 // after an enqueue the queue has not been read since. The cap keeps its verdict, since a failure
 // would stand on a pull request GitHub may already hold in its queue. One the record names is
 // keptAsRecorded.
 func (w *window) onItsWayIn(i int) bool {
-	return !w.queued(i) && slices.Contains(w.prs[i].Unread, UnreadQueue) && !w.recorded(w.prs[i].Number)
+	return !w.queued(i) && queuePlaceUnread(w.prs[i]) && !w.recorded(w.prs[i].Number)
 }
 
 // keptAsRecorded is whether, under a queue cap, subject i is a pull request the recorded queue
-// names whose queue move waits for a read (UnreadQueue): a dequeue or an ejection, a late delivery
+// names whose queue move waits for a read (queuePlaceUnread): a dequeue or an ejection, a late delivery
 // of an enqueue the read already found, or a re-enqueue after a push; a run is published at its
 // head (Snapshot.Published); and the queue record and GitHub's facts are read. Its head keeps that
 // run (kept) where the head's own verdict is one the cap alone decides.
 func (w *window) keptAsRecorded(i int) bool {
 	p := w.prs[i]
 	return w.s.QueueCap > 0 && w.s.QueueUnread == "" && w.s.Unread == "" && !w.queued(i) &&
-		slices.Contains(p.Unread, UnreadQueue) && w.recorded(p.Number) && slices.Contains(w.s.Published, p.Head)
+		queuePlaceUnread(p) && w.recorded(p.Number) && slices.Contains(w.s.Published, p.Head)
 }
 
 // kept is whether head h keeps the run published there until the queue read answers: a subject
@@ -191,8 +191,10 @@ func headKind(h headJudgement) VerdictKind {
 func (w *window) admit(heads []headJudgement) []Admission {
 	var admissions []Admission
 	var candidates []capCandidate
-	// freed is the places settled for the layers above them: freed, charged a place or kept as
-	// recorded.
+	// freed is the places settled for the layers above them: each pull request the cap frees, each
+	// kept as recorded, each charged a place at a head kept as published or at the head of one
+	// queued or on its way in, and each on its way in whose own verdict is Free. One on its way in
+	// whose own verdict is not Free is charged a place and is not settled.
 	freed := map[int]bool{}
 	taken := 0
 	for k, h := range heads {

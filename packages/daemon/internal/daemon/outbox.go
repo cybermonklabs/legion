@@ -388,14 +388,13 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 // claim the daemon supervises (heldTopic) is made only while that claim holds the session it
 // records (supervise.Machine.HoldsItsSession, plan E's t-e-54): a claim the boot could not suspend
 // keeps its process, and that process keeps the Envoy role its session claimed, so a notice, a
-// role message, a hook's prompt, an update ask, a merge-queue removal, a merge forward's message
-// or a controller notice would reach a process working under another claim's session, or one no
-// claim holds (review rounds 13 to 16 of #4220). Such a publish is not made and answers
+// role message, a kept role message, an update ask, a merge-queue removal, a merge forward's
+// message or a controller notice would reach a process working under another claim's session, or
+// one no claim holds (review rounds 13 to 16 of #4220). Such a publish is not made and answers
 // notify.ErrNoHolder, which every executor already answers its own way: a notice is held for its
-// architect; a merge-queue removal, a merge forward's message, a controller notice, a hook's
-// prompt or a phase-ended message inside its hour (publishKeptToRole) and a role message a
-// project's pause still owes its role (heldMessageOwed) wait; and any other role message and an
-// update ask finish undelivered.
+// architect; a merge-queue removal, a merge forward's message, a controller notice, a kept role
+// message inside its hour (publishKeptToRole) and a role message a project's pause still owes its
+// role (heldMessageOwed) wait; and any other role message and an update ask finish undelivered.
 // So an operator's settle of the name lets a waiting row's next attempt through, while a row that
 // finished undelivered is not sent again (review round 13 of #4220, note 36). A store that does
 // not answer publishes nothing and fails the attempt, which the row's backoff retries.
@@ -424,8 +423,8 @@ func (r *outbox) publishTo(ctx context.Context, topic, message string, payload a
 	return r.notices.Publish(ctx, topic, message, payload, dedupeKey)
 }
 
-// publishKept is publish with keep (notify.Publisher.PublishKept), the publish phaseEnded and
-// hookPrompt share through publishKeptToRole, held as publish is: a topic heldBack refuses is not
+// publishKept is publish with keep (notify.Publisher.PublishKept), the publish every kept role
+// message makes through publishKeptToRole, held as publish is: a topic heldBack refuses is not
 // published, kept or not, and answers the gate's notify.ErrNoHolder.
 func (r *outbox) publishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (bool, error) {
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
@@ -1250,6 +1249,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.phaseEnded(ctx, row, value)
 	case record.HookPrompt:
 		return r.hookPrompt(ctx, row, value)
+	case record.CapPrompt:
+		return r.capPrompt(ctx, row, value)
 	case record.UpdateAsk:
 		return r.updateAsk(ctx, row, value)
 	case record.MergeQueueRead:
@@ -2498,7 +2499,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
 			return nil
 		}
-		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
+		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
 	}
@@ -2741,8 +2742,8 @@ func (r *outbox) heldMessageOwed(ctx context.Context, row record.OutboxRow, view
 // wait, the Claude Code bridge puts it in that session's inbox, and the role's turn, jobs and
 // process run on.
 //
-// The row publishes with keep and names no source session, through the flow it shares with a hook
-// prompt (publishKeptToRole, which says what each answer does to the row). A listener before
+// The row publishes with keep and names no source session, through the flow every kept role
+// message takes (publishKeptToRole, which says what each answer does to the row). A listener before
 // cybermonklabs/legion#5412 answers a topic with no live holder kept: it holds the message on the
 // role's kept lane for one hour and hands it to the next session that holds the role live in that
 // hour, and the row ends with one log line, since the listener is then the message's keeper. A
@@ -2858,20 +2859,20 @@ func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, paylo
 // role's turn, jobs and process run on.
 //
 // The row publishes with keep and names no source session, since the daemon is none, through the
-// flow it shares with a phase-ended message (publishKeptToRole, which says what each answer does
+// flow every kept role message takes (publishKeptToRole, which says what each answer does
 // to the row). A listener that keeps such a publish for a role no live session holds answers it
 // kept, holding the prompt on the role's kept lane for one hour for the next session that holds the
 // role live, and the row ends with one log line, the listener being the prompt's keeper. A listener
 // that refuses to keep it — the Envoy listener keeps nothing for a publish naming no source
 // session, since no notice of an expired copy could reach its sender — answers notify.ErrNoHolder,
 // and the row is then the prompt's keeper: it waits on its backoff while a session of the role can
-// still come within keptRoleMessageHoldBound of the row's making, or while a wake of the role is
-// coming. Its end, a claim that failed or was retired or an hour that passed with no wake coming
-// (keptRoleMessageEnded), is a failure no retry repairs, which finishes the row undelivered with a
-// message on the issue (permanentRefusal, finishRefused, tellHookPromptUndelivered). A released
-// role's woken session is the next holder either way: the row's first attempt wakes the pod and
-// waits, and the attempts after the resume has launched publish, the first of them before the
-// woken session has claimed the role.
+// still come within keptRoleMessageHoldBound of the later of the row's making and the role's last
+// ready (keptRoleMessageEnded), or while a wake of the role is coming. Its end, a claim that failed
+// or was retired or an hour that passed with no wake coming (keptRoleMessageEnded), is a failure no
+// retry repairs, which finishes the row undelivered with a message on the issue (permanentRefusal,
+// finishRefused, tellHookPromptUndelivered). A released role's woken session is the next holder
+// either way: the row's first attempt wakes the pod and waits, and the attempts after the resume
+// has launched publish, the first of them before the woken session has claimed the role.
 //
 // The hook wrote its words for this round, and nothing repeats them: the move back they were
 // written for has been made, and no later task of the daemon's carries them, so the kept copy or
@@ -2906,6 +2907,40 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 	return err
 }
 
+// capPrompt publishes the review round cap's prompt (record.CapPrompt) to the Envoy topic of the
+// claim the row names, the worker on the step of one agent of the task (workflow's capAgents), and
+// to nothing else. The prompt asks that agent for work — one list, agreed with the task's other
+// agents, of every finding still open, and one final patch that closes it — so it must reach the
+// agent: it publishes with keep and names no source session, through the flow every kept role
+// message takes (publishKeptToRole, which says what each answer does to the row). A role whose pod
+// an idle release took is woken, and the attempts after the resume has launched publish to its
+// woken session; a role no session holds yet makes the row its keeper for up to an hour after the
+// later of the row's making and the role's last ready (keptRoleMessageHoldBound,
+// keptRoleMessageEnded). It rides the role-message lane (record.LaneRoleMessage), so it waits
+// behind no architect notice of its issue, and it stops nothing it reaches.
+//
+// The row's end, a claim that failed or was retired or an hour that passed with no wake coming
+// (keptRoleMessageEnded), ends the row with the Info line "outbox cap prompt finished undelivered:
+// no live session holds the role" and the end's why, as a phase-ended message's end does, and posts
+// nothing on the issue: the cap's message there names each agent the prompt was for, which the
+// issue's architect reads with its pr-blocked notice.
+func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload record.CapPrompt) error {
+	if r.notices == nil {
+		return errors.New("cap prompt executor has no Envoy publisher")
+	}
+	fields := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "claim", payload.Claim}
+	ended, err := r.publishKeptToRole(ctx, row, payload.Claim, keptRoleMessage{
+		what: "the review round cap's prompt", subject: "the review round cap's prompt for " + row.Issue,
+		who: "the " + string(payload.Role), after: "the cap was reached", took: "it", role: payload.Role, message: payload.Body,
+		kept: "outbox cap prompt finished: the listener keeps it for the role's next holder", fields: fields,
+	})
+	if ended != nil {
+		r.log.Info("outbox cap prompt finished undelivered: no live session holds the role", append(fields, "why", ended.why)...)
+		return nil
+	}
+	return err
+}
+
 // updateAsk publishes an update round's ask (record.UpdateAsk) to the Envoy topic of the role the
 // row names, the claim of that role on the row's issue, and to nothing else. The text is the
 // sweep's, built for the round when it opened (supervise.UpdateTask), and it reaches a worker and
@@ -2914,7 +2949,7 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 // waits behind no architect notice of its issue.
 //
 // It wakes nothing, where mergeQueueRemoval and mergeForwardMessage call wakeForDelivery first,
-// and phaseEnded and hookPrompt its body, deliveryWake, through publishKeptToRole. The round does
+// and each kept role message its body, deliveryWake, through publishKeptToRole. The round does
 // not ask a claim the daemon suspended (its own rule, a root's exit, an idle release, or an unknown
 // source), and does not wait for it (dispatch://INFRA-4109 R1, the sweep's roundAsks). A claim a
 // project's pause stopped is the one exception while the pause still keeps it (the sweep's
@@ -3025,7 +3060,7 @@ func roleToken(project string, row record.OutboxRow, role claim.Role) (claim.Tok
 
 // publishToRole publishes message to topic, the Envoy topic of one role's claim
 // (notify.RoleTopicPrefix and the claim's token), under the row's own key, so a retried row is one
-// delivery. It is updateAsk's publish, with keep: false; phaseEnded and hookPrompt publish with
+// delivery. It is updateAsk's publish, with keep: false; each kept role message publishes with
 // keep through publishKeptToRole, which also says how each executor that publishes to a role's
 // topic answers the publisher.
 //
@@ -3428,65 +3463,10 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 }
 
 // startRetry is the retry a start row asks of a failed or retired claim (supervise.RequestRetry):
-// a new session where the row asks for one, and a decided retry where a person, the controller or
-// the issue's architect decided the start (record.SuperviseRequest.Decided: the held phase's retry
-// and the start of a promoted root's architect). Every other start of such a claim is one the
-// daemon makes by itself, which the machine refuses for a claim held for OpenAI's cyber-policy
-// refusal (supervise.ErrHeldForCyberPolicy, heldStartRefused). The retry carries the phase and run
-// the row was queued for (work, supervise.StartWork), which the machine judges again under its lock.
+// a new session where the row asks for one. The retry carries the phase and run the row was
+// queued for (work, supervise.StartWork), which the machine judges again under its lock.
 func startRetry(token claim.Token, payload record.SuperviseRequest, work supervise.StartWork) supervise.RequestRetry {
-	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession, Decided: payload.Decided, Start: work}
-}
-
-// retryRefused is a start row's answer to the machine's refusal of its retry (startRetry): the
-// refusal of a claim held for OpenAI's cyber-policy refusal is heldStartRefused's to answer, and
-// every other is the row's error, as before, naming what the row asked (`retry claim`, `launch
-// again the agent of retired claim`), the claim and the refusal.
-func (r *outbox) retryRefused(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
-	machine *supervise.Machine, err error, asked string) error {
-	if !errors.Is(err, supervise.ErrHeldForCyberPolicy) {
-		return fmt.Errorf("%s %s: %w", asked, machine.Claim().Token, err)
-	}
-	return r.heldStartRefused(ctx, row, issue, payload, machine.Claim(), err)
-}
-
-// heldStartRefused finishes a start row whose retry the machine refused for a claim held for
-// OpenAI's cyber-policy refusal, held as it stands. No start of the daemon's own may launch that
-// claim's agent again, and nothing the daemon does later lifts the hold, so a row kept would retry
-// for ever. The line is an Error, since the claim's role runs no more until a person or the
-// issue's architect decides, and it carries the refusal alone, which names the operator's command
-// (supervise.Claim.CyberPolicyRefusal).
-//
-// A start of the issue's phase by the phase worker that works it — the row's phase is the issue's,
-// which the fence above holds it to, its role works a running step of the issue at that phase
-// (record.Issue.RunsAt, at step the role the plan names), and it is
-// no production check's look — is the one start that meets the held claim with the phase waiting
-// on it, and nothing would tell anyone: a new run of the issue that came by any road but the held
-// phase's retry (a person's todo on a held child, workflow's ReenterChild; the architect's backlog
-// and then rerun_child), or a row of the held phase's retry that a release before
-// record.SuperviseRequest.Decided wrote. So the claim's failure is told to the workflow again,
-// built from the claim as it stands (intake.ClaimFailedOf), which holds the issue in that phase
-// and tells its architect (workflow's claimFailed), whose retry then starts the agent again in a
-// new session. The fact's event is this row's, so a run of the row again applies it once, and
-// admission's repair passes over a held claim (admit's owedOf), so no second row of the daemon's
-// own reaches it. Every other start of a held claim tells nothing: an architect's, which works no
-// phase, at admitted, where no step runs, as at every other, since the worker-died notice of its
-// own failure told the architect above it already; a production check's look, which ends at its
-// bound as a look whose role never reported; and the start of the agent of a retro after a close
-// (RetroRun), which names no phase either, so that retro ends at its bound as one nobody reported.
-func (r *outbox) heldStartRefused(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
-	held supervise.Claim, err error) error {
-	r.log.Error("outbox start finishes without acting: its claim is held for OpenAI's cyber_policy refusal of its session's content, and no start of the daemon's own launches its agent again",
-		"row", row.ID, "issue", row.Issue, "role", payload.Role, "phase", payload.Phase, "claim", held.Token, "error", err)
-	if payload.CheckLook > 0 || payload.Phase == "" || payload.Phase != issue.Phase || payload.Role == claim.RoleArchitect ||
-		!issue.RunsAt(issue.Phase, payload.Role) {
-		return nil
-	}
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("start-held:%s:%d", held.Token, row.ID),
-		intake.ClaimFailedOf(held, r.supervisor.deps.Limits), r.handlers...); err != nil {
-		return fmt.Errorf("hold %s, whose %s is held for OpenAI's cyber_policy refusal: %w", issue.Key, payload.Role, err)
-	}
-	return nil
+	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession, Start: work}
 }
 
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
@@ -3969,7 +3949,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			case payload.CheckLook > 0:
 				reason = fmt.Sprintf("start row %d of %s (production check look %d)", row.ID, issue.Key, payload.CheckLook)
 			case payload.RetroRun > 0:
-				reason = fmt.Sprintf("start row %d of %s (the retro after the close of run %d)", row.ID, issue.Key, payload.RetroRun)
+				reason = fmt.Sprintf("start row %d of %s (the %s of run %d)", row.ID, issue.Key, record.RetroName(issue, payload.RetroRun), payload.RetroRun)
 			case payload.RetroWake:
 				reason = fmt.Sprintf("start row %d of %s (a finding of a retro after a close in its tree)", row.ID, issue.Key)
 			}
@@ -3986,10 +3966,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			// A start that asks for a new session has the retry forget the recorded one, inside
 			// that one decision: the operator's `legion claims retry --fresh-session`, which is
-			// refused by whatever refuses this row rather than having discarded the session first.
-			// So does the held phase's retry of a claim held for OpenAI's cyber-policy refusal,
-			// asked or not, and every other start of such a claim is refused (startRetry,
-			// supervise's freshSession).
+			// refused by whatever refuses this row rather than having discarded the session first
+			// (startRetry, supervise's freshSession).
 			// A production check look's start is the half-open trial of a checking role that
 			// failed: it retries the claim with one attempt left of each budget its failure spent,
 			// never a fresh budget, so a role that cannot start launches once a look rather than
@@ -4001,7 +3979,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			again.OneAttemptLeft = payload.CheckLook > 0
 			if err := machine.Handle(ctx, again); err != nil {
 				if !errors.Is(err, supervise.ErrStartLeft) {
-					return r.retryRefused(ctx, row, issue, payload, machine, err, "retry claim")
+					return fmt.Errorf("retry claim %s: %w", token, err)
 				}
 				brought = fmt.Errorf("retry claim %s: %w", token, err)
 			}
@@ -4013,17 +3991,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// before the agent is launched again on the kept session (a new one once supervise's
 			// Machine.forgetSession has dropped it). A check start and a retro's start relaunch so
 			// the role their record names, in a tree past its linger in the lifecycle reopened
-			// above. A claim the retry is held from (supervise.Claim.RetryHeld) has no agent
-			// launched, so nothing is provisioned for it, and the machine's refusal finishes the row.
+			// above.
 			retry := startRetry(token, payload, work)
-			if !machine.Claim().RetryHeld(retry) {
-				if err := r.provisionWorkspace(ctx, issue); err != nil {
-					return err
-				}
+			if err := r.provisionWorkspace(ctx, issue); err != nil {
+				return err
 			}
 			if err := machine.Handle(ctx, retry); err != nil {
 				if !errors.Is(err, supervise.ErrStartLeft) {
-					return r.retryRefused(ctx, row, issue, payload, machine, err, "launch again the agent of retired claim")
+					return fmt.Errorf("launch again the agent of retired claim %s: %w", token, err)
 				}
 				brought = fmt.Errorf("relaunch retired claim %s: %w", token, err)
 			}
@@ -6295,15 +6270,17 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 	return nil, nil
 }
 
-// retroHolds is whether a start of the retro Legion runs after a close (record.SuperviseRequest.
-// RetroRun) still has that retro to start: the run's record (record.RunRetro) holds a retro after
-// the close open, its agent is the claim the row starts, and the issue is out of the workflow. It
-// fences the start of the retro's task, which the close queues, and the wake of the retro's agent
-// an idle release released, which carries the run too. A run with no record (an earlier run's
-// row, whose record the later run's replaced), a retro its report or its bound ended, an issue
-// back in the workflow (the todo that took it back ended the retro in the same transaction) or a
-// start of a role that is not the retro's agent leave the row nothing to start, and it finishes
-// without acting, logged with why, as a check start whose look is gone does (checkLookHolds).
+// retroHolds is whether a start of the retro Legion runs as a task of no phase (record.
+// SuperviseRequest.RetroRun) still has that retro to start: the run's record (record.RunRetro)
+// holds a retro open, opened after the close or beside the merge, its agent is the claim the row
+// starts, and the issue takes the retro's task (record.RetroTaskHolds). It fences the start of the
+// retro's task, which the close or the move into merging queues, and the wake of the retro's agent
+// an idle release released, which carries the run too. A run with no record (an earlier run's row,
+// whose record the later run's replaced), a retro its report, its bound, a todo, the merger's
+// return or a next change's start ended, an issue that does not take the retro's task, or a start
+// of a role that is not the
+// retro's agent leave the row nothing to start, and it finishes without acting, logged with why,
+// as a check start whose look is gone does (checkLookHolds).
 func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, agent claim.Token) (bool, error) {
 	retro, err := r.runRetro(ctx, row.Issue, payload.RetroRun)
 	if err != nil {
@@ -6313,12 +6290,13 @@ func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload r
 	switch {
 	case retro == nil:
 		why = "the issue has no record of the run"
-	case record.InWorkflow(issue):
-		why = fmt.Sprintf("the issue runs again (%s, %s)", issue.Phase, issue.Status)
+	case !record.RetroTaskHolds(issue, payload.RetroRun):
+		why = fmt.Sprintf("the issue stands in %s (%s) at generation %d, where the retro of run %d takes no task", issue.Phase, issue.Status,
+			issue.Generation, payload.RetroRun)
 	case !retro.AfterClose():
-		why = "no retro after a close was opened on the run"
+		why = "no retro of no phase, after a close or beside the merge, was opened on the run"
 	case !retro.Open():
-		why = fmt.Sprintf("the retro ended %s, by its %s", retro.Outcome, retro.EndedBy)
+		why = fmt.Sprintf("the retro ended %s (%s)", retro.Outcome, retro.EndedHow())
 	case retro.Agent != agent:
 		why = fmt.Sprintf("the retro is %s's", retro.Agent)
 	default:
@@ -6395,13 +6373,13 @@ func (r *outbox) retroBound(ctx context.Context, row record.OutboxRow, payload r
 		return err
 	}
 	if retro == nil || !retro.Open() {
-		r.log.Info("retro bound finishes without acting: the retro after the close is not open", "row", row.ID, "issue", row.Issue,
+		r.log.Info("retro bound finishes without acting: the retro of no phase of the run is not open", "row", row.ID, "issue", row.Issue,
 			"run", payload.Generation)
 		return nil
 	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("retro-bound:%s:%d", row.Issue, payload.Generation),
 		intake.RetroBoundEnded{Issue: row.Issue, Generation: payload.Generation}, r.handlers...); err != nil {
-		return fmt.Errorf("end the retro after the close of %s run %d at its bound: %w", row.Issue, payload.Generation, err)
+		return fmt.Errorf("end the retro of no phase of %s run %d at its bound: %w", row.Issue, payload.Generation, err)
 	}
 	return nil
 }
