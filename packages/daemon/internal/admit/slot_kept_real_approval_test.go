@@ -18,7 +18,7 @@ import (
 
 // reviewedRoot records key as a root of a live tree of its own in reviewing, holding the cap's
 // slot index since keptAdmittedAt and waiting on the Dispatch issues waits names, with what a
-// review of its round reads: its approved design gate, its pull request #42 open at head-42 and
+// review of its round reads: its approved design gate, its pull request #42 open at pwHead and
 // mergeable, and its reviewer's round completed on that head. It answers the slot.
 func reviewedRoot(t *testing.T, pool *pgxpool.Pool, key string, index int, waits ...string) record.Slot {
 	t.Helper()
@@ -32,12 +32,12 @@ func reviewedRootOnPR(t *testing.T, pool *pgxpool.Pool, key string, index, numbe
 	seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: "spec-" + key, LatestVersion: 1, ApprovedVersion: new(1)})
 	pwPullRequestNumbered(t, pool, key, number, record.PullRequestOpen)
 	spSeedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "reviewer", Summary: pwReviewSummary,
-		HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour),
+		HandoffCommit: pwHead, HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour),
 		Entry: 1, EntryRaisedAt: fixedNow.Add(-2 * time.Hour)})
 	return slot
 }
 
-// approve applies a maintainer's approval of head-42 as the daemon applies a GitHub fact: through
+// approve applies a maintainer's approval of pwHead as the daemon applies a GitHub fact: through
 // the mirror of Dispatch's issues, the workflow engine and the admission pass, in one transaction
 // (pwApplied). It fails unless the approval moves key from reviewing to accepting.
 func approve(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
@@ -233,7 +233,7 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 			holders := slots(t, pool)
 
 			accepted(t, pool, "implementation-complete", intake.HandoffComplete{Issue: work, Role: claim.RoleImplementer,
-				Generation: 1, Claim: "claim-" + work, Commit: "head-42", Summary: "implemented",
+				Generation: 1, Claim: "claim-" + work, Commit: pwHead, Summary: "implemented",
 				HandoffRecord: "implement-1", HandoffVersion: 1}, admission.engine, admission)
 			standsIn(t, pool, work, phase.Accepting, "the implementer handed work to its owner, not a reviewer")
 			heldWithNoSlot(t, pool, work)

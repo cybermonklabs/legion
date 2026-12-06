@@ -482,7 +482,7 @@ func slotRuleReaders() []slotRuleReader {
 				approvedGate(t, pool, reviewed)
 				pwPullRequest(t, pool, reviewed, record.PullRequestOpen)
 				spSeedPhase(t, pool, record.PhaseRow{Issue: reviewed, Role: claim.RoleReviewer, Claim: "reviewer",
-					Summary: pwReviewSummary, HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1,
+					Summary: pwReviewSummary, HandoffCommit: pwHead, HandoffRecord: "review-1", HandoffVersion: 1,
 					CompletedAt: fixedNow.Add(-time.Hour), Entry: 1, EntryRaisedAt: fixedNow.Add(-2 * time.Hour)})
 				// Seed an earlier release for a wait. The other issue now fills the cap, so the
 				// reviewed issue cannot get a slot through ordinary promotion.

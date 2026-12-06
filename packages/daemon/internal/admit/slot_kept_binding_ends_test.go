@@ -52,7 +52,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		}
 		competing(t, pool, competitor)
 		approve(t, pool, admission, work)
-		want := record.SlotBinding{Tree: work, Generation: 1, Task: task, PullRequest: 42, Head: "head-42", ReviewEntry: 1, ApprovedAt: fixedNow}
+		want := record.SlotBinding{Tree: work, Generation: 1, Task: task, PullRequest: 42, Head: pwHead, ReviewEntry: 1, ApprovedAt: fixedNow}
 		if member {
 			want.Tree = pathsRoot
 		}
@@ -148,7 +148,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 
 		// Task b has no reviewer. Finishing its first step starts its retro on no slot.
 		accepted(t, pool, "replacement-implemented", intake.HandoffComplete{Issue: work, Role: claim.RoleImplementer,
-			Generation: 1, Claim: claim.Token("claim-" + work), Commit: "head-42",
+			Generation: 1, Claim: claim.Token("claim-" + work), Commit: pwHead,
 			Summary: "Implemented task b.", HandoffRecord: "implement-b", HandoffVersion: 1}, admission.engine, admission)
 		standsIn(t, pool, work, phase.Retro, "the replacement has no review or acceptance step")
 		assertEndedApproval(t, pool, work, "the replacement reached retro without a review")
@@ -213,7 +213,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 				}
 				assertLiveApproval(t, pool, work, binding)
 				pwApplied(t, pool, admission, "github", "merged", intake.PullRequestMerged{
-					Repo: "acme/widgets", Number: 42, HeadSHA: "head-42", MergeSHA: "merge-42"})
+					Repo: "acme/widgets", Number: 42, HeadSHA: pwHead, MergeSHA: "merge-42"})
 				standsIn(t, pool, work, phase.Verifying, "GitHub merged the member's pull request, and its close waits for its checks")
 				assertEndedApproval(t, pool, work, "the member's merge moved it out of merging")
 				takesSlot(t, pool)
