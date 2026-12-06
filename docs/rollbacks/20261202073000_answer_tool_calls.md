@@ -43,6 +43,8 @@ Use the connection procedure in [Reaching the daemon's database by hand](../kube
 
    - `20261205174728_release_cyber_policy_holds`: run the [cyber-policy holds rollback](20261205174728_release_cyber_policy_holds.md).
 
+   - `20261205154717_claim_starting_since`: run the way back in the header of `20261205154717_claim_starting_since.up.sql` ([claim starting time rollback](20261205154717_claim_starting_since.md)).
+
    - `20261204085751_cap_prompt`: run the [cap prompt rollback](20261204085751_cap_prompt.md#rolling-back-the-release-that-keeps-the-caps-prompt-for-its-agent).
      Run it once, in the first project's session.
 
