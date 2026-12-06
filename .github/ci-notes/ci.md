@@ -1185,6 +1185,21 @@ build of ./internal/dispatch/api compiles that package too. Its testdata is not
 here, for the reason this filter's header gives: a dependency's testdata is read
 by that package's own tests, which run in a job of their own.
 
+## envoy_go_race_api: The dispatch command one test runs under Bun
+
+TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under
+bun (runDispatchCLI, internal/dispatch/api/decision_entries_test.go): the frozen
+install the job's steps make, and the files that command loads: its entry,
+packages/envoy-client/bin/dispatch.ts, and envoy-client's, broker-client's and
+contracts' sources, which they import. ci_ts_programs.py's BUNDLES row for this filter
+holds it to every file the command's bundle loads. contracts' sources are read whole
+(packages/contracts/src/**), not as a listed block of the modules the bundle loads, as
+dispatch_two_builds_go's are: the package's no_reach_test.go reads contracts'
+dispatch-api modules itself (its //ci:reads line), and a listed block is the only read
+of its tree that check-ts-filters.sh lets a filter hold. Not packages/envoy-client/**
+and packages/contracts/** whole: a changelog fragment or a README of those packages is
+no file the command loads, and this is the slowest Dispatch race job.
+
 ## envoy_go_claim_model: The mention sender's claim model's own job
 
 The mention sender's claim model's own job: `go test -run` of its two tests in
@@ -4112,10 +4127,11 @@ before a PR claimed it. Its product code is still race-instrumented wherever a r
 compiles it, since envoy-go-race-docs imports pmdoc; what went is the second, race-built run
 of pmdoc's own tests.
 
-No job of this lane installs Bun. pmdoc's Go tests read committed fixtures without Bun; the
-fixture check and the differential that uses the browser editor run in envoy-go-build.
-The delivery, bus, natscred and auth service tests run NATS in the test process
-(internal/testnats), so no job here needs a container runtime of its own.
+Of this lane's jobs, envoy-go-race-api alone installs Bun: the API's
+TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under it. pmdoc's
+Go tests read committed fixtures without Bun; the fixture check and the differential that uses the
+browser editor run in envoy-go-build. The delivery, bus, natscred and auth service tests run NATS
+in the test process (internal/testnats), so no job here needs a container runtime of its own.
 
 Delivery, the Dispatch store, the bus, the listener, the registry store, the session cache,
 kvwatch, natscred, the NATS auth service, the sign-in code flow and the test NATS servers share
@@ -4143,9 +4159,9 @@ the slowest package of the race lane - 1773 s of the 1842 s the first step of en
 spent on main at 14d907b6 (job 123461966609) - and sharing a 30-minute step with the other
 five groups left it no headroom: that step died on go test's own deadline at job 123503246603.
 Its own filter is the closure of this one package, not packages/envoy/**, so a change
-elsewhere in the module does not start this job. No Bun: no test file here runs it, and no
-job of this lane installs it. It runs under -race because a read that walks a live document
-without its lock races the room's peers, which no ordinary run shows
+elsewhere in the module does not start this job. No Bun: no test file here runs it. It runs
+under -race because a read that walks a live document without its lock races the room's
+peers, which no ordinary run shows
 (`packages/envoy/internal/dispatch/docs/live_read_race_test.go#TestReadsOfALiveDocumentRunBesideItsPeers`,
 LEGION-499).
 
