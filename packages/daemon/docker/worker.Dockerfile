@@ -492,7 +492,6 @@ RUN set -eu; \
     bun scripts/build.ts --out /out/claude-envoy; \
     chmod -R go-w /out/claude-envoy; \
     test -f /out/claude-envoy/dist/envoy-channel.js; \
-    test -f /out/claude-envoy/legion/.claude-plugin/plugin.json; \
     for role in architect planner implementer tester reviewer merger; do \
       for plugin in legion superpowers compound-engineering; do \
         test -f "/out/claude-envoy/legion/roles/$role/$plugin/.claude-plugin/plugin.json"; \
@@ -2159,8 +2158,8 @@ ARG GH_STACK_TOOL
 # (--skip-agent-models): the build has none of the operator's model configuration, which the pod
 # brings. --claude-root and --claude-code-pin name the Claude lane's two paths — the image's own,
 # which they default to, named here so this line says what it checks: the claude-envoy root's
-# built channel server (dist/envoy-channel.js), its legacy manifest (legion/.claude-plugin/plugin.json)
-# and every rebuilt role plugin's manifest (legion/roles/<role>/<plugin>/.claude-plugin/plugin.json), each a regular file, and that root's manifest held to the
+# built channel server (dist/envoy-channel.js) and every rebuilt role plugin's manifest
+# (legion/roles/<role>/<plugin>/.claude-plugin/plugin.json), each a regular file, and that root's manifest held to the
 # same daemon API contract the Legion plugin is; and Claude Code's pin at /opt/legion/claude-code,
 # which must pin one exact version and lock it and its linux-x64 package with the sha512 integrity
 # `npm ci` holds each tarball to — so an image whose Claude worker could not start fails here
