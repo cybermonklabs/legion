@@ -498,14 +498,14 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The skip counter's own test, the store-form count and the two vets, beside the legs.
+  # The skip counter's own test, the store-form count and the vets, beside the legs.
   envoy-go-skips:
     name: envoy-go (skip counter)
     runs-on: ubuntu-24.04-arm
     # Each step's limit must leave its go test's -timeout room to fire before the runner cancels
     # the job: about 2 minutes of setup, the store-form count's own 5 (two packages, which go test
     # starts at once, so its -timeout bounds the step), the skip counter's test's own
-    # timeout-minutes of 15, the two vets' minutes, the route adopter's own 5 after install-jj's
+    # timeout-minutes of 15, the vets' minutes, the route adopter's own 5 after install-jj's
     # seconds, the CPU record's 3 and the round-trip probe's 7 (5+2), so 45.
     timeout-minutes: 45
     services:
@@ -591,6 +591,11 @@ jobs:
       # never runs it. Vetting it keeps it compiling as the package changes.
       - name: Vet agentloop's live proof (no model call)
         run: go vet -tags modellive ./agentloop/
+        working-directory: packages/envoy
+      # The timing of a page's delivery days runs ten times a deployment's load, so it sits behind
+      # a build tag and CI never runs it. Vetting it keeps it compiling as the package changes.
+      - name: Vet the eval day-write timing (no load)
+        run: go vet -tags evalstiming ./internal/dispatch/evals/
         working-directory: packages/envoy
       # The run of the built agent-secrets against moto needs moto, so it sits behind a build tag
       # and packages/envoy/scripts/aws-moto-check.sh runs it. Vetting it keeps it compiling.

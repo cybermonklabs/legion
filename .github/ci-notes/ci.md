@@ -3557,7 +3557,7 @@ to one area's code can run that area's legs:
   route's judgment, and the documents package's memory bounds, render storms, upload past the
   decode cap and settlement past ygo's default queue), the four (`PG_STAT_STATEMENTS_TESTS`) on a
   second Postgres that preloads pg_stat_statements, started by the job on port 5433 for them;
-  envoy-go-skips, the skip counter's own test, the store-form count and the two vets; and
+  envoy-go-skips, the skip counter's own test, the store-form count and the vets; and
   envoy-go-natslive, the container-backed matrix, the integration suite and the callout check.
 - envoy-go-race's step in six legs: the listener's tests in two, a group each
   (`.github/go-legs/packages/envoy/cmd/listener.yaml`, written by `.github/scripts/go_legs_groups.py`
