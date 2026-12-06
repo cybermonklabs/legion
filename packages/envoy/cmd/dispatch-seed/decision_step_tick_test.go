@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -23,11 +24,16 @@ import (
 // names unless the node's newest answer_state names a newer event (applyCaughtUpEvent). A node
 // whose answer state the server's own writers stated (an ask's create and transitions, or
 // graphcensus.BackfillAsks over a row that named no node) names an event the catch-up reads as
-// stated or newer, so the tick leaves the ask as it is. A seeded ask must read the same: the tick
-// must leave every ask's row in the state and resolution kind the seed wrote, and no closed issue
-// holding an open ask nor an open issue holding a withdrawn one (api.IssueAsksOwed), or a seeded
-// measurement reads a data set the server rewrote under it, and the repair's interval pass reads
-// and logs the closed issues again every api.IssueAskRepairInterval.
+// stated or newer, so the tick leaves the ask as it is. A seeded ask must read the same. The test
+// reads the seeded asks' rows and nodes before and after the tick, not only their states: the tick
+// must append no tuple to an ask's node (followed_by among them), leave every ask's node, every
+// asks row and every ask_followers row whole as the seed wrote it, and so every ask in the state
+// and resolution kind the seed wrote, and leave no closed issue holding an open ask nor an open
+// issue holding a withdrawn one (api.IssueAsksOwed), or a seeded measurement reads a data set the
+// server rewrote under it, and the repair's interval pass reads and logs the closed issues again
+// every api.IssueAskRepairInterval.
+//
+// kept for one release: decisions-step
 func TestTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -44,6 +50,7 @@ func TestTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t *testin
 			t.Fatalf("the seed wrote no %s ask at scale %v, so this test proves nothing of it; it wrote %v", shape, pairScale, shapes)
 		}
 	}
+	footprint := readSeededAskFootprint(t, database)
 
 	var logged bytes.Buffer
 	step := docs.NewDecisionStep(database, "", slog.New(slog.NewTextHandler(&logged, nil)))
@@ -55,6 +62,7 @@ func TestTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t *testin
 	}
 
 	after := readSeededAskStates(t, database)
+	afterFootprint := readSeededAskFootprint(t, database)
 	var moved []string
 	for id, shape := range before {
 		if after[id] != shape {
@@ -65,6 +73,22 @@ func TestTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t *testin
 	if len(moved) > 0 {
 		t.Errorf("the decisions step's first tick moved %d of %d seeded asks off the state the seed wrote them in, the first few: %v",
 			len(moved), len(before), moved[:min(5, len(moved))])
+	}
+	if afterFootprint.tuples != footprint.tuples || afterFootprint.newestTuple != footprint.newestTuple {
+		t.Errorf("the decisions step's first tick appended %d tuples to the seeded asks' nodes: %d tuples up to seq %d, then %d up to seq %d",
+			afterFootprint.tuples-footprint.tuples, footprint.tuples, footprint.newestTuple, afterFootprint.tuples, afterFootprint.newestTuple)
+	}
+	if afterFootprint.nodes != footprint.nodes || afterFootprint.nodesDigest != footprint.nodesDigest {
+		t.Errorf("the decisions step's first tick rewrote the seeded asks' nodes: %d nodes digested %s, then %d digested %s",
+			footprint.nodes, footprint.nodesDigest, afterFootprint.nodes, afterFootprint.nodesDigest)
+	}
+	if afterFootprint.asksDigest != footprint.asksDigest {
+		t.Errorf("the decisions step's first tick rewrote the seeded asks rows: digested %s, then %s",
+			footprint.asksDigest, afterFootprint.asksDigest)
+	}
+	if afterFootprint.followersDigest != footprint.followersDigest {
+		t.Errorf("the decisions step's first tick rewrote the seeded ask_followers rows: digested %s, then %s",
+			footprint.followersDigest, afterFootprint.followersDigest)
 	}
 	closedWithOpen, openWithWithdrawn, err := api.IssueAsksOwed(ctx, database)
 	if err != nil {
@@ -97,4 +121,37 @@ func readSeededAskStates(t *testing.T, database *store.Store) map[string]string 
 		t.Fatalf("read the asks' states: %v", err)
 	}
 	return states
+}
+
+// askFootprint is what the seeded asks hold at one moment, read whole: how many tuples stand
+// from an ask's node, followed_by among them, and the highest seq of those, how many ask nodes
+// there are with a digest of every one of them, and a digest of every asks row and of every
+// ask_followers row.
+type askFootprint struct {
+	tuples          int
+	newestTuple     int64
+	nodes           int
+	nodesDigest     string
+	asksDigest      string
+	followersDigest string
+}
+
+// readSeededAskFootprint reads the askFootprint of database in one statement, so its four reads
+// see one snapshot.
+func readSeededAskFootprint(t *testing.T, database *store.Store) askFootprint {
+	t.Helper()
+	var footprint askFootprint
+	if err := database.Pool.QueryRow(context.Background(), `
+		select tuples.count, tuples.newest, nodes.count, nodes.digest, asked.digest, followers.digest
+		from (select count(*), coalesce(max(seq), 0) from graph_tuples where from_kind = $1) tuples (count, newest),
+		     (select count(*), coalesce(md5(string_agg(n::text, '|' order by n.id)), '')
+		      from graph_nodes n where n.kind = $1) nodes (count, digest),
+		     (select coalesce(md5(string_agg(a::text, '|' order by a.id)), '') from asks a) asked (digest),
+		     (select coalesce(md5(string_agg(f::text, '|' order by f.ask_id, f.session_id)), '')
+		      from ask_followers f) followers (digest)
+	`, graphstore.KindAsk).Scan(&footprint.tuples, &footprint.newestTuple, &footprint.nodes, &footprint.nodesDigest,
+		&footprint.asksDigest, &footprint.followersDigest); err != nil {
+		t.Fatalf("read the asks' tuples, nodes, rows and followers: %v", err)
+	}
+	return footprint
 }

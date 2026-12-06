@@ -34,6 +34,7 @@ import (
 func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
+	// kept for one release: decisions-step
 	owed, err := graphcensus.AsksOwed(ctx, database)
 	if err != nil {
 		t.Fatalf("ask graphcensus.AsksOwed over the seeded database: %v", err)
@@ -252,11 +253,14 @@ func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 // assertSettleRefusesAnUnmarkedAsk holds the seed's settle step (settleOwedWork) to refusing a data
 // set on which a server's boot would run the asks backfill. It runs the step once on run's database
 // as the seed left it, where it passes, then clears the node columns of one ask, as a writer of the
-// seed that left an ask without its node would leave it, and runs it again: it must refuse, and
-// name the probe it asked (graphcensus.AsksOwed). The database is run's own, which the seed's own
-// run of the step settled, so the step's other writes find nothing left to write: the
-// document_search fill reads its record done (store.FillDocumentSearch), and the search table's
-// drain finds its queue empty, since 20261201082432's trigger on asks names no node column.
+// seed that left an ask without its node would leave it, runs it again and puts the columns back:
+// the step must have refused, and named the probe it asked (graphcensus.AsksOwed). The database is
+// run's own, which the seed's own run of the step settled, so the step's other writes find nothing
+// left to write: the document_search fill reads its record done (store.FillDocumentSearch), and
+// the search table's drain finds its queue empty, since 20261201082432's trigger on asks names no
+// node column.
+//
+// kept for one release: decisions-step
 func assertSettleRefusesAnUnmarkedAsk(t *testing.T, run *seedRun) {
 	t.Helper()
 	ctx := context.Background()
@@ -272,6 +276,10 @@ func assertSettleRefusesAnUnmarkedAsk(t *testing.T, run *seedRun) {
 		t.Fatalf("clear the node columns of one ask: %v", err)
 	}
 	err := run.settleOwedWork(ctx)
+	if _, restored := run.database.Pool.Exec(ctx, `update asks set node_kind = $2, node_address = id::text where id = $1::uuid`,
+		cleared, graphstore.KindAsk); restored != nil {
+		t.Fatalf("put back the node columns of ask %s: %v", cleared, restored)
+	}
 	if err == nil {
 		t.Fatalf("the settle step passed a data set whose ask %s names no node", cleared)
 	}
@@ -298,8 +306,6 @@ func assertSettleRefusesAnAskTheRepairOwes(t *testing.T, run *seedRun) {
 	if err := run.settleOwedWork(ctx); err != nil {
 		t.Fatalf("the settle step refuses the data set the seed left: %v", err)
 	}
-	// refuses runs the step over the data set holding made, puts the changed row back (restore),
-	// and then requires that the step refused by api.IssueAsksOwed's name.
 	refuses := func(made string, restore func() error) {
 		t.Helper()
 		err := run.settleOwedWork(ctx)

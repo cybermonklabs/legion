@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -235,15 +236,13 @@ type askRow struct {
 // its answer or its resolution, in that order, from the run's random source.
 //
 // A resolved ask holds the resolution the resolve route records (api's recordResolution, through
-// docs.WriteAskResolution): of kind resolved, with the seed's person's words, by that person, at
-// the ask's own time. An ask the plan withdrew (askPlan.Withdrawn) holds the resolution its
-// issue's close records instead (api's planWithdrawal): of kind withdrawn, with the close's own
-// reason (api.WithdrawnReason), by the seed's person, who writes every seeded issue and so closes
-// it, at the ask's own time, as every answer state the seed writes is dated. That resolution draws
-// nothing from the run's source: the cycle of the plan's states left the ask open, and an open ask
-// draws nothing here, so every later draw of the run falls where it did. Its node states the
-// resolution either way (askStoreWrite), and every read of a marked ask's resolution reads it from
-// there. A decline is a delivery's (transitionAsk).
+// docs.WriteAskResolution), and an ask the plan withdrew (askPlan.Withdrawn) the one its issue's
+// close records instead (api's planWithdrawal), each built by the server's builder of a close's
+// resolution (docs.AskResolution). The withdrawal draws nothing from the run's source: the cycle
+// of the plan's states left the ask open, and an open ask draws nothing here, so every later draw
+// of the run falls where it did. The ask's node states the resolution either way (askStoreWrite),
+// and every read of a marked ask's resolution reads it from there. A decline is a delivery's
+// (transitionAsk).
 func (r *seedRun) drawAsk(index int) (askRow, error) {
 	ask := r.plan.asks[index]
 	row := askRow{plan: ask, index: index}
@@ -273,16 +272,13 @@ func (r *seedRun) drawAsk(index int) (askRow, error) {
 		given := r.askAnswer(ask, row.options)
 		row.answer = &given
 	case asks.StateResolved:
+		var resolution model.AskResolution
 		if ask.Withdrawn {
-			row.resolution = &model.AskResolution{
-				Kind: model.AskResolutionWithdrawn, Reason: api.WithdrawnReason(r.plan.issues[ask.Issue].Key),
-				Actor: seedAuthor, At: ask.CreatedAt,
-			}
+			resolution = docs.AskResolution(model.AskResolutionWithdrawn, api.WithdrawnReason(r.plan.issues[ask.Issue].Key), seedAuthor, ask.CreatedAt)
 		} else {
-			row.resolution = &model.AskResolution{
-				Kind: "resolved", Reason: r.plan.vocabulary.phrase(r.random, 4), Actor: seedAuthor, At: ask.CreatedAt,
-			}
+			resolution = docs.AskResolution("resolved", r.plan.vocabulary.phrase(r.random, 4), seedAuthor, ask.CreatedAt)
 		}
+		row.resolution = &resolution
 	}
 	return row, nil
 }

@@ -545,9 +545,7 @@ func messagePayload(ctx context.Context, tx pgx.Tx, id string) (model.MessageEve
 // An answer is the seed's person's, choosing the ask's first option where it offers any, with
 // the planned words as its text, at the planned time, as the answer route records it. A decline
 // holds the resolution the decline route records (api's recordDecline, through
-// docs.WriteAskResolution, which builds it in docs' askResolution): model.AskResolutionDeclined
-// with the planned words as the person's note, the words Dispatch writes for the asking agent
-// (model.DeclineDispatchWords), the person, and the planned time in UTC. Both are written by the
+// docs.WriteAskResolution), built here as there by docs.AskResolution. Both are written by the
 // one writer of an ask's answer state (asks.Settle): the ask's row names its node (writeAsks), so
 // it states the answer or the decline on the node, made by the seed's person at the planned time,
 // and then writes the row from it. Each is stated under the delivery's own event (planned.id,
@@ -591,9 +589,6 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 	if openedID, held := opened[id]; held {
 		ask.OpenedEventID = &openedID
 	}
-	// settle writes change through the one writer of an ask's answer state, by the seed's person
-	// at the planned time under the delivery's own event, and leaves ask holding the answer state
-	// the row now holds.
 	settle := func(change asks.Change) error {
 		change.Who, change.At, change.Event = seedAuthor, planned.at, planned.id
 		settled, err := asks.Settle(ctx, tx, id, change)
@@ -621,10 +616,7 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 		}
 		return payload, nil
 	case "ask.resolved":
-		if err := settle(asks.Resolved(model.AskResolution{
-			Kind: model.AskResolutionDeclined, Reason: planned.words, DispatchWords: model.DeclineDispatchWords,
-			Actor: seedAuthor, At: planned.at.UTC(),
-		})); err != nil {
+		if err := settle(asks.Resolved(docs.AskResolution(model.AskResolutionDeclined, planned.words, seedAuthor, planned.at))); err != nil {
 			return nil, fmt.Errorf("decline ask %s: %w", id, err)
 		}
 		if err := indexAskParts(ctx, tx, ask, planned.at); err != nil {

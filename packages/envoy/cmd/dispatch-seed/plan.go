@@ -420,7 +420,6 @@ func (p *seedPlan) planAsks() {
 		default:
 			ask.Issue = index % len(p.issues)
 		}
-		// The cycle's open ask on a closed issue is the one its issue's close withdrew.
 		if ask.Issue >= 0 && ask.State == "open" && p.issues[ask.Issue].closed() {
 			ask.State, ask.Withdrawn = "resolved", true
 		}

@@ -167,11 +167,7 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the keyword fill reads the seeded log to its newest event", func(t *testing.T) {
 		assertKeywordFillReadsTheLog(t, first)
 	})
-	// On the second database, which no check after the pair's comparison reads, since these
-	// change rows. The repair's check goes first: it puts back each row it changes. The keyword
-	// fill's goes next: it leaves the keyword table refilled and puts back the cursor it moves.
-	// The check after them leaves an ask naming no node, on which the step refuses by
-	// graphcensus.AsksOwed's name before it asks api.IssueAsksOwed or reads the fill's cursor.
+	// These checks change rows of the second database, and each puts back what it changes.
 	t.Run("the settle step refuses an issue whose asks the repair would withdraw or restore", func(t *testing.T) {
 		assertSettleRefusesAnAskTheRepairOwes(t, runs[1])
 	})

@@ -69,6 +69,7 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	if err := r.checkNoOwedWindows(ctx); err != nil {
 		return err
 	}
+	// kept for one release: decisions-step
 	if err := r.checkNoAsksOwed(ctx); err != nil {
 		return err
 	}
@@ -88,16 +89,8 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 // minutes, so a measurement taken then read a database the server was still writing. It is a step
 // of its own, after every step that writes an event and before the settle step's checks, so that
 // settleOwedWork's check (checkKeywordFillCaughtUp) refuses a cursor it finds behind rather than
-// fill it again. A schema that holds no search_text_versions_fill (keywordFillTable) owes no fill.
+// fill it again.
 func (r *seedRun) settleKeywordFill(ctx context.Context) error {
-	present, err := r.schemaCarriesKeywordFill(ctx)
-	if err != nil {
-		return err
-	}
-	if !present {
-		fmt.Fprintln(r.out, "  keyword fill: the schema holds no search_text_versions_fill, so no fill is owed")
-		return nil
-	}
 	started := time.Now()
 	if err := textversions.FillToHorizon(ctx, r.database, events.NewHorizon(r.database.Pool)); err != nil {
 		return fmt.Errorf("run the keyword fill: %w", err)
@@ -108,20 +101,6 @@ func (r *seedRun) settleKeywordFill(ctx context.Context) error {
 	}
 	fmt.Fprintf(r.out, "  keyword fill cursor at event %d of %d in %s\n", cursor, newest, time.Since(started).Round(time.Millisecond))
 	return nil
-}
-
-// keywordFillTable answers whether the schema carries search_text_versions_fill (20261120021308),
-// read from the catalogue as searchItemsQueueTable is: a database migrated from a release before
-// that migration has neither the keyword table nor its cursor, so no fill is owed there.
-const keywordFillTable = `select to_regclass('search_text_versions_fill') is not null`
-
-// schemaCarriesKeywordFill answers keywordFillTable.
-func (r *seedRun) schemaCarriesKeywordFill(ctx context.Context) (bool, error) {
-	var present bool
-	if err := r.database.Pool.QueryRow(ctx, keywordFillTable).Scan(&present); err != nil {
-		return false, fmt.Errorf("look for the keyword fill's cursor table: %w", err)
-	}
-	return present, nil
 }
 
 // keywordFillCursorAndNewest is where the keyword fill stands, in one statement: its cursor, 0
@@ -144,13 +123,8 @@ func (r *seedRun) keywordFillStanding(ctx context.Context) (cursor, newest int64
 // boot (textversions.Run) over every event above the cursor, and so would write the keyword table
 // over the seeded log while a measurement read it. settleKeywordFill runs the fill to the newest
 // event before this step, so a step of the seed that wrote an event after it, or a fill that
-// stopped short, fails here, by the table's name, rather than in a measurement. A schema that
-// holds no such table (keywordFillTable) owes no fill.
+// stopped short, fails here, by the table's name, rather than in a measurement.
 func (r *seedRun) checkKeywordFillCaughtUp(ctx context.Context) error {
-	present, err := r.schemaCarriesKeywordFill(ctx)
-	if err != nil || !present {
-		return err
-	}
 	cursor, newest, err := r.keywordFillStanding(ctx)
 	if err != nil {
 		return err
@@ -169,6 +143,8 @@ func (r *seedRun) checkKeywordFillCaughtUp(ctx context.Context) error {
 // node before the server listens, and which over a seed at production's tenfold did not end in 90
 // minutes. writeAsks names each row's node as it writes the row, so a writer of the seed that left
 // an ask or a follower without one fails here, by the probe's name, rather than in a measurement.
+//
+// kept for one release: decisions-step
 func (r *seedRun) checkNoAsksOwed(ctx context.Context) error {
 	owed, err := graphcensus.AsksOwed(ctx, r.database)
 	if err != nil {
