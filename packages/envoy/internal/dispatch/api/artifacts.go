@@ -231,17 +231,57 @@ type artifactUploadResponse struct {
 	Version  model.Version  `json:"version"`
 }
 
-// uploadAnswer is the body an upload answers, built on q - the upload's own transaction - once
-// every write of the upload is made and before it commits (storeArtifact), given the artifact and
-// the version as the upload wrote them: /api/v1's (answerUploadV1) or /api/v2's
-// (uploadArtifactV2). An error it returns rolls the upload back and is answered in place of the
-// body.
+// uploadAnswer builds the body from the artifact and version: /api/v1's answerUploadV1 or
+// /api/v2's answerUploadV2. On the first attempt q is the upload's transaction, after its
+// writes and before it commits, so an error rolls the upload back.
 type uploadAnswer func(ctx context.Context, q queryer, artifact model.Artifact, version model.Version) (any, error)
 
 // answerUploadV1 is the body the /api/v1 uploads answer: the artifact with the versions the
 // upload read it with, and the version it wrote. It reads nothing.
 func answerUploadV1(_ context.Context, _ queryer, artifact model.Artifact, version model.Version) (any, error) {
-	return artifactUploadResponse{Artifact: artifact, Version: version}, nil
+	return uploadBodyV1(artifact, version), nil
+}
+
+func uploadBodyV1(artifact model.Artifact, version model.Version) artifactUploadResponse {
+	return artifactUploadResponse{Artifact: artifact, Version: version}
+}
+
+// uploadRecovery identifies the version the keyed upload committed.
+type uploadRecovery struct {
+	ArtifactID string `json:"artifact_id"`
+	Version    int    `json:"version"`
+}
+
+// replayUpload reads the upload's committed artifact and version without writing another version.
+// replayKeptOrRecovered replays a kept answer before reaching here; only that answer carries write
+// advice.
+func (s *server) replayUpload(buildBody func(context.Context, *http.Request, model.Artifact, model.Version) (any, error)) func(w http.ResponseWriter, r *http.Request, point uploadRecovery, stored []byte) {
+	return func(w http.ResponseWriter, r *http.Request, point uploadRecovery, _ []byte) {
+		ctx, pool := r.Context(), s.deps.Store.Pool
+		artifact, err := s.loadArtifact(ctx, pool, point.ArtifactID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		// loadArtifact reads versions in number order (artifactVersionsStatement).
+		index, found := slices.BinarySearchFunc(artifact.Versions, point.Version, func(v model.Version, number int) int {
+			return cmp.Compare(v.Number, number)
+		})
+		if !found {
+			err := pgx.ErrNoRows
+			if requestAPIVersion(r) == apiV2 {
+				err = errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, point.Version)
+			}
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		body, err := buildBody(ctx, r, artifact, artifact.Versions[index])
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		WriteJSON(w, http.StatusCreated, body)
+	}
 }
 
 // errMarkdownDocumentTooLarge is the refusal of text longer than maxDocumentMarkdownBytes that an
@@ -1016,6 +1056,12 @@ func (s *server) storeArtifact(
 			return
 		}
 	}
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		return queueRequestKeyRecovery(r.Context(), b, uploadRecovery{ArtifactID: artifact.ID, Version: version.Number})
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var diff *string
 	if !created && kind == "doc" {
 		// This route writes its version itself rather than through the document service, so its
@@ -1122,12 +1168,10 @@ func (s *server) storeArtifact(
 	// commit, between the write phase and the commit (docs.Ledger.CommitReading), and not after the
 	// commit: a read it makes that fails then rolls the upload back, so its 500 is true of what is
 	// stored. A request under an Idempotency-Key that committed nothing leaves its key released
-	// (keyedWrites, releaseRequestKey), and a retry under it stores the version afresh; a read after
-	// the commit would answer 500 for a version that holds, its key marked committed in the commit
-	// itself (markRequestKeyCommitted), so the retry would hear 409 KEY_COMMITTED and never the
-	// answer, and a retry with no key would store the version again. The answer is written only
-	// once the commit holds, and the key keeps what the handler wrote once it returns
-	// (settleRequestKey), so the body a key keeps is the one this commit made.
+	// (keyedWrites, releaseRequestKey), and a retry under it stores the version afresh. After
+	// the commit, a keyed retry would instead read the version from its recovery point; a
+	// retry with no key would store another version. The answer is written only once the
+	// commit holds, and the key keeps what the handler wrote once it returns (settleRequestKey).
 	var responsePayload any
 	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		responsePayload, err = answer(ctx, tx, artifact, version)

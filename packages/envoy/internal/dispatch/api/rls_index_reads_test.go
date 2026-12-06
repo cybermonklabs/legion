@@ -534,14 +534,32 @@ var indexDisposition = map[string]indexUse{
 	// whole and sorted whatever the statement says, so each EXPLAIN runs with sequential scans and
 	// sorts off, as search_index_test.go's plans of the same statements do: the claim is that row
 	// security leaves the statement's order on the index, which a plan that could not use the index
-	// would answer with a sequential scan whatever those settings say.
+	// would answer with a sequential scan whatever those settings say. Search's document and comment
+	// arms walk embeddings_cosine, and its issue, ask and message arms each walk the index of its own
+	// kind's vectors (migrations 20261206023335 to 20261206023337, searchMeaningArmIndexes), as does
+	// the related-item check's cross-project leg, which reads the ask windows.
 	"embeddings_cosine": {group: "B", readers: []indexReader{
 		{at: "api/search.go server.runMeaningSearch", form: indexFormKept, explain: &indexExplain{
+			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchQueryMeaning,
+			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel), viewer: groupAViewer}},
+	}},
+	"embeddings_cosine_issue": {group: "B", readers: []indexReader{
+		{at: "api/search.go searchMeaningIssueArm, through server.runMeaningSearch", form: indexFormKept, explain: &indexExplain{
+			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchQueryMeaning,
+			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel), viewer: groupAViewer}},
+	}},
+	"embeddings_cosine_ask_part": {group: "B", readers: []indexReader{
+		{at: "api/search.go buildSearchMeaningBody's ask arm, through server.runMeaningSearch", form: indexFormKept, explain: &indexExplain{
 			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchQueryMeaning,
 			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel), viewer: groupAViewer}},
 		{at: "api/related_other_projects.go server.relatedOtherProjects", form: indexFormKept, explain: &indexExplain{
 			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: relatedOtherProjectsSQL,
 			arguments: []any{embed.Literal(queryVector()), "OTHER", groupAModel, searchMeaningFloor, contracts.SearchKindDepth}, viewer: groupAViewer}},
+	}},
+	"embeddings_cosine_message_block": {group: "B", readers: []indexReader{
+		{at: "api/search.go buildSearchMeaningBody's message arm, through server.runMeaningSearch", form: indexFormKept, explain: &indexExplain{
+			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchQueryMeaning,
+			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel), viewer: groupAViewer}},
 	}},
 
 	// C: uuid-to-text casts. Every read compares the table's typed column itself, the id read as a

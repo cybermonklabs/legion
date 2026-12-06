@@ -50,9 +50,10 @@ var deploymentWideCoverageSequences = []string{"search_coverage_deltas_id_seq", 
 // is no trigger function and writes a table, with arguments that make it write nothing a test
 // reads: user_threads_record returns before any write for a thread of no issue and no document;
 // delivery_change_log writes one log row, which the caller's rollback takes back; the three
-// recomputes are given no issue, or an issue and a session no row holds; and
+// recomputes are given no issue, or an issue and a session no row holds;
 // search_coverage_issue_refresh is given a key no issue holds, so it deletes the state row it
-// made. 20261205112700_dispatch_app_role takes PUBLIC's EXECUTE from each.
+// made; and the question map's four bumps are given no key, so each returns before it reads a row.
+// 20261206023500_dispatch_app_role takes PUBLIC's EXECUTE from each.
 var ownerRunWriters = []string{
 	"select 1 from public.user_threads_record(null::uuid, null::text, null::text, null::text, null::timestamptz, null::uuid, false, null::text, null::uuid)",
 	"select 1 from public.delivery_change_log('settings', null::text, null::text, null::text, null::timestamptz, null::timestamptz)",
@@ -60,6 +61,10 @@ var ownerRunWriters = []string{
 	"select 1 from public.search_coverage_issue_refresh('NONE-1')",
 	"select 1 from public.recompute_issue_session('NONE-1', 'no-session')",
 	"select 1 from public.issue_resolved_recompute('{}'::text[], false)",
+	"select 1 from public.question_document_bump(null::uuid)",
+	"select 1 from public.question_owner_bump(null::text, null::uuid)",
+	"select 1 from public.question_project_bump(null::text)",
+	"select 1 from public.question_version_bump(null::uuid, null::integer)",
 }
 
 // requestPoolFixture is the database the request pool's rows share: a migrated database whose
@@ -134,7 +139,7 @@ func seedRequestPoolProject(t *testing.T, ctx context.Context, s *Store, key, vi
 		Options: []model.AskOption{{Label: "yes"}, {Label: "no"}}, Urgency: "med", State: "open", CreatedAt: made}
 	exec(`insert into asks (id, issue_key, author, question, options, created_at) values ($1, $2, $3, 'Ship it?', $4, $5)`,
 		askID, issueKey, encode(alice), encode(ask.Options), made)
-	event("ask.opened", model.NewAskEventPayload(ask, model.ReferenceChanges{}))
+	event("ask.opened", model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""))
 
 	commentID := "00000000-0000-4000-8000-0000000000c" + suffix
 	comment := model.Comment{ID: commentID, IssueKey: &issueKey, Author: alice, Body: "A comment of " + key, CreatedAt: made,

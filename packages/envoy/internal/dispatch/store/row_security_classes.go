@@ -168,6 +168,10 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"user_threads":                   {RowSecurityProject, reasonOwnProject},
 	"search_coverage_project_counts": {RowSecurityProjectCounters, reasonCoverageProject},
 	"search_coverage_project_deltas": {RowSecurityProjectCounters, reasonCoverageProject},
+	"question_project_revisions": {RowSecurityProject, "its own project column (project_key), through dispatch_sees_project: " +
+		"the question map's kept revision of a project's access rule, which a request reads under its viewer beside the map " +
+		"(refs.QuestionMap) and in the validator's check (refs.ReadQuestionMapRevisions); only question_project_bump writes it, " +
+		"as the owner, from the triggers of projects and project_access"},
 
 	// I: through an issue.
 	"issue_external_links":    {RowSecurityIssue, reasonThroughIssue},
@@ -191,6 +195,10 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"comments":           {RowSecurityIssueOrDocument, reasonIssueOrDocument},
 	"comment_watermarks": {RowSecurityIssueOrDocument, reasonIssueOrDocument},
 	"search_term_queue":  {RowSecurityIssueOrDocument, "the issue when issue_key is set, else the document it names, else, for a message on no issue, the message (item_id)"},
+	"question_owner_revisions": {RowSecurityIssueOrDocument, "the issue when issue_key is set, else the document no issue owns (artifact_id), " +
+		"exactly one of them: the question map's kept revision of a source's owner, which a request reads under its viewer beside the map " +
+		"and its scope (refs.QuestionMap, refs.ScopeOf) and in the validator's check (refs.ReadQuestionMapRevisions); " +
+		"only question_owner_bump writes it, as the owner, from the triggers of artifacts, asks, comments, graph_nodes and messages"},
 
 	// A: documents.
 	"artifacts": {RowSecurityDocuments, "access.DocumentClause over dispatch_viewer(): a project's document through dispatch_sees_project, an issue's through issues, a conversation file through PartyClause over its one session party"},
@@ -224,6 +232,14 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 		"and deletes it in a document's removal (refs.ForgetDocument), each under a viewer who sees the document, " +
 		"so it is no machinery that only owner-run sections and the system pool touch; " +
 		"its owe (refs.OweExcerpts) and record (refs.QueueRecordExcerpts) write it as the owner inside the request's transaction"},
+	"question_document_revisions": {RowSecurityThroughDocument, "the document (artifacts) it names, under the row security of artifacts: " +
+		"the question map's kept revision of a document, which a request reads under its viewer beside the map and its copies " +
+		"(refs.QuestionMap, refs.QuestionMapCopies) and in the validator's check (refs.ReadQuestionMapRevisions); " +
+		"only question_document_bump writes it, as the owner, from the triggers of artifact_versions, artifacts, asks, document_blocks, " +
+		"graph_nodes and graph_tuples"},
+	"question_version_revisions": {RowSecurityThroughDocument, "the document (artifacts) it names, under the row security of artifacts: " +
+		"the stamp of one stored version of a document, which a request reads under its viewer beside the question map (refs.QuestionMap) " +
+		"for the parsed-blocks cache; only question_version_bump writes it, as the owner, from the triggers of artifact_versions"},
 
 	// C: through a comment.
 	"comment_mentions":        {RowSecurityThroughComment, reasonThroughComment},

@@ -361,6 +361,15 @@ type testServerOptions struct {
 	// system store, which the bucket settles on; nil is access.NoBucket, which writes nothing, as
 	// every test but the ones that write the bucket on a hub of their own runs.
 	privateBucket func(system *store.Store) *access.Bucket
+	// questionMapETagKeys overrides the derived AES-256 keys for question-map ETags. Nil uses
+	// testSigningKey.Derive(QuestionMapETagKeyInfo).
+	questionMapETagKeys [][]byte
+	// questionBlocksCache replaces the server's parsed-blocks cache for tests that isolate
+	// per-server cache counters. Nil keeps the one register gives every server,
+	// refs.DefaultQuestionBlocksCache().
+	questionBlocksCache *refs.QuestionBlocksCache
+	// questionMapHooks installs synchronization hooks inside readSourceQuestionMap for snapshot tests.
+	questionMapHooks *questionMapReadHooks
 }
 
 // testTakeoverWindow is the listener take-over window of a test server that sets none. A send to
@@ -551,6 +560,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if options.privateBucket != nil {
 		privateBucket = options.privateBucket(stores.System)
 	}
+	questionMapKeys := options.questionMapETagKeys
+	if questionMapKeys == nil {
+		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
+	}
 	deps, err := NewDeps(DepsInput{
 		Store:            stores.Store,
 		System:           stores.System,
@@ -597,6 +610,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Files:                  options.files,
 		DashboardEntry:         options.dashboardEntry,
 		BuildCommit:            options.buildCommit,
+		QuestionMapETagKeys:    questionMapKeys,
 		DashboardAssets:        options.dashboardAssets,
 		OutboxPublishes:        options.outboxPublishes,
 		Metrics:                options.metrics,
@@ -624,6 +638,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.mentionLookupBound = options.mentionLookupBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
+	if options.questionBlocksCache != nil {
+		served.questionBlocksCache = options.questionBlocksCache
+	}
+	served.questionMapHooks = options.questionMapHooks
 	served.withRelatedBound(options.relatedBound)
 	// The quiet wait (awaitQuietDatabase) finds the server by its database's name and waits out its
 	// background work and its document service's; registerQuietServerUntil counts its read workers too.
