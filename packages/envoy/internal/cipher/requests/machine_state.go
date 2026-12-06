@@ -2866,10 +2866,18 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		event, by, next = "denied", PolicyDeniedActor, "denied"
 		detail, decidedBy = denied.Error(), PolicyDeniedActor
 	}
-	if _, err := tx.Exec(ctx, `update requests set state=$2, decided_at=now(), decided_by=$3, decision_detail=$4,
+	// The update is guarded by state='pending', and it must change the one row the lock above read
+	// pending. When it changes none, whatever that read answered, the request is not pending for
+	// this attempt: it answers ErrTerminal, and the deferred Rollback undoes it before it writes an
+	// event, a grant or an audit row.
+	tag, err := tx.Exec(ctx, `update requests set state=$2, decided_at=now(), decided_by=$3, decision_detail=$4,
 		lifetime_seconds = case when $2 = 'granted' then $5::int else lifetime_seconds end where id=$1 and state='pending'`,
-		requestID, next, decidedBy, nullable(detail), lifetime); err != nil {
+		requestID, next, decidedBy, nullable(detail), lifetime)
+	if err != nil {
 		return Decision{}, false, err
+	}
+	if tag.RowsAffected() != 1 {
+		return Decision{}, false, ErrTerminal
 	}
 	if _, err := tx.Exec(ctx, `insert into credential_request_events (record_id, event, login, actor, detail) values ($1,$2,$3,$4,$5)`,
 		recordID, event, who.eventLogin(), by, nullable(detail)); err != nil {
