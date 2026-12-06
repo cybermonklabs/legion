@@ -49,7 +49,7 @@ type Runner struct {
 	StartServer StartServer
 }
 
-func (r Runner) Run(ctx context.Context, models []selection.Model, options Options) (int, error) {
+func (r Runner) Run(ctx context.Context, models []selection.Model, options Options) (code int, err error) {
 	if r.Capture == nil {
 		r.Capture = checker.Capture
 	}
@@ -66,6 +66,16 @@ func (r Runner) Run(ctx context.Context, models []selection.Model, options Optio
 		options.Jobs = DefaultJobs
 	}
 	s := session{Runner: r, options: options, results: report.Run{Models: models}, server: newApalacheServer()}
+	if options.Checkpoints != nil {
+		defer func() {
+			if ctx.Err() != nil {
+				s.results.Interrupted, code = true, 1
+			}
+			if outcomeErr := s.writeOutcome(code, err); outcomeErr != nil {
+				code, err = 1, errors.Join(err, outcomeErr)
+			}
+		}()
+	}
 	var toolsErr error
 	if ctx.Err() == nil && len(models) != 0 {
 		work, err := os.MkdirTemp("", "legion-models-")

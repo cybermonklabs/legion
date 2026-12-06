@@ -489,6 +489,10 @@ A row's Job carries the row's name in the `formal-model/row` annotation of the J
 `--row NAME` prints that row's Job alone, in a `List` of one.
 The Job does not pass `--enforce-limit`. The runner reports the time against any limit for the selected depth.
 
+With `--checkpoint-bucket NAME`, every row's Job mounts its own bucket directory and passes `--checkpoint-dir /checkpoints`, including a row that fits in one Job.
+This gives the caller a durable row outcome as well as any checkpoints (see [Continuation](#continuation)).
+A short row keeps its script and its own deadline, with no `--deadline` flag; without a bucket, it keeps its existing scratch-only Job.
+
 Use `--node-selector KEY=VALUE` to select nodes and `--runtime-class NAME` to choose the pod runtime.
 Use `--label KEY=VALUE` to add a label to the pod template. You can repeat `--node-selector` and `--label`.
 If your build namespace requires a build class, pass `--node-selector 'cloud.google.com/compute-class=<a build class>'` with the class your namespace admits.
@@ -504,9 +508,10 @@ A row's run checks its own properties in `exhaustive` alone, each baseline only 
 
 A row whose bound with the setup passes 86,400 seconds runs in a Job that ends at 86,400 seconds and continues in the next.
 Its TLC checks resume from checkpoints; each simulation and Apalache check must fit whole in one Job alone with the setup.
-Its Job mounts a directory of the build bucket at `/checkpoints` through the Cloud Storage FUSE CSI driver (`gcsfuse.csi.storage.gke.io`, with the pod annotation `gke-gcsfuse/volumes: "true"`): `<prefix>/<model>/<commit>/<row label>` of the bucket `--checkpoint-bucket NAME` names, under `--checkpoint-prefix PATH`, mounted with `only-dir` and each `--checkpoint-mount-option OPTION`.
-`job` refuses to print such a row without `--checkpoint-bucket`, naming the row and its bound.
-The Job runs the row with `--checkpoint-dir /checkpoints` and `--deadline` at the script's start plus the Job's deadline less 600 seconds, the time the Job may take to start its container.
+With `--checkpoint-bucket NAME`, each row's Job mounts a directory of that bucket at `/checkpoints` through the Cloud Storage FUSE CSI driver (`gcsfuse.csi.storage.gke.io`, with the pod annotation `gke-gcsfuse/volumes: "true"`).
+The directory is `<prefix>/<model>/<commit>/<row label>`, under `--checkpoint-prefix PATH`, mounted with `only-dir` and each `--checkpoint-mount-option OPTION`.
+`job` refuses to print a row that needs continuation without `--checkpoint-bucket`, naming the row and its bound.
+Only a row that needs continuation gets the continuing script and `--deadline` at the script's start plus the Job's deadline less 600 seconds, the time the Job may take to start its container.
 
 With `--checkpoint-dir`, each TLC run of the row checkpoints into its local metadir every `--checkpoint-minutes` (TLC's `-checkpoint`).
 When TLC reports a completed checkpoint, the runner stops TLC's process group, copies TLC's run directory into a new generation of the check's directory in the store, records it in `checkpoint.json`, removes the generation before it, and resumes TLC.
@@ -528,6 +533,38 @@ All Jobs of the row share one bound per check: an interrupted check records its 
 A later Job recovers a TLC check's last checkpoint with `-recover`; a simulation or Apalache check restarts whole, without a mid-run checkpoint.
 A check with no time left of its bound times out without running.
 So the next Job is the row's Job printed again, by the same `List` or by `job --row` at the same commit: submit it until the row reports a verdict.
+
+After each `run` invocation with `--checkpoint-dir`, the runner atomically replaces `outcome.json` beside `row.json`.
+It writes the outcome after its report and summary, including on interruption, setup failure or a failed report or summary write.
+An outcome write failure reaches the caller as an error and exits `1`; it does not publish a new outcome.
+The JSON field names are case-sensitive and stable:
+
+| Field | Meaning |
+| --- | --- |
+| `Model`, `Depth`, `Row`, `Commit` | The same row identity as `row.json`; another row or commit still refuses the store. |
+| `Status` | One of `pass`, `fail`, `noresult`, `notrun`, `continues`, as below. |
+| `ExitCode` | The command's actual exit code, not a checker process's code: `0` for success, `1` for failure or interruption, `3` for `NOTRUN` without failure. |
+| `Rows` | An array in report order, empty rather than `null` when no row was recorded. |
+| `Rows[].Status` | The report row's verdict, unchanged: `PASS`, `FAIL`, `NORESULT`, `NOTRUN` or `DEFERRED`. |
+| `Rows[].Line` | That row's full printed result line, including its backend, bounds, seed, completion and measurements. |
+| `Written` | The write time as a UTC RFC 3339 timestamp, with fractional seconds when present. |
+
+The aggregate `Status` preserves every report verdict:
+
+- `pass`: a successful invocation with at least one report row, no interruption and no report or summary write error.
+- `fail`: at least one report row is `FAIL`, even if the run also stops at its Job's own time or encounters another error.
+- `noresult`: an interruption, setup or report-write error, zero report rows, or a `NORESULT` not explained by continuation.
+  Zero rows cannot establish a pass, even where the unchanged empty-run exit code is `0`.
+  A continuation mixed with an unrelated `NOTRUN` is also `noresult`.
+- `notrun`: the report exits `3` because a selected check did not run, with no failure, missing result or write error.
+- `continues`: unfinished report rows are all `NORESULT` from the existing continuation mechanism, with no unrelated error or `NOTRUN`.
+  The command still exits `1`, as any report with `NORESULT` does.
+
+The caller reads this outcome together with the row's Jobs, not worker pods or logs.
+Only `pass` establishes success; `fail`, `noresult` and `notrun` are terminal non-passing outcomes, and only `continues` asks for another Job at the same row identity and commit.
+A missing outcome, an identity mismatch or a Job's creation or completion alone is not proof.
+The caller leaves active Jobs alone and checks `Written` against the invocation whose Job ended, so an older outcome or a failed outcome write cannot establish success for that invocation.
+
 Who submits each Job, and when, is not the runner's: it starts no controller or service and holds no credential.
 
 ## Add a model

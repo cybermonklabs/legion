@@ -207,8 +207,9 @@ func rowsLockRepo(t *testing.T) string {
 
 // At deep, job prints a v1 List of one Job for each row: each runs that row alone, in the row's
 // stages, within the setup allowance and the row's own bound, at the row's heap, and names the row.
-// A row whose bound passes a Job's runs to a Job's limit and continues from TLC's checkpoints in its
-// own directory of the bucket --checkpoint-bucket names, which it refuses to print without.
+// With a bucket, every row mounts its own directory for its outcome and checkpoints. A row whose
+// bound passes a Job's runs to the Job limit and continues from TLC's checkpoints; without a
+// bucket, that row is refused.
 func TestJobPrintsAListOfOneJobPerDeepRow(t *testing.T) {
 	root := rowsLockRepo(t)
 	sha := strings.Repeat("c", 40)
@@ -242,16 +243,20 @@ func TestJobPrintsAListOfOneJobPerDeepRow(t *testing.T) {
 			container["resources"].(object)["requests"].(object)["cpu"] != "2" {
 			t.Fatalf("Job of %s: %v", row, j)
 		}
-		volume := ""
-		if volumes := pod["volumes"].([]any); len(volumes) == 2 {
-			attributes := volumes[1].(object)["csi"].(object)["volumeAttributes"].(object)
-			volume = attributes["bucketName"].(string) + " " + attributes["mountOptions"].(string)
-			script := container["command"].([]any)[2].(string)
-			if !strings.HasPrefix(script, "started=$(date +%s)\n") || !strings.HasSuffix(script, `exec /scratch/models run "$@" --deadline "$((started + 85800))"`) ||
-				template["metadata"].(object)["annotations"].(object)["gke-gcsfuse/volumes"] != "true" {
-				t.Fatalf("the continuing Job's script or annotations: %s %v", script, template["metadata"])
+		volumes, mounts := pod["volumes"].([]any), container["volumeMounts"].([]any)
+		if len(volumes) != 2 || len(mounts) != 2 || mounts[1].(object)["mountPath"] != buildjob.CheckpointDir ||
+			volumes[1].(object)["csi"].(object)["driver"] != "gcsfuse.csi.storage.gke.io" ||
+			template["metadata"].(object)["annotations"].(object)["gke-gcsfuse/volumes"] != "true" {
+			t.Fatalf("the row's bucket mount or annotations: %v", j)
+		}
+		attributes := volumes[1].(object)["csi"].(object)["volumeAttributes"].(object)
+		volume := attributes["bucketName"].(string) + " " + attributes["mountOptions"].(string)
+		script := container["command"].([]any)[2].(string)
+		if row == "live" {
+			if !strings.HasPrefix(script, "started=$(date +%s)\n") || !strings.HasSuffix(script, `exec /scratch/models run "$@" --deadline "$((started + 85800))"`) {
+				t.Fatalf("the continuing Job's script: %s", script)
 			}
-		} else if script := container["command"].([]any)[2].(string); !strings.HasSuffix(script, "\nshift\nexec /scratch/models run \"$@\"") {
+		} else if !strings.HasSuffix(script, "\nshift\nexec /scratch/models run \"$@\"") || strings.Contains(script, "--deadline") || strings.HasPrefix(script, "started=") {
 			t.Fatalf("the row's script: %s", script)
 		}
 		got = append(got, job{row, j["spec"].(object)["activeDeadlineSeconds"].(float64), container["resources"].(object)["limits"].(object)["memory"].(string), container["args"].([]any), volume})
@@ -262,10 +267,12 @@ func TestJobPrintsAListOfOneJobPerDeepRow(t *testing.T) {
 	want := []job{
 		// The group's run 2m, its fault's 30s, two transpiles of 10s, and two simulations of 1m: the
 		// baseline of guard and the fault's observation of it.
-		{"holds:lock.qnt:lock", 1800 + 290, "3073Mi", rowArgs("holds:lock.qnt:lock", "--stage", "simulate", "--stage", "exhaustive", "--jobs", "1"), ""},
+		{"holds:lock.qnt:lock", 1800 + 290, "3073Mi", rowArgs("holds:lock.qnt:lock", "--stage", "simulate", "--stage", "exhaustive", "--jobs", "1", "--checkpoint-dir", "/checkpoints"),
+			"example-bucket only-dir=in/models/lock/" + sha + "/" + buildjob.Slug("holds:lock.qnt:lock") + ",implicit-dirs"},
 		{"live", 86400, "8193Mi", rowArgs("live", "--stage", "exhaustive", "--jobs", "1", "--checkpoint-dir", "/checkpoints"),
 			"example-bucket only-dir=in/models/lock/" + sha + "/" + buildjob.Slug("live") + ",implicit-dirs"},
-		{"bounded", 1800 + 420, "3073Mi", rowArgs("bounded", "--stage", "exhaustive", "--jobs", "1"), ""},
+		{"bounded", 1800 + 420, "3073Mi", rowArgs("bounded", "--stage", "exhaustive", "--jobs", "1", "--checkpoint-dir", "/checkpoints"),
+			"example-bucket only-dir=in/models/lock/" + sha + "/" + buildjob.Slug("bounded") + ",implicit-dirs"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("Jobs %+v, want %+v", got, want)
@@ -284,6 +291,64 @@ func TestJobPrintsAListOfOneJobPerDeepRow(t *testing.T) {
 	ci := []string{"job", "lock", "--depth", "ci", "--image", buildjob.Image, "--commit", sha}
 	command(t, root, ci, 2, "", "job: --stage must be exhaustive\n")
 	command(t, root, append(ci, "--stage", "exhaustive", "--row", "live"), 2, "", "job: --row needs --depth deep, whose exhaustive stage runs one Job for each row\n")
+}
+
+// A short row needs no bucket. Supplying one adds only the row's own mount and checkpoint flag,
+// not the continuing script or deadline of a long row.
+func TestJobShortRowsMountOnlyWithABucket(t *testing.T) {
+	root := rowsLockRepo(t)
+	sha := strings.Repeat("e", 40)
+	for _, row := range []string{"holds:lock.qnt:lock", "bounded"} {
+		t.Run(row, func(t *testing.T) {
+			var originalScript string
+			var originalDeadline float64
+			for _, bucket := range []string{"", "example-bucket"} {
+				args := []string{"job", "lock", "--depth", "deep", "--row", row, "--image", buildjob.Image, "--commit", sha}
+				if bucket != "" {
+					args = append(args, "--checkpoint-bucket", bucket, "--checkpoint-prefix", "proofs")
+				}
+				var stdout, stderr bytes.Buffer
+				if code := execute(root, args, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+					t.Fatalf("bucket %q: exit %d: %s", bucket, code, &stderr)
+				}
+				type object = map[string]any
+				var list object
+				if err := json.Unmarshal(stdout.Bytes(), &list); err != nil || list["kind"] != "List" {
+					t.Fatalf("bucket %q: %v: %s", bucket, err, &stdout)
+				}
+				items := list["items"].([]any)
+				if len(items) != 1 {
+					t.Fatalf("bucket %q: want one row, got %s", bucket, &stdout)
+				}
+				spec := items[0].(object)["spec"].(object)
+				template := spec["template"].(object)
+				pod := template["spec"].(object)
+				container := pod["containers"].([]any)[0].(object)
+				script := container["command"].([]any)[2].(string)
+				volumes, mounts := pod["volumes"].([]any), container["volumeMounts"].([]any)
+				annotations := template["metadata"].(object)["annotations"].(object)
+				runArgs := container["args"].([]any)
+				if bucket == "" {
+					originalScript, originalDeadline = script, spec["activeDeadlineSeconds"].(float64)
+					if len(volumes) != 1 || len(mounts) != 1 || annotations["gke-gcsfuse/volumes"] != nil || slices.Contains(runArgs, any("--checkpoint-dir")) || strings.Contains(script, "--deadline") {
+						t.Fatalf("short row without a bucket changed: %s", &stdout)
+					}
+					continue
+				}
+				if script != originalScript || spec["activeDeadlineSeconds"] != originalDeadline || pod["activeDeadlineSeconds"] != originalDeadline ||
+					len(volumes) != 2 || len(mounts) != 2 || mounts[1].(object)["mountPath"] != buildjob.CheckpointDir ||
+					annotations["gke-gcsfuse/volumes"] != "true" || !slices.Equal(runArgs[len(runArgs)-2:], []any{"--checkpoint-dir", buildjob.CheckpointDir}) {
+					t.Fatalf("short row with a bucket changed its script or deadline, or lacks its mount: %s", &stdout)
+				}
+				csi := volumes[1].(object)["csi"].(object)
+				attributes := csi["volumeAttributes"].(object)
+				if csi["driver"] != "gcsfuse.csi.storage.gke.io" || attributes["bucketName"] != bucket ||
+					attributes["mountOptions"] != "only-dir=proofs/lock/"+sha+"/"+buildjob.Slug(row) {
+					t.Fatalf("short row mounted another row's directory: %s", &stdout)
+				}
+			}
+		})
+	}
 }
 
 // --checkpoint-dir keeps one row's checkpoints at one commit: it needs --row, --deadline and

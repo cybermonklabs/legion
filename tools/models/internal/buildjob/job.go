@@ -27,7 +27,7 @@ func Instructions(model, depth string) string {
 type Options struct {
 	Depth, Image, Commit, RuntimeClass string
 	NodeSelector, Labels               map[string]string
-	// CheckpointBucket is the bucket a row that continues keeps its checkpoints in, under
+	// CheckpointBucket is the bucket each row keeps its outcome and checkpoints in, under
 	// CheckpointPrefix, mounted with CheckpointMountOptions besides the row's own directory.
 	CheckpointBucket, CheckpointPrefix string
 	CheckpointMountOptions             []string
@@ -63,7 +63,7 @@ func continuingScript(seconds int64) string {
 // its script cannot see.
 const startAllowance = 600 * time.Second
 
-// CheckpointDir is where a Job that continues mounts its row's checkpoints.
+// CheckpointDir is where a Job mounts its row's outcome and checkpoints.
 const CheckpointDir = "/checkpoints"
 
 type object = map[string]any
@@ -87,11 +87,10 @@ func Manifest(model manifest.Model, budget *big.Int, o Options) map[string]any {
 }
 
 // List returns a v1 List of one batch/v1 Job for each of rows, each of which runs that row alone
-// (run --row), within the setup allowance and the row's own bound, at the row's heap. The Job of
-// a row whose bound passes a Job's limit runs to that limit, mounts the row's directory of the
-// checkpoint bucket, under the prefix, the model and the commit, and continues the row's TLC
-// checks from their checkpoints there: the same List printed again, or the row's Job, continues
-// it.
+// (run --row), within the setup allowance and the row's own bound, at the row's heap. With a
+// checkpoint bucket, every row mounts its directory under the prefix, model and commit. A row
+// whose bound passes a Job's limit runs to that limit and continues its TLC checks from their
+// checkpoints there: the same List printed again, or the row's Job, continues it.
 func List(model manifest.Model, rows []manifest.Row, o Options) (map[string]any, error) {
 	items := make([]any, 0, len(rows))
 	limit := int64(manifest.JobLimit / time.Second)
@@ -111,6 +110,8 @@ func List(model manifest.Model, rows []manifest.Row, o Options) (map[string]any,
 				return nil, fmt.Errorf("row %s needs %ds, past a Job's %ds, so it continues from TLC's checkpoints in the build bucket: name the bucket with --checkpoint-bucket", r.Name, d, limit)
 			}
 			d, run = limit, continuingScript(limit-int64(startAllowance/time.Second))
+		}
+		if o.CheckpointBucket != "" {
 			args = append(args, "--checkpoint-dir", CheckpointDir)
 			store = &checkpoints{bucket: o.CheckpointBucket, dir: path.Join(o.CheckpointPrefix, model.ID, o.Commit, Slug(r.Name)), options: o.CheckpointMountOptions}
 		}
@@ -131,7 +132,7 @@ func List(model manifest.Model, rows []manifest.Row, o Options) (map[string]any,
 	return object{"apiVersion": "v1", "kind": "List", "items": items}, nil
 }
 
-// checkpoints is the bucket directory a continuing row's Job mounts at CheckpointDir.
+// checkpoints is the bucket directory a row's Job mounts at CheckpointDir.
 type checkpoints struct {
 	bucket, dir string
 	options     []string

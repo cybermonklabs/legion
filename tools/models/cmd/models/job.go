@@ -35,8 +35,8 @@ func newJob(dir string, stdout io.Writer) *cobra.Command {
 	flags.StringArrayVar(&selectors, "node-selector", nil, "pod node selector KEY=VALUE (repeatable)")
 	flags.StringVar(&opts.RuntimeClass, "runtime-class", "", "pod runtime class")
 	flags.StringArrayVar(&labels, "label", nil, "pod template label KEY=VALUE (repeatable)")
-	flags.StringVar(&opts.CheckpointBucket, "checkpoint-bucket", "", "bucket a row whose bound passes a Job's limit keeps its TLC checkpoints in")
-	flags.StringVar(&opts.CheckpointPrefix, "checkpoint-prefix", "", "directory of the checkpoint bucket that holds each model's checkpoints")
+	flags.StringVar(&opts.CheckpointBucket, "checkpoint-bucket", "", "bucket where every row keeps its outcome and checkpoints")
+	flags.StringVar(&opts.CheckpointPrefix, "checkpoint-prefix", "", "directory of the checkpoint bucket that holds each model's outcomes and checkpoints")
 	flags.StringArrayVar(&opts.CheckpointMountOptions, "checkpoint-mount-option", nil, "mount option of the checkpoint bucket, beside the row's only-dir (repeatable)")
 	return cmd
 }
