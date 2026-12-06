@@ -1107,3 +1107,64 @@ func TestExecutedDurationUsesCapturedMetricsNotCacheLookup(t *testing.T) {
 		}
 	}
 }
+
+func TestRunfilesInputsKeepWinningSourceExecPaths(t *testing.T) {
+	t.Parallel()
+	const tree = "bazel-out/k8-fastbuild/bin/tool.runfiles"
+	// Equal bytes cannot identify the winning source. Artifacts replace symlinks, root symlinks
+	// replace artifacts, and a directory symlink preserves each child's original exec path.
+	data := encodeLog(t,
+		pb{}.msg(2, pb{}.str(1, "SHA-256").str(2, "_main").str(4, "sources")),
+		fileEntry(1, "symlink-source", hexOf("a")),
+		fileEntry(2, "bazel-out/k8-fastbuild/bin/pkg/artifact", hexOf("a")),
+		fileEntry(3, "bazel-out/k8-fastbuild/bin/pkg/root", hexOf("a")),
+		fileEntry(4, "root-source", hexOf("a")),
+		pb{}.uint(1, 5).msg(4, pb{}.str(1, "built-dir").msg(2, pb{}.str(1, "nested/file").msg(2, digestMsg(hexOf("a"))))),
+		inputSetEntry(6, []uint64{2, 3}, nil),
+		pb{}.uint(1, 7).msg(9, pb{}.
+			msg(1, pb{}.str(1, "pkg/artifact").uint(2, 1)).
+			msg(1, pb{}.str(1, "pkg/link").uint(2, 1)).
+			msg(1, pb{}.str(1, "pkg/dir").uint(2, 5))),
+		pb{}.uint(1, 8).msg(9, pb{}.msg(1, pb{}.str(1, "_main/pkg/root").uint(2, 4))),
+		pb{}.uint(1, 9).msg(10, pb{}.str(1, tree).uint(2, 6).uint(3, 7).uint(4, 8).
+			str(5, "pkg/empty").msg(6, pb{}.str(1, "repo-map-source").msg(2, digestMsg(hexOf("a"))))),
+		inputSetEntry(10, []uint64{9}, nil),
+		spawnEntry("//:sources", 10, 0),
+	)
+	log, err := execlog.Read(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		tree + "/_main/pkg/artifact":        "bazel-out/k8-fastbuild/bin/pkg/artifact",
+		tree + "/_main/pkg/root":            "root-source",
+		tree + "/_main/pkg/link":            "symlink-source",
+		tree + "/_main/pkg/dir":             "built-dir",
+		tree + "/_main/pkg/dir/nested/file": "built-dir/nested/file",
+		tree + "/_main/pkg/empty":           "",
+		tree + "/_repo_mapping":             "repo-map-source",
+	}
+	parts := log.KeyParts(&log.Spawns[0])
+	before, err := execlog.InputKeyBytes(parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, in := range parts.Inputs {
+		if in.Kind != execlog.InputFile && in.Kind != execlog.InputDirectory && in.Kind != execlog.InputSymlink {
+			continue
+		}
+		source, ok := want[in.Path]
+		if !ok || in.Source != source {
+			t.Errorf("input %s came from %q, want %q (expected=%v)", in.Path, in.Source, source, ok)
+		}
+		delete(want, in.Path)
+		parts.Inputs[i].Source = "metadata-does-not-enter-the-key"
+	}
+	if len(want) != 0 {
+		t.Errorf("the decoder omitted runfiles inputs %v", want)
+	}
+	after, err := execlog.InputKeyBytes(parts)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Errorf("source provenance changed input-key bytes: %v", err)
+	}
+}

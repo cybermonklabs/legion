@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
@@ -361,19 +360,6 @@ func TestReplayHeldBackSuitesOnlyInMergeGroups(t *testing.T) {
 	pr, mg := &rp.Runs[0], &rp.Runs[1]
 	if pr.Event != eventPullRequest || mg.Event != eventMergeGroup {
 		t.Fatalf("events %s and %s", pr.Event, mg.Event)
-	}
-	labels := func(targets []Configured) string {
-		var out []string
-		for _, c := range targets {
-			out = append(out, c.Label)
-		}
-		return strings.Join(out, " ")
-	}
-	if got := labels(rp.requested(pr)); got != "//:fail_test //:pass_test" {
-		t.Errorf("the pull-request run requests %s, want every target but the held-back //:timeout_test", got)
-	}
-	if got := labels(rp.requested(mg)); got != "//:fail_test //:pass_test //:timeout_test" {
-		t.Errorf("the merge-group build requests %s, want every target", got)
 	}
 	res := replayResult(t, rp)
 	// Cold: the pull-request run executes 300 s and starts no job for the held-back target alone

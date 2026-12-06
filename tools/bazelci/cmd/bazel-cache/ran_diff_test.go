@@ -73,6 +73,14 @@ func TestRanDiffNamesTheDifferingValue(t *testing.T) {
 					t.Errorf("the differing %s value omits %q:\n%s", row.part, value, detail)
 				}
 			}
+			if row.variant == "platform" {
+				// A record is a [name,value] tuple, so its value stays beside its name whatever Go
+				// calls execlog.Property's fields.
+				want := `  platform["capture-variant"] old=[["capture-variant","a"]] new=[["capture-variant","b"]]`
+				if !slices.Contains(strings.Split(r.out, "\n"), want) {
+					t.Errorf("no line is the platform record difference %s:\n%s", want, r.out)
+				}
+			}
 			if row.variant == "source-content" {
 				// A changed file must name both content digests, not just its path or action key.
 				for _, dir := range []string{base, current} {

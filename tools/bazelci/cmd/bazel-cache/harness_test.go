@@ -653,6 +653,38 @@ func (r result) require(t *testing.T, status int, texts ...string) {
 	}
 }
 
+// source is one refused artifact and its exact invocation or root-member token. Artifact-only
+// refusals have an empty token and occur in single-source controls.
+type source struct{ artifact, token string }
+
+// requireRefused fails unless the program exited 0 with one ::warning:: line for each source given
+// and no other, each naming its source's artifact and token, and its summary counted them.
+func (r result) requireRefused(t *testing.T, sources ...source) {
+	t.Helper()
+	r.require(t, 0, fmt.Sprintf("; %d sources refused", len(sources)))
+	var warnings []string
+	for _, line := range strings.Split(r.out, "\n") {
+		if strings.HasPrefix(line, "::warning::") {
+			warnings = append(warnings, line)
+		}
+	}
+	if len(warnings) != len(sources) {
+		t.Fatalf("the upload printed %d warnings, want one for each of %d refused sources:\n%s", len(warnings), len(sources), strings.Join(warnings, "\n"))
+	}
+	for _, src := range sources {
+		found := false
+		for _, line := range warnings {
+			if strings.Contains(line, src.artifact) && strings.Contains(line, src.token) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("no warning names the refused source %s %s:\n%s", src.artifact, src.token, strings.Join(warnings, "\n"))
+		}
+	}
+}
+
 // fixture reads a fixture pair's results artifact.
 func fixture(t *testing.T, set, name string) *bep.Artifact {
 	t.Helper()

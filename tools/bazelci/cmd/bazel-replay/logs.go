@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"regexp"
 	"slices"
 	"strconv"
@@ -56,70 +57,6 @@ type blob struct {
 }
 
 type artifact struct{ path, hash string }
-
-type runfileOrigin struct {
-	path     string
-	priority int
-}
-
-const (
-	prioritySymlink = iota + 1
-	priorityArtifact
-	priorityRootSymlink
-)
-
-// runfileOrigins uses the decoder's recorded artifact identities, not content equality, to
-// resolve files under runfiles trees. Match the decoder's override order: root symlinks,
-// artifacts, then symlinks. Directory mappings also apply to files below their paths.
-func runfileOrigins(inputs []execlog.Input) map[string]runfileOrigin {
-	var origins map[string]runfileOrigin
-	for _, in := range inputs {
-		priority := 0
-		switch in.Kind {
-		case execlog.InputRunfilesSymlink:
-			priority = prioritySymlink
-		case execlog.InputRunfilesArtifact:
-			priority = priorityArtifact
-		case execlog.InputRunfilesRootSymlink:
-			priority = priorityRootSymlink
-		default:
-			continue
-		}
-		if priority > origins[in.Path].priority {
-			if origins == nil {
-				origins = map[string]runfileOrigin{}
-			}
-			origins[in.Path] = runfileOrigin{in.Target, priority}
-		}
-	}
-	return origins
-}
-
-func inputArtifact(in execlog.Input, origins map[string]runfileOrigin) artifact {
-	path := in.Path
-	var best runfileOrigin
-	prefix := ""
-	for p := in.Path; len(origins) > 0 && p != ""; {
-		if origin := origins[p]; origin.priority > best.priority {
-			best, prefix = origin, p
-			if best.priority == priorityRootSymlink {
-				break
-			}
-		}
-		i := strings.LastIndexByte(p, '/')
-		if i < 0 {
-			break
-		}
-		p = p[:i]
-	}
-	if best.priority > 0 {
-		path = best.path
-		if len(prefix) < len(in.Path) {
-			path += in.Path[len(prefix):]
-		}
-	}
-	return artifact{path, in.Digest.Hash}
-}
 
 type dep struct {
 	producer int32
@@ -219,13 +156,12 @@ func (l *Logs) Add(log *execlog.Log, arch, configuration string) {
 				}
 			}
 		}
-		origins := runfileOrigins(parts.Inputs)
 		var taken map[artifact]bool
 		for _, in := range parts.Inputs {
 			if in.Digest == nil || !outputHashes[in.Digest.Hash] {
 				continue
 			}
-			a := inputArtifact(in, origins)
+			a := artifact{cmp.Or(in.Source, in.Path), in.Digest.Hash}
 			if taken[a] {
 				continue
 			}

@@ -44,6 +44,7 @@ The replay reads the shard-plan JSON envelope from `bazel-shards plan` through `
 - `ci_base_sha` records the comparison base.
 - `registry_mode` records the producer's registry selection.
 - Optional `two_builds_previous` records `named`, `commit` and `sha256` for the preceding build.
+- Optional `dispatch_admission` holds the producer's versioned Dispatch compatibility metadata. The replay accepts it and ignores it.
 - `query_seconds` records planning query time.
 - `shard`, `browser` and `lint` hold ordered arrays of job entries.
 
@@ -86,9 +87,6 @@ It lists missing test and build durations, output sizes, execution logs and late
 No other configuration supplies a missing time or size.
 Numeric predictions exclude unmeasured work and are not complete cost evidence when any input is missing.
 
-The tests place captured streams under invocation directories to exercise the native-file layout.
-The paired-artifact tests use their recorded manifest provenance without changing it.
-The variant logs check that different action-input keys remain separate and that identical keys share entries across profile names.
 Graph lookup and held-back membership still use the plain Bazel label.
 Reports show the label, configuration and architecture for each configured target.
 
@@ -126,8 +124,3 @@ An incomplete replay cannot decide the 10-percentage-point write-path threshold.
 Completeness does not turn the existing cache cost model into a bill: ActionResult sizes, prices and the initial warm contents remain the model's documented assumptions.
 The model has no guessed time for unlogged actions, post-action job steps or gaps outside the measured intervals.
 Production evidence still needs the full executed logs and build events for each planned architecture/configuration, later-invocation timings, complete test durations and sizes, and the served jobs' start-to-first-action intervals, runner cores and upload delay.
-
-The focused controls use the captured compact logs in `../bazel/cold`, `../bazel/disk-hit`, `../bazel/remote-hit` and `../bazel-9.3.3/cold`.
-The full CLI control reads those captured logs and BEP through native invocation directories, a local git repository and a synthetic two-group shard plan.
-It checks complete output against hit-only and missing-log output by exit status and the estimate's coverage contract, not diagnostic sentences.
-Exact dependency, core, visibility, cancellation and repeated-PR figures use synthetic scheduler actions.

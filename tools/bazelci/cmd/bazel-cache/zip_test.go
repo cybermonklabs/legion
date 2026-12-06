@@ -102,7 +102,7 @@ func TestArchivePreflightPrecedesBothReaders(t *testing.T) {
 	if err := os.WriteFile(src, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, extractErr := extract(src, filepath.Join(t.TempDir(), "out"), extraction{maxFiles: 10})
+	_, extractErr := extractArchive(src, filepath.Join(t.TempDir(), "out"), 10, extraction{maxBytes: maxResultsBytes, maxFiles: 10})
 	_, in, payloadErr := openArchive(src, maxRunPayloadFiles)
 	if in != nil {
 		in.Close()
@@ -245,7 +245,7 @@ func TestArchivePreflightBoundsDirectoryBytes(t *testing.T) {
 			// Two members create three paths (the root and two files); the central directory
 			// exceeds its 768-byte budget.
 			dst := filepath.Join(t.TempDir(), "out")
-			if _, err := extract(src, dst, extraction{maxFiles: 3}); err == nil || isLocal(err) {
+			if _, err := extractArchive(src, dst, 3, extraction{maxBytes: maxResultsBytes, maxFiles: 3}); err == nil || isLocal(err) {
 				t.Errorf("extract of two members with long metadata returned %v, want a content refusal", err)
 			}
 			if _, err := os.Lstat(dst); !errors.Is(err, os.ErrNotExist) {

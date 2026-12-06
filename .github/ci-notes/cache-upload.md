@@ -35,12 +35,13 @@ A refused cache artifact or cache directory gives no blob and no pass, and its r
 An invocation with no cache directory, or of a job with no cache artifact, gives no pass either: after an attempt that failed, was cancelled or timed out, the upload names it in its summary line (`failure records complete; source cache payload missing ...`), and after a successful attempt, in a warning.
 No new try changes such a refusal, so none fails the upload.
 Before `archive/zip` builds its index, the program checks the end record's declared member count, the central-directory headers actually present, and their actual bytes, using a fixed-size buffer; a forged count or size cannot hide extra members or metadata.
-The central directory may hold 256 bytes for each member the archive's bound allows: a header is 46 bytes before its name, extra field and comment, and a cache object's path is 82 bytes after its invocation token, so the budget leaves room for ordinary extra fields while it bounds the metadata `archive/zip` keeps in memory, which a member count alone does not.
+`tools/bazelci/cmd/bazel-cache/zip.go#maxDirectoryBytesPerMember` defines the central-directory byte budget per allowed member.
 Each bound below is charged once for each archive, whatever the number of invocations in it.
 A results archive, which is one job's, may hold at most 50,000 members, and its extraction may create at most 50,000 distinct files and directories, including its root, with at most 2 GiB of file contents.
 The program checks these bounds before creating any extracted path.
 The run's cache payloads share a bound of 1,000,000 files and directories, including each archive's root and its invocation directories, and 20 GiB of entries and blobs, which counts each cache archive's listed size once; each cache archive also has a 1,000,000-member bound before indexing.
 An object over the 2 GiB blob bound is skipped and named, and does not spend the run's byte budget.
+A cache archive that fails extraction as invalid content spends none of the run's extracted-payload budget.
 Only `<invocation>/invocation-id.txt` (at most 64 bytes for each invocation) and `<invocation>/bazel-new/{ac,cas}/<2 lowercase hex>/<64 lowercase hex>` objects are extracted from a cache archive; an object's directory must match the first two digits of its hash.
 Other regular members are ignored.
 Directory members create nothing: only a kept file's parent directories are created, after every extraction bound holds.

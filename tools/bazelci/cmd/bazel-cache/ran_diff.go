@@ -144,8 +144,11 @@ func reportUnmatched(out io.Writer, kind string, group map[string]*ranSpawnKey, 
 	return nil
 }
 
-// ranParts uses the canonical encoder's decoded records, whose environment values are already
-// SHA-256 digests. Only invocations containing unmatched keys are reloaded.
+// ranParts uses the canonical key's sorted records, whose environment values are already SHA-256
+// digests. Only invocations containing unmatched keys are reloaded. Diagnostic values are JSON:
+// arguments are strings, properties are lists of [name,value] tuples, and inputs are lists of
+// [kind,path,value] tuples. The tuples keep values with their records, independently of Go field
+// names.
 func ranParts(s *ranSpawnKey, logs map[string]*execlog.Log) (map[string]string, error) {
 	parts := map[string]string{}
 	if s == nil {
@@ -169,12 +172,12 @@ func ranParts(s *ranSpawnKey, logs map[string]*execlog.Log) (map[string]string, 
 	}
 	for _, section := range []struct {
 		name    string
-		records [][2]string
+		records []execlog.Property
 	}{{"environment", records.Env}, {"platform", records.Platform}} {
 		byName := map[string][][2]string{}
 		for _, r := range section.records {
-			key := section.name + "[" + ranJSON(r[0]) + "]"
-			byName[key] = append(byName[key], r)
+			key := section.name + "[" + ranJSON(r.Name) + "]"
+			byName[key] = append(byName[key], [2]string{r.Name, r.Value})
 		}
 		for key, rs := range byName {
 			parts[key] = ranJSON(rs)
@@ -182,8 +185,8 @@ func ranParts(s *ranSpawnKey, logs map[string]*execlog.Log) (map[string]string, 
 	}
 	byPath := map[string][][3]string{}
 	for _, r := range records.Inputs {
-		key := "input[" + ranJSON(r[1]) + "]"
-		byPath[key] = append(byPath[key], r)
+		key := "input[" + ranJSON(r.Path) + "]"
+		byPath[key] = append(byPath[key], [3]string{string(r.Kind), r.Path, r.Value})
 	}
 	for key, rs := range byPath {
 		parts[key] = ranJSON(rs)
@@ -223,7 +226,7 @@ func diffRanParts(out io.Writer, a, b *ranSpawnKey, logs map[string]*execlog.Log
 	return nil
 }
 
-// ranJSON quotes diagnostic values, not input keys. All callers pass strings or slices of them.
+// ranJSON quotes diagnostic values, not input keys.
 func ranJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)

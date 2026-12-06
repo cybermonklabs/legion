@@ -43,10 +43,21 @@ func (r *Result) RunnerMinutesPerMerged(p writePath) float64 {
 	return r.perMergedMinutes(total)
 }
 
-func (r *Result) perMergedMinutes(seconds float64) float64 {
+// BuildMinutesPerMerged returns executed build-action minutes and the part repeated from completed
+// PR actions, over all replayed runs per merged change. Neither includes test seconds.
+func (r *Result) BuildMinutesPerMerged(p writePath) (executed, repeated float64) {
 	if r.Merged == 0 {
-		return 0
+		return 0, 0
 	}
+	for _, run := range r.Paths[p].Runs {
+		executed += run.BuildExecuted
+		repeated += run.BuildRepeatedPR
+	}
+	return r.perMergedMinutes(executed), r.perMergedMinutes(repeated)
+}
+
+// perMergedMinutes converts seconds after the caller has established a nonzero merged count.
+func (r *Result) perMergedMinutes(seconds float64) float64 {
 	return seconds / 60 / float64(r.Merged)
 }
 
@@ -109,11 +120,8 @@ func (r *Result) Print(w io.Writer, g *Graph) {
 	for _, missing := range r.Missing {
 		fmt.Fprintf(w, "  missing: %s\n", missing)
 	}
-	fmt.Fprintf(w, "configured targets requested: %d, of %d labels; %d in build groups (actions, no tests); %d tests with missing durations:\n",
-		len(r.Targets), len(labels), r.Builds, len(r.Untimed))
-	for _, i := range r.Untimed {
-		fmt.Fprintf(w, "  no time: %s in job %s\n", r.Targets[i].Configured, r.Targets[i].Job)
-	}
+	fmt.Fprintf(w, "configured targets requested: %d, of %d labels; %d in build groups (actions, no tests); %d tests with missing durations\n",
+		len(r.Targets), len(labels), r.Builds, r.Untimed)
 	fmt.Fprintln(w)
 
 	fmt.Fprintf(w, "runner-minutes per merged change (over %d merged changes):\n", r.Merged)
@@ -124,16 +132,18 @@ func (r *Result) Print(w io.Writer, g *Graph) {
 	fmt.Fprintln(w, "build-action runner work per merged change in minutes (separate from test seconds):")
 	fmt.Fprintf(w, "  %-34s %10s %18s\n", "", "executed", "repeated from PR")
 	for _, p := range []writePath{pathCold, pathUpload, pathPerTest} {
-		var executed, repeated float64
+		executed, repeated := r.BuildMinutesPerMerged(p)
+		fmt.Fprintf(w, "  %-34s %10.6f %18.6f\n", pathLabel(p), executed, repeated)
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "merge-group build-action work by run in seconds:")
+	for _, p := range []writePath{pathCold, pathUpload, pathPerTest} {
 		for _, run := range r.Paths[p].Runs {
-			executed += run.BuildExecuted
-			repeated += run.BuildRepeatedPR
 			if run.Run.Event == eventMergeGroup {
 				fmt.Fprintf(w, "  %s run %d: build executed %.6f s, repeated from PR %d %.6f s\n",
 					pathLabel(p), run.Run.ID, run.BuildExecuted, run.Run.PR, run.BuildRepeatedPR)
 			}
 		}
-		fmt.Fprintf(w, "  %-34s %10.6f %18.6f\n", pathLabel(p), r.perMergedMinutes(executed), r.perMergedMinutes(repeated))
 	}
 	fmt.Fprintln(w)
 
