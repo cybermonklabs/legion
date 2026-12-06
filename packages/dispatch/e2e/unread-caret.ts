@@ -1,7 +1,14 @@
 import { createIssue, createProject, getArtifactText } from "./api";
 import { connectedDot, documentEditor } from "./editor";
 import { settledValue } from "./settled";
-import { type Browser, type BrowserContext, expect, type Locator, type Page } from "./test";
+import {
+  type Browser,
+  type BrowserContext,
+  type devices,
+  expect,
+  type Locator,
+  type Page,
+} from "./test";
 import { asUser } from "./users";
 
 // The rows of `unread-caret-keys.e2e.ts` and `unread-caret-remote.e2e.ts` act in the window
@@ -58,14 +65,37 @@ export async function freshDocument(): Promise<{ key: string; artifactId: string
   return { artifactId: issue.primary_artifact_id, key: issue.key };
 }
 
+/** A page Playwright makes for a phone or a tablet: the device's descriptor, and the
+ *  `navigator.vendor` the device's browser reports, where Chromium's emulation of the descriptor,
+ *  which sets the user agent alone, reports another. */
+interface DevicePage {
+  descriptor: (typeof devices)[string];
+  vendor?: string;
+}
+
 /** Signs `login` in, in a context of its own, opens the document of `key` and waits until its
- *  editor is connected and draws the three paragraphs. */
+ *  editor is connected and draws the three paragraphs. With `device`, the context emulates the
+ *  device's descriptor in the engine the project runs, and the page reports the device's vendor
+ *  from before its first script runs. */
 export async function openAs(
   browser: Browser,
   login: string,
-  key: string
+  key: string,
+  device?: DevicePage
 ): Promise<{ context: BrowserContext; page: Page }> {
-  const context = await asUser(browser, login);
+  let context: BrowserContext;
+  if (device === undefined) {
+    context = await asUser(browser, login);
+  } else {
+    // A context takes the descriptor's emulation; the engine is the one the project launched.
+    const { defaultBrowserType: _engine, ...emulation } = device.descriptor;
+    context = await asUser(browser, login, emulation);
+    if (device.vendor !== undefined) {
+      await context.addInitScript((reported) => {
+        Object.defineProperty(Navigator.prototype, "vendor", { get: () => reported });
+      }, device.vendor);
+    }
+  }
   const page = await context.newPage();
   await page.goto(`/issues/${key}/spec`);
   await expect(connectedDot(page)).toHaveText("connected");
