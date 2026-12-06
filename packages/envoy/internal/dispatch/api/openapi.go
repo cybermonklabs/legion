@@ -435,6 +435,10 @@ func openAPIRequestBodyTypes(routes []apiRoute) (map[reflect.Type]bool, []reflec
 			// (responses).
 			openAPIReach(reflect.TypeFor[queryKeyUnknownBody](), response, nil)
 		}
+		if route.answersAmbiguousID() {
+			// The 409 of an id written short that two items or more carry (responses).
+			openAPIReach(reflect.TypeFor[ambiguousIDError](), response, nil)
+		}
 	}
 	// The default answer every refusal richer than it rides on (responses).
 	openAPIReach(reflect.TypeFor[errorBody](), response, nil)
@@ -1081,7 +1085,8 @@ var callerCodes = []apicode.Code{
 //   - a route that is not public, and one whose scope gate or authority gate resolves the caller:
 //     every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
-//   - a route that resolves an id written short: the prefix layer's ID_AMBIGUOUS and its 404s;
+//   - a route that resolves an id written short, in its path or in its query
+//     (apiRoute.answersAmbiguousID): ID_AMBIGUOUS, and for one in its path the prefix layer's 404s;
 //   - a write: the login check's LOGIN_CHANGED and the sign-in check's SIGN_IN_REQUIRED, the
 //     project check's PROJECT_SCOPE for a project's write (a row that names its project in its
 //     body declares its own 404 for a project out of reach instead) or PROJECT_SCOPE_DEPLOYMENT
@@ -1145,8 +1150,10 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	if gated {
 		codes = append(codes, apicode.OAuthScopeRequired)
 	}
-	if ids := route.IDs; ids != nil && (ids.Kind != "" || ids.Blocks) {
+	if route.answersAmbiguousID() {
 		codes = append(codes, apicode.IDAmbiguous)
+	}
+	if ids := route.IDs; ids != nil && ids.resolves() {
 		for _, notFound := range []apicode.Code{ids.NotFound, ids.BlockNotFound} {
 			if !notFound.IsZero() {
 				codes = append(codes, notFound)
@@ -1696,9 +1703,11 @@ type openAPIAnswer struct {
 // responses are every answer the row gives: its success with the shapes that ride it, each of the
 // row's other answers, each refusal richer than errorBody, and the default answer every other
 // refusal writes. The operation of a route the decoder reads, at /api/v2 or at a both-version
-// row's /api/v1 path, also answers its refusal of an undeclared query key at 400, one more refusal
-// richer than errorBody. A status a row gives a richer refusal at (routeShape.Refusals, and that
-// 400) answers errorBody beside it in both documents, since its handler writes plain refusals at
+// row's /api/v1 path, also answers its refusal of an undeclared query key at 400, and the
+// operation of a route that resolves an id written short (apiRoute.answersAmbiguousID) its 409
+// ID_AMBIGUOUS with the candidates (ambiguousIDError), each one more refusal richer than
+// errorBody. A status a row gives a richer refusal at (routeShape.Refusals, that 400 and that
+// 409) answers errorBody beside it in both documents, since its handler writes plain refusals at
 // that status too (at 400, a body it cannot decode, a value outside its form). Each refusal status
 // of a /api/v2 row's operation answers errorBody beside the richer bodies it declares, since other
 // refusals share that status: the v2 document's schemas are closed (closeObject), so a status that
@@ -1782,10 +1791,15 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		return nil, err
 	}
 	// The decoder's refusal of an undeclared query key is one more refusal of a route it reads,
-	// appended to a clipped copy so that the shape's own slice is never written.
-	refusals := shape.Refusals
+	// and the 409 of an id written short that two items or more carry one more of a route that
+	// resolves such an id, each appended to a clipped copy so that the shape's own slice is never
+	// written.
+	refusals := slices.Clip(shape.Refusals)
 	if route.decoded() {
-		refusals = append(slices.Clip(refusals), routeAnswer{Status: http.StatusBadRequest, Body: queryKeyUnknownBody{}})
+		refusals = append(refusals, routeAnswer{Status: http.StatusBadRequest, Body: queryKeyUnknownBody{}})
+	}
+	if route.answersAmbiguousID() {
+		refusals = append(refusals, routeAnswer{Status: http.StatusConflict, Body: ambiguousIDError{}})
 	}
 	for _, refusal := range refusals {
 		if err := add(refusal.Status, refusal.Body); err != nil {

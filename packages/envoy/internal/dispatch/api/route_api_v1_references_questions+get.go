@@ -13,4 +13,7 @@ var _ = declareRoute(routeDecl{
 	Successor:   deletedFor(http.MethodGet, "/asks?source={kind}:{id}"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape:       routeShape{Status: http.StatusOK, Response: referenceQuestions{}, Params: referenceQuestionsQuery{}},
+	// An ?id= written short is resolved by the handler (readQuestionMapWithTag), which answers
+	// 409 ID_AMBIGUOUS for one two sources carry.
+	ResolvesQueryIDPrefix: true,
 })

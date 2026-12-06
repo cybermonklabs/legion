@@ -16,4 +16,7 @@ var _ = declareRoute(routeDecl{
 	// whose pin carries the pinned text's, so the route names that read for the reason
 	// GET /api/v1/projects/{key}/architecture names its own.
 	Shape: routeShape{Status: http.StatusOK, Response: graphReferencesRead{}, Params: referencesQuery{}},
+	// A ?to= reference whose item or block id is written short is resolved by the handler
+	// (wholeReference), which answers 409 ID_AMBIGUOUS for one two items carry.
+	ResolvesQueryIDPrefix: true,
 })
