@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { until as waitFor } from "../../../packages/test-fixtures/src/wait";
-import { type HostProof, requireCondition } from "./session-recovery-host";
+import { type HostProof, requireCondition, sendRowSelector } from "./session-recovery-host";
 
 export async function piRecovery(proof: HostProof, selection: string): Promise<void> {
   const { host, page, emit, latest, getThread } = proof;
@@ -92,9 +92,7 @@ export async function piRecovery(proof: HostProof, selection: string): Promise<v
     async () => (await proof.lastSeen()) > completedAtRegistration
   );
   await waitFor("the command's settled native consumer", () => proof.drained(proof.session));
-  const notice = page
-    .locator(`[data-message-id="dispatch:${id}"]`)
-    .getByTestId("agent-delivery-notice");
+  const notice = page.locator(sendRowSelector(id)).getByTestId("agent-delivery-notice");
   const delivered = async () =>
     (await notice.filter({ hasText: "Delivered to the session's conversation." }).count()) === 1;
   const unchanged = async () => {

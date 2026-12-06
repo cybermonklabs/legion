@@ -47,6 +47,13 @@ export interface Gate {
   release: Release;
 }
 
+// The live view's row of the person's Send with Dispatch message id `id`. A stored row names the
+// message in `data-message-id`; a Send this page sent keeps its local row key there and names the
+// message in `data-dispatch-turn` (AgentThread's UserMessage), until the page is opened again.
+export function sendRowSelector(id: string): string {
+  return `[data-message-id="dispatch:${id}"], [data-dispatch-turn="dispatch:${id}"]`;
+}
+
 export interface HttpObservation {
   at: number;
   kind: "accept" | "recover" | "written" | "reply";
@@ -332,7 +339,7 @@ export function hostProof(setup: HostSetup): HostProof {
       async () => (await latest(id)).write_receipt === "unconfirmed"
     );
     await page
-      .locator(`[data-message-id="dispatch:${id}"]`)
+      .locator(sendRowSelector(id))
       .getByTestId("agent-delivery-notice")
       .filter({ hasText: /Not delivered:.*may still arrive if the session resumes/s })
       .waitFor();
@@ -485,14 +492,14 @@ export async function recoveryWindows(
         acceptDelayMs,
       };
     } else if (scenario === "before-bound") {
-      await page.evaluate((messageId) => {
+      await page.evaluate((selector) => {
         const state = window as Window & {
           recoveryExpired?: boolean;
           recoveryObserver?: MutationObserver;
         };
         state.recoveryExpired = false;
         state.recoveryObserver = new MutationObserver(() => {
-          const row = document.querySelector(`[data-message-id="dispatch:${messageId}"]`);
+          const row = document.querySelector(selector);
           if (row?.textContent?.includes("Not delivered:")) state.recoveryExpired = true;
         });
         state.recoveryObserver.observe(document.body, {
@@ -500,7 +507,7 @@ export async function recoveryWindows(
           subtree: true,
           characterData: true,
         });
-      }, id);
+      }, sendRowSelector(id));
       const failures: unknown[] = [];
       try {
         await proof.start(true);
@@ -535,7 +542,7 @@ export async function recoveryWindows(
           "the late native write to replace the live-view warning",
           async () =>
             (await page
-              .locator(`[data-message-id="dispatch:${id}"]`)
+              .locator(sendRowSelector(id))
               .getByText(/Not delivered:/)
               .count()) === 0
         );

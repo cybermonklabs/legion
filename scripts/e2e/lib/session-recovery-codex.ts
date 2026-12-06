@@ -9,6 +9,7 @@ import {
   type RecoverySurface,
   requireCondition,
   sendFromBrowser,
+  sendRowSelector,
 } from "./session-recovery-host";
 
 export type CodexCapability = "missing" | "disabled" | "untrusted";
@@ -103,9 +104,7 @@ export async function codexAdmission(
       receipt.error.includes("/hooks"),
     "Codex did not store the actionable admission failure"
   );
-  const notice = page
-    .locator(`[data-message-id="dispatch:${id}"]`)
-    .getByTestId("agent-delivery-notice");
+  const notice = page.locator(sendRowSelector(id)).getByTestId("agent-delivery-notice");
   await notice.filter({ hasText: receipt.error ?? "" }).waitFor();
   requireCondition(
     (await notice.filter({ hasText: /Waiting for the session to confirm/ }).count()) === 0,
@@ -273,7 +272,7 @@ export async function codexRecovery(
   // show the notice `expected`; a failure says what the row shows instead and keeps a screenshot.
   const requireNotice = async (session: string, id: string, expected: RegExp | string) => {
     await page.goto(`${setup.dispatch}/agents/${session}/live`);
-    const row = page.locator(`[data-message-id="dispatch:${id}"]`);
+    const row = page.locator(sendRowSelector(id));
     try {
       await row.getByTestId("agent-delivery-notice").filter({ hasText: expected }).waitFor();
     } catch (error) {
@@ -433,9 +432,7 @@ export async function codexRecovery(
           stored.write_receipt !== "written",
         "Dispatch did not store the plugin's admission refusal of the accepted Send"
       );
-      const notice = page
-        .locator(`[data-message-id="dispatch:${id}"]`)
-        .getByTestId("agent-delivery-notice");
+      const notice = page.locator(sendRowSelector(id)).getByTestId("agent-delivery-notice");
       await requireNotice(session, id, `Failed: ${stored.error}`);
       requireCondition(
         (await notice.filter({ hasText: /Waiting for the session|Not delivered:/ }).count()) === 0,

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { until as waitFor } from "../../../packages/test-fixtures/src/wait";
-import { type HostProof, requireCondition } from "./session-recovery-host";
+import { type HostProof, requireCondition, sendRowSelector } from "./session-recovery-host";
 
 export async function claudeRecovery(
   proof: HostProof,
@@ -62,7 +62,7 @@ export async function claudeRecovery(
   );
   requireCondition(
     (await page
-      .locator(`[data-message-id="dispatch:${id}"]`)
+      .locator(sendRowSelector(id))
       .getByText(/Not delivered:/)
       .count()) === 0,
     "the answered /rename command became not delivered"
