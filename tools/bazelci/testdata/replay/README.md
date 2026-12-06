@@ -37,8 +37,7 @@ Without it, the protocol case skips outside CI and fails in CI or Bazel.
 
 ## Replay inputs
 
-The replay requires a shard-plan JSON envelope through `--shard-plan`.
-The shard-plan producer is part of the subsequent reuse change, not this uploader change.
+The replay reads the shard-plan JSON envelope from `bazel-shards plan` through `--shard-plan`.
 `tools/bazelci/cmd/bazel-replay/plan.go` defines the accepted envelope:
 
 - `head` records the immutable registry head.
