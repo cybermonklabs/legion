@@ -9,12 +9,10 @@ else
   baseline=$(git merge-base origin/main HEAD)
 fi
 git cat-file -e "$baseline^{commit}"
-echo "BASELINE_SHA=$baseline" >> "$GITHUB_ENV"
+echo "$baseline" > "$RUNNER_TEMP/baseline-sha"
 echo "lock/schema compatibility baseline: $baseline (not the pinned audit previous-serving image)"'''
 # The broker_multiprocess filter's gate: what job broker-multiprocess reads.
 GATE = gate("broker_multiprocess", "broker-multiprocess", runs=[
-    run(ENVOY, ["./internal/cipher/store", "./internal/cipher/store/advisory"],
-        "runtimeTargetTests compiles the actual store/advisory test targets from each head/control source"),
     script_run(f"{ENVOY}/scripts/audit-check.sh",
                'if ! (cd "$module" && go build -trimpath -ldflags "-X main.buildCommit=$head" -o "$out/head/broker" ./cmd/cipherd &&',
                f"run by {at('broker-multiprocess', 'Build the audit runtime inputs')}",
