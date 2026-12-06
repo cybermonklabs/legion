@@ -70,11 +70,15 @@ func (s *server) priorityPageSource(ctx context.Context) (issueListingSource, bo
 }
 
 // The refusals of an `after` the page's statement cannot answer: one on a request that is no page
-// of one priority's issues, and one on such a page while the server still sends the listing's text
-// for it (priorityPageSource), which pages by offset alone.
+// of one priority's issues, one on a listing read at a cut, from as_of or from a token, whose rows
+// the page's statement does not read (it reads priority_members, which holds the present alone),
+// and one on such a page while the server still sends the listing's text for it
+// (priorityPageSource), which pages by offset alone.
 const (
 	priorityPageAfterRefused = "after pages a listing of one priority's issues alone: advances=<priority id> " +
 		"with no other query key but open and limit; page any other listing with limit and offset"
+	priorityPageAfterAtCut = "after pages only the present listing of one priority's issues: a listing read at a " +
+		"past time, from as_of or from a token's cut, pages with limit and offset"
 	priorityPageAfterUnserved = "after pages a listing of one priority's issues once this server reads the " +
 		"order priority_members stores, which it does not read yet; page with limit and offset"
 	priorityPageAfterUndecoded = "after is not a cursor a page of one priority's issues answered in next_after"
@@ -93,7 +97,6 @@ type priorityPageCursor struct {
 	Key       string    `json:"k"`
 }
 
-// priorityPageCursorOf is the cursor of the page that ends on issue, which next_after carries.
 func priorityPageCursorOf(issue model.IssueSummary) string {
 	cursor := priorityPageCursor{Status: issueStatusOutsidePlace, Rank: issue.Rank, CreatedAt: issue.CreatedAt.UTC(), Key: issue.Key}
 	if place := slices.Index(model.IssueStatuses, issue.Status); place >= 0 {
@@ -169,25 +172,19 @@ const (
 // priorityPageAtOffset, and the cursor's status place, rank, creation time and key are $4 to $7
 // after a cursor's row.
 //
-// `priority_page` is the page's own rows: the priority's entries of priority_members_order in the
-// index's order, which is the listing's (priorityPageOrder), from the offset or from the cursor's
-// row, a row comparison in the index's order that is the index's own condition (as
-// myRepliesDismissedCursor is), and $3 + 1 of them: the one past the page says whether more rows
-// follow, which is when the answer carries next_after. Each takes its place in that order
-// (row_number over the same order, which the index answers in, so nothing sorts), which is the
-// order the answer lists them in: the statement orders nothing after the joins, and
-// scanPriorityPage puts the rows at their places, so no node of the plan sorts the page.
-// row_number numbers the rows before the offset skips any, so a row's position on the page is its
-// place less the offset at an offset, and its place after a cursor's row. A row at a position of $3
-// or less is the page's, and the row at $3 + 1 says more rows follow. The statement subtracts the
-// offset from the place and never adds it to $3: the listing takes any offset up to math.MaxInt,
-// and answers an empty page with its total there, where the offset plus $3 passes the largest
-// bigint. `priority_page_count` is the answer's total, a count of the same entries of the same
-// index, which carries `closed_at` so the count reads no row of the table. Both read one snapshot,
-// as the listing's page and count do. `listed` is the page's rows, or, where the page holds none
-// and the priority has members it counts, one of them marked `in_page` false, which carries the
-// total (issueSummaryQuery says why), and the rest is the paged listing text's: `subjects` are the
-// listed keys, whose rows alone the values' terms and joins read.
+// The cursor's row comparison is in the index's order, so it is the index's own condition (as
+// myRepliesDismissedCursor is). The page reads $3 + 1 rows: the one past the page says whether
+// more rows follow, which is when the answer carries next_after. row_number numbers the rows in
+// the order the index answers in, so nothing sorts them, and the answer lists them in that order:
+// the statement orders nothing after the joins, and scanPriorityPage puts the rows at their places,
+// so no node of the plan sorts the page. row_number numbers the rows before the offset skips any,
+// so at an offset a row's position on the page is its place less the offset. The statement
+// subtracts the offset from the place and never adds it to $3: the listing takes any offset up to
+// math.MaxInt, and answers an empty page with its total there, where the offset plus $3 passes the
+// largest bigint. The count reads the same entries of the same index, which carries `closed_at`,
+// so it reads no row of the table, and it reads the page's snapshot, as the listing's count does.
+// An empty page of a priority that has members lists one of them marked `in_page` false, which
+// carries the total (issueSummaryQuery says why).
 //
 // The scan of the index stops once it holds those $3 + 1 rows, but it can read more entries than
 // them: at an offset it reads each entry before the offset, which the limit then skips, and on a
@@ -253,7 +250,6 @@ type priorityPageSources struct {
 
 var priorityPageTexts = priorityPageSources{stored: priorityPageShapesOf(listingStored), resolved: priorityPageShapesOf(listingResolved)}
 
-// of is the two texts of source: the resolved ones, or the stored ones.
 func (sources priorityPageSources) of(source issueListingSource) priorityPageShapes {
 	if source == listingResolved {
 		return sources.resolved

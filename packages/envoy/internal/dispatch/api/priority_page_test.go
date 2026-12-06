@@ -18,22 +18,21 @@ import (
 )
 
 // The page of one priority's issues that the priorities page sends for its first rows, and the
-// limit of it: `advances=<id>&open=true&limit=200&offset=0` (dispatch://INFRA-5609, the architect's
-// decisions f7515fed and 9f184171).
+// limit of it: `advances=<id>&open=true&limit=200&offset=0`.
 const (
 	priorityPageRows  = 200
 	priorityPageIndex = "priority_members_order"
 )
 
 // TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex holds a page of one priority's issues to
-// reading its own rows and counting its priority from the index, as the architect's decision
-// dispatch://INFRA-5609/comment/9f184171-bb4a-421d-9481-ab47c9b7ccb1 states them apart. On the
-// corpus of production's counts (seedListCorpus), after a vacuum of priority_members, the largest
-// priority's open issues are read 200 at a time, the first page at offset 0 and the page after it
-// from the first page's next_after, each on a server whose one connection runs every statement
-// under the plan made for its arguments and then under the generic plan (newForcedPlan). The
-// statement the server sent must be the page's own (priorityPageQuery), and its plan, read under
-// EXPLAIN (ANALYZE, BUFFERS) on that connection, is held in its two parts:
+// two requirements, each held apart from the other: it reads only its own rows, and it counts its
+// priority from the index. On the corpus of production's counts (seedListCorpus), after a vacuum
+// of priority_members, the largest priority's open issues are read 200 at a time, the first page
+// at offset 0 and the page after it from the first page's next_after, each on a server whose one
+// connection runs every statement under the plan made for its arguments and then under the
+// generic plan (newForcedPlan). The statement the server sent must be the page's own
+// (priorityPageQuery), and its plan, read under EXPLAIN (ANALYZE, BUFFERS) on that connection, is
+// held in its two parts:
 //
 //   - the rows (`CTE priority_page`): an Index Scan of priority_members_order read forward, at most
 //     the page's 200 rows and the one past it that says more follow read of the index in all, the
@@ -214,15 +213,17 @@ func readPriorityPageAnswer(t *testing.T, handler http.Handler, target string) m
 // 50 and 200 at a time, every page by offset, the one past the end included, and every page by
 // cursor from the first page's next_after until a page answers none, against a server that sends
 // the listing's text for every request (server.priorityPageOff). Each page must carry the same
-// issues, in the same order and bytes, the same total, limit and offset as the general text's page
-// at the same place, and next_after exactly where more rows follow it; the walk by cursor must reach
-// every page. The statement each server sent is held to its own: the page's (priorityPageQuery) and
-// the listing's paged text.
+// issues, in the same order and bytes, and the same total and limit as the general text's page at
+// the same place, and next_after exactly where more rows follow it (holdPage); the walk by cursor
+// must reach every page. holdPage compares no offset, since a page read by cursor answers offset
+// 0 where the general text's page at its place answers that place; the boundary pages below check
+// their offsets themselves. The statement each server sent is held to its own: the page's
+// (priorityPageQuery) and the listing's paged text.
 //
 // Then the largest priority's open issues are read at math.MaxInt, the largest offset the listing
 // takes, and at the least offset whose sum with the limit passes math.MaxInt. Each page must hold
-// no issue and carry the same total, limit and offset as the general text's page, a total above 0,
-// and no next_after.
+// no issue and carry the same total and limit as the general text's page, a total above 0, an
+// offset equal to the one requested from both servers, and no next_after.
 //
 // Then a transaction writes the largest priority's members as the board does, a rank moved, a
 // member closed into done and another reopened, and commits, and the pages of that priority are
@@ -446,13 +447,13 @@ func (s priorityPageServers) compareTheTail(t *testing.T, priority string, tail 
 // TestAPriorityPageRefusesAnAfterItCannotAnswer holds `after` to the pages that take it: a page of
 // one priority's issues and nothing else, on a server that sends that page's own statement. Each
 // other is 400 INVALID_QUERY, with a message that says which: after beside an offset other than 0,
-// after beside a second `advances` id or a key the page does not take (a `q` search), a value that
-// is no cursor such a page answered, and a page of one priority's issues on a server that still
-// sends the listing's text for it, whose fills have not recorded themselves done. cursor is refused
-// as it always was.
+// after beside a second `advances` id or a key the page does not take (a `q` search), after on a
+// listing read at a past time (as_of), a value that is no cursor such a page answered, and a page
+// of one priority's issues on a server that still sends the listing's text for it, whose fills
+// have not recorded themselves done. cursor is refused as it always was.
 func TestAPriorityPageRefusesAnAfterItCannotAnswer(t *testing.T) {
 	t.Parallel()
-	handler, _ := newTestHandlerWithStore(t)
+	handler, database := newTestHandlerWithStore(t)
 	status := 4
 	cursor := priorityPageCursorOf(model.IssueSummary{Key: "REF-1", Status: model.IssueStatuses[status-1], Rank: "U", CreatedAt: time.Now()})
 	undecoded := map[string]string{
@@ -470,6 +471,7 @@ func TestAPriorityPageRefusesAnAfterItCannotAnswer(t *testing.T) {
 		{"after beside a second advances id", "/api/v1/issues?advances=ref-p&advances=ref-q&limit=50&after=" + cursor, priorityPageAfterRefused},
 		{"after beside a q search", "/api/v1/issues?advances=ref-p&q=word&limit=50&after=" + cursor, priorityPageAfterRefused},
 		{"after beside advances=any", "/api/v1/issues?advances=any&limit=50&after=" + cursor, priorityPageAfterRefused},
+		{"after at a past time", withAsOf(t, "/api/v1/issues?advances=ref-p&limit=50&after="+cursor, databaseCut(t, database)), priorityPageAfterAtCut},
 		{"after while the server sends the listing's text", "/api/v1/issues?advances=ref-p&limit=50&after=" + cursor, priorityPageAfterUnserved},
 		{"cursor", "/api/v1/issues?advances=ref-p&limit=50&cursor=" + cursor, "cursor is not a query parameter of GET /api/v1/issues"},
 	}

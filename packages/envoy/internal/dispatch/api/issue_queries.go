@@ -1366,7 +1366,11 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if page != nil && page.after != nil {
-		writeError(w, r, apicode.InvalidQuery, priorityPageAfterRefused)
+		refusal := priorityPageAfterRefused
+		if atCut {
+			refusal = priorityPageAfterAtCut
+		}
+		writeError(w, r, apicode.InvalidQuery, refusal)
 		return
 	}
 	var listQuery string
