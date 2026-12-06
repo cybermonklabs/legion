@@ -947,6 +947,7 @@ a rule that admits those ranges to port 8766 ([Inputs](#inputs-1)). Its Secret a
 
 Omit `roles` to keep the single app Deployment and the server's default roles and pool sizes.
 Set `roles` to run one `envoy-dispatch` Deployment per entry, all using ServiceAccount `<hostname>`.
+The Deployment of the entry that runs `api` waits for each other entry's Deployment, so an apply makes the other entries' pods ready before it rolls the `api` entry's pods; under `replaceUnderHold` each entry's Deployment keeps the writer hold's `Recreate` strategy and `pulumi.com/skipAwait: "true"`, so the apply still updates the other entries' Deployments first but waits for no pod to become ready, and the operator's check of the running pods shows the replacement ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)).
 Set neither top-level `replicas` nor `appPdbMinAvailable` with `roles`.
 `clusterOnly` refuses `roles`.
 
@@ -4114,9 +4115,10 @@ beside a new pod that never becomes ready. With `true`:
   metadata, so the apply does not wait for its rollout. A check of the running pods, not the
   apply, shows the replacement.
 
-The creators are the hub's listener, `<n>-listener`, and Dispatch's app, `<hostname>`, and
-listener, `<hostname>-listener`. The pod template does not change, so the rule by itself rolls no
-pod. Dispatch's front door keeps the strategy its replica count gives it. With `false` every
+The creators are the hub's listener, `<n>-listener`, and Dispatch's app, `<hostname>` (with
+`roles`, each role entry's Deployment), and listener, `<hostname>-listener`. The pod template
+does not change, so the rule by itself rolls no pod. Dispatch's front door keeps the strategy its
+replica count gives it. With `false` every
 Deployment renders exactly as before: the hub's listener rolls with `maxSurge: 1` and
 `maxUnavailable: 0`, and each Dispatch Deployment is recreated at one replica and rolls with those
 bounds above one. Each of those rolling strategies writes its bounds itself, so the component's

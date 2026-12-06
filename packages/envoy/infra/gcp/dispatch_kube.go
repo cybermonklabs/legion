@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -1125,9 +1126,26 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			return dispatchAccountUIDs{}, err
 		}
 	}
-	for _, entry := range s.roles {
+	// The Deployment of the entry that runs api waits for the Deployment of each other entry, so
+	// the other entries register first and the entry that runs api last: an apply makes each other
+	// entry's pods ready before it rolls the pods of the entry that runs api. So an apply that adds
+	// a worker entry and takes worker from the entry that runs api fails, with the old pods still at
+	// work, when the new worker pods do not become ready. No other entry's Deployment waits for
+	// another's. Under replaceUnderHold every entry's Deployment takes heldReplacement, whose
+	// skipAwaitAnnotation lets the apply go on without that readiness: the order holds, and the
+	// operator's check of the running pods, not the apply, shows the replacement.
+	ordered := slices.DeleteFunc(slices.Clone(s.roles), dispatchRole.hasAPI)
+	if api := slices.IndexFunc(s.roles, dispatchRole.hasAPI); api >= 0 {
+		ordered = append(ordered, s.roles[api])
+	}
+	var others []pulumi.Resource
+	for _, entry := range ordered {
+		opts := []pulumi.ResourceOption{waitForAppGrants}
+		if entry.hasAPI() {
+			opts = append(opts, pulumi.DependsOn(others))
+		}
 		env := dispatchRoleEnv(appEnv, entry, s.connectionBudgets[entry.name])
-		workload, err := deployment(entry.name, entry.strategyReplicas, entry.autoscaler != nil, entry.pdbMinAvailable, appChecksums, appPod(entry.cpu, entry.memory, env), true, waitForAppGrants)
+		workload, err := deployment(entry.name, entry.strategyReplicas, entry.autoscaler != nil, entry.pdbMinAvailable, appChecksums, appPod(entry.cpu, entry.memory, env), true, opts...)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
@@ -1155,6 +1173,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			}
 		}
 		if !entry.hasAPI() {
+			others = append(others, workload)
 			if err := policy(entry.name, networkingv1.NetworkPolicyIngressRuleArray{}); err != nil {
 				return dispatchAccountUIDs{}, err
 			}

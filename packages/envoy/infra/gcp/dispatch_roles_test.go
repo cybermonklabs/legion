@@ -112,6 +112,44 @@ func TestDispatchRendersADeploymentForEachRoleEntry(t *testing.T) {
 	require.Equal(t, map[string]any{"matchLabels": map[string]any{"app": roleDispatchName}}, budget["selector"])
 }
 
+// The Deployment of the entry that runs api depends on the Deployment of each other entry, and the
+// worker's on no Deployment of another entry, so an apply makes the worker's pods ready before it
+// rolls the api entry's pods. Outside the writer hold neither Deployment carries
+// pulumi.com/skipAwait, so the apply waits for each rollout; under it each takes the hold's rule,
+// that annotation and Recreate, and the order stays. Each failure names its assertion: order, no
+// order on the worker, wait, hold annotation or hold strategy.
+func TestDispatchRollsTheAPIEntryAfterEachOtherEntry(t *testing.T) {
+	const skipAwait = "pulumi.com/skipAwait"
+	deploymentURN := func(name string) string {
+		return "urn:pulumi:s::p::" + dispatchType + "$" + deploymentType + "::" + name
+	}
+	for _, row := range []struct {
+		name string
+		held bool
+	}{{"normal rollout", false}, {"under the writer hold", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchRoleArgs()
+			args.ReplaceUnderHold = row.held
+			m := renderDispatchRoles(t, args)
+			require.Contains(t, m.Named(t, deploymentType, roleDispatchName).RPC.GetDependencies(), deploymentURN(roleDispatchWorker),
+				"order: the Deployment of %s depends on the Deployment of %s", roleDispatchName, roleDispatchWorker)
+			require.NotContains(t, m.Named(t, deploymentType, roleDispatchWorker).RPC.GetDependencies(), deploymentURN(roleDispatchName),
+				"no order on the worker: the Deployment of %s depends on no Deployment of another entry", roleDispatchWorker)
+			for _, name := range []string{roleDispatchName, roleDispatchWorker} {
+				deployment := m.Named(t, deploymentType, name).Inputs.Mappable()
+				annotations, _ := deployment["metadata"].(map[string]any)["annotations"].(map[string]any)
+				if !row.held {
+					require.NotContains(t, annotations, skipAwait, "wait: the Deployment of %s skips no rollout wait outside the hold", name)
+					continue
+				}
+				require.Equal(t, "true", annotations[skipAwait], "hold annotation: the Deployment of %s carries %s under the hold", name, skipAwait)
+				require.Equal(t, "Recreate", deployment["spec"].(map[string]any)["strategy"].(map[string]any)["type"],
+					"hold strategy: the Deployment of %s is recreated under the hold", name)
+			}
+		})
+	}
+}
+
 func TestDispatchAdmitsEveryEntrysPodsToTheListenerProxyAndMergeWindow(t *testing.T) {
 	args := dispatchRoleArgs()
 	args.MergeWindowImage = dispatchMergeWindowImage
