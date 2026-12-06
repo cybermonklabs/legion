@@ -291,6 +291,9 @@ type Issue struct {
 	// reaches (workflow's leave), and the re-admission of its tree's root, for every issue of the
 	// tree (admit's releaseTreeSlots). PutIssue keeps the stored value.
 	ReleasedForWaitAt *time.Time
+	// SlotBinding records the effective review approval of this task. PutIssue keeps the stored
+	// value; the binding is internal to admission and is not part of an API response.
+	SlotBinding *SlotBinding `json:"-"`
 	// MovedAt is when the daemon last saw the issue move: the time of the newest fact it recorded
 	// that meant the issue's own record changed — a Dispatch event of the issue, a GitHub event of
 	// its pull request, a phase change, a recorded handoff, a start or a completion (the write
@@ -347,55 +350,75 @@ type Issue struct {
 	// released_for_wait_at: every write site that records the root holds a copy read before its own
 	// fact, and a copy read before the clear would otherwise owe the members a second return.
 	MembersOwed bool
-	// Merge is the issue's newest merge, its merge snapshot: the pull request that merged, its
-	// final reviewed head, the merge commit, the base it merged into, the repository the merge fact
-	// named and GitHub's merged_at of that pull request. It is zero before the issue's first merge.
-	// It stands on the issue's own row, which PutIssue neither writes nor clears, so a whole new
-	// record of the issue keeps the merge it holds.
+	// TreeGeneration is the tree's run, read on a tree root: what fences each member's idle
+	// release, its suspension and its design-news credits, and the run of the tree's architect.
+	// A root's next change raises the root's Generation and leaves it, so the members and the
+	// tree's architect run on. Only a rerun of the whole tree raises it (ClearTreeGeneration). A
+	// record starts at its own generation where it gives none, and it is read through TreeRun,
+	// which says so for a record built and not read back. PutIssue writes it when it records the
+	// issue, and when a write moves the issue to another tree, at the issue's generation: a root a
+	// hand-over made starts its tree's run at its own generation. It never writes it otherwise, so
+	// a copy of the root read before a rerun never writes the tree's run back. On a child's row it
+	// is the generation the child entered its tree at, and nothing reads it.
+	TreeGeneration uint64
+	// Merge is the issue's newest merge, its merge snapshot: the pull request that merged, its final
+	// reviewed head, the merge commit, the base it merged into, the repository the merge fact named
+	// and GitHub's merged_at of that pull request. It is zero before the issue's first merge.
+	// PutMergeSnapshot sets it, save a missing head, which FillMergeHead fills, and it replaces a
+	// snapshot only with a later merge. PutIssue neither writes nor clears it, and no clear of a
+	// generation touches it, so a copy of the issue read before a merge never writes that merge
+	// away, and a next change keeps the merge it continues.
 	Merge Merge
-	// CloseWaitSince is since when the issue's close waits: the merge's time, or the time a change
-	// was applied for. Nil for an issue whose close waits for nothing.
+	// CloseWaitSince is since when the issue's close waits: GitHub's merged_at at an entry from a
+	// merge, or the time the request applied for a change a request started. Nil for an issue
+	// whose close waits for nothing.
 	CloseWaitSince *time.Time
-	// CloseWait is the stored wait on the issue's row (StoredWait): each item the issue's close
-	// waits for with its state and since when it stands, the time of the issue's newest entry into
-	// verifying, and the time of the close once it closed. It is JSON, kept as it was written, and
-	// nil where none was stored.
+	// CloseWait is the stored wait, the record close-wait.md renders: each item the close waits for
+	// with its state and since when it stands, the time of the issue's newest entry into
+	// verifying, and the time of the close once it closed. It is the workflow's JSON, kept as the
+	// workflow wrote it, and nil where no wait was stored.
 	CloseWait json.RawMessage
 	// ClosedOnChecksAt is when the issue closed because the checks of its goal passed, nil for
-	// every issue that closed otherwise or has not closed. A failed result on a closed issue tells
-	// the controller only where it is set.
+	// every issue that closed otherwise or has not closed. A failed result on a closed issue
+	// tells the controller only where it is set.
 	ClosedOnChecksAt *time.Time
-	// NextChange is the generation of the issue's open next change: one that started and has
-	// neither merged nor ended with no pull request. It is 0 while none is open.
+	// NextChange is the generation of the next change of the issue that is open: one that started
+	// and has neither merged nor ended with no pull request. It is 0 while none is open.
 	NextChange uint64
 	// NextChangeFollows is the number of the merged pull request the issue's newest next change
-	// started from, 0 where none started. It tells the change's own pull request from the merge it
-	// follows.
+	// started from: Merge's number at that start (workflow's StartNextChange), 0 where none
+	// started. It tells the change's own pull request from the merge it follows: Merge moves to
+	// the change's pull request when that merges, whichever phase the change stands in, and this
+	// does not.
 	NextChangeFollows int
 	// BranchStartedGeneration is the newest generation of the issue whose start of the working
-	// copy at the issue's branch has run, 0 for none. Only Store.MarkBranchStarted writes it, and
-	// only raises it, and PutIssue keeps the stored value, as it does for claim_left: the start
-	// runs on the claim's own lane, and every write site that records the issue holds a copy read
-	// before its own fact, which would otherwise write the mark away or write an older one back.
+	// copy at the issue's branch has run (StartAt, runtime's StartAtBranch), 0 for none. Every
+	// start of a phase worker on a next change names that branch until it stands at the issue's
+	// generation (workflow's started). Only Store.MarkBranchStarted writes it, and only raises it,
+	// and PutIssue keeps the stored value, as it does for claim_left: the start runs on the
+	// claim's own lane, and every write site that records the issue holds a copy read before its
+	// own fact, which would otherwise write the mark away or write an older one back.
 	BranchStartedGeneration uint64
 	// NextChanges counts the next changes the issue has started, over its whole life.
 	NextChanges int
 	// MergerCompletionOwed says that the merger's completion of the generation that merged has not
-	// landed. A next change waits for it, or for the hour after the merge.
+	// landed yet. A next change waits for it, or for the hour after the merge.
 	MergerCompletionOwed bool
 	// StandingToldAt is when the owning architect was last told of the terms that still hold the
-	// close, nil for never.
+	// close (the daily notice), nil for never.
 	StandingToldAt *time.Time
 	// Running is the issue's running steps (RunningStep), read with the issue from its run's plan
 	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order. It is read only:
-	// PutIssue writes nothing of it, and workflow's moveTask reads it again on the issue it moves.
+	// PutIssue writes nothing of it, and the workflow reads it again on the issue in hand where it
+	// moves the issue's task (moveTask), and where it sets or clears a hold for children whose
+	// steps are read at another phase than the hold is from (workflow's arrive, StartHeldRetro).
 	Running []RunningStep
 	// ViewTask is the task of the issue's plan this copy of the issue is read for, "" for the
 	// issue itself: a copy read for one task of a plan with rows, whatever its count of tasks,
 	// stands where StandingOfTask puts it (the workflow's scopeStanding), which starts from that
-	// task's phase and hold (TaskStanding) and keeps the issue's own standing in three cases. It has
-	// no column, and PutIssue refuses a copy that names one, which the workflow writes as the
-	// issue, in the phase each of its tasks derives (workflow's putScope).
+	// task's phase and hold (TaskStanding) and keeps the issue's own standing in the cases
+	// StandingOfTask lists. It has no column, and PutIssue refuses a copy that names one, which the
+	// workflow writes as the issue, in the phase each of its tasks derives (workflow's putScope).
 	ViewTask string
 	// ObservedStepRole is the step role the issue's last write recorded (issues.observed_step_role:
 	// the role of the step the issue's task stands at where the issue stands at step, held or not,
@@ -429,6 +452,38 @@ type Merge struct {
 
 // Merged says whether the snapshot records a merge at all: it names the pull request that merged.
 func (m Merge) Merged() bool { return m.Number > 0 }
+
+// TreeRun is the tree's run of the issue's record: TreeGeneration as the record holds it, and on a
+// record that names none, one built and not read back, the issue's own generation, which is what
+// PutIssue's insert writes for it. Every reader of the tree's run reads it here, so a root built in
+// a transaction reads the run the record will hold.
+func (i Issue) TreeRun() uint64 {
+	if i.TreeGeneration == 0 {
+		return i.Generation
+	}
+	return i.TreeGeneration
+}
+
+// ArchitectGeneration is the generation the issue's architect runs on, and its design gate's
+// rows with it: the tree's run (TreeRun) on a tree root, whose architect is the tree's, and the
+// issue's own generation on a child, whose own architect runs on the child's run. A root's next
+// change raises its Generation alone, so it ends no run of its tree's architect.
+func (i Issue) ArchitectGeneration() uint64 {
+	return claim.StartGeneration(claim.RoleArchitect, i.Key, i.Tree, i.Generation, i.TreeGeneration)
+}
+
+// GenerationOf is the generation of the issue that a supervise row of op for role serves, the one
+// the outbox's fence holds the row to (internal/daemon's supervise): a start of the architect
+// serves the architect's run (ArchitectGeneration), which a tree root's next change leaves, and
+// every other row serves the issue's own generation. The rule for a start is claim.StartGeneration,
+// which the store reads too; every writer of a start, the fence and every reader of a role's run
+// (RunKey) read it, so they agree.
+func (i Issue) GenerationOf(op SuperviseOp, role claim.Role) uint64 {
+	if op == "start" {
+		return claim.StartGeneration(role, i.Key, i.Tree, i.Generation, i.TreeGeneration)
+	}
+	return i.Generation
+}
 
 // ClaimLeftReason is why a claim release left the issue's Dispatch claim where it stands: one word
 // for each arm of the release that leaves a claim on purpose. ClaimLeftReasons lists them all.
@@ -674,9 +729,11 @@ const HoldTaskStopped HoldReason = "task-stopped"
 
 // HoldForChildren is a hold that stands in place of the retro of an issue whose task's last step
 // is not the owner's acceptance, while one of the three holds on its acceptance holds it: an
-// issue beneath it still in the workflow, a root that rests on its approval still in the
-// workflow, or an open Dispatch child of it (workflow's acceptanceHeld, dispatch://INFRA-3320 R8).
-// From is phase.Retro, which holds no slot: the retro starts once none of them holds it.
+// issue beneath it whose work has still to happen (WorkBeneath), a root that rests on its approval
+// still in the workflow, or an open Dispatch child of it (workflow's acceptanceHeld,
+// dispatch://INFRA-3320 R8). From is the phase the pass of the last step moved into, the place its
+// task stands at (PlacedAt), and the issue stands at its retro on every line (StandsAt), which
+// holds no slot: the retro starts once none of them holds it.
 const HoldForChildren HoldReason = "children"
 
 // TaskStanding is where an issue stands for one task alone, whose place's phase is at (PhaseAt)
@@ -684,8 +741,8 @@ const HoldForChildren HoldReason = "children"
 // (reason, PlanTask.HoldReason), or for a stopped task held from at for its stop
 // (HoldTaskStopped). It is the one reading of a task's own standing: the copy of an issue read for
 // one task (Issue.ViewTask) starts from it, and stands where StandingOfTask puts it, which keeps
-// the issue's own standing in three cases; and the derivation of an issue's phase from its tasks
-// ranks it (workflow's issuePhaseOfTasks).
+// the issue's own standing in the cases StandingOfTask lists; and the derivation of an issue's
+// phase from its tasks ranks it (workflow's issuePhaseOfTasks).
 func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Phase, *Hold) {
 	switch state {
 	case TaskHeld:
@@ -698,10 +755,10 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Pha
 
 // StandingOfTask is where the copy of issue read for task alone, a task of stored, the plan of
 // issue's run, stands, task's place on line, the line of phases it walks (Line), deriving its
-// phase (PhaseAt): the task's own phase and hold (TaskStanding), with three readings of the issue's
+// phase (PhaseAt): the task's own phase and hold (TaskStanding), with four readings of the issue's
 // own standing kept over it. It reads task's state (PlanTask.State), place (PlanTask.Place), hold
-// reason (PlanTask.HoldReason) and held start (PlanTask.HeldStart), and of the other tasks of
-// stored their state alone.
+// reason (PlanTask.HoldReason) and held start (PlanTask.HeldStart), whether line holds the merge
+// (phase.Merging), and of the other tasks of stored their state alone.
 //   - A running task whose issue stands at that task's phase (issueStandsAt) stands where the
 //     issue does: held, with the issue's hold, where the release before wrote a hold on the issue
 //     alone beside its running task, which RunningOf reads as that step held; and in
@@ -717,11 +774,19 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Pha
 //     waits while another task has run, done among them, stands at admitted, so no step of it
 //     stands before its start: no run of it is opened (workflow's OpenUncountedRuns) or ended
 //     before its first step.
+//   - A done task whose line holds the merge stands in verifying, with no hold, while its issue
+//     stands in verifying. Line adds the retro and the merge only to the line of the task that
+//     merges (plan.Line), so this case reads that task alone. Verifying is the wait of that task's
+//     merge for its close (workflow's enterVerifying and derivedStanding). Its readers read the
+//     copy of that task: the merger's completion owed in verifying (workflow's leftItsPhase, api's
+//     handoffPosition) and a pull request opened from its branch after the merge (workflow's
+//     pullRequestOpened).
 //
-// A held or stopped task stands in its own hold (TaskStanding), whatever the issue's, and a done or
-// left task in done. It is the one rule of where a task stands: the workflow's copy of an issue
-// read for one task (workflow's scopeStanding) and the completion route's position of a task of a
-// plan of several (api's handoffPosition) each read it.
+// A held or stopped task stands in its own hold (TaskStanding), whatever the issue's. A left task
+// stands in done. A done task stands in done too, except the done task whose line holds the merge
+// while its issue stands in verifying. It is the one rule of where a task stands: the workflow's
+// copy of an issue read for one task (workflow's scopeStanding) and the completion route's
+// position of a task of a plan of several (api's handoffPosition) each read it.
 func StandingOfTask(issue Issue, stored *StoredPlan, task PlanTask, line []phase.Phase) (phase.Phase, *Hold) {
 	at, hold := TaskStanding(PhaseAt(line, task.Place, task.State), task.State, task.HoldReason)
 	switch {
@@ -731,6 +796,8 @@ func StandingOfTask(issue Issue, stored *StoredPlan, task PlanTask, line []phase
 		return issue.Phase, issue.Hold
 	case task.State == TaskWaiting && task.Place.Kind == "" && !otherTaskStarted(stored, task.Task):
 		return issue.Phase, issue.Hold
+	case task.State == TaskDone && issue.Phase == phase.Verifying && slices.Contains(line, phase.Merging):
+		return issue.Phase, nil
 	}
 	return at, hold
 }
@@ -747,7 +814,7 @@ type HeldTask struct {
 }
 
 // HeldTasks is each task of stored, the plan of issue's run, in task id order, whose copy stands
-// held (StandingOfTask, on the line it walks): a held task, a running task whose issue the release
+// held (StandingOfTask, on Line): a held task, a running task whose issue the release
 // before held from its phase, and a stopped task. It is the one rule of which tasks an owner's
 // decision on a hold is of (the workflow's heldScope) and of which held task a retry of a claim is
 // of (api's heldTaskOfRole). None where stored is nil.
@@ -1070,18 +1137,6 @@ func (i Issue) AwaitingPerson() bool { return i.Phase == phase.AwaitingPerson &&
 // (KeepsSlot).
 func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.AnsweredAt != nil }
 
-// WorkingPhase is the phase the issue's worker works: the phase its hold left while it is held —
-// the one whose worker's claim failed — and the phase it stands in otherwise. It is the one rule:
-// the running steps at it (RunningAt: at step the steps of the roles the plan names) are the steps
-// whose failure holds the issue and the steps the operator's retry of a phase worker acts for
-// (api's worksPhase), which read it here rather than each keeping a copy to drift from.
-func (i Issue) WorkingPhase() phase.Phase {
-	if i.Hold != nil {
-		return i.Hold.From
-	}
-	return i.Phase
-}
-
 // RunningStep is one running step of an issue (Issue.Running): the step at the place of one
 // running task of its run whose start was delivered, so that it waits for nothing
 // (PlanTask.StepWait), while the issue stands at a step (standsAtStep). A step whose start waits
@@ -1102,6 +1157,11 @@ func (i Issue) WorkingPhase() phase.Phase {
 // hold (Issue.Hold), which holds each step the issue runs, or its own task's: Held says the step's
 // task is held (TaskHeld, the row's pods.RunningRow.Held), which holds that step alone.
 //
+// A parent held for its children (HeldForChildren) reads the step of a task that stands at its
+// merge as the step of its retro, where such a parent stands on every line (StandsAt, RunningOf):
+// Place is the retro's, Phase retro, Role the implementer and Agent the retro's. Where its task
+// stands is the plan rows' to say, and PlacedAt's.
+//
 // register_plan's answer names where each running task of a plan stands from it too
 // (StoredPlan.Running), which fills Task, Place and Role, what that answer names, and leaves the
 // rest zero: the plan is read there with no issue, before the issue's first step may have run.
@@ -1120,16 +1180,30 @@ type RunningStep struct {
 // place its task keeps); where planned, one for each of rows, in their order, which is the tasks'
 // id order, and which hold no step that waits for its agent (PlanTask.StepWait); and where the run
 // has no plan rows, the one step of the task default it walks on today's line (plan.DefaultTask,
-// phase.Order), at the phase it works (WorkingPhase, the phase its hold is from while it is held)
-// and that phase's place on the line (PlaceOn), with the role of that phase. A step of plan rows is
-// Held while its own task is held (TaskHeld): a held task stands at its place as the running task
-// of a held issue does, so its step reads as that step read.
+// phase.Order), at the phase it stands at (StandsAt: the phase its task's place derives, which is
+// the phase its hold is from while it is held) and that phase's place on the line (PlaceOn), with
+// the role of that phase. A step of plan rows is Held while its own task is held (TaskHeld): a held
+// task stands at its place as the running task of a held issue does, so its step reads as that
+// step read.
+//
+// A parent held for its children (HeldForChildren) stands at its retro on every line (StandsAt),
+// whatever its hold is from, and its running steps are read there: the row of a task that stands
+// at its merge, where the line of the retro beside the merge holds such a parent, is read as the
+// row of its retro, where a run whose row of run_retros holds retro_beside_merge false holds it.
+// That is the retro's place, the phase retro, the implementer, and the agent of the task's last
+// step of the type implementation, which a merge row carries for this (pods.RunningRow). With no
+// plan rows the one step is the retro's of today's line. It is the one place that reading is
+// made, as StandsAt is for the phase, so each reader of a running step (RunningAt, RunsAt,
+// RolesAt, WorkerAt, StepOfAgent, WorkingRoles and the workflow's) answers for such a parent as
+// it does on that line, with no case of its own. A read that holds no hold reason (IssueStanding)
+// reads the merge row as it stands, and takes no open step from a held issue. A reader of the
+// task's own place reads the plan rows (StoredPlan.Running, Store.StoppedStep) or PlacedAt.
 func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep {
-	at := issue.WorkingPhase()
-	if !standsAtStep(at) {
+	if !standsAtStep(PlacedAt(issue)) {
 		return nil
 	}
 	if !planned {
+		at := StandsAt(issue)
 		role := phase.RoleFor(at)
 		if role == "" {
 			return nil
@@ -1137,8 +1211,12 @@ func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep 
 		place, _ := PlaceOn(phase.Order, at)
 		return []RunningStep{{Task: plan.DefaultTask, Place: place, Role: role, Phase: at, Agent: PlaceAgent(PlanStep{}, false, at)}}
 	}
+	beforeRetro := HeldForChildren(issue)
 	var steps []RunningStep
 	for _, row := range rows {
+		if beforeRetro && row.Kind == PlaceMerge {
+			row.Kind = PlaceRetro
+		}
 		step := stepOfRow(row)
 		step.Held = row.Held
 		steps = append(steps, step)
@@ -1146,27 +1224,28 @@ func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep 
 	return steps
 }
 
-// standsAtStep says whether an issue that works p (WorkingPhase) stands at a step of its task, and
-// so has running steps: p is one of stepPhases.
+// standsAtStep says whether an issue whose task's place derives p (PlacedAt) stands at a step of
+// its task, and so has running steps: p is one of stepPhases.
 func standsAtStep(p phase.Phase) bool {
 	return slices.Contains(stepPhases, p)
 }
 
-// stepPhases is every phase in which an issue that works it (WorkingPhase) stands at a step of its
-// task (standsAtStep): a step phase of today's line, its retro or its merge (phase.Order), and a
-// step of a role the deployment defines (phase.Step). An issue at admitted has not started its
-// task, one at awaiting_person or awaiting_children waits with no step of its own under way, one
-// at verifying waits for its close after its merge, a phase no role works (phase.RoleFor), and one
-// at done has left its task. The one statement that cannot call standsAtStep, the start's list of
-// the tasks handed off with no pull request (handedOffTasksSQL), reads this same list written into
-// its text (issueStandsAtStepSQL), so the two cannot drift.
+// stepPhases is every phase in which an issue whose task's place derives it (PlacedAt) stands at a
+// step of its task (standsAtStep): a step phase of today's line, its retro or its merge
+// (phase.Order), and a step of a role the deployment defines (phase.Step). An issue at admitted
+// has not started its task, one at awaiting_person or awaiting_children waits with no step of its
+// own under way, one at verifying waits for its close after its merge, a phase no role works
+// (phase.RoleFor), and one at done has left its task. The one statement that cannot call
+// standsAtStep, the start's list of the tasks handed off with no pull request (handedOffTasksSQL),
+// reads this same list written into its text (issueStandsAtStepSQL), so the two cannot drift.
 var stepPhases = append([]phase.Phase{phase.Step}, phase.Order...)
 
 // stepOfRow is the step one row of the read of an issue's plan rows works (pods.RunningRow): its
 // task and place, the phase and the role of that place and the agent that works it, as RunningStep
-// says. It is the one reading of a row: the running steps (RunningOf), the step a stop ended
-// (Postgres.StoppedStep) and the steps that wait for their agent (Postgres.AgentWaiters) each read
-// it.
+// says. A merge is the merger's own, so the plan step its row carries, the one that runs the
+// task's retro, names no agent of it. It is the one reading of a row: the running steps
+// (RunningOf), the step a stop ended (Postgres.StoppedStep) and the steps that wait for their agent
+// (Postgres.AgentWaiters) each read it.
 func stepOfRow(row pods.RunningRow) RunningStep {
 	step := RunningStep{Task: row.Task, Place: TaskPlace{Kind: row.Kind, Position: row.Position}}
 	switch row.Kind {
@@ -1179,7 +1258,7 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 	}
 	step.Role = roleAt(step.Phase, claim.Role(row.Role))
 	step.Agent = PlaceAgent(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent)},
-		row.Role != "", step.Phase)
+		row.Role != "" && row.Kind != PlaceMerge, step.Phase)
 	return step
 }
 
@@ -1197,9 +1276,10 @@ func PlaceAgent(step PlanStep, planned bool, at phase.Phase) claim.Agent {
 }
 
 // IssueStanding is the issue key as a read of its pod gives it (pods.StepStanding):
-// standing where s says, with its running steps read from s's plan rows (pods.RunningColumn) as
-// the issue's own read reads them (RunningOf). It holds nothing else of the issue, which such a
-// read does not carry.
+// standing where s says, with its running steps read from s's plan rows (pods.RunningColumn) by
+// the rule of the issue's own read (RunningOf). It holds nothing else of the issue, which such a
+// read does not carry: with no hold reason, a parent held for its children reads its merge row as
+// the merger's, where the issue's own read gives it its retro.
 func IssueStanding(key string, s pods.StepStanding) Issue {
 	issue := Issue{Key: key, Phase: s.Phase}
 	if s.HeldFrom != "" {
@@ -1210,8 +1290,9 @@ func IssueStanding(key string, s pods.StepStanding) Issue {
 }
 
 // RunningAt is each running step of the issue at p (RunningStep.Phase), in task id order: none
-// where no step runs at p. A held step is among them, at the phase its place derives, which is
-// the phase the issue's hold is from.
+// where no step runs at p. A held step is among them, at the phase the issue stands at (StandsAt):
+// the phase its place derives, which is the phase the issue's hold is from, and the retro for a
+// parent held for its children (RunningOf).
 func (i Issue) RunningAt(p phase.Phase) []RunningStep {
 	var at []RunningStep
 	for _, step := range i.Running {
@@ -2421,13 +2502,16 @@ const (
 )
 
 // implementationMoveStates are the pull request states that let an issue's implementation move on:
-// one open, whose work is still on its way, and one merged, whose work landed. Every place that
-// asks the question reads it from here — LetsImplementationMove for the workflow's
+// one open, whose work is still on its way, and one merged, whose work landed. A pull request that
+// merged into another issue's branch (PullRequest.MergedIntoIssueBase) is no merge of the issue and
+// lets nothing move, and every reader leaves it out with the list. Every place that asks the
+// question reads it from here — LetsImplementationMove for the workflow's
 // TriggerImplementationReady snapshot (workflow's transition), the notice that tells an architect
 // no pull request is there (workflow's pullRequestMissing), the implementer's completion of
 // implementing (api's implementationPullRequest) — and the one place that cannot call Go,
 // HandedOffWithoutOpenOrMergedPullRequest's SQL, reads the same list as the parameter of its
-// `state = any(...)` (implementationMoveSQLStates), so the query and the predicate cannot drift.
+// `state = any(...)` (implementationMoveSQLStates), beside the same guard on
+// merged_into_issue_base, so the query and the predicate cannot drift.
 var implementationMoveStates = []PullRequestState{PullRequestOpen, PullRequestMerged}
 
 // implementationMoveSQLStates is implementationMoveStates as the text array
@@ -2441,9 +2525,21 @@ var implementationMoveSQLStates = func() []string {
 }()
 
 // LetsImplementationMove reports whether pr lets an issue's implementation move on
-// (implementationMoveStates). It is nil-safe: no pull request recorded lets nothing move.
+// (implementationMoveStates), which a merge into another issue's branch never does. It is
+// nil-safe: no pull request recorded lets nothing move.
 func LetsImplementationMove(pr *PullRequest) bool {
-	return pr != nil && slices.Contains(implementationMoveStates, pr.State)
+	return pr != nil && slices.Contains(implementationMoveStates, pr.State) && !pr.MergedIntoIssueBase
+}
+
+// IssueMerged reports whether pr records the issue's own merge: merged, and not into another
+// issue's branch (MergedIntoIssueBase), which is no merge of the issue. It is nil-safe: no pull
+// request recorded is no merge. Every reader of a recorded PullRequest that asks whether the
+// issue's work merged asks it. Three readers hold no PullRequest and spell the same rule over
+// their own fields: the merge evidence over a MergeEvidencePullRequest's State and
+// MergedIntoIssueBase (mergeEvidenceOf), and the store over the state and merged_into_issue_base
+// columns it scans of a row (Postgres.PutPullRequest, clearPullRequests).
+func IssueMerged(pr *PullRequest) bool {
+	return pr != nil && pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
 }
 
 // Mergeability is GitHub's lazily computed verdict for whether a pull request's head can be merged
@@ -2568,11 +2664,16 @@ type ProductionCheck struct {
 	Outcome        CheckOutcome
 	FailedLooks    int
 	// RelookSeq is the Dispatch sequence of the event that opened the check's newest look after a
-	// close not_run, so a redelivery opens no second one. 0 for none.
+	// close not_run, 0 for none: a redelivered event of that sequence opens no second look.
 	RelookSeq int64
-	// Generation is the issue generation the check is of. 0 binds no generation: a check opened by
-	// a release before the column runs on as that release ran it, and never meets a generation's
-	// production term. OpenedGeneration is the same number where both are written.
+	// Generation is the issue generation the check is of, the one its merge closed or a next
+	// change ended in, as this release's workflow.openCheck writes it beside OpenedGeneration. 0
+	// binds no generation: a check opened by a release before the column runs on as that release
+	// ran it, and never meets the close's production term. No boot fills it, so it also tells such
+	// a check from one this release opened: NamedBy, productionTerm and the close's reads of the
+	// check of the issue's generation take it. OpenedGeneration is the same number where both are
+	// written; whether a merge already has its check is read from that one
+	// (workflow's Engine.checkOfMerge, which says why the two answer alike).
 	Generation uint64
 	// LookID is the secret id of the current look: only the look's own task gives it to the
 	// checking role, and the role's report of the look gives it back (workflow's startLook makes
@@ -2586,7 +2687,11 @@ type ProductionCheck struct {
 	// OpenedGeneration is the issue's generation when workflow.openCheck opened the check, which
 	// tells a later leave of the issue whether it ran again after that merge. It is 0 for a check
 	// that an older binary opened or wrote, since such a binary writes no generation, until the
-	// boot gives the check one (workflow.Engine.RepairOpenChecks).
+	// boot gives the check one (workflow.Engine.RepairOpenChecks), which it gives an open check
+	// alone: a check that closed before this release keeps 0. Whether the issue ran again since
+	// (workflow's ranAgain) and whether a merge already has its check (workflow's
+	// Engine.checkOfMerge) read it, each taking 0 as a check bound to no generation. Generation is
+	// the same number for a check this release opened.
 	OpenedGeneration uint64
 }
 
@@ -2602,11 +2707,16 @@ func (c ProductionCheck) Open() bool { return c.ClosedAt == nil }
 func (c ProductionCheck) ID() string { return strconv.FormatInt(c.OpenedAt.UnixMicro(), 10) }
 
 // NamedBy says whether openedAt names this check instance, as the rows and facts of a check carry
-// its OpenedAt: a zero openedAt names no instance — a row queued before the rows carried one — and
-// so names this one too; another instant names another check of the issue, one a later merge
-// replaced, whose looks count from one again, or the one that replaced this.
+// its OpenedAt. A zero openedAt names no instance — a row queued, or a fact made, before the rows
+// carried one — so it names only a check of generation 0, which a release before the generation
+// opened and which binds none: a legacy row changes nothing of a check bound to a generation.
+// Another instant names another check of the issue, one a later merge replaced, whose looks count
+// from one again, or the one that replaced this.
 func (c ProductionCheck) NamedBy(openedAt time.Time) bool {
-	return openedAt.IsZero() || openedAt.Equal(c.OpenedAt)
+	if openedAt.IsZero() {
+		return c.Generation == 0
+	}
+	return openedAt.Equal(c.OpenedAt)
 }
 
 // CurrentLookID is the look id of the check's current look: LookID when it was made for this look
@@ -3235,6 +3345,12 @@ type Store interface {
 	// It neither writes nor clears the merge snapshot (Issue.Merge): a whole new record of the
 	// issue keeps it.
 	PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error
+	// BindSlot records an effective approval, or marks that approval as owing a slot again.
+	BindSlot(ctx context.Context, tx pgx.Tx, issue string, binding SlotBinding) error
+	// ClearSlotBinding ends the approval's claim to a slot.
+	ClearSlotBinding(ctx context.Context, tx pgx.Tx, issue string) error
+	// ClearSlotOwed marks an approval whose slot has been accounted for.
+	ClearSlotOwed(ctx context.Context, tx pgx.Tx, issue string) error
 	// MarkIssueMoved records at as when the daemon last saw key move (Issue.MovedAt), the one
 	// writer of that column: the write sites hand it the fact's own moment, and PutIssue names the
 	// column nowhere, so no stale copy of an issue can write a movement away.
@@ -3306,17 +3422,18 @@ type Store interface {
 	// then by task, each with its implementer's handoff commit: an issue, or a task of it, whose
 	// completion waits for an open pull request record, which the daemon's start reads GitHub for and
 	// tells the architect of when GitHub lists none on its branch. A merged record waits for none: a
-	// completion moves on it, and its merge told the architect. For a run with no plan rows and a
-	// plan of one task, the issue stands in implementing and is listed once, with no task, at the
-	// commit of the implementer's row now, as PhaseRowOf picks it (the highest entry, then the later
-	// step), with every pull request of the issue. For a plan of several tasks, each task that runs
-	// unheld at its implementer's step, which waits for no agent, while the issue stands at a step
-	// (standsAtStep: an issue in awaiting_children has no running step), is listed with its id, at the
-	// commit of that step's row (StepRowOf: the row of the task's step, else the role's row of no
-	// step), with the pull requests of its branch, or every pull request of the issue for a task that
-	// holds no branch of its own: another task's implementer's row can stand above that row, where
-	// that task's implementer started since, so the row now would list the task at another task's
-	// commit, or not at all.
+	// completion moves on it, and its merge told the architect. A record merged into another issue's
+	// branch (PullRequest.MergedIntoIssueBase) is no merge of the issue and waits as no record does
+	// (LetsImplementationMove). For a run with no plan rows and a plan of one task, the issue stands
+	// in implementing and is listed once, with no task, at the commit of the implementer's row now, as
+	// PhaseRowOf picks it (the highest entry, then the later step), with every pull request of the
+	// issue. For a plan of several tasks, each task that runs unheld at its implementer's step, which
+	// waits for no agent, while the issue stands at a step (standsAtStep: an issue in
+	// awaiting_children has no running step), is listed with its id, at the commit of that step's row
+	// (StepRowOf: the row of the task's step, else the role's row of no step), with the pull requests
+	// of its branch, or every pull request of the issue for a task that holds no branch of its own:
+	// another task's implementer's row can stand above that row, where that task's implementer started
+	// since, so the row now would list the task at another task's commit, or not at all.
 	HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error)
 	// RepoNote is what the daemon last said on issue about its repository, nil for nothing;
 	// PutRepoNote records a note it posts.
@@ -3506,15 +3623,17 @@ type Store interface {
 	// (RunRetro.RetroStartedAt). Both are what the close reads to decide whether a retro is owed.
 	MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error
 	MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error
-	// OpenRetroAfterClose opens the retro Legion runs after the issue's close on the run's row
-	// (openedAt, the bound it ends at, its agent's claim token, and the entry of a retro already
-	// running at the close), and refuses a run with no row or one whose retro after a close was
-	// opened already. EndRetroAfterClose ends it with an outcome and its cause, and answers the row
-	// and true, or the zero row and false where the retro is not open.
+	// OpenRetroAfterClose opens the retro Legion runs after the issue's close or beside its merge
+	// on the run's row (openedAt, the bound it ends at, its agent's claim token, and the entry of a
+	// retro already running at the close), and refuses a run with no row or one whose retro of no
+	// phase was opened already. EndRetroAfterClose ends it with an outcome and its cause, and
+	// answers the row and true, or the zero row and false where the retro is not open.
+	// DropRetroQueued deletes queued retro_bound and retro start rows of the run from the outbox.
 	OpenRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string,
 		openedAt, boundAt time.Time, agent claim.Token, entry int64) error
 	EndRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64,
 		endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error)
+	DropRetroQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// RunRetro is the row of the issue's run generation, NewestRunRetro the row of its newest run,
 	// and NewestRetroAfterClose the row of its newest run that holds a retro after a close; each
 	// nil for none.
@@ -3772,16 +3891,48 @@ type Store interface {
 	// (workflow.Engine.ClearTreeGeneration, the only caller). generation is the generation the
 	// root leaves, which a re-admission, writing the root's next one first, passes as the one
 	// before; every other issue of the tree leaves its current one (Postgres.clearPullRequests).
+	// It raises the tree's own run as it clears: the root's tree_generation takes the root's
+	// generation, which the re-admission beside it raised.
 	ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) ([]string, error)
+	// ClearChangeGeneration drops the facts generation, the generation of issue a next change
+	// leaves, owns when that change starts, and keeps the design gate: ClearGeneration's
+	// statements but the gate's and what its holders took of it. The merged pull request goes,
+	// with its clock kept in cleared_pull_requests and its merge saved as the issue's snapshot, and
+	// each role's handoff, review rounds, verdict and summary go, with the step each of its phases
+	// rows ran, the rows of a role folded first into its row now (PhaseRowOf), as ClearGeneration
+	// folds them. For a tree root the tree's architect's phases rows stay whole as well, each with
+	// its step, since the tree's architect runs on the tree's generation, which a next change does
+	// not raise. No other issue's row is touched, nothing of the gate is published, and no forget
+	// runs: the clear drops nothing of the person's word, so it empties no gate and answers no
+	// issue.
+	ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// PutMergeSnapshot records merge as issue's newest merge (Issue.Merge), in this transaction. It
-	// is the one writer of the snapshot. Where one stands, merge replaces it if its merged_at is
-	// known and later than the stored one, or the stored one is unknown, and also, whatever its
-	// time, where merge is of one of the issue's pull request rows, the one its number names, in
-	// state merged, and the stored snapshot is of another pull request (Postgres.PutMergeSnapshot
-	// says why). It answers whether the snapshot was written: false leaves the snapshot as it
-	// stands, while a standing never-merged confirmation is taken all the same. A merge that names
-	// no pull request is refused.
+	// is the one writer of the snapshot, save a missing head, which FillMergeHead fills. Where one
+	// stands, merge replaces it if its merged_at is known and later than the stored one, or the
+	// stored one is unknown, and also, whatever its time, where merge is of one of the issue's pull
+	// request rows, the one its number names, in state merged, and the stored snapshot is of another
+	// pull request (Postgres.PutMergeSnapshot says why). It answers whether the snapshot was
+	// written: false leaves the snapshot as it stands, while a standing never-merged confirmation is
+	// taken all the same. A merge that names no pull request is refused.
 	PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (bool, error)
+	// FillMergeHead writes head, the final head a read of pull request number answered, as the
+	// head of issue's merge snapshot (Issue.Merge.Head), in this transaction, and answers whether
+	// it wrote. It writes the head alone, and only where the snapshot names number and no head: a
+	// snapshot whose number changed since the read is of another pull request, and one that names
+	// a head already holds what its merge gave, so either is left as it is
+	// (Postgres.FillMergeHead). An empty head or a number below 1 is refused, and nothing is
+	// written. The outbox's start of a next change writes the head GitHub answered with it
+	// (internal/daemon's startMergedHead), so the record names that head from then on.
+	FillMergeHead(ctx context.Context, tx pgx.Tx, issue string, number int, head string) (bool, error)
+	// MergeHistoryOf is issue key's merge history as its rows show it now (MergeHistoryRow): its
+	// evidence and the class derived from it, read through the one evidence projection. It writes
+	// nothing, and refuses a key the record holds no issue of. The merge read reads it before it
+	// chooses its next request (internal/daemon's mergeRead).
+	MergeHistoryOf(ctx context.Context, tx pgx.Tx, key string) (MergeHistoryRow, error)
+	// MergeHistoryRows is the merge history of each recorded issue of project, in key order, through
+	// the same projection: of the issues on one of repos, compared without case, or of every issue
+	// of the project where repos is empty. It writes nothing.
+	MergeHistoryRows(ctx context.Context, tx pgx.Tx, project string, repos []string) ([]MergeHistoryRow, error)
 	// ConfirmNeverMerged records, on issue key's row (issues.never_merged_confirmed), that a person
 	// confirmed its work never merged. Only a person's move to backlog sets it, which the caller
 	// judges.
@@ -3796,21 +3947,23 @@ type Store interface {
 	// oldest first.
 	OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
 	// Defects is every reason of a next change the issue holds, of any kind and whatever its
-	// state, oldest first.
+	// state, oldest first: the judge of the close reads it before it records a check's fail as a
+	// reason, so a fail whose deciding result an earlier change carried records none.
 	Defects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
 	// Defect is the defect id of issue, of any kind and whether or not it holds still, nil where
 	// issue holds no defect of that id: the one read that tells a withdrawal what it would end.
 	Defect(ctx context.Context, tx pgx.Tx, issue string, id int64) (*Defect, error)
-	// ClearWaitWithdrawals takes out of issue's stored wait (StoredWait.Withdrawn) each withdrawal
-	// of shown, matched by its defect and its time: the withdrawals a version of the stored wait
-	// already said, so the next version does not say them again. A withdrawal the wait gained since
-	// that version stays. The caller holds the lock the workflow writes the wait under
-	// (treelifecycle.Serialize), so no write of it falls between this read and this write.
+	// ClearWaitWithdrawals takes out of issue's stored wait (issues.close_wait, StoredWait.Withdrawn)
+	// each withdrawal of shown, matched by its defect and its time: the withdrawals a version of
+	// close-wait.md that Dispatch took said, so the next version does not say them again. A
+	// withdrawal the wait gained since that version was rendered stays. The caller holds the lock
+	// the workflow writes the wait under (treelifecycle.Serialize), so no write of it falls between
+	// this read and this write.
 	ClearWaitWithdrawals(ctx context.Context, tx pgx.Tx, issue string, shown []WaitWithdrawal) error
 	// WithdrawDefect ends the open reported defect or request id of issue with reason, at at. It
 	// answers false where issue holds no such row: none of that id, a check's or a production
 	// check's reason, one already withdrawn, or one a merged change carried. The reason is
-	// required.
+	// required. Who may end a request is the workflow's to judge (a person's request is refused).
 	WithdrawDefect(ctx context.Context, tx pgx.Tx, issue string, id int64, reason string, at time.Time) (bool, error)
 	// CarryDefects marks each open defect of ids on issue as carried by generation: the change of
 	// that generation takes it, so its merge starts no second change for it.
@@ -3828,9 +3981,12 @@ type Store interface {
 	NewestCheckRead(ctx context.Context, tx pgx.Tx, issue string) (*CheckRead, error)
 	// RefuseBranch records refusal, the refusal for good of an issue_branch row, as its issue's
 	// refusal of its generation, where none of that generation stands. It answers whether it was
-	// recorded: a second refused row of the generation finds the first already there.
+	// recorded: a second refused row of the generation finds the first, so its architect is told
+	// once (internal/daemon's finishRefused).
 	RefuseBranch(ctx context.Context, tx pgx.Tx, refusal BranchRefusal) (bool, error)
-	// ClearBranchRefusals deletes every refusal issue records: a later row wrote its branch.
+	// ClearBranchRefusals deletes every refusal issue records: a later row's create of its branch
+	// ended with no error (so GitHub holds the branch under the issue's name), or a next change's
+	// move took a write on GitHub.
 	ClearBranchRefusals(ctx context.Context, tx pgx.Tx, issue string) error
 	// BranchRefusals is the refusal of each issue of project at the generation it stands in now,
 	// by issue key: what the state names (api.Issue.BranchRefused).
@@ -4060,6 +4216,10 @@ type Store interface {
 	// DesignNewsPending says whether a reconcile of tree's news (DesignNewsReconcile) is queued and
 	// has not begun to run at now (Postgres.DesignNewsPending).
 	DesignNewsPending(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error)
+	// DesignNewsWaiting says whether a reconcile of tree's news has not begun to run at now, and
+	// holds each such row until tx ends, so no lane claims it before tx commits
+	// (Postgres.DesignNewsWaiting).
+	DesignNewsWaiting(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error)
 	// DesignChangesOf is the recorded change set of each of pairs that has one, by pair.
 	DesignChangesOf(ctx context.Context, tx pgx.Tx, pairs []VersionPair) (map[VersionPair]DesignChanges, error)
 	// PutDesignChanges records the change set of one pair; a pair already recorded read keeps
@@ -4173,10 +4333,11 @@ type Store interface {
 	// no error, since the release runs for an issue the daemon may not record.
 	RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, left *ClaimLeft) error
 	// MarkBranchStarted records generation as the newest generation of issue whose start of the
-	// working copy at the issue's branch has run (Issue.BranchStartedGeneration), its only writer.
-	// It only raises the mark — a generation at or below the recorded one writes nothing — so a
-	// late write of an earlier generation's start never lowers it, and a key with no record matches
-	// no row and writes nothing.
+	// working copy at the issue's branch has run (Issue.BranchStartedGeneration), its only writer:
+	// the supervisor marks it once the shim has started the working copy there, before the task
+	// reaches the agent. It only raises the mark — a generation at or below the recorded one
+	// writes nothing — so a late write of an earlier generation's start never lowers it, and a
+	// key with no record matches no row and writes nothing.
 	MarkBranchStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// OpenTreeLifecycle binds an admission fact's root start rows to one durable tree epoch before
 	// the fact commits. A reserved cleanup returns treelifecycle.ErrCleanupReserved without
@@ -4308,8 +4469,19 @@ type Store interface {
 	// false is none. Kinds nil is every kind.
 	NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds []OutboxKind, now time.Time) (time.Time, bool, error)
 	// BranchQueued says whether the outbox still holds an issue_branch row of issue, whatever its
-	// lease or its next_at: the branch the row creates may not exist on GitHub yet.
+	// lease or its next_at: the branch the row creates may not exist on GitHub yet. It is
+	// OutboxQueued of that kind.
 	BranchQueued(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
+	// OutboxQueued says whether the outbox still holds a row of kind for issue, whatever its lease
+	// or its next_at, the row a lane runs now among them.
+	OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error)
+	// OutboxWaiting is the row of kind for issue that no live lease holds, and whether it found
+	// one: a row still to run, which reads the record when it runs. A kind of which one row waits
+	// for an issue at a time, as close_read and close_wait_publish do, is queued only where this
+	// finds none. A row a lane runs now is not waiting, so a fact its run applies can queue the
+	// next. The earliest waiting row is the one answered, and it is held until tx ends, so no lane
+	// claims it before the change that relies on it commits.
+	OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error)
 	// UnfinishedLanes is each (issue, lane) with a row of project still in the outbox, by issue
 	// then lane.
 	UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error)
@@ -4458,9 +4630,9 @@ type Store interface {
 	// TreeCloses is every tree-close row (SuperviseRequest's "tree_close") queued for tree on an
 	// issue that still stands in tree, oldest first.
 	TreeCloses(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error)
-	// RoleRun reads one role's run of an issue generation: its queued supervise rows and the claim
-	// with token.
-	RoleRun(ctx context.Context, tx pgx.Tx, token claim.Token, issue string, role claim.Role, generation uint64) (RoleRun, error)
+	// RoleRun reads one role's run of issue as its record stands (RunKey): its queued supervise
+	// rows and the claim with token.
+	RoleRun(ctx context.Context, tx pgx.Tx, token claim.Token, issue Issue, role claim.Role) (RoleRun, error)
 	// RoleRuns is RoleRun for a bounded batch, keyed by token. Each batch reads its queued starts
 	// and claims from the caller's transaction snapshot rather than one query pair per role.
 	RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (map[claim.Token]RoleRun, error)
@@ -4506,17 +4678,31 @@ func StartSlot(role claim.Role, named claim.Token) (claim.Agent, error) {
 	return slot, nil
 }
 
-// RoleRunKey identifies one role's run of an issue generation.
+// RoleRunKey identifies one role's run of an issue as the issue's record stands: the role's
+// supervise rows the outbox's generation fence lets act (Issue.GenerationOf), a start at the
+// generation a start of the role serves and every other row at the issue's own generation. The
+// two differ for a tree root's architect after the root's next change, whose starts serve the
+// tree's run and whose stops serve the root's own generation. RunKey is its one constructor, so no
+// reader picks a generation the fence does not hold the row to.
 type RoleRunKey struct {
-	Token      claim.Token
-	Issue      string
-	Role       claim.Role
-	Generation uint64
+	token  claim.Token
+	issue  string
+	role   claim.Role
+	starts uint64
+	others uint64
 }
 
-// RoleRun is what the store holds of one role's run of an issue generation: the role's supervise
-// rows for the generation still queued, oldest first (finishing deletes a row, so each is one the
-// outbox has not run), and this daemon's claim on the role, nil when it has none.
+// RunKey is the key of role's run of issue, as issue's record stands, for the claim token.
+func RunKey(token claim.Token, issue Issue, role claim.Role) RoleRunKey {
+	return RoleRunKey{token: token, issue: issue.Key, role: role, starts: issue.GenerationOf("start", role), others: issue.Generation}
+}
+
+// Token is the claim token whose run the key reads.
+func (k RoleRunKey) Token() claim.Token { return k.token }
+
+// RoleRun is what the store holds of one role's run of an issue (RoleRunKey): the role's supervise
+// rows of the run still queued, oldest first (finishing deletes a row, so each is one the outbox
+// has not run), and this daemon's claim on the role, nil when it has none.
 type RoleRun struct {
 	Queued []QueuedSupervise
 	Claim  *RoleClaim
@@ -4580,13 +4766,7 @@ type RoleClaim struct {
 	// Launch is the claim's launch (claims.generation, supervise.Claim.Generation). Its one reader
 	// is the move into merging, which tells the merger's launch the merge forward it owes
 	// (workflow's askMergerAtEntry).
-	Launch uint64
-	// FailureCause is the word for what failed the claim as its machine holds it
-	// (supervise.Claim.FailureCause; failure_cause and held_for read by supervise.DecodeCause),
-	// "" for a claim no failure is recorded on, which a retry's admission clears (supervise's
-	// retry). Its reader is the admission pass's repair, which passes over a claim held for
-	// OpenAI's cyber-policy refusal (HeldForCyberPolicy).
-	FailureCause supervise.FailureCause
+	Launch       uint64
 	Tree         string
 	SuspendedBy  supervise.SuspendSource
 	LastStartRow int64
@@ -4669,13 +4849,6 @@ type RoleClaim struct {
 	// confirmation where there is one.
 	Handshake supervise.EntryHandshake
 	Pending   *supervise.Delivery
-}
-
-// HeldForCyberPolicy is whether the claim is held for OpenAI's cyber-policy refusal, by the rule
-// the claim's machine holds it to (supervise.CyberPolicyHolds): no start the daemon makes by
-// itself launches its agent again.
-func (c RoleClaim) HeldForCyberPolicy() bool {
-	return supervise.CyberPolicyHolds(c.State, c.FailureCause)
 }
 
 // TreeLingers says whether tree lingers after its close: its root is recorded with a linger
@@ -4923,9 +5096,11 @@ func PhaseOwed(serving, generation uint64, entry, rowEntry int64, completed, mer
 
 // MergedInMerging is whether the issue stands in merging (at) with pr, its pull request, merged:
 // the fact that finishes merging, by the rule workflow.PhaseFinished applies, since the merger
-// merges and a merged root then stands in merging until the rest of its tree leaves, which can be
-// days. A merger in merging owes nothing once it holds (PhaseOwed), and owes the merge while the
-// pull request is not merged. A pull request the record does not hold (nil) is not merged.
+// merges and the merge then moves the issue on to verifying (workflow's closeMerged), where its
+// close waits for its checks and for the issues beneath it; a merge into another issue's branch
+// (PullRequest.MergedIntoIssueBase) moves nothing, and still leaves the merger nothing to merge. A
+// merger in merging owes nothing once it holds (PhaseOwed), and owes the merge while the pull
+// request is not merged. A pull request the record does not hold (nil) is not merged.
 func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 	return at == phase.Merging && pr != nil && pr.State == PullRequestMerged
 }
@@ -5076,7 +5251,8 @@ func PhaseHolds(issue *Issue, queuedFor phase.Phase, generation uint64) bool {
 // LookHolds says whether a production check look's task (look, lookID) still holds against issue
 // and check: lookFails finds no reason. It holds while the issue and check exist, the check is
 // open, it is the check look names (NamedBy), look is its current look (Looks) and is open
-// (LookOpen), the issue is out of the workflow, and lookID is non-empty and equal to
+// (LookOpen), the issue's work does not run again (RunsAgain: the issue is out of the workflow, or
+// waits in verifying for the checks of its goal), and lookID is non-empty and equal to
 // check.CurrentLookID(). A delivery carrying no look id — one an older daemon queued — never
 // holds. It is the one definition of that question: the daemon answers supervise's Deps.LookHolds
 // with it (daemon's workflowRuntime.lookHolds, through ReadLookHolds). It formats no reason, so a
@@ -5114,7 +5290,7 @@ const (
 )
 
 // lookFails is the first reason a look's task (look, lookID) does not hold against issue and
-// check, in this order: no recorded issue, no check, the issue in the workflow, a closed check, a
+// check, in this order: no recorded issue, no check, the issue's work running again (RunsAgain), a closed check, a
 // check look does not name, no look, a look that is not the check's current one, a look that has
 // ended, no look id, and a look id that is not the check's current one.
 func lookFails(issue *Issue, check *ProductionCheck, look supervise.CheckLook, lookID string) lookFailure {
@@ -5123,7 +5299,7 @@ func lookFails(issue *Issue, check *ProductionCheck, look supervise.CheckLook, l
 		return lookNoIssue
 	case check == nil:
 		return lookNoCheck
-	case InWorkflow(*issue):
+	case RunsAgain(*issue):
 		return lookIssueRunsAgain
 	case !check.Open():
 		return lookCheckClosed

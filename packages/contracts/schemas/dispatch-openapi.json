@@ -603,7 +603,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/MessageRead"
+                    "$ref": "#/components/schemas/AgentConversationRead"
                   },
                   "type": "array"
                 }
@@ -7360,7 +7360,7 @@
     },
     "/api/v1/issues/{key}/collaborators": {
       "get": {
-        "description": "Everyone who worked an issue, running or not, as {issue_key, people, agents, legion_registry}. people (kind user) is one row per canonical login: the assignee, everyone who claimed it, posted a comment, message, ask or document version on it or its documents, or answered one of its asks. agents (kind session) is one row per session id: the same event actors that are sessions (the Legion daemon's legion-daemon:\u003cPROJECT\u003e writer left out), merged with every session the listener's Legion agent registry records for the issue, which adds legion {role, role_token, started_at, replaced_by, replaced_at} and its title. Each row carries reasons (assignee, claimed, posted, answered) and last_at; no running state. legion_registry is unavailable when the listener did not answer, and the rest still answers. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "Everyone who worked an issue, running or not, as {issue_key, people, agents, legion_registry}. people (kind user) is one row per canonical login: the assignee, everyone who claimed it, posted a comment, message, ask or document version on it or its documents, or answered one of its asks. agents (kind session) is one row per session id: the same event actors that are sessions (the Legion daemon's legion-daemon:\u003cPROJECT\u003e writer left out), merged with every session that holds or held a role of the issue, as the issue's role holders and their issue.role_holders_changed events record it, which adds legion {role, role_token, started_at, replaced_by, replaced_at}. Each row carries reasons (assignee, claimed, posted, answered) and last_at; no running state. The route asks no listener, so legion_registry is ok; a server of an earlier release answers unavailable when its listener did not answer, with only the sessions the events name. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1IssuesByKeyCollaborators",
         "parameters": [
           {
@@ -13063,7 +13063,7 @@
     },
     "/api/v1/projects/{key}/legion/board": {
       "get": {
-        "description": "The Legion board of the project its path names, from what Dispatch recorded of that project's daemon and the stored per-issue Legion facts: thirteen columns (queue, design, planning, implementing, testing, reviewing, step, accepting, retro, merging, awaiting_children, awaiting_person, held, where step holds an issue at a step of a role the deployment defines), each card naming its issue's key, title, own priority, the priority it resolves to (resolved_priority: its own, else that of the nearest issue above it that has one) with the key of the issue that comes from (priority_from, null where it is the issue's own), phase and when that phase began, the slot it holds and what it uses it for (slot_use), the roles in a turn now, the issues a blocker link holds it on (for a parent in awaiting_children, the open children the daemon lists it as blocked on), what it waits on from a person, why it waits and since when (waiting) and its place in the daemon's waiting line (waiting_place), its tree root and how many issues of its tree that have not started, on no card of their own, have it as the nearest card above them (children); an issues map carrying, by issue key, the stored facts of every open issue with Legion phase work and of every issue the board shows (each card's issue and every issue of a tree a card stands in), a closed issue being in the map only through its tree; and a header with the slots in use, the slot cap, the daemon's own number of P0 holders (p0_holders, which hold their slots outside the cap; null, never 0, where the daemon's newest recorded state gives none), the queue's length, the last read of the daemon with its failure, and how fresh the stored facts it serves are. 404 LEGION_NOT_CONFIGURED when the project names no daemon, 400 INVALID_PROJECT for a key that is not a project key, 404 PROJECT_NOT_FOUND for a project that does not exist. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "The Legion board of the project its path names, from what Dispatch recorded of that project's daemon and the stored per-issue Legion facts: fourteen columns (queue, design, planning, implementing, testing, reviewing, step, accepting, retro, merging, verifying, awaiting_children, awaiting_person, held, where step holds an issue at a step of a role the deployment defines and verifying a merged issue whose close waits for the checks of its Verification document), each card naming its issue's key, title, own priority, the priority it resolves to (resolved_priority: its own, else that of the nearest issue above it that has one) with the key of the issue that comes from (priority_from, null where it is the issue's own), phase and when that phase began, the slot it holds and what it uses it for (slot_use), the roles in a turn now, the issues a blocker link holds it on (for a parent in awaiting_children, the open children the daemon lists it as blocked on), what it waits on from a person, why it waits and since when (waiting) and its place in the daemon's waiting line (waiting_place), its tree root and how many issues of its tree that have not started, on no card of their own, have it as the nearest card above them (children); an issues map carrying, by issue key, the stored facts of every open issue with Legion phase work and of every issue the board shows (each card's issue and every issue of a tree a card stands in), a closed issue being in the map only through its tree; and a header with the slots in use, the slot cap, the daemon's own number of P0 holders (p0_holders, which hold their slots outside the cap; null, never 0, where the daemon's newest recorded state gives none), the queue's length, the last read of the daemon with its failure, and how fresh the stored facts it serves are. 404 LEGION_NOT_CONFIGURED when the project names no daemon, 400 INVALID_PROJECT for a key that is not a project key, 404 PROJECT_NOT_FOUND for a project that does not exist. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1ProjectsByKeyLegionBoard",
         "parameters": [
           {
@@ -13581,7 +13581,7 @@
     },
     "/api/v1/projects/{key}/results": {
       "get": {
-        "description": "Every result CI jobs wrote for checks of the spec files at ?commit= (40 lowercase hex, else 400 INVALID_QUERY), of ?check= alone when given: {results}, each {id, seq, kind, attestation}, newest first by seq, Dispatch's record order. A results token is refused it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "Every result of a check of the spec files at ?commit= (40 lowercase hex, else 400 INVALID_QUERY), of ?check= alone when given, whether a CI job wrote it with its results token (POST) or Dispatch's own read of a CI-results run of the project's default repository wrote it, whose recorder names that read (recorder.read), and every read Dispatch recorded of a CI-results run of the project at that commit, whatever ?check= says: {results, run_reads}. results: each {id, seq, kind, attestation}, newest first by seq, Dispatch's record order. run_reads: each {repository, run_id, attempt, workflow_path, event, outcome, reason_code, reason, results, read_at}, one read of one attempt of a run; outcome is recorded (the read wrote the run's results, results counting them) or refused (the run failed a condition of the read, which wrote none), reason_code and reason are a refusal's code and words and empty on a recorded read, and read_at is when Dispatch recorded the read; newest first by read_at, then the higher run_id, then the higher attempt; [] where Dispatch recorded no read. A results token is refused it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1ProjectsByKeyResults",
         "parameters": [
           {
@@ -13640,7 +13640,7 @@
         "x-auth": "any"
       },
       "post": {
-        "description": "Record one result of one check of the spec files, written by the CI job that ran it {commit, check, verdict, observed}: only a results token, which the secrets broker mints for one GitHub Actions run, writes it (403 RESULTS_SCOPE_REQUIRED for every other credential), and any other body member is 400 RESULT_INPUT naming it. Dispatch reads the rest from the token, from GitHub and from .dispatch/spec at the run's commit: commit must be the run's (403 COMMIT_NOT_THE_RUNS), the run's repository must be the project's default repository, in any case and under the name the repository has now (403 REPOSITORY_NOT_THE_PROJECTS), GitHub must name the run's check run at that commit (403 CHECK_RUN_NOT_THE_RUNS; 403 CHECK_RUN_NOT_SHOWN when GitHub answers 403 or 404 for it), the graph logic must take the files as spec-check does (409 SPEC_FILES_REFUSED naming the first problem), and the files must hold the check (409 CHECK_NOT_IN_FILES) with its job the check run's job, as the workflow file the run's job ran shows it, read at the commit of that file that ran (the token's job_workflow_sha), which for a run of a branch that calls the default branch's file is not the commit the run tested (409 CHECK_NOT_THIS_JOBS saying why not; 409 WORKFLOW_NOT_SHOWN when GitHub answers 403 or 404 for that file): a check run named exactly the check's job is that job's only where the file has one job of that name, with no matrix, and no matrix job whose leg can make the name; a name that is the job's name and a leg in parentheses is a leg of that job only where the file makes the job a matrix job, no job with no matrix has the name and no other matrix job's leg can make it; GitHub names the check run of a job of a called workflow `\u003ccalling job\u003e / \u003cjob\u003e`, so a name is read whole and after each \" / \", and is the job's only where one reading passes those two rules and no job of the file makes another reading; a job named by an expression leaves every name unproven. 503 CHECK_RUN_UNREADABLE, FILES_UNREADABLE or WORKFLOW_UNREADABLE when GitHub does not answer. A result keeps 2000 characters of observed: a longer text is its first 500 characters, a line that says the middle was cut, and its last characters. Answers 201 with the stored row {id, seq, kind, attestation}, an in-toto statement of the run whose recorder is the run's session and principal, and no person. Each result is a new row, and none is changed.",
+        "description": "Record one result of one check of the spec files, written by the CI job that ran it {commit, check, verdict, observed}: only a results token, which the secrets broker mints for one GitHub Actions run, writes it (403 RESULTS_SCOPE_REQUIRED for every other credential), and any other body member is 400 RESULT_INPUT naming it. Dispatch reads the rest from the token, from GitHub and from .dispatch/spec at the run's commit: commit must be the run's (403 COMMIT_NOT_THE_RUNS), the run's repository must be the project's default repository, in any case and under the name the repository has now (403 REPOSITORY_NOT_THE_PROJECTS), GitHub must name the run's check run at that commit (403 CHECK_RUN_NOT_THE_RUNS; 403 CHECK_RUN_NOT_SHOWN when GitHub answers 403 or 404 for it), the graph logic must take the files as spec-check does (409 SPEC_FILES_REFUSED naming the first problem), and the files must hold the check (409 CHECK_NOT_IN_FILES) with its job the check run's job, as the workflow file the run's job ran shows it, read at the commit of that file that ran (the token's job_workflow_sha), which for a run of a branch that calls the default branch's file is not the commit the run tested (409 CHECK_NOT_THIS_JOBS saying why not; 409 WORKFLOW_NOT_SHOWN when GitHub answers 403 or 404 for that file): a check run named exactly the check's job is that job's only where the file has one job of that name, with no matrix, and no matrix job whose leg can make the name; a name that is the job's name and a leg in parentheses is a leg of that job only where the file makes the job a matrix job, no job with no matrix has the name and no other matrix job's leg can make it; GitHub names the check run of a job of a called workflow `\u003ccalling job\u003e / \u003cjob\u003e`, so a name is read whole and after each \" / \", and is the job's only where one reading passes those two rules and no job of the file makes another reading; a job named by an expression leaves every name unproven. 503 CHECK_RUN_UNREADABLE, FILES_UNREADABLE or WORKFLOW_UNREADABLE when GitHub does not answer. A result keeps 2000 characters of observed: a longer text is its first 500 characters, a line that says the middle was cut, and its last characters. Answers 201 with the stored row {id, seq, kind, attestation}, an in-toto statement of the run whose recorder is the run's session and principal, and no person. Each result is a new row, and none is changed. Dispatch's own read of a completed CI-results run of the project's default repository writes results too, with no request and no token: each names that read as its recorder (session dispatch:ci-results-read, the principal of the run's workflow, and read, the run's repository, run_id and attempt), and GET lists the results of both writers alike.",
         "operationId": "postApiV1ProjectsByKeyResults",
         "parameters": [
           {
@@ -13999,7 +13999,7 @@
     },
     "/api/v1/references/questions": {
       "get": {
-        "description": "The question map of one reference source's document: ?kind= one of artifact, ask, comment or message and ?id= that source's whole uuid or a unique prefix of 8 characters or more. Answers {document, questions}: document the uuid of the document the source's text belongs to - its own for a document version, the document an ask or a comment is written on or anchored to, its issue's spec for an issue message - and questions each `:::ask{#id}` block that document's latest version declares, by block id, with the whole id of the ask settlement made for it and that ask's `dispatch://` address, which is what a `#id` in the source's text names and the address its edge is stored under (empty for an ask on an agent conversation's document, which no address names). A block no ask is settled for yet is absent, and a document declaring none answers []. The map of an ask, a comment or a message carries Cache-Control: private, max-age=60 and Vary: Cookie, so a browser answers a repeat within the minute from its own cache, and only under the sign-in that read it; the map of a document (kind=artifact), which an event refreshes, and every refusal carry no cache header. A source whose text belongs to no document - a direct message, an id nothing holds - is 404 NOT_FOUND; a kind that is none of the four is 400 INVALID_KIND; a missing id is 400 INVALID_QUERY; an id prefix two sources carry is 409 ID_AMBIGUOUS. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "The question map of one reference source's document: ?kind= one of artifact, ask, comment or message and ?id= that source's whole uuid or a unique prefix of 8 characters or more. Answers {document, questions}: document the uuid of the document the source's text belongs to - its own for a document version, the document an ask or a comment is written on or anchored to, its issue's spec for an issue message - and questions each `:::ask{#id}` block that document's latest version declares, by block id, with the whole id of the ask settlement made for it and that ask's `dispatch://` address, which is what a `#id` in the source's text names and the address its edge is stored under (empty for an ask on an agent conversation's document, which no address names). A block no ask is settled for yet is absent, and a document declaring none answers []. A 200 read by a whole id carries a sealed ETag, except for a map that holds a copy whose source only its opening line names, a read that meets a row in a shape no route writes (a copy whose source ask is on no document or missing, or a scope walk reading a comment or ask of another owner), or a read of kind=artifact by a whole id of a document that is not stored or that the reader may not see, which answers [] as a document declaring none does and carries no ETag. Sending If-None-Match answers 304 Not Modified only when it holds the tag of the caller's last answer, alone or in a comma-separated list of at most 8 entity tags compared weakly (RFC 9110 §13.1.2, with `*` read as no field), while no write of the map's document, of a document its copies are read from, of the owner's reply chains, primary spec, copies, removals or node visibility, or of the project's access has been made. The map of an ask, a comment or a message carries Cache-Control: private, max-age=60 and Vary: Cookie on both 200 and 304, so a browser answers a repeat within the minute from its own cache, and only under the sign-in that read it; the map of a document (kind=artifact), which an event refreshes, and every refusal carry no cache header. A source whose text belongs to no document - a direct message, an id nothing holds (an ask, comment or message id, or a kind=artifact id prefix; a whole kind=artifact id nothing holds answers [] with no ETag, as above) - and an ask, comment or message source whose document the reader may not see are 404 NOT_FOUND with no ETag; a kind that is none of the four is 400 INVALID_KIND; a missing id is 400 INVALID_QUERY; an id prefix two sources carry is 409 ID_AMBIGUOUS. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1ReferencesQuestions",
         "parameters": [
           {
@@ -15692,6 +15692,147 @@
           "state",
           "open_asks",
           "last_activity"
+        ],
+        "type": "object"
+      },
+      "AgentConversationMessage": {
+        "properties": {
+          "author": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "body": {
+            "type": "string"
+          },
+          "body_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          "broadcast_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deleted_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "deleted_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/MessageDelivery"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "edited_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "in_reply_to": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "issue_key": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "reply_block": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReplyBlockWithTrees"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "send_request_key": {
+            "description": "The request key of a direct Send, returned only to its author acting as themselves.",
+            "type": "string"
+          },
+          "target": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "issue_key",
+          "author",
+          "body",
+          "target",
+          "in_reply_to",
+          "broadcast_id",
+          "created_at",
+          "edited_at",
+          "deleted_at",
+          "deleted_by",
+          "deliveries",
+          "reply_block"
+        ],
+        "type": "object"
+      },
+      "AgentConversationRead": {
+        "properties": {
+          "message": {
+            "$ref": "#/components/schemas/AgentConversationMessage"
+          },
+          "replies": {
+            "items": {
+              "$ref": "#/components/schemas/AgentConversationMessage"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "unread": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "message",
+          "replies"
         ],
         "type": "object"
       },
@@ -27641,6 +27782,7 @@
               "accepting",
               "retro",
               "merging",
+              "verifying",
               "awaiting_children",
               "awaiting_person",
               "held"
@@ -28464,9 +28606,6 @@
               "array",
               "null"
             ]
-          },
-          "unread": {
-            "type": "boolean"
           }
         },
         "required": [
@@ -28686,9 +28825,6 @@
               "array",
               "null"
             ]
-          },
-          "unread": {
-            "type": "boolean"
           }
         },
         "required": [
@@ -33159,10 +33295,17 @@
               "array",
               "null"
             ]
+          },
+          "run_reads": {
+            "items": {
+              "$ref": "#/components/schemas/SpecCheckRunRead"
+            },
+            "type": "array"
           }
         },
         "required": [
-          "results"
+          "results",
+          "run_reads"
         ],
         "type": "object"
       },
@@ -33202,6 +33345,58 @@
           "attempt",
           "check_run_id",
           "runner_environment"
+        ],
+        "type": "object"
+      },
+      "SpecCheckRunRead": {
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "event": {
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "recorded",
+              "refused"
+            ],
+            "type": "string"
+          },
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "reason_code": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "results": {
+            "type": "integer"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "workflow_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "run_id",
+          "attempt",
+          "workflow_path",
+          "event",
+          "outcome",
+          "reason_code",
+          "reason",
+          "results",
+          "read_at"
         ],
         "type": "object"
       },
