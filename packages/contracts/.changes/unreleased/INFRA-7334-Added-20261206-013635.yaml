@@ -8,7 +8,12 @@ body: |-
   `GET /api/v1/inbox` answers them, and `total`). `DeliveryLiveList` gains `pending`, whose rows are
   keyed by `record_id`, and `asks`, keyed by `id`; `fixtures/live` holds each view's snapshot, delta
   and the snapshot a page subscribing afterwards gets, as the server's diff writes them
-  (dispatch://INFRA-7334).
+  (dispatch://INFRA-7334). A third list view, `agents` (`AgentsLiveView`), names the query of
+  `GET /api/v1/agents/states` (`query`) or every session (`all: true`), and may name `seen`; its body
+  (`AgentsLiveBody`) is `agents`, the state rows keyed by `session_id`, `total`, `complete`,
+  `listener` (`answered`, `refilling` or `unreachable`) and the seen maps `last_seen`,
+  `last_activity`, `open_asks` and `tmux_place`, which `DeliveryLiveMap` now names beside the
+  `agents` list of `DeliveryLiveList`; `fixtures/live` holds its frames too.
 time: 2026-12-06T01:36:35Z
 custom:
   Issue: INFRA-7334

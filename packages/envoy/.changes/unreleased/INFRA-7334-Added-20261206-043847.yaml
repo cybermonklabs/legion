@@ -22,6 +22,15 @@ body: |-
   `/api/v1/live/_test/list-settings`, `/api/v1/live/_test/event-holds/{name}` and
   `POST /api/v1/live/_test/access` set the list views' settings on every process, hold an event
   write open in its transaction, and write a project's access with its event (dispatch://INFRA-7334).
+  A third list view, `agents`, needs no person scope: `{kind: "agents", query}` holds the state rows
+  `GET /api/v1/agents/states` answers for that query, refused as that read refuses it, and
+  `{kind: "agents", all: true}` every session's, at most 5,000, each row passing
+  `access.SessionClause` for the reader, with `complete` false where the rule withheld a session of
+  the view's scope and `listener` saying why rows stay while the listener gives no list. With
+  `seen` it adds `last_seen`, `last_activity`, `open_asks` and `tmux_place` maps for the sessions
+  of its rows, so a heartbeat sends one `last_seen` entry and no row. The roster refresher, which
+  an agents or inbox view starts, builds the state rows of each listener answer once and counts
+  each of its reads as the agents kind's `listener` read.
 time: 2026-12-06T04:38:47Z
 custom:
   Issue: INFRA-7334

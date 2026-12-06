@@ -88,10 +88,16 @@ type DeliveryLiveRevChanges struct {
 }
 
 // LiveView is one view a subscription follows: a delivery view, by DeliveryLiveView's fields; the
-// events view, by its kind alone; or an agent view, which names the session it watches.
+// events view, by its kind alone; an agent view, which names the session it watches; or a list
+// view (listLiveKinds), by its kind and, for an agents view, its scope: the query of GET
+// /api/v1/agents/states in Query, the sessions and roles a page draws, or All, every session, and
+// whether it names Seen, the seen maps of its rows (parseAgentsView). Every other kind reads
+// neither All nor Seen, and a list view that names one is refused (unreadListMembers).
 type LiveView struct {
 	DeliveryLiveView
 	SessionID *string `json:"session_id,omitempty"`
+	All       bool    `json:"all,omitempty"`
+	Seen      bool    `json:"seen,omitempty"`
 }
 
 // LiveSubscribe starts the subscription Sub names, following View, in place of any the socket

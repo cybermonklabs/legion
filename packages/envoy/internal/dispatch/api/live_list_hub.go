@@ -108,6 +108,13 @@ type listKind struct {
 	// its new key, which reads at once where it is new (moveViewers). Nil is a kind whose views
 	// keep the viewer they were made with.
 	reresolve func(mark listMark) bool
+	// missed, when set, is told of each view of the kind, under the hub's lock and before the
+	// intake marks it, each time the mark intake takes the relay's feed, the first time and again
+	// after it closes (live_list_hub_marks.go): an event may have committed since the view's last
+	// read began that no mark will name, so a kind that reads again only what a mark named reads
+	// that view whole once. It reads and writes only what the kind keeps of the view and calls
+	// nothing of the hub. Nil is a kind each of whose reads reads its view whole.
+	missed func(view *listView)
 }
 
 // listViewAnswer is one read of a list view: body, the view's body; source, what the read read
@@ -589,6 +596,8 @@ func unreadListMembers(view LiveView, read []string) []string {
 		{"project", view.Project != nil},
 		{"issue", len(view.Issue) > 0},
 		{"session_id", view.SessionID != nil},
+		{"all", view.All},
+		{"seen", view.Seen},
 	} {
 		if member.named && !slices.Contains(read, member.name) {
 			unread = append(unread, member.name)

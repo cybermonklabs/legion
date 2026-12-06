@@ -15,6 +15,7 @@ import (
 // snapshots and its delta, which the contracts' and the web app's tests read.
 var liveListFixtures = map[string][]string{
 	deliveryLiveTimeline:       {"snapshot.json", "delta.json", "after.json"},
+	agentsLiveView:             {"agents_snapshot.json", "agents_delta.json", "agents_after.json"},
 	credentialRequestsLiveView: {"credential_requests_snapshot.json", "credential_requests_delta.json", "credential_requests_after.json"},
 	inboxLiveView:              {"inbox_snapshot.json", "inbox_delta.json", "inbox_after.json"},
 }

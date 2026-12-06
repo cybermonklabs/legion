@@ -856,7 +856,9 @@ func TestAListViewReadWaitsOnNoDeliveryRecompute(t *testing.T) {
 }
 
 // A list view names its kind and the members its kind reads: one that names any other member is
-// refused INVALID_FRAME naming it, starts nothing, and the socket goes on.
+// refused INVALID_FRAME naming it, starts nothing, and the socket goes on. An agents view's all and
+// seen are such members of every other list kind, the inbox and credential_requests views among
+// them.
 func TestAListViewThatNamesAnotherMemberIsRefused(t *testing.T) {
 	t.Parallel()
 	kind := newTestListKind(rows(testListRow{ID: "a"}))
@@ -864,20 +866,26 @@ func TestAListViewThatNamesAnotherMemberIsRefused(t *testing.T) {
 	client := rig.dial(t, asUser("alice"))
 	preset, query, at, project, session := 7, "search=x", "2026-01-01", "ACME", "ses-1"
 	for _, test := range []struct {
-		member string
-		view   LiveView
+		sub, member string
+		view        LiveView
 	}{
-		{"window", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView, Window: &DeliveryLiveWindow{Preset: &preset}}}},
-		{"query", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView, Query: &query}}},
-		{"at", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView, At: &at}}},
-		{"project", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView, Project: &project}}},
-		{"issue", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView, Issue: json.RawMessage(`"ACME-1"`)}}},
-		{"session_id", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView}, SessionID: &session}},
+		{"window", "window", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView, Window: &DeliveryLiveWindow{Preset: &preset}}}},
+		{"query", "query", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView, Query: &query}}},
+		{"at", "at", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView, At: &at}}},
+		{"project", "project", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView, Project: &project}}},
+		{"issue", "issue", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView, Issue: json.RawMessage(`"ACME-1"`)}}},
+		{"session_id", "session_id", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView}, SessionID: &session}},
+		{"all", "all", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView}, All: true}},
+		{"seen", "seen", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView}, Seen: true}},
+		{"inbox seen", "seen", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: inboxLiveView}, Seen: true}},
+		{"inbox all", "all", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: inboxLiveView}, All: true}},
+		{"credential_requests seen", "seen", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: credentialRequestsLiveView}, Seen: true}},
+		{"credential_requests all", "all", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: credentialRequestsLiveView}, All: true}},
 	} {
-		client.send(t, liveSubscribe(test.member, test.view, ""))
-		refusal := client.refusal(t, test.member, "INVALID_FRAME")
+		client.send(t, liveSubscribe(test.sub, test.view, ""))
+		refusal := client.refusal(t, test.sub, "INVALID_FRAME")
 		if !strings.Contains(refusal.Message, test.member) {
-			t.Errorf("the refusal of a view naming %s says %q, which does not name it", test.member, refusal.Message)
+			t.Errorf("the refusal of a %s view naming %s says %q, which does not name it", test.view.Kind, test.member, refusal.Message)
 		}
 	}
 	client.send(t, liveSubscribe("l", testListLiveView(testListView), ""))

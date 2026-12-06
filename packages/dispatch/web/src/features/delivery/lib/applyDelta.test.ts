@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
-import type { CredentialRequestsLiveBody, InboxLiveBody } from "@legion/contracts";
+import type { AgentsLiveBody, CredentialRequestsLiveBody, InboxLiveBody } from "@legion/contracts";
 import after from "../../../../../../contracts/fixtures/live/after.json";
+import agentsAfter from "../../../../../../contracts/fixtures/live/agents_after.json";
+import agentsDelta from "../../../../../../contracts/fixtures/live/agents_delta.json";
+import agentsSnapshot from "../../../../../../contracts/fixtures/live/agents_snapshot.json";
 import credentialRequestsAfter from "../../../../../../contracts/fixtures/live/credential_requests_after.json";
 import credentialRequestsDelta from "../../../../../../contracts/fixtures/live/credential_requests_delta.json";
 import credentialRequestsSnapshot from "../../../../../../contracts/fixtures/live/credential_requests_snapshot.json";
@@ -10,6 +13,7 @@ import inboxDelta from "../../../../../../contracts/fixtures/live/inbox_delta.js
 import inboxSnapshot from "../../../../../../contracts/fixtures/live/inbox_snapshot.json";
 import snapshot from "../../../../../../contracts/fixtures/live/snapshot.json";
 import type {
+  AgentStateRow,
   CredentialPendingRow,
   DeliveryLiveDelta,
   DeliveryLiveRevs,
@@ -167,12 +171,12 @@ test("every list of ORDERS has a key, and every key an order", () => {
 });
 
 test("a list with no key is refused by name", () => {
-  // A list a newer server sends that this page has no key for, as an agents view's would be.
+  // A list a newer server sends that this page has no key for.
   const unknownList = {
     ...noChange,
-    items: { agents: { upsert: [{ session_id: "s-1" }], remove: [] } },
+    items: { unknown_rows: { upsert: [{ session_id: "s-1" }], remove: [] } },
   } as unknown as DeliveryLiveDelta;
-  expect(() => applyDelta(body, unknownList)).toThrow("agents has no client key");
+  expect(() => applyDelta(body, unknownList)).toThrow("unknown_rows has no client key");
 });
 
 /** A credential request of the reader's: a secret request asked at requestedAt, in state, or with
@@ -274,6 +278,57 @@ test("a pending list the body holds as null takes the rows a delta upserts", () 
   expect((next.pending ?? []).map((row) => row.record_id)).toEqual(["r-a"]);
 });
 
+/** A live session's state row, with the fields its order and its key read; the rest play no part
+ *  in a merge. */
+function stateRow(sessionId: string, title: string): AgentStateRow {
+  return {
+    capabilities: [],
+    dir: `/work/${sessionId}`,
+    host: "box",
+    last_seen: null,
+    machine_id: "box",
+    roles: [],
+    session_id: sessionId,
+    state: "live",
+    title,
+  };
+}
+
+function agents(rows: AgentStateRow[]): AgentsLiveBody {
+  return {
+    agents: rows,
+    complete: true,
+    last_activity: {},
+    last_seen: {},
+    listener: "answered",
+    open_asks: {},
+    tmux_place: {},
+    total: rows.length,
+  };
+}
+
+test("an agents list merges by session_id, in session id order, and a seen entry by its key", () => {
+  // A state row has no id: each row is held, replaced and removed by its session_id, and a row
+  // that moved alone keeps every other row the very object it was.
+  const held: AgentsLiveBody = {
+    ...agents([stateRow("s-a", "planner"), stateRow("s-c", "reviewer"), stateRow("s-d", "tester")]),
+    last_seen: { "s-a": 1, "s-c": 2 },
+  };
+  const next = applyDelta(held, {
+    ...noChange,
+    items: {
+      agents: { upsert: [stateRow("s-c", "renamed"), stateRow("s-b", "builder")], remove: ["s-d"] },
+    },
+    maps: { last_seen: { "s-a": 3, "s-c": null } },
+  });
+  expect(next.agents.map((row) => [row.session_id, row.title])).toEqual([
+    ["s-a", "planner"],
+    ["s-b", "builder"],
+    ["s-c", "renamed"],
+  ]);
+  expect(next.agents[0]).toBe(held.agents[0]);
+  expect(next.last_seen).toEqual({ "s-a": 3 });
+});
 test("an asks list merges by id", () => {
   const held = inbox([
     ask("a-3", 0, "human", "2026-10-03T21:00:00Z"),
@@ -468,10 +523,12 @@ test("the server's delta applied to its snapshot is the snapshot a page subscrib
   expect(applyRevs(held.revs, change.revs)).toEqual(next.revs);
 });
 
-test("the pending and asks fixtures, with the delta applied, equal the after body", () => {
-  // The list views' frames Dispatch's own diff writes: a credential request that expired, two
+test("the agents, pending and asks fixtures, with the delta applied, equal the after body", () => {
+  // The list views' frames Dispatch's own diff writes: a session that started, one that ended and
+  // a heartbeat's and an answered ask's seen entries; a credential request that expired, two
   // asked, one dismissed and the count moved; an ask with a new reply, one asked, one answered.
   for (const [snapshotFrame, deltaFrame, afterFrame] of [
+    [agentsSnapshot, agentsDelta, agentsAfter],
     [credentialRequestsSnapshot, credentialRequestsDelta, credentialRequestsAfter],
     [inboxSnapshot, inboxDelta, inboxAfter],
   ]) {

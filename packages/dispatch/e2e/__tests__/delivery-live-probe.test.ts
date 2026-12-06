@@ -11,6 +11,9 @@ import {
 import type { ServerWebSocket } from "bun";
 
 import after from "../../../contracts/fixtures/live/after.json";
+import agentsAfter from "../../../contracts/fixtures/live/agents_after.json";
+import agentsDelta from "../../../contracts/fixtures/live/agents_delta.json";
+import agentsSnapshot from "../../../contracts/fixtures/live/agents_snapshot.json";
 import credentialAfter from "../../../contracts/fixtures/live/credential_requests_after.json";
 import credentialDelta from "../../../contracts/fixtures/live/credential_requests_delta.json";
 import credentialSnapshot from "../../../contracts/fixtures/live/credential_requests_snapshot.json";
@@ -33,6 +36,9 @@ import type {
   LiveClientFrame,
 } from "../../web/src/api/types";
 import {
+  AGENTS_ROUTE_STOOD_MS,
+  AgentsComparison,
+  type AgentsRow,
   MAX_TIMER_DELAY_MS,
   type ProbeCloseLine,
   type ProbeCompareLine,
@@ -286,6 +292,7 @@ const comparisons = (lines: readonly ProbeLine[]) =>
 const closes = (lines: readonly ProbeLine[]) =>
   lines.filter((line): line is ProbeCloseLine => line.type === "close");
 const nothing = {
+  agents: null,
   asks: null,
   changed_at: null,
   counts: null,
@@ -416,6 +423,7 @@ test(
       }))
     ).toEqual([
       {
+        agents: null,
         equal: true,
         measures: allEqual,
         prs: same,
@@ -426,6 +434,7 @@ test(
         type: "compare",
       },
       {
+        agents: null,
         equal: true,
         measures: allEqual,
         prs: null,
@@ -669,6 +678,7 @@ test(
     expect(dispatch.reads.map((url) => url.pathname + url.search)).toEqual([credentialRead]);
     expect(comparisons(run.lines).map(({ at: _at, ...line }) => line)).toEqual([
       {
+        agents: null,
         equal: true,
         measures: null,
         prs: null,
@@ -743,6 +753,128 @@ test(
   },
   // For each of the two probes, the wait for the delta line, then the wait for its exit.
   rowLimit("short", "short", "short", "short")
+);
+
+// An agents view is compared while it goes on (c-production's rule): each item, a session id's
+// presence or a field of a session both hold, passes once body and route agree on it, fails once
+// the route's answer for it stood 15 s while the body differs, and is UNKNOWN where the route
+// never stood 15 s or an incomplete body lacks an id the route holds. The comparison runs on the
+// caller's clock, so this row moves it as a fake: one read every 2 s, as the probe reads the route.
+test("an agents view's --compare passes once body and route agree, fails an item the route held 15 s, and prints UNKNOWN for an id an incomplete body lacks", () => {
+  const row = (id: string, overrides: Readonly<Record<string, unknown>> = {}): AgentsRow => ({
+    last_seen: null,
+    roles: [],
+    session_id: id,
+    state: "live",
+    title: `The ${id} session`,
+    ...overrides,
+  });
+  const byID = (rows: readonly AgentsRow[]) =>
+    new Map(rows.map((each) => [String(each.session_id), each]));
+  const judge = (
+    complete: boolean,
+    at: number,
+    body: readonly AgentsRow[],
+    route: readonly AgentsRow[]
+  ) => {
+    const comparison = new AgentsComparison(["title", "roles", "state", "last_seen"]);
+    for (let moment = 0; moment <= at; moment += 2_000) {
+      // a agrees from the first read; b, a join, reaches the body 4 s after the route; c stays
+      // live in the body while the route reads it unresponsive; f's title moves on the route at
+      // every read, so its answer never stands.
+      comparison.observe(
+        moment,
+        { complete, rows: byID(moment >= 4_000 ? [...body, row("b")] : body) },
+        byID([...route, row("f", { title: `f at ${moment}` })])
+      );
+    }
+    return comparison;
+  };
+  const body = [row("a"), row("c"), row("f")];
+  const route = [row("a"), row("b"), row("c", { last_seen: 1, state: "unresponsive" }), row("d")];
+  const fields = (id: string) =>
+    ["title", "roles", "state", "last_seen"].map((field) => `${id}.${field}`);
+
+  // Before the route has stood 15 s, c differs and has no verdict yet.
+  const early = judge(false, AGENTS_ROUTE_STOOD_MS - 2_000, body, route);
+  expect(early.decided()).toBe(false);
+  expect(early.result(7).failed).toEqual([]);
+
+  // Once it has, c's two fields fail; b passed once the body caught up; d, which the body lacks
+  // while it is not complete, and f's title, whose route never stood 15 s, are UNKNOWN.
+  const incomplete = judge(false, AGENTS_ROUTE_STOOD_MS + 2_000, body, route).result(9);
+  expect(incomplete.failed).toEqual(["c.last_seen", "c.state"]);
+  expect(incomplete.unknown).toEqual(["d", "f.title"]);
+  const passed = [
+    "a",
+    ...fields("a"),
+    "b",
+    ...fields("b"),
+    "c",
+    "c.roles",
+    "c.title",
+    "f",
+    "f.last_seen",
+    "f.roles",
+    "f.state",
+  ];
+  expect(incomplete.passed).toBe(passed.length);
+
+  // Where the body is complete, the id it lacks fails as any other item does.
+  const complete = judge(true, AGENTS_ROUTE_STOOD_MS + 2_000, body, route).result(9);
+  expect(complete.failed).toEqual(["c.last_seen", "c.state", "d"]);
+  expect(complete.unknown).toEqual(["f.title"]);
+});
+
+test(
+  "an agents view's --compare reads the route while its frames go on applying, and names each UNKNOWN item on stderr",
+  async () => {
+    const agentsView = { all: true, kind: "agents", seen: true } as const;
+    const held = agentsAfter.body;
+    // The route lists each session of the body as GET /api/v1/agents answers it, its seen entries
+    // in place of its last_seen, and one more the body, which is not complete, lacks.
+    const lacked = "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a";
+    const rows = [
+      ...held.agents.map((row) => ({
+        ...row,
+        last_activity:
+          (held.last_activity as Readonly<Record<string, string>>)[row.session_id] ?? null,
+        last_seen: (held.last_seen as Readonly<Record<string, number>>)[row.session_id],
+        open_asks: (held.open_asks as Readonly<Record<string, number>>)[row.session_id],
+      })),
+      { ...held.agents[0], last_activity: null, last_seen: 1, open_asks: 0, session_id: lacked },
+    ];
+    const dispatch = probeDispatch({
+      onSubscribe(socket, sub) {
+        socket.send(
+          forSub({ ...agentsSnapshot, body: { ...agentsSnapshot.body, complete: false } }, sub)
+        );
+        socket.send(forSub({ ...agentsDelta, set: { complete: false } }, sub));
+      },
+      routes: { "/api/v1/agents": rows },
+    });
+    const run = runProbe([
+      ...args(dispatch, TOKEN, "0.01").map((arg) =>
+        arg === JSON.stringify(view) ? JSON.stringify(agentsView) : arg
+      ),
+      "--compare",
+    ]);
+    await lineBy(run, "end line", () => run.lines.some((line) => line.type === "end"));
+    await lineBy(run, "first read of the route", () => dispatch.reads.length > 0);
+    // The comparison waits on the UNKNOWN item for 60 s; a Ctrl-C ends it after its next read.
+    expect(await exitAfter(run, "SIGINT"), run.stderr.join("\n")).toBe(0);
+    expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view: agentsView }]);
+    expect(new Set(dispatch.reads.map((url) => url.pathname))).toEqual(new Set(["/api/v1/agents"]));
+    const [line, ...more] = comparisons(run.lines);
+    expect(more).toEqual([]);
+    expect(line?.agents?.failed).toEqual([]);
+    expect(line?.agents?.unknown).toEqual([lacked]);
+    expect(line?.equal).toBe(true);
+    expect(run.stderr.some((text) => text.includes(`UNKNOWN ${lacked}`))).toBe(true);
+  },
+  // The wait for the end line, for the first read of the route, then for the exit after SIGINT,
+  // which comes after one more read 2 s on.
+  rowLimit("short", "short", "short")
 );
 
 test(

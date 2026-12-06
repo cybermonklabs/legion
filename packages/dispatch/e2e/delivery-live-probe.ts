@@ -1,11 +1,11 @@
 /** `bun e2e/delivery-live-probe.ts`: an agent's client for `GET /ws/live`, the websocket the
  * Delivery and Pipeline pages keep themselves current over, and the one a page holds its reader's
- * credential requests and Inbox on (the list views, `credential_requests` and `inbox`). It
- * subscribes one view under a bearer token and writes one JSON line per frame Dispatch sends,
- * applying each to the body it holds with the page's own `applyDelta` and `applyRevs`. A list
- * view's `seq` counts its subscription's frames, so the probe fails a delta of one whose `seq` is
- * not one more than the frame's before it. It reconnects as the page does, and each new
- * connection resumes from the last change it applied. What bounds each wait of the probe:
+ * agents roster, credential requests and Inbox on (the list views, `agents`, `credential_requests`
+ * and `inbox`). It subscribes one view under a bearer token and writes one JSON line per frame
+ * Dispatch sends, applying each to the body it holds with the page's own `applyDelta` and
+ * `applyRevs`. A list view's `seq` counts its subscription's frames, so the probe fails a delta of
+ * one whose `seq` is not one more than the frame's before it. It reconnects as the page does, and
+ * each new connection resumes from the last change it applied. What bounds each wait of the probe:
  *
  *  - Before the first open, `--open-within` seconds from the first dial; without that flag, the
  *    page's silence rule, `LIVE_SOCKET_SILENT_MS` (45 s, three heartbeats). A first dial that
@@ -48,6 +48,17 @@
  *  with `Dispatch-Trees: 1`). Dispatch refusing the view ends the watch at once and the probe
  *  exits 1 with neither: no body is written and no route is read.
  *
+ *  An agents view is compared while it goes on: once `--minutes` has passed, the socket stays open
+ *  and each frame goes on applying to the body while the probe reads the route (`GET
+ *  /api/v1/agents` for a view of every session, the states read of its query for a scoped view)
+ *  every 2 s for up to 60 s, and judges each item (`AgentsComparison`): a session id's presence,
+ *  or a field of a session both hold (title, roles and state, and with `seen` open_asks,
+ *  last_seen and last_activity, two moments agreeing within 15 s; a scoped view's state rows,
+ *  their last_seen too). An item passes once body and route agree on it, and fails once the
+ *  route's answer for it has stood 15 s while the body differs; one whose route never stood 15 s,
+ *  or an id the route holds that a body whose `complete` is false lacks, is UNKNOWN, which a
+ *  line on stderr names and which fails nothing. A Ctrl-C ends the comparison too.
+ *
  *    bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> \
  *      --view '{"kind":"timeline","window":{"preset":28},"query":""}' --minutes 10 --compare
  *
@@ -57,13 +68,19 @@
  *    bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> \
  *      --view '{"kind":"inbox"}' --minutes 10 --compare
  *
- *  It exits 0 when every comparison is equal or none was asked for; 1 when one is not, a read
- *  fails or receives nothing for `--read-within`, `--compare` was asked for and no snapshot
- *  arrived to compare, the first connection is refused or does not open within `--open-within`,
- *  Dispatch refuses the view, or a frame breaks the contract; 2 on a usage error. */
+ *    bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> \
+ *      --view '{"kind":"agents","all":true,"seen":true}' --minutes 10 --compare
+ *
+ *  It exits 0 when every comparison is equal, no agents item failed, or none was asked for; 1 when
+ *  one is not, a read fails or receives nothing for `--read-within`, `--compare` was asked for and
+ *  no snapshot arrived to compare or the watch ended before an agents view was compared, the first
+ *  connection is refused or does not open within `--open-within`, Dispatch refuses the view, or a
+ *  frame breaks the contract; 2 on a usage error. */
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import {
+  type AgentsLiveBody,
+  type AgentsLiveView,
   type CredentialRequestsLiveBody,
   type CredentialRequestsLiveView,
   type InboxLiveBody,
@@ -106,8 +123,8 @@ type DeliveryServerFrame = Extract<
 >;
 
 /** A delta's changes to one list: the keys of the rows it upserts, whole, and of those that left,
- *  each row by its list's key (`KEYS`): a credential request by its `record_id`, any other row by
- *  its `id`, a run's in decimal. */
+ *  each row by its list's key (`KEYS`): a session's state row by its `session_id`, a credential
+ *  request by its `record_id`, any other row by its `id`, a run's in decimal. */
 export interface ProbeListChanges {
   readonly upsert: readonly string[];
   readonly remove: readonly string[];
@@ -117,9 +134,9 @@ export interface ProbeListChanges {
  *  A snapshot counts what it holds: its lists' rows, each map's keys, and each count map's values
  *  by facet. A delta names what it changes: each list's upserted and removed rows by key, each
  *  map's keys, each count map's values by facet, and the fields `set` replaces whole. A timeline
- *  carries `prs`, `runs` and `session_groups`, a credential_requests view `pending`, and an inbox
- *  view `asks`. A section the frame does not carry is null; an error frame adds its code and
- *  message, a freshness frame the verdict. */
+ *  carries `prs`, `runs` and `session_groups`, an agents view `agents` and its seen maps, a
+ *  credential_requests view `pending`, and an inbox view `asks`. A section the frame does not carry
+ *  is null; an error frame adds its code and message, a freshness frame the verdict. */
 export interface ProbeFrameLine {
   readonly at: string;
   readonly type: DeliveryServerFrame["type"];
@@ -129,6 +146,7 @@ export interface ProbeFrameLine {
   readonly prs: number | ProbeListChanges | null;
   readonly runs: number | ProbeListChanges | null;
   readonly session_groups: number | ProbeListChanges | null;
+  readonly agents: number | ProbeListChanges | null;
   readonly pending: number | ProbeListChanges | null;
   readonly asks: number | ProbeListChanges | null;
   readonly maps: Readonly<Record<string, number | readonly string[]>> | null;
@@ -187,7 +205,9 @@ export interface ProbeRowsComparison extends ProbeIdsComparison {
 /** One GET route read for the last window the probe applied, against the body it holds. `prs`
  *  and `runs` are null for a route that answers neither; `measures` lists the JSON path of every
  *  measure (every card, for the pipeline) whose value differs, null for a list view's route;
- *  `rows` is a list view's rows, null for every other route. A refused read carries its error. */
+ *  `rows` is a list view's rows, null for every other route; and `agents` an agents view's items
+ *  over the route reads of its comparison, null for every other view. A refused read carries its
+ *  error. */
 export interface ProbeCompareLine {
   readonly at: string;
   readonly type: "compare";
@@ -198,7 +218,18 @@ export interface ProbeCompareLine {
   readonly runs: ProbeIdsComparison | null;
   readonly measures: { readonly equal: boolean; readonly differ: readonly string[] } | null;
   readonly rows: ProbeRowsComparison | null;
+  readonly agents: ProbeAgentsComparison | null;
   readonly error?: { readonly code: string; readonly message: string };
+}
+
+/** An agents view's comparison (`AgentsComparison`): how many route reads it made, how many items
+ *  passed, and the name of each item that failed or is UNKNOWN: a session id for its presence, or
+ *  `<session id>.<field>`. */
+export interface ProbeAgentsComparison {
+  readonly reads: number;
+  readonly passed: number;
+  readonly failed: readonly string[];
+  readonly unknown: readonly string[];
 }
 
 export type ProbeLine =
@@ -237,8 +268,8 @@ const REPLACED = 4000;
  *  once Dispatch can, and the watch goes on. */
 const REFUSALS: Readonly<Record<string, true>> = { INVALID_FRAME: true, INVALID_QUERY: true };
 
-/** A list view: one reader's list, its credential requests or its Inbox. */
-type ListView = CredentialRequestsLiveView | InboxLiveView;
+/** A list view: one reader's list, the agents states, its credential requests or its Inbox. */
+type ListView = AgentsLiveView | CredentialRequestsLiveView | InboxLiveView;
 /** A view the probe watches: a delivery view or a list view. */
 type ProbeView = DeliveryLiveView | ListView;
 /** The list view kinds, whose `seq` counts the frames of their subscription: 1 at a snapshot, the
@@ -246,6 +277,7 @@ type ProbeView = DeliveryLiveView | ListView;
  *  view's `seq` is a position in the change log, which a delta moves by as many changes as it
  *  reflects. */
 const LIST_KINDS: Readonly<Record<ListView["kind"], true>> = {
+  agents: true,
   credential_requests: true,
   inbox: true,
 };
@@ -256,6 +288,13 @@ const MAPS = [
   "session_titles",
   "session_pr_counts",
   "components",
+] as const satisfies readonly DeliveryLiveMap[];
+/** An agents view's seen maps. */
+const AGENTS_MAPS = [
+  "last_seen",
+  "last_activity",
+  "open_asks",
+  "tmux_place",
 ] as const satisfies readonly DeliveryLiveMap[];
 const COUNTS = ["facet_counts", "color_counts"] as const satisfies readonly DeliveryLiveCounts[];
 
@@ -323,7 +362,7 @@ interface Options {
 
 type Sections = Pick<
   ProbeFrameLine,
-  "prs" | "runs" | "session_groups" | "pending" | "asks" | "maps" | "counts" | "set"
+  "prs" | "runs" | "session_groups" | "agents" | "pending" | "asks" | "maps" | "counts" | "set"
 >;
 
 const now = () => new Date().toISOString();
@@ -349,6 +388,8 @@ const isLegionBoard = (body: DeliveryLiveBody): body is LegionBoardResponse =>
 const isCredentialRequests = (body: DeliveryLiveBody): body is CredentialRequestsLiveBody =>
   "broker" in body && "pending" in body;
 const isInbox = (body: DeliveryLiveBody): body is InboxLiveBody => "asks" in body;
+const isAgents = (body: DeliveryLiveBody): body is AgentsLiveBody =>
+  "agents" in body && "listener" in body;
 
 function mapValues<V, W>(
   record: Readonly<Record<string, V>>,
@@ -423,9 +464,10 @@ function duration(flag: string, raw: string, unit: "minutes" | "seconds"): numbe
 }
 
 /** The view `--view` names. The probe checks what it reads itself (the kind, a timeline or
- *  measures view's window and query, a pipeline view's `at`, a legion view's project); Dispatch
- *  judges the rest, a list view's naming its kind and nothing else among it, and answers a view it
- *  refuses with an error frame. */
+ *  measures view's window and query, a pipeline view's `at`, a legion view's project, an agents
+ *  view's query, which its comparison reads the states read with); Dispatch judges the rest, a
+ *  list view's naming its kind and nothing else among it and an agents view's naming its query or
+ *  all, and answers a view it refuses with an error frame. */
 function parseView(text: string): ProbeView {
   let value: unknown;
   try {
@@ -459,9 +501,15 @@ function parseView(text: string): ProbeView {
         `a legion view's "project" is the key of the project whose board it shows`
       );
     }
+  } else if (kind === "agents") {
+    if ("query" in value && typeof value.query !== "string") {
+      throw new UsageError(
+        `an agents view's "query" is the query string of GET /api/v1/agents/states (id and role, each repeated)`
+      );
+    }
   } else if (typeof kind !== "string" || !Object.hasOwn(LIST_KINDS, kind)) {
     throw new UsageError(
-      `--view's "kind" is timeline, measures, pipeline, legion, credential_requests or inbox, not ${String(kind)}`
+      `--view's "kind" is timeline, measures, pipeline, legion, agents, credential_requests or inbox, not ${String(kind)}`
     );
   }
   // Checked above as far as the probe reads it; Dispatch refuses the rest of a malformed view.
@@ -538,6 +586,7 @@ function listChanges(delta: DeliveryLiveDelta, list: DeliveryLiveList): ProbeLis
 
 /** Every section of a frame line, as a frame that carries none of them has it. */
 const NO_SECTIONS: Sections = {
+  agents: null,
   asks: null,
   counts: null,
   maps: null,
@@ -549,11 +598,19 @@ const NO_SECTIONS: Sections = {
 };
 
 /** What a snapshot's body holds, counted. A timeline body has lists, maps and counts, a Legion
- *  board one map, its `issues`, and a list view's body its one list (a credential_requests view
- *  with no broker holds no rows); no other body has any. */
+ *  board one map, its `issues`, an agents view its rows and its four seen maps, and any other list
+ *  view's body its one list (a credential_requests view with no broker holds no rows); no other
+ *  body has any. */
 function holds(body: DeliveryLiveBody): Sections {
   if (isLegionBoard(body))
     return { ...NO_SECTIONS, maps: { issues: Object.keys(body.issues ?? {}).length } };
+  if (isAgents(body)) {
+    return {
+      ...NO_SECTIONS,
+      agents: body.agents.length,
+      maps: Object.fromEntries(AGENTS_MAPS.map((name) => [name, Object.keys(body[name]).length])),
+    };
+  }
   if (isCredentialRequests(body)) return { ...NO_SECTIONS, pending: (body.pending ?? []).length };
   if (isInbox(body)) return { ...NO_SECTIONS, asks: body.asks.length };
   if (!isTimeline(body)) return NO_SECTIONS;
@@ -575,6 +632,7 @@ function holds(body: DeliveryLiveBody): Sections {
 /** What a delta changes, by key. */
 function changes(delta: DeliveryLiveDelta): Sections {
   return {
+    agents: listChanges(delta, "agents"),
     asks: listChanges(delta, "asks"),
     counts: mapValues(delta.counts, (facets) =>
       mapValues(facets ?? {}, (values) => Object.keys(values))
@@ -611,11 +669,22 @@ function frameLine(frame: DeliveryServerFrame, bytes: number): ProbeFrameLine {
   }
 }
 
+/** A comparison the watch runs once `--minutes` has passed, while its socket stays open and each
+ *  frame goes on applying: it reads the body the probe holds at each moment through `held`, stops
+ *  early once `going` answers false (a frame broke the contract, or a signal came), and resolves
+ *  whether every item it judged passed. */
+type During = (held: () => ProbeHeld | null, going: () => boolean) => Promise<boolean>;
+
 /** Watches `options.view` until `--minutes` pass from its socket's first open, or a Ctrl-C or
- *  SIGTERM, and resolves with the body the probe holds then, or null when no snapshot arrived.
- *  Rejects when the first connection is refused or does not open within `--open-within`,
- *  Dispatch refuses the view, or a frame breaks the contract. */
-async function watch(options: Options, token: string): Promise<ProbeHeld | null> {
+ *  SIGTERM, then runs `during` where it is given and a snapshot arrived, and resolves with the body
+ *  the probe holds then, or null when no snapshot arrived, and `during`'s answer, null where it ran
+ *  none. Rejects when the first connection is refused or does not open within `--open-within`,
+ *  Dispatch refuses the view, or a frame breaks the contract, `during`'s time included. */
+async function watch(
+  options: Options,
+  token: string,
+  during?: During
+): Promise<{ readonly held: ProbeHeld | null; readonly equal: boolean | null }> {
   const liveUrl = new URL("/ws/live", options.url);
   liveUrl.protocol = options.url.protocol === "https:" ? "wss:" : "ws:";
   let held: ProbeHeld | null = null;
@@ -629,10 +698,20 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
   // Whether the first open has come; the time `--minutes` counts from goes to `timeUp` as its
   // argument.
   let opened = false;
-  // Settles once, with why the watch ended early, or with nothing once its time is up.
+  // Settles once, with why the watch ended early, or with nothing once its time is up or a signal
+  // came. broken is the first failure, one while `during` runs included, and interrupted whether
+  // a signal came.
   const ended = Promise.withResolvers<Error | undefined>();
-  const fail = (reason: string) => ended.resolve(new Error(reason));
-  const stop = () => ended.resolve(undefined);
+  let broken: Error | undefined;
+  let interrupted = false;
+  const fail = (reason: string) => {
+    broken ??= new Error(reason);
+    ended.resolve(broken);
+  };
+  const stop = () => {
+    interrupted = true;
+    ended.resolve(undefined);
+  };
   // `--minutes` is up only once that much of this clock has passed since the first open, at
   // `from`; a timer that fires early is armed again for what is left.
   const timeUp = (from: number) => {
@@ -643,7 +722,7 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
       return;
     }
     write({ at: new Date(at).toISOString(), type: "end" });
-    stop();
+    ended.resolve(undefined);
   };
 
   // The contract pairs each view kind with its resume, so the frame is one kind's or the other's:
@@ -805,9 +884,16 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
   );
   open();
   const failure = await ended.promise;
+  let equal: boolean | null = null;
+  if (failure === undefined && !interrupted && during !== undefined && held !== null) {
+    equal = await during(
+      () => held,
+      () => broken === undefined && !interrupted
+    );
+  }
   shutDown();
-  if (failure !== undefined) throw failure;
-  return held;
+  if (broken !== undefined) throw broken;
+  return { equal, held };
 }
 
 /** The comparison of one route's answer with the body the probe holds. */
@@ -1122,6 +1208,7 @@ async function compareRead(
     withinMs
   );
   const refused = (code: string, reason: string): ProbeCompareLine => ({
+    agents: null,
     at: now(),
     equal: false,
     error: { code, message: reason },
@@ -1153,6 +1240,7 @@ async function compareRead(
     (part) => part === null || part.equal
   );
   return {
+    agents: null,
     at: now(),
     equal,
     ...checked,
@@ -1173,6 +1261,218 @@ async function compare(options: Options, token: string, held: ProbeHeld): Promis
   return equal;
 }
 
+/** How often an agents view's comparison reads the route, and for how long at most. */
+export const AGENTS_COMPARE_EVERY_MS = 2_000;
+export const AGENTS_COMPARE_FOR_MS = 60_000;
+/** How long the route's answer for an item stands, the body still differing, before the item
+ *  fails. */
+export const AGENTS_ROUTE_STOOD_MS = 15_000;
+/** How far apart two moments of one session (its last_seen, its last_activity) may be and agree:
+ *  a heartbeat and an event move them between two reads. */
+export const AGENTS_MOMENTS_WITHIN_MS = 15_000;
+/** The fields that hold a moment, which agree within `AGENTS_MOMENTS_WITHIN_MS`. */
+const AGENTS_MOMENTS: Readonly<Record<string, true>> = { last_activity: true, last_seen: true };
+
+/** A session's row, by its fields' names: a state row, or a full row of `GET /api/v1/agents`. */
+export type AgentsRow = Readonly<Record<string, unknown>>;
+
+/** The rows of an agents view's body, by session id: its state rows, or with `full` the full rows a
+ *  page builds of a view with `seen`, each state row with its seen entries in place of its
+ *  last_seen (`agentsLiveBody`'s maps). */
+export function agentsRowsOf(body: AgentsLiveBody, full: boolean): Map<string, AgentsRow> {
+  return new Map(
+    body.agents.map((row) => [
+      row.session_id,
+      full
+        ? {
+            ...row,
+            last_activity: body.last_activity[row.session_id] ?? null,
+            last_seen: body.last_seen[row.session_id] ?? null,
+            open_asks: body.open_asks[row.session_id] ?? 0,
+          }
+        : row,
+    ])
+  );
+}
+
+/** Whether two moments agree: both none, or each a time, in epoch milliseconds or RFC 3339, no
+ *  further apart than `AGENTS_MOMENTS_WITHIN_MS`. */
+function momentsAgree(theirs: unknown, mine: unknown): boolean {
+  if (theirs === null || mine === null) return theirs === mine;
+  const at = (moment: unknown) =>
+    typeof moment === "number" ? moment : Date.parse(String(moment));
+  return Math.abs(at(theirs) - at(mine)) <= AGENTS_MOMENTS_WITHIN_MS;
+}
+
+/** One item of an agents comparison: the route's answer for it, as JSON, since when the route has
+ *  answered it so, and its verdict once it has one. */
+interface AgentsItem {
+  route: string;
+  since: number;
+  verdict: "pass" | "fail" | undefined;
+}
+
+/** An agents view against its route, by c-production's rule. Each item is a session id's
+ *  presence, or a field of `fields` of a session both hold (`<session id>.<field>`). Each
+ *  observation, at a moment of the caller's clock, judges every item the route or the body names:
+ *  an item passes once body and route agree on it, and fails once the route's answer for it has
+ *  stood `AGENTS_ROUTE_STOOD_MS` while the body differs; a verdict stands. An id the route holds
+ *  that the body lacks while its `complete` is false never fails, since the access rule may have
+ *  withheld it. What has no verdict at the end is UNKNOWN. */
+export class AgentsComparison {
+  readonly #fields: readonly string[];
+  readonly #items = new Map<string, AgentsItem>();
+
+  constructor(fields: readonly string[]) {
+    this.#fields = fields;
+  }
+
+  /** Judges every item at `at`: the body's rows and whether it is complete, against the route's
+   *  rows, each by session id. */
+  observe(
+    at: number,
+    body: { readonly rows: ReadonlyMap<string, AgentsRow>; readonly complete: boolean },
+    route: ReadonlyMap<string, AgentsRow>
+  ): void {
+    for (const id of new Set([...route.keys(), ...body.rows.keys()])) {
+      const theirs = route.get(id);
+      const mine = body.rows.get(id);
+      const withheld = theirs !== undefined && mine === undefined && !body.complete;
+      this.#judge(id, at, theirs !== undefined, mine !== undefined, withheld, false);
+      if (theirs === undefined || mine === undefined) continue;
+      for (const field of this.#fields) {
+        const moment = AGENTS_MOMENTS[field] === true;
+        this.#judge(
+          `${id}.${field}`,
+          at,
+          theirs[field] ?? null,
+          mine[field] ?? null,
+          false,
+          moment
+        );
+      }
+    }
+  }
+
+  #judge(
+    name: string,
+    at: number,
+    theirs: unknown,
+    mine: unknown,
+    withheld: boolean,
+    moment: boolean
+  ) {
+    const route = JSON.stringify(theirs);
+    let item = this.#items.get(name);
+    if (item === undefined) {
+      item = { route, since: at, verdict: undefined };
+      this.#items.set(name, item);
+    } else if (item.route !== route) {
+      item.route = route;
+      item.since = at;
+    }
+    if (item.verdict !== undefined) return;
+    if (moment ? momentsAgree(theirs, mine) : route === JSON.stringify(mine)) {
+      item.verdict = "pass";
+    } else if (!withheld && at - item.since >= AGENTS_ROUTE_STOOD_MS) {
+      item.verdict = "fail";
+    }
+  }
+
+  /** Whether every item has its verdict, so no later read can change the comparison. */
+  decided(): boolean {
+    return [...this.#items.values()].every((item) => item.verdict !== undefined);
+  }
+
+  /** The comparison over `reads` route reads: the items passed, failed and UNKNOWN. */
+  result(reads: number): ProbeAgentsComparison {
+    const named = (verdict: AgentsItem["verdict"]) =>
+      [...this.#items].filter(([, item]) => item.verdict === verdict).map(([name]) => name);
+    return {
+      failed: named("fail").sort(),
+      passed: named("pass").length,
+      reads,
+      unknown: named(undefined).sort(),
+    };
+  }
+}
+
+/** Compares an agents view with its route while the watch goes on (`During`): it reads `GET
+ *  /api/v1/agents` for a view of every session, or the states read of a scoped view's query, every
+ *  `AGENTS_COMPARE_EVERY_MS` for up to `AGENTS_COMPARE_FOR_MS`, until every item has its verdict,
+ *  and judges the body the probe holds at each read (`AgentsComparison`). A view of every session
+ *  with `seen` is compared as the full rows it builds; any other as its state rows. It writes the
+ *  comparison's line, names each UNKNOWN item on stderr, and answers whether no item failed; a
+ *  refused read writes that read's line and answers false. */
+async function compareAgents(
+  options: Options,
+  token: string,
+  held: () => ProbeHeld | null,
+  going: () => boolean
+): Promise<boolean> {
+  const view = options.view as AgentsLiveView;
+  const scoped = "query" in view;
+  const full = !scoped && view.seen === true;
+  const fields = scoped
+    ? ["title", "roles", "state", "last_seen"]
+    : ["title", "roles", "state", ...(full ? ["open_asks", "last_seen", "last_activity"] : [])];
+  const comparison = new AgentsComparison(fields);
+  const route = "query" in view ? `/api/v1/agents/states?${view.query}` : "/api/v1/agents";
+  let answered: readonly AgentsRow[] = [];
+  // The read keeps the route's rows: the agents list answers them whole, the states read in a page.
+  const reading = read<{ readonly items: readonly AgentsRow[] | null } | readonly AgentsRow[]>(
+    route,
+    (answer) => {
+      answered = "items" in answer ? (answer.items ?? []) : answer;
+      return { measures: null, prs: null, rows: null, runs: null };
+    }
+  );
+  const started = Date.now();
+  let reads = 0;
+  let status = 0;
+  for (;;) {
+    const line = await compareRead(options.url, token, reading, options.readWithinMs);
+    if (line.error !== undefined) {
+      write(line);
+      return false;
+    }
+    reads += 1;
+    status = line.status;
+    const body = held()?.body;
+    if (body === undefined || !isAgents(body)) {
+      throw new Error("the agents view's snapshot is not an agents body");
+    }
+    const at = Date.now();
+    comparison.observe(
+      at,
+      { complete: body.complete, rows: agentsRowsOf(body, full) },
+      new Map(answered.map((row) => [String(row.session_id), row]))
+    );
+    if (comparison.decided() || at - started >= AGENTS_COMPARE_FOR_MS || !going()) break;
+    await Bun.sleep(AGENTS_COMPARE_EVERY_MS);
+  }
+  const agents = comparison.result(reads);
+  write({
+    agents,
+    at: now(),
+    equal: agents.failed.length === 0,
+    measures: null,
+    prs: null,
+    route,
+    rows: null,
+    runs: null,
+    status,
+    type: "compare",
+  });
+  for (const item of agents.unknown) {
+    console.error(
+      `delivery-live-probe: UNKNOWN ${item}: the route's answer for it never stood ` +
+        `${AGENTS_ROUTE_STOOD_MS / 1000} s, or the body is not complete and lacks it`
+    );
+  }
+  return agents.failed.length === 0;
+}
+
 async function main(argv: readonly string[]): Promise<number> {
   let options: Options;
   let token: string;
@@ -1185,7 +1485,14 @@ async function main(argv: readonly string[]): Promise<number> {
     return 2;
   }
   try {
-    const held = await watch(options, token);
+    // An agents view is compared while its socket stays open (compareAgents); every other view
+    // once its watch has ended.
+    const agents = options.compare && options.view.kind === "agents";
+    const { held, equal } = await watch(
+      options,
+      token,
+      agents ? (current, going) => compareAgents(options, token, current, going) : undefined
+    );
     if (options.bodyFile !== undefined) {
       writeFileSync(options.bodyFile, `${JSON.stringify(held)}\n`);
     }
@@ -1194,6 +1501,13 @@ async function main(argv: readonly string[]): Promise<number> {
       console.error("delivery-live-probe: nothing to compare: no snapshot arrived");
       return 1;
     }
+    if (agents) {
+      if (equal === null) {
+        console.error("delivery-live-probe: the watch ended before the agents view was compared");
+        return 1;
+      }
+      return equal ? 0 : 1;
+    }
     return (await compare(options, token, held)) ? 0 : 1;
   } catch (error) {
     console.error(`delivery-live-probe: ${message(error)}`);
@@ -1201,8 +1515,8 @@ async function main(argv: readonly string[]): Promise<number> {
   }
 }
 
-// The test imports `reconnectWaitMs` and `MAX_TIMER_DELAY_MS` from this file: the command line
-// runs only when bun runs the probe itself.
+// The test imports `reconnectWaitMs`, `MAX_TIMER_DELAY_MS` and the agents comparison from this
+// file: the command line runs only when bun runs the probe itself.
 if (import.meta.main) {
   process.exit(await main(Bun.argv.slice(2)));
 }

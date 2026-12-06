@@ -1,5 +1,6 @@
 import type { AgentStreamResponder } from "./agent-stream";
 import type {
+  AgentStateRow,
   CredentialPendingRow,
   DeliveryMeasuresResponse,
   DeliveryPipelineResponse,
@@ -7,6 +8,7 @@ import type {
   InboxRow,
   LegionBoardResponse,
   LegionIssueResponse,
+  TmuxPlace,
 } from "./dispatch-api.generated";
 import type { DispatchEvent } from "./dispatch-api-events";
 
@@ -34,7 +36,18 @@ export type DeliveryLiveView =
   | { readonly kind: "pipeline"; readonly at?: string }
   | { readonly kind: "legion"; readonly project: string }
   | { readonly kind: "legion_issue"; readonly issue: string };
-
+/** The state rows of the sessions a page draws or of every session, as
+ *  `GET /api/v1/agents/states` answers them to the socket's reader; the agents reads need no person
+ *  scope, and neither does this view. A scoped view names the states read's query (`id` and `role`,
+ *  each repeated, 1 to 100 values in all), and a view of every session `all`; a view that names
+ *  both or neither, or any other member, is refused `INVALID_FRAME`, and a query the states read
+ *  refuses is refused as it refuses it (`INVALID_QUERY` naming the parameter). Either may name
+ *  `seen`, the seen maps of its rows. It is answered in a delivery view's frames, whose body is an
+ *  `AgentsLiveBody`, and resumed with a `DeliveryLiveResume`; a page that moves a scoped view to a
+ *  new set subscribes a new `sub` with a resume of what it holds, and gets one delta. */
+export type AgentsLiveView =
+  | { readonly kind: "agents"; readonly query: string; readonly seen?: boolean }
+  | { readonly kind: "agents"; readonly all: true; readonly seen?: boolean };
 /** The reader's own credential requests, as `GET /api/v1/credential-requests` answers them. The
  *  view names its kind and nothing else: the reader is the socket's. It is answered in a delivery
  *  view's frames, whose body is a `CredentialRequestsLiveBody`, and resumed with a
@@ -49,6 +62,27 @@ export interface InboxLiveView {
   readonly kind: "inbox";
 }
 
+/** An `agents` view's body: the state row of each session of its scope that the reader may see
+ *  (`SessionClause`), ordered by `session_id` as the states read orders them, the page its query
+ *  names for a scoped view, and the first 5,000 for a view of every session; `total`, the count of
+ *  them all; `complete`, false when the access rule withheld a session of the view's scope, so a
+ *  page reads a session the view does not list as unknown, never as not running; and `listener`,
+ *  what the listener's last answer was: `answered`, or `refilling` or `unreachable`, when the rows
+ *  are the last answer's that held one. The four maps, by session id, hold for a view that names
+ *  `seen`, and for the sessions of its rows alone, what a full row of `GET /api/v1/agents` adds to
+ *  a state row: `last_seen` (epoch ms, every session), `last_activity` (a session that wrote an
+ *  event), `open_asks` (every session) and `tmux_place` (a session in a pane). A view without
+ *  `seen` holds each map empty. */
+export interface AgentsLiveBody {
+  readonly agents: AgentStateRow[];
+  readonly total: number;
+  readonly complete: boolean;
+  readonly listener: "answered" | "refilling" | "unreachable";
+  readonly last_seen: Readonly<Record<string, number>>;
+  readonly last_activity: Readonly<Record<string, string>>;
+  readonly open_asks: Readonly<Record<string, number>>;
+  readonly tmux_place: Readonly<Record<string, TmuxPlace>>;
+}
 /** A `credential_requests` view's body: the reader's own requests as
  *  `GET /api/v1/credential-requests` answers them, pending rows (a row with no `state` is one)
  *  before expired ones, each newest first, then by `record_id`; `total`, the count of every row,
@@ -68,28 +102,37 @@ export interface InboxLiveBody {
   readonly total: number;
 }
 
-/** The body field each list is sent out of, by the list's name: the timeline's three lists, a
- *  `credential_requests` view's `pending` and an `inbox` view's `asks`. */
+/** The body field each list is sent out of, by the list's name: the timeline's three lists, an
+ *  `agents` view's `agents`, a `credential_requests` view's `pending` and an `inbox` view's
+ *  `asks`. */
 interface DeliveryLiveListFields {
   readonly prs: DeliveryTimelineWithMeasures["prs"];
   readonly runs: DeliveryTimelineWithMeasures["runs"];
   readonly session_groups: DeliveryTimelineWithMeasures["session_groups"];
+  readonly agents: AgentsLiveBody["agents"];
   readonly pending: CredentialRequestsLiveBody["pending"];
   readonly asks: InboxLiveBody["asks"];
 }
-/** The lists sent item by item, each item by its id field: `pending` by `record_id`, and every
- *  other list by `id`. */
+/** The lists sent item by item, each item by its id field: `agents` by `session_id`, `pending` by
+ *  `record_id`, and every other list by `id`. */
 export type DeliveryLiveList = keyof DeliveryLiveListFields;
-/** The body field each map is sent out of, by the map's name: the timeline's four maps, and a
- *  Legion board's `issues`, the stored facts of each issue it carries. */
+/** The body field each map is sent out of, by the map's name: the timeline's four maps, a Legion
+ *  board's `issues`, the stored facts of each issue it carries, and an `agents` view's four seen
+ *  maps. */
 interface DeliveryLiveMapFields {
   readonly issue_titles: DeliveryTimelineWithMeasures["issue_titles"];
   readonly session_titles: DeliveryTimelineWithMeasures["session_titles"];
   readonly session_pr_counts: DeliveryTimelineWithMeasures["session_pr_counts"];
   readonly components: DeliveryTimelineWithMeasures["components"];
   readonly issues: LegionBoardResponse["issues"];
+  readonly last_seen: AgentsLiveBody["last_seen"];
+  readonly last_activity: AgentsLiveBody["last_activity"];
+  readonly open_asks: AgentsLiveBody["open_asks"];
+  readonly tmux_place: AgentsLiveBody["tmux_place"];
 }
-/** The maps sent entry by entry, by key: the timeline's, and a `legion` view's `issues`. */
+/** The maps sent entry by entry, by key: the timeline's, a `legion` view's `issues`, and an
+ *  `agents` view's `last_seen`, `last_activity`, `open_asks` and `tmux_place`, so a heartbeat sends
+ *  one `last_seen` entry and no row. */
 export type DeliveryLiveMap = keyof DeliveryLiveMapFields;
 /** The timeline's two-level count maps, sent count by count: `{facet: {value: count}}`. */
 export type DeliveryLiveCounts = "facet_counts" | "color_counts";
@@ -139,6 +182,7 @@ export interface AgentLiveView {
 }
 export type LiveView =
   | DeliveryLiveView
+  | AgentsLiveView
   | CredentialRequestsLiveView
   | InboxLiveView
   | EventsLiveView
@@ -163,7 +207,7 @@ interface LiveSubscribeTo<V extends LiveView, R> {
  *  `INVALID_FRAME` error frame, so the type admits none. */
 export type LiveSubscribe =
   | LiveSubscribeTo<DeliveryLiveView, DeliveryLiveResume>
-  | LiveSubscribeTo<CredentialRequestsLiveView | InboxLiveView, DeliveryLiveResume>
+  | LiveSubscribeTo<AgentsLiveView | CredentialRequestsLiveView | InboxLiveView, DeliveryLiveResume>
   | LiveSubscribeTo<EventsLiveView, EventsLiveResume>
   | LiveSubscribeTo<AgentLiveView, never>;
 export interface LiveUnsubscribe {
@@ -180,6 +224,7 @@ export type DeliveryLiveBody =
   | DeliveryPipelineResponse
   | LegionBoardResponse
   | LegionIssueResponse
+  | AgentsLiveBody
   | CredentialRequestsLiveBody
   | InboxLiveBody;
 

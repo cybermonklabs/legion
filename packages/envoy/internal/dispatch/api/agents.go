@@ -289,18 +289,25 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		if _, named := ids[session.SessionID]; !named && !slices.ContainsFunc(session.Roles, holdsNamedRole) {
 			continue
 		}
-		row := agentStateRow{
-			SessionID: session.SessionID, Title: session.Title, Dir: session.Dir, MachineID: session.MachineID,
-			Host: cmp.Or(session.Host, session.MachineID), Roles: session.Roles, Capabilities: session.Capabilities,
-			State: session.State,
-		}
-		if session.State != envoy.StateLive {
-			row.LastSeen = &session.LastSeen
-		}
-		rows = append(rows, row)
+		rows = append(rows, agentStateRowOf(session))
 	}
 	slices.SortFunc(rows, func(left, right agentStateRow) int { return strings.Compare(left.SessionID, right.SessionID) })
 	WriteJSON(w, http.StatusOK, pageOf(rows, query.pageQuery))
+}
+
+// agentStateRowOf is session's state row (agentStateRow), which the states read answers and the
+// agents list view holds (live_list_agents.go): MachineID for a host the listener names none of, as
+// agentRows answers it, and last_seen for a session that is not live alone.
+func agentStateRowOf(session envoy.Session) agentStateRow {
+	row := agentStateRow{
+		SessionID: session.SessionID, Title: session.Title, Dir: session.Dir, MachineID: session.MachineID,
+		Host: cmp.Or(session.Host, session.MachineID), Roles: session.Roles, Capabilities: session.Capabilities,
+		State: session.State,
+	}
+	if session.State != envoy.StateLive {
+		row.LastSeen = &session.LastSeen
+	}
+	return row
 }
 
 // checkAgentStatesQuery holds a states read's query to its rule before anything is read, each

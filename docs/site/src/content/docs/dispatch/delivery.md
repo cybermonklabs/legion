@@ -151,7 +151,7 @@ Every client message is one JSON object:
 `sub` identifies that subscription in every response.
 `unsubscribe` with the same `sub` ends it.
 A delivery view is `timeline` or `measures` with its window and GET-route query, or `pipeline` with optional `at`; it may resume with `{"seq":"…","revs":{…}}`.
-A list view is `{"kind":"credential_requests"}` or `{"kind":"inbox"}`, and resumes as a delivery view does.
+A list view is `{"kind":"agents","query":"id=…&role=…"}` or `{"kind":"agents","all":true}`, either with `"seen":true` or without, `{"kind":"credential_requests"}` or `{"kind":"inbox"}`, and resumes as a delivery view does.
 An event-feed view is `{"kind":"events"}` and resumes with `{"since":"<event id>"}`.
 An agent view is `{"kind":"agent","session_id":"<uuid>"}` and never has a resume.
 A resume of the wrong shape, or a resume that carries a member its view does not take, is an `INVALID_FRAME` error, except a list view's, which is answered with a new snapshot.
@@ -194,16 +194,21 @@ A client that reconnects subscribes a delivery view again with `"resume": {"seq"
 last change it applied and the revisions it holds, and is sent a delta of what changed since; a
 resume from before the day of changes Dispatch keeps is answered with a snapshot.
 
-A list view is one reader's own list, kept current for that reader alone: `credential_requests`, the reader's credential requests as `GET /api/v1/credential-requests?approver=me` answers them, and `inbox`, the Inbox as `GET /api/v1/inbox` answers it to the browser, display trees included.
-It names its kind and nothing else, and a credential that does not act as a person is refused with `OAUTH_SCOPE_REQUIRED`.
+A list view is one reader's own list, kept current for that reader alone: `agents`, the states of the sessions and roles a page draws as `GET /api/v1/agents/states` answers them, or of every session; `credential_requests`, the reader's credential requests as `GET /api/v1/credential-requests?approver=me` answers them; and `inbox`, the Inbox as `GET /api/v1/inbox` answers it to the browser, display trees included.
+A `credential_requests` or `inbox` view names its kind and nothing else, and a credential that does not act as a person is refused with `OAUTH_SCOPE_REQUIRED`.
+An `agents` view needs no person scope and names its scope: `query`, the states read's own query string (`id` and `role`, each repeated, 1 to 100 values in all), which is refused as that read refuses it, or `all`, every session; it may add `seen`.
+One that names both or neither, or any other member, is refused with `INVALID_FRAME`.
 Dispatch answers it with the same `snapshot` and `delta` frames, whose `changed_at` is null.
+An `agents` body is `agents`, the state rows keyed by `session_id` in session id order (at most 5,000 for a view of every session), `total`, `complete`, false when the access rule withheld a session of the view's scope, and `listener`: `answered`, or `refilling` or `unreachable`, when the rows are those of the listener's last answer that held a list.
+With `seen` it also holds four maps by session id, for the sessions of its rows alone: `last_seen` (epoch milliseconds), `last_activity`, `open_asks` and `tmux_place`, which with the rows build the full rows of `GET /api/v1/agents`; a heartbeat sends one `last_seen` entry and no row, and a view without `seen` nothing.
 A `credential_requests` body is `pending`, at most 200 rows keyed by `record_id`, `total`, and `broker`: `answered`, `unavailable` when the broker's last read failed and the rows are those of the read before, or `none` for a Dispatch with no broker, whose `pending` is null.
 An `inbox` body is `asks`, at most 500 rows keyed by `id`, and `total`.
 `total` counts every row, those past the bound included, and a snapshot holds a revision for each row by its key.
-A delta carries the rows that changed, whole, under the list's name, and the keys of the rows that left.
+A delta carries the rows that changed, whole, under the list's name, the keys of the rows that left, and each map entry that moved, null for one that left.
 A list view's `seq` counts its subscription's frames: 1 at the snapshot, then one more at each delta, so each delta follows the frame before it.
 A client that reconnects resumes it with `"resume": {"seq", "revs"}` on any server and is sent exactly one delta, at its `seq` plus one, even when nothing changed; a resume Dispatch cannot read is answered with a new snapshot of that view alone.
-A request's arrival, its expiry or a decision on the broker's own page reaches a `credential_requests` view within 20 seconds, and a decision or a dismissal through Dispatch within 3; a write that moves an Inbox row reaches an `inbox` view within 5 seconds.
+A page that moves an `agents` view to another set of sessions subscribes a new `sub` with the resume of what it holds, and is sent one delta: the rows that came or changed and the keys of the rows that left.
+A join, a leave, a state's move or a new role holder reaches an `agents` view within 10 seconds, and an ask, an issue's close or reopen, or a session's event moves a `seen` view's `open_asks` or `last_activity` entry within 5; a request's arrival, its expiry or a decision on the broker's own page reaches a `credential_requests` view within 20 seconds, and a decision or a dismissal through Dispatch within 3; a write that moves an Inbox row reaches an `inbox` view within 5 seconds.
 
 Reconnect every subscription when the socket closes. A 4001 `max age` close is routine: Dispatch
 chooses an age in [30, 60) minutes, and the page reconnects at once without refreshing. Dispatch

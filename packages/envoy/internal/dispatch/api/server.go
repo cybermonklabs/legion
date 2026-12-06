@@ -1285,10 +1285,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	// The list views a live socket serves beside the delivery views, by kind (live_list_hub.go),
 	// the broker readers the credential_requests kind reads its rows from, and the roster
-	// refresher that marks the inbox views whose routes the listener's answer moved.
+	// refresher whose answers the agents views take their rows from and which marks the inbox
+	// views whose routes the listener's answer moved.
 	s.brokerReaders = newCredentialBrokerReaders(s)
 	s.rosterRefresher = newRosterRefresher(s)
 	s.listHub = newListHub(s, lifetime, hubClockOf{s.clock()}, map[string]listKind{
+		agentsLiveView:             s.agentsKind(),
 		credentialRequestsLiveView: s.credentialRequestsKind(),
 		inboxLiveView:              s.inboxKind(),
 	})

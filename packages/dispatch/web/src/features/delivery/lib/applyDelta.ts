@@ -4,6 +4,7 @@
 // not name stays the very object it was, and a delta that names nothing returns the body itself,
 // which re-renders nothing.
 import type {
+  AgentStateRow,
   CredentialPendingRow,
   DeliveryLiveBody,
   DeliveryLiveDelta,
@@ -18,12 +19,14 @@ import type {
 import { compareTimestamps } from "../../../lib/timestamps";
 
 /** The key Dispatch holds each live list's rows by (`deliveryLiveClasses.idField`), which a
- *  delta's removes and revisions name: a credential request by its `record_id`, since it has no
- *  id, and every other row by its `id`, a number in decimal. */
+ *  delta's removes and revisions name: a session's state row by its `session_id`, a credential
+ *  request by its `record_id`, since it has no id, and every other row by its `id`, a number in
+ *  decimal. */
 export const KEYS = {
   prs: (pr: DeliveryPR) => pr.id,
   runs: (run: DeliveryRun) => String(run.id),
   session_groups: (group: DeliverySessionGroup) => group.id,
+  agents: (row: AgentStateRow) => row.session_id,
   pending: (request: CredentialPendingRow) => request.record_id,
   asks: (ask: InboxRow) => ask.id,
 } as const satisfies { readonly [L in DeliveryLiveList]: (row: never) => string };
@@ -34,10 +37,12 @@ export const KEYS = {
  *  commit's time, then id (`deliveryTimelineCompute`'s sort of `runs`), session groups by name,
  *  case aside (`ListSessionGroups`, `order by lower(g.name), g.id`); credential requests pending
  *  (or with no state, which a broker from before states sends) before expired, each newest first,
- *  then by record id; and the Inbox's asks as `listInbox` orders them: by resolved priority with
- *  none last, a person's turn before an agent's (`waiting_on desc`), the newest of the last
- *  reply's moment, else the ask's own, first, then by id descending, an ask's id being a uuid,
- *  whose text order is its byte order. */
+ *  then by record id; the agents states by session id, as the states read orders them
+ *  (`listAgentStates`, `strings.Compare`, which a session id of ASCII orders as text does); and
+ *  the Inbox's asks as `listInbox` orders them: by resolved priority with none last, a person's
+ *  turn before an agent's (`waiting_on desc`), the newest of the last reply's moment, else the
+ *  ask's own, first, then by id descending, an ask's id being a uuid, whose text order is its
+ *  byte order. */
 export const ORDERS = {
   prs: (a: DeliveryPR, b: DeliveryPR) =>
     nullsLast(a.merged_at, b.merged_at, compareTimestamps) || compareText(a.id, b.id),
@@ -48,6 +53,7 @@ export const ORDERS = {
     Number(a.state === "expired") - Number(b.state === "expired") ||
     compareTimestamps(b.requested_at, a.requested_at) ||
     compareText(a.record_id, b.record_id),
+  agents: (a: AgentStateRow, b: AgentStateRow) => compareText(a.session_id, b.session_id),
   asks: (a: InboxRow, b: InboxRow) =>
     nullsLast(a.resolved_priority, b.resolved_priority, (x, y) => x - y) ||
     compareText(b.waiting_on ?? "", a.waiting_on ?? "") ||

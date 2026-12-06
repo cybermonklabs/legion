@@ -23,8 +23,10 @@ import (
 // taken, the first time and again after it closes (it fell its buffer behind, or the relay's
 // generation ended on a reset of the log), the intake marks every view that takes marks: a view
 // read before the feed stood may have missed an event that committed between its read and the
-// feed's start, which no mark will carry. For the same reason it then resolves again what the
-// reader of each view of a kind that resolves its views again (listKind.reresolve) may see.
+// feed's start, which no mark will carry. It tells each such view's kind first (listKind.missed),
+// so a kind that reads again only what a mark named reads that view whole. For the same reason it
+// then resolves again what the reader of each view of a kind that resolves its views again
+// (listKind.reresolve) may see.
 //
 // A view is held under the fingerprint of its reader's viewer as its first subscription resolved
 // it (listViewKey), and its reads bind that viewer. So a mark that can move what a reader may see
@@ -84,7 +86,12 @@ func (h *listHub) intakeMarks(ctx context.Context) {
 			continue
 		}
 		attempt = 1
-		h.markWhere(func(*listView, listKind) bool { return true })
+		h.markWhere(func(view *listView, kind listKind) bool {
+			if kind.missed != nil {
+				kind.missed(view)
+			}
+			return true
+		})
 		h.moveViewers(ctx, func(kind listKind) bool { return kind.reresolve != nil })
 		h.note(listHubNote{what: "marks taken"})
 		taken := h.applyMarks(ctx, feed.marks)

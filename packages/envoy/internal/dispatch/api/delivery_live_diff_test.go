@@ -20,8 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // updateFixtures is this package's one -update flag: a test binary takes one flag of a name, and
@@ -431,6 +433,27 @@ func withLiveReply(ask inboxAsk, id string, author model.Actor, body string, at 
 	ask.Thread.Replies = append(slices.Clone(ask.Thread.Replies), reply)
 	ask.LastReply = &model.AskLastReply{Author: author, CreatedAt: timestampValue(at)}
 	return ask
+}
+
+// liveAgentRow is a session's state row as the states read answers it: live, with no last_seen,
+// or in another state since lastSeen.
+func liveAgentRow(id, name, state string, lastSeen int64, roles ...string) agentStateRow {
+	row := agentStateRow{
+		SessionID: id, Title: "The " + name + " session", Dir: "/work/" + name, MachineID: "listener-a", Host: "box-" + name,
+		Roles: append([]string{}, roles...), Capabilities: []string{"steer"}, State: state,
+	}
+	if state != envoy.StateLive {
+		row.LastSeen = &lastSeen
+	}
+	return row
+}
+
+// liveAgentPane is a pane of window index, in the tmux window named window.
+func liveAgentPane(window string, index int) listenerwire.TmuxPlace {
+	return listenerwire.TmuxPlace{
+		Socket: "/tmp/tmux-1000/default", ServerPID: "4242", SessionName: "work", WindowID: fmt.Sprintf("@%d", index),
+		WindowIndex: index, WindowName: window, PaneID: fmt.Sprintf("%%%d", index), Layout: "b25d,200x50,0,0,1",
+	}
 }
 
 // liveTextTree is text as the display tree of one paragraph.
@@ -1174,12 +1197,15 @@ func TestAListItemIsKeyedByItsKindsIDField(t *testing.T) {
 // Dispatch writes itself. It writes a `legion` view's snapshot and delta as well
 // (liveLegionBoard), which carry the board's issues map: the delta sends the entry whose stored
 // row moved, whole, null for the entry that left, and the header and the columns that moved, and
-// no entry whose values only grew with the clock. It writes the two list views' frames too, a
+// no entry whose values only grew with the clock. It writes the three list views' frames too, a
 // snapshot, a delta and the snapshot a page subscribing afterwards gets: a credential_requests
 // view's, keyed by record_id, whose delta sends a row that expired, two new rows and the count,
-// and removes a dismissed one; and an inbox view's, whose delta sends a new ask and an ask with a
-// new reply, and removes an answered one. A list view counts its own frames, so each snapshot is
-// seq 1 and the delta seq 2, and it reads no change log, so each frame's changed_at is null.
+// and removes a dismissed one; an inbox view's, whose delta sends a new ask and an ask with a new
+// reply, and removes an answered one; and the view of every session's with seen, keyed by
+// session_id, whose delta sends a session that started, removes one that ended with its seen
+// entries, and sends a heartbeat's last_seen and an answered ask's open_asks entry and no row. A
+// list view counts its own frames, so each snapshot is seq 1 and the delta seq 2, and it reads no
+// change log, so each frame's changed_at is null.
 // `go test ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
 // rewrites them.
 func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
@@ -1288,6 +1314,48 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	}
 	inboxDelta.Sub, inboxDelta.Seq = "inbox-1", "2"
 
+	// Two minutes on: B ended, D started in a pane of its own and wrote an event, A sent a
+	// heartbeat and its ask was answered, and C, unresponsive, stands.
+	const (
+		sessionA = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+		sessionB = "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e"
+		sessionC = "2c3d4e5f-6a7b-4c8d-ae9f-1a2b3c4d5e6f"
+		sessionD = "3d4e5f6a-7b8c-4d9e-bf0a-2b3c4d5e6f7a"
+	)
+	seenAt := liveInboxAt.UnixMilli()
+	stalledAt := seenAt - 10*60_000
+	agentsHeld := mustEncodeLive(t, agentsLiveView, agentsLiveBody{
+		Agents: []agentStateRow{
+			liveAgentRow(sessionA, "planner", envoy.StateLive, 0, "planner"),
+			liveAgentRow(sessionB, "reviewer", envoy.StateLive, 0),
+			liveAgentRow(sessionC, "builder", envoy.StateUnresponsive, stalledAt),
+		},
+		Total: 3, Complete: true, Listener: agentsListenerAnswered,
+		LastSeen:     map[string]int64{sessionA: seenAt - 40_000, sessionB: seenAt - 70_000, sessionC: stalledAt},
+		LastActivity: map[string]string{sessionA: timestampValue(liveInboxAt.Add(-3 * time.Minute))},
+		OpenAsks:     map[string]int{sessionA: 1, sessionB: 0, sessionC: 0},
+		TmuxPlace:    map[string]listenerwire.TmuxPlace{sessionA: liveAgentPane("editor", 1)},
+	})
+	agentsNext := mustEncodeLive(t, agentsLiveView, agentsLiveBody{
+		Agents: []agentStateRow{
+			liveAgentRow(sessionA, "planner", envoy.StateLive, 0, "planner"),
+			liveAgentRow(sessionC, "builder", envoy.StateUnresponsive, stalledAt),
+			liveAgentRow(sessionD, "tester", envoy.StateLive, 0),
+		},
+		Total: 3, Complete: true, Listener: agentsListenerAnswered,
+		LastSeen: map[string]int64{sessionA: seenAt + 50_000, sessionC: stalledAt, sessionD: seenAt + 30_000},
+		LastActivity: map[string]string{
+			sessionA: timestampValue(liveInboxAt.Add(-3 * time.Minute)), sessionD: timestampValue(liveInboxAt.Add(time.Minute)),
+		},
+		OpenAsks:  map[string]int{sessionA: 0, sessionC: 0, sessionD: 0},
+		TmuxPlace: map[string]listenerwire.TmuxPlace{sessionA: liveAgentPane("editor", 1), sessionD: liveAgentPane("shell", 2)},
+	})
+	agentsDelta, ok := liveDiff(t, agentsHeld, agentsNext)
+	if !ok {
+		t.Fatal("the roster's change sent no delta")
+	}
+	agentsDelta.Sub, agentsDelta.Seq = "agents-1", "2"
+
 	event := liveFixtureEventFrame(t)
 	frames := map[string]any{
 		"snapshot.json":                     held.snapshot("timeline-1", 41, &snapshotAt),
@@ -1301,6 +1369,9 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 		"inbox_snapshot.json":               inboxHeld.snapshot("inbox-1", 1, nil),
 		"inbox_delta.json":                  inboxDelta,
 		"inbox_after.json":                  inboxNext.snapshot("inbox-1", 1, nil),
+		"agents_snapshot.json":              agentsHeld.snapshot("agents-1", 1, nil),
+		"agents_delta.json":                 agentsDelta,
+		"agents_after.json":                 agentsNext.snapshot("agents-1", 1, nil),
 		"heartbeat.json":                    liveHeartbeat,
 		// The reconcile last ran two hours before the snapshot, past deliveryStaleAfter, so the
 		// sources it reconciles are stale.
@@ -1408,7 +1479,11 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 	// the delta's seq, and the snapshot's revisions with the delta's applied, by the rows' own id
 	// field, which are the revisions a page subscribing afterwards is sent. The socket reads that
 	// subscribe, and its resume as a DeliveryLiveResume.
-	for _, kind := range []string{credentialRequestsLiveView, inboxLiveView} {
+	for kind, view := range map[string]LiveView{
+		agentsLiveView:             {DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView}, All: true, Seen: true},
+		credentialRequestsLiveView: {DeliveryLiveView: DeliveryLiveView{Kind: credentialRequestsLiveView}},
+		inboxLiveView:              {DeliveryLiveView: DeliveryLiveView{Kind: inboxLiveView}},
+	} {
 		snapshot := decodeSocketFrameAs[DeliveryLiveSnapshot](t, readLiveFixture(t, kind+"_snapshot.json"))
 		delta := decodeSocketFrameAs[DeliveryLiveDelta](t, readLiveFixture(t, kind+"_delta.json"))
 		after := decodeSocketFrameAs[DeliveryLiveSnapshot](t, readLiveFixture(t, kind+"_after.json"))
@@ -1416,7 +1491,7 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		subscribe, err := json.Marshal(LiveSubscribe{Type: "subscribe", Sub: snapshot.Sub, View: LiveView{DeliveryLiveView: DeliveryLiveView{Kind: kind}}, Resume: resume})
+		subscribe, err := json.Marshal(LiveSubscribe{Type: "subscribe", Sub: snapshot.Sub, View: view, Resume: resume})
 		if err != nil {
 			t.Fatal(err)
 		}
