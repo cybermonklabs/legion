@@ -25,7 +25,6 @@ from pathlib import Path
 
 import yaml
 
-# Directories a walk never enters: version control and installed dependencies.
 SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor"}
 # The checks main's ruleset requires, by check run name: the one list every checker reads them
 # from (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs, the
@@ -50,7 +49,6 @@ MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF}"
 
 
 def merge_group_check_name(check: str) -> str:
-    """The one `name:` the ci.yaml job of a MERGE_GROUP_CHECKS check carries."""
     return (f"${{{{ {MERGE_GROUP_CHECK_IF} && '{check}' || {SCHEDULE_IF} && '{check} (schedule)' || "
             f"'{check} (not run)' }}}}")
 

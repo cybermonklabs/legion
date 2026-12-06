@@ -1,21 +1,4 @@
 #!/usr/bin/env bash
-# Two branches that each change the daemon API merge in either order, with no conflict on a
-# contract value and no renumber round (dispatch://INFRA-1569, R1).
-#
-# The test copies HEAD's tree into a scratch repository as one base commit, and makes two
-# branches from it. Branch a adds an entry with a new answer and its route; branch b adds an entry
-# with a new state key and the band that serves the state without it below the entry's number.
-# Each branch writes its entry file with scripts/daemon-contract-entry.sh and its entry fixture
-# with `go test ./internal/api -update`, as an author does. Then, for each order of the two, it
-# merges the second branch into the first and requires:
-#
-#   - `git merge` exits 0 with no conflict, and the merged tree is the same whichever order;
-#   - no file changes after the merge: `go test ./internal/api -update` writes nothing;
-#   - the contract check passes against the base;
-#   - `go test ./internal/api` passes, the shape gate with it;
-#   - `legion version --contracts` prints the base's number plus two.
-#
-# Run from the repository root: bash .github/scripts/daemon-api-contract-merge-order.test.sh
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
@@ -52,9 +35,6 @@ echo "base $base declares contract $base_number and holds $base_fixtures entry f
 
 api=packages/daemon/internal/api
 
-# write_rows FILE ROWS replaces the entry file's registration, which the entry script writes with
-# no rows, by one that carries ROWS (the fields of contractEntry), and appends CODE, the Go code the
-# rows name, after it. @ENTRY@ in either is the entry's constant.
 write_rows() {
   local file=$1 rows=$2 code=$3
   python3 - "$file" "$rows" "$code" <<'PY'
@@ -72,8 +52,6 @@ PY
   gofmt -w "$file"
 }
 
-# write_test_rows ENTRY BODY writes the entry's test rows, the `_test.go` file of the entry file's
-# name, with BODY as the fields of its entryTestRows. @ENTRY@ in BODY is the entry's constant.
 write_test_rows() {
   local entry=$1 body=$2
   python3 - "$entry" "$body" <<'PY'
@@ -110,9 +88,6 @@ branch_b_test_rows() {
 		},'
 }
 
-# branch_a_changes ENTRY: a new answer, the identity at every contract, and the GET route that
-# answers it. The route is a line of server.go's route table that branch b leaves alone; the
-# answer's row, its declaration and its handler are the entry file's.
 branch_a_changes() {
   local entry=$1
   write_rows "$entry" '		answers:         []Answer{{ID: answerMergeOrderProbe, Routes: []string{"GET /legion/v1/merge-order-probe"}, Since: @ENTRY@}},
@@ -203,7 +178,6 @@ branch_b_changes "$entry_b"
   { cat "$scratch/update-b.txt"; fail "branch b: go test ./internal/api -update failed"; }
 commit "b: an entry with a new state key and its band"
 
-# Each branch holds the base's entry fixtures, however many HEAD's tree holds, and its own one.
 for b in a b; do
   fixtures=$(git ls-tree -r --name-only "$b" -- packages/contracts/fixtures/daemon-api/contracts | wc -l)
   [ "$fixtures" -eq $((base_fixtures + 1)) ] ||

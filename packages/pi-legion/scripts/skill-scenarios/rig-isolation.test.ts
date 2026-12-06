@@ -15,6 +15,7 @@ import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { ownGroup } from "../../../../scripts/e2e/lib/own-group";
 import { SYSTEMCTL_USER_MANAGER } from "./rig-test-fixtures";
+import { worldIssueKey } from "./rig-world";
 import { fileRowLimit, RIG_BATCH, SCRIPT_RUN } from "./test-limit";
 import { mountsOf } from "./visible-world";
 
@@ -149,7 +150,7 @@ put(
     'if (command === "askgate")',
     "  writeFileSync(",
     '    file ?? "",',
-    '    JSON.stringify({ issue: "LWEVAL-2", comment: "c1", comment_ref: "dispatch://LWEVAL-2/comment/c1" })',
+    `    JSON.stringify({ issue: "${worldIssueKey(2)}", comment: "c1", comment_ref: "dispatch://${worldIssueKey(2)}/comment/c1" })`,
     "  );",
     'if (command === "capture-askgate")',
     '  for (const name of ["asks.json", "artifacts.json"]) writeFileSync(path.join(runDir ?? "", name), "[]\\n");',

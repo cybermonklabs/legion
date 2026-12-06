@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -180,5 +181,43 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 	if want := []string{string(claim.RoleImplementer), string(claim.RoleReviewer)}; !slices.Equal(got, want) {
 		t.Fatalf("the promotion of %s raised the entries of %v (rows %+v, starts %+v), want %v: the worker of each running step",
 			member, got, rows, memberStarts(t, pool, member), want)
+	}
+}
+
+func TestTheEntryRepairResumesAStepOnItsTasksCopy(t *testing.T) {
+	pool := migratedPool(t)
+	const root, key = "LEGION-750", "LEGION-751"
+	seedTreeAndMember(t, pool, root, key, phase.Implementing, 1, false)
+	takeSlot(t, pool, key)
+	putThreeTasks(t, pool, key)
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := claim.AgentToken(project, key, "reviewer-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := t.Context(), record.NewStore()
+		if _, err := records.AssignTaskBranch(ctx, tx, key, 1, "b"); err != nil {
+			t.Fatal(err)
+		}
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: token,
+			StepTask: "b", StepPlace: 2, Entry: seededEntry, EntryRaisedAt: fixedNow}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	tick(t, pool, quiet(t, 1), "converge-pass-1")
+	starts := roleStarts(t, pool, key, claim.RoleReviewer)
+	if len(starts) != 1 || starts[0].Phase != phase.Reviewing || starts[0].Entry != seededEntry ||
+		starts[0].PlanTask != "b" || starts[0].Branch != "legion/LEGION-751.b" ||
+		!strings.Contains(starts[0].Task, "Task: b. Step 2 of 3: reviewer.") ||
+		!strings.Contains(starts[0].Task, "Resume the existing phase work.") {
+		t.Fatalf("entry repair queued %+v, want one resume of b's step 2 on its own branch at entry %d", starts, seededEntry)
+	}
+	if starts := roleStarts(t, pool, key, claim.RoleImplementer); len(starts) != 0 {
+		t.Fatalf("entry repair queued %+v for the implementer, which is owed no entry", starts)
 	}
 }

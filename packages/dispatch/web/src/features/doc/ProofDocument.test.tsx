@@ -1,10 +1,8 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type { EditorView } from "@milkdown/kit/prose/view";
+import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
-import * as Y from "yjs";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";

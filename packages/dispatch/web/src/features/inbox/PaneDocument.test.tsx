@@ -1,10 +1,12 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { api } from "../../api/client";
 import type { Artifact, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
@@ -322,5 +324,36 @@ test("bringing the mark into view moves no focus", async () => {
   } finally {
     view.unmount();
     restoreLayout();
+  }
+});
+
+// The coverage marks of a requirement are the Spec panel's alone: a pane's editor draws a
+// requirement as the typed block's own view draws it, with no slot for a mark. The fake editor's
+// view holds no schema to install the anchored block's node views on, so the thread's anchor is
+// left out, as `drawDocument` leaves it out.
+test("the pane's editor draws a requirement with no slot", async () => {
+  const { runtime, view } = renderPane(
+    issueThread(),
+    (inner) => (root, options) => inner(root, { ...options, anchoredBlock: undefined })
+  );
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() => expect(runtime.editors).toHaveLength(1));
+    const nodeViews = runtime.editors[0]?.viewProps.nodeViews as Record<
+      string,
+      ((node: ProseMirrorNode) => NodeView) | undefined
+    >;
+    const drawn = nodeViews.requirement?.(
+      requirementSchema.node("requirement", { blockId: "r1" }, [
+        requirementSchema.node("paragraph", null, [
+          requirementSchema.text("The page draws each requirement once."),
+        ]),
+      ])
+    ).dom as HTMLElement | undefined;
+    expect(drawn?.dataset.blockId, "the editor drew no requirement").toBe("r1");
+    expect(drawn?.querySelectorAll("[data-requirement-slot]")).toHaveLength(0);
+  } finally {
+    view.unmount();
   }
 });

@@ -3,10 +3,9 @@
  * clients refuse on, and `scripts/gen-go.ts` emits into Go, so each is one literal rather than a
  * server string and a client pattern that can drift apart. Other readers take some of them:
  * `packages/envoy-client` and `packages/pi-envoy`, and `dispatch-tools.ts`, which reads
- * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads five of them:
- * `DASHBOARD_ENTRY_CHUNK_PATTERN`, `DISPATCH_ASKS_HEADER`, `DISPATCH_WEB_BUILD_HEADER`,
- * `LIVE_SOCKET_BUILD_RETIRED_CLOSE` and `LIVE_SOCKET_WEB_BUILD_PARAM`. The other constants the
- * dashboard reads are in `dispatch-api-constants.ts`. This module builds no schema either: it
+ * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads build and
+ * access log markers, live socket settings and `DISPATCH_ASKS_HEADER` here. Most other constants
+ * the dashboard reads are in `dispatch-api-constants.ts`. This module builds no schema either: it
  * imports only types, the ones it derives from that module's constants. The dashboard takes a
  * value of this module through its own subpath, `@legion/contracts/dispatch-api-limits`, never
  * through `@legion/contracts/dispatch-api` or the package index: either would bring the area
@@ -406,6 +405,18 @@ export const DISPATCH_WEB_BUILD_HEADER = "Dispatch-Web-Build";
  *  `DISPATCH_WEB_BUILD_HEADER` carries, since a browser sets no header on a websocket. Generated
  *  into Go as `contracts.LiveSocketWebBuildParam`. */
 export const LIVE_SOCKET_WEB_BUILD_PARAM = "web_build";
+
+/** The request header that marks a direct session message from the live view. */
+export const DISPATCH_MESSAGE_SOURCE_HEADER = "Dispatch-Message-Source";
+
+/** The exact value of `DISPATCH_MESSAGE_SOURCE_HEADER` that Dispatch recognizes. */
+export const DISPATCH_LIVE_VIEW_MESSAGE_SOURCE = "live-view";
+
+/** The multipart field that marks a file picker upload to a v1 session conversation. */
+export const DISPATCH_UPLOAD_SOURCE_FIELD = "upload_source";
+
+/** The exact value of `DISPATCH_UPLOAD_SOURCE_FIELD` that Dispatch recognizes. */
+export const DISPATCH_FILE_PICKER_UPLOAD_SOURCE = "file-picker";
 
 /**
  * The subject Dispatch announces its server fleet's build on, directly on the bus rather than

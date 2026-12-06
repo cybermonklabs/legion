@@ -1,5 +1,6 @@
 {
   "repository": "example/widgets",
   "defaultBranch": "trunk",
-  "botLogin": "legion-reviewer[bot]"
+  "botLogin": "legion-reviewer[bot]",
+  "project": { "key": "ORBIT", "name": "Orbit" }
 }

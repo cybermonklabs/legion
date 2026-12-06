@@ -16,11 +16,10 @@ import (
 
 // callbacks are what the client tells each of its connections to report its events to. nats.go
 // runs them one at a time, in the order of the events, on the connection's own dispatcher
-// goroutine, so each of them returns at once: the connected flag's moves are the stores and
-// clears of noteConnection, the event is reported to the callers waiting on one
-// (connectionChanged), the disconnect hooks a KV cache registers to stop following its bucket are
-// run in place (onDisconnect), and a connection event's work is handed to a goroutine of the
-// client's (queueReconnect).
+// goroutine. noteConnection records the connected flag and the advertised payload limit;
+// connectionChanged wakes callers waiting on the event. Disconnect hooks run in place
+// (onDisconnect); the reconnect's subscriptions and hooks run on a goroutine of the client's
+// (queueReconnect).
 func (c *Client) callbacks() connectCallbacks {
 	return connectCallbacks{
 		reconnected:  c.queueReconnect,
@@ -66,9 +65,9 @@ func (c *Client) queueReconnect(nc *nats.Conn) {
 // the publish denials and the refusal of the core subscription are the connection's past, the core
 // subscription is recorded as sent on this session (sentOn, sentReconnects), and a refusal of
 // what nats.go re-sent is reported after this callback and marks the subscription again
-// (onAsyncError, where the order is what keeps the mark from outliving its refusal). It runs on
-// nats.go's callback goroutine, so it takes the client's locks and nothing else: no request, no
-// wait.
+// (onAsyncError, where the order keeps the mark from outliving its refusal). It reads the NATS
+// reconnect count before taking the client's locks, so a stalled write cannot hold up a publish's
+// reads of the connection, the JetStream context or the denial record through those locks.
 //
 // nc is the connection already in c.Conn, reconnected in place, and the JetStream context taken
 // from it keeps working, so neither field is reassigned here. A callback nats.go delivers late
@@ -79,9 +78,10 @@ func (c *Client) countConnectionEvent(nc *nats.Conn) {
 	if c.stopped() {
 		return
 	}
+	reconnects := reconnectsOf(nc)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if nc != c.Conn {
+	if nc != c.Conn || c.stopped() {
 		return
 	}
 	c.markHooksDueLocked()
@@ -94,7 +94,7 @@ func (c *Client) countConnectionEvent(nc *nats.Conn) {
 	c.subscriptionsMu.Lock()
 	core := &c.subscriptions[coreSubscription]
 	core.refused = false
-	core.sentOn, core.sentReconnects = nc, nc.Stats().Reconnects
+	core.sentOn, core.sentReconnects = nc, reconnects
 	c.subscriptionsMu.Unlock()
 }
 
