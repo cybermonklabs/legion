@@ -551,7 +551,7 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 func TestAVersionRowAnswersItsWholeVector(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := migratedEmptyStore(t)
+	store := openMigratedTestStore(t, latestVersion)
 	seedCoreWithADefaultAssignee(t, store)
 	// Four issues, each with its spec, whose title shares words with the spec: a narrowed row
 	// keeps the title's positions of them alone.
