@@ -264,8 +264,11 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string, c
 //     or a parse offered to cache on a miss, QuestionBlocksCache.versionBlocks); a queued block ask
 //     wins over the stored ask of its block; a block ask counts only for a block the latest version
 //     declares, and only where the artifacts row exists.
-//  4. Every declared block with no ask of its own that copies one, by its copied_from tuple or its
-//     opening line, is kept as a pending copy of the ask it names (copiedQuestions reads them).
+//  4. Every declared block with no ask of its own that copies one is kept as a pending copy of
+//     the ask it names (copiedQuestions reads them). A stored version prefers the node's standing
+//     copied_from tuple, since an older build can write a stale opening line. A queued version
+//     prefers a nonempty source on its opening line, which settlement has not yet claimed on the
+//     node, and uses the tuple only where the line names none.
 func documentQuestions(ctx context.Context, q Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
 	if cache == nil {
 		panic("refs: a question-map read takes a QuestionBlocksCache: DefaultQuestionBlocksCache, or a test's own")
