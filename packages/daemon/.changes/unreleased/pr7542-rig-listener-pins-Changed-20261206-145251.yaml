@@ -10,4 +10,4 @@ body: |-
   smoke's first step reads `session_max_age` `2h0m0s` on its `/healthz`.
 time: 2026-12-06T14:52:51Z
 custom:
-  Issue: rig-listener-pins
+  Issue: pr7542
