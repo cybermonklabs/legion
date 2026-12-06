@@ -214,3 +214,8 @@ one `ok` line, not each test's time. A rebalance therefore needs a run made for 
 the legs run on, and the run it came from goes in the file's header, as the current one names
 scratch run 45609991742. Rebalance when a leg's log shows the groups have drifted apart, and when
 the warnings above name tests the placement rule put somewhere arbitrary.
+
+The race legs' limit of 75 minutes did not rise when leg 4's PostgreSQL 18 install's own limit
+rose from 5 minutes to 9, since no job's limit rises for a step
+(.github/ci-notes/step-limits.md#the-reading), so leg 4's worst case, 78.3 minutes, no longer
+fits that limit, while the other legs', 69.3, still do.

@@ -1166,7 +1166,7 @@ jobs:
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
     # The verdict step's 10 and the hold step's 174 (the reconcile step's 10 runs only when the
-    # hold does not), the checkout's 2 and the classes' read's 1: 187; 189 was set for a 175 hold.
+    # hold does not), the checkout's 2 and the classes' read's 1: 187, under the 189 below.
     timeout-minutes: 189
     env:
       JOB_TIMEOUT_MINUTES: 189 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

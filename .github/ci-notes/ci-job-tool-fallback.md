@@ -546,6 +546,15 @@ the stand-in shortened that then served the bytes, which is the reading that hol
 shorten-ladder step at its position. Every run of it that reads the log through prints
 that count beside the bound, whether the reading passes or refuses.
 
+The window the kept case is held to (`.github/scripts/ci-tools-proof.sh#LADDER_FLOOR` and
+`.github/scripts/ci-tools-proof.sh#LADDER_CEILING`) was first read under the earlier
+`--retry-max-time 60`: job 129874475871, whose stand-in measured every fetch of the job, read
+the kept case at 63 s, where that bound ended the ladder at the 7th attempt.
+Whether a fetch served what it asked for was once curl's exit 0 alone, while ci_tools_curl ran
+`curl -f`, which exits 22 on an answer of 400 or above, and a 3xx counted then as it does now.
+ci_tools_curl dropped `--fail` so that a 404 is one request, and returns 22 itself for such an
+answer, while the curl the stand-in runs exits 0 on it, so the reading reads the HTTP code too.
+
 ## Why the fault stops before the last steps
 
 The proxy stops with this job, and the steps after this one must not be routed through

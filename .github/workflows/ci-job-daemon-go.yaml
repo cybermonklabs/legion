@@ -116,7 +116,7 @@ jobs:
     # step adds its run, 2.7 minutes (161 s in run 46069045387, its first green run), its pull of
     # PostgreSQL 16, 13 s there, and its 10-minute -timeout, so 88. A leg runs a share of the plain
     # step, so no leg needs more.
-    # The two forced-order steps now carry limits of their own, 14 minutes each, from forced-order.sh's
+    # The two forced-order steps carry limits of their own, 14 minutes each, from forced-order.sh's
     # -timeout and go test's two minutes past it, and 1.5 times each step's own longest run for its
     # compile (.github/ci-notes/step-limits.md#the-reading): the -timeout, not the step's limit, ends
     # one that hangs, and its dump names the test.
@@ -423,9 +423,8 @@ jobs:
     # and, before the service took its settings on its command line, the service's restart, as
     # envoy-go-race's job 137890840698 took them), then, in leg 4 alone, the PostgreSQL 18
     # install's own timeout-minutes of 9, then the race step's 36.3 and its 30 minutes, then the
-    # connections report's own minute. That is 78.3 minutes in leg 4, above the limit of 75, which
-    # did not rise when that install's limit rose from 5: leg 4's worst case no longer fits, and the
-    # other legs', 69.3, still do. Leg 4's
+    # connections report's own minute. That is 78.3 minutes in leg 4, above the limit of 75:
+    # leg 4's worst case does not fit, and the other legs', 69.3, do. Leg 4's
     # race step also runs the TestPGDisk tests that install lets run: in job 141467141200 of run
     # 46299134442, internal/launcher took 195.9 s under the race detector with them, far below the
     # race step's 36.3 minutes.

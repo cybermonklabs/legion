@@ -4103,8 +4103,9 @@ out its own commit alone, and then its step "Fetch main's history and the releas
 their files" runs .github/scripts/fetch-main-history.sh, which fetches main and the release tags
 with their history but none of their files (`--filter=blob:none`), which `git archive` fetches
 for a commit when it builds it: the whole repository, 3,242 branches and 3,710 tags on
-2026-11-23, took the checkout to its 2-minute budget in three merge groups that day (the
-workflow's comment has the numbers).
+2026-11-23, took the checkout to its 2-minute budget in three merge groups that day
+(#why-the-two-builds-jobs-check-out-one-commit-and-check-out-again-only-after-a-cut has the
+numbers).
 The first-rollout row runs the first-rollout build instead, the newest release before the first
 that registers its schema numbers: the job pins it by its commit (FIRST_ROLLOUT_COMMIT), the
 resolve step fails when its tag, legion-envoy-v30.20.2, names another commit, and the job builds
@@ -4135,6 +4136,61 @@ build's server. Playwright installs as it does for dispatch-browser-multiprocess
 get a database of their own, since they truncate it. The called file's dispatch-two-builds-same
 job also runs the Go suite with this tree's own build as the previous build, beside this job and
 not after it, on the runs its own `if:` admits (that job's comment says why).
+
+## Why the two-builds jobs check out one commit, and check out again only after a cut
+
+Both jobs of .github/workflows/ci-job-dispatch-two-builds.yaml, dispatch-two-builds and
+dispatch-two-builds-same, check out this commit alone, then fetch the history the build script
+reads. With fetch-depth 0, actions/checkout fetched every branch head and every tag of the
+repository (`+refs/heads/*` and `+refs/tags/*`): on 2026-11-23, 3,242 branches and 3,710 tags,
+908,848 objects in a 1.12 GiB pack. These two jobs' checkouts took p50 75 s, p90 90 s and p99
+120 s in the 745 ci.yaml runs created that day, against p50 7 s and p99 17 s for the 62,144
+checkouts of every other job, and they grew with the repository's refs: a median of 44 s on
+2026-11-16 to 18, 69 s on 2026-11-22. On 2026-11-23 ten first attempts ran out their 2-minute
+budget and six more took 111 to 118 s; of the eleven second attempts, which fetched the same
+from nothing, three ran out too and failed the job, in merge-group runs 45174478128,
+45247545394 and 45265727164. No checkout of another job ran out its budget on 2026-11-22 or 23:
+the 23 that failed did so in 1 to 15 s, on a runner shutdown or a ref that was gone.
+
+The jobs read none of those branches. build-dispatch-build.sh reads origin/main, the
+legion-envoy-v* tags, the history that joins them to HEAD, and the files of each commit it
+builds (git archive). So the checkout takes this commit alone (fetch-depth 1, as every other job
+of ci.yaml does), and the step after it fetches main and the release tags with their history but
+no file contents (`--filter=blob:none`). git archive fetches a release's files when it reads
+them, and a cached build reads none. The repository is public, so those fetches need no token,
+and the checkout keeps none (persist-credentials: false). Measured on a developer machine on
+2026-11-23: the old fetch took 161 s; the checkout of one commit 12.6 s and the history 9 to
+12 s. The script's three resolves named the same commits as a full clone's, its archive of each
+release wrote the same bytes, and without the history step each of the three refused.
+
+Each attempt still carries 2 minutes, and a second attempt follows a first that its 2 minutes
+cut, and no other: two of the 755 checkouts of 2026-11-16 to 18 hung, for 44 and 25 minutes, and
+a hang is not a matter of size, while a first attempt that ended on an answer (a ref that is
+gone, a refusal) would get the same answer again. So the step after the first attempt reads the
+runner's own record of the job, its trace `<runner directory>/_diag/Worker_*.log`, the directory
+being that of the running Runner.Worker, and writes cut=true only where the trace holds, as a
+whole JSON string, the line the runner writes when it cuts a step at its limit:
+`The action '<the first attempt's display name>' has timed out after <its timeout-minutes> minutes.`
+It builds that line from its env, since the trace holds every step's own text too, and it fails
+the job on any other end of the first attempt and on a trace it cannot find. The first attempt
+carries a display name no other step of the job has, which the match needs. This is the rule of
+.github/scripts/first-try-cut.sh, written in the step because no checkout has run yet; why the
+trace and not GitHub's annotations, which GitHub publishes only when the job ends:
+.github/ci-notes/dispatch-browser.md#why-a-second-read-runs-only-after-its-limit-cut-the-first-read
+
+A step cut at its budget can leave its git running: the runner signals the action's own process,
+not the git processes it started (actions/runner, ProcessInvoker.cs). A git killed while it
+wrote refs or config can also leave a lock (.git/config.lock, packed-refs.lock, a ref's .lock)
+that actions/checkout does not delete before it reuses a directory: it deletes index.lock and
+shallow.lock alone (src/git-directory-helper.ts). So the step before the second attempt ends
+every git process on the runner, which runs this one job, and then empties the workspace, and
+the second attempt is a fresh clone; both run on the cut alone. The history step runs
+.github/scripts/fetch-main-history.sh, whose fetch goes through gh-read.sh's gh_read and each of
+whose attempts does the same first, asks for --unshallow only while .git/shallow is there (an
+attempt cut after git deepened the tree leaves none), and is bounded at 30 s; it stops at once
+on a permanent answer. With the checkout this small, the job's last step finds
+./.github/actions/ci-ok-report in it even when the history fetch fails, so a failing merge group
+is reported at once.
 
 ## Why the two-builds jobs restore go-envoy-test
 
@@ -4710,6 +4766,7 @@ the moment it ends; that reconcile would only set a posted ci-ok of this head to
 every ci-ok a report step posts already is.
 Its own timeout-minutes, 174, lets a run created moments before it hold for nearly the whole age, 170 minutes, and for its last pause, 30 s, and its last read, whose attempts start within two minutes, the last of them bounded at 30 s, and keeps the 30 s before the step's limit past which gh-read.sh starts no attempt and cuts any, so that read ends whole: 10,410 s, the bound of a step that runs its bounded command alone (.github/ci-notes/step-limits.md#the-reading).
 It was 175 before dispatch://INFRA-7846, when that read made three attempts in two minutes.
+The job's limit, 189, was set for that 175-minute hold, and stays above the 187 its steps come to with the hold at 174.
 The verdict and reconcile steps carry 10 each, the whole job's limit before this step, so their
 wait for a spent API budget is as long as it was.
 

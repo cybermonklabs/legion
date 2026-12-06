@@ -319,12 +319,10 @@ DEAD_ADDRESS="127.0.0.1:1"
 # The pinned flags are `--retry 7 --retry-all-errors --retry-max-time 120` against a source that
 # refuses at once: back-offs of 1+2+4+8+16+32 s start the 7th attempt at 63 s, and the 2-minute
 # bound still lets curl start the 8th, which curl 8.14.1 started at about 127 s against a local
-# source that refused at once (`.github/scripts/step-limits.py#LADDER_NEW_ATTEMPTS`). Job
-# 129874475871, whose stand-in measured every fetch of the job, read that case at 63 s under the
-# earlier `--retry-max-time 60`, which ended the ladder at the 7th attempt. The floor is 45 s
-# (headroom below 63 s), and the ceiling is the worst the bound allows: about 127 s in which a
-# new attempt may still start, and one last attempt of the row's own `max_time` of 60 s, with
-# headroom on top (210 s).
+# source that refused at once (`.github/scripts/step-limits.py#LADDER_NEW_ATTEMPTS`). The floor
+# is 45 s (headroom below 63 s), and the ceiling is the worst the bound allows: about 127 s in
+# which a new attempt may still start, and one last attempt of the row's own `max_time` of 60 s,
+# with headroom on top (210 s).
 # Job 129743677408 ran without the stand-in, so it measured no fetch at all and can say
 # nothing about how long a fetch takes. Job 129874475871 did measure them: of its 36 fetches
 # that kept the pinned ladder, the npm fetch of the 107 MB Bun tarball reads 0 s, the PyPI
@@ -386,7 +384,7 @@ PROBE_BOUND=15
 # holds a case to, so a hung install would otherwise pass as a refusal. A step held to its
 # limit runs for that whole limit, and the runner ends it about 12 s late, so a bound this many
 # seconds under the limit is under the fastest a held step can be.
-# Over the 7 days before 2026-12-04T17:00:00Z, the slowest install of a case that refused as
+# Over 7 days of runs, the slowest install of a case that refused as
 # arranged was `jj-second-source`, 197 s (job 142023077773), one whole ladder of the faulted mise
 # release asset, against the 1,200 s its 21-minute limit gives it; the setup-bun cases' slowest,
 # whose 4-minute limit gives them 180 s, were `bun-second-source`'s 45 s and `base-bun`'s 42 s;
@@ -1733,13 +1731,12 @@ ladder_report() {
       die "ladder-report: this line of $curl_log is not the six-field line write_stand_in's printf writes (seconds= decision= host= exit= http= full-ladder=, each value without a space): $line"
     seconds=${BASH_REMATCH[1]} decision=${BASH_REMATCH[2]} host=${BASH_REMATCH[3]} status=${BASH_REMATCH[4]} http=${BASH_REMATCH[5]} bypass=${BASH_REMATCH[6]}
     printf '  %s: %s, curl exit %s, HTTP %s, %ss, full-ladder %s\n' "$host" "$decision" "$status" "$http" "$seconds" "$bypass"
-    # Whether the fetch served what it asked for: curl exited 0 on an answer below 400. That is
-    # what curl's exit 0 alone said while ci_tools_curl ran `curl -f`, which exits 22 on a 400 or
-    # above. ci_tools_curl now runs curl without `--fail`, so that a 404 is one request, and
-    # returns 22 itself for such an answer, while the curl this stand-in ran exited 0 on it. A
-    # 3xx counts, as it did under `-f`: ci_tools__curl_held follows no redirect, returns 0 on one,
-    # and the blob request fetches what it names, so a 3xx is the source answering; and no
-    # refusal this rig arranges is a 3xx.
+    # Whether the fetch served what it asked for: curl exited 0 on an answer below 400.
+    # ci_tools_curl runs curl without `--fail`, so that a 404 is one request, and returns 22
+    # itself for an answer of 400 or above, while the curl this stand-in runs exits 0 on it, so
+    # curl's exit alone does not say. A 3xx counts: ci_tools__curl_held follows no redirect,
+    # returns 0 on one, and the blob request fetches what it names, so a 3xx is the source
+    # answering; and no refusal this rig arranges is a 3xx.
     fetched=false
     if [ "$status" -eq 0 ] && [[ $http == [23][0-9][0-9] ]]; then
       fetched=true

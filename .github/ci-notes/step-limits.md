@@ -162,6 +162,10 @@ The least room is in the `merge` job of `.github/workflows/dispatch-browser.yaml
 In `.github/workflows/ci.yaml`, the `changes` job's "Install dependencies" runs `install-frozen-bun.sh 90`, so its limit is 4 minutes.
 Its limit was 3 minutes, 180 s, which cut its second attempt before that attempt's 95 s could end.
 
+### The job limits set before their steps' own
+
+The `.github/workflows/dispatch-browser-nightly.yaml#re-record` job keeps the 30 minutes it took when its Chromium install had the 4 minutes the `multiprocess` job's install then had: the recording step's 22 + 4 = 26, and 200 s of steps with no budget rounded it up to 30.
+
 ### Each limit changed by the mirror-chain correction
 
 Every filename below is under `.github/workflows/`.

@@ -141,7 +141,7 @@ jobs:
         - /home/runner/actions-runner:/home/runner/actions-runner:ro
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # 1,080 + 180 + 240 + 120 + 180 + 180 + 120 + 960 + 300 + 240 + 407 = 4,007 s, 66 min 47 s, above the 40
-    # minutes below, which did not rise with its steps' own limits: the job's limit no longer holds them.
+    # minutes below.
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -302,7 +302,7 @@ jobs:
         - /home/runner/actions-runner:/home/runner/actions-runner:ro
     # why: .github/ci-notes/dispatch-browser.md#the-alone-jobs-measured-steps-and-its-budget
     # 180 + 180 + 240 + 120 + 180 + 120 + 360 + 240 + 370 = 1,990 s, 33 min 10 s, above the 18 minutes
-    # below, which did not rise with its steps' own limits: the job's limit no longer holds them.
+    # below.
     timeout-minutes: 18
     strategy:
       fail-fast: false
@@ -428,8 +428,7 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-two-process-jobs-measured-steps-and-its-budgets
     # 2 + 2 + 2 + 4 + 4 + 4 + 2 + 2 + 6 + 2 + 3 + 3 + 3 + 6 + 2 + 5 + 4 + 2 = 58 min before the steps that
-    # carry none, above the 33 minutes below, which did not rise with its steps' own limits: the job's limit
-    # no longer holds them.
+    # carry none, above the 33 minutes below.
     timeout-minutes: 33
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -602,7 +601,7 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#the-embedder-job-the-lanes-it-runs-on-and-its-budgets
   # 2 + 2 + 2 + 4 + 4 + 2 + 3 + 6 + 6 + 2 + 4 = 37 min before the steps that carry none, above the
-  # 19 minutes below, which did not rise with its steps' own limits: the job's limit no longer holds them.
+  # 19 minutes below.
   embedder:
     needs: dashboard
     if: inputs.lane == 'pull-request' || inputs.lane == 'full'
@@ -712,7 +711,7 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets
   # 240 + 120 + 120 + 120 + 180 + 360 + 240 + 240 + 420 + 240 + 3 = 2,283 s, 38 min 3 s, above the 15
-  # minutes below, which did not rise with its steps' own limits: the job's limit no longer holds them.
+  # minutes below.
   visual:
     needs: dashboard
     if: inputs.lane == 'full'
@@ -827,8 +826,7 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#why-the-merge-job-runs-on-arm64
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget
-    # 120 + 240 + 240 + 240 + 240 + 16 = 1,096 s, 18 min 16 s, above the 5 minutes below, which did not
-    # rise with its steps' own limits: the job's limit no longer holds them.
+    # 120 + 240 + 240 + 240 + 240 + 16 = 1,096 s, 18 min 16 s, above the 5 minutes below.
     timeout-minutes: 5
     env:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

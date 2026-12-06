@@ -56,7 +56,7 @@ The reading:
       `checkRuns(first: <count>, filterBy: {checkType: ALL})`, each with `steps(first: 100)`, the
       runs batched by count: at most 15 runs and 50 check runs a query, or one run of more in pages
       of up to 100, since GitHub answers a query that runs past 10 s with a 502 (about 0.2 s a run
-      and 0.06 s a check run on 2026-12-04). A query costs about runs x (1 + count) / 100 points,
+      and 0.06 s a check run). A query costs about runs x (1 + count) / 100 points,
       at least 1, and stays far below GitHub's 500,000 nodes. Each further page of a run's check
       runs, in pages of its first page's size, and of a check run's steps is read, 15 pages a query.
       Each run is read once.
@@ -148,7 +148,7 @@ What a reading's cache gives, read from the cache alone (but for job logs):
       2 x (B + 5) + 10 s of its site's B, the
       larger of 90 s and 1.5 times the nearest-rank 99th percentile of the site's successful
       installs in the 7-day reading (each through ALIASES), rounded up to 5 s, or 90 s where it
-      has none; FROZEN_BUN_KEPT's two sites keep #6900's B. A continue-on-error install's sample
+      has none; FROZEN_BUN_KEPT's two sites keep a fixed B. A continue-on-error install's sample
       counts when its log keeps it, those logs read longest first down to the 99th percentile.
       Three kinds of step with no successful run in the 7 days read no 30 days, which could give
       them none: a second path (its `if:` a guard's `cut == 'true'`), which runs only after a cut;
@@ -324,7 +324,7 @@ class BoundSpec:
     note: str
     min_seconds: int  # the least bound that keeps a second attempt, which `limits` makes the bound no smaller than
     attempt_bound: int | None = None  # install-frozen-bun.sh's B, the bound `limits` makes smaller when it must
-    one_fetch: int | None = None  # the bound of one fetch's attempts, its longest ladder: a step's least (D15)
+    one_fetch: int | None = None  # the bound of one fetch's attempts, its longest ladder: a step's least
 
     @property
     def min_minutes(self) -> int:
@@ -332,7 +332,7 @@ class BoundSpec:
 
     def least_minutes(self, job_minutes: int) -> int:
         """The least limit the step is held to: its bound's minutes; or, where neither its bound nor the least that
-        keeps a second attempt fits below its job's limit less 1, one fetch's (D15), at most the job's limit less 1.
+        keeps a second attempt fits below its job's limit less 1, one fetch's, at most the job's limit less 1.
         `check` reads no runs, so it reserves room for the other work of a step that does any beside its bounds.
         Its minimum must leave some of the job's remaining time for that work, as bounded_limit requires."""
         room = 60 * (job_minutes - 1)
@@ -343,7 +343,7 @@ class BoundSpec:
 
 
 # ci_tools_curl's ladder: curl 8.14.1 under `--retry 7 --retry-all-errors --retry-max-time 120` started its last
-# attempt at about 127 s against a local server that refused at once (measured 2026-12-05), so a ladder's new
+# attempt at about 127 s against a local server that refused at once, so a ladder's new
 # attempts take 130 s, then that last attempt runs to the call's `--max-time`.
 LADDER_NEW_ATTEMPTS = 130
 # ci_tools_curl's window when the step sets no CI_TOOLS_RETRY_WINDOW, and the bounds that variable takes.
@@ -355,9 +355,8 @@ GHCR_TOKEN_MAX_TIME = 60
 # source's word: a ghcr-mirror source three, one after another (`.github/scripts/ci-tools.sh#ci_tools__fetch_ghcr`:
 # the pull token ci_tools_ghcr_token mints, the blob request ci_tools__curl_held makes, and the store request that
 # blob's redirect names, each a ladder of its own), and every other source one. A primary and a ghcr-mirror second
-# source took 508.6 s in the tester's probe of that chain
-# (dispatch://INFRA-7846/comment/8d4569c8-3323-4e16-bbac-c9da99872004), past the 380 s two ladders would give them,
-# and below the 760 s four ladders do.
+# source took 508.6 s in a probe of that chain, past the 380 s two ladders would give them, and below the 760 s four
+# ladders do.
 SOURCE_LADDERS = {"ghcr-mirror": 3}
 
 
@@ -434,7 +433,7 @@ def _fetch_action(what: str, *fetches: tuple[tuple[str, ...], str]) -> dict[str,
 # ladders; or by neither, where its _READ_LADDERS reader reads its ladders from a file of this tree. An explicit
 # entry may also name the `--max-time` of each ci_tools_curl ladder it takes as "ladders". match_bound sizes a
 # derived entry from its ladders, takes any entry's ladders under the CI_TOOLS_RETRY_WINDOW its step sets, and the
-# longest of them as one fetch's bound (D15). install-frozen-bun.sh gives a formula of its B instead, and
+# longest of them as one fetch's bound. install-frozen-bun.sh gives a formula of its B instead, and
 # ci-ok-hold.sh's bound is read from its step's env (hold_bound). A row of "window" gives one item's window instead,
 # which match_bound takes once for each item its step runs it for (pull_images, _READ_COUNTS).
 BOUNDS: dict[str, dict[str, Any]] = {
@@ -442,7 +441,7 @@ BOUNDS: dict[str, dict[str, Any]] = {
         "kind": "command",
         "case": "alone",
         "formula": lambda b: 2 * (b + 5) + 10,
-        # 90 s is the B #6900's throttled controls proved: an install of 88.5 s passed in one attempt, and a stalled
+        # 90 s is the B throttled controls proved: an install of 88.5 s passed in one attempt, and a stalled
         # first attempt was cut and the second passed.
         "min_attempt_bound": 90,
         "note": "#6900's install-frozen-bun.sh <B>: 2 attempts * (B + 5 s kill grace) + 10 s wrapper",
@@ -496,7 +495,7 @@ BOUNDS: dict[str, dict[str, Any]] = {
     # A registry read's attempts and an image's pulls carry no bound of their own, so no window smaller than theirs
     # is shown to keep a second attempt: a step's least is its whole bound, one window for each read it makes
     # (_READ_COUNTS) or each image it pulls (pull_images), and where that does not fit, one item's window is one
-    # fetch's bound (D15).
+    # fetch's bound.
     "registry-read": {
         "kind": "command",
         "window": 120,
@@ -650,9 +649,8 @@ BOUNDS: dict[str, dict[str, Any]] = {
 }
 
 # The B of each frozen install's attempt, which `limits` reads from each site's own installs (frozen_bun_b), but at
-# these two sites, whose B #6900 set and which stays whatever the reading gives: 90 s at claude-envoy, the B its
-# throttled controls proved, and 105 s at the dashboard build
-# (`.github/ci-notes/ci.md#the-claude-envoy-frozen-bun-install-budget`).
+# these two sites, whose B stays whatever the reading gives: 90 s at claude-envoy, the B its throttled controls
+# proved, and 105 s at the dashboard build (`.github/ci-notes/ci.md#the-claude-envoy-frozen-bun-install-budget`).
 FROZEN_BUN_KEPT: dict[tuple[str, str], int] = {
     ("ci-job-claude-envoy.yaml", "claude-envoy"): 90,
     ("dispatch-browser.yaml", "dashboard"): 105,
@@ -898,7 +896,7 @@ def match_bound(uses: str, run: str, inputs: dict[str, Any] | None = None, env: 
                  "note": f"{entry['note']}: {len(rows)} ci_tools_curl ladders, each 130 s of new attempts and a last "
                          f"attempt of its row's max_time"}
     fetches = entry.get("ladders")
-    # One fetch's attempts: the longest of the step's ladders, under its window (D15).
+    # One fetch's attempts: the longest of the step's ladders, under its window.
     one_fetch = ladder(max(fetches), window) if fetches else None
     if fetches and window != RETRY_WINDOW:
         return BoundSpec(name=name, bound_seconds=_ladders(*fetches, window=window), case=entry["case"],
@@ -919,7 +917,7 @@ def match_bound(uses: str, run: str, inputs: dict[str, Any] | None = None, env: 
             items, note = next((count(legs, each) for pattern, count in _READ_COUNTS if pattern.search(joined)),
                                (1, entry["note"]))
         # Each item keeps a second attempt only in the whole window of its own, so the least bound is all of them;
-        # where that does not fit, one item's window is one fetch's bound (D15).
+        # where that does not fit, one item's window is one fetch's bound.
         return BoundSpec(name=name, bound_seconds=items * each, case=entry["case"], note=note,
                          min_seconds=items * each, one_fetch=each)
     return BoundSpec(name=name, bound_seconds=int(entry["bound_seconds"]), case=entry["case"], note=entry["note"],
@@ -2771,17 +2769,17 @@ CALL_TIMEOUT = 300  # seconds a call may take before it counts as timed out
 ATTEMPTS = 6  # tries of a call refused with a 5xx, a timeout or a dropped connection
 RETRY_WAIT = 10  # seconds before the second try, doubled before each later one: 10, 20, 40, 80, 160
 SECONDARY_WAIT = 60  # seconds to wait on a secondary rate limit that names no Retry-After
-NODES_MAX = 100  # ids one nodes(ids:) query takes; a count query of 100 runs answered in 1.7 s on 2026-12-04
-# A query GitHub does not answer within 10 s fails with a 502. On 2026-12-04 a steps query took about 0.2 s a run and
-# 0.06 s a check run (10 runs of one check run: 2.2 s; 25: 4.8 s; one run of 81 check runs and 697 steps: 4.8 s;
-# two runs of 113: a 502 after 11 s), so a query of several runs or pages holds at most the sizes below. In the smoke
-# read of 2026-12-04 a query of 15 runs failed 5 times in 44, and a run read alone in one page of 59 to 100 check runs
-# 25 times in 138 (each of 71 to 100); each such query is read again in halves (see Reading._steps_batch).
+NODES_MAX = 100  # ids one nodes(ids:) query takes; a count query of 100 runs answered in 1.7 s
+# A query GitHub does not answer within 10 s fails with a 502. A steps query took about 0.2 s a run and 0.06 s a
+# check run (10 runs of one check run: 2.2 s; 25: 4.8 s; one run of 81 check runs and 697 steps: 4.8 s; two runs of
+# 113: a 502 after 11 s), so a query of several runs or pages holds at most the sizes below. In a smoke read a query
+# of 15 runs failed 5 times in 44, and a run read alone in one page of 59 to 100 check runs 25 times in 138 (each of
+# 71 to 100); each such query is read again in halves (see Reading._steps_batch).
 RUNS_PER_QUERY = 15  # runs, or further pages, in one query: about 3 s
 CHECK_RUNS_PER_QUERY = 50  # check runs in one query of several runs: about 3 s; a run of more is read alone
 PAGE_MIN = 25  # a run read alone whose query fails shrinks its checkRuns(first:) page by halves down to this
 CHECK_RUN_TIERS = (1, 2, 4, 8, 16, 32, 64, 100)  # runs are batched with others of the same tier of count
-HEADS_PER_QUERY = 50  # heads one tree query reads, as the INFRA-6469 reading's workflow_graphs reads them
+HEADS_PER_QUERY = 50  # heads one tree query reads
 BLOBS_PER_QUERY = 25  # blobs one query reads: a workflow file stays below 64,000 bytes, so an answer below 1.6 MB
 GQL_RATE = "rateLimit { cost remaining resetAt limit }"
 STEP_FIELDS = "number name status conclusion startedAt completedAt"
@@ -4655,15 +4653,13 @@ def bounded_limit(bound: int, case: str, longest: float | None, job_minutes: int
     """A step that bounds its own attempts: ceil(bound / 60) minutes where it runs its bounded command alone, and
     ceil((bound + 1.5 x longest) / 60) where it does other work too (`other` seconds in place of 1.5 x longest where
     the step has no successful run); both at least 2. Where that does not fit below the job's limit less 1, the job's
-    limit stays, since no job's limit rises (dispatch://INFRA-7846/comment/76a6c445-1d5e-44ad-8ed5-eba2c07d3b27): the
-    step takes smaller bounds that fit, named with its bounds before and after (a smaller B for install-frozen-bun.sh
-    <B>, whose bound is 2 x (B + 5) + 10 s), down to `minimum`, the least bound that keeps a second attempt (by
-    default 2 x (90 + 5) + 10 s for install-frozen-bun.sh, 90 s being the B its controls proved, and the bound itself
-    for any other). Where only a bound below that least fits, a step whose fetches name `one_fetch`, the bound of
-    one fetch's attempts, takes ceil((one_fetch + 1.5 x longest) / 60), at least 2 and at most the job's limit less 1,
-    its fetches trying again only within that limit (D15,
-    dispatch://INFRA-7846/comment/963d6675-4fec-45a2-b52e-862aa83d874f); any other goes to the architect. The calc's
-    attempt_bound is the B the step takes: `attempt_bound`, or the smaller one that fits."""
+    limit stays, since no job's limit rises: the step takes smaller bounds that fit, named with its bounds before and
+    after (a smaller B for install-frozen-bun.sh <B>, whose bound is 2 x (B + 5) + 10 s), down to `minimum`, the
+    least bound that keeps a second attempt (by default 2 x (90 + 5) + 10 s for install-frozen-bun.sh, 90 s being the
+    B its controls proved, and the bound itself for any other). Where only a bound below that least fits, a step whose
+    fetches name `one_fetch`, the bound of one fetch's attempts, takes ceil((one_fetch + 1.5 x longest) / 60), at
+    least 2 and at most the job's limit less 1, its fetches trying again only within that limit; any other goes to
+    the architect. The calc's attempt_bound is the B the step takes: `attempt_bound`, or the smaller one that fits."""
     frozen = BOUNDS["install-frozen-bun.sh"]
     if minimum is None:
         minimum = frozen["formula"](frozen["min_attempt_bound"]) if attempt_bound is not None else bound
@@ -4715,7 +4711,7 @@ def percentile_99(ordered: list[int]) -> int | None:
 
 def frozen_bun_b(p99: int | None) -> int:
     """The B of a frozen install's attempt at a site whose successful installs have this 99th percentile: the larger
-    of 90 s, the B #6900's controls proved, and 1.5 times it, rounded up to 5 s; 90 s where the site has none."""
+    of 90 s, the B throttled controls proved, and 1.5 times it, rounded up to 5 s; 90 s where the site has none."""
     least = BOUNDS["install-frozen-bun.sh"]["min_attempt_bound"]
     return least if p99 is None else max(least, 5 * ((3 * p99 + 9) // 10))
 
@@ -4742,7 +4738,7 @@ def successful_installs(seconds: list[int], coe: list[Sample], check: _LogCheck,
 @dataclass
 class FrozenB:
     """The B of one frozen install's site: the B it takes before the job's limit is read, the B its installs give,
-    their 99th percentile and the installs, and #6900's B where that stays (FROZEN_BUN_KEPT)."""
+    their 99th percentile and the installs, and the site's fixed B where it has one (FROZEN_BUN_KEPT)."""
     b: int
     computed: int
     p99: int | None
@@ -4786,7 +4782,7 @@ def _step_name(r: StepRecord) -> str:
     return f"{r.workflow}#{r.job_id} step {r.step_index} ({r.display_name})"
 
 
-# The reason of each kind of step with no successful run that no 30-day read could give one (D14), as its note and
+# The reason of each kind of step with no successful run that no 30-day read could give one, as its note and
 # its `# named` line give it; a dropped-by-logs reason goes on with its counts.
 NO_SAMPLE_REASONS = {
     "after-a-cut": "a second path that runs only after its first step's limit cut it, so no successful run by design",
@@ -4814,7 +4810,7 @@ def step_limit(r: StepRecord, seconds: float | None, other: float | None, arithm
                b: int | None, job_limit: int | None, fallback: str) -> tuple[str, LimitCalc]:
     """A step's rule and limit at the head from what its reading gives, as `limits` and `rebound` both compute it: the
     seconds of its longest successful run (None for none), else the seconds `other` work stands for, with their
-    arithmetic; whether it takes its bounds alone, its runs giving no other work (D14); the B of its frozen install's
+    arithmetic; whether it takes its bounds alone, its runs giving no other work; the B of its frozen install's
     site (None for none); its job's limit; and its fallback."""
     if r.bound is not None:
         bound = BOUNDS["install-frozen-bun.sh"]["formula"](b) if b is not None else r.bound.bound_seconds
@@ -4978,11 +4974,10 @@ def cmd_limits(args: argparse.Namespace) -> int:
             computed = frozen_bun_b(p99)
             bees[r.key] = FrozenB(computed if kept is None else kept, computed, p99, installs, kept)
 
-    # A step with no successful run in the 7 days that no 30-day read could give one (D14,
-    # dispatch://INFRA-7846/comment/62b73c10-7bac-4397-b01e-dcc2563b2026): a second path, which runs only after its
-    # first step's limit cut it; a step no revision of the reading holds, through ALIASES either, new in this change;
-    # and a step whose log showed a failure in each run of it the API called a success, as the installs of
-    # ci-job-tool-fallback.yaml under their planted faults. It reads no 30 days: it takes the limit of its bounds
+    # A step with no successful run in the 7 days that no 30-day read could give one: a second path, which runs only
+    # after its first step's limit cut it; a step no revision of the reading holds, through ALIASES either, new in
+    # this change; and a step whose log showed a failure in each run of it the API called a success, as the installs
+    # of ci-job-tool-fallback.yaml under their planted faults. It reads no 30 days: it takes the limit of its bounds
     # alone, the other work they would add needing a run, and a step that bounds no attempt its kind's.
     no_sample: dict[str, tuple[str, str]] = {}  # key -> (its kind, the reason)
     defined: tuple[set[str], set[str]] | None = None
