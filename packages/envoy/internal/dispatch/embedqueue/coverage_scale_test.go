@@ -634,10 +634,10 @@ const smallCoverageCorpusKey = "the small coverage corpus (openSmallCoverageCorp
 // what else the state needs. The database is a clone of a template the first test of this
 // process to ask loads once (storetest.OpenFrom): this tree's migrations, autovacuum turned off on
 // embeddings before the load, so no autovacuum or autoanalyze of embeddings sets its visibility
-// map or its statistics while a test makes its state, then the corpus, a freeze of embeddings and
-// the analyze. A clone keeps the template's tables, their storage parameters (autovacuum_enabled
-// among them) and their statistics; it keeps none of the template's database settings, and its
-// counters of scans start at none.
+// map or its statistics while a test makes its state, then the corpus, a freeze of embeddings
+// repeated until every row of it is frozen, and the analyze. A clone keeps the template's tables,
+// their storage parameters (autovacuum_enabled among them) and their statistics; it keeps none of
+// the template's database settings, and its counters of scans start at none.
 //
 // The template freezes embeddings (VACUUM (FREEZE)) once the corpus is loaded, so that a vacuum
 // of a clone marks every page of embeddings all-visible, whatever the server's synchronous_commit
@@ -657,8 +657,16 @@ const smallCoverageCorpusKey = "the small coverage corpus (openSmallCoverageCorp
 // load's commit from the commit log itself (heap_prepare_freeze_tuple and heap_pre_freeze_checks
 // in heapam.c), and a frozen row's inserting transaction reads as FrozenTransactionId, which every
 // later vacuum counts as committed and as old enough that no transaction can still see it running,
-// so a clone's vacuum marks every page of the loaded table all-visible. Every Postgres name here is
-// from PostgreSQL 18's source (src/backend/access/heap/ and src/backend/access/transam/clog.c).
+// so a clone's vacuum marks every page of the loaded table all-visible.
+//
+// One freeze can leave the loaded rows unfrozen while a session on the template holds a snapshot
+// from before the load committed. heap_prepare_freeze_tuple freezes an xmin only if it precedes
+// OldestXmin, which ComputeXidHorizons holds back for sessions on the same database. The fill
+// waits through testwait.Until, repeating the freeze until no row's xmin is as new as or newer
+// than embeddings.relfrozenxid: VACUUM advances that cutoff past the load's transaction only
+// after every loaded row is frozen. The wait's failure reports the last count. Every Postgres
+// name here is from PostgreSQL 18's source (src/backend/access/heap/,
+// src/backend/access/transam/clog.c and src/backend/storage/ipc/procarray.c).
 //
 // So each clone starts with every row of embeddings frozen, but not necessarily with every page
 // all-visible in its visibility map: the template's freeze marks only the pages on which it could
@@ -692,7 +700,15 @@ func openSmallCoverageCorpus(t *testing.T) *store.Store {
 		}
 		mustExec(t, database.Pool, `alter table embeddings set (autovacuum_enabled = false)`)
 		loadCoverageCorpus(t, databaseURL, coverageScale{value: 0.005, text: "0.005"}, repositoryProse(t), string(script))
-		mustExec(t, database.Pool, `vacuum (freeze) embeddings`)
+		testwait.Until(t, "every row of embeddings frozen in the corpus's template (the rows counted unfrozen last)", func() (int64, bool) {
+			mustExec(t, database.Pool, `vacuum (freeze) embeddings`)
+			var unfrozen int64
+			if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings e, pg_class c
+				where c.oid = 'embeddings'::regclass and age(e.xmin) <= age(c.relfrozenxid)`).Scan(&unfrozen); err != nil {
+				t.Fatalf("count the rows of embeddings the template's freeze left unfrozen: %v", err)
+			}
+			return unfrozen, unfrozen == 0
+		})
 		mustExec(t, database.Pool, `analyze `+coverageScaleTables)
 		return nil
 	})
