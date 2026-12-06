@@ -8,8 +8,10 @@ body: |-
   to that create, another replica's, counts as made. A profile signs in as its source secret's
   ServiceAccount. The released document keeps its four fields, `tenant_id`, `client_id`,
   `federated_token` and `expires_at`, the last now the TokenRequest token's own expiry. The
-  secret's tier is its owner's choice, and a secret whose stored name is no ServiceAccount name,
-  such as an uppercase one, is refused before any call. The broker reaches the cluster's API as
+  secret's tier is its owner's choice: an agent-tier one releases on its owner's automatic grant,
+  and only the secret `BROKER_AZURE_LOGIN_SECRET` names, and each profile of it, still needs a
+  person's approval for each release. A secret whose stored name is no ServiceAccount name, such
+  as an uppercase one, is refused before any call. The broker reaches the cluster's API as
   its pod does, from `KUBERNETES_SERVICE_HOST`, `KUBERNETES_SERVICE_PORT` and the pod's mounted
   ServiceAccount token and CA, read again at each release, and its only calls there get and
   create a ServiceAccount in `cipher-azure` and create a token of one: its Role needs `get` and
