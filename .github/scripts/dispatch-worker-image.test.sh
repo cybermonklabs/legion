@@ -39,7 +39,8 @@
 #      jobs listed no build job, and the jobs read until the build job succeeded and not after;
 #   2. a first read of the list, of the run and of its jobs, each refused with a 502, are read
 #      again (each read goes through gh_read); a list whose every read is refused: exit 1 naming
-#      it, and no dispatch; jobs whose every read is refused: exit 1 naming the run;
+#      it, no dispatch and no run read; jobs whose every read is refused: exit 1 with one error
+#      naming the run, and no build success or job URL;
 #   3. a listed run of SHA in progress: no dispatch, the reuse printed with the run's id, and
 #      its jobs read until the build job succeeded: exit 0;
 #   4. a listed run of SHA that succeeded: no dispatch, exit 0;
@@ -95,11 +96,12 @@ cat > "$work/bin/gh" <<GH
 # (dispatch.json), no-run-id (dispatch-no-run-id.hand-made.json), empty (no answer at all) or
 # refused (dispatch-refused.*), and <work>/stage/ref is the ref an accepted or no-run-id dispatch
 # must name. <work>/stage/list is the list of runs it answers a read of <work>/stage/sha's runs
-# with, and <work>/stage/refuse-list how many of the first such reads it refuses with GitHub's 502
-# first. <work>/stage/runs lists the run answers, one fixture a line, and <work>/stage/refuse how
-# many of the first reads of the run it refuses with GitHub's 502 first. <work>/stage/jobs lists
-# the answers to the reads of the run's jobs the same way, and is empty where the case expects no
-# such read; <work>/stage/refuse-jobs is how many of the first such reads it refuses with a 502.
+# with, and <work>/stage/refuse-list how many of the first such reads it refuses with GitHub's 502.
+# <work>/stage/runs lists the run answers, one fixture a line, and <work>/stage/refuse how many of
+# the first reads of the run it refuses with GitHub's 502. <work>/stage/jobs lists the answers to
+# the reads of the run's jobs the same way, and is empty where the case expects no such read;
+# <work>/stage/refuse-jobs is how many of the first such reads it refuses with a 502.
+# Each refusal setting also takes 'always' to refuse every read, regardless of the retry count.
 set -euo pipefail
 if [ "\${1:-}" = api ] && [ "\${2:-}" = rate_limit ]; then
   printf '%s\n' "\$*" >> "$work/rate-calls"
@@ -169,8 +171,9 @@ case \$route in
       *"?head_sha=\$sha&"* | *"&head_sha=\$sha&"*) ;;
       *) refuse "\$@" ;;
     esac
+    refuse_reads=\$(cat "$work/stage/refuse-list")
     refused=\$(wc -l < "$work/refused-list-calls")
-    if [ "\$refused" -lt "\$(cat "$work/stage/refuse-list")" ]; then
+    if [ "\$refuse_reads" = always ] || [ "\$refused" -lt "\$refuse_reads" ]; then
       printf '%s\n' "\$*" >> "$work/refused-list-calls"
       echo "gh: Server Error (HTTP 502)" >&2
       exit 1
@@ -179,8 +182,9 @@ case \$route in
     answer "$fixtures/\$(cat "$work/stage/list")"
     ;;
   repos/$repo/actions/runs/$run_id)
+    refuse_reads=\$(cat "$work/stage/refuse")
     refused=\$(wc -l < "$work/refused-run-calls")
-    if [ "\$refused" -lt "\$(cat "$work/stage/refuse")" ]; then
+    if [ "\$refuse_reads" = always ] || [ "\$refused" -lt "\$refuse_reads" ]; then
       printf '%s\n' "\$*" >> "$work/refused-run-calls"
       echo "gh: Server Error (HTTP 502)" >&2
       exit 1
@@ -193,8 +197,9 @@ case \$route in
     ;;
   repos/$repo/actions/runs/$run_id/jobs)
     [ -s "$work/stage/jobs" ] || refuse "\$@"
+    refuse_reads=\$(cat "$work/stage/refuse-jobs")
     refused=\$(wc -l < "$work/refused-jobs-calls")
-    if [ "\$refused" -lt "\$(cat "$work/stage/refuse-jobs")" ]; then
+    if [ "\$refuse_reads" = always ] || [ "\$refused" -lt "\$refuse_reads" ]; then
       printf '%s\n' "\$*" >> "$work/refused-jobs-calls"
       echo "gh: Server Error (HTTP 502)" >&2
       exit 1
@@ -224,7 +229,7 @@ chmod +x "$work/bin/gh"
 # fixtures separated by spaces, none unless the case sets it, are the answers to the reads of the
 # run's jobs, in order; REFUSE_LIST_READS, REFUSE_READS and REFUSE_JOBS_READS, 0 unless the case
 # sets them, are how many of the first reads of that list, of the run and of its jobs GitHub
-# refuses. Sets out and status.
+# refuses, or 'always' to refuse every read. Sets out and status.
 drive() {
   local ref=$1 sha=$2
   local -a jobs
@@ -304,18 +309,20 @@ check "  printing the run's html_url" "$(contains "$out" "$run_url")"
 check "dispatches once all the same" "$(is "$(count dispatch-calls)" 1)"
 
 echo "case: a list of runs GitHub refuses at every read"
-REFUSE_LIST_READS=3 drive legion/INFRA-7989 "$head_sha" accepted run-success.json
+REFUSE_LIST_READS=always drive legion/INFRA-7989 "$head_sha" accepted run-success.json
 check "exits 1" "$(is "$status" 1)"
 check "names the list of SHA's runs it could not read" "$(error_names worker-image.yaml "$head_sha")"
 check "dispatches nothing, since a build of SHA may already run" "$(is "$(count dispatch-calls)" 0)"
 check "reads no run" "$(is "$(count run-calls)" 0)"
 
 echo "case: a run's jobs GitHub refuses at every read"
-REFUSE_JOBS_READS=3 JOBS="jobs-47589722506.json" drive legion/INFRA-7989 "$head_sha" accepted run-in-progress.json
+REFUSE_JOBS_READS=always JOBS="jobs-47589722506.json" drive legion/INFRA-7989 "$head_sha" accepted run-in-progress.json
 check "exits 1" "$(is "$status" 1)"
 check "prints one ::error:: line" "$(is "$(error_count)" 1)"
 check "  naming the run whose jobs it could not read" "$(error_names "$run_id" jobs)"
-check "the jobs were read three times, each refused" "$(is "$(count refused-jobs-calls)" 3)"
+check "no jobs read succeeds" "$(is "$(count jobs-calls)" 0)"
+check "prints no build success" "$(is "$(contains "$out" 'built, probed and pushed')" false)"
+check "prints no build job's html_url" "$(is "$(contains "$out" "$build_job_url")" false)"
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
 echo "case: a listed run of SHA in progress is waited on, and nothing is dispatched"

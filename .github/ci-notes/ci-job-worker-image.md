@@ -338,6 +338,10 @@ So when the POST fails, the script cannot confirm the dispatch: GitHub may have 
 The script passes gh's error on, says that it cannot confirm the dispatch, and exits 1.
 Each read of the run, like each read of the list, goes through `.github/scripts/gh-read.sh#gh_read`, whose ladder reads it again after a refusal such as a 502.
 
+`dispatch-worker-image.test.sh` checks these reads against GitHub's captured answers, without a network.
+Its refusal settings take a count of the first reads to refuse, or `always` to refuse every read, so persistent faults do not depend on `gh_read`'s attempt count.
+The list case checks that nothing is dispatched and no run is read; the jobs case checks one error naming the run and no build success or job URL.
+
 The run's `head_sha` is checked at its first read, the reused run's as the dispatched run's.
 The dispatch builds the branch's head at the moment GitHub takes it, and a push to the branch after the e2e run started makes that another commit than the proof checks out (`github.sha`).
 The script then fails, naming both commits, and the remedy is a new dispatch of e2e.yaml at the new head.
