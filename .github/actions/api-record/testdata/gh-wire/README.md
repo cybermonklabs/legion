@@ -14,7 +14,8 @@ Content-Length and chunk sizes count body bytes alone, so the placeholder change
 | `rest-get.http` | `gh api repos/o/r/pulls/1` |
 | `post-body.http` | `gh api -X POST repos/o/r/issues -f title=t` |
 | `graphql.http` | `gh api graphql -f query='query{rateLimit{cost}}'` |
-| `redirect.http`, `redirect-hop.http` | `gh api repos/o/r/moved`, answered with `301 Location: https://api.github.com/repos/o/r/pulls/1` |
+| `redirect.http` | `gh api repos/o/r/moved`, answered with `301 Location: https://api.github.com/repos/o/r/pulls/1` |
+| `redirect-hop.http` | The following request from the same command and redirect answer. |
 | `upload.http` | `gh api -X POST 'https://uploads.github.com/repos/o/r/releases/1/assets?name=asset.bin' -H 'Content-Type: application/octet-stream' --input asset.bin`, where the file held `abc` |
 | `chunked-input.http` | `printf x \| gh api -X PATCH repos/o/r/pulls/1 --input -` |
 

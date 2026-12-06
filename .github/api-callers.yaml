@@ -152,10 +152,10 @@ templates:
     research_rows: [11]
   artifact_api: &artifact_api
     <<: *base
-    client: node
+    client: curl
     recorder: inline
-    route: replace the token-bearing cross-run download action with the listener's inline list and archive reads
-    evidence: .github/workflows/image-candidate.yaml:71
+    route: listener inline call, curl -D with --max-redirs 0 for each archive's 302, start and response objects and EXIT close; the blob read after it carries no token and is no API request
+    evidence: .github/workflows/image-candidate.yaml:120
     proof_route: proof_push
     research_rows: [43]
   standin: &standin
@@ -396,6 +396,7 @@ callers:
   - {<<: [*report, *w39], job: test-fixtures, step: 'uses:./.github/actions/ci-ok-report#1'}
   - &w40 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-test.yaml, events: *ci_events, job: test, step: 'uses:actions/checkout#1'}
   - {<<: [*setup_bun, *w40], job: test, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*setup_node, *w40], job: test, step: 'uses:actions/setup-node#1'}
   - {<<: [*setup_go, *w40], job: test, step: 'id:setup-go'}
   - {<<: [*artifact, *w40], job: test, step: 'uses:actions/download-artifact#1'}
   - {<<: [*report, *w40], job: test, step: 'uses:./.github/actions/ci-ok-report#1'}
@@ -512,8 +513,8 @@ callers:
   - {<<: [*setup_go, *w54], job: proof, step: 'uses:actions/setup-go#1'}
   - {<<: [*compare_cache, *w54], job: proof, step: 'name:Run the proof'}
   - {<<: [*compare_issue, *w54], job: proof, step: 'name:Run the proof'}
-  - &w55 {<<: [*gh, *base], workflow: .github/workflows/image-candidate.yaml, events: [workflow_run], job: listener, step: 'id:archives', recorder: inline, route: 'listener inline gh api -i, start and response objects and EXIT close', evidence: .github/workflows/image-candidate.yaml:57, proof_route: proof_push, research_rows: [42]}
-  - {<<: [*artifact_api, *w55], job: listener, step: 'uses:actions/download-artifact#1', recorder: inline}
+  - &w55 {<<: [*gh, *base], workflow: .github/workflows/image-candidate.yaml, events: [workflow_run], job: listener, step: 'id:archives', recorder: inline, route: 'listener inline call, gh api -i for each list page, start and response objects and EXIT close', evidence: .github/workflows/image-candidate.yaml:117, proof_route: proof_push, research_rows: [42]}
+  - {<<: [*artifact_api, *w55], job: listener, step: 'id:archives', recorder: inline}
   - {<<: [*registry, *w55], job: listener, step: 'uses:docker/login-action#1'}
   - &w56 {<<: [*checkout, *base], workflow: .github/workflows/large-pr-label.yaml, events: [pull_request], job: label, step: 'uses:actions/checkout#1'}
   - {<<: [*gh, *w56], job: label, step: 'name:Label the pull request large-pr when it is large, and take the label off when it is not', evidence: .github/workflows/large-pr-label.yaml:60, research_rows: [28, 29]}

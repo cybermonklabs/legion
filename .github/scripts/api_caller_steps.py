@@ -381,9 +381,14 @@ class ApiCallerCheck:
             closing = re.search(r'(?m)^' + re.escape(opening[1]) + r'\}', text[opening.end():])
             if closing:
                 end = opening.end() + closing.end()
-                functions.append((opening.start(), end, text[opening.start():end]))
-        request_functions = [(start, end) for start, end, body in functions
-                             if re.search(r'\bgh\s+api\s+-i\b', body) and 'api-inline:' in body]
+                functions.append((opening[2], opening.start(), end, text[opening.start():end]))
+        # A request function prints its api-inline lines itself, or through a function of the
+        # step that prints them, called in command position.
+        printers = [name for name, _, _, body in functions if 'api-inline:' in body]
+        request_functions = [(start, end) for _, start, end, body in functions
+                             if re.search(r'\bgh\s+api\s+-i\b', body) and (
+                                 'api-inline:' in body
+                                 or any(re.search(rf'(?m)^\s*{re.escape(name)}\b', body) for name in printers))]
         for number in raw_gh(text):
             offset = sum(len(line) + 1 for line in text.splitlines()[:number - 1])
             if not any(start <= offset < end for start, end in request_functions):

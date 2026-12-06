@@ -120,6 +120,13 @@ jobs:
       # absent, as on a developer's machine, those cases print a SKIP line and count nothing.
       - uses: ./.github/actions/install-changie
 
+      - name: Set up Node24 for the API recorder and independent traces
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"api_record_gh_test"') || contains(inputs.matched-filters, '"gh_read_test"') || contains(inputs.matched-filters, '"release_push_test"') || contains(inputs.matched-filters, '"api_trace_tap_test"') || contains(inputs.matched-filters, '"api_trace_preload_test"')
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          token: ''
+
       # The three harnesses that stay steps of their own, run before the pool below queues any.
       # gh-read.test.sh's last case reads this job's own Runner.Worker among its parents, which a
       # pooled harness, whose parent is the pool's recorder, does not have; it and
@@ -146,6 +153,14 @@ jobs:
       - name: Test the harness pool
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"harness_pool_test"')
         run: .github/scripts/harness-pool.test.sh
+
+      - name: Test the independent HTTP API trace (a stand-in GitHub)
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"api_trace_tap_test"')
+        run: bash .github/scripts/api-trace-tap.test.sh
+
+      - name: Test the independent Node API trace
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"api_trace_preload_test"')
+        run: node --test .github/scripts/api-trace-preload.test.cjs
 
       # The script harnesses from here on, each a bash script of fakes that mostly waits on its
       # fakes' answers, polls and deadlines rather than computing: as one step after another they
@@ -313,6 +328,10 @@ jobs:
       - name: Test the release credential check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_release_credentials_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-release-credentials.test.sh .github/scripts/check-release-credentials.test.sh
+
+      - name: Test the image candidate's inline archive reads (a stand-in GitHub)
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"image_candidate_listener_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/image-candidate-listener.test.sh .github/scripts/image-candidate-listener.test.sh
 
       - name: Test the workflow secret check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_workflow_secrets_test"')

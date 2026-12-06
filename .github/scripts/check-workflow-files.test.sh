@@ -1682,12 +1682,22 @@ for fault in missing close-condition matrix not-last action direct-wrapper; do
   fi
 done
 
+# api_inline_fixture <root> <variant>: the listener's inline route. Its request function prints its
+# lines itself, or through the step's line function (printer); unrecorded leaves that function
+# printing none, though the step prints the same text elsewhere.
 api_inline_fixture() {
   local root=$1 variant=$2 permission='{actions: read, packages: write}' checkout='' digest=observation_digest
+  local helper='' record="            printf 'api-inline: request_start response\\n'" outside=''
   case "$variant" in
     permission) permission='{actions: write, packages: write}' ;;
     checkout) checkout='      - uses: actions/checkout@pin' ;;
     close) digest=not_the_digest ;;
+    printer)
+      helper=$'          emit() {\n            printf \'api-inline: %s\\n\' "$1"\n          }\n'
+      record='            emit request_start' ;;
+    unrecorded)
+      record='            : prints no line'
+      outside="          printf 'api-inline: request_start response\\n'" ;;
   esac
   cat > "$root/.github/workflows/image-candidate.yaml" <<YAML
 name: Listener fixture
@@ -1702,8 +1712,8 @@ $checkout
         env:
           GH_TOKEN: \${{ github.token }}
         run: |
-          api_call() {
-            printf 'api-inline: request_start response\\n'
+$helper          api_call() {
+$record
             gh api -i repos/example/repository/actions/runs/1/artifacts
             curl -D headers --max-redirs 0 "\$url"
           }
@@ -1712,6 +1722,7 @@ $checkout
           }
           trap close EXIT
           printf 'api-inline: job_open\\n'
+$outside
           api_call
 YAML
   # This route has no checkout, so its census contains only the actual caller.
@@ -1722,12 +1733,14 @@ callers:
 YAML
 }
 
-echo "case: the isolated listener's inline route keeps its access and close"
-root=$(fixture api-inline-pass)
-api_inline_fixture "$root" pass
-run_check "$root"
-check "the inline route passes" "$(is "$status" 0)"
-for fault in permission checkout close; do
+for variant in pass printer; do
+  echo "case: the isolated listener's inline route keeps its access and close ($variant)"
+  root=$(fixture "api-inline-$variant")
+  api_inline_fixture "$root" "$variant"
+  run_check "$root"
+  check "the inline route passes" "$(is "$status" 0)"
+done
+for fault in permission checkout close unrecorded; do
   echo "case: the isolated listener refuses $fault (f)"
   root=$(fixture "api-f-$fault")
   api_inline_fixture "$root" "$fault"
@@ -1735,6 +1748,8 @@ for fault in permission checkout close; do
   check "exits 1" "$(is "$status" 1)"
   check "names clause f" "$(contains "$out" 'API census (f):')"
 done
+check "a gh request in a function that prints no line is outside the recording function" \
+  "$(contains "$out" 'API census (f): a listener gh request is outside its inline recording function.')"
 
 echo "case: only the named temporary log-channel probe is excluded"
 root=$(fixture api-probe-exclusion)

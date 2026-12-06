@@ -11,9 +11,10 @@
 # release_publish stays in its concurrency group; a job condition downstream of a skippable job
 # calls `always()` and tests the result of every job whose outputs it reads; and a job of the
 # workflow_run promoter checks out nothing and admits only another branch's run of this repository
-# from a dispatch. The check is a tripwire over named patterns (the commands,
-# actions and paths its lists hold), not a proof that no other code runs, and these cases exercise
-# those patterns, on each side of each line.
+# from a dispatch, which the repository's own image-candidate.yaml passes as it stands, with no
+# action the credentialed list did not hold before its inline reads. The check is a tripwire over
+# named patterns (the commands, actions and paths its lists hold), not a proof that no other code
+# runs, and these cases exercise those patterns, on each side of each line.
 #
 # Each case builds a miniature repository under a temporary directory, with the real script and
 # the shell_commands.py module it imports symlinked into it and the four workflows written green,
@@ -935,6 +936,16 @@ mutate "$root/$CANDIDATE" "$candidate_events" $'      github.event.workflow_run.
 mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: >-\n      ${{\n'
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
+
+echo "case: the listener as changed passes rules 1, 3 and 9 with no CREDENTIALED_USES entry added for it"
+# The repository's own image-candidate.yaml in place of the promoter above: its inline step makes
+# the job's GitHub requests with gh, curl and jq, which hold no dependency code, and it keeps no
+# checkout and its if: terms.
+root=$(fixture candidate-as-changed)
+cp "$script_dir/../workflows/image-candidate.yaml" "$root/$CANDIDATE"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "reports no problem" "$(is "$(grep -c '^::error::' <<<"$out" || true)" 0)"
 
 envoy_if=$'    if: always() && needs.pi_envoy_build.result == \'success\' && needs.pi_envoy_build.outputs.skip != \'true\'\n'
 legion_if=$'    if: always() && needs.pi_legion_build.result == \'success\' && needs.pi_legion_build.outputs.skip != \'true\' && (needs.pi_envoy_publish.result == \'success\' || needs.pi_envoy_publish.result == \'skipped\')\n'
