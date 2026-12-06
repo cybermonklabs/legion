@@ -5,9 +5,12 @@ description: "Use when a plan version is finished and must be reviewed before it
 
 # Plan review
 
-Find each fault of a finished plan that would derail the work, through several fresh readers at one time, each with one lens. Then decide each finding yourself.
+Find each fault of a finished plan that would derail the work. Use several fresh readers at one time, each with one lens. Then decide each finding yourself.
 
-**Done when:** each lens read the same plan version, each finding is fixed in the plan or answered with evidence, and both `plan-reviewer` calls answer `approved` for that version.
+**Done when:**
+- each lens read the same plan version
+- each finding is fixed in the plan or answered with evidence
+- both `plan-reviewer` calls answer `approved` for that version
 
 ## Steps
 
@@ -17,9 +20,9 @@ Find each fault of a finished plan that would derail the work, through several f
    | Lens | How | What it gets |
    | --- | --- | --- |
    | The document | `skill://ce-doc-review` with `mode:non-interactive` and the copy's path | The copy. Its personas each take one lens of their own. |
-   | The goal and each requirement | `task(agent="plan-reviewer")` | The plan version, the agreed spec and its Verification document, and the owner's task block as the scope that it leaves out and the expected `parent` of each block. |
-   | The architecture | `task(agent="plan-reviewer")`, asked for the architecture review alone | The plan and the spec's Design, with its cited reference implementations and guides. The components' `ARCHITECTURE.md` files, and the relevant statements of the project's standing product description. |
-   | The feedback loop | A fresh subagent with `model: "@review"`, told to load `skill://legion-fast-feedback` and to apply its plan-review lens | The plan, and how long the repository's CI and each named check run. |
+   | The goal and each requirement | `task(agent="plan-reviewer")` | The plan version, the agreed spec and its Verification document. The owner's task block, as the scope that it leaves out and the expected `parent` of each block. |
+   | The architecture | `task(agent="plan-reviewer")`, asked for the architecture review alone | The plan and the spec's Design. Its cited reference implementations and guides. The components' `ARCHITECTURE.md` files, and the relevant statements of the project's standing product description. |
+   | The feedback loop | A fresh subagent with `model: "@review"`. Tell it to load `skill://legion-fast-feedback` and apply its plan-review lens. | The plan, and how long the repository's CI and each named check run. |
 
    Ask the architecture lens also whether the code follows the idioms of its language and framework. A dependency cycle is a finding, and so is new code in a package that is already too large.
 
@@ -28,8 +31,8 @@ Find each fault of a finished plan that would derail the work, through several f
    `wait` for each result. A call that ends in an error gave no answer: start it again.
 3. **Decide each finding.** Read it against the plan, the spec and the code.
    - A valid finding changes the plan.
-   - A finding that the spec, the code or a recorded decision rules out gets your answer with that evidence, in a comment on your task's block.
-   - A finding that would cross a boundary of the Design, or change a goal, a requirement or a non-goal, goes to the architect as a question on your task. Do not complete while it is open.
+   - A finding that the spec, the code or a recorded decision rules out gets your answer with that evidence. Write it in a comment on your task's block.
+   - A finding that would cross a boundary of the Design goes to the architect as a question on your task. So does one that would change a goal, a requirement or a non-goal. Do not complete while it is open.
    - `ce-doc-review` may edit the copy. Treat each edit as a finding, and carry into the plan only the ones that you accept.
-4. **Review the changed version.** Give each lens that found something the new version and its earlier blockers, in a new call. When a round closes no blocker and finds no new one, or `plan-reviewer` answers `No progress` on its second line, send the open blockers and both rounds to the architect.
+4. **Review the changed version.** Give each lens that found something the new version and its earlier blockers, in a new call. A round can close no blocker and find no new one, or `plan-reviewer` can answer `No progress`. Then send the open blockers and both rounds to the architect.
 5. **Name the result.** The pass is both `plan-reviewer` answers `approved` at one version, with no other finding left undecided. Name that version and each lens's verdict in your completion.

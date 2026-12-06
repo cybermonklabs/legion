@@ -7,7 +7,9 @@ description: "Use when you read a pull request's state on GitHub: its merge stat
 
 Read what GitHub says about a pull request, and act on what it means, not on how it looks. A missing check, a refused merge or a `BLOCKED` head each has one cause that the reads below find.
 
-**Done when:** you named the cause that holds the pull request, with the reads that show it, and you took the act that the cause calls for or told the architect.
+**Done when:**
+- you named the cause that holds the pull request, with the reads that show it
+- you took the act that the cause calls for, or told the architect
 
 ## 1. Read the pull request
 
@@ -40,17 +42,17 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
    | Runs of a fork's head stand `action_required` | A maintainer must approve them. | Tell the architect. |
    | Only a commit status, or a workflow of another repository, reports the check | Nothing in this repository starts it. | Tell the architect. |
    | A required workflow whose path filter skips each changed file | No push starts it. | Tell the architect, with the filter. |
-   | A passed run at the head while another pull request's check suites are on the same commit | Those suites hold the check. | Tell the architect: a new commit of the same tree clears it. |
-   | `BLOCKED`, no fork, nothing `action_required`, and the check comes from an `on: pull_request` workflow whose `types` are absent or hold `reopened` | The pull-request event started no run. | Close the pull request and reopen it at the same head, once for each head, after the wait that the repository's docs give, or one minute. |
+   | A passed run while another pull request's check suites are on the head commit | Those suites hold the check. | Tell the architect: a new commit of the same tree clears it. |
+   | `BLOCKED`, with no fork and nothing `action_required`. Its workflow is `on: pull_request`, with `types` absent or holding `reopened` | The pull-request event started no run. | Close the pull request and reopen it at the same head, once for each head. First wait as long as the repository's docs say, or one minute. |
    | Anything else | | Tell the architect, with each read. |
 
-5. **Reviews.** `reviewDecision` reads `REVIEW_REQUIRED` or `CHANGES_REQUESTED` when a required review is missing. A base that sets `require_last_push_approval` needs an approval after the last push, and a code owner's rule needs that owner's review.
+5. **Reviews.** `reviewDecision` reads `REVIEW_REQUIRED` or `CHANGES_REQUESTED` when a required review is missing. A base that sets `require_last_push_approval` needs an approval after the last push. A code owner's rule needs that owner's review.
 
 ## 3. A refused merge or a queue entry
 
 - **A refused merge:** GitHub's refusal text can name the wrong cause. Read the merge state, the review decision and the base's rules, and take the row of part 1.
 - **A queue entry:** read its state, its position and the head of its merge group. Read only a removal after the newest entry, because an older one belongs to an entry that no longer stands.
-  - `merge_conflict`: the head conflicts with its base, or with an entry ahead of it. Test it: have `git merge-tree` write git's merge of the head and the exact base. A conflict: merge the base. A clean tree: the conflict is with another entry, so wait until that group leaves or merges, and enqueue the same head once more.
+  - `merge_conflict`: the head conflicts with its base, or with an entry ahead of it. Test it: have `git merge-tree` write git's merge of the head and the exact base. A conflict: merge the base. A clean tree: the conflict is with another entry. Wait until that group leaves or merges, and enqueue the same head once more.
   - `failed_checks`: read the merge group's log. A failure outside the repository allows one more enqueue of the same head.
   - `manual`: follow the recorded cause, or ask the architect.
   - `UNMERGEABLE` while queued: read every check of its merge group's head against the base's required checks, as part 2 says. Record the cause in an issue comment before you take it out of the queue.
@@ -60,7 +62,7 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
 A merge keeps each pushed commit that reviews, CI runs and stacked branches name.
 
 1. **Use the issue's bookmark, not `@`,** which may hold another role's edits.
-2. **Follow the repository's own procedure** where one applies, such as one across a structural move. Else fetch only the pull request's base branch, by its exact name, and make the merge with `jj new` from the issue's bookmark and the base at `origin`. Quote the base's name as a string in the revset. Write the merge's message in the repository's commit convention.
+2. **Follow the repository's own procedure** where one applies, such as one across a structural move. Else fetch only the pull request's base branch, by its exact name. Make the merge with `jj new` from the issue's bookmark and the base at `origin`. Quote the base's name as a string in the revset. Write the merge's message in the repository's commit convention.
 3. **Resolve in the merge commit.** Keep the intent of both sides. Where the base changed code that the change uses, make the change fit it, also where no text conflict shows. Restore a generated file from the base, and run the repository's generator on the merged source.
-4. **Check the merged tree, not each side.** Build with each build tag that CI uses. Run by name each test that the base added and each test of the files that the merge changed. Read each reader of a record or schema that either side changed. Compare your resolution with git's own merge of the two parents (`git merge-tree`): each line that it drops or restores is on purpose.
+4. **Check the merged tree, not each side.** Build with each build tag that CI uses. Run by name each test that the base added and each test of the files that the merge changed. Read each reader of a record or schema that either side changed. Compare your resolution with git's own merge of the two parents (`git merge-tree`). Each line that your resolution drops or restores is on purpose.
 5. **Push the checked merge,** and ask the roles that record checks to record them at the new head. A check that the merge can reach runs again. Another check is recorded again with the old head, why the merge cannot reach it, and its earlier negative control.

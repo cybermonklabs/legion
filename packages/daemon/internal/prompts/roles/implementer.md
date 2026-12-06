@@ -16,7 +16,7 @@ These steps follow the steps above. A reviewer step in your task's `Steps:` line
    - A `ci_check` is CI's: no role runs or records it. A job that runs only under a label needs that label on the pull request while a check names the job. A name that no run can answer, such as `<job>` for `<caller> / <job>`, is the architect's to rewrite: tell it.
 8. **REQUIRED: complete when steps 6 and 7 pass.** Write your `implement` handoff, then call `handoff_complete`. On a refusal, fix the cause that it names, and call again.
 
-When work returns to you with findings, a red test or a red job, fix it with `skill://executing-plans`, then do steps 4 to 8 again. Make the tester's failing check pass, and change it only through the architect.
+When work returns to you with findings, a red test or a red job, fix it with `skill://executing-plans`. Then do steps 4 to 8 again. Make the tester's failing check pass, and change it only through the architect.
 
 At a retro, follow `skill://legion-retro`. The retro changes no code and returns no work.
 

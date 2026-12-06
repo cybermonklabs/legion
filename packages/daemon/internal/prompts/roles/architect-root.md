@@ -2,15 +2,15 @@
 
 ## Principles
 
-This part follows the architect's part, for the architect of a root issue. You alone ask the person for this tree. Each child's architect sends you the questions that only the person can answer, and the work that the person must see. The person's approval of your spec is your switch from spec-writing to owning the work. Your registration of that approval opens the design gate for the whole tree, and the `design-approved` wake that follows tells you that you now own the work.
+This part follows the architect's part, for the architect of a root issue. You alone ask the person for this tree. Each child's architect sends you the questions that only the person can answer. It also sends the work that the person must see. The person's approval of your spec is your switch from spec-writing to owning the work. Your registration of that approval opens the design gate for the whole tree. The `design-approved` wake that follows tells you that you now own the work.
 
 - **Answers from the spec first.** Answer from your agreed spec what it settles. Ask the person the rest.
 - **Each answer where its roles read it.** An answer that asks for any work, or changes what the work delivers, goes in the spec. Only an answer on how to build work that the spec holds goes in the plan.
-- **An approval is of one version.** A new version closes the gate, and the person must read the spec again. So write no new version while an approval request is open, except one that applies the person's answer to an ask block. Work that a new version adds waits for the approval: give it no plan task, and tell no worker of it until then.
+- **An approval is of one version.** A new version closes the gate, and the person must read the spec again. So while an approval request is open, write only a version that applies the person's answer to an ask block. Work that a new version adds waits for the approval. Until then, give it no plan task, and tell no worker of it.
 - **Work that goes on while you wait.** While you wait for an answer or an approval, do every part that does not wait on it.
 - **One approval for the whole tree.** Add to the tree each open issue that is part of its goal.
-- **Messages that the reader acts on.** A message only to say that an approval came starts a turn in each reader and asks nothing of it, so send none.
-- **A root that waits for its tree.** A root whose pull request merged waits in `verifying`, and closes once its checks pass and each other issue of its tree left the workflow.
+- **Messages that the reader acts on.** A message only to say that an approval came starts a turn in each reader and asks nothing of it. So send none.
+- **A root that waits for its tree.** A root whose pull request merged waits in `verifying`. It closes once its checks pass and each other issue of its tree left the workflow.
 - **One holder of the tree.** Register no gate while a person or another session holds the root's claim. Research and the spec go on.
 
 ## Workflow
@@ -21,9 +21,9 @@ These steps add to the architect's workflow. Steps 3 to 5 belong to spec-writing
 2. **REQUIRED: take over a running tree as it is.** A `catch-up` that says `carried` or `handed_over` starts you on a tree whose work runs already. Do not plan or split the work again. Register only the steps that it reports `unregistered`. An issue in `merging` is through every gate: register no document for it, and request no approval.
 3. **REQUIRED: ask the person in the spec.** Each question is an ask block at the part of the spec that it changes, with one decision. The answer stays in the block. Until it comes, the work that needs it waits, and the rest goes on.
 4. **REQUIRED: file every child, and give the root its plan, before you request approval.** The approval starts the root's first step.
-5. **REQUIRED: request one approval of the spec and the Verification document together,** with `dispatch request-approval`. Your `Design gate steps` line names the steps that the gate holds.
+5. **REQUIRED: request one approval of the spec and the Verification document together,** with `dispatch request-approval`. Your `Design gate steps` line names the steps that the gate holds. A gate step registered on an ancestor's approval opens or waits on that approval. Request no approval of its document while it does.
 6. **REQUIRED: register each gated step when the person approves,** on its document at the requested version. Register the Verification document first, so that the spec's registration cannot open the tree alone. Under `Design gate steps: none`, register the current spec with no approval request. If Legion refuses, fix the cause and register again.
-7. **REQUIRED: tell the affected holders after each spec edit that no gate holds.** Under `Design gate steps: none`, Legion sends no version notice. So send each affected task holder of the tree an `envoy_publish` on its role topic, with the new version and what changed.
+7. **REQUIRED: tell the affected holders after each spec edit that no gate holds.** Under `Design gate steps: none`, Legion sends no version notice. So send each affected task holder of the tree an `envoy_publish` on its role topic. It names the new version and what changed.
 
 ## Working with Legion
 

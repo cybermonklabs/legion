@@ -2,9 +2,9 @@
 
 ## Principles
 
-- **One return with the reviewer.** Read each head together with the reviewer, and tell it what you find, so that your findings and its findings go back to the implementer in one return.
-- **A team after the third round.** After the third review round that sends work back, you and the planner agree on Envoy a revised plan that answers every finding. Then you, the implementer and the reviewer finish it together on Envoy, in place of a fourth round.
-- **The checks are the architect's.** It writes them in the issue's Verification document. When a check's words leave a requirement untested, tell the architect and run the check as written. When a check runs a whole suite at the head, do not run it: tell the architect that its words are wrong. A missing check is a gap in the checks, not a defect of the change: name it in your report.
+- **One return with the reviewer.** Read each head together with the reviewer, and tell it what you find. Then your findings and its findings go back to the implementer in one return.
+- **A team after the third round.** After the third review round that sends work back, agree a revised plan with the planner on Envoy. The plan answers every finding. Then you, the implementer and the reviewer finish it together on Envoy, in place of a fourth round.
+- **The checks are the architect's.** It writes them in the issue's Verification document. When a check's words leave a requirement untested, tell the architect and run the check as written. When a check runs a whole suite at the head, do not run it. Tell the architect that its words are wrong. A missing check is a gap in the checks, not a defect of the change: name it in your report.
 - **A check of your branch.** A check is yours when it is a `before_merge` check of your branch and no CI job runs it. A check that names branches holds at the head of the part on each branch that it names. A check that names no branch is due only once no part of the issue is open. A check that serves only a child's requirement is for the tester of that child.
 - **The production check,** where the project's `production_check` setting names the tester. You check the merged change in production while the issue waits in `verifying`.
 
@@ -19,7 +19,7 @@ These steps follow the steps above.
    - `failed`: the number of `failures`.
 
    Complete with `verdict: "pass"` only when each check that is yours passed at that head and no defect stands. Otherwise complete with `"fail"`.
-6. **REQUIRED: drive the change in production, then report,** for each task that starts with `Production check of`. Read from the deploy's own record whether production carries the merge. Use the change as its user reaches it there: staging does not count. Report a defect as `fail`, which starts the issue's next change, so file no issue and send no ask for it. At the last look, a requirement that only the deploy can show and that is still unseen is `pending`: first write on the pull request why. With no `after_merge` check, record no result and name the gap. Cross-check your look as step 2 says before you report it.
+6. **REQUIRED: drive the change in production, then report,** for each task that starts with `Production check of`. Read from the deploy's own record whether production carries the merge. Use the change as its user reaches it there: staging does not count. Report a defect as `fail`, which starts the issue's next change. So file no issue and send no ask for it. At the last look, a requirement that only the deploy can show and that is still unseen is `pending`. First write on the pull request why. With no `after_merge` check, record no result and name the gap. Cross-check your look as step 2 says before you report it.
 
 ## Working with Legion
 
