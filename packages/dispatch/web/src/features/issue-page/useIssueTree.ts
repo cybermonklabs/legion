@@ -128,17 +128,21 @@ export interface NamesFailure {
 }
 
 /**
- * The documents whose blocks the tree reads: the spec and the plan, Verification and decisions
- * documents, whose typed blocks are the ones the page draws (the root spec's R2), each the one
- * the issue read names by its id (`primarySpec`, `roleDocument`). That id is the server's own
- * answer to which document plays the part - the one in that role, or a role-less one under the
- * role's slug, which is how a row a rolling deploy left with no role still plays it
+ * The documents whose blocks the tree reads: the spec and the plan and Verification documents,
+ * whose typed blocks are the ones the page draws (the root spec's R2), each the one the issue
+ * read names by its id (`primarySpec`, `roleDocument`). That id is the server's own answer to
+ * which document plays the part - the one in that role, or a role-less one under the role's
+ * slug, which is how a row a rolling deploy left with no role still plays it
  * (`api/artifacts.go`'s `documentPlays`) - and the coverage and results reads find the
  * document by the same rule. The artifact's own `role` is no answer: the server omits it on
  * such a row, so a plan read by its role would leave that plan's tasks out of the tree while
- * the coverage counts them. A block read for every document of the issue was 25 of a first
- * load's 47 requests, so no other document's blocks are read: four reads at most, and fewer
- * where one document plays two parts or the issue holds none in a part.
+ * the coverage counts them. A decision is a `decision` block of the spec or of another of the
+ * issue's documents, so the spec's own blocks carry its decisions, and the decisions read names
+ * every decision of every document (`IssueTreeReads.decisions`); no decisions document plays a
+ * part, and one an earlier release stored is read no more than any other document. A block read
+ * for every document of the issue was 25 of a first load's 47 requests, so no other document's
+ * blocks are read: three reads at most, and fewer where one document plays two parts or the
+ * issue holds none in a part.
  */
 export function treeDocumentIds(issue: PageIssue): string[] {
   const ids = new Set<string>();
@@ -146,7 +150,6 @@ export function treeDocumentIds(issue: PageIssue): string[] {
     primarySpec(issue),
     roleDocument(issue, "plan"),
     roleDocument(issue, "verification"),
-    roleDocument(issue, "decisions"),
   ]) {
     if (document !== undefined) ids.add(document.id);
   }
@@ -405,8 +408,8 @@ type ViewCheck = NonNullable<NonNullable<IssueTreeReads["results"]>["checks"]>[n
  * testable without a server and the page makes no request per node.
  *
  * The reads are the issue's own (handed in, because the page already has it), the coverage, the
- * decisions, the results, the issue's asks, and the blocks of the spec and of the plan,
- * Verification and decisions documents (`treeDocumentIds`) - ids, types and
+ * decisions, the results, the issue's asks, and the blocks of the spec and of the plan and
+ * Verification documents (`treeDocumentIds`) - ids, types and
  * attributes, never text, which is how a `serves` edge is held without reading a document the
  * reader has not opened (R20). Each is read in the shape its view's first draw needs
  * (dispatch://INFRA-6679): the results, the asks and the coverage whole or narrowed, under the
@@ -414,9 +417,9 @@ type ViewCheck = NonNullable<NonNullable<IssueTreeReads["results"]>["checks"]>[n
  * The conversation's comments and messages are nodes of this tree too, its turns, and the
  * comments also say which decisions a person asked to change (`tree-drafts.ts`'s `treeDrafts`,
  * `decision-review.ts`): Conversation reads the whole comments and the messages its outline
- * draws, and every other view the decisions document's comments alone, which hold those
- * changes, and no message. What the address names beside them is read whole and taken in
- * (`ViewReads.items`): an ask the view reads without its words, a comment's thread on a view
+ * draws, and every other view the comments of the documents the decisions stand in alone, which
+ * hold those changes, and no message. What the address names beside them is read whole and taken
+ * in (`ViewReads.items`): an ask the view reads without its words, a comment's thread on a view
  * that reads no whole comments, and a message's thread. No document is a node of the tree (R3),
  * so nothing here reads a document's own text. The reader's login says which open questions
  * wait on the reader (`IssueTreeReads.viewer`).

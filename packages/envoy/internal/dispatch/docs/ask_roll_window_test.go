@@ -35,7 +35,7 @@ func TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister(t 
 		commit  string
 		version *int
 	}
-	current, base := pmdoc.SchemaVersion(), pmdoctest.ReleaseBeforeSchemaVersion
+	current, base := pmdoc.SchemaVersion(), pmdoctest.MarkdownAnswersSchemaVersion
 	next := current + 1
 	for _, test := range []struct {
 		name      string

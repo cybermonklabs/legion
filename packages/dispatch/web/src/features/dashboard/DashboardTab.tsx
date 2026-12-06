@@ -14,8 +14,7 @@ import {
 import type { IssueCheckResults, IssueCoverage } from "../../api/types";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
-import { decisionsDocumentId } from "../decision-card/change-anchor";
-import { issueDecisionsQuery } from "../doc/spec-marks";
+import { decisionHeading } from "../issue/decision-heading";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import type { PageIssue } from "../issue-page/slot-props";
 import type { ViewRead } from "../issue-page/view-reads";
@@ -101,7 +100,6 @@ export default function DashboardTab({ issueKey, page, reads }: DashboardTabProp
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH });
-  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH });
   const results = useQuery({ ...(reads?.results ?? wholeResultsRead(issueKey)), ...EVENT_FRESH });
   const coverage = useQuery({
     ...(reads?.coverage ?? wholeCoverageRead(issueKey)),
@@ -169,7 +167,7 @@ export default function DashboardTab({ issueKey, page, reads }: DashboardTabProp
               ]),
             ];
           case "decision":
-            return [item.decision.heading, item.decision.text];
+            return [decisionHeading(item.decision), item.decision.text];
           default:
             return [];
         }
@@ -182,7 +180,7 @@ export default function DashboardTab({ issueKey, page, reads }: DashboardTabProp
     () => [
       ...named.flatMap((item) =>
         item.kind === "decision"
-          ? (item.decision.links ?? []).flatMap((link) =>
+          ? (item.decision.shaped ?? []).flatMap((link) =>
               link.to.ref === undefined ? [] : [link.to.ref]
             )
           : []
@@ -205,7 +203,6 @@ export default function DashboardTab({ issueKey, page, reads }: DashboardTabProp
         >
           <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
           <WaitingList
-            decisionsDocument={decisionsDocumentId(issue.data?.artifacts, decisions.data)}
             drawn={drawn}
             issue={issue.data}
             items={loaded ? items : undefined}

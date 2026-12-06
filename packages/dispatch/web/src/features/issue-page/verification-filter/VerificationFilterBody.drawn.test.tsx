@@ -303,7 +303,7 @@ const NO_RESULTS: IssueCheckResults = {
 /** The Verification view's reads of the issue at its own address (`VIEW_READS`): the coverage
  *  whole and each check's drawn result whole (`results=drawn`), which the view's own observers
  *  take (`useVerificationReads`). */
-const VERIFICATION_VIEW = VIEW_READS.verification({ decisionsDocument: undefined, key: ISSUE_KEY });
+const VERIFICATION_VIEW = VIEW_READS.verification({ changeDocuments: [], key: ISSUE_KEY });
 
 /** The key the Verification view reads the results under (`VERIFICATION_VIEW`). */
 const VERIFICATION_RESULTS = VERIFICATION_VIEW.results.queryKey;

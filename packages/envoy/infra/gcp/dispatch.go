@@ -223,6 +223,14 @@ type DispatchArgs struct {
 	// it renders no variable and leaves the window off. A non-empty list needs mergeWindowImage
 	// and is refused with clusterOnly.
 	MergeWindowRepos []string `pulumi:"mergeWindowRepos,optional"`
+	// MergeWindowQueueCaps is each repository's merge queue cap, by its owner/name: the merge
+	// window frees a pull request for entry into that repository's queue only while the queue
+	// holds fewer entries than its cap. Each repository is one of mergeWindowRepos, compared
+	// without case, named once, and each cap is at least 1. The component renders the caps as
+	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS, `owner/name=<cap>` in the order of the names, joined by
+	// commas. Empty by default, it renders no variable, and no repository has a cap. Refused with
+	// clusterOnly.
+	MergeWindowQueueCaps map[string]int `pulumi:"mergeWindowQueueCaps,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
 	// image carries. An input of its own, so a release of the app's image never rolls the front door.
@@ -818,6 +826,12 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("mergeWindowRepos[%d]", i), true
 		}
 	}
+	// A key is a repository's name, so a seed there is named by the input alone, never its key.
+	for repo := range args.MergeWindowQueueCaps {
+		if bus.HoldsSeed(repo) {
+			return "mergeWindowQueueCaps", true
+		}
+	}
 	for i, domain := range args.SignInWorkspaceDomains {
 		if bus.HoldsSeed(domain) {
 			return fmt.Sprintf("signInWorkspaceDomains[%d]", i), true
@@ -1396,6 +1410,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage != ""},
 		{"mergeWindowImage", args.MergeWindowImage != ""},
 		{"mergeWindowRepos", len(args.MergeWindowRepos) > 0},
+		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
@@ -2283,6 +2298,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, core.InputErrorf("mergeWindowImage", "mergeWindowImage %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", args.MergeWindowImage)
 	}
 	if err := refuseDispatchMergeWindowRepos(args.MergeWindowRepos, args.MergeWindowImage); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchRegion(args.Region); err != nil {

@@ -30,14 +30,14 @@ import {
   type ReadingContext,
   stringArg,
 } from "./context";
-import { approvalLine, documentPlaysPlan, liveBlocks } from "./document-targets";
-import { refusalWithCode } from "./failures";
 import {
   OPEN_BLOCK_ASK_THE_HUMAN,
   OPEN_BLOCK_WAIVED,
   refuseOpenDecisionBlocks,
   refuseRemovingOpenDecisionBlocks,
-} from "./open-decision-blocks";
+} from "./decision-blocks";
+import { approvalLine, documentPlaysPlan, liveBlocks } from "./document-targets";
+import { refusalWithCode } from "./failures";
 import { openAnchoredThreads, waitsOnPerson } from "./render-item";
 import {
   documentResultDetails,
@@ -55,7 +55,7 @@ import {
   storedTextCheckFailed,
   uploadedFile,
 } from "./stored-text";
-import { answeredAskLines, liveTextAsks } from "./text-asks";
+import { liveTextAsks, settledAskLines } from "./text-asks";
 import { artifactNameExistsProblem, artifactUnderName, uploadKindOf } from "./upload-checks";
 import { readUploadedFile } from "./uploaded-file";
 
@@ -353,14 +353,14 @@ export async function docReadCommand(
   const threads = threadsResult.value;
   const approval = approvalLine(resolved.artifact, typeof resolved.issue?.closed_at === "string");
   // A live read's markdown holds no ask's state or answer: each answered ask is named beside the
-  // token, from the text's asks (liveTextAsks). A version read prints the stored bytes, which are
-  // the record a person approved, and names none.
-  const answered = version === undefined ? answeredAskLines(liveTextAsks(document)) : [];
+  // token, and each resolved one, from the text's asks (liveTextAsks). A version read prints the
+  // stored bytes, which are the record a person approved, and names none.
+  const settled = version === undefined ? settledAskLines(liveTextAsks(document)) : [];
   const trailer = [
     ...("token" in document && document.token !== undefined
       ? [`Document token: ${document.token}`]
       : []),
-    ...answered,
+    ...settled,
     ...("sha256" in document && document.sha256 !== undefined
       ? [`Content: sha256:${document.sha256}`]
       : []),
@@ -382,10 +382,8 @@ export async function docReadCommand(
   };
 }
 
-/** `dispatch request-approval`'s words around the open blocks it refuses over, which it counts as
- *  ask blocks. */
+/** `dispatch request-approval`'s words around the open ask blocks it refuses over. */
 const APPROVAL_REQUEST_OPEN_BLOCKS = {
-  blocks: "ask block",
   // kept for one release: stored-ask-state
   decidedBy: "live",
   effect:
@@ -616,11 +614,11 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     if (held !== undefined) {
       // The kind Dispatch would store this upload as decides what the refusal may advise: an
       // upload of another kind than the name holds is refused under that name whatever it
-      // carries, so it is told to take another name, save a Markdown upload over an issue's
-      // plan, Verification document or decisions document held as a file or a picture, which
-      // Dispatch takes as that artifact's next version and makes a document, so it is told to
-      // send --force (artifactNameExistsProblem). Only a path that is not Markdown has bytes to
-      // read, and only their first PICTURE_SNIFF_BYTES decide.
+      // carries, so it is told to take another name, save a Markdown upload over an issue's plan
+      // or Verification document held as a file or a picture, which Dispatch takes as that
+      // artifact's next version and makes a document, so it is told to send --force
+      // (artifactNameExistsProblem). Only a path that is not Markdown has bytes to read, and only
+      // their first PICTURE_SNIFF_BYTES decide.
       const kind = await uploadKindOf(name, path, input.cwd, (named) =>
         input.uploadBytes === undefined
           ? readPictureHead(resolvePath(input.cwd, named))

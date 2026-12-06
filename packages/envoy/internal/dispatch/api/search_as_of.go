@@ -911,9 +911,10 @@ func searchAsOfKeptIssues(arm, cut, columns, walk string) string {
 //     suggestion's mark and the anchor block backfill (asof.CommentAnchorsOrphanedNotGivenStatement,
 //     asof.CommentAnchorBlocksNotGivenStatement); they set its orphaned flag and its block id, and
 //     leave its document.
-//   - block_id and block_artifact_id, of an ask: the ask's insert alone writes them, with the
-//     ask.opened that carries them; the shadow takes block_artifact_id from a payload that
-//     carries the block's document, and else from the row.
+//   - block_id and block_artifact_id, of an ask: the ask's insert writes them, with the ask.opened
+//     that carries them, and the decisions step's restore points a restored ask's row at its block
+//     in the spec with no event (docs' issueRestore.moveRows); the shadow takes block_artifact_id
+//     from a payload that carries the block's document, and else from the row.
 //   - an issue's title, status and updated_at: asof.IssueUnchangedAfter says why.
 func searchAsOfRowThen(optional bool, table, present, as, key, unchanged string, columns ...string) string {
 	now := make([]string, len(columns))

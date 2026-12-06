@@ -2,82 +2,53 @@ package api
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
-	"sort"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// An issue's decisions are its document `decisions.md`, and this file is the server's half of the
-// Decisions view: the view itself, Keep, and each person's last read version of a document.
-//
-// Each decision is one `##` section of that document: its heading block and every block after it
-// up to the next heading of its level or higher. Its heading names the choice, its blocks give the
-// reason and the options weighed, and each spec block it shaped is linked
-// `dispatch://KEY/spec#b-<id>`, which the block index records as a link from the decision's own
-// block to that spec block. The section headed exactly `## Replaced` holds replaced decisions as
-// `###` sections, a paragraph that starts `Unsure:` marks a decision unsure, and a person's
-// decision links its answered ask.
-//
-// A spec block X linked from decision D by link L is out of date exactly when D's own text
-// changed after it first linked X and X has not changed since D did, both read from the
-// document's text at a version (markStaleLinks) rather than from D's changed version, which is
-// the greatest of the blocks D holds now and so does not move when a block leaves D or joins it.
-// A new decision therefore marks nothing, and neither does the block index's first pass over a
-// document, which gives every block and every pair one version.
-//
-// The links are read through refs.BlockLinks, the read GET /api/v1/block-links and GET
-// /api/v2/block-links already serve, and each block's own changed version through
-// refs.BlockChanges: this view writes no query for a link the block graph already answers.
+// The server's half of the Decisions view: the Decisions read, Keep, and each person's last read
+// version of a document. A decision is one node of the store: an
+// agent's is a `decision` block node of any document of the issue, and a person's is the answered
+// ask's own node. Every read of a decision answers from those nodes, through decisionread, and no
+// read answers from the text of an issue's decisions document (R11).
 
-const (
-	// decisionsDocumentName is the document an issue's decisions live in; the slug its
-	// reference names (`dispatch://KEY/artifact/decisions-md`) is its role's,
-	// model.RoleDocumentSlugs[model.ArtifactRoleDecisions]. The view reads the slug first and
-	// falls back to the filename, as every document reference resolves.
-	decisionsDocumentName = "decisions.md"
-	// replacedHeading is the section that holds replaced decisions; its own `###` sections are
-	// the replaced ones, and it is no decision itself.
-	replacedHeading = "Replaced"
-	// unsurePrefix opens the paragraph that marks a decision unsure and says what would change
-	// the agent's mind.
-	unsurePrefix = "Unsure:"
-)
-
-// issueDecisions is GET /api/v1/issues/{key}/decisions: the issue's decisions document, the open
-// questions its spec still holds, and each decision of that document in document order. document
-// is null, with no decisions, when the issue has no decisions.md.
+// issueDecisions is GET /api/v1/issues/{key}/decisions. entries is the read of the store
+// alone: one entry for each node that holds a question the issue asked or a
+// decision of any of its documents (decisionEntries). open_questions are the open asks its spec
+// still holds. document and decisions are the members the release before answers, and they
+// answer from the store (R11, ruling F4): decisions is each decision node and each answered ask
+// in model.Decision's shape, in the order of entries, and document is the address of the issue's
+// decisions document while it stands (decisions_documents()), null where none stands. A retired
+// document stands only with a version written after its latest retirement or, on a present read,
+// with stored changes above its retirement mark. A link of an entry's shaped and of a
+// decision's links is one value (model.DecisionLink): its stale is the release before's rule,
+// which compares text sums - the decision's own words differ from those at the version the tie
+// was written in and from those at the version that stood when the spec node last changed, as
+// the page of the release before reads it too - and its changed_since_tie is R5's, the spec
+// node's text changed after the tie.
+// entries and open_questions stay. document and decisions go once no page of the release before
+// reads them (compat-objects).
 type issueDecisions struct {
-	Document      *string          `json:"document"`
-	OpenQuestions []issueAskRow    `json:"open_questions"`
-	Decisions     []model.Decision `json:"decisions"`
-}
-
-// decisionSection is one decision as the document's own blocks give it, before the links, asks and
-// keeps that complete it are read. start is where its heading block starts in the document's
-// canonical markdown, and end the furthest end of its blocks there, an empty paragraph's included,
-// which ends where it starts.
-type decisionSection struct {
-	headingBlock string
-	heading      string
-	level        int
-	replaced     bool
-	unsure       bool
-	blockIDs     []string
-	start        int
-	end          int
+	Entries []decisionEntry `json:"entries"`
+	// kept for one release: compat-objects
+	Document      *string       `json:"document"`
+	OpenQuestions []issueAskRow `json:"open_questions"`
+	// kept for one release: compat-objects
+	Decisions []model.Decision `json:"decisions"`
 }
 
 func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
@@ -90,7 +61,12 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 	// answers, so a caller that asked for the trees is given each question's here too. The
 	// reader is nil for a caller that did not ask, and every call on it then does nothing.
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	answer := issueDecisions{OpenQuestions: []issueAskRow{}, Decisions: []model.Decision{}}
+	answer := issueDecisions{OpenQuestions: []issueAskRow{}}
+	var err error
+	if answer.Entries, answer.Decisions, err = s.decisionEntries(r.Context(), who, key, reader); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	spec, specFound, err := s.issueSpecDocument(r.Context(), key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -102,8 +78,8 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	answer.Document, answer.Decisions, err = s.issueDecisionsOf(r.Context(), who, key, spec, specFound, reader)
-	if err != nil {
+	// kept for one release: compat-objects
+	if answer.Document, err = s.standingDecisionsDocument(r.Context(), key); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -111,36 +87,28 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// issueDecisionsOf is the issue's decisions document, its dispatch:// address or nil where the
-// issue has none, and each decision it holds in document order, as both versions of GET
-// decisions read them for who: an issue with no decisions.md answers nil and no decision. spec is
-// the issue's spec where specFound, which the decisions' links point into.
-func (s *server) issueDecisionsOf(
-	ctx context.Context, who model.Actor, key string, spec model.Artifact, specFound bool, reader *displayTreeReader,
-) (*string, []model.Decision, error) {
-	document, found, err := s.issueDecisionsDocument(ctx, key)
+// standingDecisionsDocument is the dispatch:// address of issue key's decisions document while it
+// stands (decisions_documents()). Its retired documents need a newer version or, on present
+// reads, stored changes above the retirement mark. It returns nil where none stands and reads
+// no document text. It serves the Decisions read's old `document` member.
+//
+// kept for one release: compat-objects
+func (s *server) standingDecisionsDocument(ctx context.Context, key string) (*string, error) {
+	var issueKey, session *string
+	var project, slug, kind string
+	var primary bool
+	_, atCut := asof.CutFrom(ctx)
+	err := s.deps.Store.Pool.QueryRow(ctx, `
+		select a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary
+		`+refs.DecisionsDocumentOf("$1", atCut), key).Scan(&issueKey, &project, &session, &slug, &kind, &primary)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil, nil, err
+		return nil, fmt.Errorf("read the decisions document of %s: %w", key, err)
 	}
-	if !found {
-		return nil, []model.Decision{}, nil
-	}
-	reference := artifactReference(document)
-	specID := ""
-	if specFound {
-		specID = spec.ID
-	}
-	decisions, err := s.readDecisions(ctx, who, document, reference, specID, reader, true)
-	if err != nil {
-		return nil, nil, err
-	}
-	return &reference, decisions, nil
-}
-
-// artifactReference is a document's own dispatch:// address.
-func artifactReference(document model.Artifact) string {
-	return refs.ArtifactRef(document.IssueKey, document.Project, document.SessionID, document.Slug,
-		document.Kind, document.Primary)
+	reference := refs.ArtifactRef(issueKey, project, session, slug, kind, primary)
+	return &reference, nil
 }
 
 // issueSpecDocument is the issue's primary document, the spec a decision's links point into. An
@@ -160,29 +128,8 @@ func (s *server) issueSpecDocument(ctx context.Context, key string) (model.Artif
 	return artifact, true, nil
 }
 
-// issueDecisionsDocument is the issue's decisions.md: the document at the slug its reference
-// names, else the one whose filename it is, as every document reference resolves.
-func (s *server) issueDecisionsDocument(ctx context.Context, key string) (model.Artifact, bool, error) {
-	target := artifactTarget{IssueKey: &key}
-	document, err := s.loadArtifactByRefKey(ctx, s.deps.Store.Pool, target.refPrefix()+"/"+model.RoleDocumentSlugs[model.ArtifactRoleDecisions])
-	if err == nil {
-		return document, true, nil
-	}
-	if !isArtifactNotFound(err) {
-		return model.Artifact{}, false, err
-	}
-	document, err = s.loadArtifactByDocumentReference(ctx, s.deps.Store.Pool, target, decisionsDocumentName)
-	if err != nil {
-		if artifactMissing(err) {
-			return model.Artifact{}, false, nil
-		}
-		return model.Artifact{}, false, err
-	}
-	return document, true, nil
-}
-
 // artifactMissing reports whether err says the issue holds no such document: no row, no document
-// of that name, or more than one, each of which this view reads as an issue with no decisions.md
+// of that name, or more than one, each of which the Decisions read takes as an issue with no spec
 // rather than as a refusal of the read.
 func artifactMissing(err error) bool {
 	var apiErr *apiError
@@ -195,7 +142,14 @@ func artifactMissing(err error) bool {
 // specOpenQuestions are the issue's open asks whose block is in its spec, oldest first, in the
 // shape every ask read has (askReadColumns, with the newest reply beside the row). An ask is open
 // as its node holds it (asks.NodeAnswer.ApplyTo), which every read of an answer reads (R3), so the
-// statement reads each of the spec's asks and the scan keeps the open ones. reader is the
+// statement reads each of the spec's asks and the scan keeps the open ones. An ask's block is in
+// the spec where the spec's block index holds an ask block under its block id (document_blocks): a
+// row that names the spec and a block it no longer holds - one a reopen restored with no block to
+// write, which a later settlement retracts - is no question of it. An ask a stored value of which
+// does not decode - one its node holds, or its row's author, options, anchor, answer, resolution
+// or approval, or its newest reply's author (docs.UndecodableAskError) - is left out and logged
+// with its id, as decisionEntries leaves out its entry, and the read goes on (R4); a failure of
+// the query or of the scan, a column pgx cannot scan among them, fails the read. reader is the
 // answer's own, and each row registers its texts with it once the slice has stopped growing: a
 // shaping registers a pointer into the row, and an append that moved the backing array would
 // leave the reader filling trees into memory the answer no longer holds.
@@ -205,6 +159,9 @@ func (s *server) specOpenQuestions(
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select `+askReadColumns+` `+askReadFrom+`
 		where a.issue_key = $1 and a.block_artifact_id = $2::uuid
+		  and exists (
+			select 1 from document_blocks d
+			where d.artifact_id = a.block_artifact_id and d.block_id = a.block_id and d.type = 'ask')
 		order by a.created_at, a.id
 	`, key, specID)
 	if err != nil {
@@ -213,6 +170,11 @@ func (s *server) specOpenQuestions(
 	questions := []issueAskRow{}
 	for rows.Next() {
 		ask, reply, err := scanAskRead(rows)
+		if undecodable, ok := errors.AsType[*docs.UndecodableAskError](err); ok {
+			slog.Warn("dispatch: an ask whose stored value does not decode is left out of the issue's open questions",
+				"ask", undecodable.AskID, "issue", key, "err", err)
+			continue
+		}
 		if err != nil {
 			rows.Close()
 			return nil, err
@@ -226,14 +188,14 @@ func (s *server) specOpenQuestions(
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	asks := make([]*model.Ask, len(questions))
+	listed := make([]*model.Ask, len(questions))
 	for index := range questions {
-		asks[index] = &questions[index].Ask
+		listed[index] = &questions[index].Ask
 	}
-	if err := s.attachOpenedEventIDs(ctx, s.deps.Store.Pool, asks); err != nil {
+	if err := s.attachOpenedEventIDs(ctx, s.deps.Store.Pool, listed); err != nil {
 		return nil, err
 	}
-	if err := attachAskBacklinkCounts(ctx, s.deps.Store.Pool, who, asks); err != nil {
+	if err := attachAskBacklinkCounts(ctx, s.deps.Store.Pool, who, listed); err != nil {
 		return nil, err
 	}
 	for index := range questions {
@@ -242,505 +204,23 @@ func (s *server) specOpenQuestions(
 	return questions, nil
 }
 
-// readDecisions builds every decision of the decisions document: its sections from the document's
-// own blocks, its links from the block graph (refs.BlockLinks), its asks from the block mentions
-// its blocks hold, and its keeps from decision_keeps, a keep's text read through the version it
-// names where its sum is not the decision's (markKeptAcrossRenderers). specID is "" when the
-// issue has no spec, and every decision then has no links.
-//
-// The document is cut into its decisions at most once a view (decisionCuts), and that cut is the
-// one reader of the document as it stands for both the keeps and the links (markStaleLinks): each
-// decision is its cut that starts where its heading block does, named by that cut's key, the same
-// key a stored version's cut gives it. A decision whose heading stands in a list item, a quote or
-// a footnote definition has no cut, since such a heading opens none (decisionCuts); its key names
-// no cut of any version (noCut), so it is never read as another decision of its heading. The cut
-// parses the whole document, so it is made only where a mark can change a decision - some
-// decision links the spec, or waits for review under a keep - and neither mark changes any other
-// decision. It is taken from the cuts the process keeps (documentCuts) under the document's live
-// key, which names no stored version, so a view of a markdown an earlier view cut parses none of
-// it again. Each stored version the marks read is cut by scanStoredDecisions.
-//
-// reader is the answer's own, and each decision registers its text with it once the slice has
-// stopped growing, as the open questions beside them do (specOpenQuestions): a shaping registers
-// a pointer into the row, and an append that moved the backing array would leave the reader
-// filling a tree into memory the answer no longer holds. Keep reads the decisions to compare one
-// sum and answers none of them, so it passes no reader and no tree is read for it. It passes mark
-// false too, since it reads no field either mark sets: neither the cut nor the marks are made for
-// it, and a Keep parses no markdown and makes no read of the versions its keeps name
-// (markKeptAcrossRenderers), so no failure of that read fails a Keep.
-//
-// Each decision's text is registered with the footnotes it calls that the document defines
-// outside it (decisionFootnotes, registerBlockTree), as the batched reference read registers a
-// block's, so its tree reads each call as the document does. The labels are read from what the
-// process keeps of the document's parse by the markdown's sum (footnoteParses), so a view of a
-// markdown an earlier read parsed parses none of it again for them either.
-func (s *server) readDecisions(
-	ctx context.Context, who model.Actor, document model.Artifact, reference, specID string, reader *displayTreeReader, mark bool,
-) ([]model.Decision, error) {
-	markdown, sections, err := s.decisionSections(ctx, document.ID)
-	if err != nil {
-		return nil, err
-	}
-	changes, err := refs.BlockChanges(ctx, s.deps.Store.Pool, document.ID)
-	if err != nil {
-		return nil, err
-	}
-	var links []model.BlockLink
-	if specID != "" {
-		if links, err = refs.BlockLinks(ctx, s.deps.Store.Pool, who, document.ID, specID); err != nil {
-			return nil, err
-		}
-	}
-	asks, err := decisionBlockAsks(ctx, s.deps.Store.Pool, document.ID)
-	if err != nil {
-		return nil, err
-	}
-	keeps, err := decisionKeeps(ctx, s.deps.Store.Pool, document.ID)
-	if err != nil {
-		return nil, err
-	}
-	decisions := make([]model.Decision, 0, len(sections))
-	// markable is whether a mark can change some decision: one that links the spec
-	// (markStaleLinks), or one that waits for review under a keep (markKeptAcrossRenderers).
-	markable := false
-	for _, section := range sections {
-		decision := model.Decision{
-			BlockID:  section.headingBlock,
-			Heading:  section.heading,
-			Ref:      refs.BlockRef(reference, section.headingBlock),
-			Text:     sliceMarkdown(markdown, section.start, section.end),
-			Kind:     "agent",
-			Unsure:   section.unsure,
-			Replaced: section.replaced,
-			Asks:     []string{},
-			Links:    []model.DecisionLink{},
-		}
-		held := make(map[string]bool, len(section.blockIDs))
-		for _, blockID := range section.blockIDs {
-			held[blockID] = true
-			if change, ok := changes[blockID]; ok && change.Version > decision.ChangedVersion {
-				at := change.At
-				decision.ChangedVersion, decision.ChangedAt = change.Version, &at
-			}
-			decision.Asks = append(decision.Asks, asks[blockID]...)
-		}
-		for _, link := range links {
-			if !held[link.From.BlockID] {
-				continue
-			}
-			decision.Links = append(decision.Links, model.DecisionLink{
-				FromBlock:      link.From.BlockID,
-				To:             link.To,
-				CreatedVersion: link.CreatedVersion,
-				CreatedAt:      link.CreatedAt,
-			})
-		}
-		if len(decision.Asks) > 0 {
-			decision.Kind = "person"
-		}
-		if keep, ok := keeps[section.headingBlock]; ok {
-			decision.Kept = &keep
-		}
-		decision.TextSHA256 = decisionTextSum(decision.Text)
-		decision.WaitingReview = decision.Kind == "agent" && !decision.Replaced &&
-			(decision.Kept == nil || decision.Kept.TextSHA256 != decision.TextSHA256)
-		decisions = append(decisions, decision)
-		markable = markable || len(decision.Links) > 0 || decision.WaitingReview && decision.Kept != nil
-	}
-	if reader != nil {
-		// Keep passes no reader: it answers no tree, so no footnote is read for it.
-		called := decisionFootnotes(document.ID, markdown, decisions)
-		for index := range decisions {
-			registerBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text, called[index])
-		}
-	}
-	if !mark || !markable {
-		return decisions, nil
-	}
-	current := documentCuts.cut(documentCutKey{artifactID: document.ID, live: true}, markdown)
-	keyAt := make(map[int]sectionKey, len(current.cuts))
-	for key, cut := range current.cuts {
-		keyAt[cut.start] = key
-	}
-	keys := make([]sectionKey, len(sections))
-	for i, section := range sections {
-		key, found := keyAt[section.start]
-		if !found {
-			key = sectionKey{heading: section.heading, occurrence: noCut}
-		}
-		keys[i] = key
-	}
-	versions, err := s.markKeptAcrossRenderers(ctx, document.ID, decisions, keys, current)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.markStaleLinks(ctx, document.ID, decisions, keys, current, versions); err != nil {
-		return nil, err
-	}
-	return decisions, nil
-}
-
-// decisionFootnotes is, by each decision's index in decisions, the source of the tree of its text
-// (blockTreeSource), the footnotes its text calls that the document artifactID defines outside
-// the decision. A decision's text is its section of markdown, the document's markdown the view
-// cut it from, so it holds no definition the document writes outside the section, and read alone
-// it reads a call of such a label as text, where the document reads, and the browser editor
-// holds, a reference. The labels are read from the parse of markdown as the batched reference
-// read reads a block's (footnotesCalledIn): a decision's heading is no typed block, so the
-// rendering writes no id for it and no node of the parse holds it, and its labels are each label
-// the document defines that its text writes as a call, up to case. markdown is the document as it
-// stands, and this read reads no block's containers from its parse, so that parse works out no
-// ranges of its nested blocks, which only a pin's read and a read of an ambiguous block, or of
-// one whose placement passed its request's budget, read (footnoteParseOf). markdown's parse is
-// read only where some decision's text holds a call at all (`[^`), since a decision that calls
-// no footnote has no labels to read, and what the labels are read from is kept, so this read
-// parses again no markdown an earlier read parsed (footnoteParses). A markdown the parser refuses
-// leaves every decision the tree of its text alone; the failure is logged.
-func decisionFootnotes(artifactID, markdown string, decisions []model.Decision) map[int]blockTreeSource {
-	var texts map[int]drawnText
-	for index := range decisions {
-		if !strings.Contains(decisions[index].Text, "[^") {
-			continue
-		}
-		if texts == nil {
-			texts = map[int]drawnText{}
-		}
-		block := refs.DocumentBlock{ArtifactID: artifactID, BlockID: decisions[index].BlockID}
-		texts[index] = drawnText{block: block, text: decisions[index].Text}
-	}
-	if texts == nil {
-		return nil
-	}
-	return footnotesCalledIn(footnoteParseOf(markdown, artifactID, false), texts)
-}
-
-// markStaleLinks decides each link's `stale`: the decision's own text changed after it first
-// linked the spec block, and that spec block has not changed since the decision did.
-//
-// Both halves are answered by the decision's text at a version, never by its changed version:
-// that version is the greatest of the blocks the decision holds now, so a block removed from the
-// decision, or moved into or out of it, changes the text and leaves the version where it was
-// (the reviewer's measurement on #2626). The text at the version that created the link says
-// whether the decision changed since; the text at the version current when the spec block last
-// changed says whether it changed since that, which is what clears a link the spec answered.
-//
-// A version this document does not hold, a version whose markdown the parser refuses
-// (storedDecisions.refused), and a spec block Dispatch records no change for, each leave the link
-// as it is: the view marks nothing it cannot read, as the block index's first pass over a
-// document marks nothing. Each decision is named across versions by its heading and its
-// occurrence among the cuts of that heading (sectionKey), and current is the document as it
-// stands cut by the same rule (readDecisions), so a document that carries one heading twice still
-// names each of them, and a decision with no cut leaves its links as they are. A version another
-// renderer version stored, or none stamped, holds the decision's text where this build reads its
-// text of the decision as the text now, both alone (storedDecisions.holds), so a renderer change,
-// which leaves every version stored before it in its renderer's spelling, marks no link. A text
-// that does not stand alone then or now (decisionCut.alone), or that holds `[^`
-// (pmdoc.FragmentReadsAs), is compared by its sum alone. keepsRead is the versions the keeps' pass
-// read (markKeptAcrossRenderers), which storedDecisionsAt takes rather than reading them again.
-func (s *server) markStaleLinks(
-	ctx context.Context, artifactID string, decisions []model.Decision, keys []sectionKey,
-	current documentCut, keepsRead map[int]storedDecisions,
-) error {
-	times := map[int64]time.Time{}
-	numbers := map[int]bool{}
-	for _, decision := range decisions {
-		for _, link := range decision.Links {
-			numbers[link.CreatedVersion] = true
-			if link.To.ChangedAt != nil {
-				times[link.To.ChangedAt.UnixNano()] = *link.To.ChangedAt
-			}
-		}
-	}
-	if len(numbers) == 0 {
-		return nil
-	}
-	atTime, err := s.versionsAtTimes(ctx, artifactID, sortedTimes(times))
-	if err != nil {
-		return err
-	}
-	for _, number := range atTime {
-		numbers[number] = true
-	}
-	versions, err := s.storedDecisionsAt(ctx, artifactID, sortedNumbers(numbers), current, keepsRead)
-	if err != nil {
-		return err
-	}
-	for i := range decisions {
-		decision := &decisions[i]
-		now, ok := current.cuts[keys[i]]
-		if !ok || len(decision.Links) == 0 {
-			continue
-		}
-		// One decision's links mostly name the same few versions, and comparing a version another
-		// renderer version stored can pay pmdoc.FragmentReadsAs (storedDecisions.holds), so each
-		// version is compared with the decision once.
-		compared := map[int]bool{}
-		heldAt := func(number int) (bool, bool) {
-			version, read := versions[number]
-			if !read || version.refused {
-				return false, false
-			}
-			held, done := compared[number]
-			if !done {
-				held = version.holds(keys[i], now)
-				compared[number] = held
-			}
-			return true, held
-		}
-		for j := range decision.Links {
-			decision.Links[j].Stale = staleLink(decision.Links[j], heldAt, atTime)
-		}
-	}
-	return nil
-}
-
-// staleLink is that rule for one link, over the versions markStaleLinks read: heldAt reports
-// whether the view read the version of that number - the document holds it, and the parser reads
-// its markdown - and whether that version holds the decision's text now (storedDecisions.holds).
-// A time keys atTime by its own instant (UnixNano), since a time read back from Postgres is the
-// same instant in another `time.Time` value, which no map matches.
-//
-// A version the view did not read leaves the link as it is. A version it read that gives this
-// decision no text - its heading was renamed since, or that version carried fewer decisions of
-// that heading - holds text that differs from the text now, which it does.
-func staleLink(link model.DecisionLink, heldAt func(number int) (read, held bool), atTime map[int64]int) bool {
-	read, held := heldAt(link.CreatedVersion)
-	if !read || held {
-		return false
-	}
-	if link.To.ChangedAt == nil {
-		return false
-	}
-	number, asked := atTime[link.To.ChangedAt.UnixNano()]
-	if !asked {
-		return false
-	}
-	if number == 0 {
-		// The spec block last changed before this document held a version of its own, so every
-		// change of the decision came after it.
-		return true
-	}
-	read, held = heldAt(number)
-	return read && !held
-}
-
-// versionsAtTimes is, for each time, the document's greatest version written at or before it:
-// the version of decisions.md that stood when a spec block changed, keyed by the time's own
-// instant. A time before the document's first version answers 0.
-func (s *server) versionsAtTimes(
-	ctx context.Context, artifactID string, times []time.Time,
-) (map[int64]int, error) {
-	at := map[int64]int{}
-	if len(times) == 0 {
-		return at, nil
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select asked.ord, version.number
-		from unnest($2::timestamptz[]) with ordinality as asked(at, ord)
-		left join lateral (
-			select v.number from artifact_versions v
-			where v.artifact_id = $1::uuid and v.created_at <= asked.at
-			order by v.number desc limit 1
-		) version on true
-	`, artifactID, times)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var ordinal int
-		var number *int
-		if err := rows.Scan(&ordinal, &number); err != nil {
-			return nil, err
-		}
-		if ordinal < 1 || ordinal > len(times) {
-			continue
-		}
-		at[times[ordinal-1].UnixNano()] = 0
-		if number != nil {
-			at[times[ordinal-1].UnixNano()] = *number
-		}
-	}
-	return at, rows.Err()
-}
-
-// sortedNumbers and sortedTimes are the keys of a set, in order, so one read asks for each once.
-func sortedNumbers(set map[int]bool) []int {
-	numbers := make([]int, 0, len(set))
-	for number := range set {
-		numbers = append(numbers, number)
-	}
-	sort.Ints(numbers)
-	return numbers
-}
-
-func sortedTimes(set map[int64]time.Time) []time.Time {
-	times := make([]time.Time, 0, len(set))
-	for _, at := range set {
-		times = append(times, at)
-	}
-	sort.Slice(times, func(i, j int) bool { return times[i].Before(times[j]) })
-	return times
-}
-
-// decisionTextSum is the sum a Keep records and the view compares: the decision's whole text, so
-// a block removed from the decision, or moved into or out of it, asks for review again as a
-// reworded block does. The decision's changed version cannot do that work, since it is the
-// greatest of the blocks the decision holds now and a removal leaves every remaining block at
-// the version it had.
-func decisionTextSum(text string) string {
-	sum := sha256.Sum256([]byte(text))
-	return hex.EncodeToString(sum[:])
-}
-
-// decisionSections cuts the decisions document into its sections: each `##` heading outside
-// `## Replaced`, and each `###` heading under it, with every block after the heading up to the
-// next heading of its level or higher.
-func (s *server) decisionSections(ctx context.Context, artifactID string) (string, []decisionSection, error) {
-	markdown, blocks, err := s.deps.Docs.TextWithBlocks(ctx, artifactID)
-	if err != nil {
-		return "", nil, err
-	}
-	sort.SliceStable(blocks, func(a, b int) bool { return blocks[a].From < blocks[b].From })
-	var sections []decisionSection
-	var current *decisionSection
-	inReplaced := false
-	for _, block := range blocks {
-		level, title := headingOf(markdown, block)
-		if level > 0 {
-			if current != nil && level <= current.level {
-				sections = append(sections, *current)
-				current = nil
-			}
-			if level <= 2 {
-				inReplaced = level == 2 && title == replacedHeading
-			}
-			if current == nil {
-				if !isDecisionHeading(level, inReplaced) {
-					continue
-				}
-				current = &decisionSection{
-					headingBlock: block.ID,
-					heading:      title,
-					level:        level,
-					replaced:     inReplaced,
-					blockIDs:     []string{block.ID},
-					start:        block.From,
-					end:          block.To,
-				}
-				continue
-			}
-		}
-		if current == nil {
-			continue
-		}
-		current.blockIDs = append(current.blockIDs, block.ID)
-		if block.To > current.end {
-			current.end = block.To
-		}
-		if block.Type == "paragraph" &&
-			strings.HasPrefix(strings.TrimSpace(sliceMarkdown(markdown, block.From, block.To)), unsurePrefix) {
-			current.unsure = true
-		}
-	}
-	if current != nil {
-		sections = append(sections, *current)
-	}
-	return markdown, sections, nil
-}
-
-// isDecisionHeading reports whether a heading of this level opens a decision: a `##` section
-// outside `## Replaced`, or a `###` section under it.
-func isDecisionHeading(level int, inReplaced bool) bool {
-	if inReplaced {
-		return level == 3
-	}
-	return level == 2
-}
-
-// headingOf reads a block's heading level and title from its own canonical markdown: `## Title` is
-// level 2 with the title "Title". A block that is no heading answers level 0.
-func headingOf(markdown string, block model.ArtifactBlock) (int, string) {
-	if block.Type != "heading" {
-		return 0, ""
-	}
-	text := strings.TrimSpace(sliceMarkdown(markdown, block.From, block.To))
-	level := 0
-	for level < len(text) && text[level] == '#' {
-		level++
-	}
-	if level == 0 {
-		return 0, ""
-	}
-	return level, strings.TrimSpace(text[level:])
-}
-
-// sliceMarkdown is markdown[from:to] held to the string's own bounds: a block range the document
-// read gives lies inside it, and a range that does not answers "" rather than panicking.
-func sliceMarkdown(markdown string, from, to int) string {
-	if from < 0 || to > len(markdown) || from > to {
-		return ""
-	}
-	return markdown[from:to]
-}
-
-// decisionBlockAsks is each block of the decisions document that mentions an ask, with the asks it
-// mentions: the block index's own record of what the document's text cites.
-func decisionBlockAsks(ctx context.Context, q queryer, artifactID string) (map[string][]string, error) {
-	rows, err := q.Query(ctx, `
-		select block_id, to_id from block_refs
-		where artifact_id = $1::uuid and to_kind = 'ask' and kind = 'mentions'
-		order by block_id, to_id
-	`, artifactID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	asks := map[string][]string{}
-	for rows.Next() {
-		var blockID, askID string
-		if err := rows.Scan(&blockID, &askID); err != nil {
-			return nil, err
-		}
-		asks[blockID] = append(asks[blockID], askID)
-	}
-	return asks, rows.Err()
-}
-
-// decisionKeeps is every decision of the document a person has kept, by heading block.
-func decisionKeeps(ctx context.Context, q queryer, artifactID string) (map[string]model.DecisionKeep, error) {
-	rows, err := q.Query(ctx, `
-		select block_id, text_sha256, changed_version, kept_by, kept_at
-		from decision_keeps where artifact_id = $1::uuid
-	`, artifactID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	keeps := map[string]model.DecisionKeep{}
-	for rows.Next() {
-		keep := model.DecisionKeep{ArtifactID: artifactID}
-		if err := rows.Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion,
-			&keep.KeptBy, &keep.KeptAt); err != nil {
-			return nil, err
-		}
-		keeps[keep.BlockID] = keep
-	}
-	return keeps, rows.Err()
-}
-
 // keepDecisionInput is the body of POST /api/v1/artifacts/{id}/blocks/{block_id}/keep.
 type keepDecisionInput struct {
 	TextSHA256 string `json:"text_sha256" required:"true"`
 }
 
 // keepDecision is POST /api/v1/artifacts/{id}/blocks/{block_id}/keep {"text_sha256": "<sum>"}:
-// the caller agrees with the decision that heading block opens, as the text they read it at.
-// The sum is the `text_sha256` the view served them, and a decision whose text has changed
-// since is 409 DECISION_CHANGED with nothing written: a Keep over text nobody read is the one
-// thing Keep exists to prevent, as `409 ASK_EDITED` holds an answer to the wording it was given
-// on. Any other block - one that is no decision heading, or a decision under `## Replaced`,
-// which is no longer the design - is 404 TARGET_NOT_FOUND.
+// the caller agrees with a decision, as the text they read it at. The block is an agent's
+// decision, a `decision` block of any document of the issue, whose node the Keep acts on
+// (keepDecisionNode); or, until the decisions step retires it, the heading block a section of the
+// issue's decisions document opens with, kept on the decision_keeps row alone, which the
+// conversion carries onto the section's decision node. The
+// sum is the `text_sha256` the read served them, and a decision whose text has changed since is
+// 409 DECISION_CHANGED with nothing written: a Keep over text nobody read is the one thing Keep
+// exists to prevent, as `409 ASK_EDITED` holds an answer to the wording it was given on. Any other
+// block - one that is neither, a heading of a retired decisions document, or a decision marked
+// replaced, which is no longer the design - is 404 TARGET_NOT_FOUND. The route needs both the
+// `person` and the `approve` scope (its route file's OAuthScopes): a Keep is a person's.
 func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -767,7 +247,7 @@ func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 		successorValue(r, "key", *document.IssueKey)
 	}
 	blockID := r.PathValue("block_id")
-	decision, err := s.keptDecision(r.Context(), actor, document, blockID)
+	decision, onNode, err := s.keptDecision(r.Context(), actor, document, blockID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -777,7 +257,7 @@ func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 			"the decision changed since it was read; read it again and keep what it says now")
 		return
 	}
-	keep, err := s.writeDecisionKeep(r.Context(), actor, document, blockID, decision)
+	keep, err := s.writeDecisionKeep(r.Context(), actor, document, decision, onNode)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -785,37 +265,29 @@ func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, keep)
 }
 
-// writeDecisionKeep records that actor keeps decision, which keptDecision found blockID opens in
-// document, as its text stands: the one keep row of that decision, moved to actor and to now on
-// a repeat, and decision.kept appended on the document's issue and published once the write
-// commits. Both versions' keeps write it, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep and
-// PUT /api/v2/issues/{key}/decisions/{block_id}/state.
+// writeDecisionKeep records that actor keeps decision, which keptDecision found at its block of
+// document, as its text stands, in a transaction of its own: on its node where it is an agent's
+// decision node (onNode, keepDecisionNode), and else, on the heading of a section of the issue's
+// decisions document, on its decision_keeps row alone (keepDecisionHeading); decision.kept is
+// appended on the document's issue and published once the write commits. Both versions' keeps
+// write it, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep and PUT
+// /api/v2/issues/{key}/decisions/{block_id}/state.
 func (s *server) writeDecisionKeep(
-	ctx context.Context, actor model.Actor, document model.Artifact, blockID string, decision model.Decision,
+	ctx context.Context, actor model.Actor, document model.Artifact, decision model.Decision, onNode bool,
 ) (model.DecisionKeep, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.DecisionKeep{}, err
 	}
 	defer tx.Rollback(ctx)
-	keep := model.DecisionKeep{ArtifactID: document.ID}
-	if err := tx.QueryRow(ctx, `
-		insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by)
-		values ($1::uuid, $2, $3, $4, $5)
-		on conflict (artifact_id, block_id) do update
-			set text_sha256 = excluded.text_sha256, changed_version = excluded.changed_version,
-				kept_by = excluded.kept_by, kept_at = now()
-		returning block_id, text_sha256, changed_version, kept_by, kept_at
-	`, document.ID, blockID, decisionTextSum(decision.Text), decision.ChangedVersion,
-		model.CanonicalLogin(actor.ID)).
-		Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion, &keep.KeptBy, &keep.KeptAt); err != nil {
-		return model.DecisionKeep{}, err
+	var keep model.DecisionKeep
+	var event model.Event
+	if onNode {
+		keep, event, err = s.keepDecisionNode(ctx, tx, actor, document, decision)
+	} else {
+		// kept for one release: heading-keep
+		keep, event, err = s.keepDecisionHeading(ctx, tx, actor, document, decision)
 	}
-	event, err := s.appendEvent(ctx, tx, issueOwner(*document.IssueKey).event("decision.kept", actor, map[string]any{
-		"artifact_id":     document.ID,
-		"block_id":        blockID,
-		"changed_version": keep.ChangedVersion,
-	}))
 	if err != nil {
 		return model.DecisionKeep{}, err
 	}
@@ -826,34 +298,255 @@ func (s *server) writeDecisionKeep(
 	return keep, nil
 }
 
-// keptDecision is the decision blockID opens in document, refused unless document is the
-// decisions.md of its issue - resolved as the view resolves it, by slug and then by filename, so
-// Keep and the view never disagree about which document holds the decisions - and that block is
-// the heading of a decision outside `## Replaced`, as who may see it. Any other block is the block
-// the path names that holds no decision: 404 BLOCK_NOT_FOUND under /api/v2, which /api/v1 names
-// TARGET_NOT_FOUND (dispatch://INFRA-4071/spec R7).
-func (s *server) keptDecision(ctx context.Context, who model.Actor, document model.Artifact, blockID string) (model.Decision, error) {
-	notFound := errorf(apicode.BlockNotFound, "no decision %q in %s", blockID, document.Name)
-	if document.IssueKey == nil {
-		return model.Decision{}, notFound
+// keepDecisionHeading is the Keep of decision, a section of the issue's decisions document opened
+// by its heading block, in tx: the decision_keeps row of that block, which no node projects, and
+// the decision.kept that records it. It takes the issue's owner row first, as keepDecisionNode does
+// and as the decisions step takes it for the whole of its write of the issue, and reads the
+// heading's section again under it, as keptDecision read it (docs' DecisionHeading): a Keep that
+// waited behind the step's conversion of the section, or of the whole document and its
+// retirement, would otherwise write its row on a heading the step carried onto no node, and
+// answer 200. Such a Keep - the heading opening no section of a decisions document that stands -
+// is 404 TARGET_NOT_FOUND, with nothing written, as a Keep of a heading of a retired document is
+// too; one whose section's text changed while it waited is 409
+// DECISION_CHANGED, as keepDecision answers one posted over text that changed before.
+// kept for one release: heading-keep
+func (s *server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision model.Decision) (model.DecisionKeep, model.Event, error) {
+	own := issueOwner(*document.IssueKey)
+	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", actor, nil)); err != nil {
+		return model.DecisionKeep{}, model.Event{}, err
 	}
-	decisionsDocument, found, err := s.issueDecisionsDocument(ctx, *document.IssueKey)
+	heading, found, err := s.deps.Docs.DecisionHeading(ctx, tx, document.ID, decision.BlockID)
 	if err != nil {
-		return model.Decision{}, err
+		return model.DecisionKeep{}, model.Event{}, err
 	}
-	if !found || decisionsDocument.ID != document.ID {
-		return model.Decision{}, notFound
+	if !found {
+		return model.DecisionKeep{}, model.Event{}, errorf(apicode.BlockNotFound, "no decision %q in %s", decision.BlockID, document.Name)
 	}
-	decisions, err := s.readDecisions(ctx, who, document, artifactReference(document), "", nil, false)
+	if heading.TextSHA256 != decision.TextSHA256 {
+		return model.DecisionKeep{}, model.Event{}, errorf(apicode.DecisionChanged,
+			"the decision changed since it was read; read it again and keep what it says now")
+	}
+	keep := model.DecisionKeep{ArtifactID: document.ID}
+	if err := tx.QueryRow(ctx, `
+		insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by)
+		values ($1::uuid, $2, $3, $4, $5)
+		on conflict (artifact_id, block_id) do update
+			set text_sha256 = excluded.text_sha256, changed_version = excluded.changed_version,
+				kept_by = excluded.kept_by, kept_at = now()
+		returning block_id, text_sha256, changed_version, kept_by, kept_at
+	`, document.ID, decision.BlockID, decision.TextSHA256, decision.ChangedVersion,
+		model.CanonicalLogin(actor.ID)).
+		Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion, &keep.KeptBy, &keep.KeptAt); err != nil {
+		return model.DecisionKeep{}, model.Event{}, err
+	}
+	event, err := s.appendEvent(ctx, tx, own.event("decision.kept", actor, map[string]any{
+		"artifact_id":     document.ID,
+		"block_id":        decision.BlockID,
+		"changed_version": keep.ChangedVersion,
+	}))
+	return keep, event, err
+}
+
+// keepDecisionNode is the Keep of decision, an agent's decision node of document (readDecisionNode),
+// in tx, as two appends on the node: a kept_by tuple to the person who
+// kept it and a kept_text_sum value holding the text sum they read it at, with decision_keeps, the
+// row the decision's block keys, as their projection, written in the same transaction. The Keep
+// records that the decision has been reviewed and not who else did, so a kept_by to a person
+// another Keep named is retracted, and the node holds one. The row's changed_version is the
+// version that last changed the decision's text (readDecisionNode).
+//
+// It writes as the store's writers do: the issue's owner lock first, under which it reads the
+// decision again and the node's current keepers, and then one write-phase batch (store.RunWrite),
+// so the transaction holds its id only for that batch: the person's node (one the store already
+// holds moves nothing), the projection row, the decision.kept event, and last the tuples, under
+// that event (graphstore.QueueNodes, graphstore.QueueCaused over graphstore.LatestEvent). The
+// event's changed_version is the one the row is written with, which no statement of the batch
+// reads back.
+//
+// keepDecision read decision on the pool, holding no lock, and an agent's write of the document
+// takes the same owner lock: one that committed while the Keep waited for it would leave the Keep
+// recording a sum the decision no longer has, or keeping a decision now replaced. So the decision
+// is read again under the lock, as keepDecisionHeading reads its section: one the store no longer
+// holds, or holds replaced, is 404 TARGET_NOT_FOUND, and one whose text sum is no longer the one
+// it was read at is 409 DECISION_CHANGED, each with nothing written.
+func (s *server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision model.Decision) (model.DecisionKeep, model.Event, error) {
+	own := issueOwner(*document.IssueKey)
+	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", actor, nil)); err != nil {
+		return model.DecisionKeep{}, model.Event{}, err
+	}
+	current, found, err := s.readDecisionNode(ctx, tx, actor, document, decision.BlockID)
 	if err != nil {
-		return model.Decision{}, err
+		return model.DecisionKeep{}, model.Event{}, err
 	}
-	for _, decision := range decisions {
-		if decision.BlockID == blockID && !decision.Replaced {
-			return decision, nil
+	if !found || current.Replaced {
+		return model.DecisionKeep{}, model.Event{}, errorf(apicode.BlockNotFound, "no decision %q in %s", decision.BlockID, document.Name)
+	}
+	if current.TextSHA256 != decision.TextSHA256 {
+		return model.DecisionKeep{}, model.Event{}, errorf(apicode.DecisionChanged,
+			"the decision changed since it was read; read it again and keep what it says now")
+	}
+	decision = current
+	login := model.CanonicalLogin(actor.ID)
+	address := refs.BlockAddress(document.RefKey, decision.BlockID)
+	// The tuple's time is the projection row's, to the microsecond a timestamptz holds.
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	earlier, err := graphstore.CurrentOut(ctx, tx, refs.BlockNodeKind, address, []string{refs.TupleKeptBy})
+	if err != nil {
+		return model.DecisionKeep{}, model.Event{}, err
+	}
+	var tuples []graphstore.Tuple
+	for _, kept := range earlier {
+		if kept.ToKind != graphstore.KindPerson || kept.ToID != login {
+			tuples = append(tuples, graphstore.Tuple{
+				FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.TupleKeptBy,
+				ToKind: kept.ToKind, ToID: kept.ToID, At: at, Who: actor, Asserted: false,
+			})
 		}
 	}
-	return model.Decision{}, notFound
+	tuples = append(tuples,
+		graphstore.Tuple{
+			FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.TupleKeptBy,
+			ToKind: graphstore.KindPerson, ToID: login, At: at, Who: actor, Asserted: true,
+		},
+		graphstore.Tuple{
+			FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.ValueKeptTextSum,
+			ToKind: graphstore.KindValue, ToID: decision.TextSHA256, At: at, Who: actor, Asserted: true,
+		},
+	)
+	held := graphstore.PlanUncaused([]graphstore.Node{graphstore.PersonNode(login, actor, at, graphstore.NoEvent)}, tuples)
+	keep := model.DecisionKeep{ArtifactID: document.ID}
+	var event model.Event
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		graphstore.QueueNodes(b, held)
+		b.Queue("", `
+			insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by, kept_at)
+			values ($1::uuid, $2, $3, $4, $5, $6)
+			on conflict (artifact_id, block_id) do update
+				set text_sha256 = excluded.text_sha256, changed_version = excluded.changed_version,
+					kept_by = excluded.kept_by, kept_at = excluded.kept_at
+			returning block_id, text_sha256, changed_version, kept_by, kept_at
+		`, document.ID, decision.BlockID, decision.TextSHA256, decision.ChangedVersion, login, at).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion, &keep.KeptBy, &keep.KeptAt)
+		})
+		if err := s.deps.Events.QueueAppend(b, own.event("decision.kept", actor, map[string]any{
+			"artifact_id":     document.ID,
+			"block_id":        decision.BlockID,
+			"changed_version": decision.ChangedVersion,
+		}), func(written model.Event) { event = written }); err != nil {
+			return err
+		}
+		graphstore.QueueCaused(b, held, graphstore.LatestEvent)
+		return nil
+	}); err != nil {
+		return model.DecisionKeep{}, model.Event{}, err
+	}
+	return keep, event, nil
+}
+
+// keptDecision is the decision Keep acts on at blockID of document, and whether it is a node's:
+// an agent's decision node of a document of the issue (readDecisionNode), else the section a
+// heading block of the issue's decisions document opens while that document stands, read through
+// the decisions step's section reader (docs' DecisionHeading over decisions_documents()).
+// A decision marked replaced, a heading under `## Replaced`
+// among them, and a heading of a retired decisions document are no decision Keep acts on: each,
+// and any other block, is the block the path names that holds no decision, 404 BLOCK_NOT_FOUND
+// under /api/v2, which /api/v1 names TARGET_NOT_FOUND (dispatch://INFRA-4071/spec R7).
+func (s *server) keptDecision(ctx context.Context, who model.Actor, document model.Artifact, blockID string) (model.Decision, bool, error) {
+	notFound := errorf(apicode.BlockNotFound, "no decision %q in %s", blockID, document.Name)
+	if document.IssueKey == nil {
+		return model.Decision{}, false, notFound
+	}
+	node, found, err := s.readDecisionNode(ctx, s.deps.Store.Pool, who, document, blockID)
+	if err != nil {
+		return model.Decision{}, false, err
+	}
+	if found {
+		if node.Replaced {
+			return model.Decision{}, false, notFound
+		}
+		return node, true, nil
+	}
+	// kept for one release: heading-keep
+	heading, found, err := s.deps.Docs.DecisionHeading(ctx, s.deps.Store.Pool, document.ID, blockID)
+	if err != nil {
+		return model.Decision{}, false, err
+	}
+	if !found {
+		return model.Decision{}, false, notFound
+	}
+	return model.Decision{
+		BlockID: blockID, Text: heading.Text, TextSHA256: heading.TextSHA256,
+		ChangedVersion: heading.ChangedVersion, Kind: "agent",
+	}, false, nil
+}
+
+// readDecisionNode is the agent's decision whose node is block blockID of document, a document
+// of an issue, as who reads it, and whether the store holds such a node: a live node of the
+// `decision` supertag at that block's address. It is read through decisionread.Decisions, the one
+// reader every read of a decision node answers from, so the Keep compares a posted sum with the
+// sum the Decisions read served, and writes the version its words last changed in: its words
+// are its own (refs.DecisionWords), and no reading it closes with moves its text, its sum or that
+// version.
+func (s *server) readDecisionNode(ctx context.Context, q queryer, who model.Actor, document model.Artifact, blockID string) (model.Decision, bool, error) {
+	if document.IssueKey == nil || document.Kind != "doc" {
+		return model.Decision{}, false, nil
+	}
+	decisions, err := decisionread.Decisions(ctx, q, who,
+		[]decisionread.Node{{Kind: refs.BlockNodeKind, ID: refs.BlockAddress(document.RefKey, blockID)}})
+	if err != nil || len(decisions) == 0 || decisions[0].Kind != "agent" {
+		return model.Decision{}, false, err
+	}
+	return decisions[0], true, nil
+}
+
+// issueDecisionOf is the decision a keep under /api/v2 acts on at blockID of issue key, the
+// document that holds it, and whether it is a node's (keptDecision). The path names the issue and
+// the block and no document, so it is the first of the issue's documents, oldest first
+// (loadDocumentReferences), at whose block blockID keptDecision finds a decision; where none does
+// it is 404 BLOCK_NOT_FOUND. Kept is the keep the decision holds, its node's, and for a section
+// heading of the issue's decisions document the decision_keeps row of that heading
+// (headingKeep), which keptDecision does not read, so the /api/v2 keep's no-op rule reads a keep
+// on either.
+func (s *server) issueDecisionOf(ctx context.Context, who model.Actor, key, blockID string) (model.Artifact, model.Decision, bool, error) {
+	documents, err := s.loadDocumentReferences(ctx, s.deps.Store.Pool, artifactTarget{IssueKey: &key})
+	if err != nil {
+		return model.Artifact{}, model.Decision{}, false, err
+	}
+	for _, document := range documents {
+		decision, onNode, err := s.keptDecision(ctx, who, document, blockID)
+		if refused, ok := errors.AsType[*apiError](err); ok && refused.code == apicode.BlockNotFound {
+			continue
+		}
+		if err != nil {
+			return model.Artifact{}, model.Decision{}, false, err
+		}
+		if !onNode {
+			// kept for one release: heading-keep
+			if decision.Kept, err = headingKeep(ctx, s.deps.Store.Pool, document.ID, blockID); err != nil {
+				return model.Artifact{}, model.Decision{}, false, err
+			}
+		}
+		return document, decision, onNode, nil
+	}
+	return model.Artifact{}, model.Decision{}, false, errorf(apicode.BlockNotFound, "issue %s has no document holding a decision %q", key, blockID)
+}
+
+// headingKeep is the decision_keeps row of blockID, a section heading of the decisions document
+// artifactID, and nil where no person has kept it.
+// kept for one release: heading-keep
+func headingKeep(ctx context.Context, q queryer, artifactID, blockID string) (*model.DecisionKeep, error) {
+	keep := model.DecisionKeep{ArtifactID: artifactID}
+	err := q.QueryRow(ctx, `
+		select block_id, text_sha256, changed_version, kept_by, kept_at
+		from decision_keeps where artifact_id = $1::uuid and block_id = $2
+	`, artifactID, blockID).Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion, &keep.KeptBy, &keep.KeptAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the keep of decision %s: %w", blockID, err)
+	}
+	return &keep, nil
 }
 
 // getDocumentRead is GET /api/v1/me/documents/{id}/read: the caller's last read version of the

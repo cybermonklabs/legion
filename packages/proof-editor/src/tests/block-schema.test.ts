@@ -688,10 +688,11 @@ await test("a pasted typed block carrying a refused block pointer is not read as
   );
 });
 
-// The shapes of the schema the rules below read: a decision and an ask that a reading
-// closes, an ask attribute, and attributes markdown never carries.
+// The shapes of this build's version-15 schema the rules below read, all read from version 12 and
+// created from version 15: a decision and an ask that a reading closes, an ask attribute, and
+// attributes markdown never carries.
 const readingSchema = {
-  version: 12,
+  version: 15,
   types: [
     {
       name: "ask",

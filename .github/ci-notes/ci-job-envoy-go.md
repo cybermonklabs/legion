@@ -2,7 +2,7 @@
 
 Derivations of `.github/workflows/ci-job-envoy-go.yaml`.
 The `# why:` lines that point here name the sections below that hold the derivations of those steps.
-The workflow's other `# why:` lines name `.github/ci-notes/ci.md` or `docs/testing.md`.
+The workflow's other `# why:` lines name `.github/ci-notes/ci.md` or a page of `docs/testing/`.
 A value's own arithmetic stays beside the value.
 The legs themselves, and the rows that run alone, are `.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs`.
 

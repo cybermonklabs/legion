@@ -20,11 +20,11 @@ import {
 } from "../../api/queries";
 import type { MessageRead } from "../../api/types";
 import { decisionChangesQuery } from "../dashboard/useWaitingItems";
-import { decisionsDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import type { IssueRoute } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { outlineItemRoute } from "./address-target";
+import { changeDocumentIds } from "./decision-review";
 import type { AddressTarget, IssueAddress } from "./issue-address";
 import type { IssueTreeReads, ViewAsk } from "./issue-tree";
 import type { Preset } from "./page-words";
@@ -41,10 +41,10 @@ import { issueCommentsQuery, issueMessagesOutlineQuery, sends } from "./useIssue
  * fields alone (`results=standing`, Conversation), or without the checks' words too (the other
  * five); the asks and the coverage without their words (`words=none`) where the view draws no
  * ask's or statement's words; the whole comments and the messages an outline draws
- * (`messages?outline=true`) on Conversation alone, and on every other view the comments of the
- * decisions document, which hold the Changes the view row's review flag counts, under the key the
- * header's list reads them by; and the names (`names`) only for the addresses the view's drawn
- * rows need, none on Dashboard and Threads.
+ * (`messages?outline=true`) on Conversation alone, and on every other view the comments of each
+ * document a decision's block stands in, which hold the Changes the view row's review flag
+ * counts, under the key the header's list reads them by; and the names (`names`) only for the
+ * addresses the view's drawn rows need, none on Dashboard and Threads.
  *
  * An address changes a view's reads where it asks for what a cut leaves out (`viewReads`): a
  * words filter (`?q=`) matches on each node's words, so it reads the results, the asks and the
@@ -128,17 +128,35 @@ const narrowedResults = (
 const wholeComments = (key: string) =>
   readAs<ViewComments>(issueCommentsQuery(key), () => api.listComments(key));
 
-/** The comments of the issue's decisions document, which hold the Changes a person asked of a
- *  decision (`decision-review.ts`), under the key the header's list reads them by
- *  (`decisionChangesQuery`), so the two share one request; none where the decisions read names
- *  no decisions document of the issue, and none until it answers, as the header's list reads
- *  them (`useWaitingItems`), since the decisions read is what names that document. */
-function decisionsComments({ decisionsDocument, key }: ViewIssue): ViewRead<ViewComments> {
-  return decisionsDocument === undefined
-    ? notSent(wholeComments(key))
-    : readAs<ViewComments>(decisionChangesQuery(key, decisionsDocument), () =>
-        api.listComments(key, decisionsDocument)
-      );
+/** The comments of each document a Change of one of the issue's decisions can be anchored in
+ *  (`changeDocumentIds`), which hold the Changes a person asked of a decision
+ *  (`decision-review.ts`): each document's own comments, never the issue's whole list, under the
+ *  key the header's list reads that document's by (`decisionChangesQuery`), so the two share one
+ *  request; none where the decisions read names no such document, and none until it answers, as
+ *  the header's list reads them (`useWaitingItems`), since the decisions read is what names those
+ *  documents. Where the decisions stand in more than one document, the view's one read holds the
+ *  comments of each, each read through the client under that document's own key, so the view
+ *  and the header's list read no document's comments twice. */
+function changesComments({ changeDocuments, key }: ViewIssue): ViewRead<ViewComments> {
+  const [only, ...more] = changeDocuments;
+  if (only === undefined) return notSent(wholeComments(key));
+  if (more.length === 0) {
+    return readAs<ViewComments>(decisionChangesQuery(key, only), () => api.listComments(key, only));
+  }
+  return queryOptions<ViewComments>({
+    queryFn: async ({ client }) =>
+      (
+        await Promise.all(
+          changeDocuments.map((artifact) =>
+            client.fetchQuery({
+              ...decisionChangesQuery(key, artifact),
+              staleTime: EVENT_FRESH.staleTime,
+            })
+          )
+        )
+      ).flat(),
+    queryKey: ["comments", key, { artifacts: changeDocuments }],
+  });
 }
 
 const outlineMessages = (key: string) =>
@@ -162,22 +180,23 @@ export interface ViewQueries {
   readonly results: ViewRead<ViewResults>;
 }
 
-/** What of the issue a view's reads are read by: its key, and the id of its decisions document as
- *  the decisions read names it (`decisionsDocumentId`), whose comments hold the Changes. */
+/** What of the issue a view's reads are read by: its key, and the documents a Change of one of
+ *  its decisions can be anchored in as the decisions read names them (`changeDocumentIds`), whose
+ *  comments hold the Changes. */
 export interface ViewIssue {
-  readonly decisionsDocument: string | undefined;
+  readonly changeDocuments: readonly string[];
   readonly key: string;
 }
 
 /** The reads of every view but Conversation that draws none of an ask's or a statement's words,
- *  and no check's: the counts alone, and the decisions document's comments. */
+ *  and no check's: the counts alone, and the comments of the documents the decisions stand in. */
 function countsReads(issue: ViewIssue): Omit<ViewQueries, "names"> {
   const key = issue.key;
   return {
     asks: readAs<readonly ViewAsk[]>(issueAsksWithoutWordsQuery(key), () =>
       api.listIssueAsksWithoutWords(key, "all")
     ),
-    comments: decisionsComments(issue),
+    comments: changesComments(issue),
     coverage: readAs<ViewCoverage>(issueCoverageWithoutWordsQuery(key), () =>
       api.getIssueCoverageWithoutWords(key)
     ),
@@ -291,18 +310,31 @@ export function viewReads(issue: ViewIssue, address: ReadsAddress): ViewReads {
   };
 }
 
+/** The documents a Change of one of the issue's decisions can be anchored in
+ *  (`changeDocumentIds`), as the decisions read names them, read under the key and with the
+ *  freshness the tree reads it by, so it costs no request of its own; none until that read
+ *  answers, as the header's list reads none. One value for as long as the decisions read names
+ *  the same documents (an artifact id holds no space), so the reads built from it keep their
+ *  options from one render to the next. */
+function useChangeDocuments(
+  issue: Pick<PageIssue, "artifacts" | "key" | "primary_artifact_id">
+): readonly string[] {
+  const decisions = useQuery({ ...issueDecisionsQuery(issue.key, true), ...EVENT_FRESH }).data;
+  const named = [...changeDocumentIds(issue, decisions)].join(" ");
+  return useMemo(() => (named === "" ? [] : named.split(" ")), [named]);
+}
+
 /** The reads of `address`'s view of `issue` (`viewReads`), one value for as long as the address
  *  and the decisions read say the same of them, so the tree's reads keep their options from one
- *  render to the next. The decisions document is the one the decisions read names, read under
- *  the key and with the freshness the tree reads it by, so it costs no request of its own; until
- *  that read answers the view sends no comments read, as the header's list sends none. */
+ *  render to the next. The documents whose comments the view reads are the ones the decisions
+ *  read names (`useChangeDocuments`); until that read answers the view sends no comments read, as
+ *  the header's list sends none. */
 export function useViewReads(
-  issue: Pick<PageIssue, "artifacts" | "key">,
+  issue: Pick<PageIssue, "artifacts" | "key" | "primary_artifact_id">,
   address: ReadsAddress
 ): ViewReads {
   const key = issue.key;
-  const decisions = useQuery({ ...issueDecisionsQuery(key, true), ...EVENT_FRESH }).data;
-  const decisionsDocument = decisionsDocumentId(issue.artifacts, decisions);
+  const changeDocuments = useChangeDocuments(issue);
   const { filter, preset } = address;
   const itemKind = address.item?.kind;
   const itemId = address.item?.id;
@@ -319,7 +351,7 @@ export function useViewReads(
             ? { id: targetId, kind: "children" }
             : { id: targetId, kind: "item" };
     return viewReads(
-      { decisionsDocument, key },
+      { changeDocuments, key },
       {
         filter,
         item:
@@ -331,7 +363,7 @@ export function useViewReads(
       }
     );
   }, [
-    decisionsDocument,
+    changeDocuments,
     filter,
     itemId,
     itemKind,
@@ -350,24 +382,25 @@ export function useViewReads(
  * sent from the press handler itself, before the view is drawn, under the key and with the
  * freshness the view's tree reads it by (`EVENT_FRESH`), so a read the cache holds is sent no
  * second time and the tree that mounts finds each read out or answered, never sends it again. A
- * read the view does not send is not sent here either. The decisions document whose comments the
- * view reads is the one the decisions read names, as `useViewReads` reads it.
+ * read the view does not send is not sent here either. The documents whose comments the view
+ * reads are the ones the decisions read names, as `useViewReads` reads them.
  */
-export function useViewPress(issue: Pick<PageIssue, "artifacts" | "key">): (to: Preset) => void {
+export function useViewPress(
+  issue: Pick<PageIssue, "artifacts" | "key" | "primary_artifact_id">
+): (to: Preset) => void {
   const queryClient = useQueryClient();
   const key = issue.key;
-  const decisions = useQuery({ ...issueDecisionsQuery(key, true), ...EVENT_FRESH }).data;
-  const decisionsDocument = decisionsDocumentId(issue.artifacts, decisions);
+  const changeDocuments = useChangeDocuments(issue);
   return useCallback(
     (to: Preset) => {
-      const reads = VIEW_READS[to]({ decisionsDocument, key });
+      const reads = VIEW_READS[to]({ changeDocuments, key });
       sendRead(queryClient, reads.results);
       sendRead(queryClient, reads.coverage);
       sendRead(queryClient, reads.asks);
       sendRead(queryClient, reads.comments);
       sendRead(queryClient, reads.messages);
     },
-    [decisionsDocument, key, queryClient]
+    [changeDocuments, key, queryClient]
   );
 }
 

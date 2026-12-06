@@ -1038,7 +1038,7 @@ function slotClient({
   for (const read of ["comments", "issue-messages"]) client.setQueryData([read, KEY], []);
   // The reads as Plan reads them for its counts (`VIEW_READS`): the asks and the coverage
   // without their words, and the results with their standing fields alone.
-  const plan = VIEW_READS.plan({ decisionsDocument: undefined, key: KEY });
+  const plan = VIEW_READS.plan({ changeDocuments: [], key: KEY });
   client.setQueryData(plan.asks.queryKey, []);
   client.setQueryData(plan.coverage.queryKey, {
     gaps: [],

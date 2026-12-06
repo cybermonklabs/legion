@@ -43,7 +43,7 @@ function issueState(lastReadSeq: number): UserIssueState {
 /** The reads the outline draws the conversation from, under the keys Conversation reads them by
  *  (`VIEW_READS`), which the end waits on: the whole asks and comments, and the messages the
  *  outline draws (`messages?outline=true`). */
-const CONVERSATION = VIEW_READS.conversation({ decisionsDocument: undefined, key: "CORE-1" });
+const CONVERSATION = VIEW_READS.conversation({ changeDocuments: [], key: "CORE-1" });
 const OUTLINE_READS = ["asks", "comments", "messages"] as const;
 
 /** Draws the mark for CORE-1 on a page of its own, signed in as alice, and hands back the mark's

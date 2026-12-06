@@ -19,7 +19,7 @@ import { MarginProvider } from "../../margin/margin-context";
 import { parseIssuePath } from "../../refs/page-routes";
 import { ReferenceNamesProvider } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
-import { issueDetails } from "../decisions-filter/decisions-fixtures";
+import { decisionsRead, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import type { Preset } from "../page-words";
 import { FAILED_READ_RETRY } from "./failed-read-line";
@@ -269,11 +269,7 @@ export function stubReads(): { mockRestore(): void }[] {
   return [
     spyOn(api, "getIssueCoverage").mockResolvedValue(coverage),
     spyOn(api, "getIssueCoverageWithoutWords").mockResolvedValue(coverage),
-    spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: null,
-      open_questions: [],
-    }),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
     spyOn(api, "getIssueResults").mockResolvedValue(results),
     spyOn(api, "getNarrowedIssueResults").mockResolvedValue(results as never),
     spyOn(api, "getIssueReferences").mockResolvedValue({ members: [], truncated: false }),

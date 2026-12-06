@@ -437,9 +437,9 @@ func TestTheFactsOfAnEdgesOtherEndAreTheNodesOwn(t *testing.T) {
 	}
 	requireSameNode(t, "the spec read's edges[].block", *atBlock, readNode(t, handler, blockRef))
 
-	decisions := uploadIssueDocument(t, handler, child.Key, "decisions.md", "Ship per "+blockRef+".\n")
-	decisionsRef := "dispatch://" + child.Key + "/artifact/" + decisions.Slug
-	response := blockLinksRequest(t, handler, url.Values{"from": {decisionsRef}, "to": {specRef}})
+	rollout := uploadIssueDocument(t, handler, child.Key, "rollout.md", "Ship per "+blockRef+".\n")
+	rolloutRef := "dispatch://" + child.Key + "/artifact/" + rollout.Slug
+	response := blockLinksRequest(t, handler, url.Values{"from": {rolloutRef}, "to": {specRef}})
 	succeeded(t, "GET /api/v1/block-links", response)
 	var raw struct {
 		From  map[string]json.RawMessage `json:"from"`
@@ -459,10 +459,10 @@ func TestTheFactsOfAnEdgesOtherEndAreTheNodesOwn(t *testing.T) {
 		requireFactKeys(t, "block-links links[].to", link.To)
 	}
 	links := decodeBody[model.BlockLinks](t, response)
-	requireSameNode(t, "block-links from", links.From, readNode(t, handler, decisionsRef))
+	requireSameNode(t, "block-links from", links.From, readNode(t, handler, rolloutRef))
 	requireSameNode(t, "block-links to", links.To, readNode(t, handler, specRef))
 	if len(links.Links) != 1 {
-		t.Fatalf("links from decisions.md to the spec = %#v, want one", links.Links)
+		t.Fatalf("links from rollout.md to the spec = %#v, want one", links.Links)
 	}
 	for _, link := range links.Links {
 		requireSameNode(t, "block-links links[].from", link.From, readNode(t, handler, link.From.Ref))
@@ -668,9 +668,12 @@ func TestAnEditedPostsNodeAndItsBlocksCarryTheEditTime(t *testing.T) {
 }
 
 // R12: a block Dispatch first saw when it indexed its document, as the owed pass indexes a
-// document written before blocks shipped, has no maker on record: version 3, where it first
-// appears, need not be where it was made. Its last change is that version. A block a later
-// version adds names that version's author as its maker.
+// document written before blocks shipped, has no maker on record: the version its text first
+// appears in need not be where it was made. Its last change is the version its text last changed
+// in (R5's text-change time, refs.textSince), read off the versions no pass indexed: version 2
+// rewrote the first paragraph and version 3 the second, so one pass indexing version 3 dates the
+// first to version 2, by alice, and the second to version 3, by bob. A block a later version adds
+// names that version's author as its maker.
 func TestABlockSeenFirstAtItsDocumentsFirstIndexingHasNoMaker(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
@@ -679,10 +682,10 @@ func TestABlockSeenFirstAtItsDocumentsFirstIndexingHasNoMaker(t *testing.T) {
 	issue := createSpecIssue(t, handler, "CORE", "First paragraph.\n\nSecond paragraph.\n")
 	spec := issue.PrimaryArtifactID
 	specRef := "dispatch://" + issue.Key + "/spec"
-	editSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "First paragraph.", "with": "First paragraph, revised."}})
+	v2 := editSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "First paragraph.", "with": "First paragraph, revised."}})
 	v3 := editIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{{"op": "replace", "find": "Second paragraph.", "with": "Second paragraph, revised."}})
-	if v3.Number != 3 {
-		t.Fatalf("the third write is version %d, want 3", v3.Number)
+	if v2.Number != 2 || v3.Number != 3 {
+		t.Fatalf("the second and third writes are versions %d and %d, want 2 and 3", v2.Number, v3.Number)
 	}
 
 	// The state 0121 left every older document in: no block on record, owed an index.
@@ -702,15 +705,23 @@ func TestABlockSeenFirstAtItsDocumentsFirstIndexingHasNoMaker(t *testing.T) {
 	}
 	requireIndexedAt(t, database, spec, 3)
 
-	v3At := versionOf(t, database, spec, 3).CreatedAt
+	v2At, v3At := versionOf(t, database, spec, 2).CreatedAt, versionOf(t, database, spec, 3).CreatedAt
 	ofSpec := &model.NodeParent{Kind: "artifact", ID: spec, Ref: specRef}
 	ids := blockIDsByText(t, handler, spec)
-	for _, paragraph := range []string{"First paragraph, revised.", "Second paragraph, revised."} {
-		node := readNode(t, handler, specRef+"#b-"+ids[paragraph])
-		if node.ChangedVersion != 3 {
-			t.Fatalf("%q changed_version = %d, want 3", paragraph, node.ChangedVersion)
+	for _, test := range []struct {
+		paragraph string
+		version   int
+		by        string
+		at        *time.Time
+	}{
+		{paragraph: "First paragraph, revised.", version: 2, by: "user:alice", at: &v2At},
+		{paragraph: "Second paragraph, revised.", version: 3, by: "user:bob", at: &v3At},
+	} {
+		node := readNode(t, handler, specRef+"#b-"+ids[test.paragraph])
+		if node.ChangedVersion != test.version {
+			t.Fatalf("%q changed_version = %d, want %d", test.paragraph, node.ChangedVersion, test.version)
 		}
-		requireFacts(t, paragraph, node, nodeFacts{MadeBy: []string{}, ChangedBy: []string{"user:bob"}, ChangedAt: &v3At, Parent: ofSpec, ParentVersion: new(3)})
+		requireFacts(t, test.paragraph, node, nodeFacts{MadeBy: []string{}, ChangedBy: []string{test.by}, ChangedAt: test.at, Parent: ofSpec, ParentVersion: new(test.version)})
 	}
 
 	v4 := editSpec(t, handler, issue.Key, []map[string]any{{"op": "insert", "after": "end", "markdown": "Third paragraph."}})
@@ -767,9 +778,11 @@ func TestAPinnedBlockCarriesItsFacts(t *testing.T) {
 }
 
 // R12: a block ask belongs to its document at the version that added its block, the version
-// current when it was written. A later edit of the document and the ask's answer, which each move
-// the block's changed version, leave it there. The ask is opened, and the answer's version
-// written, by the document's settlements, which run on a fake clock the test moves through them
+// current when it was written. A later edit of the document leaves it there, and so does the
+// ask's answer, which is held on the ask's node and writes one version, its block's kept state
+// alone (R3): that version is the block's changed version, and the ask still belongs to the
+// version that added the block. The ask is opened, and the answer's version written, by the
+// document's settlements, which run on a fake clock the test moves through them
 // (awaitSettledOn); a clocktest.New one, since no moment the service reads off its clock reaches
 // the database in this test.
 func TestABlockAskBelongsToTheVersionThatAddedIt(t *testing.T) {
@@ -831,10 +844,13 @@ func TestABlockAskBelongsToTheVersionThatAddedIt(t *testing.T) {
 	succeeded(t, "answer the block ask", dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
 		"selected": []string{"Ship"}, "expected_edited_at": ask.EditedAt,
 	}, "alice"))
-	awaitSettledOn(t, fmt.Sprintf("the answer to move the block's changed version past %d (its last version)", before), func() (int, bool) {
+	changed := awaitSettledOn(t, fmt.Sprintf("the answer to move the block's changed version past %d (its last version)", before), func() (int, bool) {
 		changed := readNode(t, handler, blockRef).ChangedVersion
 		return changed, changed > before
 	}, documentClock)
+	if latest := documentVersions(t, handler, spec); changed != latest[len(latest)-1].Number {
+		t.Fatalf("the answer moved the block's changed version to %d, want the version the answer wrote, %d: the answer changes the block's kept state alone", changed, latest[len(latest)-1].Number)
+	}
 	want("after its answer")
 }
 

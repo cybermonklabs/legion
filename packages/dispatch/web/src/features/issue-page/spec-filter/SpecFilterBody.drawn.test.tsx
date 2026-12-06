@@ -160,7 +160,7 @@ function TreeReads({ issue }: { issue: IssueDetails }): ReactNode {
 
 /** The Spec view's reads of issue `key` at its own address (`VIEW_READS`), which the body
  *  observes. */
-const SPEC_READS = (key: string) => VIEW_READS.spec({ decisionsDocument: undefined, key });
+const SPEC_READS = (key: string) => VIEW_READS.spec({ changeDocuments: [], key });
 
 /** How one of the page's reads stands when the body is drawn. */
 type ReadState = "answered" | "failed" | "out";
@@ -200,9 +200,8 @@ beforeAll(async () => {
  *  `asks`, `decisions`, `results`, `coverage` and `blocks` (every document's blocks but those a
  *  case names below) each say how that read stands - answered, failed, or still out - and each
  *  is answered unless a case says so; `verification` and `plan`, where a case names them, give
- *  the issue that document, whose blocks read stands so, and `decisionBlocks` says how the
- *  decisions document's blocks read stands; `names` is what the page's batched reference read
- *  named; `query` is the reader's filter by words, which leaves the view as the slot's does
+ *  the issue that document, whose blocks read stands so; `names` is what the page's batched
+ *  reference read named; `query` is the reader's filter by words, which leaves the view as the slot's does
  *  (`presetView`); `staleTime` is how long an answer stays fresh, which the shell sets to 30 s;
  *  `stage` draws the body inside the stage the page draws every view in (`ViewStage`), which
  *  places the focus on a view's load and moves it on as a failed read's line that held it leaves.
@@ -222,7 +221,6 @@ function drawBody(
     context = new Set<string>(),
     counts,
     coverage = "answered",
-    decisionBlocks,
     decisions = "answered",
     editor,
     named = [],
@@ -244,7 +242,6 @@ function drawBody(
     context?: Set<string>;
     counts?: BriefCounts;
     coverage?: ReadState;
-    decisionBlocks?: ReadState;
     decisions?: ReadState;
     editor?: ReactNode;
     named?: readonly string[];
@@ -319,7 +316,7 @@ function drawBody(
   });
   settle(results, spies.narrowedResults, () => {
     client.setQueryData(
-      VIEW_READS.spec({ decisionsDocument: undefined, key: KEY }).results.queryKey,
+      VIEW_READS.spec({ changeDocuments: [], key: KEY }).results.queryKey,
       resultsOf(checks)
     );
     spies.narrowedResults.mockResolvedValue(resultsOf(checks) as never);
@@ -333,16 +330,9 @@ function drawBody(
     spies.asks.mockResolvedValue([]);
   });
   // Each document's blocks read stands as the case says: the Verification document's as
-  // `verification`, the plan's as `plan`, the decisions document's as `decisionBlocks`, and
-  // every other document's - the spec's - as `blocks`.
+  // `verification`, the plan's as `plan`, and every other document's - the spec's - as `blocks`.
   const blocksOf = (id: string): ReadState =>
-    (id === "artifact-ver"
-      ? verification
-      : id === "artifact-plan"
-        ? plan
-        : id === issue.decisions_artifact_id
-          ? decisionBlocks
-          : undefined) ?? blocks;
+    (id === "artifact-ver" ? verification : id === "artifact-plan" ? plan : undefined) ?? blocks;
   for (const id of treeDocumentIds(issue)) {
     if (blocksOf(id) === "answered") client.setQueryData(artifactBlocksQuery(id).queryKey, []);
   }
@@ -712,14 +702,14 @@ test("a decision with no author draws none, and says Author unknown with the foc
       // (`tree-drafts.ts`): the first with the time of its last change, the second with none.
       node({
         at: "2026-11-13T07:00:00Z",
-        id: "decisions-md#b-d1",
-        reference: `dispatch://${KEY}/artifact/decisions-md#b-d1`,
+        id: "spec#b-d1",
+        reference: `dispatch://${KEY}/spec#b-d1`,
         text: "The decision d1.",
         type: "decision",
       }),
       node({
-        id: "decisions-md#b-d2",
-        reference: `dispatch://${KEY}/artifact/decisions-md#b-d2`,
+        id: "spec#b-d2",
+        reference: `dispatch://${KEY}/spec#b-d2`,
         text: "The decision d2.",
         type: "decision",
       }),
@@ -737,9 +727,7 @@ test("a decision with no author draws none, and says Author unknown with the foc
     ]
   );
   const cellOf = (block: string) =>
-    view.container.querySelector<HTMLElement>(
-      `[data-spec-cell][data-node-id="decisions-md#b-${block}"]`
-    );
+    view.container.querySelector<HTMLElement>(`[data-spec-cell][data-node-id="spec#b-${block}"]`);
   try {
     const heading = view.container.querySelector("[data-spec-group-heading]");
     for (const drawn of [
@@ -891,19 +879,15 @@ test("a cell whose group is headed by its question draws the question's first se
   }
 });
 
-/** `ref`'s tie as `shaped` makes it, made at `created`, whose far end - the statement - last
- *  changed at `changed`. */
-function tieChangedAt(ref: string, created: string, changed: string | null): DecisionLink {
-  const tie = shaped(ref);
-  return { ...tie, created_at: created, to: { ...tie.to, changed_at: changed } };
+/** `ref`'s tie as `shaped` makes it, with the decisions read's word for whether the statement's
+ *  text changed since the tie (`changed_since_tie`). */
+function tieChanged(ref: string, changed: boolean): DecisionLink {
+  return { ...shaped(ref), changed_since_tie: changed };
 }
 
 // R5: where a statement's words changed after the tie that names its decision, its because line
-// says "Changed since": the tie's far end's `changed_at` is later than the tie's `created_at`,
-// both of today's decisions read, read as the times they name. A statement the decision named
-// after its last change says nothing of it, and so does r3, whose two times would order the
-// other way read as text: its far end changed 0.12 s past the second, before the tie made
-// 0.123456 s past it, though "…00.12Z" sorts after "…00.123456Z".
+// says "Changed since": the tie's own word for it in the decisions read (`changed_since_tie`). A
+// statement whose tie says no change says nothing of it.
 test("a statement changed after its tie says Changed since", () => {
   const { read, view } = drawBody(
     issueTree([statement("r1"), statement("r2"), statement("r3"), decisionNode("d1")]),
@@ -912,13 +896,9 @@ test("a statement changed after its tie says Changed since", () => {
         block_id: "d1",
         kind: "agent",
         links: [
-          tieChangedAt(statementRef("r1"), "2026-11-14T10:00:00Z", "2026-11-15T08:00:00Z"),
-          tieChangedAt(statementRef("r2"), "2026-11-14T10:00:00Z", "2026-11-14T09:00:00Z"),
-          tieChangedAt(
-            statementRef("r3"),
-            "2026-11-14T10:00:00.123456Z",
-            "2026-11-14T10:00:00.12Z"
-          ),
+          tieChanged(statementRef("r1"), true),
+          tieChanged(statementRef("r2"), false),
+          tieChanged(statementRef("r3"), false),
         ],
       }),
     ]
@@ -1113,7 +1093,7 @@ function holdTreeReads(client: QueryClient): void {
   client.setQueryData(issueCommentsQuery(KEY).queryKey, [...TWO_THREADS]);
   client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
   for (const view of ["conversation", "spec"] as const) {
-    const reads = VIEW_READS[view]({ decisionsDocument: undefined, key: KEY });
+    const reads = VIEW_READS[view]({ changeDocuments: [], key: KEY });
     client.setQueryData(reads.results.queryKey, resultsOf([]));
     if (view === "conversation") client.setQueryData(reads.messages.queryKey, []);
   }
@@ -1741,7 +1721,7 @@ test("w on a statement goes to the cell beside it, whichever decision the tree's
     decisions: decisionsRead(made),
     issue: issueDetails(),
   });
-  expect(decisionBehind(tree, "spec#b-r4")?.id).toBe("decisions-md#b-d5");
+  expect(decisionBehind(tree, "spec#b-r4")?.id).toBe("spec#b-d5");
   const user = userEvent.setup();
   const { read, view } = drawBody(tree, made);
   try {
@@ -1834,7 +1814,7 @@ test("a cell or a link inside a statement takes the focus, its look and Details 
     await user.keyboard("w");
     expect(document.activeElement?.hasAttribute("data-spec-cell")).toBe(true);
     expect(looksFocused("spec#b-r1")).toBe(false);
-    expect(focusedNodeIn(view)).toEqual({ id: "decisions-md#b-d1", type: "decision" });
+    expect(focusedNodeIn(view)).toEqual({ id: "spec#b-d1", type: "decision" });
     act(() => rowOf(view, "spec#b-r1").focus());
     const link = await waitFor(() => {
       const found = rowOf(view, "spec#b-r2").querySelector<HTMLElement>("[data-node-words] a");
@@ -2499,7 +2479,7 @@ test("a statement or a cell a key moves the focus to is scrolled down from under
     expect(scrolledBy(), "the statement stays under the heads").toContainEqual(27 - 31 - 8);
     scrolls.mockClear();
     await user.keyboard("w");
-    expect(document.activeElement?.getAttribute("data-decision-id")).toBe("decisions-md#b-d1");
+    expect(document.activeElement?.getAttribute("data-decision-id")).toBe("spec#b-d1");
     expect(scrolledBy(), "the cell's words stay under the heads").toContainEqual(10 - 31 - 8);
   } finally {
     view.unmount();
@@ -2797,17 +2777,14 @@ function askedOf(read: Reads): Record<string, number> {
 }
 
 // R5, R17 and R35: the view waits on the reads of what it draws and on no other. A refused read
-// of a document it draws nothing from - the plan, the decisions document's blocks - changes
-// nothing in it: every statement is drawn and marked, and no line says a read failed. Waiting on
-// every document's blocks, the view left every statement unmarked, with no empty line, no
-// sentences and nothing saying why, as two review findings and the tester saw.
+// of a document it draws nothing from - the plan - changes nothing in it: every statement is drawn
+// and marked, and no line says a read failed. Waiting on every document's blocks, the view left
+// every statement unmarked, with no empty line, no sentences and nothing saying why, as two review
+// findings and the tester saw.
 test("a refused read of a document the view draws nothing from leaves every statement drawn and marked", async () => {
   const passed = check({ block_id: "c1", results: [result({ id: "p1" })] });
   const tree = issueTree([statement("r1", { children: [checkNode(passed)] })]);
-  for (const [refused, document] of [
-    [{ plan: "failed" }, "artifact-plan"],
-    [{ decisionBlocks: "failed" }, issueDetails().decisions_artifact_id],
-  ] as const) {
+  for (const [refused, document] of [[{ plan: "failed" }, "artifact-plan"]] as const) {
     const { client, read, view } = drawBody(tree, [], { checks: [passed], ...refused });
     try {
       await waitFor(() =>
@@ -2840,7 +2817,7 @@ test("a refused decisions read says so in its own line, and its Retry asks that 
     await waitFor(() =>
       expect(
         view.container.querySelector("[data-spec-cell]")?.getAttribute("data-decision-id")
-      ).toBe("decisions-md#b-d1")
+      ).toBe("spec#b-d1")
     );
     expect(askedOf(read)).toEqual({ ...before, decisions: before.decisions + 1 });
     expect(view.container.querySelector('[role="alert"]')).toBeNull();
@@ -2872,7 +2849,7 @@ test("a refused read's line stays, its Retry busy, while the read runs again, an
     await waitFor(() =>
       expect(
         view.container.querySelector("[data-spec-cell]")?.getAttribute("data-decision-id")
-      ).toBe("decisions-md#b-d1")
+      ).toBe("spec#b-d1")
     );
   } finally {
     view.unmount();

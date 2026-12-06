@@ -89,7 +89,12 @@ export function spyTreeReads(answers: TreeReadAnswers = {}) {
       coverage as never
     ),
     decisions: spyOn(api, "getIssueDecisions").mockResolvedValue(
-      (answers.decisions ?? { decisions: [], document: null, open_questions: [] }) as never
+      (answers.decisions ?? {
+        decisions: [],
+        document: null,
+        entries: [],
+        open_questions: [],
+      }) as never
     ),
     messages: spyOn(api, "listIssueMessages").mockResolvedValue((answers.messages ?? []) as never),
     narrowedResults: spyOn(api, "getNarrowedIssueResults").mockResolvedValue(results as never),
@@ -134,12 +139,12 @@ export function sentTreeReads(spies: TreeReadSpies): string[] {
   ].sort();
 }
 
-/** The reads of `preset`'s own address of issue `key` (`viewReads`), with no decisions document
- *  named: what a case hands a part that observes its view's keys beside the tree - the box's
- *  writer (`OutlineWriterProvider`'s `view`), the Spec and Verification bodies. */
+/** The reads of `preset`'s own address of issue `key` (`viewReads`), with no document the
+ *  decisions stand in named: what a case hands a part that observes its view's keys beside the
+ *  tree - the box's writer (`OutlineWriterProvider`'s `view`), the Spec and Verification bodies. */
 export function viewOf(key: string, preset: Preset): ViewReads {
   return viewReads(
-    { decisionsDocument: undefined, key },
+    { changeDocuments: [], key },
     { filter: "", item: undefined, preset, target: undefined }
   );
 }

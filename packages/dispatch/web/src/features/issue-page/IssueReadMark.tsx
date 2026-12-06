@@ -44,7 +44,7 @@ export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {
   // refetch that fails keeps the rows the outline drew. The outline makes these reads and keeps
   // them fresh, so the mark's mount asks for none of them again (`refetchOnMount: false`), and one
   // the outline is already making is that same request, under the same key, not a second one.
-  const conversation = VIEW_READS.conversation({ decisionsDocument: undefined, key: issueKey });
+  const conversation = VIEW_READS.conversation({ changeDocuments: [], key: issueKey });
   const asks = useQuery({ ...conversation.asks, refetchOnMount: false });
   const comments = useQuery({ ...conversation.comments, refetchOnMount: false });
   const messages = useQuery({ ...conversation.messages, refetchOnMount: false });

@@ -263,7 +263,7 @@ test("K3: Changes count uses submitted decisions-document comments without a who
   const seed = await seedReviewList();
   await page.setViewportSize({ width: 1440, height: 900 });
   await gotoIssue(page, viewPath(seed.key, "decisions"));
-  const row = nodeRow(page, blockNode(seed.decisionsSlug, seed.tiedNewer)).first();
+  const row = nodeRow(page, blockNode(seed.specSlug, seed.tiedNewer)).first();
   await expect(reviewFlag(page)).toHaveText("2");
   await row.locator('[data-row-action="change"]').click();
   await row.getByLabel("Your change").fill("The first-load fixture requests a real change.");
@@ -273,9 +273,7 @@ test("K3: Changes count uses submitted decisions-document comments without a who
     (comment) => comment.body === "The first-load fixture requests a real change."
   );
   expect(change).toBeDefined();
-  const artifact = (await getIssue(seed.key)).artifacts?.find(
-    ({ slug }) => slug === seed.decisionsSlug
-  );
+  const artifact = (await getIssue(seed.key)).artifacts?.find(({ slug }) => slug === seed.specSlug);
   expect(artifact).toBeDefined();
   const traffic = watchApiRequests(page);
   await gotoIssue(page, viewPath(seed.key, "spec"));

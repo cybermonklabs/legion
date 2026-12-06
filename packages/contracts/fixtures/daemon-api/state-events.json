@@ -839,7 +839,8 @@
             "cap": 1,
             "p0": 0,
             "working": {
-              "count": 1
+              "count": 1,
+              "oldest": "2026-11-18T16:02:00Z"
             },
             "stopped": {
               "count": 0
@@ -862,7 +863,7 @@
             "belowFirstWaiting": {
               "count": 0
             },
-            "line": "slots: 1 of 1 in use (0 P0): 1 working, 0 stopped, 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. No issue waits for a slot."
+            "line": "slots: 1 of 1 in use (0 P0): 1 working (oldest 2026-11-18T16:02Z), 0 stopped, 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. No issue waits for a slot."
           }
         },
         "issues": {
@@ -894,7 +895,8 @@
             "slot": {
               "index": 0,
               "admittedAt": "2026-11-18T16:01:00Z",
-              "state": "working"
+              "state": "working",
+              "since": "2026-11-18T16:02:00Z"
             },
             "treeMovedAt": "2026-11-18T16:01:00Z",
             "quietHours": 0.016667222222222222

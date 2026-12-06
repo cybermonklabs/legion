@@ -258,6 +258,7 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 		t.Fatalf("read the project with the more issues: %v", err)
 	}
 	t.Logf("the project searched, %s, holds %d issues and these windows: %s", project, issues, cutReadsWindowCounts(t, database, project))
+	t.Logf("the tables the cut's plan weighs, as the planner reads them: %s", cutReadsTableStates(t, database))
 
 	statements := &statementCounter{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder})
@@ -315,6 +316,48 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 	if _, err := database.Pool.CopyFrom(t.Context(), pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows); err != nil {
 		t.Fatalf("load the windows: %v", err)
 	}
+}
+
+// cutReadsTableStates is, for the test's log, each table whose size and statistics decide the
+// cut's plan (a hash join over one sequential read of issues, or a probe of issues_pkey for each
+// window): its pages as the planner reads them and on disk, its rows as the planner reads them,
+// live and dead, its updates and how many were HOT, and its vacuums and analyzes, by hand and by
+// autovacuum; then each other session of the database that holds back the horizon a vacuum cleans
+// to. A plan the bound refuses on one machine and not on another differs in one of these.
+func cutReadsTableStates(t *testing.T, database *store.Store) string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select c.relname, c.relpages, c.reltuples::bigint, pg_relation_size(c.oid) / 8192, s.n_live_tup, s.n_dead_tup,
+		       s.n_tup_upd, s.n_tup_hot_upd, s.vacuum_count, s.autovacuum_count, s.analyze_count, s.autoanalyze_count
+		from pg_class c join pg_stat_user_tables s on s.relid = c.oid
+		where s.schemaname = 'public'
+		  and c.relname in ('artifacts', 'artifact_retirements', 'comments', 'embeddings', 'events', 'graph_nodes', 'issues', 'search_text_versions')
+		order by c.relname`)
+	if err != nil {
+		t.Fatalf("read the tables' states: %v", err)
+	}
+	defer rows.Close()
+	var states []string
+	for rows.Next() {
+		var name string
+		var pages, tuples, blocks, live, dead, updates, hot, vacuums, autovacuums, analyzes, autoanalyzes int64
+		if err := rows.Scan(&name, &pages, &tuples, &blocks, &live, &dead, &updates, &hot, &vacuums, &autovacuums, &analyzes, &autoanalyzes); err != nil {
+			t.Fatalf("scan the tables' states: %v", err)
+		}
+		states = append(states, fmt.Sprintf("%s %d pages (%d on disk), %d rows (%d live, %d dead), %d updates (%d HOT), vacuumed %d+%d, analyzed %d+%d",
+			name, pages, blocks, tuples, live, dead, updates, hot, vacuums, autovacuums, analyzes, autoanalyzes))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the tables' states: %v", err)
+	}
+	var holders string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select coalesce(string_agg(backend_type || ' ' || coalesce(state, '') || ' xmin ' || backend_xmin::text, ', '), 'none')
+		from pg_stat_activity
+		where datname = current_database() and backend_xmin is not null and pid <> pg_backend_pid()`).Scan(&holders); err != nil {
+		t.Fatalf("read the sessions that hold a horizon: %v", err)
+	}
+	return strings.Join(states, "; ") + "; sessions holding a horizon: " + holders
 }
 
 // cutReadsWindowCounts is how many windows of each kind project holds, for the test's log.

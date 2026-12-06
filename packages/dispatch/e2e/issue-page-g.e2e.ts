@@ -89,14 +89,9 @@ interface DrawnAuthor {
   readonly shape: string;
 }
 
-/** The kinds of node the model holds no author for, whose rows draw none (R3, R5). */
-const AUTHORLESS: readonly string[] = [
-  "check",
-  "child_issue",
-  "decision",
-  "plan_task",
-  "requirement",
-];
+/** The kinds of node the model holds no author for, whose rows draw none (R3, R5). A decision is
+ *  none of them: its row draws who decided it, as the decisions read's entry names them. */
+const AUTHORLESS: readonly string[] = ["check", "child_issue", "plan_task", "requirement"];
 
 /** Each row that draws an author other than the one `stored` gives its node, or that draws one
  *  where its kind has none. A row of neither, which the seed gave no known author, is left out. */
@@ -173,9 +168,9 @@ test("a node draws its kind at the right of its row and every node starts at one
         .toBeGreaterThan(0);
       const layouts = await rowLayouts(page, seeded.slugs.spec);
       expectRowLayouts(layouts, where, true, size.width);
-      // Decision 246: the spec's requirement is a statement and the decisions document's is a
-      // block, so the view draws a bullet of each colour, each on its own row, for the check
-      // above to read.
+      // Decision 246: the spec's requirement is a statement and the requirement inside the
+      // plan's decision is a block, so the view draws a bullet of each colour, each on its own
+      // row, for the check above to read.
       expect(
         layouts
           .filter((row) => row.type === "requirement" && !row.context)
@@ -184,7 +179,7 @@ test("a node draws its kind at the right of its row and every node starts at one
       ).toEqual(
         expect.arrayContaining([
           [`${seeded.slugs.spec}#b-r-one`, true],
-          [`${seeded.slugs.decisions}#b-r1`, false],
+          [`${seeded.slugs.plan}#b-r1`, false],
         ])
       );
       expectRowGroups(await rowGroups(page), where, size.width, addressesOf(seeded));
@@ -498,9 +493,9 @@ async function seedDeletedComment() {
 // A tie's chip naming a post its author deleted draws the post's citation and then its deleted
 // line, each cut to a chip's 32 characters, and in a narrow row the deleted line moves to the next
 // line inside the chip, so the chip stays inside its row (the layout rule, `web/src/AGENTS.md`).
-// No edge of the tree names a comment today: a decision's links name blocks of the spec alone. So
-// the row answers the page's decisions read with one more link than the server sends, from a
-// decision to the deleted comment, in the shape of the link the decision has.
+// No edge of the tree names a comment today: a decision's shaped links name blocks of the spec
+// alone. So the row answers the page's decisions read with one more shaped link than the server
+// sends, from a decision to the deleted comment, in the shape of the link the decision has.
 // SLOW(>=2s): a seeded issue with a comment written and deleted, the outline loaded at 360 px on a
 // faked decisions read, and the chip measured against its row.
 test("a decision's chip naming a deleted comment stays inside its row at 360 px, on a decisions read the row fakes", async ({
@@ -508,21 +503,23 @@ test("a decision's chip naming a deleted comment stays inside its row at 360 px,
 }) => {
   test.setTimeout(60_000);
   await phase(browser, seedDeletedComment, async (page, seeded) => {
-    const decision = blockNodeId(seeded.decisionsSlug, seeded.tiedOlder);
+    const decision = blockNodeId(seeded.specSlug, seeded.tiedOlder);
     await page.route(
       new RegExp(`/api/v1/issues/${seeded.key}/decisions(?:\\?|$)`, "u"),
       async (route) => {
         const response = await route.fetch();
         const read = (await response.json()) as IssueDecisions;
-        const tied = (read.decisions ?? []).find((one) => one.block_id === seeded.tiedOlder);
-        const link = tied?.links?.[0];
+        const tied = (read.entries ?? []).find(
+          (entry) => entry.document?.block_id === seeded.tiedOlder
+        );
+        const link = tied?.shaped?.[0];
         if (tied === undefined || link === undefined) {
-          throw new Error(`the decisions read answers no link of ${seeded.tiedOlder}`);
+          throw new Error(`the decisions read answers no shaped link of ${seeded.tiedOlder}`);
         }
         const id = seeded.comment.slice(seeded.comment.lastIndexOf("/") + 1);
         // A comment is no block, so the link's target names none.
         const to = { ...link.to, block_id: undefined, id, kind: "comment", ref: seeded.comment };
-        tied.links = [...(tied.links ?? []), { ...link, to }];
+        tied.shaped = [...(tied.shaped ?? []), { ...link, to }];
         await route.fulfill({ json: read, response });
       }
     );
@@ -940,7 +937,16 @@ test("an author is drawn by name and shape, and an agent's decision by its uncer
   test.setTimeout(120_000);
   await phase(browser, seedRows, async (page, seeded) => {
     const reader = { author: READER, shape: GLYPH_TOKENS.authors.person };
+    // The planner, whom the registry does not list, by the title its session stamped on each
+    // write the seed made as it: its messages and asks, and the decisions it wrote, whose
+    // decider the decisions read names with that title (`DecisionEntry.decided_by.title`).
     const plannerAuthor = { author: "Planner", shape: GLYPH_TOKENS.authors.agent };
+    // An agent the registry does not list and whose own record stamps no title: the recorder of
+    // the result, whom the page names by its own word for an agent nothing names.
+    const unnamedAgent = {
+      author: CONTROL_LABELS.unnamed_author,
+      shape: GLYPH_TOKENS.authors.agent,
+    };
     const stored = new Map<string, DrawnAuthor>([
       [seeded.comment, reader],
       [seeded.longComment, reader],
@@ -953,15 +959,19 @@ test("an author is drawn by name and shape, and an agent's decision by its uncer
       [seeded.answeredLong, plannerAuthor],
       [seeded.waitingLong, plannerAuthor],
       [seeded.openQuestion, plannerAuthor],
-      [seeded.result, { author: CONTROL_LABELS.unnamed_author, shape: GLYPH_TOKENS.authors.agent }],
+      [seeded.result, unnamedAgent],
+      [seeded.shaping, plannerAuthor],
+      [seeded.changed, plannerAuthor],
+      [seeded.unsure, plannerAuthor],
+      [seeded.raw, plannerAuthor],
     ]);
     for (const size of [DESKTOP, PHONE]) {
       await page.setViewportSize(size);
       await openIssue(page, seeded.key);
       await expectSeedDrawn(page, seeded);
       // A person by their login and an agent by its role's word, or by the page's word for one
-      // that names none, each by its kind's shape: people share one, agents another. A node the
-      // model holds no author for draws none.
+      // that names none, each by its kind's shape: people share one, agents another. A decision
+      // draws who decided it. A node the model holds no author for draws none.
       await expect
         .poll(async () => authorOffences(await drawnRows(page), stored), {
           message: "a row draws its author other than by the stored actor's name and kind",

@@ -13,6 +13,7 @@ import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/he
 import type { CarriedBlockIds } from "../conversation/send-request";
 import { type AwayDraft, useUnsentDrafts } from "../conversation/unsent-drafts";
 import { keptForOtherWords, stoppedOfferOf } from "../conversation/useKeptDrafts";
+import type { DecisionDocuments } from "../decision-card/change-anchor";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { writePin } from "../issue/pin-write";
 import { eventItemId } from "../issue/pins";
@@ -20,7 +21,6 @@ import { useIssuePageChoice } from "../issue-page/choice";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import type { PageIssue } from "../issue-page/slot-props";
 import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
-import { DECISIONS_DOCUMENT_SLUG } from "../refs/routes";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
 import type { MarginSheetModel } from "./MarginSheet";
@@ -198,11 +198,6 @@ export function useMarginSheet(): MarginSheetModel {
         : artifactAtAddress(issue.data?.artifacts, routeArtifactSlug)
       : documentArtifact.data;
   const visibleArtifactId = visibleArtifact?.id;
-  // The issue's `decisions.md`, by the same find the Decisions panel makes: the record a margin
-  // decision card's text is, so a `#id` in it names a question block of that document.
-  const decisionsDocumentId = issue.data?.artifacts?.find(
-    (artifact) => artifact.slug === DECISIONS_DOCUMENT_SLUG && artifact.kind === "doc"
-  )?.id;
   // The compose of the document the margin shows (`composes`): the one the reader has open there
   // and has not sent, if any, and the number the newest compose there opened under. Each document
   // keeps its own, so one open on another document waits there for the reader's return.
@@ -274,6 +269,20 @@ export function useMarginSheet(): MarginSheetModel {
     heldReplyKeys.size > 0 ||
     (visibleArtifactId !== undefined &&
       store.get(marginComposeSendKey(visibleArtifactId)) !== undefined);
+  // The three fields of the issue read that `decisionDocumentId` finds a decision's document by,
+  // memoized on those fields alone: the read takes a new identity at every issue event, and the
+  // margin would build its decision cards again at each.
+  // kept for one release: compat-objects
+  const readIssueKey = issue.data?.key;
+  const primaryArtifactId = issue.data?.primary_artifact_id;
+  const issueArtifacts = issue.data?.artifacts;
+  const decisionDocuments = useMemo<DecisionDocuments | undefined>(
+    () =>
+      readIssueKey === undefined || primaryArtifactId === undefined
+        ? undefined
+        : { artifacts: issueArtifacts, key: readIssueKey, primary_artifact_id: primaryArtifactId },
+    [issueArtifacts, primaryArtifactId, readIssueKey]
+  );
   const {
     actionFailure,
     answeredAsksPending,
@@ -297,9 +306,10 @@ export function useMarginSheet(): MarginSheetModel {
     retryItem,
     threads,
   } = useMarginItems(owner, tab, visibleArtifact, markPlacements, blockPlacements, blockFilterId, {
-    decisionsDocumentId,
     documentShown: placementsPublished,
     held: heldReplyKeys,
+    // kept for one release: compat-objects
+    issue: decisionDocuments,
     readsWhole,
   });
   const onEdit = useCallback(

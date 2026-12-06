@@ -58,11 +58,12 @@ func (s *server) blockLinkDocuments(ctx context.Context, who model.Actor, raws [
 // param, names: a reference to an issue's or a project's document, parsed as GET
 // /api/v1/references parses one (text.ParseRef, whatever the length of its name). Anything else
 // is 400 INVALID_REFERENCE, and found is false for a document that does not exist or that who may
-// not see.
+// not see. A retired document's address names the document still, whose blocks stay readable
+// (documentAtAddress).
 func (s *server) blockLinksDocument(ctx context.Context, who model.Actor, param, raw string) (model.GraphNode, bool, error) {
 	ref, ok := text.ParseRef(raw, s.deps.Origins)
 	if !ok || ref.Kind != "artifact" || ref.Session != "" {
 		return model.GraphNode{}, false, errorf(apicode.InvalidReference, "%s must name a document: dispatch://KEY/spec, dispatch://KEY/artifact/<slug> or dispatch://PROJECT/artifact/<slug>", param)
 	}
-	return refs.Node(ctx, s.deps.Store.Pool, who, "artifact", text.TargetID(ref), true)
+	return s.documentAtAddress(ctx, who, text.TargetID(ref))
 }

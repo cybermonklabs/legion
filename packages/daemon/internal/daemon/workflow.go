@@ -2062,6 +2062,13 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 			return err
 		}
 		stays, left, root = record.KeptDecisions{KeptApproval: named.KeptApproval}, nil, nil
+		// A pair a task of an earlier release kept of its `decisions` step names a document no step
+		// of this release records, so the rewrite names no approval, as the record's read of the pair
+		// leaves it (record.Store.UnclaimedKept).
+		// kept for one release: design-gate-rows
+		if stays.Step != "" && !stays.Step.Valid() {
+			stays.KeptApproval = record.KeptApproval{}
+		}
 		for _, mark := range named.Decisions {
 			if !slices.Contains(holds, mark.Ref) {
 				// The row this mark named is not this delivery's any more, and only these take a

@@ -114,7 +114,10 @@ const DAEMON_THREAD = replyRow("daemon-thread", {
  *  (`spyTreeReads`), the documents' blocks, the reader, the names, and the reader's unread
  *  threads, with no thread. A case changes the answer of the read it holds out or fails. */
 function answerReads() {
-  const { restore: _restore, ...tree } = spyTreeReads({ comments: TWO_THREADS });
+  const { restore: _restore, ...tree } = spyTreeReads({
+    comments: TWO_THREADS,
+    decisions: decisionsRead([]),
+  });
   return {
     ...tree,
     blocks: spyOn(api, "getArtifactBlocks").mockImplementation(
@@ -575,7 +578,9 @@ test("with no filter the view row draws the real counts while the names read is 
 });
 
 /** The reads of the tree each view's row sends on its first load (dispatch://INFRA-6679's "Who
- *  reads what on each view"), the decisions document being the fixtures' (`issueDetails`). */
+ *  reads what on each view"). The fixtures' issue holds no decision (`ANSWERED_COUNTS`), so no
+ *  document holds a Change, and no view but Conversation reads any comments
+ *  (`changeDocumentIds`). */
 const VIEW_ROW_SENDS: Readonly<Record<Preset, readonly string[]>> = {
   conversation: [
     "asks",
@@ -586,47 +591,22 @@ const VIEW_ROW_SENDS: Readonly<Record<Preset, readonly string[]>> = {
   ],
   dashboard: [
     "asks?words=none",
-    "comments?artifact=artifact-decisions",
     "coverage?words=none",
     "results?results=standing&check_words=none",
   ],
-  decisions: [
-    "asks",
-    "comments?artifact=artifact-decisions",
-    "coverage?words=none",
-    "results?results=standing&check_words=none",
-  ],
-  plan: [
-    "asks?words=none",
-    "comments?artifact=artifact-decisions",
-    "coverage?words=none",
-    "results?results=standing&check_words=none",
-  ],
-  spec: [
-    "asks",
-    "comments?artifact=artifact-decisions",
-    "coverage",
-    "results?results=standing&check_words=none",
-  ],
-  threads: [
-    "asks?words=none",
-    "comments?artifact=artifact-decisions",
-    "coverage?words=none",
-    "results?results=standing&check_words=none",
-  ],
-  verification: [
-    "asks?words=none",
-    "comments?artifact=artifact-decisions",
-    "coverage",
-    "results?results=drawn",
-  ],
+  decisions: ["asks", "coverage?words=none", "results?results=standing&check_words=none"],
+  plan: ["asks?words=none", "coverage?words=none", "results?results=standing&check_words=none"],
+  spec: ["asks", "coverage", "results?results=standing&check_words=none"],
+  threads: ["asks?words=none", "coverage?words=none", "results?results=standing&check_words=none"],
+  verification: ["asks?words=none", "coverage", "results?results=drawn"],
 };
 
 // Each view's row counts over the tree as that view reads it, so it sends the view's reads of
 // the tree and no other - the asks and the coverage without their words where the view draws
-// none, the decisions document's comments, and no messages but on Conversation - and draws the
-// same counts on every view, each count read off the same nodes. The box's writer the page's
-// providers mount sends no read beside them: it observes the view's own (`outline-writer.tsx`).
+// none, the comments of the documents the decisions stand in, and no messages but on
+// Conversation - and draws the same counts on every view, each count read off the same nodes.
+// The box's writer the page's providers mount sends no read beside them: it observes the view's
+// own (`outline-writer.tsx`).
 test("the view row of each view sends that view's reads of the tree, and draws the same counts", async () => {
   for (const preset of PRESET_ORDER) {
     const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);

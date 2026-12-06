@@ -36,6 +36,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "comment.resolved": true,
   "decision.kept": true,
   "deploy.recorded": true,
+  "document.retired": true,
   "handoff.recorded": true,
   "issue.claimed": true,
   "issue.closed": true,

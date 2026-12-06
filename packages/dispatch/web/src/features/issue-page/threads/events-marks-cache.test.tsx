@@ -74,7 +74,7 @@ function newCache(): QueryClient {
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   // The reads Conversation's outline draws the conversation from, which the end of the outline
   // waits on (`IssueReadMark`): held, as the outline above it holds them.
-  const conversation = VIEW_READS.conversation({ decisionsDocument: undefined, key: ISSUE.key });
+  const conversation = VIEW_READS.conversation({ changeDocuments: [], key: ISSUE.key });
   for (const read of [conversation.asks, conversation.comments, conversation.messages]) {
     client.setQueryData(read.queryKey, []);
   }

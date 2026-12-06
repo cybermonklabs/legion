@@ -26,7 +26,7 @@ const (
 // A holder row is the record of one agent (Agent), which rises only by a credit to that agent: a
 // confirmed delivery's, the copy of news its prompt carried, counted while the delivery holds that
 // confirmation and folded in once its turn's result says the turn ran, or a raise where what it
-// would be told changes nothing of the work (DesignChanges.WorkUnchanged: decision blocks alone,
+// would be told changes nothing of the work (DesignChanges.WorkUnchanged: ask blocks alone,
 // or nothing at all), which tells nobody anything. A credit reaches only a row that took the
 // version it counts from, and its give-back ends it alone (Postgres.TreeTold reads the row as its
 // credits make it). So it says what that agent was given, never what the daemon meant to give it.
@@ -175,8 +175,9 @@ const (
 type DesignChanges struct {
 	VersionPair
 	State DesignChangesState
-	// DecisionOnly says the two versions differ only in their decision blocks, so the change
-	// tells nobody anything about the work: Sections and Blocks are empty.
+	// DecisionOnly says the two versions differ only in their ask blocks, so the change
+	// tells nobody anything about the work: Sections and Blocks are empty. The name is that of
+	// the changes route's field decision_only, which names ask blocks, not `decision` blocks.
 	DecisionOnly bool
 	// Unchanged says Dispatch found no change at all between the two versions: their stored texts
 	// are the same, or what differs is in no section, run or block. It tells nobody anything about
@@ -192,7 +193,7 @@ type DesignChanges struct {
 }
 
 // WorkUnchanged says whether Dispatch read the pair and found that nothing of the work changed:
-// its two versions differ in decision blocks alone (DecisionOnly), or in nothing (Unchanged). It is
+// its two versions differ in ask blocks alone (DecisionOnly), or in nothing (Unchanged). It is
 // the one test of that rule, read by the reconcile, which raises what a holder took past such a
 // pair and sends nothing (the daemon's settlementOf), and by the news, which says such a pair
 // changed nothing the issue holds in place of a change list (workflow.RenderNews). An unavailable
@@ -364,8 +365,8 @@ func (i NewsItem) Question() DesignHistoryQuestion {
 	return DesignHistoryQuestion{ArtifactID: i.ArtifactID, To: i.To}
 }
 
-// stepConcerns says whether step concerns issue, a member of tree: spec and decisions concern
-// every member, and criteria the tree root alone, since its checks are the root's to prove. It is
+// stepConcerns says whether step concerns issue, a member of tree: spec concerns every member,
+// and criteria the tree root alone, since its checks are the root's to prove. It is
 // the one statement of that rule, read by what a member is owed and by why it is owed nothing
 // (OwedNews, UntoldNotConcerned), which the opened message's clause and the root architect's
 // summary read in turn, so a holder is never told that nothing changed while it is owed news.
@@ -385,8 +386,8 @@ func stepConcerns(step DesignStep, issue, tree string) bool {
 //     facts of one answer tells nothing and the second tells once;
 //   - the step's approved version is above the version the agent's record took, or the record
 //     does not know that version (DesignTold.Took);
-//   - the step concerns the member (stepConcerns): spec and decisions concern every member, and
-//     criteria the tree root alone, since its checks are the root's to prove;
+//   - the step concerns the member (stepConcerns): spec concerns every member, and criteria the
+//     tree root alone, since its checks are the root's to prove;
 //   - the member is in the workflow (InWorkflow), its tree does not linger (Issue.Lingers on the
 //     tree's root, as TreeLingers reads it), and its phase has a holder, a phase whose work a role
 //     is named for: the role phase.RoleFor names, or at step a running step there (Issue.WorkerAt:

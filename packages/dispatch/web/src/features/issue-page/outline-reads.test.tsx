@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
+import { decision } from "../decision-card/decision-fixture";
 import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
 import { TWO_THREADS, waitInAct } from "./outline-fixtures";
 import * as outlineReads from "./outline-reads";
@@ -83,7 +84,7 @@ test("the body and a second caller of the outline's reads send each read once an
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
-  const reads = spyTreeReads({ comments: TWO_THREADS });
+  const reads = spyTreeReads({ comments: TWO_THREADS, decisions: decisionsRead([]) });
   // The reader and the names, answered so that neither reaches the network.
   const others = [
     spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
@@ -179,7 +180,7 @@ test("the outline's reads are settled once each read and each document's blocks 
     });
     const messages = Promise.withResolvers<never[]>();
     const blocks = Promise.withResolvers<never>();
-    const reads = spyTreeReads({ comments: TWO_THREADS });
+    const reads = spyTreeReads({ comments: TWO_THREADS, decisions: decisionsRead([]) });
     reads.messages.mockReturnValue(messages.promise as never);
     const spies = [
       spyOn(api, "getArtifactBlocks").mockImplementation(
@@ -215,42 +216,43 @@ test("the outline's reads are settled once each read and each document's blocks 
 });
 
 /** The requests each view's first load sends for its tree (dispatch://INFRA-6679's "Who reads
- *  what on each view"), the decisions document being the fixtures' (`issueDetails`). */
+ *  what on each view"), the document the decisions stand in being the fixtures' spec
+ *  (`issueDetails`), which holds the case's one decision. */
 const VIEW_SENDS: Readonly<Record<Preset, readonly string[]>> = {
   conversation: CONVERSATION_ONCE,
   dashboard: [
     "asks?words=none",
-    "comments?artifact=artifact-decisions",
+    "comments?artifact=artifact-spec",
     "coverage?words=none",
     "results?results=standing&check_words=none",
   ],
   decisions: [
     "asks",
-    "comments?artifact=artifact-decisions",
+    "comments?artifact=artifact-spec",
     "coverage?words=none",
     "results?results=standing&check_words=none",
   ],
   plan: [
     "asks?words=none",
-    "comments?artifact=artifact-decisions",
+    "comments?artifact=artifact-spec",
     "coverage?words=none",
     "results?results=standing&check_words=none",
   ],
   spec: [
     "asks",
-    "comments?artifact=artifact-decisions",
+    "comments?artifact=artifact-spec",
     "coverage",
     "results?results=standing&check_words=none",
   ],
   threads: [
     "asks?words=none",
-    "comments?artifact=artifact-decisions",
+    "comments?artifact=artifact-spec",
     "coverage?words=none",
     "results?results=standing&check_words=none",
   ],
   verification: [
     "asks?words=none",
-    "comments?artifact=artifact-decisions",
+    "comments?artifact=artifact-spec",
     "coverage",
     "results?results=drawn",
   ],
@@ -266,7 +268,9 @@ test("each view sends its own reads of the tree, and its reads are held once tho
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
-    const reads = spyTreeReads({ decisions: decisionsRead([]) });
+    // One agent's decision, a `decision` block of the spec: the document whose comments hold a
+    // Change of it, which each view but Conversation reads alone.
+    const reads = spyTreeReads({ decisions: decisionsRead([decision("d1")]) });
     const spies = [
       spyOn(api, "getArtifactBlocks").mockResolvedValue([] as never),
       spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),

@@ -127,7 +127,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 		}
 		answers[mergewindow.ConflictKey{Base: snapshot.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = answer
 	}
-	verdicts := mergewindow.Evaluate(snapshot, answers)
+	verdicts := mergewindow.Evaluate(snapshot, answers).Heads
 	for _, want := range []mergewindow.HeadVerdict{
 		{Head: head1, Conclusion: "failure", Title: "Not judged: the state of #2"},
 		{Head: head3, Conclusion: "success", Title: "No ready pull request of higher delivery rank conflicts with #3"},

@@ -612,13 +612,6 @@ func apiRefsUpdatesSince(t *testing.T, database *store.Store, afterSeq int64) []
 	return out
 }
 
-// runFormsDrainPass invokes ReconcileRefsForms with a zero memo, inferring the unexported
-// formsLiveAhead parameter type from the method value.
-func runFormsDrainPass[M any](ctx context.Context, fn func(context.Context, refs.Owed, M) (docs.RefsFormsTick, error)) (docs.RefsFormsTick, error) {
-	var zero M
-	return fn(ctx, refs.Owed{}, zero)
-}
-
 func latestArtifactEventID(t *testing.T, database *store.Store, issueKey, eventType, artifactID string, versionNumber int) int64 {
 	t.Helper()
 	var id int64
@@ -835,7 +828,7 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			// Run the selected drain: it re-indexes the document at v1, inserts the mention,
 			// records its excerpt and stamps its source_seq with v1's event (stampVersionEvent).
 			if drain.formsPass {
-				tick, err := runFormsDrainPass(ctx, service.ReconcileRefsForms)
+				tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, zeroFormsMemo(service.ReconcileRefsForms))
 				if err != nil {
 					t.Fatalf("ReconcileRefsForms: %v", err)
 				}

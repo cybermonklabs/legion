@@ -17,6 +17,9 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     ("scripts/e2e/lib/**", f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')}: scripts/e2e/lib/tsconfig.json"),
     ("scripts/e2e/*.ts", f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')}: scripts/e2e/lib/tsconfig.json "
                          "includes the drivers beside it (../*.ts)"),
+    ("scripts/semantic-line-breaks.test.ts", at(TOOLING_JOB, "Typecheck the semantic line-break scripts")),
+    ("scripts/tsconfig.guide-layout.json", f"{at(TOOLING_JOB, 'Typecheck the semantic line-break scripts')}: the project "
+                                           "file the step's tsc -p takes"),
     ("packages/dispatch/e2e/**", "`scripts/e2e/plan-pointer-drive.ts#createHandoff` imports packages/dispatch/e2e/api.ts, and "
                                  f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles it with the harness "
                                  "modules of that directory it imports"),

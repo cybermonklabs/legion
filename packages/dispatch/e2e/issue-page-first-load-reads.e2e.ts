@@ -13,11 +13,10 @@ import { expectLoadSettled, watchApiRequests } from "./traffic";
  * must change this inventory, even when another consumer already asks for the same route.
  * Read-mark PUTs are recorded alongside the inventory but are writes, not first-load reads. */
 async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<string[]> {
-  const [spec, plan, verification, decisions] = await Promise.all([
+  const [spec, plan, verification] = await Promise.all([
     getArtifact(seed.specArtifactId),
     getArtifact(seed.planArtifactId),
     getArtifact(seed.verificationArtifactId),
-    getArtifact(seed.decisionsArtifactId),
   ]);
   const key = seed.key;
   const root = `dispatch://${key}`;
@@ -26,7 +25,9 @@ async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<st
   const summary = `${root}/artifact/${spec.slug}#b-summary`;
   const task = (id: string) => `${root}/artifact/${plan.slug}#b-${id}`;
   const check = (id: string) => `${root}/artifact/${verification.slug}#b-${id}`;
-  const decision = (id: string) => `${root}/artifact/${decisions.slug}#b-${id}`;
+  // A decision is a `decision` block of the spec, named by the spec's address the decisions read
+  // answers for it (`DecisionEntry.ref`).
+  const decision = statement;
   const requirements = [
     "r1",
     "r2",
@@ -88,13 +89,12 @@ async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<st
     `GET /api/v1/issues/${key}?artifacts=brief`,
     `GET /api/v1/issues/${key}/asks?state=open`,
     `GET /api/v1/issues/${key}/decisions`,
-    `GET /api/v1/issues/${key}/comments?artifact=${seed.decisionsArtifactId}`,
+    `GET /api/v1/issues/${key}/comments?artifact=${seed.specArtifactId}`,
     `GET /api/v1/issues/${key}/subscribers`,
     `GET /api/v1/me/replies?issue=${key}&state=unread`,
     `GET /api/v1/artifacts/${seed.specArtifactId}/blocks`,
     `GET /api/v1/artifacts/${seed.planArtifactId}/blocks`,
     `GET /api/v1/artifacts/${seed.verificationArtifactId}/blocks`,
-    `GET /api/v1/artifacts/${seed.decisionsArtifactId}/blocks`,
     "GET /api/v1/agents?id=issue-layout-planner",
   ];
   const byView: Record<Preset, readonly string[]> = {

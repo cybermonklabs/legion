@@ -16,29 +16,23 @@ export function primarySpec<A extends Pick<ArtifactWithTrees, "id"> = ArtifactWi
   return issue?.artifacts?.find((artifact) => artifact.id === issue.primary_artifact_id);
 }
 
-/** The issue's document in `role` - `verification.md`, `plan.md` or `decisions.md`, which the
- *  issue names in `verification_artifact_id`, `plan_artifact_id` and `decisions_artifact_id` -
- *  or undefined while the details are unread, when the issue holds none (`""`), and on a
- *  Dispatch older than that role (absent). The id the issue names is the one answer, so a
- *  document whose name was changed by hand cannot put a second document on the tab. `A` is the
- *  artifact shape the issue read lists, as `primarySpec` takes it. */
+/** The issue's document in `role` - `verification.md` or `plan.md`, which the issue names in
+ *  `verification_artifact_id` and `plan_artifact_id` - or undefined while the details are
+ *  unread, when the issue holds none (`""`), and on a Dispatch older than that role (absent). The
+ *  id the issue names is the one answer, so a document whose name was changed by hand cannot put
+ *  a second document on the tab. A decisions document is no part this build reads: decisions are
+ *  nodes of the spec. `A` is the artifact shape the issue read lists, as `primarySpec` takes it. */
 export function roleDocument<A extends Pick<ArtifactWithTrees, "id"> = ArtifactWithTrees>(
   issue:
     | {
         readonly artifacts: readonly A[] | null;
         readonly plan_artifact_id: string;
         readonly verification_artifact_id: string;
-        readonly decisions_artifact_id: string;
       }
     | undefined,
-  role: DocumentRole
+  role: Extract<DocumentRole, "plan" | "verification">
 ): A | undefined {
-  const ids: Record<DocumentRole, string | undefined> = {
-    plan: issue?.plan_artifact_id,
-    verification: issue?.verification_artifact_id,
-    decisions: issue?.decisions_artifact_id,
-  };
-  const id = ids[role];
+  const id = role === "plan" ? issue?.plan_artifact_id : issue?.verification_artifact_id;
   return id === undefined || id === ""
     ? undefined
     : issue?.artifacts?.find((artifact) => artifact.id === id);

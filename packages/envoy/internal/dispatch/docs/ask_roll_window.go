@@ -32,15 +32,15 @@ import (
 // anotherBuildServes reports whether processes.Live, read through q, lists a process of a build
 // that still reads an ask's state and answer from the attributes of its block: one whose
 // registered schema version is below the version at which answers left the markdown
-// (answersLeftTheMarkdown). That version is fixed, `decision`'s since, the one this release
-// introduced: the release before reads the version below it, so a process of it makes two builds,
-// and so does a process of a build older still, which registers no schema number at all and
-// whose row holds the column's default, 0 (processes.Process.PredatesFleetColumns). A process at
-// that version or past it reads every answer from the server, as this build does, so to this
-// guard the fleet is one build however many commits and schema versions it serves: a later
-// release, at the version the next slice sets, which still holds this guard, reads a process of
-// this release as one of its own fleet rather than as a reader of block attributes, and writes
-// them back into nobody's documents.
+// (answersLeftTheMarkdown). That version is fixed: the `decision` type's since, the version of the
+// release that took the answer out of the markdown. A process of a release below it makes two
+// builds, and so does a process of a build older still, which registers no schema number at all
+// and whose row holds the column's default, 0 (processes.Process.PredatesFleetColumns). A process
+// at that version or past it - this build's among them, whatever version its own schema reads -
+// reads every answer from the server, as this build does, so to this guard the fleet is one
+// build however many commits and schema versions it serves: a later release, which still holds
+// this guard, reads a process of this release as one of its own fleet rather than as a reader of
+// block attributes, and writes them back into nobody's documents.
 //
 // The rule reads the schema numbers, never the commits among themselves, for two reasons. This
 // process writes documents before it registers - main restores the decided wordings, repairs the
@@ -70,12 +70,14 @@ func anotherBuildServes(ctx context.Context, q processes.Querier) (bool, error) 
 }
 
 // answersLeftTheMarkdown is the schema version from which no build reads an ask's answer from
-// its block: the `decision` type's since, read off the installed schema, which is the version of
-// the release that took the answer out of the markdown. A later schema keeps that since as it
-// keeps every element's, so the bound stays where it is when a later build raises its own
-// version, and does not move with the build reading it. A manifest that declares no `decision`
-// type - only one a test installs in place of this build's - bounds the fleet at its own version.
-// It serves anotherBuildServes alone, and goes with it.
+// its block: the version that introduced the `decision` type, read off the installed schema (its
+// since), the version of the release that took the answer out of the markdown. The rule bounds
+// the fleet at the `decision` type's since and not at this build's own version, which a later
+// bump of the block schema moves past it: a process at that since reads every answer from the
+// server and counts as this fleet, and one below it does not. A later schema keeps that since as
+// it keeps every element's, so the number does not move with the build reading it. A manifest
+// that declares no `decision` type - only one a test installs in place of this build's - bounds
+// the fleet at its own version. It serves anotherBuildServes alone, and goes with it.
 //
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
@@ -128,8 +130,10 @@ func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool {
 // is one build holds - the answer's words and selection (answerWords), and an open state, which a
 // version keeps of no ask (keptAskState) - and reports whether it held any. It is that write, for
 // a block that has an ask (askBlocksWithAnAsk), of a writer that reads no ask's state: a version
-// written without settling (storableVersionTree). The rest stays as the live tree holds it, which
-// every write of an ask's state keeps in step with it (keptAskState).
+// written without settling (storableVersionTree) and the decisions step's restore (writePresent,
+// and movedBlockOf for a block a row of the spec names; a copy movedBlockOf moves takes its
+// source's kept form from the source's node instead). The rest stays as the live tree holds it,
+// which every write of an ask's state keeps in step with it (keptAskState).
 //
 // kept for one release: stored-ask-state
 func withoutUnkeptAskAttributes(node *pmdoc.Node) bool {
@@ -450,8 +454,10 @@ func askStringItems(value any) ([]string, bool) {
 // withoutStoredAskAttributes takes the seven attributes a version can store
 // (storedAskAttributes) off node, an ask block, and reports whether it held any: the write once
 // the fleet is one build to a block whose ask no write knows - one settlement cannot read and no
-// row indexes, or one a version writes that has no ask row and is no copy (storableVersionTree) -
-// whose state is no ask's, a forged state or answerer among them where a browser put them on it.
+// row indexes, one the decisions step moves that no row names and is no copy (movedBlockOf), or
+// one a version or the decisions step's restore writes that has no ask row and is no copy
+// (storableVersionTree, writePresent, withoutAsklessAskAttributes) - whose state is no ask's, a
+// forged state or answerer among them where a browser put them on it.
 func withoutStoredAskAttributes(node *pmdoc.Node) bool {
 	changed := false
 	for _, name := range storedAskAttributes() {
@@ -509,17 +515,14 @@ func askBlocksWithAnAsk(ctx context.Context, tx pgx.Tx, document string, tree *p
 
 // askReadableWrite is settlement's write to an ask block it reads (readAskBlockStrictly), whose
 // ask, or the ask it is a copy of on the document whose address is copied, is ask: the block
-// parses, so it carries no `invalid` and no old reason shows on it; and its other server
-// attributes are kept in step with ask while another build serves (rollWindowAskAttributes), and
-// once the fleet is one build only those a version keeps (keptAskState).
+// parses (askReadableWith), so it carries no `invalid` and no old reason shows on it; and its
+// other server attributes are kept in step with ask while another build serves
+// (rollWindowAskAttributes), and once the fleet is one build only those a version keeps
+// (keptAskState), as fleetAskAttributes writes them.
 func askReadableWrite(twoBuilds bool, ask model.Ask, copied string) func(*pmdoc.Node) bool {
 	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
-	keep := fleetAskAttributes(twoBuilds, ask, copied)
-	return func(node *pmdoc.Node) bool {
-		changed := clearAskInvalidAttribute(node)
-		return keep(node) || changed
-	}
+	return askReadableWith(fleetAskAttributes(twoBuilds, ask, copied))
 }
 
 // askReadableWriteWithheld is askReadableWrite while another build serves, for a block whose
@@ -527,7 +530,13 @@ func askReadableWrite(twoBuilds bool, ask model.Ask, copied string) func(*pmdoc.
 //
 // kept for one release: roll-window-attributes
 func askReadableWriteWithheld(ask model.Ask, copied string) func(*pmdoc.Node) bool {
-	keep := rollWindowAskAttributesWithheld(ask, copied)
+	return askReadableWith(rollWindowAskAttributesWithheld(ask, copied))
+}
+
+// askReadableWith is a write to an ask block settlement reads (readAskBlockStrictly): the block
+// parses, so it carries no `invalid` and no old reason shows on it, and keep writes its other
+// server attributes. It reports whether either changed the block.
+func askReadableWith(keep func(*pmdoc.Node) bool) func(*pmdoc.Node) bool {
 	return func(node *pmdoc.Node) bool {
 		changed := clearAskInvalidAttribute(node)
 		return keep(node) || changed

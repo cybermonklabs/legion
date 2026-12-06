@@ -1,0 +1,29 @@
+-- 20261205154717_claim_starting_since.up.sql — when a claim moved into its start.
+--
+-- claims.starting_since is when the claim moved into a state of a start under way that has not
+-- reached its agent's ready: queued, launch_uncertain, launching, shim_connected or registered
+-- (supervise.UnreadyStates). The claim store's write stamps it with its own time, Postgres's
+-- now(), on the move into one of those states from a state that is none of them, keeps it on a
+-- move between two of them, and clears it on a write in any other state (the claim store's
+-- upsertClaim). The slots reading dates a claim in such a state by it where the claim holds no
+-- pending task and no handshake time and the outbox holds no start of its role and no wake of it
+-- is open (record.Store.HolderClaims, record.HolderClaimFacts): an architect retried or woken with
+-- no task, which read as working with no time before. It is null on every claim the upgrade finds,
+-- so a claim starting at the upgrade reads with no time until its next move into a start. It
+-- changes no outbox kind and no queued row.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only — so the way
+-- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
+-- with every daemon of the database stopped and before the earlier image is pinned. The earlier
+-- daemon names no such column, so it boots with the column in place, but it never writes it, and
+-- so never clears it either: left standing, the time this release stamped on a claim outlives that
+-- claim's start, and a claim the earlier release moved out of that start and later into another
+-- would read after the roll-forward as starting since the first. So the way back drops the column
+-- and deletes this migration's row, and the roll-forward adds the column again, null on every
+-- claim. Each statement runs again with no error.
+--
+-- begin;
+-- alter table claims drop column if exists starting_since;
+-- delete from schema_version where version = 20261205154717;
+-- commit;
+alter table claims add column starting_since timestamptz;
