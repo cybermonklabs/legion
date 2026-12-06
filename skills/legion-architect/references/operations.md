@@ -31,7 +31,8 @@ EOF
   The daemon tells the controller too, which compacts the agent or starts it in a fresh session: ask it for nothing.
   For a rate limit or an overload, do nothing.
   For `code: cyber_policy` (a refusal of the content), ask the worker which step its turns end on and narrow that step, or move the issue back with `request_backward_move`; for `code: cost_cap`, ask a person to raise the cap.
-  For `code: no_route`, no model the session may use can serve the turn, so the run sent no request; it clears when the usage that held the models back resets or a person raises the effort cap.
+  For `code: no_route`, no model the session may use can serve the turn, so the run sent no request.
+  That cause clears when the usage that held the models back resets or a person raises the effort cap.
 
 - An agent that the operator or the controller suspended starts again only when one of them resumes the agent:
   the operator's resume lifts either suspension, and the controller's resume of the agent only its own.
