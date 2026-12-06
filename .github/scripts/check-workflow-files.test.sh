@@ -4,9 +4,10 @@
 # workflows, sets JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES to the timeout-minutes they stand
 # for, starts every Postgres service on postgres-service-settings.sh's command line with a step
 # that reads it back, grants each workflow it calls of this repository every scope that
-# workflow declares, and writes one condition in a job's name and in every `if:` beside it; and
-# that no action file under .github/actions holds `${{` outside `runs`, an input's `default` and
-# an output's `value` (rule 11). Rule 10, the bun test reports rule, has a harness of its own:
+# workflow declares, and writes one condition in each required check's job name and `if:`, and the
+# first one's in every `if:` beside them of a job that waits for nothing; and that no action file
+# under .github/actions holds `${{` outside `runs`, an input's `default` and an output's `value`
+# (rule 11). Rule 10, the bun test reports rule, has a harness of its own:
 # .github/scripts/bun_test_steps.test.sh.
 #
 # Each case builds a miniature repository under a temporary directory and symlinks the real
@@ -314,7 +315,7 @@ check "exits 0" "$(is "$status" 0)"
 check "says what it read" \
   "$(contains "$out" '^all 47 workflow files under .github/workflows are within 64,000 bytes')"
 check "and what it held them to" \
-  "$(contains "$out" 'call at most 46 unique reusable workflows, set JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES to the timeout-minutes they stand for, start every Postgres service on postgres-service-settings.sh.s command line with a step that reads it back, grant each workflow they call every scope it declares, write one condition in a job.s name and in every .if:. beside it, and run each of 0 bun test command(s) in 0 step(s) of 0 job(s) of ci.yaml.s run under bun_test_run.py, each job keeping its reports$')"
+  "$(contains "$out" 'call at most 46 unique reusable workflows, set JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES to the timeout-minutes they stand for, start every Postgres service on postgres-service-settings.sh.s command line with a step that reads it back, grant each workflow they call every scope it declares, write one condition in each required check.s job name and .if:., and the first one.s in every .if:. beside them of a job that waits for nothing, and run each of 0 bun test command(s) in 0 step(s) of 0 job(s) of ci.yaml.s run under bun_test_run.py, each job keeping its reports$')"
 check "and says it read no action file, rather than that every one is sound" \
   "$(contains "$out" '^action files UNKNOWN: there is no file named action.yml or action.yaml under .github/actions, so rule 11 read none$')"
 
@@ -1157,6 +1158,79 @@ jobs:
 YAML
 run_check "$root"
 check "exits 0: each yields its required name where its condition fails, and so is no such job" "$(is "$status" 0)"
+
+# The jobs of private-names.yaml's shape (dispatch://INFRA-7988's guard-test rows G-required-independent,
+# G-unheld-job and G-name-drift): two jobs that wait for nothing, each named for a required check
+# under a condition of its own, the scan job's and the edit job's.
+same='github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id'
+text_edit='(github.event.changes.title || github.event.changes.body)'
+scan_if="$same && !$text_edit && (github.event.action != 'edited' || github.event.changes.base)"
+scan_name="\${{ $scan_if && 'private-names' || 'private-names (not run)' }}"
+edit_name="\${{ $text_edit && 'pr-title' || 'pr-title (not run)' }}"
+# check_job <id> <name> <if>: one job that waits for nothing, so named, with that if: (none where empty).
+check_job() {
+  printf '  %s:\n    name: %s\n' "$1" "$2"
+  [ -z "$3" ] || printf '    if: %s\n' "$3"
+  printf '    runs-on: ubuntu-latest\n    steps:\n      - run: echo %s\n' "$1"
+}
+# two_checks <root> <job>...: private-names.yaml holding those jobs, in that order.
+two_checks() {
+  local root=$1
+  shift
+  { printf 'name: Private names\non:\n  pull_request_target:\n    types: [opened, edited]\njobs:\n'; printf '%s\n' "$@"; } \
+    > "$root/.github/workflows/private-names.yaml"
+}
+scan_job=$(check_job private-names "$scan_name" "$scan_if")
+edit_job=$(check_job pr-title "$edit_name" "$text_edit")
+one_problem='^1 problem(s) across the 1 workflow file(s) under .github/workflows$'
+
+echo "case: G-required-independent: two jobs, each named for a required check under a condition of its own"
+root=$(fixture two-checks)
+two_checks "$root" "$scan_job" "$edit_job"
+run_check "$root"
+check "G-required-independent: the scan job and the edit job, each name's condition its own if:: exits 0" "$(is "$status" 0)"
+root=$(fixture two-checks-reversed)
+two_checks "$root" "$edit_job" "$scan_job"
+run_check "$root"
+check "G-required-independent: the same two jobs, the edit job first: exits 0" "$(is "$status" 0)"
+
+echo "case: G-unheld-job: a job beside them that is named for no required check writes another condition"
+root=$(fixture two-checks-unheld)
+two_checks "$root" "$scan_job" "$edit_job" "$(check_job notes notes "github.event.action == 'opened'")"
+run_check "$root"
+check "G-unheld-job: exits 1" "$(is "$status" 1)"
+check "G-unheld-job: names that job, held to the first required check's if:" \
+  "$(has_text "$out" "job 'notes' waits for no job and writes \`github.event.action == 'opened'\` where job 'private-names', which a required check is named for, writes \`$scan_if\`")"
+check "G-unheld-job: refuses that one and nothing else" "$(contains "$out" "$one_problem")"
+root=$(fixture two-checks-held)
+two_checks "$root" "$scan_job" "$edit_job" "$(check_job notes notes "$scan_if")"
+run_check "$root"
+check "G-unheld-job: the same job writing the first required check's if:: exits 0" "$(is "$status" 0)"
+
+for drift in edit-name edit-if edit-plain scan-if; do
+  echo "case: G-name-drift: a drift of one required check's name or if:, or its plain name, is that job's refusal alone: $drift"
+  root=$(fixture "two-checks-drift-$drift")
+  scan=$scan_job edit=$edit_job
+  case $drift in
+    edit-name)
+      edit=$(check_job pr-title "\${{ github.event.changes.title && 'pr-title' || 'pr-title (not run)' }}" "$text_edit")
+      want="job 'pr-title' is named pr-title, a check main's ruleset requires, where \`github.event.changes.title\` holds, and runs where \`$text_edit\` holds." ;;
+    edit-if)
+      edit=$(check_job pr-title "$edit_name" "github.event.changes.title || github.event.changes.body")
+      want="job 'pr-title' is named pr-title, a check main's ruleset requires, where \`$text_edit\` holds, and runs where \`github.event.changes.title || github.event.changes.body\` holds." ;;
+    edit-plain)
+      edit=$(check_job pr-title pr-title "$text_edit")
+      want="job 'pr-title' is named pr-title by its \`name:\`, a check main's ruleset requires, as a plain word, and carries an \`if:\`" ;;
+    scan-if)
+      scan=$(check_job private-names "$scan_name" "$same && (github.event.action != 'edited' || github.event.changes.base)")
+      want="job 'private-names' is named private-names, a check main's ruleset requires, where \`$scan_if\` holds, and runs where \`$same && (github.event.action != 'edited' || github.event.changes.base)\` holds." ;;
+  esac
+  two_checks "$root" "$scan" "$edit"
+  run_check "$root"
+  check "G-name-drift ($drift): exits 1" "$(is "$status" 1)"
+  check "G-name-drift ($drift): names the job and what it drifted from" "$(has_text "$out" "$want")"
+  check "G-name-drift ($drift): refuses that one and nothing else" "$(contains "$out" "$one_problem")"
+done
 
 echo "case: a check posted on a merge group alone sets no condition for the other jobs of its file"
 # merge_group_file <root> <the private-names job's first name condition> <its if:>: ci.yaml's

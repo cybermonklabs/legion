@@ -1,0 +1,70 @@
+name: PR Title repair
+# Re-runs a pull request head's newest failed or cancelled pr-title.yaml run once a title or body
+# edit newer than that run's attempt exists, when the run ends after the edit's own check.
+#
+# Why it exists. GitHub keeps a head's newest row of each check name, workflow and event, and a
+# failed or cancelled newest pr-title.yaml row blocks the merge beside the passing `pr-title` that
+# .github/workflows/private-names.yaml's edit job posts
+# (docs/solutions/github/a-head-is-green-by-the-newest-run-of-each-check-name-workflow-and-event-INFRA-256.md).
+# That edit job re-runs such a row after each title or body edit
+# (.github/ci-notes/private-names.md#why-the-edit-job-holds-actions-write), but GitHub re-runs only
+# a completed attempt: an old attempt still pending or running when the edit job ends cannot be
+# re-run then. This workflow runs when that attempt completes, and its one job takes a runner only
+# for a run that failed or was cancelled, so a success or a skip costs nothing.
+#
+# What it does. From main's commit (the event's own GITHUB_SHA, checked out at trusted/ with no
+# credential left behind) it runs main's helper, `go run ./ci/cmd/pr-title-repair` in
+# trusted/tools, with the completed run's id alone. The helper reads the run, its pull request and
+# head, and the pull request's live title and body history through the API, and re-runs the
+# head's newest pr-title.yaml run only where its newest attempt failed or was cancelled and a
+# title or body edit came after that attempt's job started; it never re-runs a failure the current
+# text produced, and refuses a changed head or an ambiguous pull request. It checks out no file of
+# a head, reads no stored secret, puts no `${{ }}` event text in shell source (the run id reaches
+# the command through `env:`), and posts no `pr-title`. Its runs are no text-check runs: the
+# re-run it requests is the old run's own attempt, which clears that row, and the edit's own run is
+# the one that counts.
+#
+# The bounded exception. A re-run needs `actions: write`, which this job holds beside the reads
+# its helper needs (`contents: read`, `pull-requests: read`). It is an exception to
+# skill://developing-ci's rule against re-runs, and bounded: one native re-run of a one-job
+# `pr-title` run, only for a head whose newest pr-title.yaml row failed or was cancelled before a
+# newer text edit. .github/scripts/check-workflow-secrets.py holds this file to its trigger,
+# condition, permissions and steps.
+on:
+  workflow_run:
+    workflows: [PR Title]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  repair:
+    if: github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out main's commit, whose repair helper runs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: trusted
+          persist-credentials: false
+
+      - name: Set up Go for the repair helper
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: trusted/tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Re-run the head's newest pr-title.yaml run where it failed or was cancelled before a newer edit
+        working-directory: trusted/tools
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          LEGACY_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          go run ./ci/cmd/pr-title-repair completion repair --repo "$GITHUB_REPOSITORY" --run "$LEGACY_RUN_ID" --apply

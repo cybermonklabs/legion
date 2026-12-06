@@ -24,7 +24,9 @@ ci-job-claude-envoy.yaml's private-names jobs, and both pr-title jobs) run the c
 
 This workflow is where the list meets a pull request. GitHub takes its file, and every file it
 runs, from main: the trigger is `pull_request_target`, and both scripts come from main's commit.
-The pull request's head is checked out beside them and read as data alone.
+The pull request's head is checked out beside them and read as data alone. Its two jobs, the
+scan job `private-names` and the edit job `pr-title`, take the events between them (the section
+on which job an event selects).
 
 ## Why pull_request_target, and these types
 
@@ -35,100 +37,204 @@ this file runs main's copy of it, and the private-names Environment, which admit
 admits the run.
 
 The types are the ones on which the head or the text can change: `opened`, `synchronize`,
-`reopened`, `ready_for_review` (ci.yaml's four) and `edited` (pr-title.yaml's one). A draft is
-checked too: the run is seconds long. `branches: [main]` keeps it to pull requests into main.
+`reopened`, `ready_for_review` (ci.yaml's four) and `edited`. A draft is checked too: the run is
+seconds long. `branches: [main]` keeps it to pull requests into main. pr-title.yaml takes
+`edited` only for a pull request into another base (its `branches-ignore: [main]`), so each edit
+of the title or the body runs check-pr-text.sh once: here for a pull request into main, there
+for a stacked one. A stacked pull request's `pull_request` run takes pr-title.yaml from its
+merge commit, so a base cut before that filter runs the old copy, and this workflow never runs
+for it.
 
 From 2026-12-02 GitHub blocks `pull_request_target` in a public repository unless an Actions
 event policy allows it (GitHub's changelog of 2026-11-02, "pull_request_target blocked by default
 December 2"). A repository policy that targets this file alone and allows that one event lets it
 run. Without one, each run fails at its start with an annotation, no job runs, and the head gets
-no `private-names` check run. That stops a merge only once main's ruleset requires
-`private-names` (the next section but one); until then a run that does not start, for that or any
-other reason (a disabled workflow, a changed policy), lets the pull request merge unchecked.
+no check run from it. That stops a merge only once main's ruleset requires `private-names` (the
+section on the job's check name); until then a run that does not start, for that or any other
+reason (a disabled workflow, a changed policy), lets the pull request merge unchecked. An edit
+whose run does not start is not checked either: the head keeps the `pr-title` of its last push
+or checked edit, and the merge group's `pr-title` still checks the text at queue entry.
+
+## What the run's name records
+
+The Actions API gives no run's event payload, so the run's name records it:
+`PR #<number> <action>:`, then ` title`, ` body` and ` base` for each field the event's `changes`
+holds, and ` nothing` for an `edited` event that holds none; any other event names no field. A
+later reading tells an edit of the title or the body from a change of the base, and from an edit
+that changed nothing, by that name, as it does by pr-title.yaml's, which has the same form.
 
 ## What a newer event cancels
 
-No run of this workflow cancels a run of it that is in progress: the job reports
-`private-names`, which main's ruleset is to require, and a cancelled check run of a required name
-is no pass (pr-title.yaml's concurrency comment holds the measurement). A run here is seconds
-long, so letting two finish costs a runner for those seconds. A run that has not started is
-GitHub's to drop: of the runs waiting on the group's running one it keeps the newest pending and
-cancels the one before it, which costs nothing here, since the newer run checks the head its own
-event names and the text as it now is. The one event family carries the pull request, so its
-number is the whole key.
+No run of this workflow cancels a run of it that is in progress: its jobs report `private-names`
+and `pr-title`, which main's ruleset requires or is to require, and a cancelled check run of a
+required name is no pass (pr-title.yaml's concurrency comment holds the measurement). A run here
+is seconds long, so letting two finish costs a runner for those seconds. A run that has not
+started is GitHub's to drop: of the runs waiting on a group's running one it keeps the newest
+pending and cancels the one before it. The one event family carries the pull request, so its
+number keys the group.
+
+The group is selected by the edit first: `private-names-<number>-text` for an edit of the title
+or the body, a combined edit of the title or the body and the base among them, whose run owes
+`pr-title`; `private-names-<number>-scan` where the scan job would run (any type but `edited`,
+and a change of the base); and `private-names-<number>-none` for any other edit, whose jobs skip.
+So a pending run that owes `pr-title` is replaced only by a newer text run, which reads the text
+as it then is, and never by a scan or a skipped run, which posts no `pr-title`: in one group, a
+change of the base into main queued behind a title edit's run could replace it, scan the new text
+and post no `pr-title`, and the head would keep its earlier `pr-title`. A newer scan replaces a
+pending one at no cost, since it checks the head its own event names and the text as it now is.
+
+## Which job an event selects
+
+`SAME` below is the same-event id pair,
+`github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id`, and `TEXT` is
+`(github.event.changes.title || github.event.changes.body)`, always with its parentheses: beside
+an `&&` without them, a title-only edit's job name would be the `changes.title` object. The
+workflow writes each in full.
+
+- The scan job, `private-names`, runs where
+  `SAME && !TEXT && (github.event.action != 'edited' || github.event.changes.base)`: at each of the
+  four types that can bring a new head, and at a change of the base into main, for a pull request
+  of this repository. A change of the base into main runs the scans once, under `private-names`,
+  and posts no `pr-title`, so the head keeps the `pr-title` it had.
+- The edit job, `pr-title`, runs where `TEXT`: at each edit of the title or the body, a fork's
+  among them, and at a combined edit of the title or the body and the base, which selects this
+  job alone. It checks the text after the edit and reports the required `pr-title`.
+- Any other edit, of nothing or of a fork's base alone, runs neither job, and neither does a
+  fork's event of the four types.
+
+So the list's verdict at an edit of the title or the body of a pull request of this repository
+into main is reported under `pr-title`, which main's ruleset requires, and no longer under
+`private-names`: a private name in an edited title or body holds the pull request out of the
+queue, where under `private-names` it blocks nothing until the ruleset requires that name. That
+is a stronger check, and main's ruleset is unchanged. The edit job scans the head's files with
+the current list too, as each edit's run did before, so no older scan stands in for it.
 
 ## Why the job has a check name of its own, and skips a fork's pull request
 
-The job's check run is named `private-names`, and rule 9 of
+The scan job's check run is named `private-names`, and rule 9 of
 .github/scripts/check-workflow-files.sh refuses every other job that can carry that name, plainly
 or as a literal of its name expression, but ci.yaml's merge-group job (a job of a workflow that
 runs only when another calls it posts its check under the caller job's name, so it carries none),
-and that check fails a pull request's ci-ok. The rule holds in a pull request that leaves rule 9
-as main has it: a pull request runs its own copy of the rule, and a name built another way (a
-`format()` call, a matrix value) is not read, so the review of a pull request's workflow files
-holds back a hostile one.
+and that check fails a pull request's ci-ok. Rule 9 holds each job's name to its own `if:`, so
+the scan job's `private-names` and the edit job's `pr-title` stand side by side, each posted only
+where its own job runs. The rule holds in a pull request that leaves rule 9 as main has it: a
+pull request runs its own copy of the rule, and a name built another way (a `format()` call, a
+matrix value) is not read, so the review of a pull request's workflow files holds back a hostile
+one.
 ci.yaml's job of that name runs on a merge group's first attempt, and on the daily run as
 `private-names (schedule)`, and on every other run GitHub skips it and its check run carries its
 name expression's text
 (.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). So once main's ruleset requires
-`private-names`, a term this job finds holds the pull request out of the merge queue, and so does
-a run that never starts, since the required check is then missing rather than passed by another
-workflow's row. Under the name `pr-title`, which ci.yaml's and pr-title.yaml's public-only jobs
-also report, a run that never started would leave only their passing rows
+`private-names`, a term the scan job finds holds the pull request out of the merge queue, and so
+does a run that never starts, since the required check is then missing rather than passed by
+another workflow's row. Under the name `pr-title`, which ci.yaml's and pr-title.yaml's
+public-only jobs also report, a run that never started would leave only their passing rows
 (docs/solutions/github/a-head-is-green-by-the-newest-run-of-each-check-name-workflow-and-event-INFRA-256.md).
-Until the ruleset requires the name, a failed run here is a red check that blocks nothing. On a
-merge group ci.yaml reports `private-names`, public-only, over a tree whose pull request this
-job has checked.
+The edit job reports `pr-title` all the same: the text after an edit is what that check judges,
+and nothing else checks it before the next push. Until the ruleset requires `private-names`, a
+failed scan here is a red check that blocks nothing. On a merge group ci.yaml reports
+`private-names`, public-only, over a tree whose pull request this workflow has checked.
 
 The same rule holds back every open pull request whose head saw none of this workflow's events
 since it merged: such a head has no `private-names` row, and a required check with no row never
 passes. .github/scripts/private-names-sweep.sh, run with --dry-run before the ruleset requires the
 name and without it right after, lists the open pull requests into main whose ready,
-same-repository head carries no `private-names` check run and edits each body once (an HTML
-comment appended, or removed where the body ends with it). That `edited` event runs this
-workflow, pr-title.yaml and large-pr-label.yaml (whose job skips), not ci.yaml, so no suite runs
-again and no pull request leaves the queue. It passes over a pull request on a `legion/<KEY>`
+same-repository head carries no `private-names` check run and that are not in the merge queue,
+which a change of base would take them out of, and changes each one's base, alone, to a branch
+it makes at main's tip and back to main. The return into main runs the scan job, and neither
+change runs ci.yaml. The change away runs pr-title.yaml on the merge into that branch, so the
+sweep then runs the edit job's repair helper on the head (the section on why the edit job holds
+`actions: write`). It passes over a pull request on a `legion/<KEY>`
 branch, the one a Legion daemon tracks, until it is approved: a new check run there wakes or
-messages that issue's Legion roles, and such a pull request takes the check at the push or edit
-that answers its review. An approved one is edited all the same: main keeps an approval across
+messages that issue's Legion roles, and such a pull request takes the check at the push that
+answers its review. An approved one is moved all the same: main keeps an approval across
 pushes (`dismiss_stale_reviews_on_push` is false), and nothing else would start the check on its
 head before the merge. A tracked pull request approved after the sweep with no push since this
 workflow merged takes the check from a second run of the sweep, so the sweep is run again until
-its `--dry-run` would edit none. Its header says what it reads and when it stops.
+its `--dry-run` would move none. Its header says what it reads, how it restores a base and when
+it stops.
 
-A fork's pull request is skipped, by the same-event id pair
+The scan job skips a fork's pull request, by the same-event id pair
 (docs/solutions/github/a-same-event-id-pair-answers-is-this-a-fork-and-needs-a-partner-clause-pr2734.md):
-actions/checkout refuses a fork's head under `pull_request_target`, and the job's verdict would let
-a fork's author probe the list one guess at a time. The name is an expression whose condition is
-the job's `if:`, so a skipped run posts the expression's text, not `private-names`, and a fork's
-head carries no `private-names` check from this workflow. Once the ruleset requires the name, a
-fork's pull request therefore waits out of the queue until its branch is taken into this
-repository, unless a job of its own workflow files carries the name: rule 9 refuses that in its
-ci-ok while the pull request leaves the rule as main has it, and the review of its workflow files
-holds back one that does not. Until the ruleset requires the name, a fork's change gets the public
-rules alone before it merges (its own pull-request jobs and the merge group's), and no term of the
-list is checked against it.
+actions/checkout refuses a fork's head under `pull_request_target`, and its verdict would let a
+fork's author probe the list one guess at a time. Its name is an expression whose condition is
+its `if:`, so a skipped run posts the expression's text, not `private-names`, and a fork's head
+carries no `private-names` check from this workflow. The edit job runs at a fork's edit, but only
+its public-only text step, with no list and no checkout of the head (the next section). Once the
+ruleset requires the name, a fork's pull request therefore waits out of the queue until its
+branch is taken into this repository, unless a job of its own workflow files carries the name:
+rule 9 refuses that in its ci-ok while the pull request leaves the rule as main has it, and the
+review of its workflow files holds back one that does not. Until the ruleset requires the name, a
+fork's change gets the public rules alone before it merges (its own pull-request jobs, the edit
+job here at an edit of its title or body, and the merge group's), and no term of the list is
+checked against it.
+
+## The edit job, and a fork's public-only path
+
+1. main's commit at trusted/, for every head;
+2. where `SAME`, the head at candidate/, with no credential left in its git config;
+3. where `SAME`, trusted/'s check-private-names.sh over candidate/, with the list;
+4. where `!cancelled() && SAME`, trusted/'s check-pr-text.sh with the list;
+5. where `!cancelled() && !(SAME)`, trusted/'s check-pr-text.sh public-only
+   (PRIVATE_NAME_PUBLIC_ONLY=yes), with no secret;
+6. where not cancelled, Go from actions/setup-go, pinned to a commit, at the version
+   trusted/tools/go.mod names, with no cache and no token;
+7. where not cancelled and Go was set up, the repair helper, `go run ./ci/cmd/pr-title-repair`
+   in trusted/tools, with `--apply` (the next section).
+
+Steps 4 and 5 hold complementary conditions, so exactly one of them runs check-pr-text.sh for
+any event, and `!cancelled()` keeps a failed scan in step 3 from stopping the text read and its
+result. A fork's edit gets the public-only check and a `pr-title` result, as pr-title.yaml gave
+it: its path checks out nothing of its head, and no step it runs names the list, since a verdict
+over the list would let its author probe it (the section above). The list stands only in the
+`env:` of steps 3 and 4, never in the job's `env:`. Every script runs from trusted/, never from
+candidate/, and the helper builds from main's tools module and its pinned, checksummed modules
+(tools/go.mod, tools/go.sum).
+
+## Why the edit job holds `actions: write`
+
+GitHub keeps the newest row of each check name, workflow and event, and a failed or cancelled
+newest row of one blocks the merge beside a passing row of another
+(docs/solutions/github/a-head-is-green-by-the-newest-run-of-each-check-name-workflow-and-event-INFRA-256.md).
+pr-title.yaml no longer runs at an edit of a pull request into main, so a head whose newest
+pr-title.yaml row failed or was cancelled would keep that row until its next push, even after
+its text is corrected: at the merge that gave this workflow its edit job, and later for a
+stacked pull request retargeted to main, whose change of base posts no `pr-title`. So the repair
+step re-runs that head's newest pr-title.yaml run where its newest row failed or was cancelled
+and its last attempt started before this edit. check-pr-text.sh reads the title and the body
+from GitHub's API when it runs, not from the event's payload, so the re-run judges the text as it
+stands and clears that row; a failure the current text produced is never re-run. Such a re-run is
+no second run of the check: the edit's own run is the one that counts.
+
+A re-run needs `actions: write`, which only the repair step uses; the scan job stays read-only.
+That is a bounded exception to skill://developing-ci's rule against re-runs: one short
+`pr-title` job, only for a head whose newest pr-title.yaml row failed or was cancelled before a
+newer text edit.
 
 ## What is checked when
 
 The head's files and the pull request's title, body, branch name, commits, issue comments,
-reviews and review comments are checked at each of the types above. An issue comment, review or
-review comment posted after the last of those events is not checked against the list before the
-merge: `pull_request_target` does not run on a comment or a review, and ci.yaml's merge-group
-pr-title is public-only. Such text is public from the moment it is posted, and the squash merge
-takes the title alone, so the merge publishes nothing it adds.
+reviews and review comments are checked at each of the types above, for a pull request of this
+repository: under `private-names` at the four types and at a change of the base into main, and
+under `pr-title` at an edit of the title or the body. An issue comment, review or review comment
+posted after the last of those events is not checked against the list before the merge:
+`pull_request_target` does not run on a comment or a review, and ci.yaml's merge-group pr-title
+is public-only. Such text is public from the moment it is posted, and the squash merge takes the
+title alone, so the merge publishes nothing it adds.
 
 ## Where the list comes from
 
 The private-names Environment holds PRIVATE_NAME_TERMS, and its branch policy admits main alone,
-so no workflow file but main's can read it. `deployment: false` reads the Environment's secrets
-and creates no deployment, so a pull request's timeline shows none. An Environment a job names
-that does not exist yet GitHub creates on first use, with no branch policy and no secret, and the
-job then reads the repository secret of the same name while one exists. So the Environments,
-their policies and their secrets come first, and the repository secrets are deleted last, once
-main's runs read the Environment copies.
+so no workflow file but main's can read it. Both jobs name it. `deployment: false` reads the
+Environment's secrets and creates no deployment, so a pull request's timeline shows none. An
+Environment a job names that does not exist yet GitHub creates on first use, with no branch
+policy and no secret, and the job then reads the repository secret of the same name while one
+exists. So the Environments, their policies and their secrets come first, and the repository
+secrets are deleted last, once main's runs read the Environment copies.
 
 ## The four steps, and why the head's files are only read
+
+The scan job's four steps, which the edit job's first four repeat for a head of this repository:
 
 1. main's commit at trusted/ (the event's `GITHUB_SHA`), whose two scripts run;
 2. the head at candidate/, with no credential left in its git config;
@@ -137,6 +243,9 @@ main's runs read the Environment copies.
 4. trusted/'s check-pr-text.sh over the pull request's text, which it reads through GitHub's API
    and a bare clone of its own, and runs trusted/'s check-private-names.sh over.
 
-No step runs a file of candidate/, installs a dependency or uses an action but actions/checkout.
-.github/scripts/check-workflow-secrets.py holds this job to that shape, step by step, so a change
-that would run the head's code, or read the list in another job, is refused before it can merge.
+No step of the scan job runs a file of candidate/, installs a dependency or uses an action but
+actions/checkout; the edit job adds only actions/setup-go and trusted/tools' repair helper, built
+from main's tools module, never from candidate/. .github/scripts/check-workflow-secrets.py holds
+both jobs to that shape, step by step, so a change that would run the head's code, read the list
+in another job or on a fork's path, or add a job, a step or a scope, is refused before it can
+merge.
