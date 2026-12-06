@@ -20,9 +20,10 @@ interface FoldRange {
 interface FoldState {
   /** Each of the reader's folds, by the position of its heading or list item. A heading's fold
    *  holds the blocks it hides, by ID: those its section held when it was folded. A block that
-   *  enters the section later is never one of them: the reader's own stays drawn, and another
-   *  reader's opens the fold. A change that takes one of them away opens the fold. A list item's
-   *  fold holds no IDs: it hides the item's blocks after its first paragraph. */
+   *  enters the section later is never one of them, and the reader's own stays drawn. A change
+   *  that takes a held block away opens the fold, and so does another reader's change that puts
+   *  a block in the fold or takes one from it, at any depth. A list item's fold holds no IDs: it
+   *  hides the item's blocks after its first paragraph. */
   folds: ReadonlyMap<number, ReadonlySet<string> | undefined>;
   decorations: DecorationSet;
 }
@@ -106,28 +107,33 @@ function reaches(doc: Node, pos: number, span: FoldRange): boolean {
   return range !== undefined && span.from <= range.to;
 }
 
-/** Whether another reader's change from `before` to `after` put a block in the fold that stood at
- *  `was` in `before` and stands at `pos` in `after`, or took one from a list item's fold: a
- *  block in a heading's section that the section did not hold before and the fold does not hold
- *  (`holds`), or a list item's blocks after its first paragraph that are not the same. Typing
- *  changes no block ID, and a block put inside a hidden block is hidden with it. */
-function changedUnder(
-  before: Node,
-  was: number,
-  after: Node,
-  pos: number,
-  holds: ReadonlySet<string> | undefined
-): boolean {
-  if (holds) {
-    const had = new Set(sectionBlocks(before, was).map(({ node }) => blockIdOf(node)));
-    return sectionBlocks(after, pos).some(({ node }) => {
-      const id = blockIdOf(node);
-      return !had.has(id) && (id === null || !holds.has(id));
+/** The block IDs inside the fold at `pos` in `doc`, at any depth: each block of a heading's
+ *  section, or of a list item after its first paragraph, and each block inside those. */
+function idsInside(doc: Node, pos: number): (string | null)[] {
+  const blocks =
+    doc.nodeAt(pos)?.type.name === "heading"
+      ? sectionBlocks(doc, pos)
+      : hiddenBlocks(doc, pos, undefined);
+  const ids: (string | null)[] = [];
+  for (const block of blocks) {
+    ids.push(blockIdOf(block.node));
+    block.node.descendants((node) => {
+      if (!node.isBlock) return false;
+      ids.push(blockIdOf(node));
+      return !node.isTextblock;
     });
   }
-  const had = hiddenBlocks(before, was, undefined).map(({ node }) => blockIdOf(node));
-  const has = hiddenBlocks(after, pos, undefined).map(({ node }) => blockIdOf(node));
-  return has.length !== had.length || has.some((id, index) => id !== had[index]);
+  return ids;
+}
+
+/** Whether another reader's change from `before` to `after` put a block in, or took one from,
+ *  the fold that stood at `was` in `before` and stands at `pos` in `after`: the block IDs inside
+ *  it, at any depth, gained or lost one. Typing changes no block ID. */
+function changedInside(before: Node, was: number, after: Node, pos: number): boolean {
+  const had = idsInside(before, was);
+  const has = idsInside(after, pos);
+  const known = new Set(had);
+  return has.length !== had.length || has.some((id) => !known.has(id));
 }
 
 function decorations(
@@ -299,15 +305,14 @@ export const outlinerFoldsPlugin = $prose(
             // A fold that hides no block any more is gone. A heading's fold that no longer finds
             // every block it holds in its section opens whole: another reader's change, a move's
             // cut among them, took that block away. Another reader's change that puts a block in
-            // a heading's section, or puts one in or takes one from a list item's fold, opens it
-            // whole too, so no block they add stands drawn inside a closed fold; their typing
-            // keeps it. The reader's own new block stays drawn, and their own move puts its
-            // folds back after its paste (`restoreFolds`). A fold that would hide the caret or a
-            // find match opens too.
+            // the fold or takes one from it, at any depth, opens it whole too, so no block they
+            // add stands drawn inside a closed fold; their typing keeps it. The reader's own new
+            // block stays drawn, and their own move puts its folds back after its paste
+            // (`restoreFolds`). A fold that would hide the caret or a find match opens too.
             if (
               blocks.length === 0 ||
               (holds !== undefined && blocks.length !== holds.size) ||
-              (was !== undefined && changedUnder(oldState.doc, was, tr.doc, pos, holds)) ||
+              (was !== undefined && changedInside(oldState.doc, was, tr.doc, pos)) ||
               blocks.some(
                 ({ node, pos: at }) =>
                   (reveal !== undefined && reveal >= at && reveal < at + node.nodeSize) ||

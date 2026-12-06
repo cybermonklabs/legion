@@ -1532,12 +1532,23 @@ function foldPeerItem(view: EditorView): void {
   expect(hiddenTexts(view)).toEqual(["First child", "Second child"]);
 }
 
-/** The list item reading "Parent" in a peer's copy of `peerItemDocument`. */
-function peerItem(fragment: Y.XmlFragment): Y.XmlElement {
-  const list = fragment.get(0);
-  const item = list instanceof Y.XmlElement ? list.get(0) : undefined;
-  if (!(item instanceof Y.XmlElement)) throw new Error("Missing peer list item");
-  return item;
+/** The element at `path`, a list of child indices, in a peer's copy of the shared fragment. */
+function peerElement(fragment: Y.XmlFragment, ...path: number[]): Y.XmlElement {
+  let element: Y.XmlFragment | Y.XmlElement = fragment;
+  for (const index of path) {
+    const child: Y.XmlElement | Y.XmlText = element.get(index);
+    if (!(child instanceof Y.XmlElement)) throw new Error(`Missing peer element ${path}`);
+    element = child;
+  }
+  if (!(element instanceof Y.XmlElement)) throw new Error("Missing peer element path");
+  return element;
+}
+
+/** The text of the paragraph at `path` in a peer's copy of the shared fragment. */
+function peerTextAt(fragment: Y.XmlFragment, ...path: number[]): Y.XmlText {
+  const text = peerElement(fragment, ...path).get(0);
+  if (!(text instanceof Y.XmlText)) throw new Error(`Missing peer text ${path}`);
+  return text;
 }
 
 test("a peer's new child inside a folded list item opens the fold whole", async () => {
@@ -1545,7 +1556,9 @@ test("a peer's new child inside a folded list item opens the fold whole", async 
     peerItemDocument,
     ({ view, ydoc }) => {
       foldPeerItem(view);
-      fromPeer(ydoc, (fragment) => peerItem(fragment).insert(3, [peerParagraph("Third child")]));
+      fromPeer(ydoc, (fragment) =>
+        peerElement(fragment, 0, 0).insert(3, [peerParagraph("Third child")])
+      );
       expect(listItem(view.state.doc, "Parent").node.textContent).toBe(
         "ParentFirst childSecond childThird child"
       );
@@ -1561,7 +1574,7 @@ test("a peer's deletion of a hidden child of a folded list item opens the fold w
     peerItemDocument,
     ({ view, ydoc }) => {
       foldPeerItem(view);
-      fromPeer(ydoc, (fragment) => peerItem(fragment).delete(1));
+      fromPeer(ydoc, (fragment) => peerElement(fragment, 0, 0).delete(1));
       expect(listItem(view.state.doc, "Parent").node.textContent).toBe("ParentSecond child");
       expect(foldedAt(view)).toEqual([]);
       expect(hiddenTexts(view)).toEqual([]);
@@ -1575,14 +1588,102 @@ test("a peer's typing inside a hidden child of a folded list item keeps the fold
     peerItemDocument,
     ({ view, ydoc }) => {
       foldPeerItem(view);
-      fromPeer(ydoc, (fragment) => {
-        const child = peerItem(fragment).get(1);
-        const text = child instanceof Y.XmlElement ? child.get(0) : undefined;
-        if (!(text instanceof Y.XmlText)) throw new Error("Missing peer child text");
-        text.insert(11, " typed");
-      });
+      fromPeer(ydoc, (fragment) => peerTextAt(fragment, 0, 0, 1).insert(11, " typed"));
       expect(foldedAt(view)).toEqual([listItem(view.state.doc, "Parent").pos]);
       expect(hiddenTexts(view)).toEqual(["First child typed", "Second child"]);
+    },
+    { undo: "shared" }
+  );
+});
+
+/** A peer's new list item reading `text`, with the attributes of the list item `like` and block
+ *  IDs of its own: the item a peer's Enter at the end of `like` makes, with their typing. */
+function peerListItem(like: Y.XmlElement, text: string): Y.XmlElement {
+  const item = new Y.XmlElement("list_item");
+  for (const [name, value] of Object.entries(like.getAttributes())) {
+    if (value !== undefined) item.setAttribute(name, value);
+  }
+  item.setAttribute("blockId", `peer-item-${text.replaceAll(" ", "-")}`);
+  item.insert(0, [peerParagraph(text)]);
+  return item;
+}
+
+test("a peer's Enter inside a hidden child of a folded list item opens the fold whole", async () => {
+  await withMarksEditor(
+    "- Parent\n  - Child one\n  - Child two\n\nAfter\n",
+    ({ view, ydoc }) => {
+      caretIn(view, "After", 0);
+      expect(toggleFold(view, listItem(view.state.doc, "Parent").pos)).toBe(true);
+      expect(hiddenTexts(view)).toEqual(["Child oneChild two"]);
+      // The peer's Enter after "Child two" makes an item in the nested list the fold hides.
+      fromPeer(ydoc, (fragment) => {
+        const nested = peerElement(fragment, 0, 0, 1);
+        nested.insert(2, [peerListItem(peerElement(nested, 1), "Child new")]);
+      });
+      expect(listItem(view.state.doc, "Parent").node.textContent).toBe(
+        "ParentChild oneChild twoChild new"
+      );
+      expect(foldedAt(view)).toEqual([]);
+      expect(hiddenTexts(view)).toEqual([]);
+    },
+    { undo: "shared" }
+  );
+});
+
+const peerNestedDocument = "# Folded\n\nIntro\n\n- One\n  - Nested one\n  - Nested two\n\n# Next\n";
+
+/** Fold the heading reading "Folded" in `peerNestedDocument`, with the caret in the next
+ *  heading. The shared fragment holds the list at index 2, and its nested list at 2, 0, 1. */
+function foldNestedSection(view: EditorView): void {
+  caretIn(view, "Next", 0);
+  expect(toggleFold(view, paragraph(view.state.doc, "Folded").pos)).toBe(true);
+  expect(hiddenTexts(view)).toEqual(["Intro", "OneNested oneNested two"]);
+}
+
+test("a peer's Enter inside a hidden nested list item of a folded section opens the fold whole", async () => {
+  await withMarksEditor(
+    peerNestedDocument,
+    ({ view, ydoc }) => {
+      foldNestedSection(view);
+      fromPeer(ydoc, (fragment) => {
+        const nested = peerElement(fragment, 2, 0, 1);
+        nested.insert(2, [peerListItem(peerElement(nested, 1), "Nested new")]);
+      });
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Folded",
+        "Intro",
+        "OneNested oneNested twoNested new",
+        "Next",
+      ]);
+      expect(foldedAt(view)).toEqual([]);
+      expect(hiddenTexts(view)).toEqual([]);
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a peer's deletion of a nested hidden block opens the fold whole", async () => {
+  await withMarksEditor(
+    peerNestedDocument,
+    ({ view, ydoc }) => {
+      foldNestedSection(view);
+      fromPeer(ydoc, (fragment) => peerElement(fragment, 2, 0, 1).delete(0));
+      expect(blockTexts(view.state.doc)).toEqual(["Folded", "Intro", "OneNested two", "Next"]);
+      expect(foldedAt(view)).toEqual([]);
+      expect(hiddenTexts(view)).toEqual([]);
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a peer's typing inside a hidden nested list item keeps the fold closed", async () => {
+  await withMarksEditor(
+    peerNestedDocument,
+    ({ view, ydoc }) => {
+      foldNestedSection(view);
+      fromPeer(ydoc, (fragment) => peerTextAt(fragment, 2, 0, 1, 1, 0).insert(10, " typed"));
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Folded").pos]);
+      expect(hiddenTexts(view)).toEqual(["Intro", "OneNested oneNested two typed"]);
     },
     { undo: "shared" }
   );
