@@ -7,6 +7,7 @@ import { labelsControlName } from "../web/src/features/issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
 import {
   blockedByControlName,
+  mergeAfterControlName,
   referencedByControlName,
 } from "../web/src/features/issue-page/details-names";
 import { DETAILS_ROW_REQUEST_EVENT } from "../web/src/features/issue-page/details-rows";
@@ -17,6 +18,7 @@ import {
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
+  MERGE_AFTER_REFUSALS,
   PHASE_WORDS,
   PROGRESS_NOUNS,
   ROLE_STATE_WORDS,
@@ -526,6 +528,8 @@ test("Details opens on the properties and holds no conversation @phone", async (
   });
 });
 
+// SLOW(>=2s): it reloads the issue page at each of up to four widths and reads the font of every
+// glyph of Details there through Chromium's DevTools protocol.
 test("every property with a value is visible in Details at every width @phone", async ({
   browser,
 }) => {
@@ -1176,6 +1180,8 @@ test("Add brings a control it reaches into view, so its popover opens under Deta
   });
 });
 
+// SLOW(>=2s): it saves each control of Details through Dispatch and reloads the issue page to
+// read each one back, over three issues.
 test("each control in Details saves and reads back", async ({ browser }) => {
   test.setTimeout(300_000);
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
@@ -1398,7 +1404,51 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     ).toBeGreaterThanOrEqual(600);
     await expect(detailsRow(page, PROPERTY_LABELS.blocked_by)).toContainText(seeded.titles.three);
 
-    // (12) THREE's priority, added and removed through the priorities' picker.
+    // (12) TWO's merge order, from Add: TWO merges after none, so Add offers Merges after, whose
+    // entry opens the row's editor with the focus in its empty box. This Dispatch runs no merge
+    // window that enforces merge order, so it refuses the order (409 MERGE_ORDER_UNAVAILABLE):
+    // the row says so in the page's sentence, the box keeps the key typed into it, and TWO still
+    // merges after none. Escape closes the editor, and the row reads as it did.
+    expect((await getIssue(two)).merge_after, `${two} merges after an issue`).toEqual([]);
+    await addControl(page).click();
+    const mergeAfterEntry = openMenu(page).getByRole("menuitem", {
+      exact: true,
+      name: PROPERTY_LABELS.merge_after,
+    });
+    await expect(
+      mergeAfterEntry,
+      `Add offers no ${PROPERTY_LABELS.merge_after} on ${two}, which merges after none`
+    ).toBeVisible();
+    await mergeAfterEntry.click();
+    const mergeAfter = detailsRow(page, PROPERTY_LABELS.merge_after);
+    const mergeAfterBox = mergeAfter.getByLabel(`Issues ${two} merges after`, { exact: true });
+    await expect(
+      mergeAfterBox,
+      "Add's Merges after left the focus off the row's box"
+    ).toBeFocused();
+    await expect(mergeAfterBox, "the merge-after box opened holding a key").toHaveValue("");
+    await mergeAfterBox.fill(three);
+    await mergeAfter.getByRole("button", { name: CONTROL_LABELS.save_merge_after }).click();
+    const unavailable = MERGE_AFTER_REFUSALS.unavailable;
+    await expect(
+      mergeAfter.getByRole("alert"),
+      "the Merges after row does not say Dispatch refused the order"
+    ).toHaveText(`${unavailable.before}${unavailable.after}`);
+    await expect(mergeAfterBox, "the refusal took the typed key out of the box").toHaveValue(three);
+    expect((await getIssue(two)).merge_after, `the refused order was written to ${two}`).toEqual(
+      []
+    );
+    await mergeAfterBox.press("Escape");
+    await expect(mergeAfterBox, "Escape left the merge-after editor open").toHaveCount(0);
+    await expect(marginShell(page), "Escape in the merge-after box closed Details").toBeVisible();
+    await expect(
+      mergeAfter.getByRole("button", { exact: true, name: mergeAfterControlName(two, 0) }),
+      "the closed editor did not give the focus back to the row's Add"
+    ).toBeFocused();
+    await expect(mergeAfter).toContainText(CONTROL_LABELS.none);
+    await expect(mergeAfter.getByRole("alert"), "the refusal outlived its editor").toHaveCount(0);
+
+    // (13) THREE's priority, added and removed through the priorities' picker.
     await reopen(three);
     await expect(detailsRow(page, PROPERTY_LABELS.advances)).toHaveCount(0);
     await togglePriority(
@@ -1426,7 +1476,7 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     await reopen(three);
     await expect(detailsRow(page, PROPERTY_LABELS.advances)).toHaveCount(0);
 
-    // (13) Approval: its two controls where no request waits on alice, and bob's reason.
+    // (14) Approval: its two controls where no request waits on alice, and bob's reason.
     await expect(detailsRow(page, PROPERTY_LABELS.approval)).toContainText(CHANGES_REASON);
     await reopen(one);
     const approval = detailsRow(page, PROPERTY_LABELS.approval);
@@ -1442,7 +1492,7 @@ test("each control in Details saves and reads back", async ({ browser }) => {
       })
     ).toHaveCount(0);
 
-    // (14) The claim, released.
+    // (15) The claim, released.
     await reopen(one);
     await detailsRow(page, PROPERTY_LABELS.claim)
       .getByRole("button", { name: `Release the claim on ${one}` })
@@ -1451,7 +1501,7 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     await reopen(one);
     await expect(detailsRow(page, PROPERTY_LABELS.claim)).toContainText(CONTROL_LABELS.none);
 
-    // (15) Every section opened on each load so far, and one closed is kept for the next issue.
+    // (16) Every section opened on each load so far, and one closed is kept for the next issue.
     await reopen(two);
     await expect(marginSectionDisclosure(page, "development")).toHaveAttribute(
       "aria-expanded",
