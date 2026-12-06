@@ -40,4 +40,4 @@ A census without its sizing reads no block text, so it neither looks the relatio
 Where the lock finds the relation gone, the migration having committed between the look-up and the lock, the census begins again from the look-up, once (`TestACensusBeginsAgainWhereTheContractCommittedBeforeItsLock`).
 `TestTheCensusLocksTheBlockHistoryBeforeItsSnapshot` holds the lock, and `TestTheSizingOfAWindowReadsTheSameBlockTexts` and `TestACensusSnapshotAcrossTheDropReadsTheSameBlockTexts` hold the sizing to what main's statements answer over the same history, after the copy and the contract migrations and across the drop.
 `cmd/dispatch-seed`'s report counts the rows of `document_block_history` in place of `document_block_texts` (`reportTables`), and its test hashes the block texts from the view.
-`processes.Process.BlockSpans` is a process's `server_processes.block_spans`, which `processes.Live` reads and which a process of this build registers true (`dispatch-store`).
+`processes.Register` writes `server_processes.block_spans` true for a process of this build, and C1's census and its constraint read it (`dispatch-store`).

@@ -1086,24 +1086,26 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 	}
 }
 
-// A process of this build registers block_spans true, and Live reads it true; a row that an
-// earlier build writes without block_spans reads false.
+// A process of this build registers block_spans true, and a row that an earlier build writes
+// without naming block_spans holds false; Live reads a row of each build.
 func TestRegisterWritesBlockSpansAndLiveReadsBothBuilds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	registration := mustRegister(t, database, "c1", "K0")
-
-	var stored bool
-	if err := database.Pool.QueryRow(context.Background(),
-		`select block_spans from server_processes where instance = $1`, registration.ID).Scan(&stored); err != nil {
-		t.Fatalf("read the registered row's block_spans: %v", err)
+	blockSpans := func(row, id string) bool {
+		t.Helper()
+		var stored bool
+		if err := database.Pool.QueryRow(context.Background(),
+			`select block_spans from server_processes where instance = $1`, id).Scan(&stored); err != nil {
+			t.Fatalf("read %s's block_spans: %v", row, err)
+		}
+		return stored
 	}
-	if !stored {
+
+	registration := mustRegister(t, database, "c1", "K0")
+	if !blockSpans("the registered row", registration.ID) {
 		t.Error("registered row's block_spans = false, want true")
 	}
-	if got := liveProcess(t, database, registration.ID); !got.BlockSpans {
-		t.Errorf("Live(this build).BlockSpans = false, want true")
-	}
+	liveProcess(t, database, registration.ID)
 
 	// A process of an earlier build inserts without naming block_spans, taking the default false.
 	var legacyID string
@@ -1116,7 +1118,8 @@ func TestRegisterWritesBlockSpansAndLiveReadsBothBuilds(t *testing.T) {
 		fingerprints(t, "K0"), store.OwnerLockProtocol, LegionStateIntake).Scan(&legacyID); err != nil {
 		t.Fatalf("insert a row as an earlier build writes it: %v", err)
 	}
-	if got := liveProcess(t, database, legacyID); got.BlockSpans {
-		t.Errorf("Live(earlier build).BlockSpans = true, want false")
+	if blockSpans("the earlier build's row", legacyID) {
+		t.Error("earlier build's row's block_spans = true, want false")
 	}
+	liveProcess(t, database, legacyID)
 }
