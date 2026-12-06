@@ -187,7 +187,9 @@ ShellCheck is the `shellcheck` rows' `ci_tool`, and the Go of the Go checks the 
 
 ## The services every shard job starts
 
-Every shard job starts the Postgres service on port 5432, on `.github/scripts/postgres-service-settings.sh --command`'s command line and read back by its step, a second Postgres on port 5433 that preloads `pg_stat_statements` (#why-every-shard-job-starts-a-second-postgres), and the NATS service on port 4222, the copy of nats:2.15.1, whose image's own configuration runs JetStream.
+Every shard job starts the Postgres service on port 5432, on `.github/scripts/postgres-service-settings.sh --command`'s command line and read back by its step, a second Postgres on port 5433 that preloads `pg_stat_statements` (#why-every-shard-job-starts-a-second-postgres), and the NATS service on port 4222, the copy of nats:2.15.1, on the command line `--jetstream`.
+The image's default configuration does not enable JetStream.
+The service passes `--jetstream` to the image's nats-server entrypoint, so `command:` holds flags, not an executable name.
 A shard holds labels of every configuration of its architecture, so it starts every service a test of any of them reaches.
 The job's `env:` sets each Postgres address to a fixed string: LEGION_TEST_PG_DSN, DISPATCH_TEST_DATABASE_URL, BROKER_TEST_DATABASE_URL, LEGION_E2E_PG_DSN and DATABASE_URL name the 5432 service.
 Only the `x86-64` and `x86-64-pi-legion` configurations name the NATS service, each with the same fixed flag `--test_env=LEGION_TEST_NATS_URL=nats://127.0.0.1:4222`, as `arm64-pg-stat` names the 5433 Postgres.

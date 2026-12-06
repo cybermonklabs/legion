@@ -249,6 +249,9 @@ jobs:
         # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1 (.github/ci-images.yaml)
         image: ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
         ports: ["4222:4222"]
+        # The image's entrypoint is nats-server, which takes this line as its flags in place of the
+        # image's own command, whose configuration file enables no JetStream.
+        command: --jetstream
     # Every value a test reads from the job is a fixed string, the same in every run of an
     # architecture, so it keeps each key (.bazelrc's ci configuration and the configurations'
     # bare --test_env flags name them).
