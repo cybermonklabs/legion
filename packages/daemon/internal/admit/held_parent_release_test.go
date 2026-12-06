@@ -134,7 +134,7 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 	assertHeldForChildren(t, pool, parent, "while its gate root waits in the line")
 
 	waits := parent + " waits before its retro, and no issue holds it any longer: its tree " + root +
-		" waits in the line to be opened, and Legion starts the retro once the tree runs."
+		" waits in the line to be opened, and Legion starts its retro once the tree runs."
 	assertRetriesRefused(t, pool, admission, engine, parent, waits+" This retry changed nothing.")
 
 	// A person moves the held parent and sets it to todo again. The todo leaves the hold, and the

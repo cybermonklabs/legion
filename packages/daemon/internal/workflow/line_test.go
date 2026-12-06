@@ -144,10 +144,11 @@ func taskStateAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64
 
 // The task's place and issues.phase move in one write: after each move of an issue with plan rows,
 // the phase the store holds is the one the task's place derives. A root and a child with the plan
-// `implementer reviewer` each walk it from admitted to their merge, and the merge's close ends the
-// task done there, the one end at which its last step passed (closeLanded). A person's backlog,
-// and a person's done that is not the merge's close, in the middle of the first step stop the task
-// at that step, as stop_task stops it, and the issue keeps its phase (stopTaskAtLeave,
+// `implementer reviewer` each walk it from admitted to their merge, which the review's approval,
+// the pass of the last step, moves them into with the retro beside it, and the merge's close ends
+// the task done there, the one end at which its last step passed (closeLanded). A person's
+// backlog, and a person's done that is not the merge's close, in the middle of the first step stop
+// the task at that step, as stop_task stops it, and the issue keeps its phase (stopTaskAtLeave,
 // dispatch://INFRA-4730, the architect's decision of 2026-11-23): neither done nor left, since the
 // run goes on, and a todo resumes the task there at a new entry (resumeStoppedTask). Every other
 // end of a run leaves the task left where it stood: a root waiting on a person that may not
@@ -162,8 +163,7 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 	}{
 		{TriggerGateOpened, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, phase.Implementing},
 		{TriggerImplementationReady, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, phase.Reviewing},
-		{TriggerReviewApproved, record.TaskPlace{Kind: record.PlaceRetro}, phase.Retro},
-		{TriggerRetroCompleted, record.TaskPlace{Kind: record.PlaceMerge}, phase.Merging},
+		{TriggerReviewApproved, record.TaskPlace{Kind: record.PlaceMerge}, phase.Merging},
 	}
 	merge := record.TaskPlace{Kind: record.PlaceMerge}
 	walkToMerge := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
@@ -361,7 +361,8 @@ func TestABackwardMoveReachesOnlyThePhasesOfTheTasksLine(t *testing.T) {
 // A task in another order than today's goes back to a step before it by its own order: with the
 // steps `implementer reviewer tester`, the tester runs after the review, and its move back to
 // reviewing puts the task at the review's step, from which the approval moves it on to the test
-// again and the test's pass to Legion's own retro. Each place moves with issues.phase in one write.
+// again and the test's pass to Legion's own merge, with the retro beside it. Each place moves with
+// issues.phase in one write.
 // The twin: an issue with no plan rows walks today's line, where testing comes before reviewing,
 // so the tester's same move back to reviewing is refused there and moves nothing.
 func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
@@ -395,7 +396,7 @@ func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	stands(record.TaskPlace{Kind: record.PlaceStep, Position: 3}, phase.Testing)
 	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-	stands(record.TaskPlace{Kind: record.PlaceRetro}, phase.Retro)
+	stands(record.TaskPlace{Kind: record.PlaceMerge}, phase.Merging)
 
 	// The twin: an issue with no plan rows, in testing, is refused the same move.
 	todays := migratedPool(t)

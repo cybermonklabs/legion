@@ -213,6 +213,8 @@ func FenceOf(payload OutboxPayload) (Fence, bool) {
 		return Fence{Generation: value.Generation, Entry: value.Entry, Returns: value.Returns}, true
 	case HookPrompt:
 		return Fence{Generation: value.Generation, Entry: value.Entry, Returns: value.Returns}, true
+	case CapPrompt:
+		return Fence{Generation: value.Generation, Entry: value.Entry, Returns: value.Returns}, true
 	case UpdateAsk:
 		return Fence{Generation: value.Generation, Entry: value.Entry, Returns: value.Returns}, true
 	case MergeForwardMessage:
@@ -268,6 +270,9 @@ func withReturns(payload OutboxPayload, returns int64) OutboxPayload {
 		value.Returns = returns
 		return value
 	case HookPrompt:
+		value.Returns = returns
+		return value
+	case CapPrompt:
 		value.Returns = returns
 		return value
 	case UpdateAsk:
@@ -334,6 +339,7 @@ var fenceShapes = map[OutboxKind]FenceKeys{
 	OutboxKindRoleMessage:       {Generation: true, Entry: true},
 	OutboxKindPhaseEnded:        {Generation: true, Entry: true},
 	OutboxKindHookPrompt:        {Generation: true, Entry: true},
+	OutboxKindCapPrompt:         {Generation: true, Entry: true},
 	OutboxKindUpdateAsk:         {Generation: true, Entry: true},
 	OutboxKindMergeForward:      {Generation: true, Entry: true},
 	OutboxKindMergeQueueRemoval: {Generation: true, Entry: true},
@@ -487,6 +493,10 @@ func fenced(payload OutboxPayload, fence Fence) (OutboxPayload, fenceStamp) {
 		entry(&value.Entry)
 		return value, stamp
 	case HookPrompt:
+		generation(&value.Generation)
+		entry(&value.Entry)
+		return value, stamp
+	case CapPrompt:
 		generation(&value.Generation)
 		entry(&value.Entry)
 		return value, stamp

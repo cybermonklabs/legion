@@ -480,15 +480,29 @@ func (e *Engine) takeAwaitedMerge(ctx context.Context, tx pgx.Tx, merged record.
 	return e.closeMergedOn(ctx, tx, merged, pr)
 }
 
-// awaitsMerge says whether issue awaits its merge: in merging, or held from merging (a failed
-// merger's claim, an escalation, a stopped task's, or the hold the upgrade's data move left an
-// issue that was held in production_check). The merge is what ends merging, so a merged pull
-// request there is a move into verifying still owed rather than a merger still at work. It asks
-// the one predicate written over a hold (record.StandsIn) of the one phase, and stays a question
-// of its own rather than folding into record.Accepted: an issue in retro has been accepted and
-// does not await its merge, and this is what takes an issue's merge (merged, closeMerged), what
-// takes a merge already recorded (takeAwaitedMerge, WriteDueCloses) and what keeps that merge
-// against a later pull request (pullRequestOpened).
+// awaitsMerge says whether issue awaits its merge: it stands in merging (record.StandsIn), held
+// from it included, as by a failed merger's claim, an escalation, a stopped task's hold or the hold
+// the upgrade's data move left an issue that was held in production_check. The merge is what ends
+// merging, so a merged pull request there is a move into verifying still owed rather than a merger
+// still at work. A parent held for its children from merging stands at its retro (record.StandsAt)
+// and awaits no merge: its release leads it there (waitsToCloseOnMerge). It stays a question of its
+// own rather than folding into record.Accepted: an issue in retro has been accepted and does not
+// await its merge, and this is what takes an issue's merge (merged, closeMerged), what takes a
+// merge already recorded (takeAwaitedMerge, WriteDueCloses) and what keeps that merge against a
+// later pull request (pullRequestOpened, through waitsToCloseOnMerge).
 func awaitsMerge(issue record.Issue) bool {
-	return issue.Phase == phase.Merging || issue.Phase == phase.Held && issue.Hold != nil && issue.Hold.From == phase.Merging
+	return record.StandsIn(issue, phase.Merging)
+}
+
+// waitsToCloseOnMerge says whether issue waits to close on a merge the record holds for it, so a
+// pull request opened from its branch later is not recorded over that merge (pullRequestOpened):
+// GitHub never sends the merge again. It awaits its merge (awaitsMerge), or it is a parent held for
+// its children (record.HeldForChildren), whose release leads it into merging, where the merge
+// already made is taken (closeMerged: into verifying): the release itself moves it there where the
+// hold is from merging (StartHeldRetro), and the completion of the retro the release starts does
+// where the hold is from retro, on a run whose row of run_retros holds retro_beside_merge false
+// (transition). An issue that waits in verifying on its merge keeps that merge too, which
+// pullRequestOpened reads beside this.
+func waitsToCloseOnMerge(issue record.Issue) bool {
+	return awaitsMerge(issue) || record.HeldForChildren(issue)
 }

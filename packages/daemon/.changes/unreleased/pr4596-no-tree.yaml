@@ -29,6 +29,11 @@ body: |-
   run this release's `legion members-back` for each project to list those members, and set any of
   them to backlog to keep it stopped (`docs/kubernetes.md`, "Before the pin that carries the
   release that stores no tree moves: the members its first boot brings back").
+  The retro beside a stacked merge reads who may close its issue from the Dispatch chain, not
+  from the stored tree left by an earlier parent. The review-round cap's kept prompt carries the
+  generation, phase entry and return count of the move that queued it, as a hook prompt does:
+  it reaches that entry, but a later move or return drops it before delivery. The no-tree way
+  back strips its fence keys so the release before can decode the queued prompt.
 time: 2026-11-22T22:26:12Z
 custom:
     Issue: pr4596

@@ -162,7 +162,7 @@ func (e *Engine) returnToWork(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err := e.RetireOpenLook(ctx, tx, issue.Key); err != nil {
 		return err
 	}
-	if err := e.EndOpenRetro(ctx, tx, issue); err != nil {
+	if err := e.EndOpenRetro(ctx, tx, issue, record.RetroEndTodo); err != nil {
 		return err
 	}
 	back, err := e.takeBack(ctx, tx, issue, fact, PhaseStatus(issue.Phase),
@@ -723,7 +723,7 @@ func (e *Engine) NewRun(ctx context.Context, tx pgx.Tx, issue record.Issue, fact
 	if err := e.RetireOpenLook(ctx, tx, issue.Key); err != nil {
 		return err
 	}
-	if err := e.EndOpenRetro(ctx, tx, issue); err != nil {
+	if err := e.EndOpenRetro(ctx, tx, issue, record.RetroEndTodo); err != nil {
 		return err
 	}
 	if err := e.keepStaleApproval(ctx, tx, issue.Key); err != nil {

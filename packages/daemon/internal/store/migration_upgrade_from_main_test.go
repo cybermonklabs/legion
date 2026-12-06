@@ -207,29 +207,32 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 }
 
 // Upgrade a database migrated by main with all its outbox kinds pending.
-// The upgrade keeps those rows and adds only retention_end to the table.
+// The upgrade keeps those rows and adds only this release's kinds to the table: retention_end, and
+// cap_prompt where main's database lacks it (mainsOutboxKindCount).
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	for _, release := range []releaseDatabase{
 		{
 			name:   "main at ad2efbea",
 			newest: phaseStepKeyVersion,
-			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, slotBindingVersion},
+			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, retroBesideMergeVersion, slotBindingVersion},
 		},
 		{
 			name:   "main at 3241fe3d",
 			newest: claimSessionAgentVersion,
-			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, slotBindingVersion},
+			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, retroBesideMergeVersion, slotBindingVersion},
 		},
 		{
 			name:   "main at fa7a102e",
 			newest: deliveryBranchVersion,
-			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, slotBindingVersion, retentionEndVersion, statusCountOwnersVersion},
+			lacks: []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, retroBesideMergeVersion, slotBindingVersion,
+				retentionEndVersion, statusCountOwnersVersion},
 		},
 		{
 			name:   "main at b8933ef6",
 			newest: stackedMergeSnapshotsVersion,
-			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, slotBindingVersion, retentionEndVersion, statusCountOwnersVersion},
+			lacks: []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, retroBesideMergeVersion, slotBindingVersion,
+				retentionEndVersion, statusCountOwnersVersion},
 		},
 		{
 			// Every migration of this release, gate run's too, although it stands above this
@@ -237,13 +240,25 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 			// schema version the check reads after the upgrade is what proves gate run's stamp.
 			name:   "main at 9fbb3afe",
 			newest: releaseHoldsVersion,
-			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, slotBindingVersion, retentionEndVersion, statusCountOwnersVersion, gateRunVersion},
+			lacks: []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, retroBesideMergeVersion, slotBindingVersion,
+				retentionEndVersion, statusCountOwnersVersion, capPromptVersion, gateRunVersion},
 		},
 		{
 			// Main with #6706, which holds the slot binding (20261201135504) below its newest, and
 			// lacks every migration of this release, gate run's too, as main at 9fbb3afe does: the
 			// schema version the check reads after the upgrade is what proves gate run's stamp.
 			name:   "main at 3602398c",
+			newest: releaseHoldsVersion,
+			lacks: []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, retroBesideMergeVersion,
+				retentionEndVersion, statusCountOwnersVersion, capPromptVersion, gateRunVersion},
+		},
+		{
+			// Main with #6689, which holds the retro beside the merge's two migrations
+			// (20261201090000 and 20261204085751) below its newest, and lacks every migration of
+			// this release, gate run's too, as main at 3602398c does: the schema version the check
+			// reads after the upgrade is what proves gate run's stamp. Its outbox_kinds holds
+			// cap_prompt (mainsOutboxKindCount).
+			name:   "main at 4803fa09",
 			newest: releaseHoldsVersion,
 			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, retentionEndVersion, statusCountOwnersVersion, gateRunVersion},
 		},
@@ -252,7 +267,7 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 			t.Parallel()
 			var kinds []string
 			release.seed = func(t *testing.T, store *Store) {
-				kinds = seedMainsNewestKinds(t, store)
+				kinds = seedMainsNewestKinds(t, store, mainsOutboxKindCount(release))
 			}
 			release.check = func(t *testing.T, store *Store) {
 				checkMainsNewestKinds(t, store, kinds)
@@ -262,11 +277,21 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	}
 }
 
-func seedMainsNewestKinds(t *testing.T, store *Store) []string {
+// mainsOutboxKindCount is the count of kinds release's database holds in outbox_kinds: the 41 of
+// migrations.OutboxKinds, and cap_prompt where release holds 20261204085751 (numbered at or below
+// its newest and not among its lacks).
+func mainsOutboxKindCount(release releaseDatabase) int {
+	if release.newest >= capPromptVersion && !slices.Contains(release.lacks, capPromptVersion) {
+		return 42
+	}
+	return 41
+}
+
+func seedMainsNewestKinds(t *testing.T, store *Store, count int) []string {
 	t.Helper()
 	kinds := rowsAsText(t, store, `select kind from outbox_kinds order by kind`)
-	if len(kinds) != 41 {
-		t.Fatalf("main's outbox_kinds holds %v, want the 41 kinds of %d", kinds, migrations.OutboxKinds)
+	if len(kinds) != count {
+		t.Fatalf("main's outbox_kinds holds %v, want the %d kinds of its migrations through %d and its newest", kinds, count, migrations.OutboxKinds)
 	}
 	if _, err := store.pool.Exec(t.Context(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		select kind, 'LEGION-208', '{}', 0, now(), '' from outbox_kinds order by kind`); err != nil {
@@ -1612,9 +1637,9 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		},
 	} {
 		// These historical releases did not yet have any of these migrations, even when the
-		// migration sorts below their newest: main merged the slot binding (20261201135504) after
-		// every one of them.
-		for _, version := range []int{slotsReadingVersion, outboxAwaitsPodVersion, slotBindingVersion} {
+		// migration sorts below their newest: main merged the slot binding (20261201135504) and the
+		// retro beside the merge's two (20261201090000, 20261204085751) after every one of them.
+		for _, version := range []int{slotsReadingVersion, outboxAwaitsPodVersion, retroBesideMergeVersion, slotBindingVersion, capPromptVersion} {
 			if release.newest >= version {
 				release.lacks = append(release.lacks, version)
 			}

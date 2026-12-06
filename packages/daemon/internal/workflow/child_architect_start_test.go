@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/fencetest"
 )
 
 // heldRow is one row the outbox holds, decoded, with the issue it is queued on, without the fence
@@ -23,25 +22,9 @@ type heldRow struct {
 // queuedRows is every row the outbox holds, decoded, in the order they were written.
 func queuedRows(t *testing.T, pool *pgxpool.Pool) []heldRow {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), "select id, kind, issue, payload from outbox order by id")
+	queued, err := queuedSince(t.Context(), pool, 0)
 	if err != nil {
 		t.Fatalf("read the outbox: %v", err)
-	}
-	defer rows.Close()
-	var queued []heldRow
-	for rows.Next() {
-		var row record.OutboxRow
-		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
-			t.Fatalf("scan an outbox row: %v", err)
-		}
-		payload, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			t.Fatalf("decode outbox row %d: %v", row.ID, err)
-		}
-		queued = append(queued, heldRow{issue: row.Issue, payload: fencetest.Unfenced(payload)})
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate the outbox: %v", err)
 	}
 	return queued
 }

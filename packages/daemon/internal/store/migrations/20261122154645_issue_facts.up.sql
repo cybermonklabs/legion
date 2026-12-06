@@ -198,7 +198,7 @@
 -- update outbox set payload = payload - 'generation' - 'entry' - 'to'
 --   where kind in ('notice', 'controller_notice') and split_part(issue, '-', 1) = '<PROJECT>';
 -- update outbox set payload = payload - 'generation' - 'entry'
---   where kind in ('dispatch_message', 'role_message', 'phase_ended', 'hook_prompt', 'update_ask', 'merge_forward',
+--   where kind in ('dispatch_message', 'role_message', 'phase_ended', 'hook_prompt', 'cap_prompt', 'update_ask', 'merge_forward',
 --     'merge_queue_removal') and split_part(issue, '-', 1) = '<PROJECT>';
 -- update outbox set payload = payload - 'entry'
 --   where kind = 'task_branch' and split_part(issue, '-', 1) = '<PROJECT>';
