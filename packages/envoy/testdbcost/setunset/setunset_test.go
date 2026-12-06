@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/testdbcost"
 )
@@ -418,6 +419,184 @@ func TestTheComparisonFailsOnAValueOrAStatementThatDiffers(t *testing.T) {
 	}
 }
 
+// The comparison numbers each version-4 UUID of a connection by where that UUID first appears in
+// the connection. Two runs that bind other random ids in the same places compare as the same work:
+// one id bound twice, a second inside a JSON text and a third in a quoted SQL literal beside the
+// first, each record reading the numbers. It fails, naming each run's UUID as the run wrote it,
+// where two runs differ in a version-5 UUID, a version-3 one, an upper-case version-4 one, or a
+// version-4 one a letter or a digit adjoins, none of which it numbers; and, naming the numbers,
+// where one run binds one random id twice and the other binds two.
+func TestTheComparisonNumbersEachVersion4UUIDByItsFirstUse(t *testing.T) {
+	t.Parallel()
+	const insert = "insert into artifact_versions (artifact_id, number) values ($1::uuid, $2)"
+	records := func(first, second, third string) []string {
+		return []string{
+			`execute ($1 = "` + first + `", $2 = binary 4 bytes 1): ` + insert,
+			`execute ($1 = "` + first + `", $2 = binary 4 bytes 2): ` + insert,
+			`execute ($1 = "{\"id\":\"` + second + `\"}"): insert into events (payload) values ($1)`,
+			"query: select '" + third + "'::uuid, '" + first + "'::uuid",
+		}
+	}
+	runOf := func(mode string, pid int, connection []string) run {
+		return run{mode: mode, pid: pid, values: []string{"17 issues"}, connections: [][]string{connection}}
+	}
+	v4 := [...]string{
+		"18576fdf-9e91-4a39-bd99-192675cc099d", "0f3a5b6c-1d2e-4f30-8a4b-5c6d7e8f9012", "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+		"1a126e27-b7f9-45be-a6cd-e588629b8105", "c56a4180-65aa-42ec-a945-5fd21dec0538", "9b2f1c3e-58d1-4e7a-b0c4-2d6f8a1e3b5c",
+	}
+	set := runOf(modeSet, 4242, records(v4[0], v4[1], v4[2]))
+	if err := compare(set, runOf(modeUnset, 977, records(v4[3], v4[4], v4[5]))); err != nil {
+		t.Fatalf("two runs that bind other random ids in the same places compare as different: %v", err)
+	}
+	want := [][]string{{
+		`execute ($1 = "<uuid1>", $2 = binary 4 bytes 1): ` + insert,
+		`execute ($1 = "<uuid1>", $2 = binary 4 bytes 2): ` + insert,
+		`execute ($1 = "{\"id\":\"<uuid2>\"}"): insert into events (payload) values ($1)`,
+		"query: select '<uuid3>'::uuid, '<uuid1>'::uuid",
+	}}
+	if got := set.sequences(); !slices.EqualFunc(got, want, slices.Equal) {
+		t.Fatalf("the comparison reads the records as:\n%q\nwant:\n%q", got, want)
+	}
+
+	twice := records(v4[3], v4[4], v4[5])
+	twice[1] = strings.Replace(twice[1], v4[3], "e0d1c2b3-a495-4687-b8c9-dafbecfd0e1f", 1)
+	for _, row := range []struct {
+		name       string
+		set, unset []string
+		wants      []string
+	}{
+		{"a version-5 UUID differs",
+			records("886313e1-3b8a-5372-9b90-0c9aee199e5d", v4[1], v4[2]), records("a6edc906-2f9f-5fb2-a373-efac406f0ef2", v4[4], v4[5]),
+			[]string{"886313e1-3b8a-5372-9b90-0c9aee199e5d", "a6edc906-2f9f-5fb2-a373-efac406f0ef2"}},
+		{"a version-3 UUID differs",
+			records("6fa459ea-ee8a-3ca4-894e-db77e160355e", v4[1], v4[2]), records("a3bb189e-8bf9-3888-9912-ace4e6543002", v4[4], v4[5]),
+			[]string{"6fa459ea-ee8a-3ca4-894e-db77e160355e", "a3bb189e-8bf9-3888-9912-ace4e6543002"}},
+		{"an upper-case version-4 UUID differs",
+			records(strings.ToUpper(v4[0]), v4[1], v4[2]), records(strings.ToUpper(v4[3]), v4[4], v4[5]),
+			[]string{strings.ToUpper(v4[0]), strings.ToUpper(v4[3])}},
+		{"a version-4 UUID a letter adjoins differs",
+			records("x"+v4[0], v4[1], v4[2]), records("x"+v4[3], v4[4], v4[5]),
+			[]string{"x" + v4[0], "x" + v4[3]}},
+		{"a version-4 UUID a digit adjoins differs",
+			records(v4[0]+"7", v4[1], v4[2]), records(v4[3]+"7", v4[4], v4[5]),
+			[]string{v4[0] + "7", v4[3] + "7"}},
+		{"one run binds one random id twice and the other binds two",
+			records(v4[0], v4[1], v4[2]), twice,
+			[]string{"from statement 2", strconv.Quote(`execute ($1 = "<uuid1>", $2 = binary 4 bytes 2): ` + insert), strconv.Quote(`execute ($1 = "<uuid2>", $2 = binary 4 bytes 2): ` + insert)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			err := compare(runOf(modeSet, 4242, row.set), runOf(modeUnset, 977, row.unset))
+			if err == nil {
+				t.Fatal("the comparison found no difference")
+			}
+			for _, want := range row.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the comparison's failure does not name %s:\n%v", want, err)
+				}
+			}
+		})
+	}
+}
+
+// The proxy writes the text in a binary value as text, so the comparison reads it as it reads a
+// text value. pgx clients, each through a proxy of its own, bind a text[] array, which pgx sends in
+// binary, holding 'comment/' and a version-4 UUID, as Envoy's refs tests bind a window's owner key.
+// Two runs whose UUIDs differ compare as the same work: the array reads as its header's bytes in
+// decimal, then its element's length byte and text as one literal, the UUID in it numbered. Two
+// runs that differ in a byte of the text outside the UUID, or in the array's header (its lower
+// bound), differ, naming both. A binary value of a length other than 2, 4 or 8 bytes with no run
+// of eight printable bytes, a uuid and a bytea whose printable bytes run seven long, is written byte
+// by byte in decimal, and a bytea whose printable bytes run eight long holds them as one literal.
+func TestTheProxyWritesTheTextInABinaryValueAsText(t *testing.T) {
+	t.Parallel()
+	address, server := serverAddress(t)
+	ctx := context.Background()
+	// recordsOf runs statement with args on a pgx connection through a proxy of its own and answers
+	// what the proxy recorded of that connection.
+	recordsOf := func(statement string, args ...any) []string {
+		t.Helper()
+		p, err := startProxy(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.close(0)
+		conn, err := pgx.Connect(ctx, throughProxy(server, p, "disable"))
+		if err != nil {
+			t.Fatalf("connect through the proxy: %v", err)
+		}
+		var answer any
+		if err := conn.QueryRow(ctx, statement, args...).Scan(&answer); err != nil {
+			t.Fatalf("%s through the proxy: %v", statement, err)
+		}
+		if err := conn.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+		recorded, err := p.close(connectionsBound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(recorded) != 1 {
+			t.Fatalf("the proxy recorded %d connections, want 1: %q", len(recorded), recorded)
+		}
+		return recorded[0]
+	}
+	runOf := func(mode string, pid int, records []string) run {
+		return run{mode: mode, pid: pid, values: []string{"1"}, connections: [][]string{records}}
+	}
+	const ownerKeys = "select cardinality($1::text[])"
+	// keyRecord is the record of ownerKeys bound to an array of lower bound lower whose one element
+	// is 44 bytes of text, after the comparison has read it: the length 44 is a printable byte, a
+	// comma, which opens the literal.
+	keyRecord := func(lower int, text string) string {
+		return fmt.Sprintf("execute ($1 = binary 68 bytes [0 0 0 1 0 0 0 0 0 0 0 25 0 0 0 1 0 0 0 %d 0 0 0 %s]) results binary: %s", lower, strconv.Quote(","+text), ownerKeys)
+	}
+	const (
+		first  = "18576fdf-9e91-4a39-bd99-192675cc099d"
+		second = "1a126e27-b7f9-45be-a6cd-e588629b8105"
+	)
+
+	set := runOf(modeSet, 4242, recordsOf(ownerKeys, []string{"comment/" + first}))
+	if err := compare(set, runOf(modeUnset, 977, recordsOf(ownerKeys, []string{"comment/" + second}))); err != nil {
+		t.Errorf("two runs whose owner keys hold other random ids compare as different: %v", err)
+	}
+	if got, want := set.sequences(), [][]string{{"parse: " + ownerKeys, keyRecord(1, "comment/<uuid1>")}}; !slices.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("the comparison reads the owner key's records as:\n%q\nwant:\n%q", got, want)
+	}
+
+	for _, row := range []struct {
+		name  string
+		unset any
+		wants []string
+	}{
+		{"a byte of the text differs", []string{"commenu/" + second},
+			[]string{keyRecord(1, "comment/<uuid1>"), keyRecord(1, "commenu/<uuid1>")}},
+		{"the array's lower bound differs", pgtype.Array[string]{Elements: []string{"comment/" + second}, Dims: []pgtype.ArrayDimension{{Length: 1, LowerBound: 2}}, Valid: true},
+			[]string{keyRecord(1, "comment/<uuid1>"), keyRecord(2, "comment/<uuid1>")}},
+	} {
+		err := compare(set, runOf(modeUnset, 977, recordsOf(ownerKeys, row.unset)))
+		if err == nil {
+			t.Errorf("%s: the comparison found no difference", row.name)
+			continue
+		}
+		for _, want := range row.wants {
+			if !strings.Contains(err.Error(), strconv.Quote(want)) {
+				t.Errorf("%s: the comparison's failure does not name %q:\n%v", row.name, want, err)
+			}
+		}
+	}
+
+	const others = "select $1::uuid is not null and length($2::bytea) = 9 and length($3::bytea) = 9"
+	id := [16]byte{0x18, 0x57, 0x6f, 0xdf, 0x9e, 0x91, 0x4a, 0x39, 0xbd, 0x99, 0x19, 0x26, 0x75, 0xcc, 0x09, 0x9d}
+	got := recordsOf(others, id, []byte("\x00abcdefg\x00"), []byte("\x01abcdefgh"))
+	want := []string{
+		"parse: " + others,
+		`execute ($1 = binary 16 bytes [24 87 111 223 158 145 74 57 189 153 25 38 117 204 9 157], $2 = binary 9 bytes [0 97 98 99 100 101 102 103 0], $3 = binary 9 bytes [1 "abcdefgh"]) results binary: ` + others,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the proxy recorded a uuid and two byteas as:\n%q\nwant:\n%q", got, want)
+	}
+}
+
 // Normalize replaces a random suffix after an underscore or in a quote, a time and a quoted pid of
 // its process, and leaves a hex run inside a word, a short one, a number outside a quote and a
 // number that only holds the pid's digits.
@@ -443,13 +622,14 @@ func TestNormalizeReplacesOnlyWhatDiffersFromRunToRun(t *testing.T) {
 func inCopy() bool { return os.Getenv(modeEnv) != "" }
 
 // The ways the end-to-end scenario below can go wrong, each only in the mode with the recorder set.
-// The first four change no value the scenario prints, so only the records of its work tell them.
+// The first five change no value the scenario prints, so only the records of its work tell them.
 const (
 	noDefect         = ""
 	addsAStatement   = "adds a statement"
 	executesAgain    = "executes again"
 	bindsAnotherKey  = "binds another key"
 	copiesOtherRows  = "copies other rows"
+	bindsAnotherUUID = "binds another uuid"
 	changesAValue    = "changes a value"
 	printsNoValue    = "prints no value"
 	failsItsTest     = "fails its test"
@@ -463,8 +643,10 @@ const scenarioKey = 20261206010203
 // scenarioWith is a scenario that does a helper's kind of database work through the proxy, in a
 // temporary table of a random name on serverEnv's server, times it as a span (key
 // setunset.scenario), and prints what it read: it inserts two rows with bound values, copies two
-// rows that sum to zero, counts the rows that hold scenarioKey and reads the sum. defect names what
-// it does otherwise, only while its span records.
+// rows that sum to zero, counts the rows that hold scenarioKey, reads the sum, has the server make
+// two random ids (version-4 UUIDs, other in each run), binds the first of them twice, and binds it
+// once more inside a text[] array, which pgx sends in binary. defect names what it does otherwise,
+// only while its span records.
 func scenarioWith(defect string) Scenario {
 	return Scenario{
 		Variables: []string{serverEnv},
@@ -527,6 +709,24 @@ func scenarioWith(defect string) Scenario {
 					t.Fatal(err)
 				}
 			}
+			// Where the defect is bindsAnotherUUID, the second id the server made takes the place of
+			// the first at its second use.
+			var ids [2]string
+			if err := conn.QueryRow(ctx, "select gen_random_uuid()::text, gen_random_uuid()::text").Scan(&ids[0], &ids[1]); err != nil {
+				t.Fatal(err)
+			}
+			reused := ids[0]
+			if defect == bindsAnotherUUID && span != nil {
+				reused = ids[1]
+			}
+			var bothIDs bool
+			if err := conn.QueryRow(ctx, "select $1::uuid is not null and $2::uuid is not null", ids[0], reused).Scan(&bothIDs); err != nil {
+				t.Fatal(err)
+			}
+			var ownerKeys int
+			if err := conn.QueryRow(ctx, "select cardinality($1::text[])", []string{"comment/" + ids[0]}).Scan(&ownerKeys); err != nil {
+				t.Fatal(err)
+			}
 			span.End(nil)
 			if defect == failsItsTest && span != nil {
 				t.Fatal("the scenario fails while its span records")
@@ -539,6 +739,7 @@ func scenarioWith(defect string) Scenario {
 			}
 			Value(t, "the sum of %s is %d", Normalize(table), sum)
 			Value(t, "%d rows copied, %d rows hold the key", copied, keyed)
+			Value(t, "both ids bound are uuids: %t; %d owner key", bothIDs, ownerKeys)
 			Value(t, "the server at %s answered", os.Getenv(proxiesEnv))
 		},
 	}
@@ -558,7 +759,8 @@ func proveScenario(t *testing.T, defect string) error {
 
 // Run finds no difference where a scenario does the same work in both modes: the same values, a
 // random table name and the proxy's address among them, and the same records, the same executions
-// with the same values and the same COPY data among them.
+// with the same values and the same COPY data among them, the random ids the server makes in each
+// run bound in the same places.
 func TestRunFindsNoDifferenceWhereTheModesDoTheSameWork(t *testing.T) {
 	t.Parallel()
 	if err := proveScenario(t, noDefect); err != nil {
@@ -626,6 +828,25 @@ func TestRunFailsWhereTheRecorderCopiesOtherRows(t *testing.T) {
 	} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("a scenario that copies other rows only with the recorder set: prove answered %v, want a failure naming %s", err, want)
+		}
+	}
+}
+
+// Run fails a scenario that, only while its span records, binds the second of the two random ids
+// the server made where it binds the first again, with the same SQL, the same executions and the
+// same values printed; the failure names both, each by the number of its first use.
+func TestRunFailsWhereTheRecorderBindsAnotherUUID(t *testing.T) {
+	t.Parallel()
+	err := proveScenario(t, bindsAnotherUUID)
+	if inCopy() {
+		return
+	}
+	for _, want := range []string{
+		strconv.Quote(`execute ($1 = "<uuid1>", $2 = "<uuid2>") results binary: select $1::uuid is not null and $2::uuid is not null`),
+		strconv.Quote(`execute ($1 = "<uuid1>", $2 = "<uuid1>") results binary: select $1::uuid is not null and $2::uuid is not null`),
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("a scenario that binds another random id only with the recorder set: prove answered %v, want a failure naming %s", err, want)
 		}
 	}
 }

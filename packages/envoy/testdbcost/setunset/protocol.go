@@ -244,12 +244,9 @@ func bindingOf(m *fields) string {
 // arguments, from m, and writes each value in parentheses after its number. A value's format is
 // text where the message gives no format code, the one code where it gives one, and the value's own
 // where it gives one per value; where it gives another number of codes, which the server refuses,
-// the codes follow the values. A NULL is written null; a value in text format as a Go string
-// literal with each single quote written \x27, so that no value reads as part of an SQL literal,
-// Normalize replaces only a generated suffix after an underscore and a time in it, and a number
-// keeps its digits; a value in binary format as "binary" and its bytes as writeBytes writes them;
-// and a value of any other format code as "format", the code and its bytes as writeBytes writes
-// them.
+// the codes follow the values. A NULL is written null; a value in text format as textLiteral writes
+// it; a value in binary format as "binary" and its bytes as writeBytes writes them; and a value of
+// any other format code as "format", the code and its bytes as writeBytes writes them.
 func writeValues(b *strings.Builder, m *fields) {
 	formats := m.int16s()
 	n := m.count()
@@ -275,7 +272,7 @@ func writeValues(b *strings.Builder, m *fields) {
 		}
 		switch format {
 		case 0:
-			b.WriteString(strings.ReplaceAll(strconv.Quote(string(value)), "'", `\x27`))
+			b.WriteString(textLiteral(value))
 		case 1:
 			b.WriteString("binary ")
 			writeBytes(b, value)
@@ -292,9 +289,22 @@ func writeValues(b *strings.Builder, m *fields) {
 	}
 }
 
+// textLiteral is text as a Go string literal with each single quote written \x27, so that no text
+// reads as part of an SQL literal, Normalize replaces only a generated suffix after an underscore
+// and a time in it, a number keeps its digits, and the comparison numbers a version-4 UUID in it.
+func textLiteral(text []byte) string {
+	return strings.ReplaceAll(strconv.Quote(string(text)), "'", `\x27`)
+}
+
+// minPrintableRun is the fewest printable ASCII bytes in a row that writeBytes writes as text.
+const minPrintableRun = 8
+
 // writeBytes writes value's length and value: a value of 2, 4 or 8 bytes as the signed big-endian
-// integer it holds, which is how int2, int4 and int8 are sent, and any other as its bytes in
-// decimal, never as hex digits Normalize could replace.
+// integer it holds, which is how int2, int4 and int8 are sent, and any other as its bytes in order,
+// in brackets: each run of minPrintableRun or more printable ASCII bytes (0x20 to 0x7e), as long as
+// it runs, as one literal as textLiteral writes it, and every other byte as its number in decimal,
+// never as hex digits Normalize could replace. So the text in a binary value, an element of a
+// text[] array among them, reads as a text value does, and what is written gives back each byte.
 func writeBytes(b *strings.Builder, value []byte) {
 	switch len(value) {
 	case 2:
@@ -309,11 +319,21 @@ func writeBytes(b *strings.Builder, value []byte) {
 			unit = "byte"
 		}
 		fmt.Fprintf(b, "%d %s [", len(value), unit)
-		for i, x := range value {
+		for i := 0; i < len(value); {
 			if i > 0 {
 				b.WriteByte(' ')
 			}
-			b.WriteString(strconv.Itoa(int(x)))
+			end := i
+			for end < len(value) && ' ' <= value[end] && value[end] <= '~' {
+				end++
+			}
+			if end-i >= minPrintableRun {
+				b.WriteString(textLiteral(value[i:end]))
+				i = end
+				continue
+			}
+			b.WriteString(strconv.Itoa(int(value[i])))
+			i++
 		}
 		b.WriteByte(']')
 	}

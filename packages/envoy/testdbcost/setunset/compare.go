@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // run is what one copy of the test binary gave in one mode: the value lines its scenario printed,
@@ -29,6 +31,17 @@ var hexRun = regexp.MustCompile(`[0-9a-f]{8,}`)
 
 // quoted is a single-quoted SQL string literal, in which normalize replaces a copy's pid.
 var quoted = regexp.MustCompile(`'(?:[^']|'')*'`)
+
+// uuidV4 is a version-4 (random) UUID as PostgreSQL and Go write one: 8-4-4-4-12 lower-case hex
+// digits whose 13th digit is 4 and whose 17th is 8, 9, a or b. sequences numbers one that no letter
+// or digit adjoins; a UUID of another version, such as a name-based version 3 or 5 one, it leaves.
+var uuidV4 = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`)
+
+// uuidMark stands for a version-4 UUID in a record while normalize runs. It holds zero bytes, which
+// no record holds (a Query's or a Parse's SQL text ends at its first zero byte, and the proxy writes
+// each value and name as a Go string literal), and no digit, hex digit or quote, so normalize keeps
+// each mark whole and in its place.
+const uuidMark = "\x00uuid\x00"
 
 // Normalize replaces generated identifier suffixes and quoted hex tokens of at least eight digits
 // with <hex>, dates and times with <time>, and the current process's pid inside a quoted literal
@@ -95,21 +108,68 @@ func digit(c byte) bool { return '0' <= c && c <= '9' }
 
 func alphanumeric(c byte) bool { return digit(c) || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' }
 
-// sequences normalizes every record and sorts the per-connection sequences. It retains empty
+// sequences normalizes every record and sorts the per-connection sequences. Each version-4 UUID
+// in a connection's records reads <uuidN>, N the order in which that UUID first appears in the
+// connection, so a random id a run makes compares equal to the other run's in the same place, and
+// a connection that uses one id twice differs from one that uses two. It retains empty
 // connections, liveness queries and each repeated execution: no record is exempt from the
 // comparison.
 func (r run) sequences() [][]string {
 	var sequences [][]string
-	for _, statements := range r.connections {
+	for _, records := range r.connections {
+		numbers := map[string]int{}
 		var sequence []string
-		for _, statement := range statements {
-			sequence = append(sequence, normalize(statement, r.pid))
+		for _, record := range records {
+			sequence = append(sequence, normalizeRecord(record, r.pid, numbers))
 		}
 		sequences = append(sequences, sequence)
 	}
 	slices.SortFunc(sequences, slices.Compare)
 	return sequences
 }
+
+// normalizeRecord is normalize(record, pid) with each version-4 UUID that no letter or digit
+// adjoins written <uuidN>, N its number in numbers, which holds the numbers of the UUIDs of the
+// record's connection so far and gains each one new to it. The UUIDs are marked before normalize
+// runs and numbered after, so neither a quoted UUID's first eight digits nor a placeholder's number
+// meets normalize's hex and pid rules.
+func normalizeRecord(record string, pid int, numbers map[string]int) string {
+	var ids []string
+	var b strings.Builder
+	last := 0
+	for _, at := range uuidV4.FindAllStringIndex(record, -1) {
+		before, _ := utf8.DecodeLastRuneInString(record[:at[0]])
+		after, _ := utf8.DecodeRuneInString(record[at[1]:])
+		if letterOrDigit(before) || letterOrDigit(after) {
+			continue
+		}
+		b.WriteString(record[last:at[0]])
+		b.WriteString(uuidMark)
+		ids = append(ids, record[at[0]:at[1]])
+		last = at[1]
+	}
+	if len(ids) == 0 {
+		return normalize(record, pid)
+	}
+	b.WriteString(record[last:])
+	parts := strings.Split(normalize(b.String(), pid), uuidMark)
+	b.Reset()
+	for i, part := range parts {
+		b.WriteString(part)
+		if i == len(ids) {
+			break
+		}
+		n, ok := numbers[ids[i]]
+		if !ok {
+			n = len(numbers) + 1
+			numbers[ids[i]] = n
+		}
+		fmt.Fprintf(&b, "<uuid%d>", n)
+	}
+	return b.String()
+}
+
+func letterOrDigit(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 
 // compare answers nil where set and unset printed the same value lines and their connections sent
 // the same multiset of normalized statement sequences, and otherwise an error naming the first
