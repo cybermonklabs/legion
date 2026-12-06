@@ -28,13 +28,24 @@ const MeaningKinds = `('issue', 'document_block', 'comment_block', 'message_bloc
 // main's index migrations name theirs, without the schema.
 const setRowsTable = "embedding_set_rows"
 
+// kindIndexKinds is each kind whose meaning arm reads an HNSW index of the kind's vectors alone,
+// beside the index of every kind's (dispatch://INFRA-6601), in the order of main's migrations that
+// build those indexes for the set embeddings holds: 20261206023335_embeddings_cosine_issue,
+// 20261206023336_embeddings_cosine_ask_part and 20261206023337_embeddings_cosine_message_block.
+var kindIndexKinds = []string{"issue", "ask_part", "message_block"}
+
 // IndexStatements is the base indexes of set, at its size, in the shape main builds for the set
-// embeddings holds (case B of dispatch://INFRA-5538's plan: INFRA-6548's per-kind indexes are not
-// on main): the B-tree on kind and project that the scoped meaning arms read, as main's
-// embeddings_kind_project (20261110155257), and one HNSW index over the set's vectors, as main's
-// embeddings_cosine (0072), with that index's options (none: pgvector's defaults). Each is partial
-// on the set's id, written as a literal, since the planner proves a partial index's predicate only
-// from literals, and each is built concurrently (BuildIndexes). The HNSW index's expression is
+// embeddings holds (case B of dispatch://INFRA-5538's plan: dispatch://INFRA-6548's per-kind and
+// per-project indexes are not on main): the B-tree on kind and project that the scoped meaning
+// arms read, as main's embeddings_kind_project (20261110155257); one HNSW index over the set's
+// vectors of every kind, as main's embeddings_cosine (0072), which the document and comment arms
+// walk; and, in dispatch://INFRA-6601's shape, one HNSW index over the set's vectors of each kind
+// of kindIndexKinds alone, partial on `kind = '<kind>' and embedding is not null`, as main's
+// embeddings_cosine_issue, embeddings_cosine_ask_part and embeddings_cosine_message_block
+// (20261206023335 to 20261206023337), which the issue, ask and message arms walk. Each HNSW index
+// takes those migrations' options (none: pgvector's defaults). Each index is partial on the set's
+// id, written as a literal, since the planner proves a partial index's predicate only from
+// literals, and each is built concurrently (BuildIndexes). The HNSW indexes' expression is
 // vectorExpression, the one a reader orders by (OrderExpression), so the planner matches the two.
 //
 // The embeddings store's set answers none: its indexes are main's, which its migrations build.
@@ -45,12 +56,18 @@ func IndexStatements(set Set) []Index {
 	id := strconv.FormatInt(set.ID, 10)
 	kindProject := setRowsTable + "_" + id + "_kind_project"
 	cosine := setRowsTable + "_" + id + "_cosine"
-	return []Index{
-		{kindProject, "create index concurrently if not exists " + kindProject + " on " + setRowsTable +
+	hnsw := " on " + setRowsTable + " using hnsw ((" + vectorExpression(set, "embedding") + ") vector_cosine_ops) where set_id = " + id
+	indexes := make([]Index, 0, 2+len(kindIndexKinds))
+	indexes = append(indexes,
+		Index{kindProject, "create index concurrently if not exists " + kindProject + " on " + setRowsTable +
 			" (kind, project_key) where set_id = " + id + " and kind in " + MeaningKinds},
-		{cosine, "create index concurrently if not exists " + cosine + " on " + setRowsTable +
-			" using hnsw ((" + vectorExpression(set, "embedding") + ") vector_cosine_ops) where set_id = " + id + " and embedding is not null"},
+		Index{cosine, "create index concurrently if not exists " + cosine + hnsw + " and embedding is not null"})
+	for _, kind := range kindIndexKinds {
+		name := cosine + "_" + kind
+		indexes = append(indexes, Index{name,
+			"create index concurrently if not exists " + name + hnsw + " and kind = '" + kind + "' and embedding is not null"})
 	}
+	return indexes
 }
 
 // vectorExpression is column, a set's stored vector, as its HNSW index holds it and its readers
@@ -206,10 +223,14 @@ const liveSetsOfTheNewStore = selectSets + ` where store = 'embedding_set_rows' 
 // It builds on a connection of its own, out of the pool and closed when it returns, under
 // indexBuilderLock (lockIndexBuilder), with the session the migration runner pins for a concurrent
 // build (pgmigrate.PinIndexBuildSession: each lock wait bounded at pgmigrate.IndexBuildLockTimeout,
-// which says why). Before each build it drops an INVALID index of the index's own name on
-// embedding_set_rows, which a build that failed, was cancelled or was killed leaves, so it is
-// built again rather than skipped by IF NOT EXISTS (pgmigrate.DropLeftoverIndex, the runner's own
-// recovery).
+// which says why) and the maintenance memory a marked migration's build runs with
+// (pgmigrate.SetIndexBuildMemory: pgmigrate.IndexBuildMaintenanceWorkMem or the session's larger
+// maintenance_work_mem, and no parallel maintenance worker, for the reasons
+// IndexBuildMaintenanceWorkMem gives). The connection is closed after the builds, so nothing gives
+// the session its earlier values back. Before each build it drops an INVALID index of the index's
+// own name on embedding_set_rows, which a build that failed, was cancelled or was killed leaves, so
+// it is built again rather than skipped by IF NOT EXISTS (pgmigrate.DropLeftoverIndex, the
+// runner's own recovery).
 func BuildIndexes(ctx context.Context, database *store.Store) error {
 	live, err := LiveSets(ctx, database)
 	if err != nil {
@@ -241,6 +262,9 @@ func BuildIndexes(ctx context.Context, database *store.Store) error {
 	}
 	if err := pgmigrate.PinIndexBuildSession(ctx, conn); err != nil {
 		return fmt.Errorf("build the vector sets' indexes: pin the session: %w", err)
+	}
+	if err := pgmigrate.SetIndexBuildMemory(ctx, conn); err != nil {
+		return fmt.Errorf("build the vector sets' indexes: %w", err)
 	}
 	rows, err := conn.Query(ctx, liveSetsOfTheNewStore)
 	if err != nil {

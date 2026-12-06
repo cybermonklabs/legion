@@ -162,11 +162,11 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	if err := l.PinIndexBuildSession(ctx, conn); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
-	// The build's maintenance memory and workers (indexBuildMemory), session-local as
+	// The build's maintenance memory and workers (SetIndexBuildMemory), session-local as
 	// PinIndexBuildSession's lock_timeout is: the deferred restore above gives the caller's values
 	// back.
-	if _, err := conn.Exec(ctx, indexBuildMemory, IndexBuildMaintenanceWorkMem); err != nil {
-		return fmt.Errorf("migration %s: set the index build's maintenance_work_mem and workers: %w", migration.Name, err)
+	if err := SetIndexBuildMemory(ctx, conn); err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
 	if err := l.dropOwnLeftover(ctx, conn, migration, index, signIn); err != nil {
 		return err

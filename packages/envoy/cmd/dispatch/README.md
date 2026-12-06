@@ -5692,9 +5692,10 @@ The backfill runs at boot, beside the rest of the boot, and again at each rechec
 The embedding queue runs once for each set that the process registered, each with the embedder of its set (`embedqueue.Run`), so every process configured with a set of `embedding_set_rows` embeds it.
 
 The indexes that the meaning statements read are each set's own.
-For a set of `embedding_set_rows` they are one HNSW index over the set's vectors at the set's size and one B-tree on kind and project, each partial on the set's id (`vectorsets.IndexStatements`).
+For a set of `embedding_set_rows` they are one HNSW index over the set's vectors at the set's size, one HNSW index over the set's vectors of each of the kinds `issue`, `ask_part` and `message_block` alone (the shape of `main`'s migrations 20261206023335 to 20261206023337), and one B-tree on kind and project, each partial on the set's id (`vectorsets.IndexStatements`).
 No migration builds them.
 Dispatch builds them at run time with `create index concurrently`, at boot and at each recheck, so writes to the set continue while an index builds (`vectorsets.BuildIndexes`).
+Each build runs with the maintenance memory of a marked migration's build: 1 GB or the session's larger `maintenance_work_mem`, and no parallel maintenance worker (`pgmigrate.SetIndexBuildMemory`, whose reasons `pgmigrate.IndexBuildMaintenanceWorkMem` gives).
 A build that fails leaves an invalid index, which the next run drops and builds again.
 Dispatch reads from `pg_index` whether a set's indexes are valid each time it must know, and it stores no flag, so a set whose rows a restore loaded is not taken as whole before its indexes exist.
 The queue's B-tree indexes on `embedding_set_rows` are not a set's own: the migration builds them on the empty table, and they serve every set.

@@ -905,30 +905,48 @@ func TestTheMoveWaitsWhileTheNextSetFailedMore(t *testing.T) {
 
 // leaveIndexInvalid drops the next set's index whose name ends in suffix and leaves an INVALID one
 // of its name in its place, as a concurrent build that failed leaves it (pg_index's indisvalid
-// false): a build over a row the index cannot take, which the test then deletes.
+// false): a build over a row the index cannot take, which the test then deletes. For the HNSW
+// index of one kind's vectors (suffix `_cosine_<kind>`) the row is of that kind, and the HNSW index
+// of every kind's vectors, which would refuse the row at its insert, is dropped beside it and built
+// again, valid, once the row is gone.
 func (r *moveRig) leaveIndexInvalid(t *testing.T, suffix string) {
 	t.Helper()
 	ctx := context.Background()
-	var index vectorsets.Index
-	for _, candidate := range vectorsets.IndexStatements(r.next) {
-		if strings.HasSuffix(candidate.Name, suffix) {
-			index = candidate
+	named := func(suffix string) vectorsets.Index {
+		t.Helper()
+		for _, candidate := range vectorsets.IndexStatements(r.next) {
+			if strings.HasSuffix(candidate.Name, suffix) {
+				return candidate
+			}
 		}
-	}
-	if index.Name == "" {
 		t.Fatalf("%s has no index ending in %s", r.next, suffix)
+		return vectorsets.Index{}
 	}
+	index := named(suffix)
 	// The index goes first: a vector of the wrong size is refused at its insert by an HNSW index
 	// that stands.
 	mustExec(t, r.database.Pool, "drop index "+index.Name)
+	kind, ofOneKind := strings.CutPrefix(suffix, "_cosine_")
+	var whole vectorsets.Index
+	if ofOneKind {
+		whole = named("_cosine")
+		mustExec(t, r.database.Pool, "drop index "+whole.Name)
+	}
 	statement, refused := index.Statement, `delete from embedding_set_rows where set_id = $1 and id like 'REFUSED-%'`
-	if suffix == "_kind_project" {
+	switch {
+	case suffix == "_kind_project":
 		// Two rows of one kind and one project, which a unique build of the index refuses.
 		for _, id := range []string{"REFUSED-1", "REFUSED-2"} {
 			mustExec(t, r.database.Pool, `select embedding_set_enqueue($1, 'issue', $2, 'A refused row', null, 'REFUSED')`, r.next.ID, id)
 		}
 		statement = strings.Replace(statement, "create index concurrently if not exists", "create unique index concurrently", 1)
-	} else {
+	case ofOneKind:
+		// A vector of the kind of another size than the set's, which the cast of the index's
+		// expression refuses.
+		mustExec(t, r.database.Pool, `
+			insert into embedding_set_rows (set_id, kind, id, text_snapshot, content_hash, embedded_hash, embedding)
+			values ($1, $2, 'REFUSED-1#b1', 'A refused row', 'h', 'h', '[1,2,3]')`, r.next.ID, kind)
+	default:
 		// A vector of another size than the set's, which the cast of the index's expression refuses.
 		mustExec(t, r.database.Pool, `
 			insert into embedding_set_rows (set_id, kind, id, text_snapshot, content_hash, embedded_hash, embedding)
@@ -938,6 +956,9 @@ func (r *moveRig) leaveIndexInvalid(t *testing.T, suffix string) {
 		t.Fatalf("the build of %s over a row it cannot take succeeded; it must fail and leave the index INVALID", index.Name)
 	}
 	mustExec(t, r.database.Pool, refused, r.next.ID)
+	if ofOneKind {
+		mustExec(t, r.database.Pool, whole.Statement)
+	}
 	var valid bool
 	if err := r.database.Pool.QueryRow(ctx, `select indisvalid from pg_index where indexrelid = to_regclass($1)`, index.Name).Scan(&valid); err != nil || valid {
 		t.Fatalf("the failed build left %s valid %t (%v), want an INVALID index of its name", index.Name, valid, err)
@@ -946,14 +967,19 @@ func (r *moveRig) leaveIndexInvalid(t *testing.T, suffix string) {
 
 // RC4's index condition, case B of the plan (main makes no per-project index): a next set filled,
 // with nothing lacking and nothing failed, is not moved to while one index its reads need is
-// INVALID in pg_index - its HNSW index, or its B-tree on kind and project - though the set was
-// recorded filled while every index stood; once the builder builds that index again the move is
-// recorded. The first fold records the set filled and moves nothing, for a comment window of the
-// next set still lacks its vector then.
+// INVALID in pg_index - its HNSW index of every kind's vectors, its HNSW index of the issues', the
+// ask windows' or the message windows' vectors alone (main's embeddings_cosine_issue,
+// embeddings_cosine_ask_part and embeddings_cosine_message_block, dispatch://INFRA-6601), or its
+// B-tree on kind and project - though the set was recorded filled while every index stood; once
+// the builder builds that index again the move is recorded. The first fold records the set filled
+// and moves nothing, for a comment window of the next set still lacks its vector then.
 func TestTheMoveWaitsForEachIndexItsReadsNeed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, suffix string }{
 		{"the base HNSW index invalid", "_cosine"},
+		{"the HNSW index of the issues invalid", "_cosine_issue"},
+		{"the HNSW index of the ask windows invalid", "_cosine_ask_part"},
+		{"the HNSW index of the message windows invalid", "_cosine_message_block"},
 		{"the B-tree on kind and project invalid", "_kind_project"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

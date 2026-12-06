@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
@@ -156,10 +157,13 @@ func definitionOf(t *testing.T, database *store.Store, index string) indexDefini
 
 // Each set of the new store, at 1,024 and at 1,536 dimensions, takes from the builder the base
 // indexes main builds for the set embeddings holds, at its own size: the B-tree on kind and project
-// of main's embeddings_kind_project, with that index's key and its kinds, and the HNSW index of
-// main's embeddings_cosine, with its access method, its operator class and its options, over the
-// set's vectors cast to its size. Each is partial on the set's id, and the set is indexed once both
-// stand. The set embeddings holds has no index of the function's: its indexes are its migrations'.
+// of main's embeddings_kind_project, with that index's key and its kinds; the HNSW index of main's
+// embeddings_cosine, with its access method, its operator class and its options, over the set's
+// vectors cast to its size; and the HNSW index of each of main's embeddings_cosine_issue,
+// embeddings_cosine_ask_part and embeddings_cosine_message_block (migrations 20261206023335 to
+// 20261206023337), with the same three and its kind's predicate, over the same cast. Each is
+// partial on the set's id, and the set is indexed once all five stand. The set embeddings holds has
+// no index of the function's: its indexes are its migrations'.
 func TestTheIndexFunctionMakesTheBaseIndexesOfTheSetsShape(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -175,6 +179,8 @@ func TestTheIndexFunctionMakesTheBaseIndexesOfTheSetsShape(t *testing.T) {
 
 	mainKindProject := definitionOf(t, database, "embeddings_kind_project")
 	mainCosine := definitionOf(t, database, "embeddings_cosine")
+	// The kinds of main's indexes of one kind's vectors, in their migrations' order.
+	ownKinds := []string{"issue", "ask_part", "message_block"}
 	for _, set := range sets {
 		id := strconv.FormatInt(set.ID, 10)
 		var names []string
@@ -182,6 +188,9 @@ func TestTheIndexFunctionMakesTheBaseIndexesOfTheSetsShape(t *testing.T) {
 			names = append(names, index.Name)
 		}
 		want := []string{"embedding_set_rows_" + id + "_kind_project", "embedding_set_rows_" + id + "_cosine"}
+		for _, kind := range ownKinds {
+			want = append(want, "embedding_set_rows_"+id+"_cosine_"+kind)
+		}
 		if !slices.Equal(names, want) {
 			t.Errorf("%s: the index function makes %v, want %v", set, names, want)
 		}
@@ -198,6 +207,17 @@ func TestTheIndexFunctionMakesTheBaseIndexesOfTheSetsShape(t *testing.T) {
 		if cosine.method != mainCosine.method || !slices.Equal(cosine.classes, mainCosine.classes) || cosine.options != mainCosine.options ||
 			!slices.Equal(cosine.keys, []string{wantKey}) || cosine.predicate != "((set_id = "+id+") AND "+mainCosine.predicate+")" {
 			t.Errorf("%s: %s is %+v, want embeddings_cosine's shape %+v over %s under set_id = %s", set, want[1], cosine, mainCosine, wantKey, id)
+		}
+		for i, kind := range ownKinds {
+			mainKind := definitionOf(t, database, "embeddings_cosine_"+kind)
+			// The set's predicate is main's conditions after the set's own, in one AND list, as
+			// Postgres prints `set_id = <id> and kind = '<kind>' and embedding is not null`.
+			conditions := strings.TrimSuffix(strings.TrimPrefix(mainKind.predicate, "("), ")")
+			own := definitionOf(t, database, want[2+i])
+			if own.method != mainKind.method || !slices.Equal(own.classes, mainKind.classes) || own.options != mainKind.options ||
+				!slices.Equal(own.keys, []string{wantKey}) || own.predicate != "((set_id = "+id+") AND "+conditions+")" {
+				t.Errorf("%s: %s is %+v, want embeddings_cosine_%s's shape %+v over %s under set_id = %s", set, want[2+i], own, kind, mainKind, wantKey, id)
+			}
 		}
 		if !isIndexed(t, database, set) {
 			t.Errorf("%s is not indexed once the builder built its indexes", set)
@@ -387,9 +407,40 @@ func TestAnInvalidIndexOfTheSetIsBuiltAgain(t *testing.T) {
 	}
 }
 
+// The builder builds each index of a set with the maintenance memory a marked migration's build
+// runs with (pgmigrate.SetIndexBuildMemory): pgmigrate.IndexBuildMaintenanceWorkMem, or more where
+// the session's own maintenance_work_mem is larger, and no parallel maintenance worker. An event
+// trigger on each CREATE INDEX refuses a build under less memory or with a worker, so the builder
+// fails unless every build of the set's five indexes ran under both. The builder's connection is
+// its own and is closed after the builds, so no other session can read its settings; the build's
+// own backend reads them in the trigger. Postgres lets only a superuser create an event trigger,
+// so this test needs the test database's login to be one, as CI's is (as pgmigrate's
+// TestALockingPinsItsTimeoutOnTheMigration does).
+func TestTheBuilderBuildsWithTheMigrationsMaintenanceMemory(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	set := current(t, database, key("azure:example.services.ai.azure.com/embed-v-5-0", itemblocks.TextTwo, 1024))
+	mustExec(t, database, `create function test_check_build_memory() returns event_trigger language plpgsql as $fn$
+		begin
+			if pg_size_bytes(current_setting('maintenance_work_mem')) < pg_size_bytes('`+pgmigrate.IndexBuildMaintenanceWorkMem+`') then
+				raise exception 'build ran under maintenance_work_mem %', current_setting('maintenance_work_mem');
+			end if;
+			if current_setting('max_parallel_maintenance_workers') <> '0' then
+				raise exception 'build ran with % parallel maintenance workers', current_setting('max_parallel_maintenance_workers');
+			end if;
+		end $fn$`)
+	mustExec(t, database, `create event trigger test_check_build_memory on ddl_command_start when tag in ('CREATE INDEX')
+		execute function test_check_build_memory()`)
+	buildIndexes(t, database)
+	if !isIndexed(t, database, set) {
+		t.Errorf("%s is not indexed once the builder built its indexes under the event trigger", set)
+	}
+}
+
 // A set is indexed only when pg_index holds every index of the function valid and ready: not with
 // none, not with its HNSW index alone, not with its B-tree INVALID, and not with another set's
-// indexes; once the builder has built them all it is, and it is not again once one of them is gone.
+// indexes; once the builder has built them all it is, and it is not again while one of them is
+// gone: the HNSW index of one kind's vectors, of each of the three kinds, or that of every kind's.
 func TestASetIsIndexedOnlyWhenEveryIndexIsValid(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -412,8 +463,15 @@ func TestASetIsIndexedOnlyWhenEveryIndexIsValid(t *testing.T) {
 	indexed("beside another set's valid indexes", false)
 	buildIndexes(t, database)
 	indexed("once the builder built every index", true)
+	for _, kind := range []string{"issue", "ask_part", "message_block"} {
+		own := indexNamed(t, set, "_cosine_"+kind)
+		mustExec(t, database, `drop index `+own.Name)
+		indexed("once its HNSW index of the "+kind+" vectors is gone", false)
+		buildIndexes(t, database)
+		indexed("once the builder built "+own.Name+" again", true)
+	}
 	mustExec(t, database, `drop index `+indexNamed(t, set, "_cosine").Name)
-	indexed("once its HNSW index is gone", false)
+	indexed("once its HNSW index of every kind's vectors is gone", false)
 	if !isIndexed(t, database, other) {
 		t.Errorf("%s is not indexed, though its indexes stand", other)
 	}

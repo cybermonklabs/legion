@@ -225,18 +225,27 @@ func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 
 // TestEveryNewStoreArmReadsItsSetsIndex is TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan
 // for a set of the new store (dispatch://INFRA-5538, RC4, "each set its own size"): over a set at
-// 1,024 dimensions and text version 2, each of the five meaning arms of search's statement, the
-// related-item check's cross-project leg, and each meaning arm of the as-of statement in both of
-// its readings (ranksFirst) reads that set's own HNSW index (vectorsets.IndexStatements), which it
-// orders by the expression the index holds, reads embedding_set_rows by no sequential scan, and
-// reads neither embeddings nor an index of the other set of the new store beside it, at 1,536
-// dimensions, whose rows the corpus holds too. Each meaning arm of the scoped as-of statement
-// (searchAsOfMeaningScopedQuery), in both readings, bound with $2 the corpus's project, whose rows
-// the set holds, walks the set through one of the set's own indexes (vectorsets.IndexNames): the
-// HNSW index, or the B-tree on kind and project that its walk's `x.project_key = $2` can read,
-// whichever the planner takes, which the test logs; it holds that walk to the same three refusals.
-// The plans are read with enable_seqscan and enable_sort off, for the reason the test this
-// follows gives: they prove that the statements' shape lets the planner take the set's index.
+// 1,024 dimensions and text version 2, each of the five meaning arms of search's statement walks
+// the HNSW index of the set that main's arm walks of main's set (searchMeaningArmIndexes): the
+// set's index of every kind's vectors for the document and comment arms, and its index of the
+// arm's own kind's vectors alone for the issue, ask and message arms (vectorsets.IndexStatements).
+// The related-item check's cross-project leg walks the set's index of the ask windows, as
+// TestTheCrossProjectQuestionStatementReadsTheHNSWIndex holds main's to embeddings_cosine_ask_part.
+// Each orders by the expression the index holds, reads embedding_set_rows by no sequential scan,
+// and reads neither embeddings nor an index of the other set of the new store beside it, at 1,536
+// dimensions, whose rows the corpus holds too. The test logs the index each arm walks.
+//
+// Each meaning arm of the as-of statement, in both of its readings (ranksFirst), walks the same
+// index as the arm of search's statement does. That goes beyond main's tests, which hold no as-of
+// arm to an index: a set of the new store must read as main's set does once search moves to it,
+// and the plans show that the planner takes each arm's own index for the as-of walk too. Each
+// meaning arm of the scoped as-of statement (searchAsOfMeaningScopedQuery), in both readings,
+// bound with $2 the corpus's project, whose rows the set holds, walks the set through one of the
+// set's own indexes (vectorsets.IndexNames): an HNSW index, or the B-tree on kind and project that
+// its walk's `x.project_key = $2` can read, whichever the planner takes, which the test logs; it
+// holds that walk to the same three refusals. The plans are read with enable_seqscan and
+// enable_sort off, for the reason the test this follows gives: they prove that the statements'
+// shape lets the planner take the set's index.
 func TestEveryNewStoreArmReadsItsSetsIndex(t *testing.T) {
 	t.Parallel()
 	own := nextSetEmbedder{rest: 0.9}
@@ -260,14 +269,15 @@ func TestEveryNewStoreArmReadsItsSetsIndex(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, "analyze embedding_set_rows"); err != nil {
 		t.Fatalf("analyze embedding_set_rows: %v", err)
 	}
-	cosine := ""
-	for _, index := range vectorsets.IndexStatements(set) {
-		if strings.Contains(index.Statement, "using hnsw") {
-			cosine = index.Name
-		}
-	}
-	if cosine == "" {
-		t.Fatalf("%s has no HNSW index among %+v", set, vectorsets.IndexStatements(set))
+	// cosine is the set's HNSW index of every kind's vectors, and armIndexes the HNSW index of set
+	// each meaning arm of search walks, as searchMeaningArmIndexes is main's: cosine for the
+	// document and comment arms, and the set's index of the arm's own kind's vectors alone for the
+	// issue, ask and message arms. They are named here as vectorsets.IndexStatements names them,
+	// so an index function that made none of the three would fail the three arms, not the setup.
+	cosine := fmt.Sprintf("embedding_set_rows_%d_cosine", set.ID)
+	armIndexes := map[string]string{
+		"issue": cosine + "_issue", "document": cosine, "comment": cosine,
+		"ask": cosine + "_ask_part", "message": cosine + "_message_block",
 	}
 	besides := vectorsets.IndexNames(beside)
 	query := make([]float32, nextSetSize)
@@ -286,12 +296,15 @@ func TestEveryNewStoreArmReadsItsSetsIndex(t *testing.T) {
 			t.Errorf("%s reads embedding_set_rows by a sequential scan, reads embeddings, or reads an index of %s:\n%s", name, beside, planString(t, planJSON))
 		}
 	}
-	// requireOwnIndex fails t unless the subtree of leg reads cosine and reads by no sequential
-	// scan of embedding_set_rows, no embeddings and no index of the set beside it.
-	requireOwnIndex := func(name string, leg *planNode, planJSON []byte) {
+	// requireIndex fails t unless the subtree of leg reads index, and reads by no sequential scan
+	// of embedding_set_rows, no embeddings and no index of the set beside it. It logs the node
+	// that reads index.
+	requireIndex := func(name, index string, leg *planNode, planJSON []byte) {
 		t.Helper()
-		if leg.find(func(node planNode) bool { return node.IndexName == cosine }) == nil {
-			t.Errorf("%s never reads %s, the HNSW index of %s:\n%s", name, cosine, set, planString(t, planJSON))
+		if scan := leg.find(func(node planNode) bool { return node.IndexName == index }); scan == nil {
+			t.Errorf("%s never reads %s, the HNSW index of %s it walks:\n%s", name, index, set, planString(t, planJSON))
+		} else {
+			t.Logf("%s reads %s by a %s of %s", name, set, scan.NodeType, index)
 		}
 		requireNothingBeside(name, leg, planJSON)
 	}
@@ -304,7 +317,7 @@ func TestEveryNewStoreArmReadsItsSetsIndex(t *testing.T) {
 				t.Errorf("%s has no node for %s:\n%s", name, alias, planString(t, planJSON))
 				continue
 			}
-			requireOwnIndex(name+", "+alias, leg, planJSON)
+			requireIndex(name+", "+alias, armIndexes[kind], leg, planJSON)
 		}
 	}
 
@@ -314,12 +327,14 @@ func TestEveryNewStoreArmReadsItsSetsIndex(t *testing.T) {
 	root, planJSON = planTreeOf(t, database, relatedMeaningStatementsOf(set).otherProjects, []any{
 		embed.Literal(query), "XPLAN", nextSetIdentity, nextSetFloor, contracts.SearchKindDepth,
 	}, settings...)
-	requireOwnIndex("the cross-project statement", &root, planJSON)
+	requireIndex("the cross-project statement", armIndexes["ask"], &root, planJSON)
 
 	// The as-of arms' candidate CTEs are pulled up into the arms that read them, so the plan names
 	// no node by their alias: each arm is found by its walk's scan of embedding_set_rows, which
-	// tests the arm's window kind (searchAsOfWindows). The index a walk reads is its scan's own, or
-	// for a bitmap heap scan that of the bitmap index scan beneath it.
+	// tests the arm's window kind (searchAsOfWindows), in its own conditions or, for a scan of an
+	// index of one kind's vectors, which tests no condition the index's predicate implies, in that
+	// predicate, read from the catalog (as meaningArms finds main's arms). The index a walk reads
+	// is its scan's own, or for a bitmap heap scan that of the bitmap index scan beneath it.
 	walkIndex := func(scan *planNode) string {
 		if scan.IndexName != "" {
 			return scan.IndexName
@@ -329,6 +344,7 @@ func TestEveryNewStoreArmReadsItsSetsIndex(t *testing.T) {
 		}
 		return ""
 	}
+	catalog := newPlanIndexCatalog(database)
 	project, _, _ := strings.Cut(corpus.issueKey, "-")
 	var labelled int
 	if err := database.Pool.QueryRow(ctx,
@@ -346,10 +362,10 @@ func TestEveryNewStoreArmReadsItsSetsIndex(t *testing.T) {
 		name      string
 		build     func(vectorsets.Set, store.TextVersions, bool, searchKinds) string
 		arguments []any
-		indexes   []string // the indexes of set each arm's walk may read
+		indexes   func(kind string) []string // the indexes of set the kind's arm's walk may read
 	}{
-		{"the as-of meaning statement", searchAsOfMeaningQuery, arguments, []string{cosine}},
-		{"the scoped as-of meaning statement of " + project, searchAsOfMeaningScopedQuery, scopedArguments, vectorsets.IndexNames(set)},
+		{"the as-of meaning statement", searchAsOfMeaningQuery, arguments, func(kind string) []string { return []string{armIndexes[kind]} }},
+		{"the scoped as-of meaning statement of " + project, searchAsOfMeaningScopedQuery, scopedArguments, func(string) []string { return vectorsets.IndexNames(set) }},
 	} {
 		for _, ranksFirst := range []bool{true, false} {
 			name := fmt.Sprintf("%s (ranksFirst %t)", statement.name, ranksFirst)
@@ -362,16 +378,23 @@ func TestEveryNewStoreArmReadsItsSetsIndex(t *testing.T) {
 			for _, kind := range searchIndexedKinds {
 				test := "kind = '" + searchMeaningArmKinds[kind] + "'"
 				scan := root.find(func(node planNode) bool {
-					return node.Relation == "embedding_set_rows" && strings.Contains(strings.Join(node.conditions(), " "), test)
+					if node.Relation != "embedding_set_rows" {
+						return false
+					}
+					tested := strings.Join(node.conditions(), " ")
+					if index := walkIndex(&node); index != "" {
+						tested += " " + catalog.predicate(t, index)
+					}
+					return strings.Contains(tested, test)
 				})
 				if scan == nil {
 					t.Errorf("%s: the %s arm has no walk of %s:\n%s", name, kind, set, planString(t, planJSON))
 					continue
 				}
-				index := walkIndex(scan)
-				if !slices.Contains(statement.indexes, index) {
+				index, want := walkIndex(scan), statement.indexes(kind)
+				if !slices.Contains(want, index) {
 					t.Errorf("%s: the %s arm's walk reads %s through %q (%s), not through one of %v:\n%s",
-						name, kind, set, index, scan.NodeType, statement.indexes, planString(t, planJSON))
+						name, kind, set, index, scan.NodeType, want, planString(t, planJSON))
 					continue
 				}
 				t.Logf("%s: the %s arm's walk reads %s by a %s of %s", name, kind, set, scan.NodeType, index)

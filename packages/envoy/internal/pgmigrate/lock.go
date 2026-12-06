@@ -80,12 +80,14 @@ const FirstLockTimeout = 2 * time.Second
 // packages/envoy/infra/gcp/dispatch_kube.go), and the kubelet then restarts the pod.
 const IndexBuildLockTimeout = 5 * time.Minute
 
-// IndexBuildMaintenanceWorkMem is the maintenance_work_mem a non-transactional migration's
-// concurrent index build runs with (ExecNonTransactional), set for its session alone and given
-// back after it. A build reads the server's setting otherwise, and production's Cloud SQL instance
-// holds the default, 64 MB (dispatch://INFRA-6601/artifact/infra6601-meaning-plans-out-txt). An HNSW
-// build keeps its graph in that memory: a graph past it goes on to insert each further vector into
-// the index on disk, which pgvector warns "takes significantly more time". Each vector of 1,536
+// IndexBuildMaintenanceWorkMem is the maintenance_work_mem a concurrent index build runs with, set
+// for its session alone (SetIndexBuildMemory): a non-transactional migration's
+// (ExecNonTransactional), which gives the session's value back after it, and a vector set's
+// (internal/dispatch/vectorsets.BuildIndexes). A build reads the server's setting otherwise, and
+// production's Cloud SQL instance holds the default, 64 MB
+// (dispatch://INFRA-6601/artifact/infra6601-meaning-plans-out-txt). An HNSW build keeps its graph
+// in that memory: a graph past it goes on to insert each further vector into the index on disk,
+// which pgvector warns "takes significantly more time". Each vector of 1,536
 // dimensions is about 6.5 kB of graph, so 64 MB holds about 9,800 of them, and the per-kind meaning
 // indexes of dispatch://INFRA-6601 hold 21,947 to 75,079 (production's counts on 2026-12-06). On
 // PostgreSQL 18.6 with pgvector 0.8.7, a build over 75,000 random vectors of 1,536 dimensions with
@@ -99,8 +101,10 @@ const IndexBuildLockTimeout = 5 * time.Minute
 // device", a review's probe on PostgreSQL 18.6 and pgvector 0.8.7), where a serial build keeps its
 // graph in the backend's own memory and asks the host for nothing (cmd/dispatch-seed's
 // hnswBuildSettings says the same). Serial cost nothing measurable: the 75,000-vector build above
-// took 2 min 51 s serial and 2 min 56 s with two workers. A build runs one at a time under the
-// runner's advisory lock, so this is the one maintenance allotment a boot adds to the server.
+// took 2 min 51 s serial and 2 min 56 s with two workers. A migration's build runs one at a time
+// under the runner's advisory lock and a vector set's under the vector set index builder's
+// (vectorsets' indexBuilderLock), so a boot adds at most one such maintenance allotment of each to
+// the server.
 const IndexBuildMaintenanceWorkMem = "1GB"
 
 // indexBuildMemory sets a concurrent build's session to IndexBuildMaintenanceWorkMem ($1) or its
@@ -514,6 +518,19 @@ func (l Locking) PinIndexBuildSession(ctx context.Context, conn *pgx.Conn) error
 	build, args := setConfig(false, []setting{{"lock_timeout", l.indexBuildTimeoutSetting()}})
 	if _, err := conn.Exec(ctx, build, args...); err != nil {
 		return fmt.Errorf("set the index build's lock_timeout: %w", err)
+	}
+	return nil
+}
+
+// SetIndexBuildMemory sets conn's session to IndexBuildMaintenanceWorkMem or its own
+// maintenance_work_mem, whichever is larger, and to no parallel maintenance worker
+// (indexBuildMemory), session-local, for the concurrent index builds that run on it: a marked
+// migration's (ExecNonTransactional, whose deferred restore gives the caller's values back) and
+// Dispatch's builds of a vector set's indexes (internal/dispatch/vectorsets.BuildIndexes, whose
+// connection is its own and closed after them).
+func SetIndexBuildMemory(ctx context.Context, conn *pgx.Conn) error {
+	if _, err := conn.Exec(ctx, indexBuildMemory, IndexBuildMaintenanceWorkMem); err != nil {
+		return fmt.Errorf("set the index build's maintenance_work_mem and workers: %w", err)
 	}
 	return nil
 }

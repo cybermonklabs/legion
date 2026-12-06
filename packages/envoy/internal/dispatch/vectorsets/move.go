@@ -52,7 +52,7 @@ func embeddingsClasses(identity string) string {
 //     holds at the name or the title before, and the move must wait for that owner's write), and
 //     neither set is dropped;
 //   - every index of the next set that its reads need stands valid in pg_index: the base indexes
-//     of IndexStatements, the HNSW index and the B-tree on kind and project (case B of
+//     of IndexStatements, its HNSW indexes and its B-tree on kind and project (case B of
 //     dispatch://INFRA-5538's plan: main makes no per-project index);
 //   - every kind's lacking is 0 in the next set, and the next set holds at least the current set's
 //     items of each kind: a set of the new store counts its own rows alone, so an issue its trigger
