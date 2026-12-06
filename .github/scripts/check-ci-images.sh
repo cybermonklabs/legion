@@ -132,7 +132,9 @@
 # two spellings the repository uses, and a third would be in no list.
 #
 # A REFERENCE in those files is one of:
-#   * a job's `services:` or `container:` image, read from the parsed YAML, never grepped;
+#   * a job's `services:` or `container:` image, read from the parsed YAML, never grepped.
+#     Only a service may use the exact `${{ matrix.<name>.<flag> && '<image>' || '' }}` form:
+#     the nonempty image is a literal, checked just like an unconditional image;
 #   * a buildx `driver-opts` `image=` value;
 #   * each line of `with.images` on a step that calls `./.github/actions/pull-test-images`,
 #     unless the entire input is an expression whose source IMAGE_FROM records;
@@ -1186,6 +1188,11 @@ def scan_source(path: Path, lines: list[str]) -> None:
                 note(path, number, value, "this string")
 
 
+SERVICE_IMAGE_IF = re.compile(
+    r"\$\{\{ matrix\.[A-Za-z_][A-Za-z0-9_-]*\.[A-Za-z_][A-Za-z0-9_-]* && '([^'{}\s]+)' \|\| '' \}\}"
+)
+
+
 def scan_workflow(path: Path, lines: list[str]) -> None:
     """Rules 4–7 over a workflow or a composite action: runner and service images, buildx
     driver-opts image=, pull-test-images inputs, and run: scripts."""
@@ -1216,7 +1223,9 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
             for name, service in services.items():
                 how = f"the {name} service's image"
                 if isinstance(service, dict):
-                    images.append((key_line(service, "image"), service.get("image"), how))
+                    image = service.get("image")
+                    conditional = SERVICE_IMAGE_IF.fullmatch(image) if isinstance(image, str) else None
+                    images.append((key_line(service, "image"), conditional[1] if conditional else image, how))
                 else:
                     images.append((key_line(services, name), service, how))
         for line, image, how in images:

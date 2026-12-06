@@ -414,6 +414,8 @@ type bootConfig struct {
 	// WebDist is DISPATCH_WEB_DIST: the dashboard directory to serve, or empty to find it from
 	// the binary (defaultWebDistDir).
 	WebDist string
+	// RUM holds the dashboard settings and the server-only intake origin, nil when RUM is off.
+	RUM *routes.RUMConfig
 	// APIV1End is DISPATCH_API_V1_END, the instant /api/v1 ends, which the router holds the
 	// /api/v1 paths to (routes.AppContextOptions.APIV1End); zero, unset, is no end.
 	APIV1End time.Time
@@ -2472,7 +2474,78 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		}
 		boot.DevSignIn = true
 	}
+	localRUMFixture := boot.DevSignIn || (boot.IdentityHeader != "" && routes.LoopbackHostPort(boot.ListenAddr))
+	if boot.RUM, err = resolveRUMConfig(env, localRUMFixture); err != nil {
+		return bootConfig{}, err
+	}
 	return boot, nil
+}
+
+// rumIntakeHosts are Datadog's supported production sites and their Browser SDK intake hosts.
+var rumIntakeHosts = map[string]string{
+	"datadoghq.com":     "browser-intake-datadoghq.com",
+	"us3.datadoghq.com": "browser-intake-us3-datadoghq.com",
+	"us5.datadoghq.com": "browser-intake-us5-datadoghq.com",
+	"datadoghq.eu":      "browser-intake-datadoghq.eu",
+	"ddog-gov.com":      "browser-intake-ddog-gov.com",
+	"us2.ddog-gov.com":  "browser-intake-us2-ddog-gov.com",
+	"ap1.datadoghq.com": "browser-intake-ap1-datadoghq.com",
+	"ap2.datadoghq.com": "browser-intake-ap2-datadoghq.com",
+	"uk1.datadoghq.com": "browser-intake-uk1-datadoghq.com",
+}
+
+// resolveRUMConfig refuses unsafe test overrides even when the production settings disable RUM.
+// Neither a refusal nor a warning includes setting values.
+func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, error) {
+	var config routes.RUMConfig
+	const overrideSetting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
+	if override := env.get(overrideSetting); override != "" {
+		if !localFixture {
+			return nil, errors.New(overrideSetting + " requires a loopback listener with trusted-header identity or fenced dev sign-in")
+		}
+		origin, err := url.Parse(strings.TrimSpace(override))
+		if err != nil || origin.Scheme != "http" || !routes.LoopbackName(origin.Hostname()) ||
+			origin.User != nil || origin.RawQuery != "" || origin.ForceQuery || strings.Contains(override, "#") ||
+			(origin.EscapedPath() != "" && origin.EscapedPath() != "/") {
+			return nil, errors.New(overrideSetting + " must be a loopback HTTP origin, with no credentials, path other than /, query or fragment")
+		}
+		config.IntakeOrigin = url.URL{Scheme: origin.Scheme, Host: origin.Host}
+	}
+	const siteSetting = "DISPATCH_RUM_SITE"
+	missing := make([]string, 0, 4)
+	for _, setting := range []struct {
+		name   string
+		target *string
+	}{
+		{"DISPATCH_RUM_APPLICATION_ID", &config.ApplicationID},
+		{"DISPATCH_RUM_CLIENT_TOKEN", &config.ClientToken},
+		{siteSetting, &config.Site},
+		{"DISPATCH_RUM_ENV", &config.Env},
+	} {
+		*setting.target = strings.TrimSpace(env.get(setting.name))
+		if *setting.target == "" {
+			missing = append(missing, setting.name)
+		}
+	}
+	if config == (routes.RUMConfig{}) {
+		return nil, nil
+	}
+	host := rumIntakeHosts[config.Site]
+	if len(missing) != 0 || host == "" {
+		attrs := make([]slog.Attr, 0, 2)
+		if len(missing) != 0 {
+			attrs = append(attrs, slog.String("missing", strings.Join(missing, ", ")))
+		}
+		if config.Site != "" && host == "" {
+			attrs = append(attrs, slog.String("unsupported", siteSetting))
+		}
+		slog.LogAttrs(context.Background(), slog.LevelWarn, "dispatch: browser RUM disabled", attrs...)
+		return nil, nil
+	}
+	if config.IntakeOrigin.Host == "" {
+		config.IntakeOrigin = url.URL{Scheme: "https", Host: host}
+	}
+	return &config, nil
 }
 
 // specRootsSetting is DISPATCH_SPEC_ROOTS as the server and the backfill commands read it: the
@@ -2859,6 +2932,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.OutboxPublishes = !boot.NATSDisabled
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
+	built.RUM = boot.RUM
 	return built
 }
 

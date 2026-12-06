@@ -275,8 +275,16 @@ func (m *Machine) letOutHeldLaunch(ctx context.Context) error {
 	if let, out := m.bindWake(waiting.place); out {
 		m.wake = nil
 		m.wakeLetOut(let.At)
+		// A place whose turn came before the bind waited a turn: it writes the join line it would
+		// have written parked, from the pacer's own record of the join, so the run line names the
+		// due time that join was given (wakeQueued, runWake). One the burst let out at its join
+		// waited nothing and writes its run line alone.
+		if waiting.place.Joined().Waited {
+			m.wakeQueued(waiting, "the project's pause ended and the launch it held joined the pacing, and its turn came before it was bound")
+		}
 		return m.runWake(ctx, waiting, true)
 	}
+	m.wakeQueued(waiting, "the project's pause ended and the launch it held joined the pacing")
 	return m.waitOnMachine(ctx, waiting)
 }
 

@@ -2983,9 +2983,11 @@ const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan
 // searchQueryMeaningScoped and searchQueryMeaningJoined over the vector the fake embedder answers
 // for the word - runs for each project form its caller binds it with (every project and one),
 // with no filter and with each of status, author, updated_since and kinds alone, at offsets 0
-// and 50, this build's text and main's over the same arguments and under the settings the route
-// runs it under (searchScanSettings over searchKeywordScan or searchMeaningScan), the 15-second
-// bound among them (D3). The kinds are no kind named, each of the five kinds alone, and two
+// and 50, this build's text and main's over the same arguments. The live statement uses the
+// route's settings (searchScanSettings over searchKeywordScan or searchMeaningScan), including
+// its 15-second bound (D3). The meaning reference disables index scans and its SQL timeout to
+// find candidates exactly; the test harness still bounds the whole test.
+// The kinds are no kind named, each of the five kinds alone, and two
 // pairs of kinds, one holding the word's kind and one not (searchKindFilters). Each search runs
 // its set's statement (searchKinds.statements) against main's statement for the same set
 // (mainAt4975Statements). Set 0 gives the unkinded texts on both sides. The two answers must be
@@ -3012,8 +3014,8 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		// (searchGenericPlanSetting). The joined shape's custom plan for one project, the plan a
 		// text takes for its first five runs, runs for about 16 seconds on this corpus - main's
 		// text and this build's alike, with no kind named too - past the 15-second bound, and
-		// its generic plan for about a quarter of a second. An answer does not depend on the
-		// plan, and both sides run under the same one.
+		// its generic plan for about a quarter of a second. The live statement keeps that
+		// generic plan; the reference still disables index scans for an exact candidate sort.
 		generic    bool
 		selectText func(*searchStatements) string
 	}{
@@ -3066,7 +3068,16 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								}
 								live := statement.selectText(parameters.kinds.statements())
 								main := statement.selectText(mainAt4975Statements(uint8(parameters.kinds)))
-								want := readStatementAnswer(t, ctx, fixture.database, main, arguments, settings)
+								referenceSettings := settings
+								if statement.meaning {
+									// Exact reference work is not a production latency check.
+									// Keep the live settings bounded; the test harness bounds this read.
+									referenceSettings = append(slices.Clone(settings),
+										"set local statement_timeout = 0",
+										"set local enable_indexscan = off",
+										"set local enable_bitmapscan = off")
+								}
+								want := readStatementAnswer(t, ctx, fixture.database, main, arguments, referenceSettings)
 								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
 								if !slices.Equal(got.rows, want.rows) {
 									t.Fatalf("this build's statement answered\n%s\nwant main's\n%s",

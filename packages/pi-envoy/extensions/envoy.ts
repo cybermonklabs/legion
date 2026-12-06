@@ -2354,7 +2354,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const acceptedUserTurn = (
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
     owner: Relay,
-    address: CommandAddress
+    address: CommandAddress,
+    frame: ConsumerFrame
   ): Promise<AcceptedUserTurnDelivery | undefined> =>
     acceptUserTurn({
       actorId: owner.sessionID,
@@ -2367,6 +2368,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // Asked as the session the accept names as its actor, never as the session open here: the
       // two halves of one accept must not name two sessions.
       dispatch: () => timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => owner.sessionID),
+      frame,
       handle: (key, delivery) => {
         handledDispatchAttempts.add(key);
         pi.appendEntry(HANDLED_ATTEMPT_ENTRY, {
@@ -2538,9 +2540,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
     address: CommandAddress,
     key: string,
-    held: DeliveryClaim
+    held: DeliveryClaim,
+    frame: ConsumerFrame
   ): Promise<AcceptedUserTurnDelivery | undefined> => {
-    const accepted = await acceptedUserTurn(rendered, owner, address);
+    const accepted = await acceptedUserTurn(rendered, owner, address, frame);
     if (accepted === undefined) return undefined;
     const { turn, delivery } = accepted;
     if (turn.messageId !== address.message_id) {
@@ -2678,7 +2681,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
           }
           if (resumedCommand === undefined) {
-            const accepting = acceptForHandoff(owner, rendered, address, key, held);
+            const accepting = acceptForHandoff(owner, rendered, address, key, held, relayed);
             acceptingDispatchAttempts.set(scoped, accepting);
             try {
               accepted = await accepting;

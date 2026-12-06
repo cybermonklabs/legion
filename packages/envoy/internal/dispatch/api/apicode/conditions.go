@@ -147,6 +147,9 @@ var (
 var (
 	// ValuePastBound is a request value longer, or holding more items, than its bound.
 	ValuePastBound = Condition{"value past its bound"}
+	// DeliveryRankBodyInvalid is a delivery rank read missing an array, naming a non-key or a key
+	// twice, or naming a waiting key that is not a key of its line.
+	DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"}
 	// BodyHoldsDecisionBlock is a post's body that holds a decision block.
 	BodyHoldsDecisionBlock = Condition{"decision block in a body"}
 	// CommentInvalid is a comment's body or thread members the write refuses: no body, a reply
@@ -224,7 +227,9 @@ var (
 	// SnoozeInvalid is an ask mark's snoozed_until left out or not in the future.
 	SnoozeInvalid = Condition{"snooze invalid"}
 	// RoleHoldersInvalid is a role-holder set the write refuses: holders left out,
-	// a session that is no session id, a role or a session named twice.
+	// a session that is no session id, a session or a claim named twice, a claim that is no claim
+	// token of the issue, works_step with no claim, or a role named twice where the route folds to
+	// one session per role.
 	RoleHoldersInvalid = Condition{"role holders invalid"}
 )
 
@@ -717,6 +722,8 @@ var (
 	// project's write: PATCH /api/v2/projects/{key}'s default_repository. A row whose whole write
 	// belongs to the deployment is refused the same code in front of its handler, from its class.
 	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
+	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
+	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )
 
 // The conditions of who wrote what a request's path names.
