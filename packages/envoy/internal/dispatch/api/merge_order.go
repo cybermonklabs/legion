@@ -16,10 +16,13 @@ import (
 
 // mergeOrderDependent is an issue holding a merge order as mergeOrderDependentsStatement answers
 // it: the repository it resolves to, nil for none, and whether the walk to it ran out of depth.
+// name is how a refusal names the issue where that is not its key: newIssueName for the issue a
+// create files (refuseUnenforcedMergeOrderOfNew).
 type mergeOrderDependent struct {
 	key     string
 	repo    *string
 	tooDeep bool
+	name    string
 }
 
 // mergeOrderDependentsStatement reads every issue of $1 that holds a merge order (an issue_links
@@ -127,8 +130,12 @@ func (s *server) refuseUnenforcedMergeOrder(ctx context.Context, tx pgx.Tx, depe
 			}
 		}
 		if why != "" {
+			name := dependent.key
+			if dependent.name != "" {
+				name = dependent.name
+			}
 			return errorf(apicode.MergeOrderUnavailable,
-				"%s cannot hold a merge order (merge_after): %s. %s", dependent.key, why, mergeOrderUnavailableRule)
+				"%s cannot hold a merge order (merge_after): %s. %s", name, why, mergeOrderUnavailableRule)
 		}
 	}
 	return nil
@@ -148,6 +155,20 @@ func (s *server) refuseUnenforcedMergeOrderOf(ctx context.Context, tx pgx.Tx, ke
 	dependents, err := readMergeOrderDependents(ctx, tx, keys)
 	if err != nil {
 		return err
+	}
+	return s.refuseUnenforcedMergeOrder(ctx, tx, dependents)
+}
+
+// refuseUnenforcedMergeOrderOfNew is refuseUnenforcedMergeOrderOf for the issue a create files
+// under key. Its refusal names that issue as the new issue (newIssueName), never by key: a
+// refused create makes no issue, and the project's next issue takes key.
+func (s *server) refuseUnenforcedMergeOrderOfNew(ctx context.Context, tx pgx.Tx, key string) error {
+	dependents, err := readMergeOrderDependents(ctx, tx, []string{key})
+	if err != nil {
+		return err
+	}
+	for index := range dependents {
+		dependents[index].name = newIssueName
 	}
 	return s.refuseUnenforcedMergeOrder(ctx, tx, dependents)
 }

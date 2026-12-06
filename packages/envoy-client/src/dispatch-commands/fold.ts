@@ -41,7 +41,9 @@ function sameList(left: readonly string[], right: readonly string[]): boolean {
 /**
  * `dispatch fold`: fold the issue the call names into the carrier (`into`) and close it
  * (dispatch://INFRA-6597/artifact/plan-md, "Lifecycle cycles and folds"). The carrier is resolved
- * to its key as the issue is, so an `owner/repo#n` reference names the same issue as its key:
+ * to its key as the issue is, so an `owner/repo#n` reference names the same issue as its key. A
+ * folded issue that is already closed is refused before any write: its close released each issue
+ * that waited on it, so there is nothing to carry. An open folded issue is folded in three steps:
  *
  * 1. The carrier takes each issue the folded issue merges after (its `merge_after`), but the two
  *    issues themselves. The folded issue's own `blocked_by` is not carried: each start
@@ -141,6 +143,13 @@ export async function foldCommand(context: CommandContext): Promise<DispatchTool
   };
 
   const foldedRead = await read(folded);
+  if ((foldedRead.closed_at ?? null) !== null) {
+    throw new DispatchServiceError(
+      "FOLD_INPUT",
+      400,
+      `${folded} is already closed, so it cannot be folded: its close released the issues that waited on it, and there is nothing to carry`
+    );
+  }
   const orders = linksOf(foldedRead).merge_after.filter((key) => key !== folded && key !== carrier);
   // The carrier's own write: the orders it takes, and the folded issue out of both its lists. With
   // no order to take, it only drops the folded issue.

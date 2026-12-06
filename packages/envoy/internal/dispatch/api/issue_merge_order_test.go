@@ -532,6 +532,44 @@ func TestMergeOrderRequiresEnforcedWindow(t *testing.T) {
 	})
 }
 
+// A create refused for its merge order makes no issue, so its refusal names no issue key: the key
+// the create would have taken goes to the project's next issue, and a caller that follows the
+// refusal's rule there ("Record the wait as blocked_by instead") on the key it names writes the
+// wait onto that other issue.
+func TestMergeOrderCreateRefusalNamesNoIssueItDidNotMake(t *testing.T) {
+	t.Parallel()
+	rig := newMergeOrderRigOn(t, nil)
+	predecessor := rig.create(t, "CORE", "Predecessor", nil)
+	refused := rig.send(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "CORE", "title": "Created ordered", "merge_after": []string{predecessor.Key}, "force": true,
+	})
+	refusedWithCode(t, "a create naming a merge order", refused, http.StatusConflict, "MERGE_ORDER_UNAVAILABLE")
+	next := rig.create(t, "CORE", "The project's next issue", nil)
+	if strings.Contains(refused.Body.String(), next.Key+" ") {
+		t.Fatalf("the refusal %s names %s, which the refused create did not make: the project's next issue holds that key", refused.Body.String(), next.Key)
+	}
+}
+
+// A create refused for a wait cycle makes no issue either, so that refusal names no key the create
+// would have taken. A new issue C under P that merges after S, where S cannot start until P is
+// done, would wait on itself: P's merge waits for C's completion, C's merge for S's merge, and S's
+// start for P's completion.
+func TestMergeOrderCreateCycleRefusalNamesNoIssueItDidNotMake(t *testing.T) {
+	t.Parallel()
+	rig := newMergeOrderRig(t)
+	rig.observe(t, enforcedCoverage(mergeOrderRepo))
+	parent := rig.create(t, "CORE", "Parent", nil)
+	waiting := rig.create(t, "CORE", "Waits for the parent to finish", map[string]any{"blocked_by": []string{parent.Key}})
+	refused := rig.send(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "CORE", "title": "Child ordered after it", "parent": parent.Key, "merge_after": []string{waiting.Key}, "force": true,
+	})
+	refusedWithCode(t, "a create whose merge order closes a wait cycle", refused, http.StatusConflict, "DEPENDENCY_CYCLE")
+	next := rig.create(t, "CORE", "The project's next issue", nil)
+	if strings.Contains(refused.Body.String(), next.Key+" ") {
+		t.Fatalf("the refusal %s names %s, which the refused create did not make: the project's next issue holds that key", refused.Body.String(), next.Key)
+	}
+}
+
 // A PATCH carrying a stale expected_sequence is refused whole: a conversion of one list into the
 // other through it changes neither.
 func TestMergeOrderConversionIsFencedBySequence(t *testing.T) {
