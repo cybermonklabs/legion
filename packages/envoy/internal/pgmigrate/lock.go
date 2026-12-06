@@ -715,7 +715,7 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 		if !triesAgain(spent, pause, budget) {
 			return giveUp("the next pause would take the run's timed-out attempts and pauses past its retry budget")
 		}
-		slog.Warn("pgmigrate: "+what+" gave up waiting for a lock; the runner tries it again, since the run's timed-out attempts and pauses, the next pause included, stay within its retry budget", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "pause", pause, "reason", err.Error())
+		slog.Warn("pgmigrate: "+what+" gave up waiting for a lock; after its pause the runner tries it again, unless the pause takes the run's timed-out attempts and pauses past its retry budget", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "pause", pause, "reason", err.Error())
 		paused := c.Now()
 		if c.Sleep(ctx, pause) != nil {
 			return fmt.Errorf("after %s: %w", attemptsMade(n), err)
