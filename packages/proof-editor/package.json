@@ -3,11 +3,20 @@
   "version": "0.3.13",
   "type": "module",
   "private": true,
+  "sideEffects": [
+    "./src/lib.css",
+    "./src/lib-remark-directive-plugin.ts"
+  ],
   "exports": {
     ".": {
       "types": "./src/lib.ts",
       "bun": "./src/lib.ts",
       "default": "./src/lib.ts"
+    },
+    "./display": {
+      "types": "./src/display.ts",
+      "bun": "./src/display.ts",
+      "default": "./src/display.ts"
     },
     "./headless": {
       "types": "./src/lib-headless.ts",
@@ -39,38 +48,61 @@
       "bun": "./src/raw-html.ts",
       "default": "./src/raw-html.ts"
     },
+    "./roots": {
+      "types": "./src/roots.ts",
+      "bun": "./src/roots.ts",
+      "default": "./src/roots.ts"
+    },
+    "./sync-wire": {
+      "types": "./src/sync-wire.d.ts",
+      "bun": "./src/sync-wire.mjs",
+      "default": "./src/sync-wire.mjs"
+    },
+    "./testing": {
+      "types": "./src/testing.ts",
+      "bun": "./src/testing.ts",
+      "default": "./src/testing.ts"
+    },
+    "./transport": {
+      "types": "./src/transport.ts",
+      "bun": "./src/transport.ts",
+      "default": "./src/transport.ts"
+    },
     "./block-nesting": "./src/block-nesting.ts",
     "./style.css": "./src/lib.css"
   },
   "main": "src/lib.ts",
   "types": "src/lib.ts",
   "//": [
-    "test: --timeout 47000 is at least twice every row or hook without a guard of its own. Each reading below is marked loaded (read under busy loops, named with where) or unloaded (no busy loops). Unloaded, in one run of this command at a6913ffd with this change, in a gVisor pod of 2 CPUs that other agents share (2026-11-27): the slowest such row, mermaid-svg.test.ts's 'sanitizeMermaidSvg > keeps every element beautiful-mermaid draws for each diagram type', read 544.05 ms; the rows that took a guard of their own before and now take this one (heavy-bodies.test.ts's and nested-directive.test.ts's rows that read no cost, paste-matrix.test.ts's empty-row and no-cell cases) read at most 72.13 ms. Loaded, this change at e3b47541 ran this command three times under 8 busy loops (builds Job pe-head2-233907), and each run passed all 584 rows, every one under this command's guard, or its own where it keeps one. Loaded, the slowest hook, build-upstream-tarball.test.ts's beforeAll, read 94.03 ms under 8 busy loops on 2 CPUs in #4437's three runs of this command (builds Job g4b-pe-ed, 2026-11-21, each hook timed by a preload). 47000 is #4437's guard: twice its slowest reading of upstream-pin.test.ts's 'upstream/ is what the pinned sources emit', 23,288.77 ms loaded, under the same 8 busy loops at e976062e (two runs in builds Job d2-pe8); 6,378.10 ms unloaded, in the a6913ffd run above. That row keeps a guard of its own, 120_000, because it runs a bun process that builds two TypeScript programs with no time limit of its own. The 20 rows of heavy-bodies.test.ts and nested-directive.test.ts that read a cost keep measuredRowCeilingMs (300_000, tests/cpu-time.ts), whose slowest read 64.4 s loaded, under 12 busy loops (one run of the two files, 2026-11-09, tests/cpu-time.ts); 8,001.23 ms unloaded, in the a6913ffd run above."
+    "sideEffects: the files whose import changes something beyond their exports, so a bundler keeps them for the import alone: the stylesheet, and lib-remark-directive-plugin.ts, which bounds micromark's list and blockQuote constructs when it loads (boundBlockNesting). Every other module only defines what it exports, so a bundle that takes one name from an entry (the web app's quoteAnchor from ./display) leaves out the modules that name does not reach. A new module that acts when it loads joins this list.",
+    "test: --timeout 47000 is at least twice every row or hook without a guard of its own. Each reading below is marked loaded (read under busy loops, named with where) or unloaded (no busy loops). Unloaded, in one run of this command at a6913ffd with this change, in a gVisor pod of 2 CPUs that other agents share (2026-11-27): the slowest such row, mermaid-svg.test.ts's 'sanitizeMermaidSvg > keeps every element beautiful-mermaid draws for each diagram type', read 544.05 ms; the rows that took a guard of their own before and now take this one (heavy-bodies.test.ts's and nested-directive.test.ts's rows that read no cost, paste-matrix.test.ts's empty-row and no-cell cases) read at most 72.13 ms. Four later rows take this guard too, with no guard of their own. Unloaded, three runs of each in a gVisor pod of 2 CPUs on 9cbe17bf (2026-12-04): biome-coverage.test.ts's 'biome check packages/proof-editor/src exits 0 and checks every tracked file' read at most 14,715 ms, check-copies.test.ts's 'copies/manifest.json records the 23 copied files ...' 5,103 ms, live-headless-parity.test.ts's 'live editor setMarkdown matches every pmdoc fixture table reading' 1,729 ms, and check-copies.test.ts's 'docs/copied-files.md names where the sources and records are ...' 1,530 ms. In CI's dispatch-ui job 145078487945 at 88692a85, the same four read 2,895.07 ms, 511.62 ms, 711.47 ms and 327.97 ms. Loaded, this change at e3b47541 ran this command three times under 8 busy loops (builds Job pe-head2-233907), and each run passed all 584 rows, every one under this command's guard, or its own where it keeps one. Loaded, the slowest hook, build-upstream-tarball.test.ts's beforeAll, read 94.03 ms, a reading from before the hook emitted declarations, under 8 busy loops on 2 CPUs in #4437's three runs of this command (builds Job g4b-pe-ed, 2026-11-21, each hook timed by a preload); that hook packs its fixture with declarations, two TypeScript programs a pack, and its two packs read 1,270.64 to 1,351.48 ms unloaded (three runs of the hook's work alone, at 6fe28d84 with the tarball's packed declarations, in a gVisor pod of 2 CPUs that other agents share, 2026-12-04). 47000 is #4437's guard: twice its slowest reading of upstream-pin.test.ts's 'upstream/ is what the pinned sources emit', 23,288.77 ms loaded, under the same 8 busy loops at e976062e (two runs in builds Job d2-pe8); 6,378.10 ms unloaded, in the a6913ffd run above. Its successor, upstream-pin.test.ts's 'the committed tarball's packed declarations match what the pinned sources emit', keeps that row's guard of its own, 120_000, because it runs a bun process that builds the same two TypeScript programs with no time limit of its own; it read 3,925.93 ms unloaded in one run of the two tarball test files at 6fe28d84 with the tarball's packed declarations, in the same pod (2026-12-04). The 24 rows that read a cost keep measuredRowCeilingMs (300_000, tests/cpu-time.ts): 16 in heavy-bodies.test.ts, 4 in nested-directive.test.ts, 3 in parser-patches-cost.test.ts and 1 in parse-order.test.ts. The slowest of the 20 rows of the first two files read 64.4 s loaded, under 12 busy loops (one run of the two files, 2026-11-09, tests/cpu-time.ts); 8,001.23 ms unloaded, in the a6913ffd run above. The four rows of the other two files have no loaded reading. Unloaded, three runs of each in a gVisor pod of 2 CPUs on 600c477e (2026-12-04): parser-patches-cost.test.ts's 'mdast-util-from-markdown: long flat list scales linearly across 3 sizes' read at most 6,290 ms, its 'micromark-extension-gfm-footnote: many brackets with a footnote definition scale linearly across 3 sizes' 5,987 ms and its 'micromark-extension-gfm-footnote: many brackets with no footnote definition scale linearly across 3 sizes' 5,115 ms, and parse-order.test.ts's 'mode-parameterized plugins preserve every live and headless mode contract' 5,400 ms. The ceiling is more than 47 times the slowest of the four."
   ],
   "scripts": {
-    "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit -p tsconfig.check.json",
-    "upstream-declarations": "bun scripts/upstream-declarations.ts",
+    "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
     "build-upstream-tarball": "bun scripts/build-upstream-tarball.ts",
     "parity-fuzz": "bun scripts/parity-fuzz.ts",
+    "check:copies": "bun scripts/check-copies.ts",
     "test": "bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline src/tests tests",
     "lint": "bunx biome check ."
   },
   "dependencies": {
+    "@hocuspocus/provider": "^2.15.2",
     "@legion/contracts": "workspace:*",
-    "@milkdown/core": "^7.5.0",
-    "@milkdown/ctx": "^7.22.1",
-    "@milkdown/kit": "^7.5.0",
-    "@milkdown/plugin-clipboard": "^7.5.0",
-    "@milkdown/plugin-collab": "^7.18.0",
-    "@milkdown/plugin-cursor": "^7.5.0",
-    "@milkdown/plugin-history": "^7.5.0",
-    "@milkdown/plugin-listener": "^7.5.0",
-    "@milkdown/preset-commonmark": "^7.5.0",
-    "@milkdown/preset-gfm": "^7.5.0",
-    "@milkdown/prose": "^7.5.0",
-    "@milkdown/theme-nord": "^7.5.0",
-    "@milkdown/transformer": "^7.5.0",
+    "@milkdown/core": "catalog:",
+    "@milkdown/ctx": "catalog:",
+    "@milkdown/kit": "catalog:",
+    "@milkdown/plugin-clipboard": "catalog:",
+    "@milkdown/plugin-collab": "catalog:",
+    "@milkdown/plugin-cursor": "catalog:",
+    "@milkdown/plugin-history": "catalog:",
+    "@milkdown/plugin-listener": "catalog:",
+    "@milkdown/preset-commonmark": "catalog:",
+    "@milkdown/preset-gfm": "catalog:",
+    "@milkdown/prose": "catalog:",
+    "@milkdown/theme-nord": "catalog:",
+    "@milkdown/transformer": "catalog:",
     "devlop": "^1.1.0",
+    "lib0": "^0.2.119",
     "mdast-util-directive": "^3.1.0",
     "micromark-core-commonmark": "^2.0.3",
     "micromark-factory-space": "^2.0.1",
@@ -79,22 +111,24 @@
     "micromark-util-html-tag-name": "^2.0.1",
     "micromark-util-symbol": "^2.0.1",
     "micromark-util-types": "^2.0.2",
+    "parse5": "^7.3.0",
     "proof-sdk-upstream": "file:./proof-sdk-dc6a852b2ab45463dc9d3d17762235450c8ff0d6.tgz",
-    "prosemirror-model": "^1.25.11",
+    "prosemirror-model": "catalog:",
     "remark-frontmatter": "^5.0.0",
     "remark-gfm": "^4.0.1",
     "remark-inline-links": "^7.0.0",
     "remark-parse": "^11.0.0",
     "remark-stringify": "^11.0.0",
     "unified": "^11.0.0",
-    "y-prosemirror": "1.3.7",
-    "y-protocols": "^1.0.5",
-    "yjs": "^13.6.20"
+    "y-prosemirror": "catalog:",
+    "y-protocols": "catalog:",
+    "yjs": "catalog:"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
     "@legion/test-fixtures": "workspace:*",
     "@types/bun": "latest",
+    "fake-indexeddb": "^6.2.5",
     "happy-dom": "^20.14.0",
     "typescript": "^5.3.0"
   }
