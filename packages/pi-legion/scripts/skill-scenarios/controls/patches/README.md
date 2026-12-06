@@ -36,6 +36,7 @@ In `forward-forward-only.patch` and `forward-main-texts.patch`, the added side o
 Each removed side still restores `main`'s control wording.
 The forward merge of `c8826048` moves the rule of `ctl-word-tests` out of `docs/testing.md` into `docs/testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md`, and `docs/testing.md` keeps the rule's heading with a link to that file.
 `forward-word-tests.patch` therefore adds that file and that index entry in place of its original `docs/testing.md` hunk, so its `unpatch` deletes both and gives `main`'s index.
+The forward merge of `760ef63c` regenerates `forward-forward-only.patch`, `forward-main-texts.patch` and `forward-owner.patch` against the merged text, with the same control text taken out.
 Each `drop` takes out bytes from `controls/drops/` that occur once in the named file.
 Inline drops include the adjacent space; line drops include the newline. Drops from code
 also take out string concatenation or format arguments where the deleted text used them.
