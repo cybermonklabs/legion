@@ -219,16 +219,16 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // holds (20261129041016), the controller publication (20261201022639, beside 20261201022640, which
 // adds controllers.publication_revision), the done-by-checks (20261201223437) and merged-new-work
 // (20261201223438) migrations and then the task copies (20261202072600), whose list, written after
-// every other, is the last word of the check. The branch refusals (20261202160500) and stacked
-// merge (20261203030000) migrations write no kind list, and the outbox kinds (20261203030347) put
-// the task copies' list in the table outbox_kinds and replace the check with a foreign key to it.
-// The database the test builds records none of them, and the upgrade applies all of them whatever
-// the newest version that baseline recorded is: Store.apply asks each migration whether its own
-// version is recorded. A version above migrations.OutboxKinds (such as
-// 20261203085337_phase_step_key and 20261204000400_tree_run) is skipped with no line of its own: a
-// migration that adds a kind after 20261203030347 inserts its row into outbox_kinds, which the
-// baseline database lacks, so the test leaves out each such version too, and the upgrade applies
-// it.
+// every other, is the last word of the check. The slot binding (20261201135504), the branch
+// refusals (20261202160500) and stacked merge (20261203030000) migrations write no kind list, and
+// the outbox kinds (20261203030347) put the task copies' list in the table outbox_kinds and replace
+// the check with a foreign key to it. The database the test builds records none of them, and the
+// upgrade applies all of them whatever the newest version that baseline recorded is: Store.apply
+// asks each migration whether its own version is recorded. A version above migrations.OutboxKinds
+// (such as 20261203085337_phase_step_key and 20261204000400_tree_run) is skipped with no line of
+// its own: a migration that adds a kind after 20261203030347 inserts its row into outbox_kinds,
+// which the baseline database lacks, so the test leaves out each such version too, and the upgrade
+// applies it.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	// The baseline predates the stacked merge record, which writes no kind list.
 	mergedIntoIssueBaseVersion: true,
@@ -240,8 +240,10 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
 	dropMergeHoldsVersion: true,
-	// The branch refusals (20261202160500) write no kind list; the upgrade applies them too.
+	// The branch refusals (20261202160500) and slot binding (20261201135504) write no kind list;
+	// the upgrade applies them too.
 	branchRefusalsVersion: true,
+	slotBindingVersion:    true,
 	20261201022639:        true,
 	20261201022640:        true,
 	doneByChecksVersion:   true,

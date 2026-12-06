@@ -1519,7 +1519,7 @@ func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 // packets dropped, nothing refused and nothing reset, which is what a security-group change, an
 // availability-zone partition, or an endpoint that accepts and then stalls looks like to the
 // client. A stopped container cannot produce it - its port refuses instantly - so the probe's
-// own wait only shows here. Without store.healthProbeTimeout that wait is two minutes on a
+// own wait only shows here. Without store.HealthProbeTimeout that wait is two minutes on a
 // cold dial, which pgxpool floors it at, and unbounded once the connection is up, because an
 // http.Server request context carries no deadline: either way the probe does not answer, and
 // three polls that never answer replace the task and cancel every in-flight request of every
@@ -1528,8 +1528,9 @@ func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 //
 // The health pool opens on the first probe, so black-holing the link before that probe leaves
 // nothing to race: the connection this test hangs on is dialled after the outage begins. That
-// makes this the cold case; the warm one, which production actually runs, is the unbounded
-// one and is measured against the real binary rather than here.
+// makes this the cold case; the warm one, which production actually runs, is the unbounded one,
+// and TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound measures it: a
+// probe over a health connection already open, to a database that then stops answering.
 func TestHealthzAnswersWhilePostgresStopsAnswering(t *testing.T) {
 	// Not parallel: it holds a step to a wall-clock bound load could break (the client's 5 s timeout
 	// around a 2 s unanswered probe).
@@ -2097,9 +2098,9 @@ func TestCensusSubcommandExitsOneWhenAPendingMigrationsCensusCountsRows(t *testi
 		alter table asks drop constraint asks_approval_kind_check;
 		delete from schema_migrations where version >= 53;
 		-- The template already applied 0068, which dropped users, 0111, which dropped
-		-- delivery_settings.production_job_name, and 20261206013330, which dropped repo_projects;
+		-- delivery_settings.production_job_name, and 20261206072000, which dropped repo_projects;
 		-- a database at 52 still has all three, and 20261119000230's census reads repo_projects
-		-- as the releases before 20261206013330 left it.
+		-- as the releases before 20261206072000 left it.
 		create table users (login text primary key);
 		alter table delivery_settings add column production_job_name text;
 		create table repo_projects (

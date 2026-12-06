@@ -1,15 +1,15 @@
--- 20261206013332_drop_events_repo_project.up.sql
+-- 20261206072002_drop_events_repo_project.up.sql
 -- events_repo_project (20261120140005), `events (created_at)` over settings.repo_project.updated,
 -- was built for the one read that found the repository mappings at a cut, the as-of shadow of the
 -- mapping (asof's repoProjectsShadow). legion-envoy-v35.80.0 (merge commit 886c7663) removed that
 -- shadow, and no read of that release or of a later one names the index's predicate, so it serves
 -- nothing and is write cost on each such event. That release kept it only because it added no
--- migration. This migration drops it with repo_projects (20261206013330). A build before 886c7663
+-- migration. This migration drops it with repo_projects (20261206072000). A build before 886c7663
 -- reads at a cut through it, and loses only a plan choice here: its as-of read already fails on the
--- table that 20261206013330 drops.
+-- table that 20261206072000 drops.
 --
 -- The drop is a migration of its own, in its own transaction, so that it holds no lock on events
--- while 20261206013330 waits for projects, and none on projects while it waits for events: a
+-- while 20261206072000 waits for projects, and none on projects while it waits for events: a
 -- writer locks an event's owner, a projects row among them, before it appends to events
 -- (events.Broker's lockEventOwner), and an event's insert checks its foreign key to projects after
 -- it holds events, so a transaction that took both tables could close a cycle with one of the two
