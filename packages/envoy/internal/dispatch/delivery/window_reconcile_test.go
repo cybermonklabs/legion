@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -102,6 +103,9 @@ type windowTestGitHub struct {
 	// reviewsRefused answers every further page of a pull request's reviews with GitHub's refusal.
 	reviewsRefused bool
 	reviewPages    int
+	// holdReviews, when set, is called as a further page of a pull request's reviews arrives, outside
+	// the fake's lock, and the page then answers nothing until its request ends.
+	holdReviews func()
 }
 
 // restReadCount sums the requests recorded by the fake. The caller holds mu.
@@ -158,13 +162,18 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			t.Errorf("the window reconcile read reviews %d times and asked for the writers' alone %d times: %s", reads, writers, body.Query)
 		}
 		state.mu.Lock()
-		beforeQueue, beforeDirect := state.beforeQueue, state.beforeDirect
+		beforeQueue, beforeDirect, holdReviews := state.beforeQueue, state.beforeDirect, state.holdReviews
 		state.mu.Unlock()
 		if beforeQueue != nil && strings.Contains(body.Query, "mergeQueue") {
 			beforeQueue()
 		}
 		if beforeDirect != nil && strings.Contains(body.Query, "pullRequest(number:$n0)") {
 			beforeDirect()
+		}
+		if holdReviews != nil && strings.Contains(body.Query, "pullRequest(number:$number)") {
+			holdReviews()
+			<-req.Context().Done()
+			return
 		}
 		state.mu.Lock()
 		defer state.mu.Unlock()
@@ -940,6 +949,67 @@ func TestARefusedReviewPageRecordsANewSubjectWithItsReviewsUnread(t *testing.T) 
 	if i < 0 || read.PullRequests[i].Head.HeadSHA != "head-7" || read.PullRequests[i].Facts == nil || !slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews) {
 		t.Fatalf("#7 after a refused review page = %+v, facts %q; want it at head-7 with its reviews unread", read.PullRequests, factsRow(t, r, 7))
 	}
+}
+
+// A read of a listed pull request's reviews that stops before their end keeps every subject the
+// list named. A further page of #7's reviews that the pass's deadline cuts short, a deadline the
+// test passes while GitHub holds the page, still records #7 with its reviews unread, since that
+// write has a bound of its own. A further page of #7's reviews that GitHub refuses records #7 with
+// its reviews unread, and the list goes on to #8 after it, approved at its head with its reviews
+// complete, whose approval is written; the pass still fails. Negative controls: a write of #7 on
+// the read's own context leaves #7 absent after the deadline, and a list that returns at #7's
+// failure leaves #8 unread and absent.
+func TestAnIncompleteReviewReadKeepsEveryListedSubject(t *testing.T) {
+	t.Parallel()
+	t.Run("deadline", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		pull := windowTestPull(7, "main")
+		pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-0"}
+		passClock := clocktest.New(time.Now())
+		ctx, cancel := passClock.WithTimeout(t.Context(), windowPassTimeout)
+		defer cancel()
+		fake.mu.Lock()
+		fake.pulls = []map[string]any{pull}
+		fake.holdReviews = func() { passClock.Advance(windowPassTimeout) }
+		fake.mu.Unlock()
+		if err := r.Pass(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the pass whose deadline passed during a page of #7's reviews answered %v, want its deadline", err)
+		}
+		read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
+		if i < 0 || read.PullRequests[i].Facts == nil || !slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews) {
+			t.Fatalf("#7 after a page of its reviews met the pass's deadline = %+v, facts %q; want it with its reviews unread", read.PullRequests, factsRow(t, r, 7))
+		}
+	})
+	t.Run("a later subject", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
+		pull := windowTestPull(7, "main")
+		pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-0"}
+		fake.mu.Lock()
+		fake.pulls, fake.reviewsRefused = []map[string]any{pull, windowTestPull(8, "main")}, true
+		fake.mu.Unlock()
+		if err := r.Pass(t.Context()); err == nil {
+			t.Fatal("the pass whose page of #7's reviews GitHub refused answered no error")
+		}
+		read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+		if err != nil {
+			t.Fatal(err)
+		}
+		seven := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
+		if seven < 0 || read.PullRequests[seven].Facts == nil || !slices.Contains(read.PullRequests[seven].Facts.Unread, mergewindow.UnreadReviews) {
+			t.Fatalf("#7 after GitHub refused a page of its reviews = %+v, facts %q; want it with its reviews unread", read.PullRequests, factsRow(t, r, 7))
+		}
+		eight := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 8 })
+		if eight < 0 || read.PullRequests[eight].Facts == nil || slices.Contains(read.PullRequests[eight].Facts.Unread, mergewindow.UnreadReviews) {
+			t.Fatalf("#8, listed after #7, after a page of #7's reviews failed = %+v, facts %q; want its approval written and its reviews read", read.PullRequests, factsRow(t, r, 8))
+		}
+	})
 }
 
 // windowCapture is one of testdata/window_*.json, an answer of GitHub's that TestWindowReconcileLive

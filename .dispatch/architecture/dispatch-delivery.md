@@ -59,7 +59,9 @@ The same loop attempts a complete read every five minutes to recover missed even
 Each complete read lists GitHub's open pull requests, 100 a page, with their writers-only reviews instead of using the approval search index.
 From that list, it reads and records each pull request with an approval at any commit or reviews beyond the first page.
 `readPull` reads further review pages, subject to the existing ten-page bound.
-A pull request past that bound, or whose further review page answers null, fails or does not advance, is still recorded from the list read, with its head and facts, and its reviews marked unread; its review rows stay as they were, and after a rate limit its head row waits for the next pass.
+A pull request past that bound, or whose further review page answers null, fails or does not advance, is still recorded from the list read, with its head and facts, and its reviews marked unread; its review rows stay as they were.
+That write has a bound of its own, so a page that the pass's deadline or a cancellation cut short still records the pull request; after either, or after a rate limit, its head row waits for the next pass, since only a GitHub read of the pull request writes a missing head row.
+A listed pull request whose read fails does not stop the list: the pass reads and records the pull requests after it, then fails, unless a rate limit, the deadline or a cancellation stops the list at once.
 It reads retained approvals, queued pull requests and unread reviews directly when the list did not record them.
 The pass logs the number of list pages as `open_pages`.
 A sibling's refresh does not satisfy a due complete read under the shared `merge-window-reconcile` lease.

@@ -823,9 +823,24 @@ func (d *windowDirectRepository) UnmarshalJSON(raw []byte) error {
 // the most GitHub answers on one page of its list. It records each with an approval at any commit
 // or reviews beyond the first page, so readPull can finish their reviews within windowReviewPages.
 // It answers the numbers it recorded. No query asks for statusCheckRollup.
-func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *windowPassCost) (map[int]bool, error) {
+//
+// A pull request whose read fails does not stop the list: readPull has recorded what it could of
+// it, its reviews unread where a page of them failed, and readOpen reads and records every pull
+// request listed after it, so one that fails on every pass hides none of them from the window.
+// Once the list is read, readOpen answers each such failure, joined, and the pass fails. A rate
+// limit or the end of the read's context stops the list at the pull request whose read met it,
+// since every read after it would meet it too, and a page of the list that fails stops it there;
+// either answers the failures before it first, then its own.
+func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *windowPassCost) (seen map[int]bool, err error) {
 	const query = `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + windowPullSelection + `}}}rateLimit{cost}}`
-	seen := map[int]bool{}
+	seen = map[int]bool{}
+	// failed holds the error of each pull request whose read failed and that the list went on past.
+	var failed []error
+	defer func() {
+		if len(failed) > 0 {
+			err = errors.Join(append(failed, err)...)
+		}
+	}()
 	var cursor *string
 	for {
 		var data windowOpenRead
@@ -850,10 +865,15 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 			if !pull.approved() && !pull.Reviews.PageInfo.HasNextPage {
 				continue
 			}
-			if _, err := r.readPull(ctx, answered, pull, started, cost); err != nil {
-				return nil, err
+			_, err := r.readPull(ctx, answered, pull, started, cost)
+			if err == nil {
+				seen[pull.Number] = true
+				continue
 			}
-			seen[pull.Number] = true
+			if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
+				return seen, err
+			}
+			failed = append(failed, err)
 		}
 		if !pulls.PageInfo.HasNextPage {
 			return seen, nil
@@ -969,17 +989,22 @@ func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo
 // page answers no pull request, fails, or has a cursor that does not advance, is recorded with its
 // reviews unread: its head row and facts are written from this read, and its review rows are left
 // as they were (ReviewsUnread), so a pull request no event has reached is still a subject of the
-// window, judged unknown. Nothing is written over an event that reached the row since started,
+// window, judged unknown. That write of its facts has a context of its own, bound to a second as
+// markReviewsUnread's is, so a page that the read's cancellation or deadline cut short still
+// records the pull request. Nothing is written over an event that reached the row since started,
 // except that a page that fails or does not advance also marks the reviews unread over it
 // (markReviewsUnread). That failure is the first error readPull returns, after these writes, and
-// no checks are read after it; a rate limit ends the pass, so after one the head row also waits
-// for the next pass. It answers whether it wrote the pull request from this read, also when a
-// later step fails. A pull request that is no longer open loses its reviews, so it leaves the
-// retained set, and an open head row it still has is repaired (headRow). An open one gets a head
-// row where none is open, and has one that holds another head, head branch or base than this read
-// answered repaired (headRow), and, approved at any commit, has its head's checks read when this
-// read wrote its row: a row an event reached since started keeps what the event wrote, and its
-// checks wait for the next read.
+// no checks are read after it. The head row is written or repaired after it (headRow) only while
+// the read's context is live, the failure is no rate limit and the write of the facts did not
+// fail: headRow writes a missing row only from a GitHub read of the pull request, so once the
+// read's context ended or GitHub's rate limit stopped the pass, the head row waits for the next
+// pass. It answers whether it wrote the pull request from this read, also when a later step
+// fails. A pull request that is no longer open loses its reviews, so it leaves the retained set,
+// and an open head row it still has is repaired (headRow). An open one gets a head row where none
+// is open, and has one that holds another head, head branch or base than this read answered
+// repaired (headRow), and, approved at any commit, has its head's checks read when this read wrote
+// its row: a row an event reached since started keeps what the event wrote, and its checks wait
+// for the next read.
 func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windowGitHubPull, started time.Time, cost *windowPassCost) (bool, error) {
 	var cursor *string
 	var failed error
@@ -1014,10 +1039,16 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 		p.Stack, p.StackUnread = nil, true
 	}
 	open := p.State == "" || strings.EqualFold(p.State, "OPEN")
-	wrote, err := r.writePull(ctx, repo, p, open, started)
+	writeCtx := ctx
+	if p.ReviewsUnread {
+		var cancel context.CancelFunc
+		writeCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+	}
+	wrote, err := r.writePull(writeCtx, repo, p, open, started)
 	if failed != nil {
 		errs := []error{failed, err, r.markReviewsUnread(ctx, repo, p.Number)}
-		if _, limited := githubapp.AsRateLimit(failed); !limited && err == nil {
+		if _, limited := githubapp.AsRateLimit(failed); !limited && err == nil && ctx.Err() == nil {
 			errs = append(errs, r.headRow(ctx, repo, p, open, wrote, cost))
 		}
 		return wrote, errors.Join(errs...)
