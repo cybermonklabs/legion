@@ -1226,8 +1226,9 @@ describe("the approved record frame (REC, BOX, U2 to U5)", () => {
           `in ${artifact.name}`
         );
         expect(view.container.querySelector("[data-thread-state]")?.textContent).toBe(
-          deleted ? THREADS_WORDS.row_states.deleted : THREADS_WORDS.row_states.changed
+          deleted ? THREADS_WORDS.row_states.deleted : undefined
         );
+        expect(view.queryAllByText(THREADS_WORDS.row_states.changed)).toHaveLength(deleted ? 0 : 1);
         const original = view.queryByRole("link", { name: THREADS_WORDS.original_text });
         if (deleted) expect(original).toBeNull();
         else expect(original?.getAttribute("href")).toContain(`v=${thread.comment.anchor.version}`);

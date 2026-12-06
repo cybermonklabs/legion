@@ -97,12 +97,6 @@ export function threadRow(record: ThreadRecord, names: RowNames): RowText {
       glyph = record.onText ? "❞" : "↩";
       if (record.root.anchor?.block_deleted === true) state = words.row_states.deleted;
       else if (record.root.resolved) state = ASK_RESOLUTION_WORDS.resolved;
-      else if (
-        record.root.anchor?.orphaned === true &&
-        record.root.anchor.block_deleted === false
-      ) {
-        state = words.row_states.changed;
-      }
       break;
     case "message": {
       const note =
@@ -168,7 +162,12 @@ export function cutRowWords(text: string, fits: (candidate: string) => boolean):
   let end = boundary || inside ? low : Math.max(0, space);
   // A code point is never cut between its surrogate halves.
   if (end > 0 && /[\uD800-\uDBFF]/u.test(text[end - 1] ?? "")) end -= 1;
-  return `${text.slice(0, end).trimEnd()}…`;
+  let prefix = text.slice(0, end).trimEnd();
+  // A stop already ends a phrase. Do not append a second stop to that word (ROW-6).
+  while (/[.,;:]["'”’)\]]*$/u.test(prefix)) {
+    prefix = prefix.slice(0, Math.max(0, prefix.lastIndexOf(" "))).trimEnd();
+  }
+  return `${prefix}…`;
 }
 
 /** Fit the first line to two physical lines, without a CSS line clamp or a character limit. */

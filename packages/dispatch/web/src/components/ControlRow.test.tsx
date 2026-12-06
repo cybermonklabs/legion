@@ -2415,6 +2415,22 @@ test("with +N more whole, at 870 and 934 px +1 more stands whole and the search 
   }
 });
 
+test("with a fit, a chips box squeezed to zero moves the chips out before it can overlap View", () => {
+  const sizes = installResizeObserver();
+  const bar = { width: 810 };
+  const restore = layOutThreadsBar(bar);
+  const view = render(<ThreadsBar fit={THREADS_FIT} />);
+  try {
+    expect(drawsNarrow()).toBe(true);
+    expect(lineChips()).toEqual([]);
+    expect(threadsLine(row(), bar.width).end).toBeLessThanOrEqual(bar.width);
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
 test("with no fit, at 870 and 934 px the chips' box takes half the free room and cuts +1 more, as main draws it", () => {
   for (const width of [870, 934]) {
     const sizes = installResizeObserver();

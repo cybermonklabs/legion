@@ -238,15 +238,22 @@ interface ThreadFields {
   readonly extent: ThreadExtent;
 }
 
-/** Each of `actors` once by kind and id, in their order. */
+/** Each actor once by kind and id, in first-write order. A row's compact author list can omit
+ * the origin stamped on a held entry, so that entry's complete actor supplies its name. */
 function distinctActors(actors: readonly Actor[]): Actor[] {
-  const seen = new Set<string>();
-  return actors.filter((actor) => {
+  const places = new Map<string, number>();
+  const distinct: Actor[] = [];
+  for (const actor of actors) {
     const identity = `${actor.kind}:${actor.id}`;
-    if (seen.has(identity)) return false;
-    seen.add(identity);
-    return true;
-  });
+    const at = places.get(identity);
+    if (at === undefined) {
+      places.set(identity, distinct.length);
+      distinct.push(actor);
+    } else if (distinct[at]?.origin == null && actor.origin != null) {
+      distinct[at] = actor;
+    }
+  }
+  return distinct;
 }
 
 /**

@@ -225,7 +225,16 @@ export function auditThreads(
           element.closest("[data-ask-option]") === null
         ) {
           const box = element.getBoundingClientRect();
-          const height = Math.round(box.height);
+          // SearchBox paints its bar-control frame. Its transparent absolute input is the
+          // press target, which can be taller without changing the line's visible height.
+          const parent = element.parentElement;
+          const painted =
+            element.matches("input.bar-search-input") && parent?.classList.contains("bar-control")
+              ? parent
+              : element;
+          const height = Math.round(
+            painted === element ? box.height : painted.getBoundingClientRect().height
+          );
           const wanted = coarse ? scale.controlHeight.coarse : scale.controlHeight.fine;
           if (height !== wanted)
             report("control", nameOf(element), `${height} px tall, not ${wanted} px`);

@@ -1584,8 +1584,14 @@ test("an open ask opened in Threads is the ask card, with its thread and its one
           sent.method === "GET" &&
           new URL(sent.path, "http://dispatch").pathname === `/api/v1/asks/${ask}`
       ),
-      "the open ask's replies are read through GET /api/v1/asks/{id}"
-    ).toEqual([]);
+      "S10 reads exactly the ask's newest page, with no unpaged or extra ask read"
+    ).toEqual([
+      {
+        method: "GET",
+        path: `/api/v1/asks/${ask}?replies_limit=200`,
+        route: "/api/v1/asks/:id",
+      },
+    ]);
 
     // Answered in the card, the ask settles, and the card draws its reply box in the answer
     // controls' place: the record still draws no box of its own.

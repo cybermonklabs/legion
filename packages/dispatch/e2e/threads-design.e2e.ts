@@ -16,10 +16,10 @@ import { control, listOf, listTrigger, openDisplayMenu, openFilterPanel } from "
 import { nextFrames, settledScrollTop } from "./frames";
 import { replyRowId } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
-import { pressThreads, threadsCount } from "./issue-page-threads";
+import { threadsCount } from "./issue-page-threads";
 import { watchLiveSockets } from "./live-socket-watch";
 import { pauseClock } from "./page-clock";
-import { expandedState, settledState, settledValue } from "./settled";
+import { settledState, settledValue } from "./settled";
 import { expect, test } from "./test";
 import { auditThreads, findingLines } from "./threads-audit";
 import {
@@ -73,6 +73,7 @@ import {
   expectThreadsFill,
   type Fault,
   FILTER,
+  failLoginRead,
   filterTrigger,
   foldControl,
   footBox,
@@ -114,6 +115,7 @@ import {
   openedRecord,
   openFilterChip,
   openInboxViewRow,
+  openPhoneOptions,
   openSearch,
   PAGE_READS,
   PAGE_ROWS,
@@ -422,6 +424,16 @@ test.describe("every view of the layouts is drawn at its six widths with nothing
               }
             );
             if (drawn) {
+              // A 16 px chevron has a 23 px bounding box halfway through its rotation.
+              // Read the resting layout, not a frame of the shared control's transition.
+              await opened.page.evaluate(async () => {
+                await Promise.allSettled(
+                  document
+                    .getAnimations()
+                    .filter((animation) => animation instanceof CSSTransition)
+                    .map((animation) => animation.finished)
+                );
+              });
               const found = findingLines(await auditThreads(opened.page, { coarse }));
               expect.soft(found, `${view.name} at ${width} px: off the design's scale`).toEqual([]);
               await view.undo?.(opened.page);
@@ -1255,7 +1267,7 @@ const ASK_ROWS: readonly {
   {
     kind: KIND_WORDS.decision,
     query: { kind: "decision" },
-    states: [STATE_WORDS.answered, STATE_WORDS.open],
+    states: [STATE_WORDS.answered, STATE_WORDS.waiting],
     urgency: "either",
   },
   { kind: KIND_WORDS.note, query: { kind: "note" }, states: [""], urgency: "none" },
@@ -1415,7 +1427,11 @@ async function expectListRows(
 
   // An issue reference on a row: its mark and key alone, the possessive kept on the key; an
   // ask's and the spec's addresses: the issue's key, " · " and the name (U9).
-  const references = shown.get(shapes.records.references)?.firstLine?.text ?? "";
+  const referenceLine = shown.get(shapes.records.references)?.firstLine;
+  const references = referenceLine?.title ?? "";
+  expect
+    .soft(cutFault(referenceLine?.text ?? "", references), `${at}: the references' two-line cut`)
+    .toBeNull();
   expect
     .soft(references, `${at}: the issue reference keeps its possessive`)
     .toContain(`${shapes.referenced}'s`);
@@ -1670,10 +1686,14 @@ async function expectOpenedRecord(
   const placed = await settledValue(`the run's pictures at ${at}`, () =>
     run.evaluateAll((images) =>
       images.map((image) => {
+        const imageStyle = getComputedStyle(image);
         const box = image.getBoundingClientRect();
         const words = image.closest("[data-thread-words]");
         const style = words === null ? null : getComputedStyle(words);
         return {
+          frame:
+            Number.parseFloat(imageStyle.borderLeftWidth) +
+            Number.parseFloat(imageStyle.borderRightWidth),
           natural: image instanceof HTMLImageElement ? image.naturalWidth : 0,
           room:
             words === null || style === null
@@ -1690,7 +1710,7 @@ async function expectOpenedRecord(
   for (const [index, picture] of placed.entries()) {
     expect
       .soft(
-        Math.abs(picture.width - Math.min(picture.natural, picture.room)),
+        Math.abs(picture.width - Math.min(picture.natural + picture.frame, picture.room)),
         `${at}: picture ${index + 1} is ${picture.width} px of its ${picture.natural} px in ${picture.room} px`
       )
       .toBeLessThanOrEqual(1);
@@ -1746,6 +1766,16 @@ async function expectOneBox(
   await expect(openedRecord(on), `${at}: the reader's post opens`).toBeVisible();
   await expect.soft(recordTextboxes(on), `${at}: the record draws one box`).toHaveCount(1);
   await expect.soft(footBox(on), `${at}: the box next to the newest reply`).toHaveCount(1);
+  // Earlier width cases can mark these replies read. Reveal the first reply if U3 folded it.
+  const firstReply = openedRecord(on).getByText(ORDER_REPLIES[0] ?? "", { exact: true });
+  if (
+    (await settledState(`the first reply at ${at}`, [
+      ["folded", foldControl(on)],
+      ["shown", firstReply],
+    ])) === "folded"
+  ) {
+    await foldControl(on).click();
+  }
   const parts = () =>
     verticalOrder({
       box: footBox(on),
@@ -2173,13 +2203,6 @@ async function expectChoiceOn(
   }
 }
 
-/** Opens "Thread options" on a phone where it is shut. */
-async function openPhoneOptions(on: Page): Promise<void> {
-  const options = phoneControl(on, THREAD_OPTIONS);
-  if ((await expandedState("Thread options", options)) === "shut") await options.click();
-  await expect(phoneOptions(on), "Thread options opens").toBeVisible();
-}
-
 /** The four choices at one width: their switch, Waiting on me's count, the choice in the address
  *  and after a reload, a change that keeps the rest of the address, and the switch's keys
  *  (`CH-1` to `CH-10`). */
@@ -2339,9 +2362,7 @@ async function expectStates(
     .toHaveAccessibleName(CHOICES.waiting);
 
   // A failed login read: its line under every choice, no "Waiting on you" and no mark (ST-7b).
-  await fresh([{ after: 1, answer: "fail", path: /^\/auth\/whoami$/ }]);
-  await on.goto(`/issues/${seed.key}`);
-  await pressThreads(on);
+  await failLoginRead(on, seed.key);
   for (const choice of ["all", "mine", "agents"] as const) {
     await pressChoice(on, choice);
     await expect
@@ -2726,7 +2747,7 @@ test.describe("the design and its states", () => {
             .toBeVisible();
           await expect
             .soft(
-              openedRecord(on).getByRole("button", { exact: true, name: VIEW_ORIGINAL_TEXT }),
+              openedRecord(on).getByRole("link", { exact: true, name: VIEW_ORIGINAL_TEXT }),
               "View original text"
             )
             .toBeVisible();

@@ -128,7 +128,7 @@ test("ROW-2: every closed-without-answer state reads the resolution, not only re
 
 test("GONE-1 and TEXT-4: the captured block status distinguishes deleted text from changed text without reading a block", () => {
   expect(threadRow(deleted, names).state).toBe("On deleted text");
-  expect(threadRow(changed, names).state).toBe("Text changed");
+  expect(threadRow(changed, names).state).toBeUndefined();
   expect(threadRow(first(resolvedBody[0] as CommentThreadRow), names).state).toBe("Resolved");
 });
 
@@ -191,6 +191,14 @@ test("U5: only a word of at least sixteen characters may end inside, and a surro
   expect(cutRowWords("abcdefghijklmn😀more", (value) => value.length <= 16)).toBe(
     "abcdefghijklmn…"
   );
+});
+
+test("ROW-6: a shortened line does not put its ellipsis after punctuation", () => {
+  for (const stop of [".", ",", ";", ":", '."']) {
+    expect(
+      cutRowWords(`First word${stop} more words`, (value) => value.length <= 11 + stop.length)
+    ).toBe("First…");
+  }
 });
 
 test("ROW-6: the room is two measured lines, not one sentence or a hundred characters", () => {

@@ -902,27 +902,53 @@ export function ThreadList({
     row.scrollIntoView({ block: "nearest" });
   });
 
-  // Alone in one column, the list comes back at the page's scroll it had before a record or New
-  // thread took its place (content PH-4, the state table). It gives the scroll back once its rows
-  // are drawn at the width it measured (`rowBox`): before that the rows draw their first lines
-  // whole, taller than their cut, and a scroll given back over them stood up to 576 px off once
-  // the cut drew them shorter. From then on it notes the scroll the reader moves to.
+  // Restore after the rows have their measured width. Keep native scroll anchoring off through
+  // the next rendering update: the restored scroll condenses the issue header, and anchoring
+  // would then move the window by that lost height (26 px at 1440 px). As ViewportAnchor does,
+  // release after two animation frames, without holding against any scroll the reader makes.
   const restored = useRef(false);
   const rows = shown.rows;
+  const readyToRestore = rowBox !== undefined && rows !== undefined;
   useLayoutEffect(() => {
     if (scroll === undefined) return;
+    let releaseAnchoring: (() => void) | undefined;
     if (!restored.current) {
-      if (rowBox === undefined || rows === undefined) return;
+      if (!readyToRestore) return;
       restored.current = true;
-      if (scroll.current > 0) window.scrollTo({ top: scroll.current });
+      if (scroll.current > 0) {
+        const boxes = [document.documentElement, document.body].map((box) => ({
+          box,
+          priority: box.style.getPropertyPriority("overflow-anchor"),
+          value: box.style.getPropertyValue("overflow-anchor"),
+        }));
+        for (const { box } of boxes) box.style.setProperty("overflow-anchor", "none");
+        for (const { box } of boxes) void getComputedStyle(box).overflowAnchor;
+        const release = () => {
+          for (const { box, priority, value } of boxes) {
+            if (value === "") box.style.removeProperty("overflow-anchor");
+            else box.style.setProperty("overflow-anchor", value, priority);
+          }
+        };
+        let frame = requestAnimationFrame(() => {
+          frame = requestAnimationFrame(release);
+        });
+        releaseAnchoring = () => {
+          cancelAnimationFrame(frame);
+          release();
+        };
+        window.scrollTo({ top: scroll.current });
+      }
     }
     const note = () => {
       scroll.current = window.scrollY;
     };
     note();
     window.addEventListener("scroll", note, { passive: true });
-    return () => window.removeEventListener("scroll", note);
-  }, [rowBox, rows, scroll]);
+    return () => {
+      window.removeEventListener("scroll", note);
+      releaseAnchoring?.();
+    };
+  }, [readyToRestore, scroll]);
 
   // `j` and `k`, or the arrows, move the focus from a row's link to the next or the previous
   // row's; Enter on it opens the record, as a link's press does.

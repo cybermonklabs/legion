@@ -243,6 +243,7 @@ import {
   openDisplayMenu,
   openFilterPanel,
 } from "./filters";
+import { focusAfterStaleness } from "./inbox-pane-scroll";
 import { issuePage, viewportAt } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { pressThreads, readAs } from "./issue-page-threads";
@@ -3210,6 +3211,17 @@ export async function installFaults(page: Page, faults: readonly Fault[]): Promi
   }
 }
 
+/** Fails the shared login read after the shell has loaded. Threads reuses that read rather
+ * than sending a second one at mount, so focus past its freshness starts the failed read. */
+export async function failLoginRead(page: Page, key: string): Promise<Locator> {
+  await installFaults(page, [{ after: 1, answer: "fail", path: /^\/auth\/whoami$/ }]);
+  await page.goto(`/issues/${key}`);
+  await pressThreads(page);
+  await expect(threadsList(page)).toBeVisible();
+  await focusAfterStaleness(page);
+  return threadsList(page).getByText(STATE_LINES.loginFailed);
+}
+
 /** One view of the layouts, as a case of the audit row reads it. */
 export interface ThreadsView {
   /** Its name in the layouts (`design-ref/gen/views.json`). */
@@ -3712,14 +3724,7 @@ export const THREADS_VIEWS: readonly ThreadsView[] = [
   },
   {
     name: "login-failed",
-    show: async (page, seed) => {
-      // The shell's own first read of the login passes, so the page loads; every read after it,
-      // Threads' among them, is refused.
-      await installFaults(page, [{ after: 1, answer: "fail", path: /^\/auth\/whoami$/ }]);
-      await page.goto(`/issues/${seed.key}`);
-      await pressThreads(page);
-      return threadsList(page).getByText(STATE_LINES.loginFailed);
-    },
+    show: (page, seed) => failLoginRead(page, seed.key),
   },
   {
     name: "replies-failed",
@@ -3801,7 +3806,10 @@ export const THREADS_VIEWS: readonly ThreadsView[] = [
     name: "filter-panel-1225",
     show: async (page, seed) => {
       await listView(page, seed.key, { choice: "all" });
-      const panel = await openFilterPanel(page, threadsView(page));
+      const panel =
+        (await barForm(page)) === "phone"
+          ? await openPhoneBarDialog(page, FILTER)
+          : await openFilterPanel(page, threadsView(page));
       const kind = listTrigger(panel, "Kind");
       await kind.click();
       return listOf(kind);
@@ -3835,7 +3843,9 @@ export const THREADS_VIEWS: readonly ThreadsView[] = [
     name: "view-menu-1225",
     show: async (page, seed) => {
       await listView(page, seed.key, { choice: "all" });
-      return openDisplayMenu(page, VIEW, threadsView(page));
+      return (await barForm(page)) === "phone"
+        ? openPhoneBarDialog(page, VIEW)
+        : openDisplayMenu(page, VIEW, threadsView(page));
     },
   },
   {
@@ -4005,6 +4015,24 @@ export function barForm(page: Page): Promise<"line" | "phone"> {
     ["phone", phoneBar(page)],
     ["line", threadsBar(page)],
   ]);
+}
+
+/** Opens "Thread options" where it is shut, and returns its panel. */
+export async function openPhoneOptions(page: Page): Promise<Locator> {
+  const options = phoneControl(page, THREAD_OPTIONS);
+  if ((await expandedState(THREAD_OPTIONS, options)) === "shut") await options.click();
+  await expect(phoneOptions(page), "Thread options opens").toBeVisible();
+  return phoneOptions(page);
+}
+
+/** Opens Filter or View from Threads' phone panel, whose controls stand outside the bar. */
+async function openPhoneBarDialog(page: Page, name: typeof FILTER | typeof VIEW): Promise<Locator> {
+  const options = await openPhoneOptions(page);
+  const trigger = control(options, name === FILTER ? CONTROL.panelTrigger : CONTROL.displayMenu);
+  if ((await expandedState(name, trigger)) === "shut") await trigger.click();
+  const panel = page.getByRole("dialog", { exact: true, name });
+  await expect(panel).toBeVisible();
+  return panel;
 }
 
 /** Turns `choice` on by its part of the switch: in the bar's line, or on a phone in the panel
@@ -4267,7 +4295,7 @@ export function linesOf(locator: Locator, what: string): Promise<number> {
  *  the reference holds no `through`. */
 export function referenceRunLines(link: Locator, through: string): Promise<number> {
   return link.evaluate((element, upTo) => {
-    const end = (element.textContent ?? "").indexOf(upTo);
+    const end = (element.textContent ?? "").replaceAll("\u00a0", " ").indexOf(upTo);
     if (end < 0) return 0;
     const range = document.createRange();
     range.setStart(element, 0);
@@ -4590,7 +4618,7 @@ export async function seedDesignIssue(): Promise<DesignIssue> {
   const longWord = await note(DESIGN_LINES.longWord, REVIEWER);
   const shortWords = await note(DESIGN_LINES.shortWords, NOTE_WRITERS[0] ?? PLANNER);
   const short = await note(DESIGN_LINES.short);
-  // Short enough to stand whole in a row's two lines at 390 px, so each reference is drawn.
+  // The row keeps both addresses in its title. Its drawn text may cut at the two-line limit.
   const references = await note(
     `${referenced}'s order: dispatch://${referenced}/spec, dispatch://${referenced}/ask/${referencedAsk.id}.`
   );

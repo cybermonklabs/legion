@@ -166,6 +166,15 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
         top: scrolled,
       });
     }) as typeof window.scrollTo;
+    // A browser's native anchor compensates a later layout change above its chosen node.
+    // The explicit restore must own that rendering update instead.
+    const nativeScrollTo = window.scrollTo;
+    window.scrollTo = ((options?: ScrollToOptions) => {
+      nativeScrollTo(options);
+      requestAnimationFrame(() => {
+        if (document.documentElement.style.overflowAnchor !== "none") scrolled -= 26;
+      });
+    }) as typeof window.scrollTo;
     const user = userEvent.setup();
     try {
       // The list draws again under the measuring spies, as a list comes back over a record.
@@ -191,6 +200,15 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
       expect(given, "the list came back at another scroll, or over rows not yet measured").toEqual([
         { measured: true, top: 640 },
       ]);
+      await act(async () => {
+        const drawn = Promise.withResolvers<void>();
+        requestAnimationFrame(() => requestAnimationFrame(() => drawn.resolve()));
+        await drawn.promise;
+      });
+      expect(scrolled, "native anchoring moved the restored page after the header changed").toBe(
+        640
+      );
+      expect(document.documentElement.style.overflowAnchor).toBe("");
     } finally {
       window.scrollTo = scrollTo;
       if (scrollY === undefined) Reflect.deleteProperty(window, "scrollY");

@@ -417,7 +417,7 @@ function ThreadsPhoneBar({
       ) : (
         <>
           <span
-            className="min-w-0 flex-1 truncate text-base font-semibold"
+            className="min-w-0 flex-1 truncate text-sm font-semibold"
             data-threads-phone-choice=""
           >
             {THREADS_WORDS.choices[choice]}

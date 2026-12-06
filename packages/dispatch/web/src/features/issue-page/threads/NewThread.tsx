@@ -49,7 +49,7 @@ const CHOOSER_WORDS: AgentChoiceWords = {
  * under its head band "New thread", as a record's frame is drawn. Its groups, in their order:
  *
  * 1. The two-way choice of what it writes (content NEW-3): "Message to the agent", on as it opens,
- *    or "Post on the issue", the page's ghost switch (`Chip`'s `ghost` shape). In post mode a line
+ *    or "Post on the issue", the page's ghost switch (`Chip`'s `ghost-control` shape). In post mode a line
  *    under it says where the words go: "On the issue", or "On the issue, naming" and the chosen
  *    agent.
  * 2. The chooser of the agent, labelled "Agent" ("Agent (optional)" in post mode, where a post may
@@ -108,10 +108,10 @@ export function NewThread({
           aria-label={THREADS_WORDS.writes}
           className="m-0 flex flex-wrap gap-1 border-0 p-0"
         >
-          <Chip onClick={() => setWrites("message")} pageShape="ghost" selected={!post}>
+          <Chip onClick={() => setWrites("message")} pageShape="ghost-control" selected={!post}>
             {THREADS_WORDS.write_message}
           </Chip>
-          <Chip onClick={() => setWrites("post")} pageShape="ghost" selected={post}>
+          <Chip onClick={() => setWrites("post")} pageShape="ghost-control" selected={post}>
             {THREADS_WORDS.write_post}
           </Chip>
         </fieldset>

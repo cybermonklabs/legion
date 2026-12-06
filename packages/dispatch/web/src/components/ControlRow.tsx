@@ -91,8 +91,8 @@ type LineReading = Omit<LineLayout, "more"> & { readonly more: number | undefine
 /**
  * Reads the chips line as the page lays it out now: `box` holds the strip of the chips the line
  * draws, whose keys are `drawn` in order, and `more`, `+N more` while it is drawn. Null where the
- * page lays the box out nowhere (no room): a test DOM, or a line in a box the page does not draw,
- * which draws every chip until it has room to share out.
+ * page lays the box out nowhere (no room in a bar with no layout): a test DOM draws every chip.
+ * A fitted bar with a width can give the chips no room, which moves them behind `+N more`.
  *
  * A chip's width is its own, not the width `max-w-full` cuts a chip wider than the line to: the
  * strip is read as wide as all it holds, for this read alone. Where `+N more` is to stand whole
@@ -107,7 +107,11 @@ function readLine(
 ): LineReading | null {
   const room = box.getBoundingClientRect().width;
   const strip = box.firstElementChild;
-  if (room === 0 || !(strip instanceof HTMLElement)) return null;
+  const laidOut =
+    room > 0 ||
+    (natural &&
+      (box.closest('[data-control="control-row"]')?.getBoundingClientRect().width ?? 0) > 0);
+  if (!laidOut || !(strip instanceof HTMLElement)) return null;
   // Read before the strip is widened, since neither the gap nor `+N more`, which never shrinks,
   // changes with the strip's width: read after it, they would lay the page out once more.
   const gap = Number.parseFloat(getComputedStyle(strip).columnGap) || 0;

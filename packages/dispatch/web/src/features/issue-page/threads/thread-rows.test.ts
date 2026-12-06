@@ -78,6 +78,25 @@ test("a row in its rows' form gives a record that counts the replies it does not
   expect(text.people).toEqual(["alice", "carol", "bob", "planner-session"]);
 });
 
+test("S9 keeps a first author's stored identity when the compact authors list omits its origin", () => {
+  const planner: Actor = {
+    ...PLANNER,
+    origin: { session_title: "Planner (threads)" },
+  };
+  const [record] = threadRecords({
+    ...ROW,
+    authors: [PLANNER, ALICE, CAROL, BOB],
+    comment: { ...ROOT, author: planner },
+  });
+  expect(record?.authors[0]).toEqual(planner);
+  expect(record?.authors.map((actor) => actor.id)).toEqual([
+    PLANNER.id,
+    ALICE.id,
+    CAROL.id,
+    BOB.id,
+  ]);
+});
+
 test("a row without the form is read as it always was: every reply it holds, no reply before them", () => {
   const { authors: _authors, reply_count: _count, ...whole } = ROW;
   const [record] = threadRecords(whole);

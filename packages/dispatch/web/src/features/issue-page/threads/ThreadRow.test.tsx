@@ -300,12 +300,12 @@ test("ROW-7 to ROW-10 and CR-23: one name, the ask card's avatars, then +N, repl
   expect(view.container.querySelector("[data-thread-meta]")?.children.length).toBe(6);
 });
 
-test("GONE-1 and TEXT-4: deleted and changed anchors draw distinct state words with no block read", () => {
+test("GONE-1 and ROW-2: only a deleted anchor draws a state word, with no block read", () => {
   const block = spyOn(api, "getReferences");
   try {
     for (const [body, state] of [
       [deletedBody, "On deleted text"],
-      [changedBody, "Text changed"],
+      [changedBody, undefined],
     ] as const) {
       const shown = threadRecords({
         ...body.thread,

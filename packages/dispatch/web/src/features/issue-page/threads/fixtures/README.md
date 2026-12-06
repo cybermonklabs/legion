@@ -214,3 +214,14 @@ order of the table above, with one set of maps for every file:
 After the pass, a check found no replaced value left in any file, every field the rule keeps
 equal to production's, and each text with the same count of lines, paragraphs, code spans,
 quotes, list items, references, links and words of 16 characters or more as production's.
+
+## Derived row checks
+
+`thread-rows.test.ts` derives the `replies=row` shape from these captures. Its compact author list
+keeps first-write order. An entry that the row holds supplies its author's stored origin when
+the compact list omits it, so the agent keeps the same name.
+
+The changed-text capture is not deleted text. By content `ROW-2`, its open comment row and head
+draw no state word. The record draws **Text changed** once beside the quote, with the
+**View original text** link (`TEXT-4`). The deleted-text capture draws **On deleted text** on its
+row and in its head (`GONE-1`).
