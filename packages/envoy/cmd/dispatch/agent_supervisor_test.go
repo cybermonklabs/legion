@@ -235,9 +235,7 @@ func TestAStopSignalToTheServersProcessGroupStopsTheAgentInTheServersOrder(t *te
 				// Its answer is not this test's.
 				_, _ = server.renameIssue(key, "Renamed while the server stops")
 			}()
-			if backend := waitForRenameBehind(t, server.database, holder, 10*time.Second); backend == 0 {
-				t.Fatalf("the title change never queued behind the issue lock:\n%s", server.Output.String())
-			}
+			waitForRenameBehind(t, server.database, holder)
 			if err := syscall.Kill(-server.Cmd.Process.Pid, stop.signal); err != nil {
 				t.Fatalf("send %s to the server's process group: %v", stop.name, err)
 			}
