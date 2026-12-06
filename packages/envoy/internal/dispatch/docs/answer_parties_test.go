@@ -104,7 +104,7 @@ func TestARestoredAnswerOfADecisionBlockTellsNoNamedPartyAgain(t *testing.T) {
 	if _, err := service.events.Append(ctx, tx, model.Event{
 		IssueKey: issueKey, ArtifactID: ownerArtifact, Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.AskAnsweredEventPayload{
-			AskEventPayload: model.NewAskEventPayload(answered, model.ReferenceChanges{}),
+			AskEventPayload: model.NewAskEventPayload(answered, model.ReferenceChanges{}, ""),
 			NamedTargets:    []string{"session:session-planner", "role:reviewer"},
 		},
 	}); err != nil {
@@ -190,7 +190,7 @@ func TestACarriedApprovalTellsNoNamedParty(t *testing.T) {
 		t.Fatalf("read the open request = %+v, %v; want ask %s", open, err, askID)
 	}
 	if err := answerApprovalAsk(queued, tx, events.NewBroker(), artifactID, open, model.Actor{Kind: "user", ID: "alice"},
-		namedPartiesText, testOrigins, func(model.Event) {}); err != nil {
+		namedPartiesText, "", testOrigins, func(model.Event) {}); err != nil {
 		t.Fatalf("carry the approval: %v", err)
 	}
 	if err := ledger.runQueue(ctx, nil); err != nil {

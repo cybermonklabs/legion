@@ -30,7 +30,7 @@ import (
 // requireTheRowAtCutArguments holds those arguments to issueRowStatementAtCut's.
 func issueRowAtCutSelect(progress string) string {
 	return issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, prioritiesLiveAtCutTerm+`,
-		`+issueAdvancesTermsAtCut, issueComponentsTermsAtCut, progress)
+		`+issueAdvancesTermsAtCut, issueComponentsTermsAtCut, progress, true)
 }
 
 // mainIssueRowStatementAtCut is main's issue row statement for a read at a cut, before Bind: the
