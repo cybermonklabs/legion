@@ -38,7 +38,7 @@ It comes only when the stall's replacement failed the architect's claim and the 
 
 ## `child-architect-silent`
 
-A child's own architect took no turn for `worker_silence_minutes` while owed work, and no architect above holds its role: `compact` it, or `fresh_session` it on `CLAIM_NOT_RUNNING`.
+A child's architect took no turn when owed work: `compact` it; `fresh_session` on `CLAIM_NOT_RUNNING`.
 
 ## `session-store-fault`
 

@@ -230,7 +230,7 @@ function attemptWords(attempt: { state: string; error: string | null } | undefin
     case "pending":
       return "On its way";
     case "queued":
-      return "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours";
+      return "Queued. Its agent is not running. The listener delivers the message if the agent starts within 72 hours.";
     case "failed":
       return `Failed: ${attempt.error ?? "no reason was recorded"}`;
     default:
@@ -647,7 +647,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await page.unroute(/\/api\/v1\/broadcasts\/[^/]+$/);
     await expect(outcomeOf(page, running.session_id)).toContainText("Sent");
     await expect(outcomeOf(page, stalled.session_id)).toContainText(
-      "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
+      "Queued. Its agent is not running. The listener delivers the message if the agent starts within 72 hours."
     );
     await expect(outcomeOf(page, unknown.session_id)).toContainText("Left out: no live session");
     await dialog.getByRole("button", { name: "Done" }).click();
@@ -691,7 +691,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     ]);
     const queuedOutcome = outcomeOf(page, unknown.session_id);
     await expect(queuedOutcome).toContainText(
-      "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
+      "Queued. Its agent is not running. The listener delivers the message if the agent starts within 72 hours."
     );
     await expect(queuedOutcome).toContainText(unknown.session_id);
     expect(await queuedOutcome.textContent()).not.toContain("Left out");
@@ -721,7 +721,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await expect(failedOutcome).toContainText(`Failed: ${failure}`);
     const failedLabel = (await failedOutcome.textContent()) ?? "";
     expect(failedLabel, "the failed send's outcome").toContain(unknown.session_id);
-    expect(failedLabel, "the failed send's outcome").not.toContain("Stored");
+    expect(failedLabel, "the failed send's outcome").not.toContain("Queued");
     expect(failedLabel, "the failed send's outcome").not.toContain("Left out");
     await page.unroute(/\/api\/v1\/messages\/[^/]+$/);
     await dialog.getByRole("button", { name: "Done" }).click();

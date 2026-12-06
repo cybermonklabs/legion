@@ -178,7 +178,9 @@ export function AgentRuntimeThread({
     // reply to one of these is the same text again, and the view draws it nowhere.
     const reported = new Set<string>();
     const withdrawnBody = (message: Message): string | undefined =>
-      withdrawnFromSession(message.deliveries, sessionId) ? message.body : undefined;
+      withdrawnFromSession(message.deliveries, sessionId, message.target)
+        ? message.body
+        : undefined;
     for (const [id, turn] of dispatchTurns(transcript)) {
       const source = byID.get(turn.dispatchMessageId);
       if (source?.author.kind !== "user") continue;
