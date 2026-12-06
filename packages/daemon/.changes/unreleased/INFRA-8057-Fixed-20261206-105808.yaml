@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A next change's start of the working copy at the issue's branch, the read of an undescribed
+    bookmark move in provisioning, the add of an issue's workspace and the refresh of a reviewer's
+    clone name each commit id they pass to jj as `commit_id(<id>)`. jj reads a bare word as a tag,
+    then a bookmark, then a Git ref, before a commit id, so a bookmark or a tag named with one of
+    those ids put the working copy, the workspace or the review clone on another commit, or read
+    another range.
+time: 2026-12-06T10:58:08Z
+custom:
+    Issue: INFRA-8057
