@@ -686,7 +686,7 @@ func didWords(label contracts.ToolLabel, arguments map[string]any) string {
 
 // slipWords is the words of a model's call that failed by the model's own slip, which it mends
 // with its next call and its person cannot act on, and whether result says the call is one: a
-// tool no findable tool is named (noSuchTool), or that the server has not (UNKNOWN_TOOL), "Tried a
+// tool no findable tool is named (NoSuchTool), or that the server has not (UNKNOWN_TOOL), "Tried a
 // step Dispatch does not have", or "Tried a step the command bar does not offer" where label is
 // that of a tool of Dispatch the bar does not offer (unofferedToolLabel); a change call_tool does
 // not run, which only a plan makes, "Tried to update DEMO-7 outside a plan"; and arguments refused
@@ -703,7 +703,7 @@ func slipWords(label contracts.ToolLabel, arguments map[string]any, result strin
 		if answer.Status != http.StatusBadRequest {
 			return "", false
 		}
-	case strings.HasPrefix(result, noSuchTool), refusedCode(result) == agentwire.CodeUnknownTool:
+	case strings.HasPrefix(result, NoSuchTool), refusedCode(result) == agentwire.CodeUnknownTool:
 		if label == unofferedToolLabel {
 			return unofferedToolLabel.Past, true
 		}

@@ -71,7 +71,7 @@ func TestTheBarsModelIsNotOfferedDispatchAPI(t *testing.T) {
 	} {
 		input := json.RawMessage(`{"tool":` + strconv.Quote(c.tool) + `,"arguments":{"path":"/api/v1/issues/DEMO-7/events"}}`)
 		told, refused := w.callTool(t.Context(), 3+step, input)
-		if !refused || !strings.HasPrefix(told, noSuchTool+" "+strconv.Quote(c.tool)) || (c.tool == api) != strings.Contains(told, reason) {
+		if !refused || !strings.HasPrefix(told, NoSuchTool+" "+strconv.Quote(c.tool)) || (c.tool == api) != strings.Contains(told, reason) {
 			t.Errorf("call_tool of %s told %q (refused %t), want it refused by name, with the reason %q for %s alone", c.tool, told, refused, reason, api)
 		}
 		label, arguments := stepLabel(toolCallTool, input)

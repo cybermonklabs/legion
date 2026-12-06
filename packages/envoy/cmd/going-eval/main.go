@@ -103,7 +103,11 @@
 // tokens of each of its model calls and the turn, time and tokens of each check of the no-plan
 // guard or of the block guard, which it names (guard), or why the no-plan guard skipped one, with
 // what the decision model read the turn's words as, the tools its runs called and how many of
-// those calls read the reference graph, and a try the judge read again at the run's end once more.
+// those calls read the reference graph, each find_tools call of its runs and each call_tool call
+// of a name the agent knows no tool by, in the order they ran, with its arguments as the model
+// wrote them and the answer the model was given (find_tools), which a build with other tool
+// descriptions can be asked again without a run, and a try the judge read again at the run's end
+// once more.
 // run exits 0 when the report meets every floor, 1 when it misses one, is incomplete or fails, and
 // 2 on a usage error.
 package main

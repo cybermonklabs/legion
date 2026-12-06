@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going/agent"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/chips"
 	"github.com/sjawhar/envoy/going/eval"
@@ -263,9 +264,11 @@ type tryResult struct {
 	Database string `json:"database,omitempty"`
 	// Tools is each tool the try's runs called, by name, with how many times, a call_tool call
 	// counted under the tool it names; ReferenceReads is how many of those calls read the
-	// reference graph (referenceRoutes). countCalls counts both.
+	// reference graph (referenceRoutes); FindTools is each call of the runs that looked a tool up
+	// (toolQuery), in the order the runs made them. countCalls counts and records all three.
 	Tools          map[string]int `json:"tools,omitempty"`
 	ReferenceReads int            `json:"reference_reads,omitempty"`
+	FindTools      []toolQuery    `json:"find_tools,omitempty"`
 }
 
 // tryTiming is the seconds of each phase of a try: copying the seed's database, starting the
@@ -621,7 +624,7 @@ func (e *evalRun) grade(ctx context.Context, task eval.Task, database, serverURL
 		return fmt.Errorf("read the try's store: %w", err)
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
-	if result.Tools, result.ReferenceReads, err = readCalls(ctx, conn, serverURL); err != nil {
+	if result.Tools, result.ReferenceReads, result.FindTools, err = readCalls(ctx, conn, serverURL); err != nil {
 		return err
 	}
 	after, err := eval.ReadStore(ctx, conn)
@@ -789,22 +792,67 @@ type toolCall struct {
 	Arguments json.RawMessage `json:"arguments"`
 }
 
+// toolStep is a tool step of a try's runs as its store keeps it: body is the step's body as
+// going/agent saves it (toolBody), and whole the whole answer the step keeps beside it (the column
+// whole), nil where it keeps none or where readCalls does not read it.
+type toolStep struct {
+	body, whole []byte
+}
+
+// toolQuery is a call of a try's runs that looked a tool up, as its tool step saves it: a
+// find_tools call, or a call_tool call of a name no tool the agent finds has, which call_tool
+// refuses (agent.NoSuchTool). Tool is find_tools or call_tool; Arguments are the call's arguments
+// as the model wrote them, call_tool's the name and that tool's arguments; and Answer is what the
+// model was given, or the whole answer where the step keeps one beside its body. Made again with
+// its Arguments, the call is answered from the names and descriptions of the build's own tools.
+type toolQuery struct {
+	Tool      string          `json:"tool"`
+	Arguments json.RawMessage `json:"arguments"`
+	Answer    string          `json:"answer"`
+}
+
+// toolQueryOf is saved as a toolQuery, and whether it is one: saved is a tool step whose call is
+// call, and whose result is a refusal where refused is set. It decodes the result of no other
+// step.
+func toolQueryOf(saved toolStep, call toolCall, refused bool) (toolQuery, bool) {
+	if call.Tool != "find_tools" && (call.Tool != "call_tool" || !refused) {
+		return toolQuery{}, false
+	}
+	var step struct {
+		Result string `json:"result"`
+	}
+	if json.Unmarshal(saved.body, &step) != nil || call.Tool == "call_tool" && !strings.HasPrefix(step.Result, agent.NoSuchTool) {
+		return toolQuery{}, false
+	}
+	answer := step.Result
+	if saved.whole != nil {
+		answer = string(saved.whole)
+	}
+	return toolQuery{Tool: call.Tool, Arguments: call.Arguments, Answer: answer}, true
+}
+
 // countCalls counts the calls of a try's tool steps, each step's body as going/agent saves it:
 // each tool by name, a call_tool call under the tool its arguments name, and how many calls read
 // a row of referenceRoutes. The row is the one the server picks for the call (api.GoingReadRoute)
 // under the Dispatch tool the agent's tool calls (going/agent tools.go): read calls dispatch_read
 // with its arguments as written, search calls dispatch_search, and call_tool calls the tool it
 // names. serverURL is the try's server's address, its one origin (text.ServerOrigins), under which
-// a dashboard URL names an item.
-func countCalls(steps [][]byte, serverURL string) (map[string]int, int) {
+// a dashboard URL names an item. It also answers each step that looked a tool up (toolQueryOf), in
+// the order of steps.
+func countCalls(steps []toolStep, serverURL string) (map[string]int, int, []toolQuery) {
 	origins := text.ServerOrigins(serverURL, nil, nil)
 	tools, reads := map[string]int{}, 0
-	for _, body := range steps {
+	var queries []toolQuery
+	for _, saved := range steps {
 		var step struct {
-			Call toolCall `json:"call"`
+			Call  toolCall `json:"call"`
+			Error bool     `json:"error"`
 		}
-		if json.Unmarshal(body, &step) != nil || step.Call.Tool == "" {
+		if json.Unmarshal(saved.body, &step) != nil || step.Call.Tool == "" {
 			continue
+		}
+		if query, looked := toolQueryOf(saved, step.Call, step.Error); looked {
+			queries = append(queries, query)
 		}
 		call, dispatchTool := step.Call, step.Call.Tool
 		switch call.Tool {
@@ -827,25 +875,36 @@ func countCalls(steps [][]byte, serverURL string) (map[string]int, int) {
 			reads++
 		}
 	}
-	return tools, reads
+	return tools, reads, queries
 }
 
-// readCalls is countCalls of every tool step of the person's runs in a try's store.
-func readCalls(ctx context.Context, conn *pgx.Conn, serverURL string) (map[string]int, int, error) {
+// readCalls is countCalls of every tool step of the person's runs in a try's store, in the order
+// the runs made them: the runs by their start, and each run's steps by their number. It reads a
+// step's whole answer only where the step may look a tool up, a find_tools call or a refused
+// call_tool call, so the whole answers of the try's reads are not read.
+func readCalls(ctx context.Context, conn *pgx.Conn, serverURL string) (map[string]int, int, []toolQuery, error) {
 	rows, err := conn.Query(ctx, `
-		select s.body::text from going_run_steps s
+		select s.body::text,
+		       case when s.body->'call'->>'tool' = 'find_tools'
+		              or (s.body->'call'->>'tool' = 'call_tool' and s.body->'error' = 'true') then s.whole end
+		from going_run_steps s
 		join going_runs r on r.id = s.run_id and lower(r.author_login) = lower($1)
 		where s.kind = $2
+		order by r.created_at, r.id, s.step
 	`, evalPerson, agentwire.StepTool)
 	if err != nil {
-		return nil, 0, fmt.Errorf("read the try's tool steps: %w", err)
+		return nil, 0, nil, fmt.Errorf("read the try's tool steps: %w", err)
 	}
-	steps, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	steps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (toolStep, error) {
+		var step toolStep
+		err := row.Scan(&step.body, &step.whole)
+		return step, err
+	})
 	if err != nil {
-		return nil, 0, fmt.Errorf("read the try's tool steps: %w", err)
+		return nil, 0, nil, fmt.Errorf("read the try's tool steps: %w", err)
 	}
-	tools, reads := countCalls(steps, serverURL)
-	return tools, reads, nil
+	tools, reads, queries := countCalls(steps, serverURL)
+	return tools, reads, queries, nil
 }
 
 // judgedAnswer is an answer as the judge reads it: its prose with each link rendered as the bar

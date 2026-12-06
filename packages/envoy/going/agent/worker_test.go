@@ -1871,13 +1871,13 @@ func TestACallOfANameNoToolHasNamesTheNearest(t *testing.T) {
 	a := &agent{client: client, held: map[string]*worker{}, claimed: make(chan struct{}, 1), exit: make(chan struct{})}
 	w := newWorker(t.Context(), a, &agentwire.ClaimedRun{ID: "run-1", Level: "standard", LeaseToken: "lease-1"}, func() {})
 	told, refused := w.callTool(t.Context(), 3, json.RawMessage(`{"tool":"dispatch_issue_messages","arguments":{"issue":"DEMO-7"}}`))
-	nearest, _, _ := strings.Cut(strings.TrimPrefix(told, noSuchTool+` "dispatch_issue_messages". The nearest names: `), ". ")
+	nearest, _, _ := strings.Cut(strings.TrimPrefix(told, NoSuchTool+` "dispatch_issue_messages". The nearest names: `), ". ")
 	if names := strings.Split(nearest, ", "); !refused || len(names) == 0 || len(names) > nearestNames || names[0] != "dispatch_list_issue_messages" ||
 		!strings.Contains(told, "find_tools") {
 		t.Errorf("call_tool of dispatch_issue_messages told %q (refused %t), want it refused with at most %d nearest names, dispatch_list_issue_messages first, and find_tools",
 			told, refused, nearestNames)
 	}
-	if told, refused := w.callTool(t.Context(), 4, json.RawMessage(`{"tool":"zzqx","arguments":{}}`)); !refused || !strings.HasPrefix(told, noSuchTool) || !strings.Contains(told, "call find_tools with what you need") {
+	if told, refused := w.callTool(t.Context(), 4, json.RawMessage(`{"tool":"zzqx","arguments":{}}`)); !refused || !strings.HasPrefix(told, NoSuchTool) || !strings.Contains(told, "call find_tools with what you need") {
 		t.Errorf("call_tool of a name like no tool's told %q (refused %t), want it refused and sent to find_tools", told, refused)
 	}
 	server.mu.Lock()

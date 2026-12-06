@@ -482,9 +482,10 @@ func fitting(words []string) []findable {
 // (noSuchToolTold).
 const nearestNames = 5
 
-// noSuchTool starts what call_tool tells the model of a tool name no findable tool has
-// (noSuchToolTold), which a step's words read back as a slip (slipWords).
-const noSuchTool = "no tool of Dispatch is named"
+// NoSuchTool starts what call_tool tells the model of a tool name no findable tool has
+// (noSuchToolTold), which a step's words read back as a slip (slipWords) and going-eval records as
+// a lookup with its answer.
+const NoSuchTool = "no tool of Dispatch is named"
 
 // noSuchToolTold is what call_tool tells the model of name, which no findable tool has. A tool of
 // Dispatch the bar does not offer (going.UnofferedTools) is told so, with its reason. Any other
@@ -493,7 +494,7 @@ const noSuchTool = "no tool of Dispatch is named"
 // whose own names hold more of the words first; and find_tools for any other.
 func noSuchToolTold(name string) string {
 	if reason, unoffered := going.UnofferedTools[name]; unoffered {
-		return fmt.Sprintf("%s %q that you may call. It is not offered here: %s. Call find_tools with what you need, and call_tool with a name it gives.", noSuchTool, name, reason)
+		return fmt.Sprintf("%s %q that you may call. It is not offered here: %s. Call find_tools with what you need, and call_tool with a name it gives.", NoSuchTool, name, reason)
 	}
 	words := slices.DeleteFunc(needWords(strings.ReplaceAll(name, "_", " ")), func(word string) bool { return word == "dispatch" })
 	inName := func(tool findable) int {
@@ -517,10 +518,10 @@ func noSuchToolTold(name string) string {
 		}
 	}
 	if len(nearest) == 0 {
-		return fmt.Sprintf("%s %q: call find_tools with what you need, and call_tool with a name it gives.", noSuchTool, name)
+		return fmt.Sprintf("%s %q: call find_tools with what you need, and call_tool with a name it gives.", NoSuchTool, name)
 	}
 	return fmt.Sprintf("%s %q. The nearest names: %s. Call one of them only where it is the read you need; find_tools with a tool's name alone says what it does and takes, and find_tools with what you need names the tools that fit.",
-		noSuchTool, name, strings.Join(nearest, ", "))
+		NoSuchTool, name, strings.Join(nearest, ", "))
 }
 
 // foundNoteRoom is the bytes of a find_tools answer kept for the note that names the specs it
