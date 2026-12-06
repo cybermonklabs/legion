@@ -208,6 +208,12 @@ func (r *rigDaemon) transfer(file rigWorldFile, switchMoment func()) (replaced s
 		if file.MoveBack != nil {
 			passAll()
 			r.moveBackFromMerge(file.MoveBack, transfer)
+		} else {
+			// A case cut after a planner step passes the steps before the implementer, and the
+			// implementer's first launch is the pane's (paneStartsFirst), as the reviewer's is at
+			// reviewing. No fresh session: one in implementing restarts the phase, and the pane's
+			// task would name the operator's retry, which the recorded history never had.
+			r.passSteps(0, before("implementer"))
 		}
 	case "reviewing":
 		r.passSteps(0, before("reviewer"))
