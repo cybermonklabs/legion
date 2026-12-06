@@ -608,11 +608,38 @@ function appendPersonPages(targets: RefreshTarget[], event: DispatchEvent): void
 // lists both, each row showing the head of the item's text, which an edit moves and a comment's
 // delete clears. A resolution, a reopen, an answer, a hand-back or a suggestion's verdict moves
 // neither the edge nor its text.
-// The first reference index can also add edges at the document's blocks, which its panel lists.
+// The first reference index also makes its blocks readable, including a block first read as 404.
 function appendDocumentPanel(targets: RefreshTarget[], event: DispatchEvent): void {
   if (event.type === "artifact.references_indexed") {
     const { artifact_id: id } = event.payload;
-    targets.push(referencePanels(({ node }) => node.kind === "artifact" && node.id === id));
+    const addresses = eventAddresses(event);
+    targets.push(
+      referencePanels(
+        ({ node }) =>
+          (node.kind === "artifact" && node.id === id) ||
+          (node.kind === "block" && node.parent?.kind === "artifact" && node.parent.id === id)
+      ),
+      {
+        queryKey: ["references", "to"],
+        when: (data, query) => {
+          if (data !== undefined) return false;
+          // A read with no answer, a 404 or a first load still out at the event that fails, has no
+          // node to name its document. Its address still names the owner; the event carries no
+          // slug, so any document block of that owner may be it.
+          const address = query.queryKey[2];
+          if (typeof address !== "string" || addresses?.(address) !== true) {
+            return false;
+          }
+          const route = parseNodeReference(address);
+          return (
+            route !== undefined &&
+            "block" in route &&
+            route.block !== undefined &&
+            routeItem(route) === undefined
+          );
+        },
+      }
+    );
     return;
   }
   if (
@@ -1623,7 +1650,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "artifact.references_indexed") {
     targets.push(
       { exact: true, queryKey: ["issue", key, "coverage"] },
-      { exact: true, queryKey: ["issue", key, "results"] }
+      { exact: true, queryKey: ["issue", key, "results"] },
+      // Decision entries and shaped links are read from the indexed document nodes.
+      { exact: true, queryKey: ["decisions", key] }
     );
     appendDocumentPanel(targets, event);
     return targets;
@@ -2183,11 +2212,11 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget {
  * event refreshes: those whose key holds an address it changes the words under, on an edit or a
  * delete of a comment or an issue message (its body, which a delete empties, and the marks the
  * read answers for the post, `edited_at`, `deleted_at` and `deleted_by`), an ask's edit (its
- * question) and a document's new version (its blocks' words), and none on any other event. The
- * issue page's names reads are kept fresh by events (`reference-target.ts`'s `EVENT_FRESH`),
- * never by their age, and a names read's key is the set of addresses it names, so a page that
- * comes to hold another set reads again under a key of its own: only a change of words under the
- * same address needs a rule.
+ * question), a document's new version (its blocks' words), and its first index (blocks a page
+ * already named as gone becoming readable). The issue page's names reads are kept fresh by
+ * events (`reference-target.ts`'s `EVENT_FRESH`), never by their age. A names read's key is the set
+ * of addresses it names, so a page that comes to hold another set reads again under a key of its
+ * own: a change under an address the page already names needs a rule too.
  * An issue's write that changes its title or its status (`issue.updated` naming `title`,
  * `status` or `closed_at` among its changes - a reopen among them - or naming none, as an older
  * server sends it, and every `issue.closed`) renames the issue's own address, since a names read
@@ -2240,9 +2269,10 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget {
  * reaches a read naming any document of its project, since it does not carry the slug its
  * addresses are written with (`eventAddresses`). It refreshes through the same `refreshQueries`
  * every other rule does, so a read already out, or begun under a second ago, is fetched again
- * once those rules allow; since the rule tests the read's key against the answer that lands, a
- * first read out at the event that then fails holds no answer to test and is not read again by
- * it, and window focus or a later event reads it again (`refetchFailedOnFocus`). A refetch that
+ * once those rules allow. The rule tests the read's key, which a first read out at the event
+ * keeps when it fails, so that read is fetched again too, once those rules allow (`RefreshTarget`,
+ * on a fetch out that fails); window focus also reads a read in error again
+ * (`refetchFailedOnFocus`). A refetch that
  * fails keeps the answer it would have replaced, so a post's correction writes its own marks
  * into each answer the cache holds as it arrives (`markCorrectedPost`): a read that then fails
  * names a deleted post by the deleted line and an edited one with its mark. An answer that a
@@ -2259,6 +2289,7 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
     case "artifact.removed":
     case "artifact.renamed":
     case "artifact.version":
+    case "artifact.references_indexed":
     case "document.retired":
     case "ask.edited":
     case "comment.edited":
